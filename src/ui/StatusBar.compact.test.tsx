@@ -17,7 +17,7 @@ import { render, screen, cleanup } from '@testing-library/react';
 import type { LayoutMode } from './layout/types';
 import type { BreakpointState } from './layout/useBreakpoint';
 
-let breakpoint: BreakpointState = { band: 'wide', isTouch: false, standalone: false };
+let breakpoint: BreakpointState = { band: 'wide', short: false, isTouch: false, standalone: false };
 let layoutMode: LayoutMode = 'relaxed';
 let documentVisible = true;
 let offline = false;
@@ -53,7 +53,7 @@ describe('StatusBar (DSK-211, JP-486)', () => {
     useSessionStore.getState().setEditingGroupId(null);
     useSessionStore.setState({ lastSurface: null });
     useProseStatsStore.setState({ stats: { words: 12, characters: 60, paragraphs: 2, selectionWords: 0 } });
-    breakpoint = { band: 'wide', isTouch: false, standalone: false };
+    breakpoint = { band: 'wide', short: false, isTouch: false, standalone: false };
     layoutMode = 'relaxed';
     documentVisible = true;
     offline = false;
@@ -100,14 +100,14 @@ describe('StatusBar (DSK-211, JP-486)', () => {
 
   describe('compact viewport', () => {
     it('removes itself with nothing ambient, even with a canvas on screen', () => {
-      breakpoint = { band: 'narrow', isTouch: false, standalone: false };
+      breakpoint = { band: 'narrow', short: false, isTouch: false, standalone: false };
       useSessionStore.getState().setRelaxedFocus('diagram');
       const { container } = render(<StatusBar />);
       expect(container.querySelector('.status-bar')).toBeNull();
     });
 
     it('keeps the connection chip, the one readout that matters more on mobile', () => {
-      breakpoint = { band: 'narrow', isTouch: false, standalone: false };
+      breakpoint = { band: 'narrow', short: false, isTouch: false, standalone: false };
       offline = true;
       useConnectionStore.getState().setStatus('disconnected');
       render(<StatusBar />);
@@ -116,7 +116,7 @@ describe('StatusBar (DSK-211, JP-486)', () => {
     });
 
     it('reappears for ambient state', () => {
-      breakpoint = { band: 'narrow', isTouch: false, standalone: false };
+      breakpoint = { band: 'narrow', short: false, isTouch: false, standalone: false };
       useSessionStore.getState().setEditingGroupId('group-1');
       const { container } = render(<StatusBar />);
       expect(container.querySelector('.status-bar')).toBeTruthy();
@@ -127,7 +127,7 @@ describe('StatusBar (DSK-211, JP-486)', () => {
     it('treats a touch device as compact even at a medium band', () => {
       // A tablet in landscape clears 640px but still has no hover and needs
       // finger-sized targets, so it must not fall back to the desktop bar.
-      breakpoint = { band: 'medium', isTouch: true, standalone: false };
+      breakpoint = { band: 'medium', short: false, isTouch: true, standalone: false };
       useSessionStore.getState().setRelaxedFocus('diagram');
       useSessionStore.getState().setEditingGroupId('group-1');
       render(<StatusBar />);

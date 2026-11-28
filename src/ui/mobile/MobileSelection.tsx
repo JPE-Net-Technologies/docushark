@@ -16,7 +16,7 @@ import { isGroup, type Shape } from '../../shapes/Shape';
 import { shapeRegistry } from '../../shapes/ShapeRegistry';
 import { useActiveDocReadOnly } from '../../store/documentRegistry';
 import { getSelectedShapes, useSessionStore } from '../../store/sessionStore';
-import { isCanvasHidden } from '../layout/modes';
+import { isCanvasHidden, paneBand } from '../layout/modes';
 import { useActiveLayoutMode } from '../layout/useLayout';
 import { useBreakpoint } from '../layout/useBreakpoint';
 import { useMobileAdaptation } from '../layout/useMobileAdaptation';
@@ -46,7 +46,7 @@ export function MobileSelection() {
   const { mobileActive } = useMobileAdaptation();
   const mode = useActiveLayoutMode();
   const focus = useSessionStore((state) => state.relaxedFocus);
-  const { band } = useBreakpoint();
+  const band = paneBand(useBreakpoint());
   const selectionCount = useSessionStore((state) => state.selectedIds.size);
   // Subscribed so the name follows the selection.
   useSessionStore((state) => state.selectedIds);

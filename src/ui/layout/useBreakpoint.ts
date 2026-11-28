@@ -15,9 +15,17 @@
 import { useEffect, useState } from 'react';
 import { device, type ViewportBand } from '../../platform/device';
 
+/**
+ * Below this height a window is "short": a phone on its side. Short windows get
+ * the phone's page bar and a single pane, whatever their width (DSK-261).
+ */
+export const SHORT_VIEWPORT_PX = 500;
+
 export interface BreakpointState {
   /** Coarse viewport width band (narrow < 640 ≤ medium < 1024 ≤ wide). */
   band: ViewportBand;
+  /** The window is under {@link SHORT_VIEWPORT_PX} tall. */
+  short: boolean;
   /** Primary input is touch / coarse pointer. */
   isTouch: boolean;
   /** Running as an installed standalone PWA (vs a browser tab). */
@@ -41,13 +49,14 @@ function isStandalone(): boolean {
 export function readBreakpointState(): BreakpointState {
   return {
     band: device.viewportBand(),
+    short: typeof window !== 'undefined' && window.innerHeight < SHORT_VIEWPORT_PX,
     isTouch: device.isTouch(),
     standalone: isStandalone(),
   };
 }
 
 function sameState(a: BreakpointState, b: BreakpointState): boolean {
-  return a.band === b.band && a.isTouch === b.isTouch && a.standalone === b.standalone;
+  return a.band === b.band && a.short === b.short && a.isTouch === b.isTouch && a.standalone === b.standalone;
 }
 
 /** Reactive viewport/capability classification. */

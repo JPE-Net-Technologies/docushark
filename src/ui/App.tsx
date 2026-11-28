@@ -12,6 +12,7 @@ import {
   isCanvasHidden,
   isFlyoutLayout,
   propertiesDockedVisible,
+  paneBand,
   resolveRegions,
 } from './layout/modes';
 import { useBreakpoint } from './layout/useBreakpoint';
@@ -19,6 +20,10 @@ import { useMobileAdaptation } from './layout/useMobileAdaptation';
 import { COMPACT_WIDTH_QUERY, useMediaQuery } from './layout/useMediaQuery';
 import { MobilePreviewGate } from './mobile/MobilePreviewGate';
 import { MobileSelection } from './mobile/MobileSelection';
+import { MobilePageBar } from './mobile/MobilePageBar';
+import { usePageBar } from './mobile/usePageBar';
+import { Maximize2 } from 'lucide-react';
+import { Icon } from './icons';
 import { FlyoutPanel } from './layout/FlyoutPanel';
 import { usePropertiesOnSelection } from './selectionBar/usePropertiesOnSelection';
 import { PanelChromeWrapper } from './layout/PanelChromeWrapper';
@@ -177,12 +182,15 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
     propertiesFollowSelection;
   const renderProperties = isPropertiesVisible || relaxedTransientProps;
 
-  const { band } = useBreakpoint();
+  // A short window lays its panes out as a narrow one does (DSK-261).
+  const band = paneBand(useBreakpoint());
   // Experimental mobile chrome (JP-332): inert until the user opts in on a small
   // touch screen. Slices hang their mobile overrides off `data-mobile` + this flag.
   const { mobileActive } = useMobileAdaptation();
   const compactWidth = useMediaQuery(COMPACT_WIDTH_QUERY);
   const regions = resolveRegions(activeMode, relaxedFocus, band);
+  // A phone (or a small window) in Relaxed: a page bar in place of the tab rows (DSK-261).
+  const pageBar = usePageBar();
   const isRelaxed = activeMode === 'relaxed';
   // The canvas wrapper is rendered once for every layout (so the engine never
   // remounts on a layout switch). In Relaxed it becomes a resizable secondary
@@ -504,6 +512,23 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
             onOpenSettings={handleOpenSettings}
             onOpenLayoutSettings={handleOpenLayoutSettings}
             onOpenDocuments={handleOpenDocuments}
+          />
+        )}
+        {appView === 'editor' && pageBar && (
+          <MobilePageBar
+            trailing={
+              regions.primary === 'document' ? (
+                <button
+                  type="button"
+                  className="mobile-page-bar-step"
+                  onClick={handleToggleFullscreen}
+                  title="Full screen"
+                  aria-label="Full screen"
+                >
+                  <Icon icon={Maximize2} size={18} />
+                </button>
+              ) : undefined
+            }
           />
         )}
         <main className="app-main" onPointerDownCapture={noteSurface} onFocusCapture={noteSurface}>

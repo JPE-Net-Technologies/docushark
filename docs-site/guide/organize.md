@@ -18,9 +18,11 @@ A document holds two kinds of pages: **writing pages** and **diagrams**. Each ki
 - **Rest the pointer** on a tab to see the page's full name, its length, and where it falls in the PDF.
 - **Reorder** writing pages by dragging their tabs; reorder diagrams, or any page, in the Navigator.
 
+**On a phone**, or in any small or short window in the Relaxed layout, a page bar takes the place of the tabs. Its arrows step through every page, writing pages first and then diagrams, and tapping the page's name opens **Pages**: find a page, add one (it asks whether you want a writing page or a diagram), reorder pages with their handles, or use any page's **⋯**. A writing page's colour shows beside its name there and in the page bar. Choosing a diagram opens the canvas, and choosing a writing page opens the text.
+
 Treat pages as the sections of one piece of work, ordered from overview to detail: "Overview", "Data model", "API flow". A PDF export prints the pages in order; see [Export and import](./export-import).
 
-**The Navigator** panel lists every page, writing pages and diagrams, in the order they export. Click a page to go to it, or drag pages to reorder them. Turn it on from the layout button's **Panels** section, or with **Toggle Navigator panel** in the command palette (`Ctrl+K`).
+**The Navigator** panel lists every page, writing pages and diagrams, in the order they export. Click a page to go to it, or drag pages to reorder them; a page's **⋯** also has **Move to…**, to reorder without dragging. Turn it on from the layout button's **Panels** section, or with **Toggle Navigator panel** in the command palette (`Ctrl+K`).
 
 ### Pages from Notion {#mirrored-pages}
 
@@ -53,7 +55,7 @@ A collection belongs to a place: this device, or a workspace. So a local documen
 
 **Undo** (`Ctrl+Z`) and **Redo** (`Ctrl+Shift+Z`) step through your recent changes, one action at a time. Each page keeps its own history, which starts afresh when you reload. In a shared document, undo takes back only your own changes, never someone else's.
 
-**Version history** covers documents in a workspace. DocuShark keeps versions for you: while a document is being edited, when the last person leaves it, and before anything that risks losing content. Open it from **Tools → Version history**, or from **Version history** on the document's card. Opening it saves a version of the document as it is now, so the list starts from the present. Versions are grouped by day; select one to see its pages with their shape and word counts, and how it differs from now. Then:
+**Version history** covers documents in a workspace that you can edit; someone who can only view a document doesn't see its earlier versions. DocuShark keeps versions for you: while a document is being edited, when the last person leaves it, and before anything that risks losing content. Open it from **Tools → Version history**, or from **Version history** on the document's card. Opening it saves a version of the document as it is now, so the list starts from the present. Versions are grouped by day; select one to see its pages with their shape and word counts, and how it differs from now. Then:
 
 - **Restore** brings the document back to that point as a new document. Anyone who has the original open keeps their working copy, and everyone else finds theirs in the Trash. DocuShark asks you to confirm first.
 - **Save to local** makes a local copy of that version and leaves the original alone. It's also the closest thing to a save point: there's no "save a named version" yet, and local documents have no version history.

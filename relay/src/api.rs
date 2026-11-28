@@ -1296,8 +1296,9 @@ async fn capture_recovery_handler(
 }
 
 /// `GET /api/docs/:id/recovery/:pointId` — a recovery point's content as a
-/// document JSON (JP-183), **without mutating live state**. Read-scoped exactly
-/// like `GET /api/docs/:id`. Backs the editor's "download to local".
+/// document JSON (JP-183), **without mutating live state**. Backs the editor's
+/// "download to local". Edit-scoped (DSK-268): an older version can hold text
+/// removed before a viewer was given access, so a viewer gets 403.
 async fn recovery_point_content_handler(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
@@ -1315,7 +1316,7 @@ async fn recovery_point_content_handler(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if let Err(e) = check_read_permission(
+    if let Err(e) = check_write_permission(
         state.doc_store(),
         &ws,
         &doc_id,
@@ -1341,7 +1342,7 @@ async fn recovery_point_content_handler(
 }
 
 /// `GET /api/docs/:id/recovery` — list a document's recovery points (JP-180),
-/// newest first. Read-scoped exactly like `GET /api/docs/:id`. The backups are
+/// newest first. Edit-scoped, like the content read (DSK-268). The backups are
 /// written by the relay's poison guard before a suspicious N→0 zeroing; this is
 /// what makes them addressable (and, via JP-183, restorable from the web UI).
 async fn list_recovery_handler(
@@ -1361,7 +1362,7 @@ async fn list_recovery_handler(
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
-    if let Err(e) = check_read_permission(
+    if let Err(e) = check_write_permission(
         state.doc_store(),
         &ws,
         &doc_id,

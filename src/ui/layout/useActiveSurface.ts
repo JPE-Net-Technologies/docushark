@@ -10,14 +10,14 @@ import type { SyntheticEvent } from 'react';
 import { useSessionStore } from '../../store/sessionStore';
 import { useBreakpoint } from './useBreakpoint';
 import { useActiveLayoutMode, useActivePanelState } from './useLayout';
-import { resolveActiveSurface, resolveRegions, surfacesOnScreen } from './modes';
+import { paneBand, resolveActiveSurface, resolveRegions, surfacesOnScreen } from './modes';
 import type { EditingSurface } from './types';
 
 export function useActiveSurface(): EditingSurface {
   const mode = useActiveLayoutMode();
   const focus = useSessionStore((s) => s.relaxedFocus);
   const last = useSessionStore((s) => s.lastSurface);
-  const { band } = useBreakpoint();
+  const band = paneBand(useBreakpoint());
   const documentVisible = useActivePanelState('document').visible;
 
   const onScreen = surfacesOnScreen(mode, focus, band, documentVisible);

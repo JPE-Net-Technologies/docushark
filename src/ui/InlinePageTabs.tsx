@@ -14,9 +14,7 @@ import { MoreHorizontal, Shapes } from 'lucide-react';
 import { Icon } from './icons';
 import { PageTabStrip, type PageTabStripItem } from './components/PageTabStrip';
 import { usePageStore } from '../store/pageStore';
-import { sharedDocOffline } from '../collaboration/sharedDocOffline';
-import { usePendingSyncPages } from '../store/pendingSyncPages';
-import { usePersistenceStore } from '../store/persistenceStore';
+import { addPage } from './pages/addPage';
 import { useActiveDocReadOnly } from '../store/documentRegistry';
 import { canDeletePage, requestPageDelete, usePendingDeleteIds } from '../store/pendingPageDeleteStore';
 import { useBreakpoint } from './layout/useBreakpoint';
@@ -35,7 +33,6 @@ export function InlinePageTabs() {
   const pages = usePageStore((state) => state.pages);
   const pageOrder = usePageStore((state) => state.pageOrder);
   const activePageId = usePageStore((state) => state.activePageId);
-  const createPage = usePageStore((state) => state.createPage);
   const renamePage = usePageStore((state) => state.renamePage);
   const duplicatePage = usePageStore((state) => state.duplicatePage);
   const setActivePage = usePageStore((state) => state.setActivePage);
@@ -87,13 +84,8 @@ export function InlinePageTabs() {
   // and handed to the relay (meta + shapes) by the reconnect handoff
   // (useCollaborationSync).
   const handleAddPage = useCallback(() => {
-    const newPageId = createPage();
-    if (sharedDocOffline()) {
-      const docId = usePersistenceStore.getState().currentDocumentId;
-      if (docId) usePendingSyncPages.getState().markPending(newPageId, docId);
-    }
-    setActivePage(newPageId);
-  }, [createPage, setActivePage]);
+    setActivePage(addPage('canvas'));
+  }, [setActivePage]);
 
   const startRename = useCallback(
     (pageId: string) => {

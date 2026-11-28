@@ -75,6 +75,14 @@
   z-index: 10200;
 }
 
+/* A sheet that stays open while you work in it (Pages, DSK-261): above the
+   Documents surface (9000) and the floating file viewer (9500), under toasts
+   (9999), dialogs (10050) and menus (10200). So the Rename dialog, a delete's
+   Undo and the menus it opens all come over it. */
+.mobile-sheet-layer--surface {
+  z-index: 9600;
+}
+
 .mobile-sheet-scrim {
   position: absolute;
   inset: 0;

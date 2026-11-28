@@ -18,7 +18,12 @@
  *   close button, Escape, or swiping the header down dismisses it. Clicks
  *   inside never reach the React tree it was opened from: a document card opens
  *   on click and renames on double-click, and a tap on its sheet must do
- *   neither.
+ *   neither. A bottom sheet that stays open while you work in it, such as
+ *   Pages, takes `layer="surface"`, so the dialogs, toasts and menus it opens
+ *   come over it.
+ *
+ * Sheets stack: Escape closes only the one opened last, and none while a
+ * dialog over them takes the key (DSK-261).
  *
  * Dismissal is always the caller's `onClose`.
  */
@@ -47,6 +52,45 @@ export interface MobileSheetProps {
   modal?: boolean;
   /** `full` only: where the sheet sits, when not over the whole viewport. */
   style?: CSSProperties | undefined;
+  /**
+   * `bottom` only. `menu` (the default) replaces a dropdown and closes before
+   * its action runs, so it sits on the dropdown layer. `surface` stays open
+   * while you work in it (Pages): it sits under dialogs, toasts and menus, so
+   * a Rename dialog or a delete's Undo opened from it shows over it.
+   */
+  layer?: 'menu' | 'surface' | undefined;
+}
+
+/** Open sheets, oldest first: Escape closes only the newest (DSK-261). */
+const openSheets: object[] = [];
+
+/**
+ * Escape closes this sheet when it's the newest open one, and leaves it alone
+ * when something over it (a dialog, a menu) has already taken the key.
+ */
+function useEscapeToClose(onClose: () => void): void {
+  const latest = useRef(onClose);
+  useEffect(() => {
+    latest.current = onClose;
+  });
+  // Registered once, so a parent's re-render (a new onClose) can't move this
+  // sheet to the top of the stack.
+  useEffect(() => {
+    const token = {};
+    openSheets.push(token);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (openSheets[openSheets.length - 1] !== token) return;
+      e.preventDefault();
+      latest.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      const at = openSheets.indexOf(token);
+      if (at >= 0) openSheets.splice(at, 1);
+    };
+  }, []);
 }
 
 /**
@@ -68,18 +112,20 @@ export function MobileSheet({
   onBack,
   modal = true,
   style,
+  layer = 'menu',
 }: MobileSheetProps) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useEscapeToClose(onClose);
 
   if (placement === 'bottom') {
     return (
-      <BottomSheet title={title} subtitle={subtitle} onBack={onBack} onClose={onClose} className={className}>
+      <BottomSheet
+        title={title}
+        subtitle={subtitle}
+        onBack={onBack}
+        onClose={onClose}
+        className={className}
+        layer={layer}
+      >
         {children}
       </BottomSheet>
     );
@@ -111,10 +157,11 @@ interface BottomSheetProps {
   onBack: (() => void) | undefined;
   onClose: () => void;
   className: string | undefined;
+  layer: 'menu' | 'surface';
   children: ReactNode;
 }
 
-function BottomSheet({ title, subtitle, onBack, onClose, className, children }: BottomSheetProps) {
+function BottomSheet({ title, subtitle, onBack, onClose, className, layer, children }: BottomSheetProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointerId: number; startY: number; startTime: number; dy: number } | null>(null);
 
@@ -163,7 +210,12 @@ function BottomSheet({ title, subtitle, onBack, onClose, className, children }: 
   const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
 
   return createPortal(
-    <div className="mobile-sheet-layer" onClick={stop} onDoubleClick={stop} onContextMenu={stop}>
+    <div
+      className={`mobile-sheet-layer${layer === 'surface' ? ' mobile-sheet-layer--surface' : ''}`}
+      onClick={stop}
+      onDoubleClick={stop}
+      onContextMenu={stop}
+    >
       <div className="mobile-sheet-scrim" onClick={onClose} aria-hidden="true" />
       <div
         ref={panelRef}

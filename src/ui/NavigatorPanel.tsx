@@ -42,7 +42,9 @@ import {
   MoreHorizontal,
   PanelLeftClose,
   PanelRightClose,
+  Plus,
   RefreshCw,
+  Search,
 } from 'lucide-react';
 import { Icon } from './icons';
 
@@ -60,12 +62,16 @@ import { refreshMirrorPage } from '../services/mirrorPageService';
 import { canDeletePage, requestPageDelete, usePendingDeleteIds } from '../store/pendingPageDeleteStore';
 import { IngestSubpagesDialog } from './integrations/IngestSubpagesDialog';
 import { ProviderIcon } from './integrations/ProviderIcon';
-import { ReorderableList } from './properties/ReorderableList';
-import { DropdownMenu, menuAction, MENU_SEPARATOR, type DropdownMenuEntry } from './components/DropdownMenu';
+import { ReorderableList, type ReorderHandleProps } from './properties/ReorderableList';
+import { DropdownMenu, menuAction, type DropdownMenuEntry } from './components/DropdownMenu';
 import { promptDialog } from './confirm/confirmStore';
 import { useActivePanelState, useLayoutActions } from './layout/useLayout';
-import { pageLabel } from './pages/pageLabel';
-import { mirrorPageMenuEntries } from './pages/PageMenu';
+import { useActiveDocReadOnly } from '../store/documentRegistry';
+import { addPage } from './pages/addPage';
+import { openPage } from './pages/openPage';
+import { pageLabel, type PageKind } from './pages/pageLabel';
+import { PageKindIcon } from './pages/PageKindIcon';
+import { mirrorPageMenuEntries, pageMenuEntries, type PageMoveOptions } from './pages/PageMenu';
 import { useProsePageHeadings } from './pages/useProsePageHeadings';
 import './NavigatorPanel.css';
 
@@ -89,7 +95,18 @@ const REFRESH_DELAY_MS = 350;
 
 /** Which list a right-clicked row belongs to — the two sections have different
  *  stores and therefore different action sets. */
-type RowKind = 'prose' | 'canvas';
+type RowKind = PageKind;
+
+export interface NavigatorPanelProps {
+  /**
+   * `panel` (default): the docked or flyout Navigator. `sheet`: the phone's
+   * Pages sheet (DSK-261), which adds a search, "+ Page", and opens a page in
+   * the view it needs, then closes.
+   */
+  variant?: 'panel' | 'sheet';
+  /** Sheet: a page was chosen, so the sheet can close. */
+  onPick?: () => void;
+}
 
 interface RowMenuTarget {
   kind: RowKind;
@@ -98,8 +115,10 @@ interface RowMenuTarget {
   y: number;
 }
 
-export function NavigatorPanel() {
-  const { pages, pageOrder, activePageId, setActivePage, movePages, renamePage } = useRichTextPagesStore();
+export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProps = {}) {
+  const { pages, pageOrder, activePageId, setActivePage, movePages, renamePage, setPageColor } = useRichTextPagesStore();
+  const readOnly = useActiveDocReadOnly();
+  const asSheet = variant === 'sheet';
   const canvasPages = usePageStore((s) => s.pages);
   const canvasOrder = usePageStore((s) => s.pageOrder);
   const canvasActiveId = usePageStore((s) => s.activePageId);
@@ -131,6 +150,9 @@ export function NavigatorPanel() {
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set<string>());
   const [rowMenu, setRowMenu] = useState<RowMenuTarget | null>(null);
+  // The sheet's search, and its "+ Page" asking which kind (DSK-261).
+  const [query, setQuery] = useState('');
+  const [adding, setAdding] = useState(false);
 
   const familyIndex = useMemo(() => buildMirrorFamilyIndex(pages, proseOrder), [pages, proseOrder]);
   const topLevel = useMemo(
@@ -276,66 +298,103 @@ export function NavigatorPanel() {
       if (value && value !== shown) apply(value);
     });
 
-  /** One menu description per prose row, shared by the kebab and the
-   *  right-click menu so the two can never drift. */
+  /** Choosing a page: in the sheet it opens in the view it needs and the sheet
+   *  closes (DSK-261); in the panel it opens as before. */
+  const open = (kind: RowKind, pageId: string) => {
+    if (asSheet) {
+      openPage(kind, pageId);
+      onPick?.();
+    } else if (kind === 'prose') setActivePage(pageId);
+    else setCanvasActive(pageId);
+  };
+
+  /** Reorder diagrams. reorderPages replaces the whole order, so build it from
+   *  the whole order: a page waiting out a delete's Undo is hidden here but
+   *  must stay in it (DSK-260). */
+  const reorderDiagram = (from: number, to: number) => {
+    const moved = visibleCanvasOrder[from];
+    if (moved === undefined) return;
+    const before = visibleCanvasOrder.filter((_, i) => i !== from)[to];
+    const next = canvasOrder.filter((id) => id !== moved);
+    next.splice(before === undefined ? next.length : next.indexOf(before), 0, moved);
+    reorderCanvas(next);
+  };
+
+  /** Move to…: after another top-level page (a family moves whole), or to the
+   *  start. A subpage stays with its page, so it has no Move to…. */
+  const proseMove = (pageId: string): PageMoveOptions | undefined => {
+    const from = topLevel.indexOf(pageId);
+    if (from < 0) return undefined;
+    const others = topLevel.filter((id) => id !== pageId);
+    return {
+      targets: others.map((id) => ({ id, label: proseLabel(id) })),
+      currentAfter: topLevel[from - 1] ?? null,
+      onMove: (afterId) => handleTopLevelReorder(from, afterId === null ? 0 : others.indexOf(afterId) + 1),
+    };
+  };
+
+  const canvasMove = (pageId: string): PageMoveOptions | undefined => {
+    const from = visibleCanvasOrder.indexOf(pageId);
+    if (from < 0) return undefined;
+    const others = visibleCanvasOrder.filter((id) => id !== pageId);
+    return {
+      targets: others.map((id) => ({ id, label: canvasLabel(id) })),
+      currentAfter: visibleCanvasOrder[from - 1] ?? null,
+      onMove: (afterId) => reorderDiagram(from, afterId === null ? 0 : others.indexOf(afterId) + 1),
+    };
+  };
+
+  /** One menu per prose row, built as the tabs build theirs (DSK-261), and
+   *  shared by the kebab and the right-click menu so the two can never drift.
+   *  A mirrored page follows its source: no rename or color. A view-only
+   *  document offers Open alone. */
   const proseMenuEntries = (pageId: string): DropdownMenuEntry[] => {
     const page = pages[pageId];
     if (!page) return [];
     const hasChildren = (familyIndex.childrenOf.get(pageId) ?? []).length > 0;
-    const entries: DropdownMenuEntry[] = [
-      menuAction({ id: 'open', label: 'Open', onSelect: () => setActivePage(pageId) }),
-      menuAction({
-        id: 'rename',
-        label: 'Rename…',
-        onSelect: () => renameFrom(proseLabel(pageId), (name) => renamePage(pageId, name)),
-      }),
-    ];
-    if (hasChildren) {
-      entries.push(
-        menuAction({
-          id: 'collapse',
-          label: collapsedIds.has(pageId) ? 'Expand subpages' : 'Collapse subpages',
-          onSelect: () => toggleCollapsed(pageId),
-        }),
-      );
-    }
-    const mirror = mirrorMenuEntries(pageId);
-    if (mirror.length > 0) entries.push(MENU_SEPARATOR, ...mirror);
-    entries.push(
-      MENU_SEPARATOR,
-      menuAction({
-        id: 'delete',
-        label: 'Delete page',
-        danger: true,
-        // The last page of a kind can't go; say so instead of silently refusing.
-        disabled: !canDeletePage('prose', pageId),
-        // Undo for ten seconds, in place of a confirmation (DSK-260).
-        onSelect: () => requestPageDelete('prose', pageId, proseLabel(pageId)),
-      }),
-    );
-    return entries;
+    const ownName = !readOnly && !page.mirror;
+    return pageMenuEntries({
+      onOpen: () => open('prose', pageId),
+      onRename: ownName ? () => renameFrom(proseLabel(pageId), (name) => renamePage(pageId, name)) : undefined,
+      renameInDialog: true,
+      color: ownName ? { current: page.color, onPick: (color) => setPageColor(pageId, color) } : undefined,
+      move: readOnly ? undefined : proseMove(pageId),
+      extra: hasChildren
+        ? [
+            menuAction({
+              id: 'collapse',
+              label: collapsedIds.has(pageId) ? 'Expand subpages' : 'Collapse subpages',
+              onSelect: () => toggleCollapsed(pageId),
+            }),
+          ]
+        : undefined,
+      mirror: readOnly ? undefined : mirrorMenuEntries(pageId),
+      // Undo for ten seconds, in place of a confirmation (DSK-260); the last
+      // page of a kind can't go, and the menu says so.
+      onDelete: readOnly ? undefined : () => requestPageDelete('prose', pageId, proseLabel(pageId)),
+      canDelete: canDeletePage('prose', pageId),
+    });
   };
 
   const canvasMenuEntries = (pageId: string): DropdownMenuEntry[] => {
-    const page = canvasPages[pageId];
-    if (!page) return [];
-    return [
-      menuAction({ id: 'open', label: 'Open', onSelect: () => setCanvasActive(pageId) }),
-      menuAction({
-        id: 'rename',
-        label: 'Rename…',
-        onSelect: () => renameFrom(canvasLabel(pageId), (name) => renameCanvasPage(pageId, name)),
-      }),
-      menuAction({ id: 'duplicate', label: 'Duplicate', onSelect: () => void duplicateCanvasPage(pageId) }),
-      MENU_SEPARATOR,
-      menuAction({
-        id: 'delete',
-        label: 'Delete page',
-        danger: true,
-        disabled: !canDeletePage('canvas', pageId),
-        onSelect: () => requestPageDelete('canvas', pageId, canvasLabel(pageId)),
-      }),
-    ];
+    if (!canvasPages[pageId]) return [];
+    return pageMenuEntries({
+      onOpen: () => open('canvas', pageId),
+      onRename: readOnly
+        ? undefined
+        : () => renameFrom(canvasLabel(pageId), (name) => renameCanvasPage(pageId, name)),
+      renameInDialog: true,
+      // The copy opens, as it does from a tab.
+      onDuplicate: readOnly
+        ? undefined
+        : () => {
+            const copy = duplicateCanvasPage(pageId);
+            if (copy) open('canvas', copy);
+          },
+      move: readOnly ? undefined : canvasMove(pageId),
+      onDelete: readOnly ? undefined : () => requestPageDelete('canvas', pageId, canvasLabel(pageId)),
+      canDelete: canDeletePage('canvas', pageId),
+    });
   };
 
   const openRowMenu = (kind: RowKind, pageId: string, e: React.MouseEvent) => {
@@ -399,12 +458,17 @@ export function NavigatorPanel() {
         <button
           type="button"
           className="navigator-row-main"
-          onClick={() => setActivePage(pageId)}
+          onClick={() => open('prose', pageId)}
           // Without this the name and the staleness badge run together into
           // "Concepts8d" for a screen reader.
           aria-label={m ? `${proseLabel(pageId)}, synced ${syncedShort(m.syncedAt)} ago` : proseLabel(pageId)}
         >
           {showGlyph && m && <ProviderIcon provider={m.provider} size={13} />}
+          {/* A page's color, as its tab shows it: on a phone this list and the
+              page bar are the only places it shows (DSK-261). */}
+          {!m && page.color && (
+            <span className="navigator-row-color" style={{ background: page.color }} aria-hidden="true" />
+          )}
           <span className="navigator-row-name">{proseLabel(pageId)}</span>
           {m && (
             <span
@@ -429,114 +493,195 @@ export function NavigatorPanel() {
 
   const dockedRight = navigatorState.dock === 'right';
 
+  /** A row's drag handle; a view-only document gets none. */
+  const dragHandle = (handleProps: ReorderHandleProps) =>
+    readOnly ? (
+      <span className="navigator-drag-handle navigator-drag-handle--none" aria-hidden="true" />
+    ) : (
+      <span className="navigator-drag-handle" {...handleProps}>
+        <Icon icon={GripVertical} size={13} />
+      </span>
+    );
+
+  // The sheet's search: every page whose name matches, writing then diagrams.
+  const q = query.trim().toLowerCase();
+  const matches =
+    asSheet && q
+      ? [
+          ...proseOrder.map((id) => ({ kind: 'prose' as const, id, label: proseLabel(id) })),
+          ...visibleCanvasOrder.map((id) => ({ kind: 'canvas' as const, id, label: canvasLabel(id) })),
+        ].filter((m) => m.label.toLowerCase().includes(q))
+      : null;
+
+  const addAndOpen = (kind: RowKind) => {
+    setAdding(false);
+    open(kind, addPage(kind));
+  };
+
   return (
-    <div className="navigator-panel" aria-label="Navigator">
-      <div className="navigator-section-head">
-        <h3>Pages</h3>
-        <div className="navigator-head-actions">
-          {docProviders.map((p) => (
-            <button
-              key={p}
-              type="button"
-              className="navigator-head-btn"
-              disabled={refreshingAll}
-              title={`Refresh every ${providerLabel(hub, p)} page from its source`}
-              onClick={() => void handleRefreshAll(p)}
-            >
-              <Icon icon={RefreshCw} size={13} />
-              {providerLabel(hub, p)}
-            </button>
-          ))}
-          {familyIndex.parentOf.size > 0 && (
-            <button
-              type="button"
-              className="navigator-head-btn"
-              title="Reorder pages to read depth-first, matching the subpage structure"
-              onClick={handleOrderToStructure}
-            >
-              <Icon icon={ArrowDownWideNarrow} size={13} />
-              Match structure
-            </button>
-          )}
-          <button
-            type="button"
-            className="navigator-collapse-btn"
-            onClick={() => setPanelVisible('navigator', false)}
-            title="Hide the Navigator — reopen it from the layout menu in the toolbar"
-            aria-label="Hide Navigator panel"
-          >
-            <Icon icon={dockedRight ? PanelRightClose : PanelLeftClose} size={14} />
-          </button>
-        </div>
-      </div>
+    <div
+      className={`navigator-panel${asSheet ? ' navigator-panel--sheet' : ''}`}
+      aria-label={asSheet ? undefined : 'Navigator'}
+    >
+      {asSheet && (
+        <label className="navigator-search">
+          <Icon icon={Search} size={14} />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Find a page"
+            aria-label="Find a page"
+            autoComplete="off"
+          />
+        </label>
+      )}
 
-      <ReorderableList
-        items={topLevel}
-        getKey={(id) => id}
-        onReorder={handleTopLevelReorder}
-        listClassName="navigator-list"
-        rowClassName="navigator-block"
-        renderItem={(id, _index, handleProps) => (
-          <div className="navigator-block-inner">
-            <span className="navigator-drag-handle" {...handleProps}>
-              <Icon icon={GripVertical} size={13} />
-            </span>
-            <div className="navigator-block-rows">
-              {proseRow(id, 0)}
-              {visibleDescendants(id).map(({ pageId, depth }) => proseRow(pageId, depth))}
-            </div>
+      {matches ? (
+        <div className="navigator-matches">
+          <div className="navigator-section-head">
+            <h3>{matches.length > 0 ? 'Matches' : 'No page matches'}</h3>
           </div>
-        )}
-      />
-
-      <div className="navigator-section-head">
-        <h3>Diagrams</h3>
-      </div>
-      <ReorderableList
-        items={visibleCanvasOrder}
-        getKey={(id) => id}
-        onReorder={(from, to) => {
-          // reorderPages replaces the whole order, so build it from the whole
-          // order: a page waiting out a delete's Undo is hidden here but must
-          // stay in it (DSK-260).
-          const moved = visibleCanvasOrder[from];
-          if (moved === undefined) return;
-          const before = visibleCanvasOrder.filter((_, i) => i !== from)[to];
-          const next = canvasOrder.filter((id) => id !== moved);
-          next.splice(before === undefined ? next.length : next.indexOf(before), 0, moved);
-          reorderCanvas(next);
-        }}
-        listClassName="navigator-list"
-        rowClassName="navigator-block"
-        renderItem={(id, _index, handleProps) => (
-          <div className="navigator-block-inner">
-            <span className="navigator-drag-handle" {...handleProps}>
-              <Icon icon={GripVertical} size={13} />
-            </span>
+          {matches.map((m) => (
             <div
-              className={`navigator-row ${canvasActiveId === id ? 'active' : ''}`}
-              onContextMenu={(e) => openRowMenu('canvas', id, e)}
+              key={`${m.kind}-${m.id}`}
+              className={`navigator-row ${(m.kind === 'prose' ? activePageId : canvasActiveId) === m.id ? 'active' : ''}`}
             >
-              <span className="navigator-twisty-spacer" style={{ width: INDENT_PX }} aria-hidden="true" />
               <button
                 type="button"
                 className="navigator-row-main"
-                onClick={() => setCanvasActive(id)}
-                aria-label={canvasLabel(id)}
+                onClick={() => open(m.kind, m.id)}
+                aria-label={`${m.label}, ${m.kind === 'prose' ? 'writing page' : 'diagram'}`}
               >
-                <span className="navigator-row-name">{canvasLabel(id)}</span>
+                <PageKindIcon kind={m.kind} />
+                <span className="navigator-row-name">{m.label}</span>
               </button>
-              <DropdownMenu
-                trigger={<Icon icon={MoreHorizontal} size={14} />}
-                triggerTitle={`Actions for ${canvasLabel(id)}`}
-                triggerClassName="navigator-row-menu"
-                sheetTitle={canvasLabel(id)}
-                entries={canvasMenuEntries(id)}
-              />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <>
+          <div className="navigator-section-head">
+            <h3>Writing</h3>
+            <div className="navigator-head-actions">
+              {docProviders.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  className="navigator-head-btn"
+                  disabled={refreshingAll}
+                  title={`Refresh every ${providerLabel(hub, p)} page from its source`}
+                  onClick={() => void handleRefreshAll(p)}
+                >
+                  <Icon icon={RefreshCw} size={13} />
+                  {providerLabel(hub, p)}
+                </button>
+              ))}
+              {familyIndex.parentOf.size > 0 && !readOnly && (
+                <button
+                  type="button"
+                  className="navigator-head-btn"
+                  title="Reorder pages to read depth-first, matching the subpage structure"
+                  onClick={handleOrderToStructure}
+                >
+                  <Icon icon={ArrowDownWideNarrow} size={13} />
+                  Match structure
+                </button>
+              )}
+              {!asSheet && (
+                <button
+                  type="button"
+                  className="navigator-collapse-btn"
+                  onClick={() => setPanelVisible('navigator', false)}
+                  title="Hide the Navigator — reopen it from the layout menu in the toolbar"
+                  aria-label="Hide Navigator panel"
+                >
+                  <Icon icon={dockedRight ? PanelRightClose : PanelLeftClose} size={14} />
+                </button>
+              )}
             </div>
           </div>
-        )}
-      />
+
+          <ReorderableList
+            items={topLevel}
+            getKey={(id) => id}
+            onReorder={handleTopLevelReorder}
+            listClassName="navigator-list"
+            rowClassName="navigator-block"
+            renderItem={(id, _index, handleProps) => (
+              <div className="navigator-block-inner">
+                {dragHandle(handleProps)}
+                <div className="navigator-block-rows">
+                  {proseRow(id, 0)}
+                  {visibleDescendants(id).map(({ pageId, depth }) => proseRow(pageId, depth))}
+                </div>
+              </div>
+            )}
+          />
+
+          <div className="navigator-section-head">
+            <h3>Diagrams</h3>
+          </div>
+          <ReorderableList
+            items={visibleCanvasOrder}
+            getKey={(id) => id}
+            onReorder={reorderDiagram}
+            listClassName="navigator-list"
+            rowClassName="navigator-block"
+            renderItem={(id, _index, handleProps) => (
+              <div className="navigator-block-inner">
+                {dragHandle(handleProps)}
+                <div
+                  className={`navigator-row ${canvasActiveId === id ? 'active' : ''}`}
+                  onContextMenu={(e) => openRowMenu('canvas', id, e)}
+                >
+                  <span className="navigator-twisty-spacer" style={{ width: INDENT_PX }} aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="navigator-row-main"
+                    onClick={() => open('canvas', id)}
+                    aria-label={canvasLabel(id)}
+                  >
+                    <span className="navigator-row-name">{canvasLabel(id)}</span>
+                  </button>
+                  <DropdownMenu
+                    trigger={<Icon icon={MoreHorizontal} size={14} />}
+                    triggerTitle={`Actions for ${canvasLabel(id)}`}
+                    triggerClassName="navigator-row-menu"
+                    sheetTitle={canvasLabel(id)}
+                    entries={canvasMenuEntries(id)}
+                  />
+                </div>
+              </div>
+            )}
+          />
+        </>
+      )}
+
+      {asSheet && !readOnly && (
+        <div className="navigator-sheet-foot">
+          {adding ? (
+            <>
+              <button type="button" className="navigator-add" onClick={() => addAndOpen('prose')}>
+                <PageKindIcon kind="prose" size={16} />
+                Writing page
+              </button>
+              <button type="button" className="navigator-add" onClick={() => addAndOpen('canvas')}>
+                <PageKindIcon kind="canvas" size={16} />
+                Diagram
+              </button>
+              <button type="button" className="navigator-add navigator-add--cancel" onClick={() => setAdding(false)}>
+                Cancel
+              </button>
+            </>
+          ) : (
+            <button type="button" className="navigator-add" onClick={() => setAdding(true)} aria-label="Add a page">
+              <Icon icon={Plus} size={16} />
+              Page
+            </button>
+          )}
+        </div>
+      )}
 
       {/* One controlled, trigger-less menu serves every right-click in the
           panel — the entries come from the same builders the kebabs use. */}

@@ -1,0 +1,129 @@
+/* The page bar (DSK-261): in place of the tab rows, so it costs no extra room. */
+.mobile-page-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 44px;
+  padding: 0 4px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  flex: none;
+}
+
+.mobile-page-bar-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.mobile-page-bar-step:disabled {
+  color: var(--text-muted);
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* The name is the way to every page, so it looks like a button: an outline
+   drawn inside the bar's 44px row, which stays the tap target. */
+.mobile-page-bar-page {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--font-size-md);
+  cursor: pointer;
+}
+
+.mobile-page-bar-page::before {
+  content: '';
+  position: absolute;
+  inset: 5px 2px;
+  z-index: -1;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+}
+
+/* Hover only where there is one: on touch, a tapped button would keep it. */
+@media (hover: hover) {
+  .mobile-page-bar-step:not(:disabled):hover {
+    background: var(--bg-hover);
+  }
+
+  .mobile-page-bar-page:hover::before {
+    background: var(--bg-hover);
+  }
+}
+
+.mobile-page-bar-page:active::before {
+  background: var(--bg-active);
+}
+
+.mobile-page-bar-chevron {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+/* A writing page's color, in place of its icon (as on its tab). */
+.mobile-page-bar-color {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.mobile-page-bar-step:focus-visible,
+.mobile-page-bar-page:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+/* The name gives way first; the parent before it, then the place. */
+.mobile-page-bar-parent,
+.mobile-page-bar-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mobile-page-bar-parent {
+  flex: 0 3 auto;
+  color: var(--text-secondary);
+}
+
+.mobile-page-bar-name {
+  flex: 0 1 auto;
+  font-weight: var(--font-weight-medium);
+}
+
+.mobile-page-bar-where {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.mobile-page-bar .page-tab-kind-icon {
+  flex: none;
+  color: var(--text-secondary);
+}
