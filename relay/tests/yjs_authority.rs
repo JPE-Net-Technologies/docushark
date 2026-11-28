@@ -797,7 +797,7 @@ async fn snapshot_skips_when_active_page_diverged() {
 /// post-`start()`. Returns the server handle + its `http://host:port` base.
 async fn enable_mcp(relay: &Relay) -> (Arc<McpServer>, String) {
     let on_doc_changed: Arc<docushark_relay::mcp::DocChangedSink> = Arc::new(|_, _| {});
-    let on_doc_deleted: Arc<docushark_relay::mcp::DocDeletedSink> = Arc::new(|_, _| {});
+    let on_doc_deleted: Arc<docushark_relay::mcp::DocDeletedSink> = Arc::new(|_, _, _| {});
     let panic_counter = relay.server.panic_counter_handle();
     let rate_limit_rejections = relay.server.rate_limit_rejections_handle();
     let write_limiter = relay.server.build_write_limiter().await;
@@ -2048,7 +2048,8 @@ async fn restore_recovery_point_creates_new_doc_and_tombstones_source() {
         "restored doc should carry the recovered shape: {new_doc}"
     );
 
-    // The source id is gone and tombstoned (re-create → 410).
+    // The source id is gone and tombstoned: a read answers 410, as a
+    // re-create does (DSK-269: "deleted", which 404 can't say).
     let src_status = reqwest::Client::new()
         .get(format!("{}/api/docs/doc-rec", relay.http))
         .bearer_auth(&token)
@@ -2056,7 +2057,7 @@ async fn restore_recovery_point_creates_new_doc_and_tombstones_source() {
         .await
         .expect("get src")
         .status();
-    assert_eq!(src_status.as_u16(), 404, "source doc should be deleted");
+    assert_eq!(src_status.as_u16(), 410, "source doc should be deleted");
 
     let recreate = put_doc_status(
         &relay.http,

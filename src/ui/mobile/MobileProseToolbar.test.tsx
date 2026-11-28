@@ -121,4 +121,13 @@ describe('MobileProseToolbar (DSK-197)', () => {
     expect(bar().queryByRole('button', { name: 'Bold' })).toBeNull();
     expect(screen.getByRole('region', { name: 'Formatting' })).toBeTruthy();
   });
+
+  it('shows every formatting group in Format, with no "…" to fold them behind (DSK-275)', () => {
+    mount('<p>Hello</p>');
+    fireEvent.click(screen.getByRole('button', { name: 'More formatting' }));
+    const panel = screen.getByRole('region', { name: 'Formatting' });
+    expect(panel.querySelector('.document-editor-toolbar--wrap')).not.toBeNull();
+    expect(within(panel).queryByRole('button', { name: /^More tools/ })).toBeNull();
+    expect(within(panel).getByRole('button', { name: 'Align center' })).toBeTruthy();
+  });
 });

@@ -89,11 +89,14 @@ export function hiddenActiveIn(strip: HTMLElement): boolean {
  * @param stripRef The element holding the tab panels, clipped to one row.
  * @param toolbarRef The whole ribbon: presses inside it never close the rows.
  * @param tabKey The active tab: a new tab is measured afresh and starts closed.
+ * @param enabled False where the ribbon shows every row in the flow (the
+ *   phone's Format panel, DSK-275): nothing folds, so nothing is measured.
  */
 export function useRibbonOverflow(
   stripRef: RefObject<HTMLElement>,
   toolbarRef: RefObject<HTMLElement>,
   tabKey: unknown,
+  enabled = true,
 ) {
   const [overflowing, setOverflowing] = useState(false);
   const [hiddenActive, setHiddenActive] = useState(false);
@@ -105,7 +108,10 @@ export function useRibbonOverflow(
   // height, which changes when its groups wrap differently.
   useEffect(() => {
     const strip = stripRef.current;
-    if (!strip) return undefined;
+    if (!strip || !enabled) {
+      setOverflowing(false);
+      return undefined;
+    }
     const measure = () => {
       setOverflowing(markFoldedGroups(strip));
       setHiddenActive(hiddenActiveIn(strip));
@@ -115,7 +121,7 @@ export function useRibbonOverflow(
     observer.observe(strip);
     for (const panel of Array.from(strip.children)) observer.observe(panel);
     return () => observer.disconnect();
-  }, [stripRef, tabKey]);
+  }, [stripRef, tabKey, enabled]);
 
   // Which controls are active changes with the selection, not the size: re-read
   // it after each render of the ribbon. Classes only, no layout, so it costs

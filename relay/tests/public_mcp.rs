@@ -41,7 +41,7 @@ async fn public_mcp_rides_main_listener_and_requires_jwt() {
         Arc::new(move |ws: &WorkspaceId, _doc| {
             routed_sink.lock().unwrap().push(ws.as_str().to_string());
         });
-    let on_doc_deleted: Arc<docushark_relay::mcp::DocDeletedSink> = Arc::new(|_, _| {});
+    let on_doc_deleted: Arc<docushark_relay::mcp::DocDeletedSink> = Arc::new(|_, _, _| {});
     let mount = PublicMount::new(tmp.path().to_path_buf(), on_doc_changed, on_doc_deleted, None, 300)
         .expect("mount");
     let static_token = mount.token();

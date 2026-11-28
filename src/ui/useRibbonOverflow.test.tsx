@@ -15,6 +15,7 @@ function Ribbon({
   tab = 'home',
   thirdGroup = false,
   activeButton = null,
+  enabled = true,
 }: {
   secondRowTop?: number;
   tab?: string;
@@ -22,10 +23,12 @@ function Ribbon({
   thirdGroup?: boolean;
   /** Which button shows as active, as a toolbar button applying to the selection does. */
   activeButton?: 'Bold' | 'Align' | null;
+  /** False for the wrap layout, which shows every row (DSK-275). */
+  enabled?: boolean;
 }) {
   const toolbarRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
-  const overflow = useRibbonOverflow(stripRef, toolbarRef, tab);
+  const overflow = useRibbonOverflow(stripRef, toolbarRef, tab, enabled);
   return (
     <>
       <div ref={toolbarRef}>
@@ -195,6 +198,14 @@ describe('useRibbonOverflow (DSK-200)', () => {
     const { rerender } = renderRibbon();
     fireEvent.click(more());
     rerender(<Ribbon tab="insert" />);
+    expect(isOpen()).toBe(false);
+  });
+
+  it('folds nothing where every row shows, as in the phone\'s Format panel (DSK-275)', () => {
+    renderRibbon({ enabled: false });
+    expect(more().hasAttribute('data-shown')).toBe(false);
+    expect(screen.getByTestId('align-group').hasAttribute('data-folded')).toBe(false);
+    act(() => screen.getByText('Align').focus());
     expect(isOpen()).toBe(false);
   });
 });

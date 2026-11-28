@@ -96,6 +96,10 @@ paths:
                 $ref: '#/components/schemas/Document'
         '404':
           description: Not found, or not visible to the caller.
+        '410':
+          description: |
+            The document was deleted (DSK-269). Unlike 404, this is definite:
+            a client may move its copy to Trash.
     put:
       tags: [docs]
       summary: Save (create or replace) a document
