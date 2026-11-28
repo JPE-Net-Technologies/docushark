@@ -464,6 +464,11 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
           aria-label={m ? `${proseLabel(pageId)}, synced ${syncedShort(m.syncedAt)} ago` : proseLabel(pageId)}
         >
           {showGlyph && m && <ProviderIcon provider={m.provider} size={13} />}
+          {/* A page's color, as its tab shows it: on a phone this list and the
+              page bar are the only places it shows (DSK-261). */}
+          {!m && page.color && (
+            <span className="navigator-row-color" style={{ background: page.color }} aria-hidden="true" />
+          )}
           <span className="navigator-row-name">{proseLabel(pageId)}</span>
           {m && (
             <span

@@ -236,6 +236,13 @@
   flex: none;
 }
 
+/* A page's color, as its tab shows it (DSK-261). */
+.navigator-row-color {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
 .navigator-row-name {
   flex: 1 1 auto;
   /* min-width:0 is what actually lets a flex child ellipsize instead of

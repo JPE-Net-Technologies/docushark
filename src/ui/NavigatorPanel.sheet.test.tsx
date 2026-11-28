@@ -104,4 +104,17 @@ describe('the Pages sheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Actions for Two' }));
     expect(menuItems()).toEqual(['Open']);
   });
+
+  it("shows a page's color in its row once it's chosen, as its tab does", () => {
+    render(<NavigatorPanel variant="sheet" />);
+    const row = () => screen.getByRole('button', { name: 'Page 2' });
+    expect(row().querySelector('.navigator-row-color')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Page 2' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Color/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Red' }));
+    expect(useRichTextPagesStore.getState().pages['p2']?.color).toBe('#ef4444');
+    const dot = row().querySelector('.navigator-row-color') as HTMLElement | null;
+    expect(dot?.style.background).toBe('rgb(239, 68, 68)');
+  });
 });
+
