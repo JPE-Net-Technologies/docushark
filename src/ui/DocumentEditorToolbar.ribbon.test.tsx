@@ -190,3 +190,16 @@ describe('the ribbon (DSK-200, DSK-27)', () => {
     expect(buttons[buttons.length - 1]!.getAttribute('aria-label')).toBe('Find and replace');
   });
 });
+
+describe('the wrap layout (DSK-275)', () => {
+  it('keeps every control in the flow, with no More tools, where the desktop folds them', () => {
+    render(<DocumentEditorToolbar layout="wrap" />);
+    expect(screen.queryByRole('button', { name: /^More tools/ })).toBeNull();
+    expect(document.querySelector('.document-editor-toolbar--wrap')).not.toBeNull();
+    cleanup();
+    render(<DocumentEditorToolbar />);
+    expect(screen.getByRole('button', { name: /^More tools/ })).toBeTruthy();
+    expect(document.querySelector('.document-editor-toolbar--wrap')).toBeNull();
+  });
+});
+

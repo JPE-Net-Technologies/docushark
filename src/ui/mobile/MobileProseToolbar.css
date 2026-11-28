@@ -15,11 +15,14 @@
 }
 
 /* The full ribbon, hosted inline above the slim bar — bounded so it never eats
-   the whole writing area; scrolls if the ribbon is taller. */
+   the whole writing area; scrolls if the ribbon is taller. The bound is a share
+   of the height you can see: the keyboard covers the rest (DSK-275). */
 .mpt-panel {
   flex: 0 1 auto;
-  max-height: 42vh;
+  max-height: calc((100vh - var(--mpt-keyboard-inset, 0px)) * 0.42);
+  max-height: calc((100dvh - var(--mpt-keyboard-inset, 0px)) * 0.42);
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   border-bottom: 1px solid var(--border-color);
 }
 .mpt-panel .document-editor-toolbar {

@@ -34,7 +34,7 @@
  * mounted when collapsed (no duplicate shortcut listeners).
  */
 
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
 import type { Editor } from '@tiptap/core';
 import type { LucideIcon } from 'lucide-react';
 import {
@@ -72,6 +72,7 @@ import { IMAGE_FILE_ACCEPT } from '../proseImageUpload';
 import { SpellcheckService } from '../../services/SpellcheckService';
 import { useActiveDocReadOnly } from '../../store/documentRegistry';
 import { useActivePageMirror, useRichTextPagesStore } from '../../store/richTextPagesStore';
+import { useKeyboardInset } from './useKeyboardInset';
 import './MobileProseToolbar.css';
 
 /**
@@ -238,6 +239,9 @@ export function MobileProseToolbar() {
   const activePageId = useRichTextPagesStore((s) => s.activePageId);
   const [, force] = useState({});
   const [showFormat, setShowFormat] = useState(false);
+  // The Format panel's limit is a share of what you can see above the
+  // keyboard, which on Android shrinks only the visual viewport (DSK-275).
+  const keyboardInset = useKeyboardInset();
   const [showLink, setShowLink] = useState(false);
   // The underlined word whose suggestions were hidden ("from:word"), if any.
   const [hiddenSpelling, setHiddenSpelling] = useState<string | null>(null);
@@ -298,10 +302,16 @@ export function MobileProseToolbar() {
   const mode = image ? 'image' : spelling ? 'spelling' : 'format';
 
   return (
-    <div className="mobile-prose-toolbar" onMouseDown={keepEditorFocus}>
+    <div
+      className="mobile-prose-toolbar"
+      onMouseDown={keepEditorFocus}
+      style={{ '--mpt-keyboard-inset': `${keyboardInset}px` } as CSSProperties}
+    >
       {showFormat && (
         <div className="mpt-panel" role="region" aria-label="Formatting">
-          <DocumentEditorToolbar />
+          {/* Every group on its own rows, in the panel's scroll: one clipped
+              row with "…" left most of them out of reach here (DSK-275). */}
+          <DocumentEditorToolbar layout="wrap" />
         </div>
       )}
 

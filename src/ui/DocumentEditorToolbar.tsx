@@ -92,7 +92,16 @@ const VIEW_ONLY_NOTICE_MS = 30_000;
 export const HOME_GROUP_ORDER = ['style', 'inline', 'blocks', 'link', 'colour', 'script', 'align', 'document'] as const;
 export type HomeGroup = (typeof HOME_GROUP_ORDER)[number];
 
-export function DocumentEditorToolbar() {
+interface DocumentEditorToolbarProps {
+  /**
+   * `fold` (the default) keeps the tab's controls to one row and folds the rest
+   * behind "…". `wrap` shows every group, on as many rows as it needs, for a
+   * host that scrolls them itself: the phone's Format panel (DSK-275).
+   */
+  layout?: 'fold' | 'wrap' | undefined;
+}
+
+export function DocumentEditorToolbar({ layout = 'fold' }: DocumentEditorToolbarProps = {}) {
   const editor = useTiptapEditor();
   const docReadOnly = useActiveDocReadOnly();
   const activeMirror = useActivePageMirror();
@@ -168,7 +177,7 @@ export function DocumentEditorToolbar() {
   const toolbarRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
   const stripId = useId();
-  const overflow = useRibbonOverflow(stripRef, toolbarRef, activeTab);
+  const overflow = useRibbonOverflow(stripRef, toolbarRef, activeTab, layout === 'fold');
   const chooseTab = (tab: RibbonTab) => {
     setChosenTab(tab);
     if (tab === 'home' || tab === 'insert') setLastPlainTab(tab);
@@ -561,7 +570,7 @@ export function DocumentEditorToolbar() {
   };
 
   return (
-    <div className="document-editor-toolbar" ref={toolbarRef}>
+    <div className={`document-editor-toolbar${layout === 'wrap' ? ' document-editor-toolbar--wrap' : ''}`} ref={toolbarRef}>
       <div className="ribbon-row">
         {/* Undo and redo first, where the canvas toolbar keeps them (DSK-200). */}
         <div className="document-editor-toolbar-group ribbon-history">
@@ -774,18 +783,20 @@ export function DocumentEditorToolbar() {
 
         {/* Shown only while some of the tab's controls wrapped out of sight;
             otherwise it keeps its place, unseen, so showing it never re-wraps
-            the row. */}
-        <button
-          type="button"
-          className={`document-editor-toolbar-btn ribbon-more${overflow.open ? ' active' : ''}`}
-          data-shown={overflow.overflowing || undefined}
-          aria-controls={stripId}
-          aria-label={overflow.hiddenActive ? 'More tools, some applying to the selection' : 'More tools'}
-          {...tip(overflow.hiddenActive ? 'More tools: some apply to the selection' : 'More tools')}
-          {...overflow.moreProps}
-        >
-          <Ellipsis {...ICON} />
-        </button>
+            the row. The wrap layout shows every control, so it has none. */}
+        {layout === 'fold' && (
+          <button
+            type="button"
+            className={`document-editor-toolbar-btn ribbon-more${overflow.open ? ' active' : ''}`}
+            data-shown={overflow.overflowing || undefined}
+            aria-controls={stripId}
+            aria-label={overflow.hiddenActive ? 'More tools, some applying to the selection' : 'More tools'}
+            {...tip(overflow.hiddenActive ? 'More tools: some apply to the selection' : 'More tools')}
+            {...overflow.moreProps}
+          >
+            <Ellipsis {...ICON} />
+          </button>
+        )}
 
         {/* Find, at the end of the row. */}
         <div className="document-editor-toolbar-group ribbon-end">
