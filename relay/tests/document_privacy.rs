@@ -613,6 +613,69 @@ async fn document_body_cannot_rewrite_recorded_ownership() {
     );
 }
 
+/// DSK-268: version history needs edit access. An older version can hold
+/// text removed before a viewer was given access, so a view share is refused
+/// both the list and a version's content; an edit share and the owner are not.
+#[tokio::test]
+async fn version_history_needs_edit_access() {
+    let h = Harness::start(true).await;
+    let doc = h.create_doc("alice", WorkspaceRole::Owner, "doc-history").await;
+    // One request: sharing replaces the document's whole share list.
+    let shared = reqwest::Client::new()
+        .post(format!("{}/api/docs/{}/share", h.base, doc))
+        .bearer_auth(h.token("alice", WorkspaceRole::Owner))
+        .json(&json!({ "shares": [
+            { "userId": "bob", "userName": "bob", "permission": "view", "sharedAt": 0 },
+            { "userId": "carol", "userName": "carol", "permission": "edit", "sharedAt": 0 },
+        ]}))
+        .send()
+        .await
+        .expect("share");
+    assert!(shared.status().is_success(), "share failed: {}", shared.status());
+    assert!(
+        h.get_doc("bob", WorkspaceRole::Member, &doc).await.is_success(),
+        "the view share can read the document itself"
+    );
+
+    let get = |sub: &'static str, role: WorkspaceRole, path: String| {
+        let token = h.token(sub, role);
+        let url = format!("{}/api/docs/{}/recovery{}", h.base, doc, path);
+        async move {
+            reqwest::Client::new()
+                .get(url)
+                .bearer_auth(token)
+                .send()
+                .await
+                .expect("request")
+                .status()
+        }
+    };
+
+    assert_eq!(
+        get("bob", WorkspaceRole::Member, String::new()).await,
+        StatusCode::FORBIDDEN,
+        "a view share must not list versions"
+    );
+    assert_eq!(
+        get("bob", WorkspaceRole::Member, "/1-v1".to_string()).await,
+        StatusCode::FORBIDDEN,
+        "a view share must not read a version"
+    );
+    assert!(
+        get("carol", WorkspaceRole::Member, String::new()).await.is_success(),
+        "an edit share lists versions"
+    );
+    assert_ne!(
+        get("carol", WorkspaceRole::Member, "/1-v1".to_string()).await,
+        StatusCode::FORBIDDEN,
+        "an edit share may read a version (this one doesn't exist, so it isn't 403)"
+    );
+    assert!(
+        get("alice", WorkspaceRole::Owner, String::new()).await.is_success(),
+        "the owner lists versions"
+    );
+}
+
 /// Every path that CREATES a document must leave it owned, or the legacy
 /// carve-out in `permissions::resolve` is refilled as fast as it drains.
 /// REST PUT is covered by `creator_can_read_back_their_own_document`; this

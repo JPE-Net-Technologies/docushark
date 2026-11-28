@@ -252,7 +252,8 @@ paths:
         is actively edited, when its last participant leaves (skipped if
         nothing changed), and before a suspicious zeroing would overwrite
         prior state (the JP-180 poison guard). Retention is a bounded
-        per-document ring. Read-scoped like GET /api/docs/{id}.
+        per-document ring. Needs edit access (DSK-268): an older version can
+        hold content removed before a viewer was given access.
       security:
         - bearerAuth: []
       responses:
@@ -267,6 +268,8 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/RecoveryPoint'
+        '403':
+          description: The caller can't edit the document (a viewer).
         '404':
           description: Document not found in the caller's workspace.
 
@@ -311,8 +314,8 @@ paths:
       summary: Fetch a recovery point's content (non-destructive)
       description: |
         Returns the recovery point flattened to a document body, WITHOUT mutating
-        live state (JP-183) — backs "save/download to local". Read-scoped like
-        GET /api/docs/{id}.
+        live state (JP-183) — backs "save/download to local". Needs edit access,
+        like the list (DSK-268).
       security:
         - bearerAuth: []
       responses:
@@ -322,6 +325,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Document'
+        '403':
+          description: The caller can't edit the document (a viewer).
         '404':
           description: Document or recovery point not found.
         '422':

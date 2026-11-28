@@ -147,8 +147,11 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
             ? (id: string) => openAccessPanel({ scope: 'document', documentId: id })
             : undefined
         }
+        // Version history needs edit access, as on the relay (DSK-268).
         onViewBackups={
-          record.type !== 'local' && relaySessionUsable ? setVersionHistoryDocId : undefined
+          record.type !== 'local' && relaySessionUsable && canEdit(record, currentUser?.id, currentUser?.role)
+            ? setVersionHistoryDocId
+            : undefined
         }
         onPublishToRelay={canPublishToRelay(record, relaySessionUsable) ? handlePublishToRelay : undefined}
         onMoveToPersonal={canMoveToPersonal(record, relaySessionUsable, currentUser?.id, currentUser?.role) ? handleMoveToPersonal : undefined}
