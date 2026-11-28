@@ -8,7 +8,10 @@
  */
 
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { commandShortcut } from '../engine/CommandRegistry';
+import { applyLayoutMode, commandShortcut } from '../engine/CommandRegistry';
+import { DropdownMenu, MENU_SEPARATOR, menuAction, type DropdownMenuEntry } from './components/DropdownMenu';
+import { LAYOUT_LABELS } from './layout/modes';
+import { LAYOUT_MODES } from './layout/types';
 import {
   CircleHelp,
   Settings,
@@ -38,7 +41,7 @@ import { opener } from '../platform/opener';
 import { LayoutSelector } from './layout/LayoutSelector';
 import { RelaxedFocusControl } from './layout/RelaxedFocusControl';
 import { PaperModeToggle } from './layout/PaperModeToggle';
-import { ShareMenu } from './share/ShareMenu';
+import { PhoneShareMenu, ShareMenu } from './share/ShareMenu';
 import { useActiveLayoutMode } from './layout/useLayout';
 import { isGuestSession } from '../guest/guestSession';
 import { refreshIfNothingConnected, useIntegrationHubStore } from '../store/integrationHubStore';
@@ -307,6 +310,33 @@ export function UnifiedToolbar({
     };
   }, []);
 
+  // Settings and, on a phone, Layout… (DSK-276): the catalogue's commands open
+  // what the bar's own controls do, so a phone reaches them from Tools.
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  useEffect(() => {
+    const openSettings = () => onOpenSettings?.();
+    const openLayoutMenu = () => setLayoutMenuOpen(true);
+    window.addEventListener('docushark:open-settings', openSettings);
+    window.addEventListener('docushark:open-layout-menu', openLayoutMenu);
+    return () => {
+      window.removeEventListener('docushark:open-settings', openSettings);
+      window.removeEventListener('docushark:open-layout-menu', openLayoutMenu);
+    };
+  }, [onOpenSettings]);
+  const layoutEntries: DropdownMenuEntry[] = [
+    ...LAYOUT_MODES.map((mode) =>
+      menuAction({
+        id: `layout-${mode}`,
+        label: LAYOUT_LABELS[mode],
+        checked: activeLayout === mode,
+        onSelect: () => applyLayoutMode(mode),
+      }),
+    ),
+    ...(onOpenLayoutSettings
+      ? [MENU_SEPARATOR, menuAction({ id: 'layout-customize', label: 'Customize layout…', onSelect: onOpenLayoutSettings })]
+      : []),
+  ];
+
   // The Tools catalogue used to be built here, and the command palette built a
   // second one in CommandRegistry. They described the same actions and had
   // drifted — import carried two labels, the PDF dialog had two paths in, and
@@ -346,13 +376,16 @@ export function UnifiedToolbar({
         <ToolbarGroup label="View" className="unified-toolbar-view">
           {activeLayout === 'relaxed' && <RelaxedFocusControl />}
           <PaperModeToggle />
-          <LayoutSelector onOpenLayoutSettings={onOpenLayoutSettings} compact={mobileActive} />
+          {/* A phone's bar has no room for the chip: Tools → Layout… opens the
+              same choice as a sheet (DSK-276). */}
+          {!mobileActive && <LayoutSelector onOpenLayoutSettings={onOpenLayoutSettings} />}
         </ToolbarGroup>
 
         <ToolbarGroup label="Actions" className="unified-toolbar-actions">
           {/* DSK-257: share the open document from here. A phone gets the same
-              actions as the Share group in Tools; a guest has nothing to share. */}
-          {!mobileActive && !guest && <ShareMenu />}
+              items as an icon and a bottom sheet (DSK-276); a guest has nothing
+              to share. */}
+          {!guest && (mobileActive ? <PhoneShareMenu /> : <ShareMenu />)}
           {/* A panel, not a menu: `DropdownMenu` is a role="menu" with
               roving tabindex whose children must be menu items, so a tile
               grid inside it would break its keyboard model. Deliberately
@@ -403,6 +436,17 @@ export function UnifiedToolbar({
                 />
               </Popover>
             ))}
+          {/* Tools → Layout… on a phone (DSK-276): the layout chip's choice, as a
+              sheet, since the bar has no room for the chip. */}
+          {mobileActive && layoutMenuOpen && (
+            <DropdownMenu
+              open
+              onOpenChange={setLayoutMenuOpen}
+              anchorPoint={{ x: 0, y: 0 }}
+              sheetTitle="Layout"
+              entries={layoutEntries}
+            />
+          )}
           {!mobileActive && (
             <button
               className="toolbar-help-btn"
@@ -413,7 +457,8 @@ export function UnifiedToolbar({
               <Icon icon={CircleHelp} />
             </button>
           )}
-          {onOpenSettings && !guest && (
+          {/* On a phone, Settings is in Tools (DSK-276). */}
+          {onOpenSettings && !guest && !mobileActive && (
             <button
               className="toolbar-settings-btn"
               onClick={onOpenSettings}

@@ -145,6 +145,13 @@ export function DropdownMenuSheet({
           </div>
         );
       }
+      if (entry.kind === 'note') {
+        return (
+          <p key={`note-${i}`} className="dropdown-sheet__note" role="note">
+            {entry.text}
+          </p>
+        );
+      }
       if (entry.kind === 'action') return renderAction(entry.action, alignLabels);
       // One level of pages, like the dropdown's one level of flyouts: a
       // submenu inside a submenu renders its actions inline.

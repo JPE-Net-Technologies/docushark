@@ -539,17 +539,59 @@
     border-radius: 0;
   }
 
+  /* On a phone the sections are a row of tabs across the top, and the
+     settings take the full width under them (DSK-278): a 170px rail left the
+     cards a 190px column at 360px, clipping their titles and pickers. */
+  .settings-modal-body {
+    flex-direction: column;
+  }
+
   .settings-modal-sidebar {
-    width: 170px;
-    padding: 12px 8px;
+    width: auto;
+    flex-direction: row;
+    gap: var(--space-1);
+    padding: 8px 12px;
+    border-right: none;
+    border-bottom: 1px solid var(--glass-tile-border);
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  .settings-modal-sidebar::-webkit-scrollbar {
+    display: none;
   }
 
   .settings-tab-btn {
-    padding: 10px 12px;
+    flex: none;
+    width: auto;
+    gap: var(--space-2);
+    min-height: 40px;
+    padding: 6px 12px 6px 6px;
     font-size: 13px;
+    white-space: nowrap;
   }
 
   .settings-tab-icon {
-    font-size: 16px;
+    width: 26px;
+    height: 26px;
+  }
+
+  .settings-tab-label {
+    flex: none;
+  }
+
+  .settings-modal-content {
+    padding: 16px;
+  }
+}
+
+/* A phone's width holds one setting per row (DSK-278): two 155px cards
+   wrapped every title and clipped the pickers. Scoped to Settings, so other
+   tile surfaces keep their own columns. */
+@media (max-width: 480px) {
+  .settings-modal-content .tile-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

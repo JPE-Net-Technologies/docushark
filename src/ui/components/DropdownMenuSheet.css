@@ -132,3 +132,12 @@
 .dropdown-sheet__separator + .dropdown-sheet__heading {
   padding-top: 6px;
 }
+
+/* A sentence under the items it explains (menuNote), sized for a phone. */
+.dropdown-sheet__note {
+  margin: 0;
+  padding: 4px 12px 10px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-normal, 1.4);
+}

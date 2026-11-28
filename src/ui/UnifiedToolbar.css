@@ -136,11 +136,13 @@
   padding-right: max(var(--space-3), var(--safe-area-right));
 }
 .app[data-mobile='true'] .toolbar-documents-btn span,
+.app[data-mobile='true'] .toolbar-share-btn span,
 .app[data-mobile='true'] .toolbar-tools-btn span,
 .app[data-mobile='true'] .toolbar-settings-btn span {
   display: none;
 }
 .app[data-mobile='true'] .toolbar-documents-btn,
+.app[data-mobile='true'] .toolbar-share-btn,
 .app[data-mobile='true'] .toolbar-tools-btn,
 .app[data-mobile='true'] .toolbar-settings-btn {
   flex: 0 0 auto;
