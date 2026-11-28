@@ -43,6 +43,16 @@ describe('readBreakpointState', () => {
     expect(readBreakpointState().band).toBe('wide');
   });
 
+  it('calls a window under 500 px tall short: a phone on its side (DSK-261)', () => {
+    stubMatchMedia([]);
+    stubWidth(844);
+    Object.defineProperty(window, 'innerHeight', { value: 390, configurable: true });
+    expect(readBreakpointState()).toMatchObject({ band: 'medium', short: true });
+    Object.defineProperty(window, 'innerHeight', { value: 500, configurable: true });
+    expect(readBreakpointState().short).toBe(false);
+    Object.defineProperty(window, 'innerHeight', { value: 768, configurable: true });
+  });
+
   it('reports coarse pointer and standalone capability flags', () => {
     stubWidth(1400);
     stubMatchMedia(['(pointer: coarse)', '(display-mode: standalone)']);

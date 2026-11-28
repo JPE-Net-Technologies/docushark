@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   LAYOUT_PRESETS,
   isCanvasHidden,
+  paneBand,
   primaryRegion,
   propertiesDockedVisible,
   resolveActiveSurface,
@@ -41,6 +42,19 @@ describe('resolveRegions', () => {
   it('Relaxed diagram promotes the canvas to primary', () => {
     expect(resolveRegions('relaxed', 'diagram', 'wide')).toEqual({ primary: 'canvas', split: false });
     expect(resolveRegions('relaxed', 'diagram', 'narrow')).toEqual({ primary: 'canvas', split: false });
+  });
+});
+
+describe('paneBand (DSK-261)', () => {
+  it('lays a short window out as a narrow one, whatever its width', () => {
+    expect(paneBand({ band: 'medium', short: true })).toBe('narrow');
+    expect(paneBand({ band: 'wide', short: true })).toBe('narrow');
+    expect(paneBand({ band: 'medium', short: false })).toBe('medium');
+    // So a phone on its side shows one pane in Relaxed's split, like one standing up.
+    expect(resolveRegions('relaxed', 'split', paneBand({ band: 'medium', short: true }))).toEqual({
+      primary: 'document',
+      split: false,
+    });
   });
 });
 

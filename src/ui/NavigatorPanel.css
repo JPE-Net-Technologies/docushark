@@ -106,6 +106,13 @@
   padding: 2px 0;
 }
 
+/* A diagram's row sits straight in the block (a writing page's sits in
+   `.navigator-block-rows`): it takes the full width too, so its ⋯ lines up at
+   the right edge with the others (DSK-261). */
+.navigator-block-inner > .navigator-row {
+  flex: 1;
+}
+
 .navigator-drag-handle {
   display: inline-flex;
   align-items: center;
@@ -281,4 +288,111 @@
   outline: 2px solid var(--color-primary);
   outline-offset: -2px;
   border-radius: var(--radius-sm, 4px);
+}
+
+/* Without hover (a finger), every row's ⋯ stays in view (DSK-261). */
+@media (hover: none) {
+  .navigator-row-menu {
+    visibility: visible;
+  }
+}
+
+/* A view-only document's rows keep the handle's room, with no handle. */
+.navigator-drag-handle--none {
+  visibility: hidden;
+  cursor: default;
+}
+
+/* The phone's Pages sheet (DSK-261): the same tree, sized for a finger. The
+   sheet's body scrolls, so the panel takes its natural height. */
+.navigator-panel--sheet {
+  --nav-row-min-height: 44px;
+  height: auto;
+  overflow: visible;
+  padding: 0 4px;
+  font-size: var(--font-size-md);
+}
+
+.navigator-panel--sheet .navigator-row-menu {
+  visibility: visible;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.navigator-panel--sheet .navigator-drag-handle {
+  min-width: 32px;
+  justify-content: center;
+}
+
+.navigator-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin: 4px 0 6px;
+  padding: 0 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+}
+
+.navigator-search:focus-within {
+  border-color: var(--color-primary);
+}
+
+.navigator-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  /* 16 px keeps iOS from zooming the page when the field takes focus. */
+  font-size: 16px;
+}
+
+.navigator-matches .navigator-row-main {
+  gap: 8px;
+}
+
+.navigator-sheet-foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 8px 0 4px;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-primary);
+}
+
+.navigator-add {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.navigator-add:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.navigator-add--cancel {
+  flex: 0 0 auto;
+  background: transparent;
 }

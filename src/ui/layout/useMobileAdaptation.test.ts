@@ -4,7 +4,7 @@ import type { BreakpointState } from './useBreakpoint';
 
 /** A touch + narrow baseline; override per case. */
 function bp(partial: Partial<BreakpointState> = {}): BreakpointState {
-  return { band: 'narrow', isTouch: true, standalone: false, ...partial };
+  return { band: 'narrow', short: false, isTouch: true, standalone: false, ...partial };
 }
 
 describe('isMobileViewport', () => {

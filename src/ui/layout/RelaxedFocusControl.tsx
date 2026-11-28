@@ -17,6 +17,7 @@ import { PenLine, Columns2, Workflow } from 'lucide-react';
 import { Icon } from '../icons';
 import { useSessionStore } from '../../store/sessionStore';
 import { useBreakpoint } from './useBreakpoint';
+import { paneBand } from './modes';
 import type { RelaxedFocus } from './types';
 import './RelaxedFocusControl.css';
 
@@ -29,8 +30,8 @@ interface Segment {
 export function RelaxedFocusControl() {
   const focus = useSessionStore((s) => s.relaxedFocus);
   const setRelaxedFocus = useSessionStore((s) => s.setRelaxedFocus);
-  const { band } = useBreakpoint();
-  const allowSplit = band !== 'narrow';
+  // No Split where the panes are laid out narrow: a phone, either way up (DSK-261).
+  const allowSplit = paneBand(useBreakpoint()) !== 'narrow';
 
   const segments: Segment[] = [
     { id: 'write', label: 'Write', icon: <Icon icon={PenLine} size={14} /> },

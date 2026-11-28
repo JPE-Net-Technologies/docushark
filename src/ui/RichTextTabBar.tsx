@@ -17,9 +17,7 @@ import { Icon } from './icons';
 import { createPortal } from 'react-dom';
 import { PageTabStrip, type PageTabStripItem } from './components/PageTabStrip';
 import { useRichTextPagesStore } from '../store/richTextPagesStore';
-import { sharedDocOffline } from '../collaboration/sharedDocOffline';
-import { usePendingSyncPages } from '../store/pendingSyncPages';
-import { usePersistenceStore } from '../store/persistenceStore';
+import { addPage } from './pages/addPage';
 import { useActiveDocReadOnly } from '../store/documentRegistry';
 import { canDeletePage, requestPageDelete, usePendingDeleteIds } from '../store/pendingPageDeleteStore';
 import { useIntegrationHubStore, providerLabel } from '../store/integrationHubStore';
@@ -49,13 +47,19 @@ import './RichTextTabBar.css';
 interface RichTextTabBarProps {
   /** Optional content rendered flush-right in the tab row (e.g. an overflow menu). */
   trailing?: ReactNode;
+  /**
+   * The page bar is showing in place of the tab row (DSK-261). The row isn't
+   * drawn, but the Notion dialogs it hosts, and their command listener, stay
+   * mounted, so "New page from Notion…" still works on a phone.
+   */
+  stripHidden?: boolean;
 }
 
 /** Kind glyph distinguishing a prose page from a canvas (diagram) page. */
 const proseKindIcon = <Icon icon={FileText} size={13} className="page-tab-kind-icon" />;
 
-export function RichTextTabBar({ trailing }: RichTextTabBarProps = {}) {
-  const { pages, pageOrder, activePageId, setActivePage, createPage, renamePage, setPageColor, movePages } = useRichTextPagesStore();
+export function RichTextTabBar({ trailing, stripHidden = false }: RichTextTabBarProps = {}) {
+  const { pages, pageOrder, activePageId, setActivePage, renamePage, setPageColor, movePages } = useRichTextPagesStore();
   const readOnly = useActiveDocReadOnly();
   const hidden = usePendingDeleteIds();
   const headings = useProsePageHeadings();
@@ -182,13 +186,8 @@ export function RichTextTabBar({ trailing }: RichTextTabBarProps = {}) {
   // reconnect page-list prune, and handed to the relay by the reconnect handoff
   // (useCollaborationSync).
   const handleAddPage = useCallback(() => {
-    const newId = createPage();
-    if (sharedDocOffline()) {
-      const docId = usePersistenceStore.getState().currentDocumentId;
-      if (docId) usePendingSyncPages.getState().markPending(newId, docId);
-    }
-    setActivePage(newId);
-  }, [createPage, setActivePage]);
+    setActivePage(addPage('prose'));
+  }, [setActivePage]);
 
   // Warm the integration hub as soon as the tab bar exists, so integration
   // entry points are ready for the first click rather than the second
@@ -314,6 +313,7 @@ export function RichTextTabBar({ trailing }: RichTextTabBarProps = {}) {
 
   return (
     <>
+      {!stripHidden && (
       <PageTabStrip
         className="rich-text-tab-bar"
         ariaLabel="Writing pages"
@@ -463,6 +463,7 @@ export function RichTextTabBar({ trailing }: RichTextTabBarProps = {}) {
         addLabel="Page"
         addTitle="Add a writing page"
       />
+      )}
 
       <PageMenu
         anchor={menuPageId ? menu : null}

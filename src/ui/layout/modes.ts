@@ -104,6 +104,16 @@ export interface RegionLayout {
 }
 
 /**
+ * The band the panes are laid out for. A short window (a phone on its side)
+ * gets the narrow, single-pane arrangement whatever its width, so it shows one
+ * page at a time under the page bar (DSK-261). Anything sized by width alone
+ * keeps reading the band itself.
+ */
+export function paneBand(viewport: { band: ViewportBand; short: boolean }): ViewportBand {
+  return viewport.short ? 'narrow' : viewport.band;
+}
+
+/**
  * Resolve how the document and canvas regions share the main area, given the
  * layout, the Relaxed focus, and the viewport band. Pure + breakpoint-aware so
  * the same logic powers desktop split views and the single-pane shape a future
