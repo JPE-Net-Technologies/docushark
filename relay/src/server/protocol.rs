@@ -141,7 +141,7 @@ fn validate_workspace_id(s: &str) -> Result<(), IdError> {
     if s.len() > WORKSPACE_ID_MAX_LEN {
         return Err(IdError::TooLong);
     }
-    if s.contains("..") || s.contains('/') || s.contains('\\') {
+    if s.contains("..") || s.contains('/') || s.contains('\\') || only_dots(s) {
         return Err(IdError::PathTraversal);
     }
     for ch in s.chars() {
@@ -161,11 +161,13 @@ fn validate_workspace_id(s: &str) -> Result<(), IdError> {
 ///   * `DocId::from_http_path(...)` — REST path params; validates
 ///     against path-traversal, NUL bytes, length.
 ///   * `Deserialize` — WebSocket / MCP JSON payloads. The wire format
-///     is bare-string (via `#[serde(transparent)]`), so any source
-///     that decodes JSON gets validated only by serde — the same
-///     validation needs to run before storage I/O uses the value as a
-///     file-system path component. Today that's the responsibility of
-///     `DocumentStore::doc_path`; 21.4 will fuzz this.
+///     is bare-string (via `#[serde(transparent)]`), so a decoded id is
+///     NOT validated. Reads stay safe because every lookup goes through
+///     the workspace index first, which only holds validated ids; a
+///     handler that touches storage before that lookup must call
+///     `DocId::validate` (JOIN_DOC does). The paths built from an id do
+///     not validate it, except the version folder, which refuses any id
+///     that isn't one plain path component (DSK-266).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct DocId(String);
@@ -219,6 +221,29 @@ impl DocId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Check an id that arrived without validation: the serde path (WebSocket
+    /// and MCP payloads) builds a `DocId` unchecked. Run it before the id
+    /// reaches anything that builds a path or a storage key (DSK-266).
+    pub fn validate(&self) -> Result<(), IdError> {
+        validate_doc_id(&self.0)
+    }
+
+    /// Whether the id is exactly one plain filesystem path component: what a
+    /// document's own folder needs. Storage that joins the id onto a path
+    /// checks this, so no id can name a parent or the folder itself.
+    pub fn is_plain_path_component(&self) -> bool {
+        let mut parts = std::path::Path::new(&self.0).components();
+        matches!(
+            (parts.next(), parts.next()),
+            (Some(std::path::Component::Normal(_)), None)
+        ) && !self.0.ends_with('/')
+    }
+}
+
+/// `.`, `..`, `...`: names a filesystem path can't hold as a file of its own.
+fn only_dots(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c == '.')
 }
 
 fn validate_doc_id(s: &str) -> Result<(), IdError> {
@@ -228,8 +253,9 @@ fn validate_doc_id(s: &str) -> Result<(), IdError> {
     if s.len() > DOC_ID_MAX_LEN {
         return Err(IdError::TooLong);
     }
-    // No path-traversal or fs separators.
-    if s.contains("..") || s.contains('/') || s.contains('\\') {
+    // No path-traversal or fs separators. An id made only of dots is a path
+    // step, not a name: `.` is the folder itself (DSK-266).
+    if s.contains("..") || s.contains('/') || s.contains('\\') || only_dots(s) {
         return Err(IdError::PathTraversal);
     }
     // No NUL or control characters; allow printable ASCII + common id chars.
@@ -482,6 +508,43 @@ mod tests {
         assert_eq!(ws.as_str(), "alpha");
         let ws = WorkspaceId::from_configured("ws-123_abc").unwrap();
         assert_eq!(ws.as_str(), "ws-123_abc");
+    }
+
+    #[test]
+    fn ids_made_only_of_dots_are_refused() {
+        for id in [".", "..", "..."] {
+            assert!(
+                matches!(DocId::from_http_path(id.to_string()), Err(IdError::PathTraversal)),
+                "doc id {id:?} must be refused"
+            );
+            assert!(
+                matches!(DocId::from_body_id(id.to_string()), Err(IdError::PathTraversal)),
+                "body id {id:?} must be refused"
+            );
+        }
+        // A dot inside a name is fine.
+        assert!(DocId::from_http_path("doc.v2".to_string()).is_ok());
+        assert!(DocId::from_http_path(".hidden".to_string()).is_ok());
+    }
+
+    #[test]
+    fn an_unchecked_wire_id_can_be_validated() {
+        let dot: DocId = serde_json::from_str("\".\"").expect("serde builds it unchecked");
+        assert!(matches!(dot.validate(), Err(IdError::PathTraversal)));
+        let up: DocId = serde_json::from_str("\"../other/docs/x\"").unwrap();
+        assert!(matches!(up.validate(), Err(IdError::PathTraversal)));
+        let ok: DocId = serde_json::from_str("\"doc-abc\"").unwrap();
+        assert!(ok.validate().is_ok());
+    }
+
+    #[test]
+    fn only_a_single_plain_component_names_a_folder() {
+        let id = |s: &str| -> DocId { serde_json::from_str(&format!("{s:?}")).unwrap() };
+        assert!(id("doc-abc").is_plain_path_component());
+        assert!(id("doc.v2").is_plain_path_component());
+        for bad in [".", "..", "", "a/b", "../x", "/abs", "a/", "./a"] {
+            assert!(!id(bad).is_plain_path_component(), "{bad:?} must not name a folder");
+        }
     }
 
     #[test]

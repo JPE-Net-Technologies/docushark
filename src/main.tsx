@@ -11,9 +11,17 @@ import './shapes/import/registerImportAdapters';
 // registry, so they appear in the Tools grid and the palette. Reads live hub
 // state at render time, so this only wires the source — nothing is fetched here.
 import { registerIntegrationActions } from './services/integrationActions';
+import { registerShareActions } from './services/shareActions';
 import { refreshHubOnFocus } from './store/integrationHubStore';
 
+// The app has started: every static import above loaded. The boot watchdog in
+// index.html (DSK-78) stands down from here, so a running tab is never reloaded
+// under the user; a failed lazy chunk is the stale-chunk reload's job
+// (registerPwa.ts).
+(window as Window & { __dsBooted?: boolean }).__dsBooted = true;
+
 registerIntegrationActions();
+registerShareActions();
 // Reload the integration hub when the editor regains focus, once it has loaded
 // (DSK-194): connections are made on the account site, in another tab.
 refreshHubOnFocus();

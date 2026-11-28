@@ -645,7 +645,7 @@ impl DocumentStore {
                 total += m.len();
             }
         }
-        if let Ok(entries) = std::fs::read_dir(self.recovery_dir(ws, doc_id)) {
+        if let Some(Ok(entries)) = self.recovery_dir(ws, doc_id).map(std::fs::read_dir) {
             for e in entries.flatten() {
                 if let Ok(m) = e.metadata() {
                     total += m.len();
@@ -839,9 +839,10 @@ impl DocumentStore {
             .unwrap_or(0);
         let _ = std::fs::remove_file(self.doc_path(ws, doc_id));
         let _ = std::fs::remove_file(self.ydoc_path(ws, doc_id));
-        let rec = self.recovery_dir(ws, doc_id);
-        if rec.exists() {
-            let _ = std::fs::remove_dir_all(&rec);
+        if let Some(rec) = self.recovery_dir(ws, doc_id) {
+            if rec.exists() {
+                let _ = std::fs::remove_dir_all(&rec);
+            }
         }
         if let Ok(mut cache) = self.cache.write() {
             if let Some(e) = cache.get_mut(ws).and_then(|m| m.get_mut(doc_id.as_str())) {
@@ -946,6 +947,13 @@ impl DocumentStore {
         ws: &WorkspaceId,
         doc_id: &DocId,
     ) -> bool {
+        // A restore by id writes files named by the id and indexes it, and the
+        // id may come straight off the wire (JOIN_DOC calls this before its
+        // gates): refuse one that was never valid (DSK-266).
+        if let Err(e) = doc_id.validate() {
+            log::warn!("restore: refusing doc id {}/{:?}: {}", ws.as_str(), doc_id.as_str(), e);
+            return false;
+        }
         let json = match store.get_doc_object(ws, doc_id, "json").await {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return false, // truly absent — not a relay doc
@@ -1109,11 +1117,25 @@ impl DocumentStore {
 
     /// Directory holding a document's recovery points (JP-180), under its
     /// workspace next to the doc's JSON + sidecar.
-    fn recovery_dir(&self, ws: &WorkspaceId, doc_id: &DocId) -> PathBuf {
-        self.workspace_root(ws)
-            .join("docs")
-            .join("recovery")
-            .join(doc_id.as_str())
+    ///
+    /// None for an id that isn't one plain path component (DSK-266): such an
+    /// id names no folder of its own, so nothing reads, writes or removes
+    /// version files for it.
+    fn recovery_dir(&self, ws: &WorkspaceId, doc_id: &DocId) -> Option<PathBuf> {
+        if !doc_id.is_plain_path_component() {
+            log::warn!(
+                "refusing version files for unsafe doc id {}/{:?}",
+                ws.as_str(),
+                doc_id.as_str()
+            );
+            return None;
+        }
+        Some(
+            self.workspace_root(ws)
+                .join("docs")
+                .join("recovery")
+                .join(doc_id.as_str()),
+        )
     }
 
     /// Copy the current binary sidecar into the doc's recovery ring
@@ -1126,7 +1148,9 @@ impl DocumentStore {
         if !src.exists() {
             return; // nothing persisted yet — nothing to back up
         }
-        let dir = self.recovery_dir(ws, doc_id);
+        let Some(dir) = self.recovery_dir(ws, doc_id) else {
+            return;
+        };
         if let Err(e) = std::fs::create_dir_all(&dir) {
             log::warn!(
                 "recovery dir create failed {}/{}: {}",
@@ -1197,8 +1221,11 @@ impl DocumentStore {
         let Ok(src_meta) = std::fs::metadata(&src) else {
             return false; // nothing persisted yet — nothing to back up
         };
+        let Some(dir) = self.recovery_dir(ws, doc_id) else {
+            return false;
+        };
         if let Some(newest) = self.newest_recovery_point(ws, doc_id) {
-            let newest_path = self.recovery_dir(ws, doc_id).join(format!("{}.ydoc", newest.id));
+            let newest_path = dir.join(format!("{}.ydoc", newest.id));
             if newest.size_bytes == src_meta.len() {
                 if let (Ok(a), Ok(b)) = (std::fs::read(&src), std::fs::read(&newest_path)) {
                     if a == b {
@@ -1222,7 +1249,7 @@ impl DocumentStore {
         doc_id: &DocId,
         point_id: &str,
     ) -> Option<Vec<u8>> {
-        let path = self.recovery_dir(ws, doc_id).join(format!("{point_id}.ydoc"));
+        let path = self.recovery_dir(ws, doc_id)?.join(format!("{point_id}.ydoc"));
         std::fs::read(path).ok()
     }
 
@@ -1230,11 +1257,12 @@ impl DocumentStore {
     /// doc inherits its source's backup history (you can restore further back
     /// after a restore). Best-effort: per-file errors are logged, never fatal.
     pub fn copy_recovery_ring(&self, ws: &WorkspaceId, from: &DocId, to: &DocId) {
-        let src = self.recovery_dir(ws, from);
+        let (Some(src), Some(dest_dir)) = (self.recovery_dir(ws, from), self.recovery_dir(ws, to)) else {
+            return;
+        };
         let Ok(entries) = std::fs::read_dir(&src) else {
             return;
         };
-        let dest_dir = self.recovery_dir(ws, to);
         if std::fs::create_dir_all(&dest_dir).is_err() {
             return;
         }
@@ -1251,7 +1279,9 @@ impl DocumentStore {
     /// List a document's recovery points (JP-180), newest first. Empty when the
     /// doc has never been backed up or the directory can't be read.
     pub fn list_recovery_points(&self, ws: &WorkspaceId, doc_id: &DocId) -> Vec<RecoveryPoint> {
-        let dir = self.recovery_dir(ws, doc_id);
+        let Some(dir) = self.recovery_dir(ws, doc_id) else {
+            return Vec::new();
+        };
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return Vec::new();
         };
@@ -2498,10 +2528,11 @@ impl DocumentStore {
 
         // Remove the document's recovery points too (JP-180). Best-effort —
         // a leftover recovery dir is harmless once the doc id is gone.
-        let recovery = self.recovery_dir(ws, doc_id);
-        if recovery.exists() {
-            if let Err(e) = std::fs::remove_dir_all(&recovery) {
-                log::warn!("Failed to delete recovery dir {}/{}: {}", ws.as_str(), doc_id.as_str(), e);
+        if let Some(recovery) = self.recovery_dir(ws, doc_id) {
+            if recovery.exists() {
+                if let Err(e) = std::fs::remove_dir_all(&recovery) {
+                    log::warn!("Failed to delete recovery dir {}/{}: {}", ws.as_str(), doc_id.as_str(), e);
+                }
             }
         }
 
@@ -3503,6 +3534,27 @@ mod tests {
         assert_eq!(store.load_ydoc_binary(&ws, &doc_id).as_deref(), Some(&b"DSKY-bin"[..]));
     }
 
+    /// DSK-266: an id that was never valid can't be restored into a document,
+    /// whatever the object store holds for it.
+    #[tokio::test]
+    async fn restore_refuses_an_invalid_doc_id() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        // The store answers for any key, with a body whose own id is valid: only
+        // the requested id can make this restore refuse.
+        let fake = FakeObjectStore {
+            json: Some(br#"{"id":"x","name":"Elsewhere","serverVersion":1}"#.to_vec()),
+            ..Default::default()
+        };
+        let x = DocId::from_http_path("x".to_string()).unwrap();
+        for raw in ["\".\"", "\"../x\""] {
+            let id: DocId = serde_json::from_str(raw).unwrap();
+            assert!(!store.restore_doc_from(&fake, &ws, &id).await, "{raw} must not restore");
+            assert!(store.get_metadata(&ws, &x).is_none(), "{raw} must not install anything");
+        }
+    }
+
     #[tokio::test]
     async fn restore_doc_missing_ydoc_still_restores_json() {
         let dir = tempdir().unwrap();
@@ -3585,6 +3637,47 @@ mod tests {
         assert_eq!(points[0].size_bytes, b"DSKY-fake-sidecar".len() as u64);
     }
 
+    /// DSK-266: an id made only of dots can't become a document, and no
+    /// version operation on such an id (built unchecked, as a WebSocket or MCP
+    /// payload builds one) touches another document's versions.
+    #[test]
+    fn a_dot_id_cannot_be_saved() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        for id in [".", "..."] {
+            let saved = store.save_document(&ws, serde_json::json!({"id": id, "name": "x", "pages": {}}));
+            assert!(saved.is_err(), "id {id:?} must not be saved");
+        }
+    }
+
+    #[test]
+    fn version_files_are_refused_for_an_id_that_names_no_folder_of_its_own() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        for name in ["kept-a", "kept-b"] {
+            let id = DocId::from_http_path(name.to_string()).unwrap();
+            store
+                .save_document(&ws, serde_json::json!({"id": name, "name": name, "pages": {}}))
+                .unwrap();
+            store.persist_ydoc_binary(&ws, &id, b"DSKY-fake-sidecar").unwrap();
+            store.push_recovery_point(&ws, &id);
+        }
+
+        let dot: DocId = serde_json::from_str("\".\"").unwrap();
+        assert!(store.recovery_dir(&ws, &dot).is_none());
+        store.evict_doc_files(&ws, &dot);
+        store.push_recovery_point(&ws, &dot);
+        assert!(!store.push_recovery_point_if_changed(&ws, &dot));
+        assert!(store.list_recovery_points(&ws, &dot).is_empty());
+
+        for name in ["kept-a", "kept-b"] {
+            let id = DocId::from_http_path(name.to_string()).unwrap();
+            assert_eq!(store.list_recovery_points(&ws, &id).len(), 1, "{name}'s version survives");
+        }
+    }
+
     #[test]
     fn recovery_ring_prunes_to_configured_depth() {
         let dir = tempdir().unwrap();
@@ -3592,7 +3685,7 @@ mod tests {
         store.set_recovery_ring(5);
         let ws = WorkspaceId::single_tenant();
         let doc_id = DocId::from_http_path("ring-doc".to_string()).unwrap();
-        let recovery = store.recovery_dir(&ws, &doc_id);
+        let recovery = store.recovery_dir(&ws, &doc_id).expect("a plain id has a version folder");
         std::fs::create_dir_all(&recovery).unwrap();
 
         // Seven points with distinct, increasing timestamps.
