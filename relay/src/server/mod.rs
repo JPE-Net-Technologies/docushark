@@ -391,9 +391,10 @@ enum BroadcastTarget {
     /// Per-doc broadcast (sync / awareness). Delivered to clients whose
     /// `current_workspace_id` AND `current_doc_id` both match.
     Doc(WorkspaceId, DocId),
-    /// All authenticated clients in one workspace (e.g. DOC_EVENT for a
-    /// REST save). Pre-21.4-B used `broadcast_to_all` here, which
-    /// leaked DocumentMetadata across tenants.
+    /// All authenticated clients in one workspace. Not for DOC_EVENT, which
+    /// goes to `WorkspaceDocReaders`. (Pre-21.4-B, DOC_EVENT used
+    /// `broadcast_to_all`, which leaked DocumentMetadata across tenants.)
+    #[allow(dead_code)]
     Workspace(WorkspaceId),
     /// Clients in one workspace who may READ a specific document (JP-457).
     ///
@@ -1422,9 +1423,12 @@ impl ServerState {
         });
     }
 
-    /// Broadcast to every authenticated client in one workspace. Used
-    /// by DOC_EVENT so a save in workspace `alpha` is announced only
-    /// to alpha's connected clients.
+    /// Broadcast to every authenticated client in one workspace. Not for
+    /// DOC_EVENT: a document event carries the document's name, owner and
+    /// share list, so it goes through [`ServerState::emit_doc_event`] to the
+    /// members who may read it (JP-457). No live caller today; reserved for
+    /// workspace-wide notices that name no document.
+    #[allow(dead_code)]
     pub(crate) fn broadcast_to_workspace(
         &self,
         ws: &WorkspaceId,
@@ -2588,8 +2592,10 @@ impl WebSocketServer {
             .and_then(|s| s.doc_mirror_sender())
     }
 
-    /// Broadcast a document event to all connected clients
-    /// Used when documents are saved via Tauri commands (not WebSocket)
+    /// Announce a document event raised outside the WebSocket and REST paths:
+    /// the MCP write sink (`make_doc_changed` in `main.rs`). It goes through
+    /// [`ServerState::emit_doc_event`], so it reaches the members who may read
+    /// the document and no one else, as every other write's event does.
     pub async fn broadcast_doc_event(
         &self,
         ws: &WorkspaceId,
@@ -2599,23 +2605,13 @@ impl WebSocketServer {
     ) {
         let state_guard = self.state.read().await;
         if let Some(state) = state_guard.as_ref() {
-            let metadata = state.doc_store.get_metadata(ws, doc_id);
-            let event = DocEvent {
+            state.emit_doc_event(ws, doc_id, event_type, user_id);
+            log::info!(
+                "Doc event: {:?} for {}/{}",
                 event_type,
-                doc_id: doc_id.clone(),
-                metadata,
-                user_id: user_id.unwrap_or_else(|| "system".to_string()),
-            };
-
-            if let Ok(event_data) = encode_message(MESSAGE_DOC_EVENT, &event) {
-                state.broadcast_to_workspace(ws, event_data, None);
-                log::info!(
-                    "Broadcast doc event: {:?} for {}/{}",
-                    event_type,
-                    ws.as_str(),
-                    doc_id.as_str()
-                );
-            }
+                ws.as_str(),
+                doc_id.as_str()
+            );
         }
     }
 

@@ -16,9 +16,8 @@ use std::sync::Arc;
 use docushark_relay::auth::WorkspaceRole;
 use docushark_relay::config::{TenancyConfig, TenancyMode};
 use docushark_relay::server::protocol::{
-    encode_message, MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE, MESSAGE_DOC_EVENT, MESSAGE_ERROR,
-    MESSAGE_JOIN_DOC, MESSAGE_SYNC,
-    PROTOCOL_VERSION,
+    encode_message, DocEventType, DocId, WorkspaceId, MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE,
+    MESSAGE_DOC_EVENT, MESSAGE_ERROR, MESSAGE_JOIN_DOC, MESSAGE_SYNC, PROTOCOL_VERSION,
 };
 use docushark_relay::server::{NetworkMode, ServerConfig, WebSocketServer};
 use docushark_relay::test_support::OidcTestIssuer;
@@ -35,6 +34,9 @@ struct Harness {
     base: String,
     ws_base: String,
     issuer: OidcTestIssuer,
+    /// The running server, for paths only the binary's wiring reaches (the
+    /// MCP write sink announces changes through `broadcast_doc_event`).
+    server: Arc<WebSocketServer>,
     #[allow(dead_code)]
     data_dir: PathBuf,
     _tmp: Option<TempDir>,
@@ -132,9 +134,10 @@ impl Harness {
 
         // Leak the server for the process lifetime of the test — dropping the
         // Arc would tear the listener down while requests are in flight.
+        let kept = server.clone();
         std::mem::forget(server);
 
-        Self { base: http, ws_base, issuer, data_dir, _tmp: tmp }
+        Self { base: http, ws_base, issuer, server: kept, data_dir, _tmp: tmp }
     }
 
     fn token(&self, sub: &str, role: WorkspaceRole) -> String {
@@ -823,6 +826,91 @@ async fn doc_events_for_a_private_document_do_not_reach_other_members() {
             Err(_) => break,
         }
     }
+}
+
+impl Harness {
+    /// Connect and authenticate over WS as `sub`, as a client with its
+    /// document list open would sit in the workspace.
+    async fn connect_member(
+        &self,
+        sub: &str,
+        role: WorkspaceRole,
+    ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+        let url = format!("{}/ws?protocolVersion={}", self.ws_base, PROTOCOL_VERSION);
+        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.expect("ws connect");
+        let auth = encode_message(MESSAGE_AUTH, &self.token(sub, role)).expect("encode auth");
+        ws.send(WsMessage::Binary(auth)).await.expect("send auth");
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("auth timeout")
+                .expect("stream")
+                .expect("msg");
+            if let WsMessage::Binary(d) = msg {
+                if d.first() == Some(&MESSAGE_AUTH_RESPONSE) {
+                    return ws;
+                }
+            }
+        }
+    }
+}
+
+/// The DOC_EVENT payloads naming `needle` that reach `ws` before `deadline`.
+async fn doc_events_naming(
+    ws: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    needle: &str,
+    deadline: tokio::time::Instant,
+) -> Vec<String> {
+    let mut seen = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return seen;
+        }
+        match tokio::time::timeout(remaining, ws.next()).await {
+            Ok(Some(Ok(WsMessage::Binary(data)))) if data.first() == Some(&MESSAGE_DOC_EVENT) => {
+                let text = String::from_utf8_lossy(&data[1..]).to_string();
+                if text.contains(needle) {
+                    seen.push(text);
+                }
+            }
+            Ok(Some(Ok(_))) => continue,
+            Ok(Some(Err(_))) | Ok(None) | Err(_) => return seen,
+        }
+    }
+}
+
+/// An agent's write to a private document is announced like any other write:
+/// to the members who may read it, and no one else. The MCP write sink
+/// (`make_doc_changed` in `main.rs`) announces through
+/// `WebSocketServer::broadcast_doc_event`, so this drives that call directly.
+#[tokio::test]
+async fn agent_writes_to_a_private_document_reach_only_its_readers() {
+    let h = Harness::start(true).await;
+    let doc = h.create_doc("alice", WorkspaceRole::Owner, "doc-secret").await;
+    h.share("alice", &doc, "carol", "view").await;
+
+    // Both sit in the workspace after the document exists, so only the
+    // announcement below can reach them.
+    let mut bob = h.connect_member("bob", WorkspaceRole::Member).await;
+    let mut carol = h.connect_member("carol", WorkspaceRole::Member).await;
+
+    let ws = WorkspaceId::from_configured(WS).expect("workspace id");
+    let id = DocId::from_http_path(doc.clone()).expect("doc id");
+    h.server.broadcast_doc_event(&ws, &id, DocEventType::Updated, None).await;
+
+    // Read both sockets over the same window, at once: reading one after the
+    // other would leave the second no time, and pass by never looking.
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+    let (to_carol, to_bob) = tokio::join!(
+        doc_events_naming(&mut carol, &doc, deadline),
+        doc_events_naming(&mut bob, &doc, deadline),
+    );
+    assert_eq!(to_carol.len(), 1, "a reader must hear of the write: {to_carol:?}");
+    assert!(
+        to_bob.is_empty(),
+        "a private document's metadata reached a member without access: {to_bob:?}"
+    );
 }
 
 // ============================================================
