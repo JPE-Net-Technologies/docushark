@@ -20,7 +20,7 @@ import { useStyleProfileStore, type StyleProfile } from '../../store/styleProfil
 import { CompactColorInput } from '../CompactColorInput';
 import { Popover } from '../components/Popover';
 import { focusCanvas } from '../layout/focusRegions';
-import { isCanvasHidden, isFlyoutLayout } from '../layout/modes';
+import { isCanvasHidden, isFlyoutLayout, paneBand } from '../layout/modes';
 import { useBreakpoint } from '../layout/useBreakpoint';
 import { useActiveLayoutMode, useActivePanelState } from '../layout/useLayout';
 import { useMobileAdaptation } from '../layout/useMobileAdaptation';
@@ -76,7 +76,7 @@ export function CanvasSelectionBar({ canvasWidth, canvasHeight }: CanvasSize) {
   const editingText = useSessionStore((state) => state.editingTextId);
   const focus = useSessionStore((state) => state.relaxedFocus);
   const mode = useActiveLayoutMode();
-  const { band } = useBreakpoint();
+  const band = paneBand(useBreakpoint());
   const { mobileActive } = useMobileAdaptation();
   const readOnly = useActiveDocReadOnly();
   const gesture = useCanvasGesture();

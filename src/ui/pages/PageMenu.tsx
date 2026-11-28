@@ -45,14 +45,32 @@ export function mirrorPageMenuEntries(
   ];
 }
 
+/** Where Move to… can put a page: after one of these, or at the start (DSK-261). */
+export interface PageMoveOptions {
+  /** The other pages (or page groups) it can follow, in order, by the names they show. */
+  targets: readonly { id: string; label: string }[];
+  /** The page it follows now, or null when it's first: that choice changes nothing. */
+  currentAfter: string | null;
+  /** Move it after `afterId`, or to the start for null. */
+  onMove: (afterId: string | null) => void;
+}
+
 export interface PageMenuOptions {
   /** The page's facts as one line, heading the menu where there's no hover card (touch). */
   heading?: string | undefined;
+  /** "Open", first: for lists where choosing the row isn't the only way to open it. */
+  onOpen?: (() => void) | undefined;
   /** Absent where the page can't be renamed: a mirror (it follows its source) or a view-only document. */
   onRename?: (() => void) | undefined;
+  /** Rename opens a dialog rather than editing in place, so its label ends in "…". */
+  renameInDialog?: boolean | undefined;
   /** Writing pages only: diagram pages have no color. */
   color?: { current: string | undefined; onPick: (color: string | undefined) => void } | undefined;
   onDuplicate?: (() => void) | undefined;
+  /** Move to…, the way to reorder without dragging. */
+  move?: PageMoveOptions | undefined;
+  /** More of the list's own actions, after Duplicate and Move to…. */
+  extra?: DropdownMenuEntry[] | undefined;
   /** A mirror page's source actions ({@link mirrorPageMenuEntries}). */
   mirror?: DropdownMenuEntry[] | undefined;
   /** Absent in a view-only document. */
@@ -61,10 +79,33 @@ export interface PageMenuOptions {
   canDelete: boolean;
 }
 
+function moveSubmenu({ targets, currentAfter, onMove }: PageMoveOptions): DropdownMenuEntry {
+  return {
+    kind: 'submenu',
+    id: 'move',
+    label: 'Move to…',
+    entries: [
+      menuAction({ id: 'move-start', label: 'The start', disabled: currentAfter === null, onSelect: () => onMove(null) }),
+      ...targets.map((t) =>
+        menuAction({
+          id: `move-after-${t.id}`,
+          label: `After “${t.label}”`,
+          disabled: currentAfter === t.id,
+          onSelect: () => onMove(t.id),
+        }),
+      ),
+    ],
+  };
+}
+
 export function pageMenuEntries(options: PageMenuOptions): DropdownMenuEntry[] {
   const entries: DropdownMenuEntry[] = [];
   if (options.heading) entries.push(menuHeading(options.heading));
-  if (options.onRename) entries.push(menuAction({ id: 'rename', label: 'Rename', onSelect: options.onRename }));
+  if (options.onOpen) entries.push(menuAction({ id: 'open', label: 'Open', onSelect: options.onOpen }));
+  if (options.onRename) {
+    const label = options.renameInDialog ? 'Rename…' : 'Rename';
+    entries.push(menuAction({ id: 'rename', label, onSelect: options.onRename }));
+  }
   if (options.color) {
     const { current, onPick } = options.color;
     entries.push({
@@ -88,6 +129,8 @@ export function pageMenuEntries(options: PageMenuOptions): DropdownMenuEntry[] {
     });
   }
   if (options.onDuplicate) entries.push(menuAction({ id: 'duplicate', label: 'Duplicate', onSelect: options.onDuplicate }));
+  if (options.move && options.move.targets.length > 0) entries.push(moveSubmenu(options.move));
+  if (options.extra) entries.push(...options.extra);
   if (options.mirror && options.mirror.length > 0) entries.push(MENU_SEPARATOR, ...options.mirror);
   if (options.onDelete) {
     entries.push(

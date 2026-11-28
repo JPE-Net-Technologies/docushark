@@ -20,6 +20,7 @@ import { MobileProseToolbar } from './mobile/MobileProseToolbar';
 import { ProseSelectionBubble } from './ProseSelectionBubble';
 import { SlashUiHost } from './SlashUiHost';
 import { useMobileAdaptation } from './layout/useMobileAdaptation';
+import { usePageBar } from './mobile/usePageBar';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 import { useKeyboardInset } from './mobile/useKeyboardInset';
 import { TiptapEditor } from './TiptapEditor';
@@ -112,6 +113,7 @@ export function DocumentEditorPanel({
   presentation = 'docked',
 }: DocumentEditorPanelProps) {
   const { mobileActive } = useMobileAdaptation();
+  const pageBar = usePageBar();
   const readingWidth = useUIPreferencesStore((s) => s.layout.readingWidth);
   // Reserve the on-screen keyboard's height as panel padding so the mobile
   // bottom toolbar (last flex child) rides above the keyboard (JP-332).
@@ -625,7 +627,9 @@ export function DocumentEditorPanel({
             : (paperStyle as CSSProperties | undefined)
         }
       >
-        <RichTextTabBar trailing={trailing} />
+        {/* On a phone the page bar stands in for the tab row, except in full
+            screen, which covers the bar and keeps its own way out (DSK-261). */}
+        <RichTextTabBar trailing={trailing} stripHidden={pageBar && !isFullscreen} />
         {/* Desktop ribbon sits at the top; on mobile it's replaced by the
             bottom MobileProseToolbar rendered after the content (JP-332). */}
         {!mobileActive && <DocumentEditorToolbar />}

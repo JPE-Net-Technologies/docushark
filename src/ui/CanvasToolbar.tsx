@@ -32,6 +32,7 @@ import { ShapePicker } from './ShapePicker';
 import { IconPicker } from './IconPicker';
 import { FileImportButton } from './FileImportButton';
 import { InlinePageTabs } from './InlinePageTabs';
+import { usePageBar } from './mobile/usePageBar';
 import { ConnectorStyleMenu } from './ConnectorStyleMenu';
 import type { ImportContext } from '../services/FileImportService';
 import { ICON } from './icons';
@@ -109,6 +110,8 @@ export function CanvasToolbar({ onRebuildConnectors, getImportContext }: CanvasT
   // (drawing, shapes, insert, history) entirely and show a "View only" marker.
   // The relay drops a viewer's writes regardless; this removes the dead UI.
   const isReadOnly = useActiveDocReadOnly();
+  // On a phone the page bar stands in for the diagram tabs (DSK-261).
+  const pageBar = usePageBar();
 
   // Subscribe to history state for undo/redo button updates
   const pageHistory = useHistoryStore((state) => state.pageHistory);
@@ -148,9 +151,11 @@ export function CanvasToolbar({ onRebuildConnectors, getImportContext }: CanvasT
             View only
           </span>
         </ToolbarGroup>
-        <ToolbarGroup label="Pages" className="canvas-toolbar-pages">
-          <InlinePageTabs />
-        </ToolbarGroup>
+        {!pageBar && (
+          <ToolbarGroup label="Pages" className="canvas-toolbar-pages">
+            <InlinePageTabs />
+          </ToolbarGroup>
+        )}
       </div>
     );
   }
@@ -231,9 +236,12 @@ export function CanvasToolbar({ onRebuildConnectors, getImportContext }: CanvasT
         </button>
       </ToolbarGroup>
 
-      <ToolbarGroup label="Pages" className="canvas-toolbar-pages">
-        <InlinePageTabs />
-      </ToolbarGroup>
+      {/* On a phone the page bar stands in for the diagram tabs (DSK-261). */}
+      {!pageBar && (
+        <ToolbarGroup label="Pages" className="canvas-toolbar-pages">
+          <InlinePageTabs />
+        </ToolbarGroup>
+      )}
     </div>
   );
 }
