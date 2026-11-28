@@ -132,6 +132,30 @@
   background: var(--border-color);
 }
 
+/* The wrap layout (DSK-275), for a host that scrolls the ribbon itself: the
+ * phone's Format panel, where one clipped row left most controls out of reach.
+ * The tab switch and Find share the first row, and the tab's groups take the
+ * rows under it, all in the flow. */
+.document-editor-toolbar--wrap .ribbon-row {
+  flex-wrap: wrap;
+}
+
+.document-editor-toolbar--wrap .ribbon-strip {
+  order: 1;
+  flex-basis: 100%;
+  height: auto;
+}
+
+.document-editor-toolbar--wrap .ribbon-strip__content {
+  position: static;
+  max-height: none;
+  overflow: visible;
+}
+
+.document-editor-toolbar--wrap .ribbon-panel-content {
+  row-gap: var(--space-2);
+}
+
 /* "…" holds a control that applies to the selection (a list, an alignment, a
  * link): a dot says so, rather than the ribbon hiding the state of your text. */
 .ribbon-more[data-active-hidden] {
