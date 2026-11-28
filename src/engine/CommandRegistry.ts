@@ -144,13 +144,17 @@ function contributedCommands(): Command[] {
 }
 
 /**
- * Version history needs a relay-backed document and a usable REST session.
- * Defined once here and consumed by the command below, so the toolbar no longer
- * carries its own copy of the rule.
+ * Version history needs a relay-backed document, a usable REST session, and
+ * edit access: an older version can hold text removed before a viewer was
+ * given access, so the relay refuses viewers (DSK-268). Defined once here and
+ * consumed by the command below, so the toolbar no longer carries its own copy
+ * of the rule.
  */
 function versionHistoryAvailable(): boolean {
   const record = getActiveDocumentRecord();
-  return (record?.type === 'remote' || record?.type === 'cached') && relaySessionUsable();
+  return (
+    (record?.type === 'remote' || record?.type === 'cached') && relaySessionUsable() && !isActiveDocReadOnly()
+  );
 }
 
 export interface Command {
