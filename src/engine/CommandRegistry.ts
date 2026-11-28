@@ -37,12 +37,14 @@ import {
   MousePointer2,
   Network,
   PanelLeft,
+  PanelsTopLeft,
   Percent,
   Redo2,
   Save,
   Scan,
   ScanSearch,
   Search,
+  Settings,
   Spline,
   Square,
   SquareDashed,
@@ -545,6 +547,20 @@ function buildCommands(): Command[] {
       id: 'view.docs', icon: BookOpen, label: 'Open documentation', category: 'View', keys: 'F1', scope: 'global', whileTyping: true,
       surfaces: ['palette', 'phoneTools'],
       execute: () => { void opener.openDocs(); },
+    },
+    {
+      // The top bar opens Settings with its own button; a phone's bar has no
+      // room for it, so Tools carries it there (DSK-276), and the palette too.
+      id: 'app.settings', icon: Settings, label: 'Settings', category: 'View',
+      surfaces: ['palette', 'phoneTools'],
+      execute: () => window.dispatchEvent(new CustomEvent('docushark:open-settings')),
+    },
+    {
+      // A phone's stand-in for the layout chip (DSK-276): the same choice, as a
+      // sheet. The four "Switch to … layout" commands serve the palette.
+      id: 'view.layoutMenu', icon: PanelsTopLeft, label: 'Layout…', category: 'View',
+      surfaces: ['phoneTools'],
+      execute: () => window.dispatchEvent(new CustomEvent('docushark:open-layout-menu')),
     },
 
     // --- Reference-only rows for the help panel (dispatched by other machinery

@@ -11,6 +11,8 @@ const h = vi.hoisted(() => ({ phone: false, openDocs: vi.fn(() => Promise.resolv
 vi.mock('./layout/useMobileAdaptation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./layout/useMobileAdaptation')>()),
   useMobileAdaptation: () => ({ isMobile: h.phone, mobileActive: h.phone, accepted: h.phone, forceDesktop: false }),
+  // Menus open as bottom sheets on a phone (DSK-196).
+  readMobileActive: () => h.phone,
 }));
 vi.mock('../platform/opener', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../platform/opener')>();
@@ -19,6 +21,7 @@ vi.mock('../platform/opener', async (importOriginal) => {
 
 import { UnifiedToolbar } from './UnifiedToolbar';
 import { getToolsActions, commandShortcut } from '../engine/CommandRegistry';
+import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 
 const tools = () => screen.getByRole('button', { name: 'Tools' });
 const tile = (name: string) => screen.queryByRole('button', { name: new RegExp(`^${name}`) });
@@ -84,6 +87,55 @@ describe('on a phone', () => {
     expect(tools()).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'More actions' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Open documentation' })).toBeNull();
+  });
+
+  it('keeps the bar to Share and Tools: Layout and Settings move into Tools (DSK-276)', () => {
+    render(<UnifiedToolbar onOpenSettings={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: /^View: .* layout/ })).toBeNull();
+    expect(document.querySelector('.toolbar-settings-btn')).toBeNull();
+    fireEvent.click(tools());
+    expect(tile('Layout')).toBeTruthy();
+    expect(tile('Settings')).toBeTruthy();
+  });
+
+  it('opens Settings from Tools', () => {
+    const onOpenSettings = vi.fn();
+    render(<UnifiedToolbar onOpenSettings={onOpenSettings} />);
+    fireEvent.click(tools());
+    fireEvent.click(tile('Settings')!);
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(sheet()).toBeNull();
+  });
+
+  it('chooses a layout from Tools, in a sheet that marks the current one', () => {
+    useUIPreferencesStore.getState().setDefaultLayout('relaxed');
+    const onOpenLayoutSettings = vi.fn();
+    render(<UnifiedToolbar onOpenLayoutSettings={onOpenLayoutSettings} />);
+    fireEvent.click(tools());
+    fireEvent.click(tile('Layout')!);
+    const layouts = screen.getByRole('dialog', { name: 'Layout' });
+    const rows = within(layouts).getAllByRole('menuitem');
+    expect(rows.map((r) => r.textContent?.trim())).toEqual([
+      expect.stringContaining('Relaxed'),
+      expect.stringContaining('Designer'),
+      expect.stringContaining('Technician'),
+      expect.stringContaining('Power'),
+      expect.stringContaining('Customize layout'),
+    ]);
+    // The current layout carries the check, and only it.
+    expect(rows.map((r) => r.querySelector('.dropdown-sheet__check') !== null)).toEqual([true, false, false, false, false]);
+    fireEvent.click(within(layouts).getByRole('menuitem', { name: /Designer/ }));
+    expect(useUIPreferencesStore.getState().layout.defaultMode).toBe('designer');
+    expect(screen.queryByRole('dialog', { name: 'Layout' })).toBeNull();
+    useUIPreferencesStore.getState().setDefaultLayout('relaxed');
+  });
+
+  it('has a Share button beside Tools (DSK-276)', () => {
+    render(<UnifiedToolbar />);
+    const share = screen.getByRole('button', { name: /Share/ });
+    expect(share.classList.contains('toolbar-share-btn')).toBe(true);
+    // The phone's own icon, not the desktop's labelled chip with its chevron.
+    expect(share.querySelector('.toolbar-tools-chevron')).toBeNull();
   });
 
   it('opens a sheet with every desktop tool, plus the documentation and the palette', () => {
