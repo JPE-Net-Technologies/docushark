@@ -19,7 +19,7 @@ import { webClient } from '../api/webClient';
 import { useDocumentRegistry } from './documentRegistry';
 import { useConnectionStore } from './connectionStore';
 import { useUserStore } from './userStore';
-import type { Permission } from '../types/DocumentRegistry';
+import { isCachedDocument, isRemoteDocument, type Permission } from '../types/DocumentRegistry';
 import {
   bundleDocumentWithAssets,
   collectBlobReferences,
@@ -331,6 +331,53 @@ async function forgetDeniedDocument(docId: string): Promise<void> {
   });
 }
 
+/** At most this many unlisted documents are asked about per list refresh. */
+const MAX_DELETION_PROBES = 10;
+
+/**
+ * Documents deleted while this window wasn't listening (DSK-269). A listing
+ * adds and updates library entries, and only a Deleted event removes one, so a
+ * document deleted while this window was away stayed listed. This asks the
+ * relay about each of this relay's and workspace's records that the listing no
+ * longer names, and moves the copy to Trash only where the relay says the
+ * document was deleted (410). Being left out of a listing isn't proof on its
+ * own: a cold relay index can leave out a live document for a moment (JP-395,
+ * JP-397), so a 404, a 403 or a failure leaves the record as it is.
+ *
+ * Returns the ids moved to Trash.
+ */
+export async function strandDocumentsDeletedElsewhere(
+  provider: Pick<DocumentProvider, 'getDocument'>,
+  listedIds: ReadonlySet<string>,
+  relayId: string,
+): Promise<string[]> {
+  const ws = activeWorkspaceId();
+  const unlisted = Object.values(useDocumentRegistry.getState().entries)
+    .map((entry) => entry.record)
+    .filter(
+      (record) =>
+        (isRemoteDocument(record) || isCachedDocument(record)) &&
+        record.relayId === relayId &&
+        record.workspaceId === ws &&
+        !listedIds.has(record.id),
+    )
+    .slice(0, MAX_DELETION_PROBES);
+
+  const stranded: string[] = [];
+  for (const record of unlisted) {
+    try {
+      await provider.getDocument(record.id);
+    } catch (e) {
+      const status = (e as { status?: unknown } | null)?.status;
+      if (status === 410) {
+        useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(record.id);
+        stranded.push(record.id);
+      }
+    }
+  }
+  return stranded;
+}
+
 export interface DocumentProvider {
   listDocuments(): Promise<DocumentMetadata[]>;
   getDocument(docId: string): Promise<DiagramDocument | { document: DiagramDocument; serverVersion?: number }>;
@@ -590,7 +637,9 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
     },
 
     fetchDocumentList: async () => {
-      if (!docProvider) {
+      // The provider this listing started with: a sign-out can swap it mid-way.
+      const provider = docProvider;
+      if (!provider) {
         set({ error: 'Not connected to host' });
         return;
       }
@@ -598,7 +647,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       set({ isLoadingList: true, error: null });
 
       try {
-        const documents = await docProvider.listDocuments();
+        const documents = await provider.listDocuments();
 
         // Convert to record
         const relayDocuments: Record<string, DocumentMetadata> = {};
@@ -625,6 +674,15 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
           const permission = getEffectivePermission(doc, userId, userRole);
           registry.registerRemote(doc, relayId, permission, 'synced');
         }
+
+        // DSK-269: entries this listing no longer names may have been deleted
+        // while this window wasn't listening. Checked one by one, off the list's
+        // critical path; only a definite "deleted" moves a copy to Trash.
+        void strandDocumentsDeletedElsewhere(
+          provider,
+          new Set(documents.map((doc) => doc.id)),
+          relayId,
+        ).catch((err) => console.warn('[relayDocumentStore] deleted-document check failed:', err));
 
         // JP-459: the rows we just registered carry account ids where a person's
         // name belongs, so warm the workspace directory that resolves them.

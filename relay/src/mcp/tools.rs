@@ -2618,6 +2618,9 @@ fn delete_document(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Strin
     // is being deleted. No-op when the doc isn't resident.
     ctx.registry.evict(&ctx.workspace_id, &parsed.doc_id);
 
+    // DSK-269: who may read the document decides who hears of its deletion,
+    // and the delete removes that metadata, so it is read first.
+    let former = ctx.relay.get_metadata(&ctx.workspace_id, &parsed.doc_id);
     let existed = ctx.relay.delete_document(&ctx.workspace_id, &parsed.doc_id)?;
     if !existed {
         return Err(format!("Document '{}' not found", parsed.doc_id.as_str()));
@@ -2627,7 +2630,7 @@ fn delete_document(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Strin
     // connected clients leave/Trash the doc, and release its blob refs (JP-120).
     // Deliberately NOT `changed_doc_id`, whose `Updated` event would tell clients
     // to reload a now-missing doc.
-    (ctx.on_doc_deleted)(&ctx.workspace_id, &parsed.doc_id);
+    (ctx.on_doc_deleted)(&ctx.workspace_id, &parsed.doc_id, former);
 
     Ok(ToolOutcome {
         result: json!({"deleted": parsed.doc_id.as_str()}),
@@ -6456,7 +6459,7 @@ mod tests {
         registry: Arc<DocRegistry>,
         broadcasts: Arc<std::sync::Mutex<Vec<(WorkspaceId, DocId, Vec<u8>)>>>,
         on_doc_update: Arc<OnDocUpdate>,
-        deletions: Arc<std::sync::Mutex<Vec<(WorkspaceId, DocId)>>>,
+        deletions: Arc<std::sync::Mutex<Vec<(WorkspaceId, DocId, Option<crate::server::documents::DocumentMetadata>)>>>,
         on_doc_deleted: Arc<DocDeletedSink>,
     }
 
@@ -6528,7 +6531,7 @@ mod tests {
         }
 
         /// (ws, doc) ids the `delete_document` post-delete sink fired for.
-        fn deletions(&self) -> Vec<(WorkspaceId, DocId)> {
+        fn deletions(&self) -> Vec<(WorkspaceId, DocId, Option<crate::server::documents::DocumentMetadata>)> {
             self.deletions.lock().unwrap().clone()
         }
     }
@@ -6570,8 +6573,8 @@ mod tests {
         let deletions = Arc::new(std::sync::Mutex::new(Vec::new()));
         let del_sink = deletions.clone();
         let on_doc_deleted: Arc<DocDeletedSink> =
-            Arc::new(move |ws: &WorkspaceId, doc: &DocId| {
-                del_sink.lock().unwrap().push((ws.clone(), doc.clone()));
+            Arc::new(move |ws: &WorkspaceId, doc: &DocId, former| {
+                del_sink.lock().unwrap().push((ws.clone(), doc.clone(), former));
             });
         Fixture { relay, blob_store, local, registry, broadcasts, on_doc_update, deletions, on_doc_deleted }
     }
@@ -8180,7 +8183,11 @@ mod tests {
 
         // The post-delete sink fired (Deleted event + blob release in production).
         let dels = f.deletions();
-        assert!(dels.iter().any(|(w, d)| *w == ws && *d == doc_id), "delete sink fired: {dels:?}");
+        assert!(dels.iter().any(|(w, d, _)| *w == ws && *d == doc_id), "delete sink fired: {dels:?}");
+        // DSK-269: with the metadata from before the delete, which decides who
+        // hears of it; the store no longer has it.
+        let former = dels.iter().find(|(_, d, _)| *d == doc_id).and_then(|(_, _, m)| m.clone());
+        assert_eq!(former.map(|m| m.name), Some("Relay Doc".to_string()), "the sink gets the pre-delete metadata");
     }
 
     #[test]
@@ -8207,7 +8214,7 @@ mod tests {
         // Evicted (no live handle can re-snapshot) and the file stays gone.
         assert!(f.registry.get(&ws, &doc_id).is_none(), "resident handle evicted");
         assert!(f.relay.get_document(&ws, &doc_id).is_err(), "doc stays deleted");
-        assert!(f.deletions().iter().any(|(_, d)| *d == doc_id), "delete sink fired");
+        assert!(f.deletions().iter().any(|(_, d, _)| *d == doc_id), "delete sink fired");
     }
 
     // ---- JP-349: canvas + prose page-count split in list_documents ----

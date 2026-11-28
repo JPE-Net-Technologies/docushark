@@ -57,7 +57,7 @@ A collection belongs to a place: this device, or a workspace. So a local documen
 
 **Version history** covers documents in a workspace that you can edit; someone who can only view a document doesn't see its earlier versions. DocuShark keeps versions for you: while a document is being edited, when the last person leaves it, and before anything that risks losing content. Open it from **Tools → Version history**, or from **Version history** on the document's card. Opening it saves a version of the document as it is now, so the list starts from the present. Versions are grouped by day; select one to see its pages with their shape and word counts, and how it differs from now. Then:
 
-- **Restore** brings the document back to that point as a new document. Anyone who has the original open keeps their working copy, and everyone else finds theirs in the Trash. DocuShark asks you to confirm first.
+- **Restore** brings the document back to that point as a new document, which takes the original's place. Anyone else with the original open, or with a copy of it on their device, is told, and that copy goes to their Trash. DocuShark asks you to confirm first.
 - **Save to local** makes a local copy of that version and leaves the original alone. It's also the closest thing to a save point: there's no "save a named version" yet, and local documents have no version history.
 
 **Deleting** from a card's **⋯** menu is quick and recoverable. A local document goes at once, with an **Undo** in the message. A workspace document asks first, because it disappears for everyone; a copy stays in your Trash. **Delete permanently…** skips the Trash and always asks.
