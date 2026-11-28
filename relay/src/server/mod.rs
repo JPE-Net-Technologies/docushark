@@ -4120,6 +4120,21 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
         }
     };
 
+    // A decoded id hasn't been checked (DSK-266). Refuse a malformed one before
+    // anything below builds a path or a storage key from it, the way an
+    // unknown document is refused.
+    if let Err(e) = request.doc_id.validate() {
+        log::warn!("rejecting JOIN_DOC with an invalid doc id client_id={}: {}", client_id, e);
+        let err = ErrorResponse {
+            request_id: None,
+            error: "ERR_UNKNOWN_DOC".to_string(),
+        };
+        if let Ok(data) = encode_message(MESSAGE_ERROR, &err) {
+            send_to_client(client_id, data, state).await;
+        }
+        return;
+    }
+
     // Snapshot the client's workspace + identity for the doc-store lookup and
     // the JP-370 per-document read gate. The join is rejected (without setting
     // current_doc_id) if the client record disappeared (race) or the doc isn't
