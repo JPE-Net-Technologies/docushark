@@ -365,11 +365,16 @@ export async function strandDocumentsDeletedElsewhere(
 
   const stranded: string[] = [];
   for (const record of unlisted) {
+    // A switch of workspace mid-run makes the rest someone else's business.
+    if (activeWorkspaceId() !== ws) break;
     try {
       await provider.getDocument(record.id);
     } catch (e) {
       const status = (e as { status?: unknown } | null)?.status;
-      if (status === 410) {
+      // The entry may have gone while we asked: a Deleted event, or an
+      // overlapping listing's check, already moved it to Trash.
+      const stillListed = useDocumentRegistry.getState().getRecord(record.id) !== undefined;
+      if (status === 410 && stillListed && activeWorkspaceId() === ws) {
         useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(record.id);
         stranded.push(record.id);
       }

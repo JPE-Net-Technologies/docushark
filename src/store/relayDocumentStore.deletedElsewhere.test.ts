@@ -82,6 +82,20 @@ describe('strandDocumentsDeletedElsewhere (DSK-269)', () => {
     expect(strand).not.toHaveBeenCalled();
   });
 
+  it('leaves an entry already gone by the time the relay answers', async () => {
+    seed([remote('gone')]);
+    const relay = {
+      getDocument: vi.fn(async () => {
+        // The live Deleted event wins the race and removes the entry first.
+        useDocumentRegistry.setState({ entries: {} });
+        throw Object.assign(new Error('HTTP 410'), { status: 410 });
+      }),
+    };
+
+    expect(await strandDocumentsDeletedElsewhere(relay, new Set(), RELAY)).toEqual([]);
+    expect(strand).not.toHaveBeenCalled();
+  });
+
   it('keeps a document when the relay cannot be asked', async () => {
     seed([remote('offline')]);
     const relay = { getDocument: vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))) };
