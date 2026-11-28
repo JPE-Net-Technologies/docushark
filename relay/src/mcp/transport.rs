@@ -925,7 +925,7 @@ mod tests {
             feature_config: cfg,
             token,
             on_doc_changed: Arc::new(|_, _| {}),
-            on_doc_deleted: Arc::new(|_, _| {}),
+            on_doc_deleted: Arc::new(|_, _, _| {}),
             panic_counter: Arc::new(AtomicU64::new(0)),
             rate_limit_rejections: Arc::new(AtomicU64::new(0)),
             write_limiter: Arc::new(crate::server::build_workspace_limiter(1000, 1000)),

@@ -311,7 +311,25 @@ pub fn check_permission(
         .get_metadata(ws, doc_id)
         .ok_or(PermissionError::DocumentNotFound)?;
 
-    let actual = resolve(principal, &ResourceContext::new(&metadata), enforce);
+    check_permission_on(&metadata, principal, enforce, required)
+}
+
+/// [`check_permission`] against metadata already in hand, rather than the
+/// store's: for a document that was just deleted, whose readers still need to
+/// hear of it (DSK-269). The same principal rule and resolver apply.
+pub fn check_permission_on(
+    metadata: &DocumentMetadata,
+    principal: &Principal,
+    enforce: bool,
+    required: Permission,
+) -> Result<Permission, PermissionError> {
+    match principal {
+        Principal::Service => {}
+        Principal::User { user_id, .. } if !user_id.is_empty() => {}
+        _ => return Err(PermissionError::NotAuthenticated),
+    }
+
+    let actual = resolve(principal, &ResourceContext::new(metadata), enforce);
 
     if actual >= required {
         Ok(actual)

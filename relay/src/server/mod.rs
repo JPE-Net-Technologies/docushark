@@ -43,7 +43,7 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 use tower_http::cors::{Any, CorsLayer};
 
 use blobs::{BlobStore, SaveBlobError};
-use documents::{DocumentStore, MirrorOp};
+use documents::{DocumentMetadata, DocumentStore, MirrorOp};
 use governor::{
     clock::MonotonicClock, middleware::NoOpMiddleware, state::keyed::DefaultKeyedStateStore,
     Quota, RateLimiter,
@@ -404,6 +404,12 @@ enum BroadcastTarget {
     /// puts it straight back. Titles alone are exposure. This target applies
     /// the same read rule the listing and the REST read path apply.
     WorkspaceDocReaders(WorkspaceId, DocId),
+    /// Clients in one workspace who could read a document that no longer
+    /// exists (DSK-269): its Deleted event. The store has dropped the
+    /// document's metadata by then, so `WorkspaceDocReaders` would find no
+    /// reader at all; this carries the metadata from before the delete and
+    /// applies the same read rule to it.
+    FormerDocReaders(WorkspaceId, Arc<DocumentMetadata>),
     /// Every authenticated client regardless of workspace. No live
     /// caller today; reserved for future admin / system events.
     #[allow(dead_code)]
@@ -1765,6 +1771,39 @@ impl ServerState {
     /// Broadcast a synthetic `DocEvent` to every authenticated client.
     /// Used by REST `/api/docs` write paths so connected sync clients
     /// reload the affected doc — mirrors `handle_doc_save` in the WS path.
+    /// Announce a delete to the members who could read the document (DSK-269).
+    ///
+    /// `former` is the document's metadata from before the delete: the store
+    /// no longer has it, so the readers are worked out from this copy. Without
+    /// it (the caller couldn't read it first), the event goes to the clients
+    /// joined to the document, who were let in by a read check. The event
+    /// itself names only the document's id.
+    pub(crate) fn emit_doc_deleted(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        user_id: Option<String>,
+        former: Option<DocumentMetadata>,
+    ) {
+        let event = DocEvent {
+            event_type: DocEventType::Deleted,
+            doc_id: doc_id.clone(),
+            metadata: None,
+            user_id: user_id.unwrap_or_else(|| "system".to_string()),
+        };
+        let target = match former {
+            Some(meta) => BroadcastTarget::FormerDocReaders(ws.clone(), Arc::new(meta)),
+            None => BroadcastTarget::Doc(ws.clone(), doc_id.clone()),
+        };
+        if let Ok(data) = encode_message(MESSAGE_DOC_EVENT, &event) {
+            let _ = self.broadcast_tx.send(BroadcastMessage {
+                target,
+                exclude_client: None,
+                data,
+            });
+        }
+    }
+
     pub(crate) fn emit_doc_event(
         &self,
         ws: &WorkspaceId,
@@ -1867,6 +1906,7 @@ impl ServerState {
         ws: &WorkspaceId,
         doc_id: &DocId,
         user_id: Option<String>,
+        former: Option<DocumentMetadata>,
     ) {
         if let Err(e) = self.teardown_publish(ws, doc_id).await {
             // Deliberately non-fatal: the document is already gone from the
@@ -1879,7 +1919,7 @@ impl ServerState {
                 e
             );
         }
-        self.emit_doc_event(ws, doc_id, DocEventType::Deleted, user_id);
+        self.emit_doc_deleted(ws, doc_id, user_id, former);
         if let Err(e) = self.blob_store.release_doc_refs(ws, doc_id.as_str()) {
             log::warn!(
                 "blob doc-ref release failed for {}/{}: {}",
@@ -2619,10 +2659,15 @@ impl WebSocketServer {
     /// running server state and runs the same Deleted-event broadcast + blob
     /// release the REST delete does. The MCP `on_doc_deleted` sink (wired in
     /// `main.rs`) spawns this after the tool deletes the doc from the store.
-    pub async fn after_mcp_doc_deleted(&self, ws: &WorkspaceId, doc_id: &DocId) {
+    pub async fn after_mcp_doc_deleted(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        former: Option<DocumentMetadata>,
+    ) {
         let state_guard = self.state.read().await;
         if let Some(state) = state_guard.as_ref() {
-            state.after_doc_deleted(ws, doc_id, None).await;
+            state.after_doc_deleted(ws, doc_id, None, former).await;
         }
     }
 }
@@ -3361,6 +3406,17 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
                                     )
                                     .is_ok()
                             }
+                            BroadcastTarget::FormerDocReaders(ws, former) => {
+                                client.authenticated
+                                    && &client.current_workspace_id == ws
+                                    && crate::server::permissions::check_permission_on(
+                                        former,
+                                        &ws_principal(client.user_id.as_deref(), client.role),
+                                        state_for_broadcast.enforce_private_docs(),
+                                        crate::server::permissions::Permission::Viewer,
+                                    )
+                                    .is_ok()
+                            }
                             BroadcastTarget::Global => client.authenticated,
                         }
                     }
@@ -3912,6 +3968,19 @@ async fn handle_sync(client_id: u64, data: &[u8], state: &Arc<ServerState>) {
     // back into the authoritative state. The client gets ERR_DELETED on its
     // (re)JOIN and strands its copy; any in-flight SYNC frames are simply dropped.
     if state.doc_store().is_deleted(&workspace_id, &doc_id) {
+        // DSK-269: a write to it is answered, not just dropped. A client still
+        // joined to a document deleted from elsewhere would otherwise keep
+        // editing a copy that goes nowhere; ERR_DELETED makes it move its copy
+        // to Trash and leave, as on a (re)join.
+        if data.len() > 1 && data[1] != 0 {
+            let err = ErrorResponse {
+                request_id: None,
+                error: "ERR_DELETED".to_string(),
+            };
+            if let Ok(data) = encode_message(MESSAGE_ERROR, &err) {
+                send_to_client(client_id, data, state).await;
+            }
+        }
         return;
     }
 

@@ -49,8 +49,10 @@ pub type DocChangedSink = dyn Fn(&WorkspaceId, DocId) + Send + Sync;
 /// so the caller can broadcast a `DocEvent::Deleted` (clients leave/Trash the
 /// doc) and release its blob references — the same follow-up the REST delete
 /// runs. Distinct from [`DocChangedSink`], whose `DocEvent::Updated` would tell
-/// clients to *reload* a now-missing doc.
-pub type DocDeletedSink = dyn Fn(&WorkspaceId, &DocId) + Send + Sync;
+/// clients to *reload* a now-missing doc. The third argument is the document's
+/// metadata from before the delete, which decides who hears of it (DSK-269).
+pub type DocDeletedSink =
+    dyn Fn(&WorkspaceId, &DocId, Option<crate::server::documents::DocumentMetadata>) + Send + Sync;
 use config::McpFeatureConfigStore;
 use local_mirror::LocalDocumentMirror;
 use token::TokenStore;

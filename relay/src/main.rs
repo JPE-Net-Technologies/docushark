@@ -564,12 +564,12 @@ fn make_doc_changed(server: &Arc<WebSocketServer>) -> Arc<docushark_relay::mcp::
 /// identically. Mirrors [`make_doc_changed`].
 fn make_doc_deleted(server: &Arc<WebSocketServer>) -> Arc<docushark_relay::mcp::DocDeletedSink> {
     let server_for_mcp = server.clone();
-    Arc::new(move |workspace: &WorkspaceId, doc_id: &DocId| {
+    Arc::new(move |workspace: &WorkspaceId, doc_id: &DocId, former| {
         let server = server_for_mcp.clone();
         let ws = workspace.clone();
         let doc_id = doc_id.clone();
         tokio::spawn(async move {
-            server.after_mcp_doc_deleted(&ws, &doc_id).await;
+            server.after_mcp_doc_deleted(&ws, &doc_id, former).await;
         });
     })
 }

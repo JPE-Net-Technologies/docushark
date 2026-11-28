@@ -1074,6 +1074,15 @@ async fn get_doc_handler(
     // (which reads the in-memory index) so a recycled machine can serve the doc.
     state.ensure_doc_local(&ws, &doc_id).await;
 
+    // DSK-269: a deleted id answers 410, as a write to it does, so a client can
+    // tell "deleted" from "not here": a cold index also answers 404, and a
+    // client must not discard its copy on that (JP-395). It confirms only that
+    // the id the caller already holds was deleted. (`ensure_doc_local` restored
+    // the tombstones on a cold machine.)
+    if state.doc_store().is_deleted(&ws, &doc_id) {
+        return (StatusCode::GONE, ApiError::body("document was deleted")).into_response();
+    }
+
     if let Err(e) = check_read_permission(
         state.doc_store(),
         &ws,
@@ -1632,8 +1641,11 @@ async fn restore_recovery_handler(
     // Deleted broadcast (so connected clients strand their pre-restore copy to
     // Trash and leave, no merge-back), blob-ref release — then Created so the
     // new doc surfaces in browsers.
+    // DSK-269: the readers of the source are worked out from its metadata,
+    // which the delete removes, so it is read first.
+    let former = state.doc_store().get_metadata(&ws, &doc_id);
     let _ = state.doc_store().delete_document(&ws, &doc_id);
-    state.after_doc_deleted(&ws, &doc_id, Some(claims.sub.clone())).await;
+    state.after_doc_deleted(&ws, &doc_id, Some(claims.sub.clone()), former).await;
     state.emit_doc_event(&ws, &new_doc_id, DocEventType::Created, Some(claims.sub.clone()));
 
     log::info!(
@@ -1922,11 +1934,14 @@ async fn delete_doc_handler(
         return permission_error_response(&e);
     }
 
+    // DSK-269: who may read the document decides who hears of its deletion,
+    // and the delete removes that metadata, so it is read first.
+    let former = state.doc_store().get_metadata(&ws, &doc_id);
     match state.doc_store().delete_document(&ws, &doc_id) {
         Ok(true) => {
             // Broadcast Deleted + release blob refs (JP-120). Shared with the MCP
             // delete_document tool via ServerState::after_doc_deleted (JP-350).
-            state.after_doc_deleted(&ws, &doc_id, Some(claims.sub.clone())).await;
+            state.after_doc_deleted(&ws, &doc_id, Some(claims.sub.clone()), former).await;
             (StatusCode::OK, Json(WriteAck { success: true })).into_response()
         }
         Ok(false) => (
