@@ -7,10 +7,14 @@
  * It shows in Relaxed wherever the panes are laid out narrow: a phone standing
  * up, a phone on its side, or a small window (`usePageBar`). One page
  * shows at a time there, and a page opens in the view it needs ({@link openPage}).
+ *
+ * The name is drawn as a button, with a chevron, because tapping it is the way
+ * to every page; a writing page's color shows in place of its icon, as on its
+ * tab, since a phone has no tabs to show it.
  */
 
 import { useMemo, useState, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Icon } from '../icons';
 import { MobileSheet } from './MobileSheet';
 import { NavigatorPanel } from '../NavigatorPanel';
@@ -65,6 +69,8 @@ export function MobilePageBar({ trailing }: MobilePageBarProps) {
   const parentId = current?.kind === 'prose' ? familyIndex.parentOf.get(current.id) : undefined;
   const parentLabel = parentId !== undefined ? labelOf({ kind: 'prose', id: parentId }) : null;
   const where = index >= 0 ? `${index + 1} of ${sequence.length}` : '';
+  // A writing page's color shows in place of its icon, as on its tab.
+  const color = current?.kind === 'prose' && !prosePages[current.id]?.mirror ? prosePages[current.id]?.color : undefined;
 
   return (
     <nav className="mobile-page-bar" aria-label="Pages">
@@ -85,10 +91,16 @@ export function MobilePageBar({ trailing }: MobilePageBarProps) {
         onClick={() => setSheetOpen(true)}
         aria-label={`${parentLabel ? `${parentLabel} › ` : ''}${label}${where ? `, ${where}` : ''}. Show all pages`}
       >
-        {current && <PageKindIcon kind={current.kind} size={15} />}
+        {color ? (
+          <span className="mobile-page-bar-color" style={{ background: color }} aria-hidden="true" />
+        ) : (
+          current && <PageKindIcon kind={current.kind} size={15} />
+        )}
         {parentLabel && <span className="mobile-page-bar-parent">{parentLabel} ›</span>}
         <span className="mobile-page-bar-name">{label}</span>
         {where && <span className="mobile-page-bar-where">{where}</span>}
+        {/* Says the name opens something: every page, in the Pages sheet. */}
+        <Icon icon={ChevronDown} size={16} className="mobile-page-bar-chevron" aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -108,6 +120,9 @@ export function MobilePageBar({ trailing }: MobilePageBarProps) {
           subtitle={`${sequence.length} page${sequence.length === 1 ? '' : 's'}`}
           onClose={() => setSheetOpen(false)}
           className="pages-sheet"
+          // Pages stays open while you rename, color or delete from it, so
+          // the dialog and the Undo those open must show over it.
+          layer="surface"
         >
           <NavigatorPanel variant="sheet" onPick={() => setSheetOpen(false)} />
         </MobileSheet>

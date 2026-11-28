@@ -18,7 +18,7 @@ A document holds two kinds of pages: **writing pages** and **diagrams**. Each ki
 - **Rest the pointer** on a tab to see the page's full name, its length, and where it falls in the PDF.
 - **Reorder** writing pages by dragging their tabs; reorder diagrams, or any page, in the Navigator.
 
-**On a phone**, or in any small or short window in the Relaxed layout, a page bar takes the place of the tabs. Its arrows step through every page, writing pages first and then diagrams, and the page's name opens **Pages**: find a page, add one (it asks whether you want a writing page or a diagram), reorder pages with their handles, or use any page's **⋯**. Choosing a diagram opens the canvas, and choosing a writing page opens the text.
+**On a phone**, or in any small or short window in the Relaxed layout, a page bar takes the place of the tabs. Its arrows step through every page, writing pages first and then diagrams, and tapping the page's name opens **Pages**: find a page, add one (it asks whether you want a writing page or a diagram), reorder pages with their handles, or use any page's **⋯**. A writing page's colour shows beside its name there and in the page bar. Choosing a diagram opens the canvas, and choosing a writing page opens the text.
 
 Treat pages as the sections of one piece of work, ordered from overview to detail: "Overview", "Data model", "API flow". A PDF export prints the pages in order; see [Export and import](./export-import).
 

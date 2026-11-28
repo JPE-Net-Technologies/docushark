@@ -3,7 +3,7 @@
  * every page (writing, then diagrams), and the name opening Pages.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 vi.mock('../../store/integrationHubStore', () => {
   const state = { hub: null, ensureLoaded: async () => {} };
@@ -86,5 +86,26 @@ describe('the page bar', () => {
     }));
     render(<MobilePageBar />);
     expect(pageButton().textContent).toContain('Overview ›');
+  });
+
+  it('opens Pages under dialogs and toasts, so Rename and Undo show over it', () => {
+    render(<MobilePageBar />);
+    fireEvent.click(pageButton());
+    const layer = screen.getByRole('dialog', { name: 'Pages' }).closest('.mobile-sheet-layer');
+    expect(layer?.classList.contains('mobile-sheet-layer--surface')).toBe(true);
+  });
+
+  it('looks like a button that opens something', () => {
+    render(<MobilePageBar />);
+    expect(pageButton().querySelector('.mobile-page-bar-chevron')).not.toBeNull();
+  });
+
+  it("shows a writing page's color in place of its icon, as its tab does", () => {
+    render(<MobilePageBar />);
+    expect(pageButton().querySelector('.mobile-page-bar-color')).toBeNull();
+    act(() => useRichTextPagesStore.getState().setPageColor('w1', '#ef4444'));
+    const dot = pageButton().querySelector('.mobile-page-bar-color') as HTMLElement | null;
+    expect(dot?.style.background).toBe('rgb(239, 68, 68)');
+    expect(pageButton().querySelector('.page-tab-kind-icon')).toBeNull();
   });
 });
