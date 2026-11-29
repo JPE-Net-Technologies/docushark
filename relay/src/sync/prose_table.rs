@@ -504,11 +504,23 @@ pub fn edit_table_in_html(
     sel: &TableSel,
     op: &TableOp,
 ) -> Result<TableEditOutcome, String> {
+    edit_table_in_html_lazy(html, sel, || Ok(op))
+}
+
+/// As [`edit_table_in_html`], with the op built only once the target table is
+/// found (DSK-68): a target that isn't in a table is refused as that, before
+/// anything about the op's parameters.
+pub fn edit_table_in_html_lazy<O: std::borrow::Borrow<TableOp>>(
+    html: &str,
+    sel: &TableSel,
+    op: impl FnOnce() -> Result<O, String>,
+) -> Result<TableEditOutcome, String> {
     let (mut blocks, fixes) = sanitize_blocks(super::prose_parse::html_to_blocks(html));
     let paths = table_paths(&blocks);
     let index = resolve_table_sel(&blocks, &paths, sel)?;
+    let op = op()?;
     let table = node_at_path_mut(&mut blocks, &paths[index]).expect("path from walk");
-    apply_table_op(table, op)?;
+    apply_table_op(table, op.borrow())?;
     let grid = grid_view(table, index, paths.len())?;
     Ok(TableEditOutcome {
         html: super::prose_ids::blocks_to_html(&blocks),

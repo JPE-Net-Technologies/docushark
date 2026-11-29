@@ -47,7 +47,7 @@ pub use prose_block::{
 };
 pub use prose_ids::{collect_block_ids, collect_citations, fill_block_ids};
 pub use prose_table::{
-    edit_table_in_html, table_grid_in_html, GridView, Side as TableSide, TableEditOutcome,
+    edit_table_in_html, edit_table_in_html_lazy, table_grid_in_html, GridView, Side as TableSide, TableEditOutcome,
     TableOp, TableSel,
 };
 

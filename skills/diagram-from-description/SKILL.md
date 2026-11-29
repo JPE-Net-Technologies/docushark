@@ -21,9 +21,9 @@ all positioning and routing — your job is to model the description as a graph 
    - For a **sequence/flow**, order the edges as the steps happen (1→2→3…); the
      layered layout reads top-to-bottom along edge direction.
 
-2. **Create or reuse a document.** `create_document` (keep the `id`), or use an
-   existing relay `docId` the user names. Get a canvas page id from
-   `get_document(docId).pages[0].id`.
+2. **Create or reuse a document.** `create_document` (keep the `id` and its
+   `canvasPageId`), or use an existing relay `docId` the user names and get a
+   canvas page id from `get_document(docId).pages[0].id`.
 
 3. **Generate the diagram.**
    `generate_diagram(docId, canvasPageId, nodes, edges, layout, routing)`:

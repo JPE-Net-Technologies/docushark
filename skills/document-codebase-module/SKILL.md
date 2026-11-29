@@ -18,8 +18,8 @@ document: a prose reference plus a component diagram. Work in one **relay** docu
 2. **Create the document.** `create_document` with `name` like
    `"<module> — module reference"`. Keep the `id` (`docId`).
 
-3. **Get the page ids.** `get_document(docId)` → take the first `prosePages[].id`
-   (prose) and the first `pages[].id` (canvas).
+3. **Get the page ids.** `create_document` returned them: `prosePageId` (prose)
+   and `canvasPageId` (canvas).
 
 4. **Write the reference.** `set_prose(docId, prosePageId, content)` in Markdown:
 

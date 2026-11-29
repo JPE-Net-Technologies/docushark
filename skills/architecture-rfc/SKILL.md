@@ -15,10 +15,10 @@ local documents).
    (e.g. `"RFC: <system> architecture"`). Keep the returned `id` — it's `docId`
    for every later call.
 
-2. **Find the pages.** Call `get_document(docId)`. It returns `pages` (canvas pages,
-   each `{ id, name, shapeCount }`) and `prosePages` (each `{ id, name, order }`).
-   Use the first prose page's id for writing and the first canvas page's id for the
-   diagram.
+2. **Find the pages.** `create_document` returned them: write to `prosePageId` and
+   draw the diagram on `canvasPageId`. For a document you didn't just create, call
+   `get_document(docId)`: it returns `pages` (canvas pages, each
+   `{ id, name, shapeCount }`) and `prosePages` (each `{ id, name, order }`).
 
 3. **Write the RFC skeleton.** Call `set_prose(docId, prosePageId, content)` with
    Markdown. Use a standard RFC shape and `{{field}}` tokens for values that recur:

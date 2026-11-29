@@ -14,8 +14,8 @@ by the document's reference library — rather than a hand-typed list. Work in o
 1. **Create the document.** Call `create_document` with a clear `name`. Keep the
    returned `id` — it's `docId` for every later call.
 
-2. **Find the pages.** Call `get_document(docId)` for `prosePages` (write here) and
-   `pages` (a canvas page, if you want a figure).
+2. **Find the pages.** `create_document` returned `prosePageId` (write here) and
+   `canvasPageId` (a canvas page, if you want a figure).
 
 3. **Add your sources to the library FIRST.** Call `add_reference(docId, …)` for
    each source — by `doi` (resolved for you via doi.org) or a CSL-JSON `items`
