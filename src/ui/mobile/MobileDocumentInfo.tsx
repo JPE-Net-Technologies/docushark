@@ -32,9 +32,13 @@ export function MobileDocumentInfo() {
   const suggestion = useDocumentNamingStore((s) => s.suggestion);
   const titleEditRequest = useDocumentNamingStore((s) => s.titleEditRequest);
   const prefillRef = useRef(currentDocumentName);
+  // Whether this opening's edit is settled (renamed, cancelled or closed), so a
+  // late blur, as the field leaves the page, can't rename on top of it.
+  const settledRef = useRef(false);
   const openWithPrefill = useCallback(() => {
     const prefill = untitled && suggestion ? suggestion : currentDocumentName;
     prefillRef.current = prefill;
+    settledRef.current = false;
     setName(prefill);
     setOpen(true);
   }, [untitled, suggestion, currentDocumentName]);
@@ -61,17 +65,28 @@ export function MobileDocumentInfo() {
     [name, currentDocumentName, renameDocument],
   );
 
+  // Rename and close: the Rename button, the field's Enter, or the form's own
+  // submission, which a phone keyboard's return key makes even when it sends
+  // no Enter keydown (DSK-290).
+  const submit = useCallback(() => {
+    settledRef.current = true;
+    commit(true);
+    setOpen(false);
+  }, [commit]);
+
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
       const t = e.target as Node | null;
       if (t && !wrapRef.current?.contains(t)) {
+        settledRef.current = true;
         commit();
         setOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        settledRef.current = true;
         setName(currentDocumentName);
         setOpen(false);
       }
@@ -107,21 +122,39 @@ export function MobileDocumentInfo() {
 
       {open && (
         <div className="mobile-doc-info-pop" role="dialog" aria-label="Document info">
-          <label className="mobile-doc-info-field">
-            <span className="mobile-doc-info-label">Name</span>
-            <input
-              type="text"
-              className="mobile-doc-info-input"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  commit(true);
-                  setOpen(false);
-                }
-              }}
-            />
-          </label>
+          {/* A form with a Rename button (DSK-290): on a phone there was no way
+              to confirm. The keyboard's Done only closes the keyboard, so an
+              edited name is also kept when the field loses focus. */}
+          <form
+            className="mobile-doc-info-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              submit();
+            }}
+          >
+            <label className="mobile-doc-info-field">
+              <span className="mobile-doc-info-label">Name</span>
+              <input
+                type="text"
+                className="mobile-doc-info-input"
+                value={name}
+                enterKeyHint="done"
+                onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    submit();
+                  }
+                }}
+                onBlur={() => {
+                  if (!settledRef.current) commit();
+                }}
+              />
+            </label>
+            <button type="submit" className="mobile-doc-info-rename">
+              Rename
+            </button>
+          </form>
           <div className="mobile-doc-info-status">
             <span className={`mobile-doc-info-dot ${statusState}`} aria-hidden="true" />
             <span>{statusLabel}</span>
