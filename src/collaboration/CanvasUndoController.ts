@@ -35,6 +35,12 @@ import type { Shape } from '../shapes/Shape';
  */
 const CAPTURE_TIMEOUT_MS = 1000;
 
+/** Where an operation began on a page's undo stack, to take it back out if it's cancelled (DSK-29). */
+export interface CanvasUndoMark {
+  pageId: string;
+  undoDepth: number;
+}
+
 export class CanvasUndoController {
   /** One UndoManager per page id, created lazily on first visit. */
   private readonly managers = new Map<string, Y.UndoManager>();
@@ -101,6 +107,35 @@ export class CanvasUndoController {
    */
   closeStep(): void {
     this.active?.stopCapturing();
+  }
+
+  /**
+   * The point an operation starts from (DSK-29): the active page's undo depth.
+   * Taken just before the operation's `closeStep`, so every step it captures
+   * lands above it.
+   */
+  mark(): CanvasUndoMark | null {
+    if (!this.active || !this.activePageId) return null;
+    return { pageId: this.activePageId, undoDepth: this.active.undoStack.length };
+  }
+
+  /**
+   * Cancel an operation in a shared document (DSK-29): undo its steps through
+   * the undo manager, which reverts exactly this user's changes since `mark`
+   * (a collaborator's edits are never tracked), then forget them, so there's
+   * nothing to redo either. Reverting through the manager, rather than writing
+   * the old values back, keeps the undo chain intact: Yjs follows the links its
+   * own undo leaves, so undoing an earlier step on the same shape still works.
+   */
+  rollbackTo(mark: CanvasUndoMark): void {
+    const manager = this.managers.get(mark.pageId);
+    if (!manager) return;
+    manager.stopCapturing();
+    const redoDepth = manager.redoStack.length;
+    while (manager.undoStack.length > mark.undoDepth) manager.undo();
+    // The undos just put the operation's steps on the redo stack.
+    if (manager.redoStack.length > redoDepth) manager.redoStack.splice(redoDepth);
+    if (manager === this.active) this.onStackEvent();
   }
 
   /**

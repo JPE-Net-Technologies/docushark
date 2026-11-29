@@ -32,7 +32,7 @@ import type { CSLItem, CitationStyle, ReferenceLibrary } from '../types/Citation
 import type { Field, FieldLibrary } from '../types/Field';
 import type { PageMirrorMeta } from '../types/PageMirror';
 import { getProseSchema } from './proseSchema';
-import { CanvasUndoController } from './CanvasUndoController';
+import { CanvasUndoController, type CanvasUndoMark } from './CanvasUndoController';
 import { proseFragmentHeading, summarizeProseFragment, type ProsePageSummary } from './proseFragmentSummary';
 
 /**
@@ -377,6 +377,16 @@ export class YjsDocument {
    */
   closeUndoStep(): void {
     this.undoController.closeStep();
+  }
+
+  /** Where a canvas operation begins, to take it back out of the undo history (DSK-29). */
+  markUndo(): CanvasUndoMark | null {
+    return this.undoController.mark();
+  }
+
+  /** Cancel an operation: undo its steps and forget them (DSK-29). See CanvasUndoController.rollbackTo. */
+  rollbackUndo(mark: CanvasUndoMark): void {
+    this.undoController.rollbackTo(mark);
   }
 
   /**
