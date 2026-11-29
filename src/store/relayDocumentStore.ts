@@ -1291,7 +1291,9 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         registry.removeDocument(docId);
         void RelayDocumentCache.remove(activeWorkspaceId(), docId);
         sync.discardPending(docId);
-        if (isOpen) persistence.newDocument();
+        // Without saving it on the way out: a save would write the deleted
+        // document back as a local one (DSK-292).
+        if (isOpen) persistence.newDocument(undefined, { discardOpen: true });
         return;
       }
 
@@ -1314,8 +1316,8 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
                 `“${doc.name}” was deleted, or replaced by a restored version. Your copy is in Trash.`,
           );
         // Leave the now-trashed doc — the editor resets to a blank document (the
-        // copy is recoverable from Trash).
-        if (isOpen) persistence.newDocument();
+        // copy is recoverable from Trash) — without saving it again (DSK-292).
+        if (isOpen) persistence.newDocument(undefined, { discardOpen: true });
       };
 
       // With saves queued, the offline cache holds edits the in-memory copy may

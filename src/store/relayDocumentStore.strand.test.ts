@@ -121,6 +121,8 @@ describe('strandOrDemoteDeletedDoc (JP-175)', () => {
     expect(h.info).toHaveBeenCalledTimes(1); // "moved to Trash"
     expect(h.leaveDocument).toHaveBeenCalledTimes(1); // stop relay sync
     expect(h.newDocument).toHaveBeenCalledTimes(1); // editor leaves the trashed doc
+    // ...without saving it, which would write it back as a local one (DSK-292).
+    expect(h.newDocument).toHaveBeenCalledWith(undefined, { discardOpen: true });
     expect(h.demote).not.toHaveBeenCalled();
     expect(h.warning).not.toHaveBeenCalled();
     expect(h.removeDocument).toHaveBeenCalledWith(DOC_ID);
@@ -148,6 +150,14 @@ describe('strandOrDemoteDeletedDoc (JP-175)', () => {
     expect(h.trashStranded).not.toHaveBeenCalled();
     expect(h.demote).not.toHaveBeenCalled();
     expect(h.removeDocument).toHaveBeenCalledWith(DOC_ID);
+  });
+
+  it('leaves our own deleted OPEN doc without saving it (DSK-292)', () => {
+    h.currentDocumentId = DOC_ID;
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'me');
+
+    expect(h.trashStranded).not.toHaveBeenCalled();
+    expect(h.newDocument).toHaveBeenCalledWith(undefined, { discardOpen: true });
   });
 
   it('routes a Deleted DocEvent through the strand path', () => {
