@@ -3,9 +3,11 @@
  * `confirmDialog()` / `promptDialog()`. Render <ConfirmDialogHost /> once at the
  * app root.
  */
-import { useEffect, useRef, useCallback, useState, type RefObject } from 'react';
+import { useEffect, useRef, useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useConfirmStore, type ConfirmRequest, type PromptRequest } from './confirmStore';
+import { useDialogKeys } from '../components/useDialogKeys';
+import { useReturnFocus } from '../components/useReturnFocus';
 import './ConfirmDialog.css';
 
 interface ConfirmDialogProps {
@@ -14,41 +16,13 @@ interface ConfirmDialogProps {
   onCancel: () => void;
 }
 
-/** Minimal focus trap across the dialog's focusable controls (buttons + inputs). */
-function useDialogKeys(
-  dialogRef: RefObject<HTMLElement>,
-  onCancel: () => void,
-): void {
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onCancel();
-        return;
-      }
-      if (e.key === 'Tab') {
-        const focusables = dialogRef.current?.querySelectorAll<HTMLElement>('button, input');
-        if (!focusables || focusables.length === 0) return;
-        const first = focusables[0]!;
-        const last = focusables[focusables.length - 1]!;
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    document.addEventListener('keydown', handleKey, true);
-    return () => document.removeEventListener('keydown', handleKey, true);
-  }, [dialogRef, onCancel]);
-}
-
 function ConfirmDialog({ request, onConfirm, onCancel }: ConfirmDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
 
+  // Focus goes back to what asked for the confirmation, such as a Restore
+  // button in a dialog underneath (DSK-273).
+  useReturnFocus();
   useEffect(() => {
     // Focus the safe (cancel) button by default — important for destructive prompts.
     cancelRef.current?.focus();
@@ -115,6 +89,7 @@ function PromptDialog({ request, onSubmit, onCancel }: PromptDialogProps) {
   const [value, setValue] = useState(request.initialValue ?? '');
   const [choice, setChoice] = useState(request.choice?.initialValue ?? '');
 
+  useReturnFocus();
   useEffect(() => {
     // Focus + select the input so the user can type or overwrite immediately.
     inputRef.current?.focus();

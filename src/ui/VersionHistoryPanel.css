@@ -233,3 +233,27 @@
   color: var(--text-primary);
   font-size: var(--font-size-md);
 }
+
+/* Retry beside an error (DSK-273). */
+.version-history__retry {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-primary);
+  font: inherit;
+  text-decoration-line: underline;
+  cursor: pointer;
+}
+
+/* Takes focus only from code, when a Retry it was on goes away (DSK-273). */
+.version-history__content:focus {
+  outline: none;
+}
+
+/* Focus rings drawn inside the control, so a scrolling list can't clip them (DSK-273). */
+.version-history__row-main:focus-visible,
+.version-history__btn:focus-visible,
+.version-history__retry:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
