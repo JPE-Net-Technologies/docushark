@@ -22,6 +22,7 @@ import {
 } from './floatingPosition';
 import { FileViewerContent } from './FileViewerContent';
 import type { FileDescriptor } from './fileDescriptor';
+import { measureContentAnchor } from './contentAnchor';
 import './FloatingFileViewer.css';
 
 export interface FloatingFileViewerProps {
@@ -50,7 +51,7 @@ export function FloatingFileViewer({ descriptor, onClose }: FloatingFileViewerPr
   // Effective bounds: stored (clamped) or the right-side default. Local state
   // during drag/resize; committed to the store on release only.
   const [bounds, setBounds] = useState<PanelBounds>(() =>
-    resolveViewerPanelBounds(storedBounds ?? null, viewportSize()),
+    resolveViewerPanelBounds(storedBounds ?? null, viewportSize(), measureContentAnchor()),
   );
   const boundsRef = useRef(bounds);
   boundsRef.current = bounds;

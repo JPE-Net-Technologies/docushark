@@ -23,8 +23,35 @@ export interface Viewport {
 /** Gap (px) kept between the indicator and the viewport edges. */
 export const VIEWPORT_MARGIN = 16;
 
-/** Default vertical offset (px) of the top-right anchor — clears the toolbar. */
-export const DEFAULT_TOP = 64;
+/**
+ * Fallback vertical offset (px) of the top-right default, used only where the
+ * toolbar rows can't be measured. It clears the top bar and the page strip
+ * (DSK-267); {@link ContentAnchor} places below every row on screen.
+ */
+export const DEFAULT_TOP = 96;
+
+/** Gap (px) between the lowest toolbar row and a floating element hung below it. */
+export const BELOW_ROWS_GAP = 12;
+
+/**
+ * Where floating elements hang by default (DSK-267): the right edge of the
+ * editing area (the canvas or the text, so a docked Properties panel stays
+ * clear) and the bottom of the lowest toolbar row over it (the top bar, the
+ * page strip, the ribbon or canvas toolbar). Measured from the page by
+ * `measureContentAnchor`.
+ */
+export interface ContentAnchor {
+  right: number;
+  /** Bottom of the lowest toolbar row. */
+  rowsBottom: number;
+}
+
+/** The default top-left for a box of `size` hung from the anchor's top-right. */
+function anchoredTopRight(size: Size, viewport: Viewport, anchor: ContentAnchor | null): Point {
+  const right = anchor ? Math.min(anchor.right, viewport.w) : viewport.w;
+  const top = anchor ? anchor.rowsBottom + BELOW_ROWS_GAP : DEFAULT_TOP;
+  return { x: right - size.w - VIEWPORT_MARGIN, y: top };
+}
 
 /**
  * Clamp a top-left point so the element stays fully on screen, never closer
@@ -85,15 +112,15 @@ export function clampPanelBounds(
  */
 export function resolveViewerPanelBounds(
   stored: PanelBounds | null,
-  viewport: Viewport
+  viewport: Viewport,
+  anchor: ContentAnchor | null = null
 ): PanelBounds {
   if (stored) return clampPanelBounds(stored, viewport);
   const w = Math.min(560, Math.max(MIN_PANEL_SIZE.w, Math.round(viewport.w * 0.42)));
   const h = Math.min(720, Math.max(MIN_PANEL_SIZE.h, Math.round(viewport.h * 0.7)));
-  return clampPanelBounds(
-    { x: viewport.w - w - VIEWPORT_MARGIN, y: DEFAULT_TOP, w, h },
-    viewport
-  );
+  // Beside the document at the window's right edge, but below every toolbar row.
+  const y = anchor ? anchor.rowsBottom + BELOW_ROWS_GAP : DEFAULT_TOP;
+  return clampPanelBounds({ x: viewport.w - w - VIEWPORT_MARGIN, y, w, h }, viewport);
 }
 
 // ---------------------------------------------------------------------------
@@ -184,14 +211,13 @@ export function resolveMenuPlacement({
 export function resolveIndicatorPosition(
   stored: Point | null,
   size: Size,
-  viewport: Viewport
+  viewport: Viewport,
+  anchor: ContentAnchor | null = null
 ): Point {
   if (stored == null) {
-    return clampToViewport(
-      { x: viewport.w - size.w - VIEWPORT_MARGIN, y: DEFAULT_TOP },
-      size,
-      viewport
-    );
+    // Below every toolbar row, at the editing area's right edge (DSK-267), so
+    // it covers no control; a position someone saved is kept.
+    return clampToViewport(anchoredTopRight(size, viewport, anchor), size, viewport);
   }
   return clampToViewport(stored, size, viewport);
 }
