@@ -57,6 +57,8 @@ interface VersionHistoryPanelProps {
   onRestored?: (newDocId: string) => void | Promise<void>;
   /** A restore has started: its document is about to be retired (DSK-272). */
   onRestoreStart?: () => void;
+  /** A restore has ended, opened or failed. */
+  onRestoreEnd?: () => void;
 }
 
 /** Why Restore isn't offered here, shown in its place (DSK-272). */
@@ -146,6 +148,7 @@ export function VersionHistoryPanel({
   onClose,
   onRestored,
   onRestoreStart,
+  onRestoreEnd,
 }: VersionHistoryPanelProps) {
   const [points, setPoints] = useState<RelayRecoveryPoint[] | null>(null);
   // Restoring: the panel stays, saying so, until the new copy opens (DSK-272).
@@ -291,9 +294,10 @@ export function VersionHistoryPanel({
           .error(`Restore failed: ${e instanceof Error ? e.message : 'unknown error'}`);
       } finally {
         setBusyId(null);
+        onRestoreEnd?.();
       }
     },
-    [docId, docName, onClose, onRestored, onRestoreStart],
+    [docId, docName, onClose, onRestored, onRestoreStart, onRestoreEnd],
   );
 
   const handleSaveLocal = useCallback(

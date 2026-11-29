@@ -501,6 +501,9 @@ export function UnifiedToolbar({
         onRestoreStart={() => {
           restoringRef.current = true;
         }}
+        onRestoreEnd={() => {
+          restoringRef.current = false;
+        }}
         onRestored={handleRestored}
       />
     )}

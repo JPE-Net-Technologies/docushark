@@ -118,6 +118,19 @@ describe('Restore', () => {
     await act(async () => opened());
     expect(onClose).toHaveBeenCalled();
   });
+
+  it('reports a failed restore as ended, and stays open without "Restoring…"', async () => {
+    asRemote('owner', 'member');
+    provider.restoreRecoveryPoint.mockRejectedValue(new Error('conflict'));
+    const onRestoreEnd = vi.fn();
+    const { onClose } = await openVersion({ onRestoreEnd });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
+    });
+    expect(onRestoreEnd).toHaveBeenCalled();
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });
 
 describe('Save to local', () => {
