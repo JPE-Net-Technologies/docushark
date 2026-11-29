@@ -38,6 +38,7 @@ vi.mock('../storage/SyncQueueStorage', () => ({
   getSyncQueueStorage: vi.fn(() => ({
     loadAll: vi.fn().mockResolvedValue({ success: true, data: [] }),
     saveAll: vi.fn().mockResolvedValue({ success: true }),
+    removeAll: vi.fn().mockResolvedValue({ success: true }),
     clearAll: vi.fn().mockResolvedValue({ success: true }),
   })),
 }));
