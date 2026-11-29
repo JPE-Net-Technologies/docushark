@@ -24,7 +24,7 @@ Four shortcuts save trips to the ribbon:
 - Type `/` at the start of a line for a menu of everything you can insert: headings, lists, quotes, code, dividers, callouts, tables, equations, images, files, galleries, fields, citations and a bibliography.
 - Select some text and a small bar appears beside it with the common formatting. You can turn it off in **Settings → Appearance → Formatting on selection**.
 - The command palette (`Ctrl+K`) has the formatting tools too: type **Bold**, **Heading 2** or **Align text right**, for example.
-- Right-click for what fits where you clicked: spelling suggestions and **Add to dictionary** on a misspelled word, **Open link**, **Edit link…** and **Remove link** on a link, plus **Insert**, the clipboard and formatting.
+- Right-click for what fits where you clicked: spelling suggestions and **Add to dictionary** on a misspelled word, **Open link**, **Edit link…** and **Remove link** on a link, plus **Insert**, the clipboard and formatting. Shift+right-click opens your browser's own menu instead: with the **System** spellcheck, that's where its spelling suggestions are (see [Make it yours](./make-it-yours#appearance)).
 
 The status bar counts the page's words, or the selected words while you have a selection. Click the count for document statistics: words, characters, paragraphs and reading time.
 
