@@ -214,11 +214,15 @@
   display: none;
 }
 
+/* The title keeps room for itself (DSK-291). With no minimum and a zero flex
+   basis it never claimed any, so the header never wrapped: on a phone the
+   buttons drew over the icon and title, and the size spilled under them. Now,
+   when the title and the buttons can't share a row, the buttons wrap. */
 .file-viewer-header-info {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
+  min-width: 120px;
   flex: 1;
 }
 
@@ -474,6 +478,16 @@
   }
 }
 
+/* A phone in portrait: the floating panel's compact header (DSK-291). The
+   buttons go icon-only, their tooltips naming them, and the size and type leave
+   the header (File info shows them), so the title keeps its room. */
+@media (max-width: 600px) {
+  .file-viewer-meta,
+  .file-viewer-action-label {
+    display: none;
+  }
+}
+
 /* Touch (DSK-288): the close button and the header's buttons at the 44px
    finger target. Last in the file so it outranks the rules it resizes. */
 @media (pointer: coarse) {
@@ -482,6 +496,7 @@
     height: 44px;
   }
   .file-viewer-action-btn {
+    min-width: 44px;
     min-height: 44px;
   }
 }
