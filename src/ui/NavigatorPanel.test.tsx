@@ -73,3 +73,32 @@ describe('the Navigator', () => {
     expect(usePageStore.getState().pageOrder).toEqual([c3, c1, c2]);
   });
 });
+
+describe('subpages in the Navigator (DSK-262)', () => {
+  it("adds a subpage from a page's menu and shows it under the page", () => {
+    render(<NavigatorPanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Overview' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add a subpage' }));
+    const { pageOrder, pages, activePageId } = useRichTextPagesStore.getState();
+    const added = pageOrder[1]!;
+    expect(pages[added]?.parentId).toBe('p1');
+    expect(activePageId).toBe(added);
+    // The tree shows it under Overview, before Page 2.
+    expect(rowNames().slice(0, 3)).toEqual(['Overview', 'Page 3', 'Page 2']);
+  });
+
+  it('makes a page a subpage of another, and deletes a page with its subpages', () => {
+    useRichTextPagesStore.getState().createPage('Appendix', undefined, 'p3');
+    render(<NavigatorPanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Page 2' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Subpage of/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '“Overview”' }));
+    expect(useRichTextPagesStore.getState().pages['p2']?.parentId).toBe('p1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Overview' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete page and its 1 subpage' }));
+    expect(rowNames()).toEqual(['Appendix', 'One', 'Two', 'Three']);
+    const { notifications } = useNotificationStore.getState();
+    expect(notifications[notifications.length - 1]?.message).toBe('“Overview” and 1 subpage deleted');
+  });
+});

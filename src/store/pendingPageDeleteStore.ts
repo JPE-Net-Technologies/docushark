@@ -80,8 +80,19 @@ export function visiblePageIds(kind: PageDeleteKind): string[] {
 
 /** Whether a page can be deleted now: it's on show and isn't the last of its kind. */
 export function canDeletePage(kind: PageDeleteKind, id: string): boolean {
+  return canDeletePages(kind, [id]);
+}
+
+/**
+ * Whether a page can be deleted now with `alsoIds` (its subpages, DSK-262):
+ * it's on show, and at least one page of its kind would be left.
+ */
+export function canDeletePages(kind: PageDeleteKind, ids: readonly string[]): boolean {
   const visible = visiblePageIds(kind);
-  return visible.length > 1 && visible.includes(id);
+  const first = ids[0];
+  if (first === undefined || !visible.includes(first)) return false;
+  const going = new Set(ids);
+  return visible.some((v) => !going.has(v));
 }
 
 /** Whether a page is waiting out its Undo. */
@@ -107,48 +118,77 @@ function commit(id: string): void {
   if (list.exists(id)) list.remove(id);
 }
 
+/** The pages one toast stands for: a page and the subpages deleted with it. */
+function idsOfToast(toastId: string): string[] {
+  return Object.entries(usePendingPageDeletes.getState().pending)
+    .filter(([, entry]) => entry.toastId === toastId)
+    .map(([id]) => id);
+}
+
 /** Commit when the toast leaves: its countdown ended, it was closed, or newer toasts pushed it out. */
-function commitWhenToastEnds(id: string, toastId: string): void {
+function commitWhenToastEnds(toastId: string): void {
   const unsubscribe = useNotificationStore.subscribe((state) => {
     if (state.notifications.some((n) => n.id === toastId)) return;
     unsubscribe();
-    if (usePendingPageDeletes.getState().pending[id]?.toastId === toastId) commit(id);
+    for (const id of idsOfToast(toastId)) commit(id);
   });
 }
 
 /**
- * Delete a page with Undo. Returns false, changing nothing, for the last page
- * of its kind on show. `label` is the page's name as the user sees it.
+ * Delete a page with Undo, and with it `alsoIds`: the subpages under it
+ * (DSK-262). One toast and one Undo stand for them all. Returns false,
+ * changing nothing, when that would leave no page of its kind on show.
+ * `label` is the page's name as the user sees it.
  */
-export function requestPageDelete(kind: PageDeleteKind, id: string, label: string): boolean {
-  if (!canDeletePage(kind, id)) return false;
+export function requestPageDelete(kind: PageDeleteKind, id: string, label: string, alsoIds: readonly string[] = []): boolean {
+  const visible = visiblePageIds(kind);
+  const ids = [id, ...alsoIds.filter((other) => other !== id && visible.includes(other))];
+  if (!canDeletePages(kind, ids)) return false;
+  const going = new Set(ids);
   const list = pageList(kind);
-  const wasActive = list.activeId === id;
-  if (wasActive) {
-    // Show the next page in order (or the previous one) in its place.
-    const visible = visiblePageIds(kind);
-    const at = visible.indexOf(id);
-    const neighbour = visible[at + 1] ?? visible[at - 1];
+  const activeGoing = list.activeId !== null && going.has(list.activeId);
+  if (activeGoing && list.activeId !== null) {
+    // Show the next page in order that stays (or the previous one) in its place.
+    const at = visible.indexOf(list.activeId);
+    const after = visible.slice(at + 1).find((v) => !going.has(v));
+    const before = visible.slice(0, Math.max(0, at)).reverse().find((v) => !going.has(v));
+    const neighbour = after ?? before;
     if (neighbour) list.open(neighbour);
   }
+  const subpages = ids.length - 1;
   const toastId = useNotificationStore.getState().notify({
-    message: `“${label}” deleted`,
+    message:
+      subpages > 0
+        ? `“${label}” and ${subpages} subpage${subpages === 1 ? '' : 's'} deleted`
+        : `“${label}” deleted`,
     severity: 'info',
     actionLabel: 'Undo',
     onAction: () => undoPageDelete(id),
     duration: PAGE_UNDO_WINDOW_MS,
   });
-  usePendingPageDeletes.setState((s) => ({ pending: { ...s.pending, [id]: { kind, toastId, wasActive } } }));
-  commitWhenToastEnds(id, toastId);
+  const activeId = list.activeId;
+  usePendingPageDeletes.setState((s) => {
+    const pending = { ...s.pending };
+    for (const pageId of ids) pending[pageId] = { kind, toastId, wasActive: activeGoing && pageId === activeId };
+    return { pending };
+  });
+  commitWhenToastEnds(toastId);
   return true;
 }
 
-/** Undo a page deletion that hasn't happened yet: the page returns, and is shown again if it was. */
+/**
+ * Undo a page deletion that hasn't happened yet: the page and any subpages
+ * deleted with it return, and the one that was shown is shown again.
+ */
 export function undoPageDelete(id: string): void {
-  const entry = take(id);
-  if (!entry) return;
-  const list = pageList(entry.kind);
-  if (entry.wasActive && list.exists(id)) list.open(id);
+  const toastId = usePendingPageDeletes.getState().pending[id]?.toastId;
+  if (toastId === undefined) return;
+  for (const pageId of idsOfToast(toastId)) {
+    const entry = take(pageId);
+    if (!entry) continue;
+    const list = pageList(entry.kind);
+    if (entry.wasActive && list.exists(pageId)) list.open(pageId);
+  }
 }
 
 /** Delete every page waiting out its Undo now, and close their toasts. */
