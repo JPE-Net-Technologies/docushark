@@ -3,11 +3,19 @@
  */
 
 import { useState, useCallback } from 'react';
+import { useBackdropDismiss } from './components/useBackdropDismiss';
 import { exportToPng, exportToSvg, getExportBounds, ExportOptions, ExportData } from '../utils/exportUtils';
 import { downloadBlob, downloadSvg } from '../utils/downloadUtils';
 import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
 import './ExportDialog.css';
+import { RichSelect, type RichSelectItem } from './components/RichSelect';
+
+const SCALE_ITEMS: RichSelectItem<string>[] = [
+  { value: '1', label: '1x (Standard)' },
+  { value: '2', label: '2x (High DPI)' },
+  { value: '3', label: '3x (Retina)' },
+];
 
 export interface ExportDialogProps {
   isOpen: boolean;
@@ -78,10 +86,13 @@ export function ExportDialog({ isOpen, onClose, scope, defaultFilename = 'diagra
     }
   }, [shapes, shapeOrder, selectedIds, scope, format, scale, background, useTransparent, autoInk, padding, filename, onClose]);
 
+  // A press that only dismisses an open list keeps the settings (DSK-93).
+  const backdrop = useBackdropDismiss(onClose);
+
   if (!isOpen) return null;
 
   return (
-    <div className="export-dialog-overlay" onClick={onClose}>
+    <div className="export-dialog-overlay" {...backdrop}>
       <div className="export-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="export-dialog-header">
           <h2>Export {scope === 'selection' ? 'Selection' : 'Canvas'}</h2>
@@ -114,15 +125,13 @@ export function ExportDialog({ isOpen, onClose, scope, defaultFilename = 'diagra
           {format === 'png' && (
             <div className="export-option">
               <label className="export-label">Scale</label>
-              <select
+              <RichSelect
                 className="export-select"
-                value={scale}
-                onChange={(e) => setScale(Number(e.target.value))}
-              >
-                <option value={1}>1x (Standard)</option>
-                <option value={2}>2x (High DPI)</option>
-                <option value={3}>3x (Retina)</option>
-              </select>
+                label="Scale"
+                value={String(scale)}
+                items={SCALE_ITEMS}
+                onChange={(next) => setScale(Number(next))}
+              />
             </div>
           )}
 

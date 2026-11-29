@@ -139,32 +139,10 @@
   font-size: 12px;
 }
 
-.icon-config-row > label {
+.icon-config-row > label,
+.icon-config-row > .icon-config-label {
   min-width: 60px;
   color: var(--text-secondary);
-}
-
-.icon-config-row > select {
-  flex: 1;
-  padding: 4px;
-  font-size: 11px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  color: var(--text-primary);
-  /* Custom dropdown arrow */
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%236b7280' d='M3 5l3 3 3-3'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 6px center;
-  padding-right: 20px;
-}
-
-.icon-config-row > select option {
-  background: var(--bg-secondary);
-  color: var(--text-primary);
 }
 
 .icon-config-row.checkbox > label {
@@ -247,47 +225,11 @@
   margin-bottom: 8px;
 }
 
-.icon-preset-selector > label {
+.icon-preset-selector > .icon-config-label {
   min-width: 60px;
   color: var(--text-secondary);
 }
 
-.icon-preset-selector > select {
-  flex: 1;
-  padding: 4px;
-  font-size: 11px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  color: var(--text-primary);
-  /* Custom dropdown arrow */
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%236b7280' d='M3 5l3 3 3-3'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 6px center;
-  padding-right: 20px;
-}
-
-.icon-preset-selector > select option,
-.icon-preset-selector > select optgroup {
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-}
-
-/* Dark mode support */
-[data-theme="dark"] .icon-config-row > select,
-[data-theme="dark"] .icon-preset-selector > select {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%239ca3af' d='M3 5l3 3 3-3'/%3E%3C/svg%3E");
-}
-
-[data-theme="dark"] .icon-config-row > select option,
-[data-theme="dark"] .icon-preset-selector > select option,
-[data-theme="dark"] .icon-preset-selector > select optgroup {
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-}
 
 [data-theme="dark"] .icon-mini-input > input {
   background: var(--bg-secondary);

@@ -18,7 +18,18 @@ import {
 import { IconPicker } from './IconPicker';
 import { CompactColorInput } from './CompactColorInput';
 import { useIconPresetStore, applyPresetToIconConfig, type IconPreset } from '../store/iconPresetStore';
+import { CompactSelect } from './components/CompactSelect';
+import { RichSelect, type RichSelectItem } from './components/RichSelect';
+import { ICON_BADGE_SHAPE_ITEMS, ICON_DISPLAY_MODE_ITEMS, ICON_POSITION_ITEMS } from './shapeOptionItems';
 import './IconListEditor.css';
+
+/** Presets to apply, built-in first, then the person's own, each under its heading. */
+function presetItems(presets: IconPreset[]): RichSelectItem<string>[] {
+  return [
+    ...presets.filter((p) => p.isBuiltin).map((p) => ({ value: p.id, label: p.name, group: 'Built-in' })),
+    ...presets.filter((p) => !p.isBuiltin).map((p) => ({ value: p.id, label: p.name, group: 'Custom' })),
+  ];
+}
 
 const MAX_ICONS = 4;
 
@@ -95,37 +106,18 @@ function PresetSelector({
 
   return (
     <div className="icon-preset-selector">
-      <label>Preset</label>
-      <select
+      <span className="icon-config-label" aria-hidden="true">Preset</span>
+      <RichSelect
+        size="compact"
         value=""
-        onChange={(e) => {
-          const presetId = e.target.value;
-          if (presetId) {
-            const preset = presets.find((p) => p.id === presetId);
-            if (preset) {
-              onApply(preset);
-            }
-          }
+        placeholder="Apply preset…"
+        ariaLabel="Apply preset"
+        items={presetItems(presets)}
+        onChange={(presetId) => {
+          const preset = presets.find((p) => p.id === presetId);
+          if (preset) onApply(preset);
         }}
-      >
-        <option value="">Apply preset...</option>
-        <optgroup label="Built-in">
-          {presets.filter((p) => p.isBuiltin).map((preset) => (
-            <option key={preset.id} value={preset.id}>
-              {preset.name}
-            </option>
-          ))}
-        </optgroup>
-        {presets.some((p) => !p.isBuiltin) && (
-          <optgroup label="Custom">
-            {presets.filter((p) => !p.isBuiltin).map((preset) => (
-              <option key={preset.id} value={preset.id}>
-                {preset.name}
-              </option>
-            ))}
-          </optgroup>
-        )}
-      </select>
+      />
     </div>
   );
 }
@@ -195,17 +187,14 @@ function IconConfigEditor({
           />
 
           {/* Display Mode */}
-          <div className="icon-config-row">
-            <label>Mode</label>
-            <select
-              value={config.displayMode || 'inside'}
-              onChange={(e) => updateConfig({ displayMode: e.target.value as IconDisplayMode })}
-            >
-              <option value="inside">Inside</option>
-              <option value="badge">Badge</option>
-              <option value="icon-only">Icon Only</option>
-            </select>
-          </div>
+          <CompactSelect
+            rowClassName="icon-config-row"
+            labelClassName="icon-config-label"
+            label="Mode"
+            value={config.displayMode || 'inside'}
+            items={ICON_DISPLAY_MODE_ITEMS}
+            onChange={(next) => updateConfig({ displayMode: next as IconDisplayMode })}
+          />
 
           {/* Size */}
           <MiniNumberInput
@@ -220,35 +209,14 @@ function IconConfigEditor({
           {/* Position & Padding (hidden in icon-only mode) */}
           {config.displayMode !== 'icon-only' && (
             <>
-              <div className="icon-config-row">
-                <label>Position</label>
-                <select
-                  value={config.position}
-                  onChange={(e) => updateConfig({ position: e.target.value as IconPosition })}
-                >
-                  <optgroup label="Corners">
-                    <option value="top-left">Top Left</option>
-                    <option value="top-right">Top Right</option>
-                    <option value="bottom-left">Bottom Left</option>
-                    <option value="bottom-right">Bottom Right</option>
-                  </optgroup>
-                  <optgroup label="Edges">
-                    <option value="top">Top Center</option>
-                    <option value="bottom">Bottom Center</option>
-                    <option value="left">Left Center</option>
-                    <option value="right">Right Center</option>
-                  </optgroup>
-                  <optgroup label="Other">
-                    <option value="center">Center</option>
-                  </optgroup>
-                  <optgroup label="Outside">
-                    <option value="top-left-outer">Top Left (Outside)</option>
-                    <option value="top-right-outer">Top Right (Outside)</option>
-                    <option value="bottom-left-outer">Bottom Left (Outside)</option>
-                    <option value="bottom-right-outer">Bottom Right (Outside)</option>
-                  </optgroup>
-                </select>
-              </div>
+              <CompactSelect
+                rowClassName="icon-config-row"
+                labelClassName="icon-config-label"
+                label="Position"
+                value={config.position}
+                items={ICON_POSITION_ITEMS}
+                onChange={(next) => updateConfig({ position: next as IconPosition })}
+              />
 
               <MiniNumberInput
                 label="Padding"
@@ -289,20 +257,17 @@ function IconConfigEditor({
             <div className="icon-badge-options">
               <div className="icon-badge-header">Badge</div>
 
-              <div className="icon-config-row">
-                <label>Shape</label>
-                <select
-                  value={config.badge?.shape || 'circle'}
-                  onChange={(e) => {
-                    const badge = config.badge || { ...DEFAULT_BADGE_CONFIG };
-                    updateConfig({ badge: { ...badge, shape: e.target.value as IconBadgeShape } });
-                  }}
-                >
-                  <option value="circle">Circle</option>
-                  <option value="rounded-rect">Rounded</option>
-                  <option value="square">Square</option>
-                </select>
-              </div>
+              <CompactSelect
+                rowClassName="icon-config-row"
+                labelClassName="icon-config-label"
+                label="Shape"
+                value={config.badge?.shape || 'circle'}
+                items={ICON_BADGE_SHAPE_ITEMS}
+                onChange={(next) => {
+                  const badge = config.badge || { ...DEFAULT_BADGE_CONFIG };
+                  updateConfig({ badge: { ...badge, shape: next as IconBadgeShape } });
+                }}
+              />
 
               <div className="icon-config-row">
                 <label>Background</label>

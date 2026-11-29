@@ -12,6 +12,7 @@ import { clampToViewport } from './contextMenuUtils';
 import { ChevronDown, GripVertical, Eye, EyeOff, Crosshair, Lock, LockOpen, ArrowUp, ArrowDown, Group, Settings } from 'lucide-react';
 import { Icon } from './icons';
 import './LayerPanel.css';
+import { RichSelect } from './components/RichSelect';
 
 /**
  * Drop zone type for layer reordering.
@@ -872,19 +873,19 @@ export function LayerPanel() {
         <>
           {/* View selector */}
           {views.length > 0 && (
-            <div className="layer-view-selector">
-              <select
+            <div className="layer-view-selector" onClick={(e) => e.stopPropagation()}>
+              {/* Clicks here, and in the select's menu (a portal, but a React
+                  child), mustn't reach the panel's own click handling. */}
+              <RichSelect
+                size="compact"
+                label="Layer view"
                 value={activeViewId || ''}
-                onChange={(e) => setActiveView(e.target.value || null)}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <option value="">All Layers</option>
-                {views.map((view) => (
-                  <option key={view.id} value={view.id}>
-                    {view.name}
-                  </option>
-                ))}
-              </select>
+                items={[
+                  { value: '', label: 'All Layers' },
+                  ...views.map((view) => ({ value: view.id, label: view.name })),
+                ]}
+                onChange={(next) => setActiveView(next || null)}
+              />
               <button
                 className="layer-view-manage-btn"
                 onClick={(e) => {

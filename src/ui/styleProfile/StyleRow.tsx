@@ -22,6 +22,7 @@ import type { Shape } from '../../shapes/Shape';
 import { StyleProfilePanel, getPreviewStyle } from '../StyleProfilePanel';
 import { useProfileDepartures } from './ProfileDepartures';
 import { tip } from '../TooltipLayer';
+import { isEscapeForMenuAbove, isMenuOpen } from '../components/escapeLayers';
 import './StyleRow.css';
 
 export function StyleRow({ selectedShapes }: { selectedShapes: Shape[] }) {
@@ -64,6 +65,8 @@ export function StyleRow({ selectedShapes }: { selectedShapes: Shape[] }) {
       // the panel would collapse too. The right-click menu and the Studio listen
       // on the document as well, and close themselves.
       event.stopPropagation();
+      // The collection filter's open list takes its own Escape (DSK-93).
+      if (isEscapeForMenuAbove(event, layerRef.current)) return;
       if (layerRef.current?.querySelector('.style-profile-context-menu, [role="dialog"]')) return;
       closeAndFocus();
     };
@@ -72,6 +75,9 @@ export function StyleRow({ selectedShapes }: { selectedShapes: Shape[] }) {
       if (rowRef.current?.contains(target)) return;
       // The gallery is a dialog, and so is one it raises, such as confirming a delete.
       if (target.closest?.('[role="dialog"], [role="alertdialog"]')) return;
+      // Its lists and pickers portal to the body but are part of it, and a press
+      // that only dismisses an open list leaves it open (DSK-93).
+      if (target.closest?.('[data-flyout-keep-open]') || isMenuOpen()) return;
       setOpen(false);
     };
     document.addEventListener('keydown', onKey);

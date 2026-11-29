@@ -27,6 +27,13 @@ vi.mock('./CloudConnectPanel', () => ({
 
 afterEach(cleanup);
 
+/** A press and release, as a pointer makes it: the backdrop acts on the click (DSK-93). */
+function pressBackdrop(element: Element) {
+  fireEvent.pointerDown(element);
+  fireEvent.mouseDown(element);
+  fireEvent.click(element);
+}
+
 function renderModal() {
   const onClose = vi.fn();
   render(<CloudSignInModal onClose={onClose} />);
@@ -35,23 +42,26 @@ function renderModal() {
 }
 
 describe('CloudSignInModal', () => {
-  it('backdrop mousedown dismisses when idle', () => {
+  it('a press on the backdrop dismisses when idle', () => {
     const { onClose, overlay } = renderModal();
-    fireEvent.mouseDown(overlay);
+    pressBackdrop(overlay);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('a mousedown that lands inside the card never dismisses', () => {
-    const { onClose } = renderModal();
-    fireEvent.mouseDown(screen.getByText('Make busy'));
+  it('a press that starts inside the card never dismisses, even released on the backdrop', () => {
+    const { onClose, overlay } = renderModal();
+    const inside = document.querySelector('.cloud-signin-modal')!;
+    fireEvent.pointerDown(inside);
+    fireEvent.mouseDown(inside);
+    fireEvent.click(overlay);
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it('backdrop mousedown is blocked while the panel reports busy — pulses and focuses Cancel', () => {
+  it('a backdrop press is blocked while the panel reports busy — pulses and focuses Cancel', () => {
     const { onClose, overlay } = renderModal();
     fireEvent.click(screen.getByText('Make busy'));
 
-    fireEvent.mouseDown(overlay);
+    pressBackdrop(overlay);
 
     expect(onClose).not.toHaveBeenCalled();
     const card = document.querySelector('.cloud-signin-modal')!;
@@ -62,7 +72,7 @@ describe('CloudSignInModal', () => {
   it('the pulse class clears on animation end so it can re-trigger', () => {
     const { overlay } = renderModal();
     fireEvent.click(screen.getByText('Make busy'));
-    fireEvent.mouseDown(overlay);
+    pressBackdrop(overlay);
 
     const card = document.querySelector('.cloud-signin-modal')!;
     fireEvent.animationEnd(card);

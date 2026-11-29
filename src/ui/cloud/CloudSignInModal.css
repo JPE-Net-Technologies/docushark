@@ -217,8 +217,7 @@
   color: var(--text-secondary);
 }
 
-.cloud-connect__field input,
-.cloud-connect__field select {
+.cloud-connect__field input {
   padding: 10px 12px;
   font-size: 14px;
   color: var(--text-primary);
@@ -228,14 +227,12 @@
   transition: border-color 0.15s ease;
 }
 
-.cloud-connect__field input:focus,
-.cloud-connect__field select:focus {
+.cloud-connect__field input:focus {
   outline: none;
   border-color: var(--color-primary);
 }
 
-.cloud-connect__field input:disabled,
-.cloud-connect__field select:disabled {
+.cloud-connect__field input:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }

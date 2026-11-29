@@ -50,13 +50,9 @@ lowlight.register({
   sql, typescript, xml, yaml,
 });
 
-/** Languages offered in the nodeView selector (registered above; `xml` also
- * highlights `html` via its alias). `plaintext` disables highlighting. */
-export const CODE_BLOCK_LANGUAGES = [
-  'plaintext', 'bash', 'c', 'cpp', 'csharp', 'css', 'go', 'html', 'java',
-  'javascript', 'json', 'markdown', 'python', 'rust', 'sql', 'typescript',
-  'xml', 'yaml',
-] as const;
+// The picker's language list lives in its own module: the node view reads it
+// when it loads, and this module imports the node view (DSK-93).
+export { CODE_BLOCK_LANGUAGES } from './codeBlockLanguages';
 
 export const CodeBlock = CodeBlockLowlight.extend({
   addNodeView() {

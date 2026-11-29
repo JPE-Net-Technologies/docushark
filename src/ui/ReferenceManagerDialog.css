@@ -81,10 +81,9 @@
 
 .reference-manager input,
 .reference-manager textarea,
-.reference-manager select {
+.reference-manager .rich-select-trigger {
   background: var(--bg-secondary);
   color: var(--text-primary);
-  border: 1px solid var(--border-color-input);
   border-radius: 4px;
   padding: 0.4rem 0.5rem;
   font: inherit;

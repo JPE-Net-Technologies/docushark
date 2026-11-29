@@ -26,6 +26,7 @@ import {
 import { LayoutThumbnail } from '../layout/LayoutThumbnail';
 import { RibbonOrderSettings } from './RibbonOrderSettings';
 import './LayoutSettings.css';
+import { RichSelect, type RichSelectItem } from '../components/RichSelect';
 
 const PANEL_LABELS: Record<PanelId, string> = {
   document: 'Document',
@@ -38,6 +39,11 @@ const DOCK_LABELS: Record<DockSide, string> = {
   left: 'Left',
   right: 'Right',
 };
+
+const DOCK_ITEMS: RichSelectItem<DockSide>[] = (['left', 'right'] as const).map((side) => ({
+  value: side,
+  label: DOCK_LABELS[side],
+}));
 
 export interface LayoutSettingsProps {
   /**
@@ -200,14 +206,14 @@ function LayoutEditor({ mode, overrides, onSetDock, onSetVisible, onTogglePin }:
                   />
                 </td>
                 <td>
-                  <select
+                  <RichSelect
+                    size="compact"
+                    label={`${LAYOUT_LABELS[mode]}: ${PANEL_LABELS[panel]} dock`}
                     value={state.dock}
-                    onChange={(e) => onSetDock(panel, e.target.value as DockSide)}
+                    items={DOCK_ITEMS}
+                    onChange={(next) => onSetDock(panel, next)}
                     disabled={!state.visible}
-                  >
-                    <option value="left">Left</option>
-                    <option value="right">Right</option>
-                  </select>
+                  />
                 </td>
                 <td>
                   <input

@@ -120,13 +120,11 @@
   color: var(--color-primary, var(--color-primary));
 }
 
-.layout-settings-table select {
+.layout-settings-table .rich-select-trigger {
   width: 100%;
-  padding: 4px 6px;
   font-size: 13px;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
   background: var(--bg-primary);
+  --rich-select-border: var(--border-color);
 }
 
 .layout-settings-reset {

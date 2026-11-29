@@ -19,24 +19,37 @@
   background: var(--bg-secondary, rgba(127, 127, 127, 0.08));
 }
 
-.code-block-lang,
+.code-block-header .code-block-lang,
 .code-block-copy {
-  font-size: 0.72rem;
-  color: var(--text-secondary, #888);
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 4px;
-  padding: 0.15rem 0.35rem;
+  border-radius: var(--radius-sm);
+  padding: 0 var(--space-2);
   cursor: pointer;
 }
 
-.code-block-lang {
+/* The language picker (DSK-18): the app's own select, at the header's size,
+   so it follows the theme and has a target you can hit. */
+.code-block-header .code-block-lang {
+  height: 26px;
+  min-width: 0;
+  gap: var(--space-1);
   font-family: inherit;
+}
+.code-block-copy {
+  height: 26px;
 }
 
 .code-block-copy:hover,
-.code-block-lang:hover {
-  background: var(--bg-hover, rgba(127, 127, 127, 0.12));
+.code-block-header .code-block-lang:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  border-color: transparent;
+}
+.code-block-header .code-block-lang:disabled {
+  opacity: 1;
 }
 
 /* The code surface joins flush under the header. */

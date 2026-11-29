@@ -9,6 +9,8 @@
  */
 
 import { useState, useCallback, useEffect, useMemo } from 'react';
+import { isEscapeForMenuAbove } from './components/escapeLayers';
+import { useBackdropDismiss } from './components/useBackdropDismiss';
 import { useCustomShapeLibraryStore, initializeCustomShapeLibrary } from '../store/customShapeLibraryStore';
 import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
@@ -17,6 +19,7 @@ import { Icon } from './icons';
 import { generateThumbnail } from '../utils/shapeSerializer';
 import type { Shape } from '../shapes/Shape';
 import './SaveToLibraryDialog.css';
+import { RichSelect } from './components/RichSelect';
 
 export interface SaveToLibraryDialogProps {
   isOpen: boolean;
@@ -80,7 +83,8 @@ export function SaveToLibraryDialog({ isOpen, onClose }: SaveToLibraryDialogProp
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      // An open select's list takes its own Escape (DSK-93).
+      if (e.key === 'Escape' && !isEscapeForMenuAbove(e, null)) {
         onClose();
       }
     };
@@ -136,14 +140,8 @@ export function SaveToLibraryDialog({ isOpen, onClose }: SaveToLibraryDialogProp
     }
   }, [name, selectedLibraryId, selectedIds, shapes, saveToLibrary, onClose]);
 
-  const handleOverlayClick = useCallback(
-    (e: React.MouseEvent) => {
-      if (e.target === e.currentTarget) {
-        onClose();
-      }
-    },
-    [onClose]
-  );
+  // A press that only dismisses an open list leaves the dialog open (DSK-93).
+  const backdrop = useBackdropDismiss(onClose);
 
   if (!isOpen) return null;
 
@@ -151,7 +149,7 @@ export function SaveToLibraryDialog({ isOpen, onClose }: SaveToLibraryDialogProp
   const isGroup = shapeCount > 1;
 
   return (
-    <div className="save-to-library-overlay" onClick={handleOverlayClick}>
+    <div className="save-to-library-overlay" {...backdrop}>
       <div className="save-to-library-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="save-to-library-header">
           <h2>Save to Library</h2>
@@ -233,24 +231,15 @@ export function SaveToLibraryDialog({ isOpen, onClose }: SaveToLibraryDialogProp
               </div>
             ) : (
               <div className="save-to-library-select-container">
-                <select
+                <RichSelect
                   className="save-to-library-select"
+                  label="Library"
                   value={selectedLibraryId || ''}
-                  onChange={(e) => setSelectedLibraryId(e.target.value || null)}
-                >
-                  {libraries.length === 0 ? (
-                    <option value="">No libraries - create one first</option>
-                  ) : (
-                    <>
-                      <option value="">Select a library...</option>
-                      {libraries.map((lib) => (
-                        <option key={lib.id} value={lib.id}>
-                          {lib.name} ({lib.itemCount} items)
-                        </option>
-                      ))}
-                    </>
-                  )}
-                </select>
+                  placeholder={libraries.length === 0 ? 'No libraries - create one first' : 'Select a library...'}
+                  items={libraries.map((lib) => ({ value: lib.id, label: `${lib.name} (${lib.itemCount} items)` }))}
+                  onChange={(next) => setSelectedLibraryId(next || null)}
+                  disabled={libraries.length === 0}
+                />
                 <button
                   className="save-to-library-new-library-btn"
                   onClick={() => setIsCreatingLibrary(true)}
