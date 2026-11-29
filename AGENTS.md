@@ -477,11 +477,13 @@ Plugin extensibility for shape libraries etc. still lives at
 
 ### The prose ribbon: where a new tool goes
 
-The writing ribbon (`src/ui/DocumentEditorToolbar.tsx`) is one row at icon-button height. In a narrow panel its groups wrap, whole, from the end into **More tools** (`…`, opened by a click; `src/ui/useRibbonOverflow.ts`), so a group's position is also its fold priority: the most used come first and the rarest last. The Home tab's order is one list, `HOME_GROUP_ORDER`, so a custom order can replace it later.
+The writing ribbon (`src/ui/DocumentEditorToolbar.tsx`) is one row at icon-button height. Every tool that formats the selection is declared once, in `FORMAT_CATALOGUE` (`src/ui/formatCatalogue.ts`), and four surfaces render from it: the ribbon's Home tab, the selection bubble, the phone's writing bar and the command palette. An entry names its section on each surface it appears on (its Home group, a bubble or phone section, `palette: true`); a control that isn't a button, such as a menu or a colour picker, is a `custom` entry each surface draws itself. Insert and the `/` menu render from `src/tiptap/slashCommands.ts` the same way.
+
+In a narrow panel, Home's groups fold, whole, into **More tools** (`…`, opened by a click; `src/ui/useRibbonOverflow.ts`) by priority, not position: `HOME_FOLD_PRIORITY` gives each group one, and the lowest folds first wherever it sits (CSS `order`, so nothing remounts). A person can reorder Home (Settings → Appearance → Layout → **Writing ribbon**, `uiPreferencesStore.ribbonHomeOrder`); the default order is `HOME_GROUP_ORDER`, and the priorities fall along it, so the default folds from the end. Below 420 px the ribbon's fixed parts collapse: the tab switch becomes a menu, and Undo/Redo join the strip as the first group to fold.
 
 | A tool that… | Goes in |
 |---|---|
-| formats the selection or its block | Home, as an icon button in the group it belongs to (and the selection bubble if it's used constantly) |
+| formats the selection or its block | one entry in `FORMAT_CATALOGUE`: its Home group, plus the selection bubble if it's used constantly, the phone's bar if a phone needs it, and the palette. A new Home group also needs a `HOME_FOLD_PRIORITY` and a `HOME_GROUP_LABELS` name |
 | adds something to the document | Insert and the `/` menu, both built from the catalogue in `src/tiptap/slashCommands.ts` |
 | works on a table, an image or another selected object | that object's contextual tab |
 | changes the whole document (its font, page size, margins) | the Document menu, **Aa**, last on Home (`src/ui/DocumentMenu.tsx`), as a headed section |

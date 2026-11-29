@@ -29,6 +29,7 @@ import { useKeyboardInset } from './mobile/useKeyboardInset';
 import { TiptapEditor } from './TiptapEditor';
 import { resolveBlobImagesIn } from './proseBlobImages';
 import { TiptapEditorProvider } from './TiptapEditorContext';
+import { getActiveProseEditor, setActiveProseEditor } from './formatPalette';
 import { useRichTextPagesStore, initializeRichTextPages } from '../store/richTextPagesStore';
 import { usePendingSyncPages } from '../store/pendingSyncPages';
 import { useRichTextStore } from '../store/richTextStore';
@@ -217,6 +218,14 @@ export function DocumentEditorPanel({
   const restoreInProgressRef = useRef(false);
   const pendingLoadRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
+
+  // The palette's format commands act on this editor (DSK-255).
+  useEffect(() => {
+    setActiveProseEditor(editor);
+    return () => {
+      if (getActiveProseEditor() === editor) setActiveProseEditor(null);
+    };
+  }, [editor]);
 
   // Paper Mode (DSK-48): the prose as the PDF's pages, in the reading column.
   const paperMode = usePaperModeActive() && presentation === 'reading';

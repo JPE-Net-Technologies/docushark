@@ -17,12 +17,13 @@ Above the page sits the **ribbon**:
 - **Table** and **Image** tabs appear while your cursor is in a table or an image is selected. They never switch the ribbon over by themselves.
 - **Find and replace** sits at the end (`Ctrl+F`).
 
-Rest the pointer on any button for its name and shortcut. In a narrow window, such as Split, the buttons that don't fit move under **More tools** (**…**) at the end of the row, the least used first; click **…** to show them. A dot on **…** means one of them applies to your text, such as a list or an alignment.
+Rest the pointer on any button for its name and shortcut. In a narrow window, such as Split, the buttons that don't fit move under **More tools** (**…**) at the end of the row, the least used first, wherever they sit; click **…** to show them. A dot on **…** means one of them applies to your text, such as a list or an alignment. In a very narrow panel, such as Power's notes column, **Home** and **Insert** become a menu, and **Undo** and **Redo** join the row as the first to fold. You can put Home's groups in another order: see [Layouts](./make-it-yours#layouts).
 
-Three shortcuts save trips to the ribbon:
+Four shortcuts save trips to the ribbon:
 
 - Type `/` at the start of a line for a menu of everything you can insert: headings, lists, quotes, code, dividers, callouts, tables, equations, images, files, galleries, fields, citations and a bibliography.
 - Select some text and a small bar appears beside it with the common formatting. You can turn it off in **Settings → Appearance → Formatting on selection**.
+- The command palette (`Ctrl+K`) has the formatting tools too: type **Bold**, **Heading 2** or **Align text right**, for example.
 - Right-click for what fits where you clicked: spelling suggestions and **Add to dictionary** on a misspelled word, **Open link**, **Edit link…** and **Remove link** on a link, plus **Insert**, the clipboard and formatting.
 
 The status bar counts the page's words, or the selected words while you have a selection. Click the count for document statistics: words, characters, paragraphs and reading time.

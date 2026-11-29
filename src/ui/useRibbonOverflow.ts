@@ -14,6 +14,10 @@
  * folded row begins), so the open panel can draw separators between groups, and
  * `hiddenActive` says whether a folded control applies to the selection, so "…"
  * can show that the ribbon is hiding the state of your text.
+ *
+ * Groups with a `data-fold-priority` (Home's, DSK-255) fold by priority, not
+ * position: the lowest folds first wherever it sits. Others (Insert and the
+ * contextual tabs) fold from the end, as the rows wrap.
  */
 import {
   useCallback,
@@ -36,13 +40,72 @@ const HIDDEN_ACTIVE_SELECTOR = `${GROUP_SELECTOR}[data-folded] ${ACTIVE_SELECTOR
 
 type OpenMode = 'focus' | 'pinned';
 
-/** The bottom of the first row: the first laid-out group's (a hidden tab's have no size). */
+/** A group's fold priority (DSK-255): the lowest folds first. */
+const FOLD_PRIORITY_ATTR = 'data-fold-priority';
+
+/**
+ * The bottom of the first row: the topmost laid-out groups' (a hidden tab's
+ * have no size). Topmost rather than first: a group folded by priority moves
+ * after the others, so the first in the document may not be on the first row.
+ */
 function firstRowBottom(strip: HTMLElement): number | null {
+  const boxes: DOMRect[] = [];
   for (const group of strip.querySelectorAll<HTMLElement>(GROUP_SELECTOR)) {
     const box = group.getBoundingClientRect();
-    if (box.height > 0) return box.bottom;
+    if (box.height > 0) boxes.push(box);
   }
-  return null;
+  if (boxes.length === 0) return null;
+  const top = Math.min(...boxes.map((box) => box.top));
+  return Math.max(...boxes.filter((box) => box.top < top + 1).map((box) => box.bottom));
+}
+
+/**
+ * Which groups to fold (DSK-255): the lowest priority first, and of equal
+ * priorities the later, until `fits` says the rest fit on the first row.
+ */
+export function chooseFolded<T>(
+  groups: readonly T[],
+  priorityOf: (group: T) => number,
+  fits: (folded: ReadonlySet<T>) => boolean,
+): Set<T> {
+  const folded = new Set<T>();
+  if (fits(folded)) return folded;
+  const byFoldOrder = groups
+    .map((group, index) => ({ group, index, priority: priorityOf(group) }))
+    .sort((a, b) => a.priority - b.priority || b.index - a.index);
+  for (const { group } of byFoldOrder) {
+    folded.add(group);
+    if (fits(folded)) break;
+  }
+  return folded;
+}
+
+/**
+ * Fold the groups that carry a priority by priority (DSK-255): a folded group
+ * moves after the others with CSS `order`, so nothing remounts, and folded
+ * groups keep their order among themselves. Run before the groups are marked.
+ */
+export function applyFoldPriority(strip: HTMLElement): void {
+  const groups = Array.from(strip.querySelectorAll<HTMLElement>(`${GROUP_SELECTOR}[${FOLD_PRIORITY_ATTR}]`)).filter(
+    (group) => group.getBoundingClientRect().height > 0,
+  );
+  for (const group of groups) group.style.order = '';
+  if (groups.length === 0) return;
+  const folded = chooseFolded(
+    groups,
+    (group) => Number(group.getAttribute(FOLD_PRIORITY_ATTR)),
+    (candidate) => {
+      for (const group of groups) group.style.order = candidate.has(group) ? '1' : '';
+      const bottom = firstRowBottom(strip);
+      return groups.every((group) => candidate.has(group) || bottom === null || group.getBoundingClientRect().top < bottom - 1);
+    },
+  );
+  // A folded group that still found room on the first row goes back to its own
+  // place there: the row holds the same groups, so the same width, in the
+  // person's order. Only groups that wrapped stay moved.
+  const bottom = firstRowBottom(strip);
+  const roomFound = [...folded].filter((group) => bottom !== null && group.getBoundingClientRect().top < bottom - 1);
+  for (const group of roomFound) group.style.order = '';
 }
 
 /** Whether `element` sits on a row below the strip's first. */
@@ -113,6 +176,7 @@ export function useRibbonOverflow(
       return undefined;
     }
     const measure = () => {
+      applyFoldPriority(strip);
       setOverflowing(markFoldedGroups(strip));
       setHiddenActive(hiddenActiveIn(strip));
     };

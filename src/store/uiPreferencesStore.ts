@@ -164,6 +164,12 @@ export interface UIPreferencesState {
    * App-level, not per document — the fact doesn't change per document.
    */
   viewOnlyNoticeDismissed: boolean;
+  /**
+   * The person's order of the writing ribbon's Home groups (DSK-255), or null
+   * for the default. App-level. Read through `normalizeHomeOrder`, so a group
+   * added later still appears, in its default place.
+   */
+  ribbonHomeOrder: string[] | null;
   /** Paper Mode: the prose shown as the PDF's pages (DSK-48). Per device. */
   paperMode: boolean;
   /** Layout manager slice — modes, per-doc memory, per-mode overrides, chrome. */
@@ -232,6 +238,8 @@ export interface UIPreferencesActions {
   markInstallAppHintSeen: () => void;
   /** Permanently dismiss the "View only" notice (JP-464). */
   dismissViewOnlyNotice: () => void;
+  /** Set the Home groups' order, or null to go back to the default (DSK-255). */
+  setRibbonHomeOrder: (order: readonly string[] | null) => void;
   /** Turn Paper Mode on or off (DSK-48). */
   setPaperMode: (paperMode: boolean) => void;
   /** Accept (or clear) the experimental mobile-preview layout. */
@@ -379,6 +387,7 @@ const initialState: UIPreferencesState = {
   storageInfoToastSeen: false,
   installAppHintSeen: false,
   viewOnlyNoticeDismissed: false,
+  ribbonHomeOrder: null,
   paperMode: false,
   layout: initialLayoutState,
   appearancePrefs: { ...initialAppearancePrefs },
@@ -562,6 +571,8 @@ export const useUIPreferencesStore = create<UIPreferencesState & UIPreferencesAc
 
       dismissViewOnlyNotice: () => set({ viewOnlyNoticeDismissed: true }),
 
+      setRibbonHomeOrder: (order) => set({ ribbonHomeOrder: order ? [...order] : null }),
+
       setPaperMode: (paperMode) => set({ paperMode }),
 
       setMobilePreviewAccepted: (accepted) => set({ mobilePreviewAccepted: accepted }),
@@ -734,6 +745,7 @@ export const useUIPreferencesStore = create<UIPreferencesState & UIPreferencesAc
         storageInfoToastSeen: state.storageInfoToastSeen,
         installAppHintSeen: state.installAppHintSeen,
         viewOnlyNoticeDismissed: state.viewOnlyNoticeDismissed,
+        ribbonHomeOrder: state.ribbonHomeOrder,
         paperMode: state.paperMode,
         layout: state.layout,
         appearancePrefs: state.appearancePrefs,

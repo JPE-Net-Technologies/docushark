@@ -24,6 +24,7 @@ import {
   type PanelState,
 } from '../layout/types';
 import { LayoutThumbnail } from '../layout/LayoutThumbnail';
+import { RibbonOrderSettings } from './RibbonOrderSettings';
 import './LayoutSettings.css';
 
 const PANEL_LABELS: Record<PanelId, string> = {
@@ -125,6 +126,8 @@ export function LayoutSettings({ embedded = false }: LayoutSettingsProps = {}) {
           ))}
         </div>
       </section>
+
+      <RibbonOrderSettings />
 
       {LAYOUT_MODES.map((mode) => (
         <LayoutEditor

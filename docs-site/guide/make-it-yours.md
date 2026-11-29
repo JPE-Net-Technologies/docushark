@@ -22,7 +22,7 @@ A layout decides how much tooling surrounds your work. The four are levels, not 
 
 **Write · Split · Canvas** at the top of Relaxed changes what fills the window: your writing alone, writing and canvas side by side, or the canvas. `Ctrl+Shift+\` cycles them. In a narrow window, Split shows one at a time.
 
-The layout applies to the whole app, not one document, and changes you make to one layout stay with it. To arrange each layout's panels, choose **Customize layout…** at the bottom of the layout menu, which opens **Settings → Appearance → Layout**: for every layout, which panels show, which side each docks on, and which stay pinned open. You can also right-click a panel's header to move it to the other side, hide it or pin it. **Reading width** there sets how wide the writing column grows: **Normal** suits a laptop, **Wide** a large display.
+The layout applies to the whole app, not one document, and changes you make to one layout stay with it. To arrange each layout's panels, choose **Customize layout…** at the bottom of the layout menu, which opens **Settings → Appearance → Layout**: for every layout, which panels show, which side each docks on, and which stay pinned open. You can also right-click a panel's header to move it to the other side, hide it or pin it. **Reading width** there sets how wide the writing column grows: **Normal** suits a laptop, **Wide** a large display. **Writing ribbon** sets the order of the ribbon's Home groups: drag a group by its handle, or press the arrow keys on it, and **Reset to the default order** puts them back. Wherever they sit, the groups you'll use least still fold into **More tools** first in a narrow panel.
 
 ## Appearance {#appearance}
 

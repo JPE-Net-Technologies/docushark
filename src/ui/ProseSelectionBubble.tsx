@@ -11,29 +11,24 @@
  * Every control is a single press: a menu would open outside the bubble, and
  * the bubble hides when the editor loses focus to it.
  */
-import { useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { BubbleMenu } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
 import { TextSelection, type EditorState } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
-import {
-  Bold, Heading1, Heading2, Highlighter, Italic, Link, RemoveFormatting, Strikethrough, Underline,
-} from 'lucide-react';
 import { useTiptapEditor } from './TiptapEditorContext';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 import { formatCombo } from '../engine/keybindings';
 import { InsertLinkDialog } from './InsertLinkDialog';
-import { HIGHLIGHT_GROUP } from './color/presets';
-import { applyTextStyle, textStyleOf } from './proseTextStyle';
-import * as cmd from './editorCommands';
+import { BUBBLE_SECTIONS, bubbleEntries, labelOn, tipOn, type FormatUi } from './formatCatalogue';
 import { ICON } from './icons';
 import { tip } from './TooltipLayer';
 import './DocumentEditorToolbar.css';
 import './ProseSelectionBubble.css';
 
-/** The bubble's one-press highlight: the highlight palette's first tint. */
-export const BUBBLE_HIGHLIGHT = HIGHLIGHT_GROUP.rows[0]![0]!;
+/** The bubble's one-press highlight: the highlight palette's first tint (declared with its button in the catalogue). */
+export { BUBBLE_HIGHLIGHT } from './formatCatalogue';
 
 interface BubbleContext {
   editor: Editor;
@@ -51,9 +46,9 @@ export function shouldShowBubble({ editor, view, state, from, to }: BubbleContex
   return view.hasFocus();
 }
 
-function BubbleButton({ label, keys, active, onPress, children }: { label: string; keys?: string; active?: boolean; onPress: () => void; children: ReactNode }) {
+function BubbleButton({ label, tipText, keys, active, onPress, children }: { label: string; tipText?: string | undefined; keys?: string | undefined; active?: boolean; onPress: () => void; children: ReactNode }) {
   return (
-    <button type="button" className={`document-editor-toolbar-btn${active ? ' active' : ''}`} onClick={onPress} {...tip(label, keys)} aria-label={label} aria-pressed={active}>
+    <button type="button" className={`document-editor-toolbar-btn${active ? ' active' : ''}`} onClick={onPress} {...tip(tipText ?? label, keys)} aria-label={label} aria-pressed={active}>
       {children}
     </button>
   );
@@ -76,8 +71,8 @@ export function ProseSelectionBubble() {
   }, [editor]);
 
   if (!editor || !enabled) return null;
-  const style = textStyleOf(editor);
-  const highlighted = editor.isActive('highlight');
+  // What a bubble tool can ask of the bubble (DSK-255).
+  const bubbleUi: FormatUi = { openLink: () => setShowLinkDialog(true) };
 
   return (
     <>
@@ -108,36 +103,26 @@ export function ProseSelectionBubble() {
       >
         {/* Pressing a button mustn't take focus from the text: the selection would go. */}
         <div className="prose-bubble" role="toolbar" aria-label="Format selection" onMouseDown={(e) => e.preventDefault()}>
-          <BubbleButton label="Bold" keys={formatCombo('Mod+B')} active={editor.isActive('bold')} onPress={() => cmd.toggleBold(editor)}>
-            <Bold {...ICON} />
-          </BubbleButton>
-          <BubbleButton label="Italic" keys={formatCombo('Mod+I')} active={editor.isActive('italic')} onPress={() => cmd.toggleItalic(editor)}>
-            <Italic {...ICON} />
-          </BubbleButton>
-          <BubbleButton label="Underline" keys={formatCombo('Mod+U')} active={editor.isActive('underline')} onPress={() => cmd.toggleUnderline(editor)}>
-            <Underline {...ICON} />
-          </BubbleButton>
-          <BubbleButton label="Strikethrough" active={editor.isActive('strike')} onPress={() => cmd.toggleStrike(editor)}>
-            <Strikethrough {...ICON} />
-          </BubbleButton>
-          <span className="prose-bubble__divider" aria-hidden="true" />
-          {/* Heading levels toggle back to a paragraph (cmd.setHeading toggles). */}
-          <BubbleButton label="Heading 1" active={style === 'h1'} onPress={() => applyTextStyle(editor, 'h1')}>
-            <Heading1 {...ICON} />
-          </BubbleButton>
-          <BubbleButton label="Heading 2" active={style === 'h2'} onPress={() => applyTextStyle(editor, 'h2')}>
-            <Heading2 {...ICON} />
-          </BubbleButton>
-          <span className="prose-bubble__divider" aria-hidden="true" />
-          <BubbleButton label="Highlight" active={highlighted} onPress={() => (highlighted ? cmd.unsetHighlight(editor) : cmd.setHighlight(editor, BUBBLE_HIGHLIGHT))}>
-            <Highlighter {...ICON} />
-          </BubbleButton>
-          <BubbleButton label="Link" active={editor.isActive('link')} onPress={() => setShowLinkDialog(true)}>
-            <Link {...ICON} />
-          </BubbleButton>
-          <BubbleButton label="Clear formatting" onPress={() => cmd.clearFormatting(editor)}>
-            <RemoveFormatting {...ICON} />
-          </BubbleButton>
+          {BUBBLE_SECTIONS.map((section, index) => (
+            <Fragment key={section}>
+              {index > 0 && <span className="prose-bubble__divider" aria-hidden="true" />}
+              {bubbleEntries(section).map((entry) => {
+                const Icon = entry.icon;
+                return (
+                  <BubbleButton
+                    key={entry.id}
+                    label={labelOn(entry, 'bubble')}
+                    tipText={tipOn(entry, 'bubble')}
+                    keys={entry.shortcut ? formatCombo(entry.shortcut) : undefined}
+                    active={!!entry.isActive?.(editor)}
+                    onPress={() => entry.run(editor, bubbleUi)}
+                  >
+                    <Icon {...ICON} />
+                  </BubbleButton>
+                );
+              })}
+            </Fragment>
+          ))}
         </div>
       </BubbleMenu>
       </div>,
