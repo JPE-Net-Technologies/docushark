@@ -106,6 +106,16 @@ export class SyncStateManager {
   private unsubscribeConnection: (() => void) | null = null;
   private unsubscribeQueue: (() => void) | null = null;
 
+  /**
+   * Operations this window knows to be in storage: loaded at start, or written
+   * since. One that leaves the queue is deleted from storage by its id
+   * (DSK-282). Another window's operations, stored after this one started,
+   * aren't in it, so they're never deleted from here.
+   */
+  private persistedIds = new Set<string>();
+  /** Storage writes run one at a time, each from the queue as it then is. */
+  private persistChain: Promise<void> = Promise.resolve();
+
   constructor(options: SyncStateManagerOptions = {}) {
     this.queue = getOfflineQueue();
     this.storage = getSyncQueueStorage();
@@ -142,12 +152,18 @@ export class SyncStateManager {
 
     console.log('[SyncStateManager] Initializing...');
 
-    // Load persisted operations
+    // Load persisted operations. Only each document's newest is kept: storage
+    // used to keep a save after a newer one replaced it (DSK-282), and the
+    // older one would replay first.
     const result = await this.storage.loadAll();
+    let superseded = false;
     if (result.success && result.data) {
-      this.queue.fromJSON(result.data);
-      this.state.pendingCount = result.data.length;
-      console.log('[SyncStateManager] Loaded', result.data.length, 'queued operations');
+      const kept = newestPerDocument(result.data);
+      superseded = kept.length < result.data.length;
+      this.queue.fromJSON(kept);
+      this.persistedIds = new Set(result.data.map((operation) => operation.id));
+      this.state.pendingCount = kept.length;
+      console.log('[SyncStateManager] Loaded', kept.length, 'queued operations');
     }
 
     // Subscribe to queue changes for persistence
@@ -168,6 +184,7 @@ export class SyncStateManager {
 
     this.state.initialized = true;
     console.log('[SyncStateManager] Initialized');
+    if (superseded) await this.persistQueue();
   }
 
   /**
@@ -474,16 +491,52 @@ export class SyncStateManager {
   // ============ Persistence ============
 
   /**
-   * Persist current queue to storage.
+   * Persist the queue as it is when the write runs. Writes are chained, so
+   * two quick changes can't interleave.
    */
-  private async persistQueue(): Promise<void> {
-    const operations = this.queue.toJSON();
+  private persistQueue(): Promise<void> {
+    this.persistChain = this.persistChain
+      .then(() => this.writeQueue())
+      .catch((e) => {
+        // A failed write mustn't stop the ones after it.
+        console.error('[SyncStateManager] Queue write failed:', e);
+      });
+    return this.persistChain;
+  }
 
-    // Save all operations
+  /** Resolves once every storage write asked for so far has finished. */
+  whenPersisted(): Promise<void> {
+    return this.persistChain;
+  }
+
+  /**
+   * Make storage match the queue. Operations that left it (replayed, replaced
+   * by a newer save of their document, or dropped as refused for good) are
+   * deleted. Storage was only ever added to, so every operation ever queued
+   * was loaded and replayed again on every start (DSK-282): a dead save was
+   * refused again, and a save that had synced was sent again, over whatever
+   * the document had become since.
+   */
+  private async writeQueue(): Promise<void> {
+    const operations = this.queue.toJSON();
+    const current = new Set(operations.map((operation) => operation.id));
+    const gone = [...this.persistedIds].filter((id) => !current.has(id));
+    if (gone.length > 0) {
+      const removed = await this.storage.removeAll(gone);
+      if (removed.success) {
+        for (const id of gone) this.persistedIds.delete(id);
+      } else {
+        // Kept in `persistedIds`, so the next write tries again.
+        console.error('[SyncStateManager] Failed to remove finished operations:', removed.error);
+      }
+    }
+    if (operations.length === 0) return;
     const result = await this.storage.saveAll(operations);
     if (!result.success) {
       console.error('[SyncStateManager] Failed to persist queue:', result.error);
+      return;
     }
+    for (const id of current) this.persistedIds.add(id);
   }
 
   /**
@@ -491,7 +544,22 @@ export class SyncStateManager {
    */
   async clearPersistedQueue(): Promise<void> {
     await this.storage.clearAll();
+    this.persistedIds.clear();
   }
+}
+
+/**
+ * Each document's newest operation. A newer save replaces an older one in the
+ * queue, so only one per document should ever be stored; older ones are left
+ * over from before storage deleted what left the queue (DSK-282).
+ */
+export function newestPerDocument(operations: QueuedOperation[]): QueuedOperation[] {
+  const newest = new Map<string, QueuedOperation>();
+  for (const operation of operations) {
+    const held = newest.get(operation.documentId);
+    if (!held || operation.timestamp >= held.timestamp) newest.set(operation.documentId, operation);
+  }
+  return operations.filter((operation) => newest.get(operation.documentId) === operation);
 }
 
 // ============ Singleton Instance ============
