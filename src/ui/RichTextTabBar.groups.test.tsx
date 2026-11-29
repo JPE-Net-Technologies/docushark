@@ -3,7 +3,7 @@
  * show as a chip and their tabs; the chip folds; the menu adds, moves and
  * deletes subpages; a drop on a group's tab joins it.
  */
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 vi.mock('../store/integrationHubStore', () => {
@@ -32,8 +32,10 @@ const lastToast = () => {
 };
 
 // jsdom has no DragEvent, so a drop's pointer position would be lost: give it one.
+let installedDragEvent = false;
 beforeAll(() => {
   if (typeof globalThis.DragEvent === 'undefined') {
+    installedDragEvent = true;
     class TestDragEvent extends MouseEvent {
       dataTransfer: DataTransfer | null;
       constructor(type: string, init: DragEventInit = {}) {
@@ -43,6 +45,10 @@ beforeAll(() => {
     }
     globalThis.DragEvent = TestDragEvent as unknown as typeof DragEvent;
   }
+});
+
+afterAll(() => {
+  if (installedDragEvent) delete (globalThis as { DragEvent?: unknown }).DragEvent;
 });
 
 beforeEach(() => {
@@ -144,6 +150,20 @@ describe('groups in the writing tabs', () => {
     fireEvent.drop(conflicts, { dataTransfer, clientX: 110 });
     expect(prose().pageOrder).toEqual(['p1', 'p2', 's1', 'p3', 's2']);
     expect(prose().pages['p3']?.parentId).toBe('p2');
+  });
+
+  it('a page dropped on the empty end of the row goes last, at top level', () => {
+    // Make Notes a subpage first, so the row ends with the group.
+    prose().setPageParent('p3', 'p2');
+    render(<RichTextTabBar />);
+    const overview = screen.getByRole('tab', { name: 'Overview' });
+    const end = document.querySelector('.rich-text-tab-end-drop')!;
+    const dataTransfer = { setData: () => {}, effectAllowed: '', dropEffect: '' };
+    fireEvent.dragStart(overview, { dataTransfer });
+    fireEvent.dragOver(end, { dataTransfer });
+    fireEvent.drop(end, { dataTransfer });
+    expect(prose().pageOrder).toEqual(['p2', 's1', 's2', 'p3', 'p1']);
+    expect(prose().pages['p1']?.parentId).toBeUndefined();
   });
 
   it('arrow keys reach the chip, and Enter on it folds the group', () => {

@@ -65,6 +65,9 @@ interface DropTarget {
   side: 'before' | 'after';
 }
 
+/** The drop target id of the row's empty end. */
+const END_DROP = 'end:';
+
 /** Which half of an element the pointer is over. */
 function sideOf(e: React.DragEvent): 'before' | 'after' {
   const r = e.currentTarget.getBoundingClientRect();
@@ -244,6 +247,16 @@ export function RichTextTabBar({ trailing, stripHidden = false }: RichTextTabBar
     clearDrag();
   }, [draggedId, pages, familyIndex, visibleOrder, clearDrag]);
 
+  // The empty end of the row: a page dropped there goes last, at top level.
+  const handleEndDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    if (draggedId !== null) {
+      const drop = resolveStripDrop(pages, familyIndex, visibleOrder, draggedId, null, 'after');
+      if (drop) applyStripDrop(drop);
+    }
+    clearDrag();
+  }, [draggedId, pages, familyIndex, visibleOrder, clearDrag]);
+
   /** Tab glyph for a mirror page: the provider's brand mark (JP-415) — the
    *  "nice Notion icon" that says at a glance the page is mirrored. */
   const mirrorGlyph = (provider: string): ReactNode => (
@@ -304,7 +317,7 @@ export function RichTextTabBar({ trailing, stripHidden = false }: RichTextTabBar
     const isEditing = pageId === editingPageId;
     // A group's first page drags the whole group (its block), so its tabs all look dragged.
     const isDragging = draggedId !== null && (draggedId === pageId || draggedId === groupRootId);
-    const dropSide = dropTarget?.id === pageId && draggedId !== null ? dropTarget.side : null;
+    const dropSide = dropTarget?.id === pageId && draggedId !== null && !isDragging ? dropTarget.side : null;
     const hover = card.bind(pageId);
 
     return (
@@ -427,7 +440,8 @@ export function RichTextTabBar({ trailing, stripHidden = false }: RichTextTabBar
     const stopId = holdsStop ? (activeInGroup && shown.includes(activeInGroup) ? activeInGroup : shown[0]) : undefined;
     const label = labelOf(rootId);
     const count = run.ids.length;
-    const dropBefore = dropTarget?.id === rootId && dropTarget.side === 'before' && draggedId !== null;
+    const chipKey = `chip:${rootId}`;
+    const dropBefore = dropTarget?.id === chipKey && draggedId !== null && draggedId !== rootId;
 
     return (
       <Fragment key={rootId}>
@@ -443,8 +457,8 @@ export function RichTextTabBar({ trailing, stripHidden = false }: RichTextTabBar
           onClick={() => toggleFold(rootId)}
           draggable={!readOnly}
           onDragStart={(e) => handleDragStart(e, rootId)}
-          onDragOver={(e) => handleDragOver(e, rootId, 'before')}
-          onDragLeave={() => setDropTarget((cur) => (cur?.id === rootId ? null : cur))}
+          onDragOver={(e) => handleDragOver(e, chipKey, 'before')}
+          onDragLeave={() => setDropTarget((cur) => (cur?.id === chipKey ? null : cur))}
           onDrop={(e) => handleDrop(e, rootId, 'before')}
           onDragEnd={clearDrag}
         >
@@ -467,11 +481,23 @@ export function RichTextTabBar({ trailing, stripHidden = false }: RichTextTabBar
         activeId={activePageId}
         onSelect={handleTabClick}
         trailing={trailing}
-        renderTab={(item, _index, tab) => {
+        renderTab={(item, index, tab) => {
           const run = runById.get(item.id);
           if (!run) return null;
-          if (run.kind === 'group') return renderGroup(run, tab.tabIndex === 0);
-          return renderPageTab(item.id, tab.tabIndex);
+          const rendered = run.kind === 'group' ? renderGroup(run, tab.tabIndex === 0) : renderPageTab(item.id, tab.tabIndex);
+          if (index !== items.length - 1 || readOnly) return rendered;
+          return (
+            <Fragment key={`${item.id}-end`}>
+              {rendered}
+              <span
+                className={`rich-text-tab-end-drop ${dropTarget?.id === END_DROP && draggedId !== null ? 'drop-before' : ''}`.trim()}
+                aria-hidden="true"
+                onDragOver={(e) => handleDragOver(e, END_DROP, 'before')}
+                onDragLeave={() => setDropTarget((cur) => (cur?.id === END_DROP ? null : cur))}
+                onDrop={handleEndDrop}
+              />
+            </Fragment>
+          );
         }}
         onAdd={handleAddPage}
         addLabel="Page"

@@ -132,7 +132,7 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
   const headings = useProsePageHeadings();
 
   // Pages waiting out a delete's Undo are gone from the lists (DSK-260); a
-  // waiting page's subpages stand on their own, as they will once it's deleted.
+  // page's subpages wait with it, since deleting a page deletes them (DSK-262).
   const proseOrder = useMemo(() => pageOrder.filter((id) => !hidden.has(id)), [pageOrder, hidden]);
   const visibleCanvasOrder = useMemo(() => canvasOrder.filter((id) => !hidden.has(id)), [canvasOrder, hidden]);
   const proseLabel = useCallback(

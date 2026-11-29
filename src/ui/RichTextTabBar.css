@@ -193,3 +193,13 @@
     transition: none;
   }
 }
+
+/* The row's empty end takes a drop: the page goes last, at top level (DSK-262). */
+.rich-text-tab-end-drop {
+  flex: 1 0 24px;
+  align-self: stretch;
+}
+
+.rich-text-tab-end-drop.drop-before {
+  box-shadow: inset 2px 0 0 var(--color-primary);
+}
