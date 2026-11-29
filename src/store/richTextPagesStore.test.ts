@@ -203,3 +203,47 @@ describe('richTextPagesStore — positional insert + block move (JP-475)', () =>
     expect(orderNames()).toEqual(['A', 'B']);
   });
 });
+
+describe('richTextPagesStore — inserting copies (DSK-281)', () => {
+  beforeEach(() => {
+    useRichTextPagesStore.setState({ pages: {}, pageOrder: [], activePageId: null });
+    const s = useRichTextPagesStore.getState();
+    s.createPage('A', undefined, 'A');
+    s.createPage('B', undefined, 'B');
+    s.updatePageContent('A', '<p>kept</p>');
+  });
+
+  it('adds the copies at the index in one transition, with their text, family and order', () => {
+    let transitions = 0;
+    const unsubscribe = useRichTextPagesStore.subscribe(() => {
+      transitions += 1;
+    });
+    useRichTextPagesStore.getState().insertPageCopies(
+      [
+        { id: 'A2', name: 'A (Copy)', color: '#ff0000', content: '<p>a</p>' },
+        { id: 'A3', name: 'Sub (Copy)', parentId: 'A2', content: '<p>sub</p>' },
+      ],
+      1,
+    );
+    unsubscribe();
+    const { pages, pageOrder } = useRichTextPagesStore.getState();
+    expect(transitions).toBe(1);
+    expect(pageOrder).toEqual(['A', 'A2', 'A3', 'B']);
+    expect(pageOrder.map((id) => pages[id]!.order)).toEqual([0, 1, 2, 3]);
+    expect([pages['A2']!.content, pages['A2']!.color, pages['A3']!.parentId]).toEqual(['<p>a</p>', '#ff0000', 'A2']);
+  });
+
+  it('never overwrites a page that exists, and links only a parent that does', () => {
+    useRichTextPagesStore.getState().insertPageCopies(
+      [
+        { id: 'A', name: 'Clobber', content: '<p>gone</p>' },
+        { id: 'C', name: 'Orphan', parentId: 'missing', content: '' },
+      ],
+      2,
+    );
+    const { pages, pageOrder } = useRichTextPagesStore.getState();
+    expect(pages['A']!.content).toBe('<p>kept</p>');
+    expect(pageOrder).toEqual(['A', 'B', 'C']);
+    expect(pages['C']!.parentId).toBeUndefined();
+  });
+});

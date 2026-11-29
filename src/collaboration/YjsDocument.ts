@@ -451,6 +451,17 @@ export class YjsDocument {
   }
 
   /**
+   * A writing page's shared content as a ProseMirror doc (the JSON `setProse`
+   * takes), or null when it has none (DSK-281). Headless, read with the
+   * editor's schema, so a copy written back with `setProse` is the same content.
+   */
+  getProse(pageId: string): JSONContent | null {
+    const fragment = this.proseFragment(pageId);
+    if (fragment.length === 0) return null;
+    return yXmlFragmentToProseMirrorRootNode(fragment, getProseSchema()).toJSON() as JSONContent;
+  }
+
+  /**
    * Replace a prose page's content with `docJSON` (a ProseMirror *doc* node — the
    * shape `editor.getJSON()` returns) as a minimal, merge-safe CRDT diff, never a
    * wholesale fragment wipe. Built with the registered editor schema so the

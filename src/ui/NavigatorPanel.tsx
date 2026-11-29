@@ -80,6 +80,7 @@ import { PageKindIcon } from './pages/PageKindIcon';
 import { mirrorPageMenuEntries, pageMenuEntries, type PageMoveOptions } from './pages/PageMenu';
 import { useProsePageHeadings } from './pages/useProsePageHeadings';
 import { proseGroupMenu } from './pages/pageGroups';
+import { duplicateWritingPage } from './pages/duplicateWritingPage';
 import './NavigatorPanel.css';
 
 /** Width of one guide column. Also the twisty's box, so a branch toggle costs
@@ -366,6 +367,13 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
       color: ownName ? { current: page.color, onPick: (color) => setPageColor(pageId, color) } : undefined,
       onAddSubpage: groupMenu.onAddSubpage,
       group: groupMenu.group,
+      // The copy, with copies of its subpages, opens, as from a tab (DSK-281).
+      onDuplicate: readOnly
+        ? undefined
+        : () => {
+            const copy = duplicateWritingPage(pageId);
+            if (copy) open('prose', copy);
+          },
       move: readOnly ? undefined : proseMove(pageId),
       extra: hasChildren
         ? [
