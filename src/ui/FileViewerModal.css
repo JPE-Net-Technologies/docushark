@@ -38,6 +38,9 @@
   width: 90vw;
   height: 85vh;
   max-width: 1200px;
+  /* Never taller than the overlay, which is the visible area: a tablet
+     browser's toolbars can make 85vh more than shows (DSK-288). */
+  max-height: calc(100% - 32px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -179,11 +182,13 @@
 }
 
 /* Immersive reading: the modal frame goes full-bleed and its header collapses
-   (the PDF reader shows its own minimal floating strip instead). */
+   (the PDF reader shows its own minimal floating strip instead). It fills the
+   overlay, not the viewport: see the phone rule below (DSK-288). */
 .file-viewer-overlay--immersive .file-viewer-modal {
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100%;
   max-width: none;
+  max-height: none;
   border-radius: 0;
 }
 
@@ -200,6 +205,13 @@
   border-bottom: 1px solid var(--border-color);
   background: var(--bg-secondary);
   flex-shrink: 0;
+}
+
+/* Immersive reading hides the header with the `hidden` attribute, which the
+   display above overrides on its own: the header stayed, with the reader's
+   strip below it (DSK-288). */
+.file-viewer-header[hidden] {
+  display: none;
 }
 
 .file-viewer-header-info {
@@ -440,11 +452,17 @@
 
 /* Responsive */
 @media (max-width: 768px) {
+  /* Full screen fills the overlay, which is the visible area, not 100vh: in
+     mobile Safari and Chrome 100vh is the height with the browser's toolbars
+     hidden, so while they showed, the modal was taller than the overlay and,
+     centred, put its header and close button above the screen. A phone has no
+     Escape, so that left no way out (DSK-288). */
   .file-viewer-modal {
-    width: 100vw;
-    height: 100vh;
+    width: 100%;
+    height: 100%;
     border-radius: 0;
     max-width: none;
+    max-height: none;
   }
 
   .file-viewer-header {
@@ -453,5 +471,17 @@
 
   .file-viewer-mime {
     display: none;
+  }
+}
+
+/* Touch (DSK-288): the close button and the header's buttons at the 44px
+   finger target. Last in the file so it outranks the rules it resizes. */
+@media (pointer: coarse) {
+  .file-viewer-close-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .file-viewer-action-btn {
+    min-height: 44px;
   }
 }
