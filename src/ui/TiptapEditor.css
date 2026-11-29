@@ -58,7 +58,8 @@
 .tiptap-editor .ProseMirror {
   flex: 1 0 auto;
   min-height: 100%;
-  padding: 1rem;
+  /* Margins beside the text: Settings → Layout → Margins (DSK-90). */
+  padding: 1rem var(--prose-margin, 1rem);
   outline: none;
   color: var(--text-primary);
   /* The document's font (DSK-246), set by `src/fonts/applyDocumentFont.ts`. */

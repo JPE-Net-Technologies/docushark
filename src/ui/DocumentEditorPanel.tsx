@@ -118,6 +118,7 @@ export function DocumentEditorPanel({
 }: DocumentEditorPanelProps) {
   const { mobileActive } = useMobileAdaptation();
   const readingWidth = useUIPreferencesStore((s) => s.layout.readingWidth);
+  const proseMargins = useUIPreferencesStore((s) => s.layout.proseMargins ?? 'normal');
   // Reserve the on-screen keyboard's height as panel padding so the mobile
   // bottom toolbar (last flex child) rides above the keyboard (JP-332).
   const keyboardInset = useKeyboardInset();
@@ -570,6 +571,7 @@ export function DocumentEditorPanel({
         // affects the reading column, so it needs no global side effect and stays
         // trivially testable.
         data-reading-width={readingWidth}
+        data-prose-margins={proseMargins}
         // F6 moves focus between the top bar, the text and the canvas (DSK-214).
         data-focus-region="prose"
         style={

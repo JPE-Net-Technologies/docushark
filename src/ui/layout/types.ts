@@ -85,6 +85,11 @@ export interface LayoutState {
    */
   readingWidth: ReadingWidth;
   /**
+   * The space beside the text, wherever the editor shows prose (DSK-90).
+   * Additive: absent (state saved before it existed) means `normal`.
+   */
+  proseMargins?: ProseMargins;
+  /**
    * The Pages sidebar (the `navigator` panel) moved to the left (DSK-263).
    * Every visibility toggle stored a whole copy of the panel's state, so the
    * old default dock, `right`, sits in the override of anyone who ever turned
@@ -104,20 +109,44 @@ export interface LayoutState {
  * print/PDF-exact content flow), which would additionally override the gutter
  * and page dimensions rather than change any of this structure.
  */
-export type ReadingWidth = 'normal' | 'wide';
+export type ReadingWidth = 'narrow' | 'normal' | 'wide';
 
 /** Ordered tuple of the reading widths, for settings UI and tests. */
-export const READING_WIDTHS: readonly ReadingWidth[] = ['normal', 'wide'] as const;
+export const READING_WIDTHS: readonly ReadingWidth[] = ['narrow', 'normal', 'wide'] as const;
 
 /** Human-readable labels + one-line rationale for the settings UI. */
 export const READING_WIDTH_LABELS: Record<ReadingWidth, string> = {
+  narrow: 'Narrow',
   normal: 'Normal',
   wide: 'Wide',
 };
 
 export const READING_WIDTH_DESCRIPTIONS: Record<ReadingWidth, string> = {
+  narrow: 'Short lines, the easiest to follow. Best for focused drafting.',
   normal: 'A comfortable measure for reading. Best on laptop screens.',
   wide: 'Longer lines with less empty space. Best on large or ultrawide displays.',
+};
+
+/**
+ * The space beside the text (DSK-90), set as `--prose-margin` by
+ * `[data-prose-margins]` in `DocumentEditorPanel.css`. Paper Mode keeps the
+ * PDF's own page margins whatever this says.
+ */
+export type ProseMargins = 'compact' | 'normal' | 'roomy';
+
+/** Ordered tuple of the margin choices, for settings UI and tests. */
+export const PROSE_MARGINS: readonly ProseMargins[] = ['compact', 'normal', 'roomy'] as const;
+
+export const PROSE_MARGIN_LABELS: Record<ProseMargins, string> = {
+  compact: 'Compact',
+  normal: 'Normal',
+  roomy: 'Roomy',
+};
+
+export const PROSE_MARGIN_DESCRIPTIONS: Record<ProseMargins, string> = {
+  compact: 'Text close to the edges. Fits more on a small screen.',
+  normal: 'A little space on each side.',
+  roomy: 'Generous space on each side, like a printed page.',
 };
 
 /** Ordered tuple of all known layouts, useful for selectors and tests. */

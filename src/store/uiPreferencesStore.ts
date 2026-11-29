@@ -13,6 +13,7 @@ import type {
   PanelId,
   PanelState,
   ReadingWidth,
+  ProseMargins,
 } from '../ui/layout/types';
 import { LAYOUT_MODES } from '../ui/layout/types';
 import { LAYOUT_PRESETS } from '../ui/layout/modes';
@@ -297,6 +298,8 @@ export interface UIPreferencesActions {
   setCustomChrome: (enabled: boolean) => void;
   /** Set how wide the prose reading column may grow (app-level). */
   setReadingWidth: (width: ReadingWidth) => void;
+  /** Set the space beside the text (DSK-90). */
+  setProseMargins: (margins: ProseMargins) => void;
   /** Drop all per-layout customization, preserving defaultMode + customChrome. */
   resetLayoutCustomization: () => void;
 
@@ -364,6 +367,7 @@ const initialLayoutState: LayoutState = {
   modeOverrides: EMPTY_MODE_OVERRIDES,
   customChrome: false,
   readingWidth: 'normal',
+  proseMargins: 'normal',
 };
 
 /**
@@ -671,6 +675,10 @@ export const useUIPreferencesStore = create<UIPreferencesState & UIPreferencesAc
 
       setReadingWidth: (width) => {
         set({ layout: { ...get().layout, readingWidth: width } });
+      },
+
+      setProseMargins: (margins) => {
+        set({ layout: { ...get().layout, proseMargins: margins } });
       },
 
       resetLayoutCustomization: () => {
