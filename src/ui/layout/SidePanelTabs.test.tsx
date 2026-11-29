@@ -109,6 +109,18 @@ describe('usePropertiesRequestShowsTab', () => {
     expect(useUIPreferencesStore.getState().sidePanelTab).toBe('properties');
   });
 
+  it('picks Properties as More is pressed, not again later', () => {
+    act(() => useSessionStore.getState().setPropertiesRequested(false));
+    const { rerender } = renderHook(({ tab }) => usePropertiesRequestShowsTab(tab), { initialProps: { tab: true } });
+    act(() => useSessionStore.getState().setPropertiesRequested(true));
+    expect(useUIPreferencesStore.getState().sidePanelTab).toBe('properties');
+    // The user picks Layers; the request stays on until dismissed.
+    act(() => useUIPreferencesStore.getState().setSidePanelTab('layers'));
+    rerender({ tab: false });
+    rerender({ tab: true });
+    expect(useUIPreferencesStore.getState().sidePanelTab).toBe('layers');
+  });
+
   it('leaves the tab alone while Layers has a panel of its own', () => {
     useUIPreferencesStore.getState().setSidePanelTab('layers');
     act(() => useSessionStore.getState().setPropertiesRequested(false));

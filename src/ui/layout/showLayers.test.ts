@@ -37,17 +37,22 @@ describe('showLayers', () => {
     expect(useUIPreferencesStore.getState().sidePanelTab).toBe('layers');
     // Not yet: a panel mounting now would take it for old news.
     expect(useSessionStore.getState().sidePanelRequest).toBeNull();
-    vi.runAllTimers();
+    vi.runOnlyPendingTimers();
     expect(useSessionStore.getState().sidePanelRequest?.tab).toBe('layers');
+    // Delivered, then gone: a panel listening later mustn't take it for new.
+    vi.runOnlyPendingTimers();
+    expect(useSessionStore.getState().sidePanelRequest).toBeNull();
   });
 
   it('asks again each time', () => {
     useUIPreferencesStore.getState().setDefaultLayout('power');
     showLayers();
-    vi.runAllTimers();
+    vi.runOnlyPendingTimers();
     const first = useSessionStore.getState().sidePanelRequest!.seq;
-    showLayers();
     vi.runAllTimers();
+    // Numbers aren't reused once a request is cleared.
+    showLayers();
+    vi.runOnlyPendingTimers();
     expect(useSessionStore.getState().sidePanelRequest!.seq).toBeGreaterThan(first);
   });
 

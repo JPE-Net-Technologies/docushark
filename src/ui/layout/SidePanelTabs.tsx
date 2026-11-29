@@ -124,7 +124,13 @@ export function SharedPanelTabs({ className }: { className?: string | undefined 
  */
 export function usePropertiesRequestShowsTab(layersTab: boolean): void {
   const requested = useSessionStore((state) => state.propertiesRequested);
+  // As More is pressed, not again later: it stays requested until dismissed,
+  // and a tab chosen since then is the user's.
+  const wasRequested = useRef(requested);
   useEffect(() => {
-    if (requested && layersTab) useUIPreferencesStore.getState().setSidePanelTab('properties');
+    if (requested && !wasRequested.current && layersTab) {
+      useUIPreferencesStore.getState().setSidePanelTab('properties');
+    }
+    wasRequested.current = requested;
   }, [requested, layersTab]);
 }

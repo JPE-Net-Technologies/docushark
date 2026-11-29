@@ -709,7 +709,11 @@ export function LayerPanel({ embedded = false, heading = false, onShowProperties
 
     const handleClick = () => setContextMenu(null);
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setContextMenu(null);
+      if (e.key !== 'Escape') return;
+      // The menu's Escape: a flyout holding the list (DSK-26) listens on the
+      // window, after the document, and would close too.
+      e.stopPropagation();
+      setContextMenu(null);
     };
 
     const timeoutId = setTimeout(() => {

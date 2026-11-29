@@ -86,6 +86,23 @@ describe('embedded', () => {
     expect(useDocumentStore.getState().shapeOrder).toEqual(['grp', 'r4', 'r3']);
   });
 
+  it('keeps the Escape that closes a row menu from a flyout around it', () => {
+    render(<LayerPanel embedded />);
+    fireEvent.contextMenu(row('r3')!);
+    return new Promise<void>((resolve) => {
+      // The menu listens a tick after opening, as it does in the app.
+      setTimeout(() => {
+        const flyout = vi.fn();
+        window.addEventListener('keydown', flyout);
+        fireEvent.keyDown(document, { key: 'Escape' });
+        window.removeEventListener('keydown', flyout);
+        expect(document.querySelector('.layer-context-menu')).toBeNull();
+        expect(flyout).not.toHaveBeenCalled();
+        resolve();
+      }, 0);
+    });
+  });
+
   it('keeps its drag handles and front/back in the menu, not on the narrow row', () => {
     render(<LayerPanel embedded />);
     expect(row('r3')!.getAttribute('draggable')).toBe('true');

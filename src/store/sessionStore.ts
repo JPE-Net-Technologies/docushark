@@ -350,6 +350,9 @@ const DEFAULT_SNAP_SETTINGS: SnapSettings = {
   gridSpacing: 50,
 };
 
+/** Numbers side-panel requests; never reused, even after one is cleared. */
+let sidePanelRequestSeq = 0;
+
 /**
  * Initial session state.
  */
@@ -632,7 +635,14 @@ export const useSessionStore = create<SessionState & SessionActions>()((set, get
 
   requestSidePanel: (tab: SidePanelTabId) => {
     // A sequence number, not a time: two requests in one millisecond both count.
-    set({ sidePanelRequest: { tab, seq: (get().sidePanelRequest?.seq ?? 0) + 1 } });
+    const seq = ++sidePanelRequestSeq;
+    set({ sidePanelRequest: { tab, seq } });
+    // Delivered once the panels mounted now have seen it, then gone: a panel
+    // that starts listening later (Layers joining Properties' panel) must not
+    // take an old request for a new one.
+    setTimeout(() => {
+      if (get().sidePanelRequest?.seq === seq) set({ sidePanelRequest: null });
+    }, 0);
   },
 
   setLayerGroupsExpanded: (ids: readonly string[], expanded: boolean) => {
