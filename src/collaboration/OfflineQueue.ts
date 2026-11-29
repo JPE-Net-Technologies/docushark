@@ -308,23 +308,26 @@ export class OfflineQueue {
       operation.retryCount++;
       operation.lastError = error;
 
-      if (operation.retryCount >= maxRetries) {
+      // The operation stays queued and is tried again on the next pass. Past
+      // its retries that's said once, not on every reconnect (DSK-282): saves
+      // the relay refuses for good are dropped by the provider's failure
+      // handling, so what's left here is transient.
+      if (operation.retryCount === maxRetries) {
         console.error(
           '[OfflineQueue] Max retries reached for:',
           operation.type,
           operation.documentId,
           error
         );
-        return { operation, success: false, error };
+      } else if (operation.retryCount < maxRetries) {
+        console.warn(
+          '[OfflineQueue] Retry',
+          operation.retryCount,
+          'for:',
+          operation.type,
+          operation.documentId
+        );
       }
-
-      console.warn(
-        '[OfflineQueue] Retry',
-        operation.retryCount,
-        'for:',
-        operation.type,
-        operation.documentId
-      );
       return { operation, success: false, error };
     }
   }

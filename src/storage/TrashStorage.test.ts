@@ -116,6 +116,17 @@ describe('TrashStorage', () => {
       expect(parsedDoc.name).toBe('Test Doc');
     });
 
+    it('replaces the entry of a document already in Trash instead of listing it twice (DSK-282)', () => {
+      // A document can be stranded twice: once when it was deleted elsewhere,
+      // and again when its left-behind saves are kept.
+      moveToTrash(createTestDocument('doc-1', 'Old copy'), createTestMetadata('doc-1', 'Old copy'));
+      moveToTrash(createTestDocument('doc-1', 'New copy'), createTestMetadata('doc-1', 'New copy'));
+
+      expect(getTrashItems().filter((item) => item.id === 'doc-1')).toHaveLength(1);
+      expect(getTrashItem('doc-1')?.name).toBe('New copy');
+      expect(getStoredTrashDocument('doc-1')?.name).toBe('New copy');
+    });
+
     it('enforces max items limit', () => {
       // Add 51 items (over limit of 50)
       for (let i = 0; i < 51; i++) {

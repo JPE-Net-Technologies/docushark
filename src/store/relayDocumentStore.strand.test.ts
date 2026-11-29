@@ -20,6 +20,9 @@ const h = vi.hoisted(() => ({
   info: vi.fn(),
   cacheGet: vi.fn(async () => null as unknown),
   cacheRemove: vi.fn(async () => {}),
+  hasPendingChanges: vi.fn(() => false),
+  discardPending: vi.fn(),
+  pendingDocument: vi.fn(() => undefined as unknown),
 }));
 
 vi.mock('./persistenceStore', () => ({
@@ -60,6 +63,13 @@ vi.mock('./documentRegistry', () => ({
 vi.mock('../storage/RelayDocumentCache', () => ({
   RelayDocumentCache: { get: h.cacheGet, remove: h.cacheRemove },
 }));
+vi.mock('../collaboration/SyncStateManager', () => ({
+  getSyncStateManager: () => ({
+    hasPendingChanges: h.hasPendingChanges,
+    discardPending: h.discardPending,
+    pendingDocument: h.pendingDocument,
+  }),
+}));
 
 import { useRelayDocumentStore } from './relayDocumentStore';
 import type { DiagramDocument } from '../types/Document';
@@ -83,6 +93,8 @@ describe('strandOrDemoteDeletedDoc (JP-175)', () => {
     h.currentDocumentId = null;
     h.currentUserId = 'me';
     h.cacheGet.mockResolvedValue(null);
+    h.hasPendingChanges.mockReturnValue(false);
+    h.pendingDocument.mockReturnValue(undefined);
     seedRelayDoc();
   });
 
@@ -145,5 +157,107 @@ describe('strandOrDemoteDeletedDoc (JP-175)', () => {
       userId: 'someone-else',
     });
     expect(h.trashStranded).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * DSK-282: a document deleted elsewhere while it had queued saves (made offline,
+ * or while signed out). Those saves can only be refused from now on, and every
+ * reconnect replayed them, for ever. The work they carry is newest in the
+ * offline cache: an offline edit is cached in full before its save is queued,
+ * and the in-memory copy can predate it. So that copy goes to Trash, and only
+ * then are the saves dropped.
+ */
+describe('a deleted document with queued saves (DSK-282)', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    h.currentDocumentId = null;
+    h.currentUserId = 'me';
+    h.cacheGet.mockResolvedValue(null);
+    h.hasPendingChanges.mockReturnValue(true);
+    h.pendingDocument.mockReturnValue(undefined);
+    seedRelayDoc(); // the in-memory copy: the relay's, from before the edits
+  });
+
+  it('keeps the offline copy, which holds the queued edits, then drops the saves', async () => {
+    const offline = { ...makeDoc(), name: 'My Doc, edited offline' };
+    h.cacheGet.mockResolvedValue(offline);
+
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+    await tick();
+
+    expect(h.trashStranded).toHaveBeenCalledTimes(1);
+    expect(h.trashStranded.mock.calls[0]![0]).toBe(offline);
+    expect(h.discardPending).toHaveBeenCalledWith(DOC_ID);
+    // Kept first, dropped after.
+    expect(h.trashStranded.mock.invocationCallOrder[0]!).toBeLessThan(
+      h.discardPending.mock.invocationCallOrder[0]!,
+    );
+    expect(h.removeDocument).toHaveBeenCalledWith(DOC_ID);
+  });
+
+  it('keeps the queued body when it is the only copy left', async () => {
+    useRelayDocumentStore.setState({ documentCache: {} });
+    const queued = { ...makeDoc(), name: 'My Doc, as queued' };
+    h.pendingDocument.mockReturnValue(queued);
+
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+    await tick();
+
+    expect(h.trashStranded).toHaveBeenCalledTimes(1);
+    expect(h.trashStranded.mock.calls[0]![0]).toBe(queued);
+    expect(h.discardPending).toHaveBeenCalledWith(DOC_ID);
+  });
+
+  it('without an offline copy, keeps the newer of the in-memory copy and the queued body', async () => {
+    // The queued body withholds the text of pages created offline, so it wins
+    // only when it is newer.
+    const older = { ...makeDoc(), name: 'in memory', modifiedAt: 100 };
+    const newer = { ...makeDoc(), name: 'as queued', modifiedAt: 200 };
+
+    useRelayDocumentStore.setState({ documentCache: { [DOC_ID]: older } });
+    h.pendingDocument.mockReturnValue(newer);
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+    await tick();
+    expect(h.trashStranded.mock.calls[0]![0]).toBe(newer);
+
+    vi.clearAllMocks();
+    useRelayDocumentStore.setState({ documentCache: { [DOC_ID]: newer } });
+    h.pendingDocument.mockReturnValue(older);
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+    await tick();
+    expect(h.trashStranded.mock.calls[0]![0]).toBe(newer);
+  });
+
+  it('drops the saves when the open document is demoted to local, which holds their work', async () => {
+    h.currentDocumentId = DOC_ID;
+    useRelayDocumentStore.setState({ documentCache: {} });
+
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+    await tick();
+
+    expect(h.demote).toHaveBeenCalledTimes(1);
+    expect(h.discardPending).toHaveBeenCalledWith(DOC_ID);
+  });
+
+  it('drops the saves of a document we deleted ourselves', () => {
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'me');
+
+    expect(h.trashStranded).not.toHaveBeenCalled();
+    expect(h.discardPending).toHaveBeenCalledWith(DOC_ID);
+  });
+
+  it('keeps the saves when nothing could be kept', async () => {
+    // Not open, no copy anywhere, no queued body: there is nothing to put in
+    // Trash, so nothing is dropped either.
+    useRelayDocumentStore.setState({ documentCache: {} });
+
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+    await tick();
+
+    expect(h.trashStranded).not.toHaveBeenCalled();
+    expect(h.discardPending).not.toHaveBeenCalled();
   });
 });

@@ -258,6 +258,37 @@ export class SyncStateManager {
   }
 
   /**
+   * The body of a document's queued save, if one is waiting (DSK-282): the last
+   * copy of its work when a document left this window before its saves were
+   * dealt with. It's the REST body, so pages created offline in a shared
+   * document carry no text (`serializeDocForRest`); prefer any other copy.
+   */
+  pendingDocument(documentId: string): DiagramDocument | undefined {
+    const operation = this.queue.getByDocumentId(documentId);
+    return operation?.type === 'save' ? operation.document : undefined;
+  }
+
+  /**
+   * Record each processed operation's outcome on its document. A failed one
+   * that's no longer queued was dealt with while it replayed (its work kept
+   * elsewhere and its saves dropped, DSK-282), so it isn't failing to sync.
+   */
+  private recordResults(results: ProcessResult[]): void {
+    const registry = useDocumentRegistry.getState();
+    const queued = new Set(this.queue.getAll().map((operation) => operation.id));
+    for (const result of results) {
+      if (result.success) {
+        if (result.operation.type === 'save') {
+          registry.setSyncState(result.operation.documentId, 'synced');
+          registry.resetPendingChanges(result.operation.documentId);
+        }
+      } else if (queued.has(result.operation.id)) {
+        registry.setSyncState(result.operation.documentId, 'error');
+      }
+    }
+  }
+
+  /**
    * Get pending operation count.
    */
   getPendingCount(): number {
@@ -305,17 +336,7 @@ export class SyncStateManager {
       );
 
       // Update registry states for processed documents
-      const registry = useDocumentRegistry.getState();
-      for (const result of results) {
-        if (result.success) {
-          if (result.operation.type === 'save') {
-            registry.setSyncState(result.operation.documentId, 'synced');
-            registry.resetPendingChanges(result.operation.documentId);
-          }
-        } else {
-          registry.setSyncState(result.operation.documentId, 'error');
-        }
-      }
+      this.recordResults(results);
 
       this.state.lastSyncAt = Date.now();
       this.state.syncing = false;
@@ -366,17 +387,7 @@ export class SyncStateManager {
       );
 
       // Update registry states
-      const registry = useDocumentRegistry.getState();
-      for (const result of results) {
-        if (result.success) {
-          if (result.operation.type === 'save') {
-            registry.setSyncState(result.operation.documentId, 'synced');
-            registry.resetPendingChanges(result.operation.documentId);
-          }
-        } else {
-          registry.setSyncState(result.operation.documentId, 'error');
-        }
-      }
+      this.recordResults(results);
 
       this.state.lastSyncAt = Date.now();
       this.state.syncing = false;
