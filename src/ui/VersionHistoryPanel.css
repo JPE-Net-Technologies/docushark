@@ -223,3 +223,13 @@
   opacity: 0.5;
   cursor: default;
 }
+
+/* Restoring (DSK-272): the panel says so until the restored copy opens. */
+.version-history__restoring {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-primary-light, var(--bg-secondary));
+  color: var(--text-primary);
+  font-size: var(--font-size-md);
+}

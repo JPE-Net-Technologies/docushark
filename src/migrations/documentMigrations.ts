@@ -161,6 +161,15 @@ export function stripRestoredSuffix(rawName: string): {
 }
 
 /**
+ * Collapse repeated restore marks to one (DSK-272): a copy restored from a
+ * copy that was itself restored was named "X (Restored) (Restored)". The relay
+ * now marks a restored copy once; this tidies names made before that.
+ */
+export function collapseRestoredMarks(name: string): string {
+  return name.replace(/(?:\s*\(Restored\))+\s*$/, ' (Restored)').replace(/^ \(Restored\)$/, name.trim());
+}
+
+/**
  * Lift `Name (Restored <timestamp>)` out of the title and into `restoredFrom`
  * (JP-481). Pure and idempotent — a document with no such suffix, or with an
  * unparseable one, is returned by reference. An existing `restoredFrom` is
