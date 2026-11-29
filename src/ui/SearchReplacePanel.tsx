@@ -12,6 +12,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import type { Editor } from '@tiptap/core';
 import './SearchReplacePanel.css';
+import { beginPointerDrag, followPointerDrag } from './pointerDrag';
 
 interface SearchReplaceProps {
   editor: Editor;
@@ -55,8 +56,9 @@ export function SearchReplacePanel({ editor, onClose }: SearchReplaceProps) {
   }, []);
 
   // Dragging handlers
-  const handleMouseDown = useCallback((e: React.MouseEvent) => {
+  const handleMouseDown = useCallback((e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest('.search-replace-header')) {
+      if (!beginPointerDrag(e)) return;
       setIsDragging(true);
       const rect = panelRef.current?.getBoundingClientRect();
       if (rect) {
@@ -65,14 +67,13 @@ export function SearchReplacePanel({ editor, onClose }: SearchReplaceProps) {
           y: e.clientY - rect.top,
         };
       }
-      e.preventDefault();
     }
   }, []);
 
   useEffect(() => {
     if (!isDragging) return;
 
-    const handleMouseMove = (e: MouseEvent) => {
+    const handleMouseMove = (e: PointerEvent) => {
       const newX = Math.max(0, Math.min(window.innerWidth - 320, e.clientX - dragOffset.current.x));
       const newY = Math.max(0, Math.min(window.innerHeight - 100, e.clientY - dragOffset.current.y));
       setPosition({ x: newX, y: newY });
@@ -82,12 +83,7 @@ export function SearchReplacePanel({ editor, onClose }: SearchReplaceProps) {
       setIsDragging(false);
     };
 
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-    };
+    return followPointerDrag(handleMouseMove, handleMouseUp);
   }, [isDragging]);
 
   // Perform search
@@ -231,7 +227,7 @@ export function SearchReplacePanel({ editor, onClose }: SearchReplaceProps) {
       className={`search-replace-panel ${isDragging ? 'dragging' : ''}`}
       style={{ left: position.x, top: position.y }}
       onKeyDown={handleKeyDown}
-      onMouseDown={handleMouseDown}
+      onPointerDown={handleMouseDown}
     >
       <div className="search-replace-header">
         <span className="search-replace-drag-handle">⋮⋮</span>

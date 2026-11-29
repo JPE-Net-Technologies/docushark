@@ -18,6 +18,7 @@ import { useColorPaletteStore } from '../store/colorPaletteStore';
 import { NOTE_PRESET_COLORS } from '../types/Whiteboard';
 import { getContrastColor, darken } from '../utils/color';
 import './StickyNote.css';
+import { beginPointerDrag, followPointerDrag } from './pointerDrag';
 
 interface StickyNoteProps {
   id: string;
@@ -102,7 +103,7 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id }) => {
   }, []);
 
   const handleMouseDown = useCallback(
-    (e: React.MouseEvent) => {
+    (e: React.PointerEvent) => {
       if (e.button !== 0) return;
 
       const target = e.target as HTMLElement;
@@ -113,7 +114,7 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id }) => {
       if (target.closest('.note-content')) return;
       if (!note) return;
 
-      e.preventDefault();
+      if (!beginPointerDrag(e)) return;
       e.stopPropagation();
       setIsDragging(true);
       setDragStart({ x: e.clientX - note.x, y: e.clientY - note.y });
@@ -123,8 +124,8 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id }) => {
   );
 
   const handleResizeMouseDown = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault();
+    (e: React.PointerEvent) => {
+      if (!beginPointerDrag(e)) return;
       e.stopPropagation();
       setIsResizing(true);
       setDragStart({ x: e.clientX, y: e.clientY });
@@ -135,7 +136,7 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id }) => {
   useEffect(() => {
     if (!note || (!isDragging && !isResizing)) return;
 
-    const handleMouseMove = (e: MouseEvent) => {
+    const handleMouseMove = (e: PointerEvent) => {
       if (isDragging) {
         const newX = e.clientX - dragStart.x;
         const newY = e.clientY - dragStart.y;
@@ -155,13 +156,7 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id }) => {
       setIsResizing(false);
     };
 
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-    };
+    return followPointerDrag(handleMouseMove, handleMouseUp);
   }, [isDragging, isResizing, dragStart, id, note, moveNote, resizeNote]);
 
   const handleContentChange = useCallback(() => {
@@ -268,7 +263,7 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id }) => {
         '--note-border': borderColor,
         '--note-text': textColor,
       } as React.CSSProperties}
-      onMouseDown={handleMouseDown}
+      onPointerDown={handleMouseDown}
     >
       {/* Unified toolbar: drag handle + formatting + color + delete */}
       <div className={`note-toolbar ${isToolbarActive ? 'is-active' : ''}`}>
@@ -375,7 +370,7 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id }) => {
       {/* Resize handle */}
       <div
         className="note-resize-handle"
-        onMouseDown={handleResizeMouseDown}
+        onPointerDown={handleResizeMouseDown}
       />
     </div>
   );

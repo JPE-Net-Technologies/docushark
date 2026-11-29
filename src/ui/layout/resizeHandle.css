@@ -13,6 +13,8 @@
  * offsets here. */
 .resize-handle {
   position: absolute;
+  /* A finger drags it rather than scrolling (DSK-286). */
+  touch-action: none;
   top: 0;
   bottom: 0;
   width: 8px;
@@ -68,5 +70,19 @@
   }
   .resize-handle-grip {
     height: 36px;
+  }
+}
+
+/* Under a finger an 8px divider is hard to catch: widen it, still centred on
+   the panel's edge (DSK-286). */
+@media (pointer: coarse) {
+  .resize-handle {
+    width: 16px;
+  }
+  .resize-handle--edge-right {
+    right: -4px;
+  }
+  .resize-handle--edge-left {
+    left: -4px;
   }
 }

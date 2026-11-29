@@ -27,6 +27,7 @@
 
 /* Vertical resize handle at the top */
 .layer-panel-resize-handle-vertical {
+  touch-action: none;
   position: absolute;
   top: 0;
   left: 0;
@@ -44,6 +45,7 @@
 
 /* Horizontal resize handle at the right */
 .layer-panel-resize-handle-horizontal {
+  touch-action: none;
   position: absolute;
   top: 0;
   right: 0;

@@ -20,6 +20,8 @@
 }
 
 .search-replace-header {
+  /* A finger drags the panel by its header (DSK-286). */
+  touch-action: none;
   display: flex;
   align-items: center;
   gap: 0.5rem;
