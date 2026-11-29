@@ -887,7 +887,9 @@ export const DEFAULT_LINE = {
  */
 export const DEFAULT_TEXT = {
   ...DEFAULT_SHAPE_STYLE,
-  fill: null,
+  // A text shape draws its words in `fill`, and a null fill draws nothing
+  // (DSK-76). "auto" picks a colour that contrasts, as the text tool does.
+  fill: 'auto',
   stroke: null,
   strokeWidth: 0,
   fontSize: 16,

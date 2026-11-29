@@ -31,6 +31,20 @@ describe('drawioAdapter', () => {
     expect(byType(shapes, 'connector')).toHaveLength(8);
   });
 
+  it('gives text without a font colour an automatic colour, so it shows (DSK-76)', async () => {
+    // A text shape draws its words in `fill`; a null fill drew nothing.
+    const xml = `<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+      <mxCell id="t1" value="Plain note" style="text;html=1;align=center;" vertex="1" parent="1">
+        <mxGeometry x="10" y="10" width="120" height="30" as="geometry"/></mxCell>
+      <mxCell id="t2" value="Red note" style="text;html=1;fontColor=#ff0000;" vertex="1" parent="1">
+        <mxGeometry x="10" y="60" width="120" height="30" as="geometry"/></mxCell>
+    </root></mxGraphModel>`;
+    const { shapes } = await drawioAdapter.import(xml);
+    const texts = byType(shapes, 'text') as Array<Shape & { text: string; fill: string | null }>;
+    expect(texts.find((t) => t.text === 'Plain note')?.fill).toBe('auto');
+    expect(texts.find((t) => t.text === 'Red note')?.fill).toBe('#ff0000');
+  });
+
   it('recentres top-left geometry and carries fill/label', async () => {
     const { shapes } = await drawioAdapter.import(SMALL_FLOWCHART);
     // Process 1: x=380 y=340 w=120 h=60 → centre (440, 370), fill #b1ddf0.
