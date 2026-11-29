@@ -1,4 +1,5 @@
 import { Camera } from '../Camera';
+import type { HistoryMark } from '../../store/historyStore';
 import { Renderer } from '../Renderer';
 import { HitTester } from '../HitTester';
 import { SpatialIndex } from '../SpatialIndex';
@@ -46,6 +47,8 @@ export interface ToolContext {
   updateShape: (id: string, updates: Partial<Shape>) => void;
   /** Update multiple shapes */
   updateShapes: (updates: Array<{ id: string; updates: Partial<Shape> }>) => void;
+  /** Replace a shape whole (a cancelled operation's revert, DSK-29) */
+  replaceShape: (shape: Shape) => void;
   /** Delete a shape */
   deleteShape: (id: string) => void;
   /** Delete multiple shapes */
@@ -78,6 +81,10 @@ export interface ToolContext {
   // History
   /** Push current state to history stack (call before making changes) */
   pushHistory: (description?: string) => void;
+  /** Where an operation begins, before its pushHistory, to cancel it (DSK-29) */
+  markHistory: () => HistoryMark;
+  /** Take a cancelled operation back out of the history (DSK-29) */
+  rollbackHistory: (mark: HistoryMark) => void;
 }
 
 /**

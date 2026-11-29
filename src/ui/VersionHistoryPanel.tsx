@@ -20,7 +20,7 @@
  * the same path as document CRUD.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getDocProvider, useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { usePersistenceStore } from '../store/persistenceStore';
@@ -35,9 +35,11 @@ import {
   summarizeDocument,
   diffVersionSummaries,
   groupPointsByDay,
+  type PageNamer,
   type VersionSummary,
 } from '../utils/versionSummary';
-import type { RelayRecoveryPoint } from '../api/relayClient';
+import { firstHeadingInHtml, pageLabel } from './pages/pageLabel';
+import { RelayError, type RelayRecoveryPoint } from '../api/relayClient';
 import { repointShareLink, stashPendingRepoint } from '../share/publishFlow';
 import { webClient } from '../api/webClient';
 import { ModalShell } from './components/ModalShell';
@@ -136,6 +138,43 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Version history is a cloud feature: nothing to retry. */
+const CLOUD_ONLY = 'Version history is only available for cloud documents.';
+
+/**
+ * A version-history failure in words (DSK-273): what happened and what to do
+ * next, never a raw status code or server message.
+ */
+export function describeVersionError(e: unknown, action: 'load' | 'open' | 'restore' | 'save'): string {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return "You're offline. Version history needs a connection.";
+  }
+  const status = e instanceof RelayError ? e.status : null;
+  if (status === 403) {
+    return action === 'restore'
+      ? "You can't restore this document: only its owner or a workspace owner can."
+      : "You don't have access to this document's versions.";
+  }
+  if (status === 404) return action === 'load' ? "This document's versions couldn't be found." : 'This version is no longer kept.';
+  if (status === 409) return 'This document is being restored already. Try again in a moment.';
+  if (status === 410) return 'This document has been deleted.';
+  if (status !== null && status >= 500) return 'The server had a problem. Try again in a moment.';
+  switch (action) {
+    case 'load':
+      return "Couldn't load the version history.";
+    case 'open':
+      return "Couldn't load this version's contents.";
+    case 'restore':
+      return "Couldn't restore this version.";
+    case 'save':
+      return "Couldn't save a local copy.";
+  }
+}
+
+/** Pages named as their tabs name them (DSK-273): a chosen name, else the first heading, else "Page N". */
+const tabName: PageNamer = (kind, page) =>
+  kind === 'prose' ? pageLabel('prose', page.name, firstHeadingInHtml(page.content ?? '')) : pageLabel('canvas', page.name);
+
 /** Render a signed count ("+3", "−2") or null when unchanged. */
 function signed(n: number): string | null {
   if (n === 0) return null;
@@ -165,75 +204,99 @@ export function VersionHistoryPanel({
   const [currentSummary, setCurrentSummary] = useState<VersionSummary | null>(null);
   /** Per-version summaries, cached across selections. */
   const [summaries, setSummaries] = useState<Record<string, VersionSummary>>({});
-  const [summaryError, setSummaryError] = useState<string | null>(null);
+  /** Per-version errors from loading its contents, each with its own Retry (DSK-273). */
+  const [summaryErrors, setSummaryErrors] = useState<Record<string, string>>({});
+  /** Bumped by each load: an older load's late answers are dropped (DSK-273). */
+  const loadSeq = useRef(0);
+  /** Where focus goes when a Retry button it was on goes away (DSK-273). */
+  const contentRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(() => {
     const provider = getDocProvider();
     if (!provider?.listRecoveryPoints) {
-      setError('Version history is only available for cloud documents.');
+      setError(CLOUD_ONLY);
       setPoints([]);
       return;
     }
+    const seq = ++loadSeq.current;
+    const isLatest = () => seq === loadSeq.current;
     setError(null);
+    setPoints(null);
     // Capture-on-open (JP-428): ask the relay for a fresh point first so the
     // timeline leads with current state instead of the last periodic tick.
     // Best-effort — an old relay (404) or transient failure still lists.
     const fresh = provider.captureRecoveryPoint
       ? provider.captureRecoveryPoint(docId).catch(() => undefined)
       : Promise.resolve(undefined);
-    fresh
-      .then(() => provider.listRecoveryPoints!(docId))
-      .then((p) => setPoints(p))
-      .catch((e) => {
-        setError(e instanceof Error ? e.message : 'Failed to load version history.');
-        setPoints([]);
-      });
-  }, [docId]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  // The current document's summary is the "vs current" baseline for every
-  // version, so fetch it once when the panel opens.
-  useEffect(() => {
-    const provider = getDocProvider();
-    if (!provider) return;
-    let cancelled = false;
-    provider
-      .getDocument(docId)
+    // The "vs current" figures are read after the capture (DSK-273): it saves
+    // the live state first, so they're current rather than the last save's,
+    // and they can't race it.
+    void fresh
+      .then(() => provider.getDocument(docId))
       .then((result) => {
-        if (cancelled) return;
+        if (!isLatest()) return;
         const doc: DiagramDocument = 'document' in result ? result.document : result;
-        setCurrentSummary(summarizeDocument(doc));
+        setCurrentSummary(summarizeDocument(doc, tabName));
       })
       .catch(() => {
         // Delta is a nicety — the list still renders without it.
       });
-    return () => {
-      cancelled = true;
-    };
+    void fresh
+      .then(() => provider.listRecoveryPoints!(docId))
+      .then((p) => {
+        if (isLatest()) setPoints(p);
+      })
+      .catch((e) => {
+        if (!isLatest()) return;
+        setError(describeVersionError(e, 'load'));
+        setPoints([]);
+      });
   }, [docId]);
 
-  const handleSelect = useCallback(
+  /** Retry the list. The Retry button goes as it reloads, so focus stays in the panel (DSK-273). */
+  const retryLoad = useCallback(() => {
+    contentRef.current?.focus();
+    load();
+  }, [load]);
+
+  useEffect(() => {
+    load();
+    return () => {
+      // Closed, or another document: whatever is still on its way is dropped.
+      loadSeq.current += 1;
+    };
+  }, [load]);
+
+  /** Fetch a version's contents for its summary; also what Retry runs (DSK-273). */
+  const fetchSummary = useCallback(
     (point: RelayRecoveryPoint) => {
-      setSummaryError(null);
-      setSelectedId((prev) => (prev === point.id ? null : point.id));
-      if (summaries[point.id]) return;
+      setSummaryErrors((prev) => {
+        if (!(point.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[point.id];
+        return next;
+      });
       const provider = getDocProvider();
       if (!provider?.getRecoveryPointContent) return;
       provider
         .getRecoveryPointContent(docId, point.id)
         .then((content) => {
-          setSummaries((prev) => ({ ...prev, [point.id]: summarizeDocument(content) }));
+          setSummaries((prev) => ({ ...prev, [point.id]: summarizeDocument(content, tabName) }));
         })
         .catch((e) => {
-          setSummaryError(
-            e instanceof Error ? e.message : "Couldn't load this version's contents.",
-          );
+          setSummaryErrors((prev) => ({ ...prev, [point.id]: describeVersionError(e, 'open') }));
         });
     },
-    [docId, summaries],
+    [docId],
+  );
+
+  const handleSelect = useCallback(
+    (point: RelayRecoveryPoint) => {
+      setSelectedId((prev) => (prev === point.id ? null : point.id));
+      if (summaries[point.id]) return;
+      fetchSummary(point);
+    },
+    [summaries, fetchSummary],
   );
 
   const handleRestore = useCallback(
@@ -243,9 +306,15 @@ export function VersionHistoryPanel({
       const ok = await confirmDialog({
         title: 'Restore this version?',
         message: `Restore "${docName}" to its state from ${formatTimestamp(point.createdAt)}.`,
+        // Says what happens to everyone else's copy, which goes to their Trash
+        // (DSK-273): it used to say they keep it. And what comes back (DSK-16,
+        // pinned by relay/src/sync/restore_contract_tests.rs): the version's
+        // pages and their content, references, fields and document settings;
+        // everything else is the document's as it is now.
         details:
-          'This restores as a new document and retires the current one. Collaborators who have it open keep an offline local copy; everyone else finds their copy in Trash.',
+          "The version becomes a new document that takes this one's place, with its pages, writing, diagrams, references, fields and document settings as they were. Its tags, collection, whiteboard notes and PDF settings stay as they are now. Anyone else with this document open, or with a copy on their device, is told, and their copy goes to their Trash.",
         confirmLabel: 'Restore',
+        danger: true,
       });
       if (!ok) return;
       setBusyId(point.id);
@@ -289,9 +358,7 @@ export function VersionHistoryPanel({
         onClose();
       } catch (e) {
         setRestoring(false);
-        useNotificationStore
-          .getState()
-          .error(`Restore failed: ${e instanceof Error ? e.message : 'unknown error'}`);
+        useNotificationStore.getState().error(describeVersionError(e, 'restore'));
       } finally {
         setBusyId(null);
         onRestoreEnd?.();
@@ -311,7 +378,7 @@ export function VersionHistoryPanel({
         // carried, so "the copy looks old" reports are correlatable with the
         // relay's recovery-read log line.
         console.info(
-          `[version-history] save-to-local doc=${docId} point=${point.id} words=${summarizeDocument(content).totalWords}`,
+          `[version-history] save-to-local doc=${docId} point=${point.id} words=${summarizeDocument(content, tabName).totalWords}`,
         );
         const copy = buildLocalCopyFromVersion(content, docName, point.createdAt);
         // Into the local index too, as any local document (DSK-272): image
@@ -332,7 +399,7 @@ export function VersionHistoryPanel({
       } catch (e) {
         useNotificationStore
           .getState()
-          .error(`Couldn't save a local copy: ${e instanceof Error ? e.message : 'unknown error'}`);
+          .error(describeVersionError(e, 'save'));
       } finally {
         setBusyId(null);
       }
@@ -343,21 +410,38 @@ export function VersionHistoryPanel({
   const renderSummary = (point: RelayRecoveryPoint) => {
     const summary = summaries[point.id];
     if (!summary) {
+      const summaryError = summaryErrors[point.id];
       return (
         <p className="version-history__summary-note">
-          {summaryError ?? 'Loading version contents…'}
+          {summaryError ? (
+            <>
+              {summaryError}{' '}
+              <button
+                type="button"
+                className="version-history__retry"
+                onClick={(e) => {
+                  // The button goes as the retry starts: focus stays on this version's row (DSK-273).
+                  e.currentTarget
+                    .closest('.version-history__row')
+                    ?.querySelector<HTMLElement>('.version-history__row-main')
+                    ?.focus();
+                  fetchSummary(point);
+                }}
+              >
+                Retry
+              </button>
+            </>
+          ) : (
+            'Loading version contents…'
+          )}
         </p>
       );
     }
     const delta = currentSummary ? diffVersionSummaries(currentSummary, summary) : null;
     const shapeDelta = delta ? signed(delta.shapeDelta) : null;
     const wordDelta = delta ? signed(delta.wordDelta) : null;
-    const unchanged =
-      delta &&
-      !shapeDelta &&
-      !wordDelta &&
-      delta.pagesOnlyInVersion.length === 0 &&
-      delta.pagesOnlyInCurrent.length === 0;
+    // The same pages with the same counts, page by page (DSK-273).
+    const unchanged = delta?.samePageCounts ?? false;
     return (
       <div className="version-history__summary">
         <ul className="version-history__summary-pages">
@@ -397,7 +481,7 @@ export function VersionHistoryPanel({
                 vs current.
               </span>
             )}
-            {unchanged && <span>Same page and shape counts as current.</span>}
+            {unchanged && <span>Same pages and counts as current.</span>}
           </p>
         )}
         <div className="version-history__actions">
@@ -434,7 +518,7 @@ export function VersionHistoryPanel({
       onClose={onClose}
       className="version-history"
     >
-      <div className="version-history__content">
+      <div className="version-history__content" ref={contentRef} tabIndex={-1}>
           {restoring && (
             <p className="version-history__restoring" role="status">
               Restoring… The restored copy opens when it's ready.
@@ -448,9 +532,23 @@ export function VersionHistoryPanel({
                 : docName}
             </span>
           </div>
-          {error && <p className="version-history__error">{error}</p>}
+          {error && (
+            <p className="version-history__error" role="alert">
+              {error}
+              {error !== CLOUD_ONLY && (
+                <>
+                  {' '}
+                  <button type="button" className="version-history__retry" onClick={retryLoad}>
+                    Retry
+                  </button>
+                </>
+              )}
+            </p>
+          )}
           {points === null ? (
-            <p className="version-history__empty">Loading…</p>
+            <p className="version-history__empty" role="status">
+              Loading versions…
+            </p>
           ) : points.length === 0 ? (
             <p className="version-history__empty">
               No versions yet — versions are captured automatically as you edit.
@@ -486,7 +584,14 @@ export function VersionHistoryPanel({
                             v{point.serverVersion} · {formatSize(point.sizeBytes)}
                           </span>
                         </button>
-                        {selected && renderSummary(point)}
+                        {selected && (
+                          // A live region that stays while its content changes
+                          // (DSK-273), so loading, then the summary or an error,
+                          // is announced.
+                          <div className="version-history__detail" aria-live="polite">
+                            {renderSummary(point)}
+                          </div>
+                        )}
                       </li>
                     );
                   })}

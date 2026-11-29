@@ -14,7 +14,7 @@ import { Editor } from '@tiptap/core';
 import { extensions } from './TiptapEditor';
 import { useProseEditorChrome } from './useProseEditorChrome';
 import { DocumentEditorContextMenu } from './DocumentEditorContextMenu';
-import { useRichTextStore } from '../store/richTextStore';
+import { useSpellingDictionaryStore } from '../store/spellingDictionaryStore';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 
 vi.mock('../services/SpellcheckService', () => ({
@@ -23,12 +23,10 @@ vi.mock('../services/SpellcheckService', () => ({
     isReady: () => true,
     isMisspelled: (w: string) => w.toLowerCase() === 'mispeled',
     suggest: () => ['misspelled'],
-    addToSession: vi.fn(),
-    loadCustomWords: vi.fn(),
+    setDocumentWords: vi.fn(),
   },
 }));
 
-import { SpellcheckService } from '../services/SpellcheckService';
 
 let editor: Editor | null = null;
 let host: HTMLElement | null = null;
@@ -135,22 +133,18 @@ describe('spelling fixes in the context menu (DSK-213)', () => {
 
   it('Add to dictionary is inert on a read-only editor', () => {
     const ed = make(false);
-    const addWord = vi.spyOn(useRichTextStore.getState(), 'addDictionaryWord');
+    const addWord = vi.spyOn(useSpellingDictionaryStore.getState(), 'addWord');
     renderMenu(ed);
     fireEvent.click(screen.getByText('Add to dictionary'));
-    expect(SpellcheckService.addToSession).not.toHaveBeenCalled();
     expect(addWord).not.toHaveBeenCalled();
     addWord.mockRestore();
   });
 
   it('Add to dictionary works when editable (control)', () => {
     const ed = make(true);
-    const addWord = vi
-      .spyOn(useRichTextStore.getState(), 'addDictionaryWord')
-      .mockImplementation(() => {});
+    const addWord = vi.spyOn(useSpellingDictionaryStore.getState(), 'addWord').mockImplementation(() => true);
     renderMenu(ed);
     fireEvent.click(screen.getByText('Add to dictionary'));
-    expect(SpellcheckService.addToSession).toHaveBeenCalledWith('mispeled');
     expect(addWord).toHaveBeenCalledWith('mispeled');
     addWord.mockRestore();
   });

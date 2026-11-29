@@ -47,6 +47,45 @@ describe('countWordsInHtml', () => {
     expect(countWordsInHtml('')).toBe(0);
     expect(countWordsInHtml('<p></p>')).toBe(0);
   });
+
+  // DSK-273: the counts the editor shows (its text with a space for every
+  // block and leaf node), which the parity test checks against the editor.
+  it("doesn't split a word at inline formatting", () => {
+    expect(countWordsInHtml('<p><b>Word</b>s and <em>re</em><a href="#x">use</a></p>')).toBe(3);
+  });
+
+  it('separates words at blocks, line breaks and images', () => {
+    expect(countWordsInHtml('<p>one</p><p>two</p><ul><li><p>three</p></li></ul>')).toBe(3);
+    expect(countWordsInHtml('<p>one<br>two<img src="x.png">three</p>')).toBe(3);
+  });
+
+  it('counts a citation, a field, a file chip or a formula as a gap, not its label', () => {
+    expect(
+      countWordsInHtml('<p>as shown <span data-citation="" data-ref-id="knuth" class="citation-inline">(Knuth, 1997)</span>.</p>'),
+    ).toBe(3);
+    expect(countWordsInHtml('<p>Client:<span data-field data-name="Company">Acme Inc.</span></p>')).toBe(1);
+    expect(countWordsInHtml('<p>See <span data-file-ref="" data-blob-ref="b1">report final.pdf</span></p>')).toBe(1);
+    expect(
+      countWordsInHtml('<p>x<span data-math-inline="" data-latex="a^2"><span class="math-rendered"></span></span>y</p>'),
+    ).toBe(2);
+  });
+
+  it('reads a ">" inside a quoted attribute as part of the tag', () => {
+    // Older browsers leave it unescaped: an inline formula's source and a
+    // bibliography's cached HTML both live in attributes.
+    expect(countWordsInHtml('<p>if <span data-math-inline="" data-latex="a > b"></span> holds</p>')).toBe(2);
+    expect(
+      countWordsInHtml('<div data-bibliography="" data-bib-html="<div class=\'csl-entry\'>Knuth, D. (1997). The Art</div>"></div>'),
+    ).toBe(0);
+  });
+
+  it('ends a label left open at its block', () => {
+    expect(countWordsInHtml('<p>a <span data-field>label</p><p>b c</p>')).toBe(3);
+  });
+
+  it('treats a span as a label only for its own attribute, not a value that mentions one', () => {
+    expect(countWordsInHtml('<p><span title=" data-field here">two words</span></p>')).toBe(2);
+  });
 });
 
 describe('summarizeDocument', () => {
@@ -71,6 +110,19 @@ describe('summarizeDocument', () => {
     expect(s.prosePages).toEqual([{ id: 'r1', name: 'Notes', wordCount: 3 }]);
     expect(s.totalShapes).toBe(3);
     expect(s.totalWords).toBe(3);
+  });
+
+  it('names pages with the namer it is given (DSK-273)', () => {
+    const doc = makeDoc({
+      richTextPages: {
+        pages: { r1: makeProsePage('r1', 'Prose p.2', '<h1>Budget</h1><p>x</p>', 0) },
+        pageOrder: ['r1'],
+        activePageId: 'r1',
+      },
+    });
+    const s = summarizeDocument(doc, (kind, page) => `${kind}:${page.name}:${page.content ?? '-'}`);
+    expect(s.canvasPages[0]!.name).toBe('canvas:Canvas 1:-');
+    expect(s.prosePages[0]!.name).toBe('prose:Prose p.2:<h1>Budget</h1><p>x</p>');
   });
 
   it('tolerates missing richTextPages and dangling page-order ids', () => {
@@ -107,6 +159,40 @@ describe('diffVersionSummaries', () => {
     expect(d.pagesOnlyInCurrent).toEqual(['New page']);
     expect(d.shapeDelta).toBe(1 - 4);
     expect(d.wordDelta).toBe(0);
+    expect(d.samePageCounts).toBe(false);
+  });
+
+  // DSK-273: "unchanged" means each page has the same count, not equal totals.
+  const twoPages = (first: string, second: string) =>
+    summarizeDocument(
+      makeDoc({
+        richTextPages: {
+          pages: {
+            r1: makeProsePage('r1', 'One', first, 0),
+            r2: makeProsePage('r2', 'Two', second, 1),
+          },
+          pageOrder: ['r1', 'r2'],
+          activePageId: 'r1',
+        },
+      }),
+    );
+
+  it('is unchanged only when every page has the same count', () => {
+    const d = diffVersionSummaries(twoPages('<p>a b</p>', '<p>c</p>'), twoPages('<p>a b</p>', '<p>c</p>'));
+    expect(d.samePageCounts).toBe(true);
+  });
+
+  it('is changed when words move between pages, though the totals match', () => {
+    const d = diffVersionSummaries(twoPages('<p>a b</p>', '<p>c</p>'), twoPages('<p>a</p>', '<p>b c</p>'));
+    expect(d.wordDelta).toBe(0);
+    expect(d.shapeDelta).toBe(0);
+    expect(d.samePageCounts).toBe(false);
+  });
+
+  it('is changed when a page is swapped for another with the same count', () => {
+    const current = summarizeDocument(makeDoc({ pages: { p1: makePage('p1', 'A', ['s1']) }, pageOrder: ['p1'] }));
+    const version = summarizeDocument(makeDoc({ pages: { p2: makePage('p2', 'B', ['s1']) }, pageOrder: ['p2'] }));
+    expect(diffVersionSummaries(current, version).samePageCounts).toBe(false);
   });
 });
 

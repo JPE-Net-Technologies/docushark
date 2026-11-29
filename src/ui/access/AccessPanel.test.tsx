@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, cleanup, waitFor, fireEvent } from '@testing-library/react';
 import { AccessPanel } from './AccessPanel';
 
 const h = vi.hoisted(() => ({
@@ -26,6 +26,7 @@ const h = vi.hoisted(() => ({
   entries: {} as Record<string, unknown>,
   relayDocuments: {} as Record<string, unknown>,
   currentUser: { id: 'u-owner', username: 'Justin', role: 'owner' } as unknown,
+  updateDocumentShares: vi.fn(async () => {}),
 }));
 
 vi.mock('../../api/webClient', () => ({
@@ -47,7 +48,7 @@ vi.mock('../../store/relayDocumentStore', () => ({
   useRelayDocumentStore: (sel: (s: unknown) => unknown) =>
     sel({
       relayDocuments: h.relayDocuments,
-      updateDocumentShares: vi.fn(),
+      updateDocumentShares: h.updateDocumentShares,
       transferDocumentOwnership: vi.fn(),
     }),
 }));
@@ -165,6 +166,39 @@ describe('AccessPanel — provenance', () => {
     render(<AccessPanel scope="document" documentId={DOC_ID} onClose={vi.fn()} />);
 
     await waitFor(() => expect(screen.getByText('Former member')).toBeTruthy());
+  });
+
+  it('says on the row what a former member can no longer do (DSK-17)', async () => {
+    h.getWorkspaceMembers.mockResolvedValue([OWNER, MEMBER]);
+    seedDocument([{ userId: 'u-gone', userName: 'Sam', permission: 'view' }]);
+    render(<AccessPanel scope="document" documentId={DOC_ID} onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText(/can no longer open this document/)).toBeTruthy());
+  });
+
+  it('removes every former member with one button, saved with the rest (DSK-17)', async () => {
+    h.getWorkspaceMembers.mockResolvedValue([OWNER, MEMBER, SHAREE]);
+    seedDocument([
+      { userId: 'u-gone', userName: 'Sam', permission: 'view' },
+      { userId: 'u-gone-2', userName: 'Lee', permission: 'edit' },
+      { userId: 'u-share', userName: 'Tom', permission: 'view' },
+    ]);
+    render(<AccessPanel scope="document" documentId={DOC_ID} onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText(/2 people listed here have left/)).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove their access' }));
+    expect(h.updateDocumentShares).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Save 2 changes/ }));
+    await waitFor(() => expect(h.updateDocumentShares).toHaveBeenCalledTimes(1));
+    expect(h.updateDocumentShares).toHaveBeenCalledWith(DOC_ID, [
+      { userId: 'u-share', userName: 'Tom', permission: 'view' },
+    ]);
+  });
+
+  it('offers nothing to remove when everyone is still a member', async () => {
+    seedDocument([{ userId: 'u-share', userName: 'Tom', permission: 'view' }]);
+    render(<AccessPanel scope="document" documentId={DOC_ID} onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText('Tom')).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'Remove their access' })).toBeNull();
   });
 });
 

@@ -13,9 +13,41 @@ import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
 import type { PanelId } from './types';
 import './DockedPanel.css';
 import './resizeHandle.css';
+import { beginPointerDrag, followPointerDrag } from '../pointerDrag';
 
 const DEFAULT_MIN = 200;
 const DEFAULT_MAX = 600;
+/**
+ * Room a docked panel always leaves its neighbours (the canvas), so a wide
+ * maximum can't push them off screen (DSK-90).
+ */
+export const NEIGHBOUR_ROOM = 320;
+
+/** The boxes laid out in `row`: a `display: contents` wrapper gives way to its children. */
+function flexItems(row: Element): Element[] {
+  return Array.from(row.children).flatMap((child) =>
+    getComputedStyle(child).display === 'contents' ? flexItems(child) : [child],
+  );
+}
+
+/**
+ * The widest `panel` may be in its row: the row's width, less the fixed-width
+ * items beside it (other docked panels) and NEIGHBOUR_ROOM for the flexible
+ * one (the canvas). Infinity when there's no laid-out row to measure.
+ */
+export function roomInRow(panel: HTMLElement): number {
+  let row = panel.parentElement;
+  while (row && getComputedStyle(row).display === 'contents') row = row.parentElement;
+  const rowWidth = row?.getBoundingClientRect().width ?? 0;
+  if (!row || rowWidth <= 0) return Infinity;
+  let fixed = 0;
+  for (const item of flexItems(row)) {
+    if (item === panel || item.contains(panel)) continue;
+    if (Number(getComputedStyle(item).flexGrow) > 0) continue;
+    fixed += item.getBoundingClientRect().width;
+  }
+  return rowWidth - fixed - NEIGHBOUR_ROOM;
+}
 /** Keyboard nudge step for arrow-key resizing (px). */
 const KEY_STEP = 16;
 
@@ -46,14 +78,21 @@ export function DockedPanel({
   const startWidthRef = useRef(width);
   const containerRef = useRef<HTMLDivElement>(null);
 
+  // The widest the panel may be now: its maximum, or what its row can spare
+  // beside NEIGHBOUR_ROOM, whichever is less.
+  const widest = useCallback(() => {
+    const room = containerRef.current ? roomInRow(containerRef.current) : Infinity;
+    return Math.max(minWidth, Math.min(maxWidth, room));
+  }, [minWidth, maxWidth]);
+
   const clampWidth = useCallback(
-    (w: number) => Math.max(minWidth, Math.min(maxWidth, w)),
-    [minWidth, maxWidth]
+    (w: number) => Math.max(minWidth, Math.min(widest(), w)),
+    [minWidth, widest]
   );
 
-  const handleMouseDown = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault();
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent) => {
+      if (!beginPointerDrag(e)) return;
       startXRef.current = e.clientX;
       startWidthRef.current = width;
       setIsDragging(true);
@@ -76,46 +115,44 @@ export function DockedPanel({
       if (e.key === 'ArrowRight') next = width + grow * KEY_STEP;
       else if (e.key === 'ArrowLeft') next = width - grow * KEY_STEP;
       else if (e.key === 'Home') next = minWidth;
-      else if (e.key === 'End') next = maxWidth;
+      else if (e.key === 'End') next = widest();
       if (next === null) return;
       e.preventDefault();
       setPanelWidthFor(mode, panelId, clampWidth(next));
     },
-    [side, width, minWidth, maxWidth, setPanelWidthFor, mode, panelId, clampWidth]
+    [side, width, minWidth, widest, setPanelWidthFor, mode, panelId, clampWidth]
   );
 
   useEffect(() => {
     if (!isDragging) return;
-    const handleMove = (e: MouseEvent) => {
+    const handleMove = (e: PointerEvent) => {
       const delta = side === 'right' ? startXRef.current - e.clientX : e.clientX - startXRef.current;
-      const next = Math.max(minWidth, Math.min(maxWidth, startWidthRef.current + delta));
-      setPanelWidthFor(mode, panelId, next);
+      setPanelWidthFor(mode, panelId, clampWidth(startWidthRef.current + delta));
     };
     const handleUp = () => setIsDragging(false);
-    document.addEventListener('mousemove', handleMove);
-    document.addEventListener('mouseup', handleUp);
+    const stop = followPointerDrag(handleMove, handleUp);
     document.body.style.cursor = 'ew-resize';
     document.body.style.userSelect = 'none';
     return () => {
-      document.removeEventListener('mousemove', handleMove);
-      document.removeEventListener('mouseup', handleUp);
+      stop();
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
     };
-  }, [isDragging, mode, panelId, side, minWidth, maxWidth, setPanelWidthFor]);
+  }, [isDragging, mode, panelId, side, clampWidth, setPanelWidthFor]);
 
   return (
     <div
       ref={containerRef}
       className={`docked-panel docked-panel-${side}`}
-      style={{ width, flex: `0 0 ${width}px` }}
+      // A width saved in a wider window still leaves the neighbours their room.
+      style={{ width, flex: `0 0 ${width}px`, maxWidth: `calc(100% - ${NEIGHBOUR_ROOM}px)` }}
     >
       {children}
       <div
         className={`resize-handle resize-handle--edge-${side === 'left' ? 'right' : 'left'} ${
           isDragging ? 'dragging' : ''
         }`}
-        onMouseDown={handleMouseDown}
+        onPointerDown={handlePointerDown}
         onDoubleClick={handleDoubleClick}
         onKeyDown={handleKeyDown}
         role="separator"

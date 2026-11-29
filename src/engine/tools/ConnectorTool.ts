@@ -2,8 +2,9 @@ import { BaseTool, ToolContext } from './Tool';
 import { NormalizedPointerEvent } from '../InputHandler';
 import { Vec2 } from '../../math/Vec2';
 import { ToolType } from '../../store/sessionStore';
-import { ConnectorShape, DEFAULT_CONNECTOR, Anchor, AnchorPosition, isConnector, isGroup } from '../../shapes/Shape';
+import { ConnectorShape, DEFAULT_CONNECTOR, Anchor, AnchorPosition, Shape, isConnector, isGroup } from '../../shapes/Shape';
 import { shapeRegistry } from '../../shapes/ShapeRegistry';
+import { getAdaptiveBudget } from '../../platform/adaptiveBudget';
 import { nanoid } from 'nanoid';
 import { calculateConnectorWaypoints } from '../OrthogonalRouter';
 import { useSettingsStore } from '../../store/settingsStore';
@@ -14,9 +15,61 @@ import { useSettingsStore } from '../../store/settingsStore';
 type ConnectorState = 'idle' | 'drawing';
 
 /**
- * Distance threshold for snapping to anchors (in screen pixels).
+ * Distance threshold for snapping to anchors (in screen pixels), before the
+ * touch scale: a finger gets `hitTargetScale` times more, as the canvas's other
+ * grab zones do (JP-101, DSK-283).
  */
 const ANCHOR_SNAP_DISTANCE = 15;
+
+/** Anchor dot radii in screen pixels (plain, highlighted), before the touch scale. */
+const ANCHOR_DOT_RADIUS = 5;
+const ANCHOR_DOT_RADIUS_HOVERED = 8;
+/** The drawn end marker's radius in screen pixels, before the touch scale. */
+const END_MARKER_RADIUS = 6;
+
+/** Where one end of a connector attaches. */
+interface EndTarget {
+  shapeId: string;
+  anchor: Anchor;
+  /** Caught by the shape's body rather than a dot: its side follows the other end. */
+  byBody: boolean;
+}
+
+/** The touch scale for grab zones and dots (1 with a mouse). */
+const touchScale = (): number => getAdaptiveBudget().hitTargetScale;
+
+/**
+ * A shape's side anchor nearest a point (DSK-283): where a connector caught by
+ * the shape's body leaves or arrives, facing the other end. The centre anchor
+ * is left out, because a connector attached there runs into the middle of the
+ * shape; a shape with only a centre anchor uses that.
+ */
+function sideAnchorToward(shape: Shape, toward: Vec2): Anchor | null {
+  if (!shapeRegistry.hasHandler(shape.type)) return null;
+  const handler = shapeRegistry.getHandler(shape.type);
+  if (!handler.getAnchors) return null;
+  const anchors = handler.getAnchors(shape);
+  const sides = anchors.filter((anchor) => anchor.position !== 'center');
+  let best: Anchor | null = null;
+  let bestDistance = Infinity;
+  for (const anchor of sides.length > 0 ? sides : anchors) {
+    const distance = Vec2.distance(new Vec2(anchor.x, anchor.y), toward);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = anchor;
+    }
+  }
+  return best;
+}
+
+/** A shape's centre, from its centre anchor where it has one. */
+function centreOf(shape: Shape): Vec2 {
+  if (shapeRegistry.hasHandler(shape.type)) {
+    const centre = shapeRegistry.getHandler(shape.type).getAnchors?.(shape).find((a) => a.position === 'center');
+    if (centre) return new Vec2(centre.x, centre.y);
+  }
+  return new Vec2(shape.x, shape.y);
+}
 
 /**
  * Connector tool for creating connectors between shapes.
@@ -38,6 +91,8 @@ export class ConnectorTool extends BaseTool {
   private startPoint: Vec2 | null = null;
   private startShapeId: string | null = null;
   private startAnchor: AnchorPosition = 'center';
+  /** The start was caught by its shape's body: it leaves on the side facing the end. */
+  private startByBody = false;
 
   // Current end point (during drawing)
   private endPoint: Vec2 | null = null;
@@ -59,35 +114,23 @@ export class ConnectorTool extends BaseTool {
 
     if (this.state === 'idle') {
       // Start drawing a connector
-      this.startDrawing(event.worldPoint, ctx);
+      this.startDrawing(event.worldPoint, event.screenPoint, ctx);
     }
   }
 
   onPointerMove(event: NormalizedPointerEvent, ctx: ToolContext): void {
     if (this.state === 'drawing') {
-      // Update end point
-      this.endPoint = event.worldPoint;
-
-      // Find hovered anchor
-      const anchorResult = this.findNearestAnchor(event.worldPoint, event.screenPoint, ctx);
-      if (anchorResult) {
-        this.hoveredShapeId = anchorResult.shapeId;
-        this.hoveredAnchor = anchorResult.anchor;
-        this.endPoint = new Vec2(anchorResult.anchor.x, anchorResult.anchor.y);
-      } else {
-        this.hoveredShapeId = null;
-        this.hoveredAnchor = null;
-      }
-
+      this.updateEnd(event.worldPoint, event.screenPoint, ctx);
       ctx.requestRender();
     } else {
-      // In idle mode, show anchor highlights on hover
-      const anchorResult = this.findNearestAnchor(event.worldPoint, event.screenPoint, ctx);
+      // In idle mode, show where a press would start: a dot, or the side of
+      // the shape under the pointer.
+      const target = this.findTarget(event.worldPoint, event.screenPoint, ctx);
       const prevHovered = this.hoveredAnchor;
 
-      if (anchorResult) {
-        this.hoveredShapeId = anchorResult.shapeId;
-        this.hoveredAnchor = anchorResult.anchor;
+      if (target) {
+        this.hoveredShapeId = target.shapeId;
+        this.hoveredAnchor = target.anchor;
       } else {
         this.hoveredShapeId = null;
         this.hoveredAnchor = null;
@@ -104,6 +147,8 @@ export class ConnectorTool extends BaseTool {
     if (event.button !== 'left') return;
 
     if (this.state === 'drawing') {
+      // Where the finger or pointer lifts decides, even without a last move.
+      this.updateEnd(event.worldPoint, event.screenPoint, ctx);
       this.finishDrawing(event.worldPoint, ctx);
     }
   }
@@ -147,7 +192,7 @@ export class ConnectorTool extends BaseTool {
       ctx2d.lineWidth = 2;
       ctx2d.setLineDash([]);
       ctx2d.beginPath();
-      ctx2d.arc(endScreen.x, endScreen.y, 6, 0, Math.PI * 2);
+      ctx2d.arc(endScreen.x, endScreen.y, END_MARKER_RADIUS * touchScale(), 0, Math.PI * 2);
       ctx2d.fill();
       ctx2d.stroke();
 
@@ -155,37 +200,21 @@ export class ConnectorTool extends BaseTool {
     }
   }
 
-  private startDrawing(worldPoint: Vec2, ctx: ToolContext): void {
-    // Find if we're clicking on an anchor
-    const shapes = ctx.getShapes();
-    let bestAnchor: { shapeId: string; anchor: Anchor } | null = null;
-    let bestDistance = ANCHOR_SNAP_DISTANCE / ctx.camera.zoom;
+  private startDrawing(worldPoint: Vec2, screenPoint: Vec2, ctx: ToolContext): void {
+    // A dot within reach, or the shape under the press (DSK-283). The same
+    // search as the end's, so a grouped shape's anchors count here too.
+    const target = this.findTarget(worldPoint, screenPoint, ctx);
 
-    for (const shapeId of ctx.getShapeOrder()) {
-      const shape = shapes[shapeId];
-      if (!shape || isConnector(shape)) continue;
-
-      const handler = shapeRegistry.getHandler(shape.type);
-      if (!handler.getAnchors) continue;
-
-      const anchors = handler.getAnchors(shape);
-      for (const anchor of anchors) {
-        const distance = Vec2.distance(new Vec2(anchor.x, anchor.y), worldPoint);
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          bestAnchor = { shapeId, anchor };
-        }
-      }
-    }
-
-    if (bestAnchor) {
-      this.startShapeId = bestAnchor.shapeId;
-      this.startAnchor = bestAnchor.anchor.position;
-      this.startPoint = new Vec2(bestAnchor.anchor.x, bestAnchor.anchor.y);
+    if (target) {
+      this.startShapeId = target.shapeId;
+      this.startAnchor = target.anchor.position;
+      this.startPoint = new Vec2(target.anchor.x, target.anchor.y);
+      this.startByBody = target.byBody;
     } else {
       this.startShapeId = null;
       this.startAnchor = 'center';
       this.startPoint = worldPoint;
+      this.startByBody = false;
     }
 
     this.endPoint = worldPoint;
@@ -256,6 +285,60 @@ export class ConnectorTool extends BaseTool {
     ctx.requestRender();
   }
 
+  /**
+   * What a press or release here attaches to: the nearest anchor dot within
+   * reach, else the shape under the point, which counts as a whole (DSK-283):
+   * the guide's "drag from one shape to another". While drawing, the start's
+   * shape is never a target, so a shape doesn't connect to itself.
+   */
+  private findTarget(worldPoint: Vec2, screenPoint: Vec2, ctx: ToolContext): EndTarget | null {
+    const dot = this.findNearestAnchor(worldPoint, screenPoint, ctx);
+    if (dot) return { ...dot, byBody: false };
+
+    const hit = ctx.hitTester.hitTestPoint(worldPoint, ctx.getShapes(), ctx.getShapeOrder());
+    const shape = hit.shape;
+    if (!shape || !hit.id || shape.visible === false || isConnector(shape) || isGroup(shape)) return null;
+    if (this.state === 'drawing' && hit.id === this.startShapeId) return null;
+    const anchor = sideAnchorToward(shape, worldPoint);
+    return anchor ? { shapeId: hit.id, anchor, byBody: true } : null;
+  }
+
+  /**
+   * Follow the pointer with the connector's end. An end caught by a shape's
+   * body arrives on the side facing the start, and a start caught that way
+   * leaves on the side facing the end, so the line runs between facing sides.
+   */
+  private updateEnd(worldPoint: Vec2, screenPoint: Vec2, ctx: ToolContext): void {
+    const shapes = ctx.getShapes();
+    const target = this.findTarget(worldPoint, screenPoint, ctx);
+    const startShape = this.startShapeId ? shapes[this.startShapeId] : undefined;
+
+    if (target) {
+      const endShape = shapes[target.shapeId];
+      const facing = this.startPoint ?? worldPoint;
+      const anchor =
+        target.byBody && endShape
+          ? (sideAnchorToward(endShape, startShape ? centreOf(startShape) : facing) ?? target.anchor)
+          : target.anchor;
+      this.hoveredShapeId = target.shapeId;
+      this.hoveredAnchor = anchor;
+      this.endPoint = new Vec2(anchor.x, anchor.y);
+    } else {
+      this.hoveredShapeId = null;
+      this.hoveredAnchor = null;
+      this.endPoint = worldPoint;
+    }
+
+    if (this.startByBody && startShape) {
+      const endShape = this.hoveredShapeId ? shapes[this.hoveredShapeId] : undefined;
+      const side = sideAnchorToward(startShape, endShape ? centreOf(endShape) : this.endPoint);
+      if (side) {
+        this.startAnchor = side.position;
+        this.startPoint = new Vec2(side.x, side.y);
+      }
+    }
+  }
+
   private findNearestAnchor(
     _worldPoint: Vec2,
     screenPoint: Vec2,
@@ -263,7 +346,7 @@ export class ConnectorTool extends BaseTool {
   ): { shapeId: string; anchor: Anchor } | null {
     const shapes = ctx.getShapes();
     let bestResult: { shapeId: string; anchor: Anchor } | null = null;
-    let bestDistance = ANCHOR_SNAP_DISTANCE;
+    let bestDistance = ANCHOR_SNAP_DISTANCE * touchScale();
 
     // Helper to recursively find anchors, including inside groups
     const findAnchorsInShape = (shapeId: string) => {
@@ -335,8 +418,15 @@ export class ConnectorTool extends BaseTool {
           this.hoveredShapeId === shapeId &&
           this.hoveredAnchor?.position === anchor.position;
 
+        // Bigger under a finger (DSK-283).
         ctx2d.beginPath();
-        ctx2d.arc(screenPos.x, screenPos.y, isHovered ? 8 : 5, 0, Math.PI * 2);
+        ctx2d.arc(
+          screenPos.x,
+          screenPos.y,
+          (isHovered ? ANCHOR_DOT_RADIUS_HOVERED : ANCHOR_DOT_RADIUS) * touchScale(),
+          0,
+          Math.PI * 2,
+        );
 
         if (isHovered) {
           ctx2d.fillStyle = '#2196f3';
@@ -366,6 +456,7 @@ export class ConnectorTool extends BaseTool {
     this.startPoint = null;
     this.startShapeId = null;
     this.startAnchor = 'center';
+    this.startByBody = false;
     this.endPoint = null;
     this.hoveredShapeId = null;
     this.hoveredAnchor = null;

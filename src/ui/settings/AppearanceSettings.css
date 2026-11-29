@@ -140,3 +140,112 @@
 .tile--field .color-field {
   width: 100%;
 }
+
+/* --- Your dictionary (DSK-92) ---------------------------------------------
+   The words the built-in spell-checker accepts: an add field, then the words
+   as removable chips. A two-wide tile like its neighbours (not `1 / -1`,
+   which on a narrow pane spans only the one explicit column). The list runs
+   as long as it needs; the tile grows with it (rows are `minmax(row, auto)`). */
+.spelling-dictionary-form {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.spelling-dictionary-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  font-size: var(--font-size-sm);
+}
+
+.spelling-dictionary-add {
+  flex: none;
+  padding: 6px 14px;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.spelling-dictionary-add:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.spelling-dictionary-add:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.spelling-dictionary-problem,
+.spelling-dictionary-empty {
+  margin: 0 0 var(--space-2);
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.spelling-dictionary-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.spelling-dictionary-word {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 2px 2px 2px 10px;
+  font-size: var(--font-size-sm);
+  background: var(--bg-active);
+  border-radius: var(--radius-pill);
+}
+
+.spelling-dictionary-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spelling-dictionary-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--text-muted);
+  background: none;
+  border: none;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+}
+
+.spelling-dictionary-remove:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+@media (pointer: coarse) {
+  /* 16px so iOS doesn't zoom into the field; 44px targets for a finger. */
+  .spelling-dictionary-input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .spelling-dictionary-add {
+    min-height: 44px;
+  }
+
+  .spelling-dictionary-remove {
+    width: 44px;
+    height: 44px;
+  }
+}

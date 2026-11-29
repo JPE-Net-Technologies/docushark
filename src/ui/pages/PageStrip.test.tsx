@@ -318,10 +318,20 @@ describe('the writing tabs in the strip', () => {
     expect(names(ofKind('prose'))).toEqual(['Overview', 'Requirements', 'Page 3']);
   });
 
-  it("offer rename, color, subpages and delete in a page's menu", () => {
+  it("offer rename, color, subpages, duplicate and delete in a page's menu", () => {
     render(<PageStrip />);
     openMenuOf('Overview');
-    expect(menuItems()).toEqual(['Rename', expect.stringContaining('Color'), 'Add a subpage', 'Subpage of…', 'Delete page']);
+    expect(menuItems()).toEqual(['Rename', expect.stringContaining('Color'), 'Add a subpage', 'Duplicate', 'Subpage of…', 'Delete page']);
+  });
+
+  it('duplicate opens a copy of the page with its text, right after it', () => {
+    render(<PageStrip />);
+    openMenuOf('Overview');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Duplicate' }));
+    const order = prose().pageOrder;
+    expect(order).toHaveLength(4);
+    expect(prose().pages[order[1]!]?.content).toBe('<h1>Overview</h1><p>text</p>');
+    expect(tabNamed('Overview (Copy)').getAttribute('aria-selected')).toBe('true');
   });
 
   it("give a mirrored page its source's actions instead of rename and color", () => {
@@ -337,6 +347,7 @@ describe('the writing tabs in the strip', () => {
     render(<PageStrip />);
     openMenuOf('Requirements');
     expect(menuItems()).toEqual([
+      'Duplicate',
       'Refresh from source',
       'Add subpages…',
       'Open in Notion',

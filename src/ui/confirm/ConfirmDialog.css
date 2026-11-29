@@ -17,7 +17,9 @@
 .confirm-dialog {
   width: 100%;
   max-width: 420px;
-  max-height: 90vh;
+  /* 100% is the overlay's box, which is the visible part of the screen while a
+     phone's keyboard is up (DSK-206); the dialog scrolls inside it. */
+  max-height: min(90vh, 100%);
   overflow: auto;
   display: flex;
   flex-direction: column;

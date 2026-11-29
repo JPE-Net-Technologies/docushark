@@ -32,7 +32,7 @@ import type { CSLItem, CitationStyle, ReferenceLibrary } from '../types/Citation
 import type { Field, FieldLibrary } from '../types/Field';
 import type { PageMirrorMeta } from '../types/PageMirror';
 import { getProseSchema } from './proseSchema';
-import { CanvasUndoController } from './CanvasUndoController';
+import { CanvasUndoController, type CanvasUndoMark } from './CanvasUndoController';
 import { proseFragmentHeading, summarizeProseFragment, type ProsePageSummary } from './proseFragmentSummary';
 
 /**
@@ -379,6 +379,16 @@ export class YjsDocument {
     this.undoController.closeStep();
   }
 
+  /** Where a canvas operation begins, to take it back out of the undo history (DSK-29). */
+  markUndo(): CanvasUndoMark | null {
+    return this.undoController.mark();
+  }
+
+  /** Cancel an operation: undo its steps and forget them (DSK-29). See CanvasUndoController.rollbackTo. */
+  rollbackUndo(mark: CanvasUndoMark): void {
+    this.undoController.rollbackTo(mark);
+  }
+
   /**
    * Drop the active page's undo/redo history (shapes untouched). Called once the
    * adopted/seeded Y.Doc is the established baseline, so the user can't undo into an
@@ -438,6 +448,17 @@ export class YjsDocument {
   /** Just a writing page's first heading, for its label (DSK-260). */
   getProsePageHeading(pageId: string): string | null {
     return proseFragmentHeading(this.proseFragment(pageId));
+  }
+
+  /**
+   * A writing page's shared content as a ProseMirror doc (the JSON `setProse`
+   * takes), or null when it has none (DSK-281). Headless, read with the
+   * editor's schema, so a copy written back with `setProse` is the same content.
+   */
+  getProse(pageId: string): JSONContent | null {
+    const fragment = this.proseFragment(pageId);
+    if (fragment.length === 0) return null;
+    return yXmlFragmentToProseMirrorRootNode(fragment, getProseSchema()).toJSON() as JSONContent;
   }
 
   /**

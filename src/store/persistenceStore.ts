@@ -16,7 +16,7 @@ import {
 } from '../types/Document';
 import { validateDocumentJSON } from '../types/DocumentValidation';
 import { normalizeTags, tagsEqual } from '../types/DocumentTags';
-import { isRichTextEmpty } from '../types/RichText';
+import { createEmptyRichTextContent, isRichTextEmpty } from '../types/RichText';
 import { migrateDocument, DocumentVersionError } from '../migrations/documentMigrations';
 import { usePageStore, PageStoreSnapshot } from './pageStore';
 import { useNotificationStore } from './notificationStore';
@@ -46,7 +46,7 @@ import { registerOpenDocumentIdSource } from '../collaboration/openDocumentSourc
 import { useWhiteboardStore } from './whiteboardStore';
 import { blobStorage } from '../storage/BlobStorage';
 import { collectBlobReferences, deriveBlobReferences } from '../storage/AssetBundler';
-import { withAutoSaveSuppressed, flushAutoSaveNow, runBeforeDocumentSwitch } from './autoSaveGuard';
+import { withAutoSaveSuppressed, flushAutoSaveNow, runBeforeDocumentSwitch, cancelPendingAutoSave } from './autoSaveGuard';
 import { VersionConflictError } from '../api/relayClient';
 import { resetFileThumbnailCaches } from '../shapes/FileShape';
 
@@ -325,9 +325,18 @@ export interface PersistenceState {
 /**
  * Persistence actions.
  */
+/** How `newDocument` leaves the open document. */
+export interface NewDocumentOptions {
+  /**
+   * The open document was just deleted: don't save it on the way out, or it
+   * comes back under its own id (DSK-292).
+   */
+  discardOpen?: boolean;
+}
+
 export interface PersistenceActions {
   /** Create a new empty document */
-  newDocument: (name?: string) => void;
+  newDocument: (name?: string, options?: NewDocumentOptions) => void;
   /** Save the current document */
   saveDocument: () => void;
   /** Save the current document with a new name */
@@ -760,7 +769,18 @@ function loadDocumentToPageStore(input: DiagramDocument): void {
     // store from it makes the editor open on first-save-era prose (JP-428).
     // Legacy-only documents (pre-multi-page) still load through it.
     const hasProsePages = (doc.richTextPages?.pageOrder.length ?? 0) > 0;
-    useRichTextStore.getState().loadContent(hasProsePages ? undefined : doc.richTextContent);
+    // The fossil's dictionary is still the document's own words (DSK-92):
+    // keep that list, never its prose, so they count while it's open.
+    const fossilWords = doc.richTextContent?.customDictionary;
+    useRichTextStore
+      .getState()
+      .loadContent(
+        hasProsePages
+          ? fossilWords?.length
+            ? { ...createEmptyRichTextContent(), customDictionary: fossilWords }
+            : undefined
+          : doc.richTextContent,
+      );
 
     // Load rich text pages (or initialize with default if not present)
     if (doc.richTextPages) {
@@ -847,14 +867,22 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       ...initialState,
 
       // Create a new empty document
-      newDocument: (name?: string) => {
+      newDocument: (name?: string, options?: NewDocumentOptions) => {
         const docName = name ?? UNTITLED_DOCUMENT_NAME;
 
-        // Finish what belongs to the open document first (a page deletion
-        // waiting out its Undo, DSK-260), and save it under its own id, as
-        // loadDocument does.
-        runBeforeDocumentSwitch();
-        flushAutoSaveNow();
+        if (options?.discardOpen) {
+          // The open document was just deleted (DSK-292). Finish its pending
+          // work without scheduling a save, and drop any save still pending:
+          // saving it would write it back under its own id.
+          withAutoSaveSuppressed(runBeforeDocumentSwitch);
+          cancelPendingAutoSave();
+        } else {
+          // Finish what belongs to the open document first (a page deletion
+          // waiting out its Undo, DSK-260), and save it under its own id, as
+          // loadDocument does.
+          runBeforeDocumentSwitch();
+          flushAutoSaveNow();
+        }
 
         // A new document is local until it is saved to a workspace. Leave the
         // previous relay document's session BEFORE the store resets below, so
@@ -1138,6 +1166,15 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       // (JP-291). Hard removal is `permanentlyDeleteDocument`.
       deleteDocument: (id: string) => {
         const state = get();
+        const deletingOpen = state.currentDocumentId === id;
+
+        // The open document goes to the Trash with its latest edits (DSK-292):
+        // finish its pending work and save it now, then leave it below without
+        // saving again.
+        if (deletingOpen) {
+          runBeforeDocumentSwitch();
+          flushAutoSaveNow();
+        }
 
         const doc = loadDocumentFromStorage(id);
         if (doc) {
@@ -1156,9 +1193,10 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         });
         useDocumentRegistry.getState().removeDocument(id);
 
-        // If we deleted the current document, create a new one
-        if (state.currentDocumentId === id) {
-          get().newDocument();
+        // If we deleted the current document, create a new one, without
+        // saving the deleted one on the way out (DSK-292).
+        if (deletingOpen) {
+          get().newDocument(undefined, { discardOpen: true });
         }
       },
 
@@ -1197,9 +1235,10 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // them: a restored doc may still owe the relay its pages.
         usePendingSyncPages.getState().clearDoc(id);
 
-        // If we deleted the current document, create a new one
+        // If we deleted the current document, create a new one, without
+        // saving the deleted one on the way out (DSK-292).
         if (state.currentDocumentId === id) {
-          get().newDocument();
+          get().newDocument(undefined, { discardOpen: true });
         }
       },
 

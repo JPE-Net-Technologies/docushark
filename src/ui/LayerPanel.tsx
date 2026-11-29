@@ -12,6 +12,10 @@ import { clampToViewport } from './contextMenuUtils';
 import { ChevronDown, GripVertical, Eye, EyeOff, Crosshair, Lock, LockOpen, ArrowUp, ArrowDown, Group, Settings } from 'lucide-react';
 import { Icon } from './icons';
 import './LayerPanel.css';
+import { RichSelect } from './components/RichSelect';
+import { beginPointerDrag, followPointerDrag } from './pointerDrag';
+import { groupsToJoin, planLayerDrop, shapesToMove } from './layerGroups';
+import { findParentGroup } from '../shapes/GroupHierarchy';
 
 /**
  * Drop zone type for layer reordering.
@@ -29,8 +33,12 @@ const DEFAULT_HEIGHT = 250;
 
 /** Width constraints for horizontal resizing */
 const MIN_WIDTH = 180;
-const MAX_WIDTH = 400;
-const DEFAULT_WIDTH = 240;
+const MAX_WIDTH = 600;
+const DEFAULT_WIDTH = 340;
+/** How close to the list's top or bottom edge a drag starts it scrolling (DSK-24). */
+const AUTO_SCROLL_EDGE = 32;
+/** The fastest auto-scroll, in pixels a frame. */
+const AUTO_SCROLL_MAX = 12;
 
 /**
  * Get a display name for a shape based on its type.
@@ -202,15 +210,20 @@ export function LayerPanel() {
 
   // Drag state for reordering
   const [draggedId, setDraggedId] = useState<string | null>(null);
-  const [dragSourceGroupId, setDragSourceGroupId] = useState<string | null>(null);
   const [dropZone, setDropZone] = useState<DropZone | null>(null);
+  // The shapes a drag moves (DSK-24): the dragged row, or the selection it's in.
+  const movingRef = useRef<string[]>([]);
+  // Auto-scroll while dragging near the list's top or bottom edge (DSK-24):
+  // pixels per frame, negative upward; a frame loop runs for the drag.
+  const listRef = useRef<HTMLDivElement>(null);
+  const autoScrollSpeed = useRef(0);
 
   // Expanded groups state (tracks which groups are expanded)
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
 
   // Handle vertical resize (height)
-  const handleVerticalResizeStart = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
+  const handleVerticalResizeStart = useCallback((e: React.PointerEvent) => {
+    if (!beginPointerDrag(e)) return;
     e.stopPropagation();
     setIsResizingVertical(true);
     startYRef.current = e.clientY;
@@ -220,7 +233,7 @@ export function LayerPanel() {
   useEffect(() => {
     if (!isResizingVertical) return;
 
-    const handleMouseMove = (e: MouseEvent) => {
+    const handleMouseMove = (e: PointerEvent) => {
       // Dragging up increases height, dragging down decreases
       const delta = startYRef.current - e.clientY;
       const newHeight = Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, startHeightRef.current + delta));
@@ -231,18 +244,12 @@ export function LayerPanel() {
       setIsResizingVertical(false);
     };
 
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-    };
+    return followPointerDrag(handleMouseMove, handleMouseUp);
   }, [isResizingVertical]);
 
   // Handle horizontal resize (width)
-  const handleHorizontalResizeStart = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
+  const handleHorizontalResizeStart = useCallback((e: React.PointerEvent) => {
+    if (!beginPointerDrag(e)) return;
     e.stopPropagation();
     setIsResizingHorizontal(true);
     startXRef.current = e.clientX;
@@ -252,7 +259,7 @@ export function LayerPanel() {
   useEffect(() => {
     if (!isResizingHorizontal) return;
 
-    const handleMouseMove = (e: MouseEvent) => {
+    const handleMouseMove = (e: PointerEvent) => {
       // Dragging right increases width
       const delta = e.clientX - startXRef.current;
       const newWidth = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidthRef.current + delta));
@@ -263,13 +270,7 @@ export function LayerPanel() {
       setIsResizingHorizontal(false);
     };
 
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-    };
+    return followPointerDrag(handleMouseMove, handleMouseUp);
   }, [isResizingHorizontal]);
 
   const isResizing = isResizingVertical || isResizingHorizontal;
@@ -301,15 +302,15 @@ export function LayerPanel() {
   }, [displayOrder, activeViewId, views, shapes, shapeOrder]);
 
   // Handle drag start for any layer item
-  const handleDragStart = useCallback((e: React.DragEvent, id: string, parentGroupId: string | null) => {
+  const handleDragStart = useCallback((e: React.DragEvent, id: string) => {
+    movingRef.current = shapesToMove(shapes, shapeOrder, id, selectedIds);
     setDraggedId(id);
-    setDragSourceGroupId(parentGroupId);
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', id);
     // Add a small delay for visual feedback
     const target = e.currentTarget as HTMLElement;
     target.style.opacity = '0.5';
-  }, []);
+  }, [shapes, shapeOrder, selectedIds]);
 
   // Handle drag over - determine drop zone based on position
   const handleDragOver = useCallback((e: React.DragEvent, targetId: string, targetGroupId: string | null, isGroupItem: boolean) => {
@@ -317,25 +318,11 @@ export function LayerPanel() {
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'move';
 
-    if (!draggedId || draggedId === targetId) return;
-
-    // Prevent dropping a group into itself or its descendants
-    if (draggedId) {
-      const draggedShape = shapes[draggedId];
-      if (draggedShape && isGroup(draggedShape)) {
-        // Check if target is a descendant of dragged
-        const isDescendant = (groupId: string, checkId: string): boolean => {
-          const group = shapes[groupId] as GroupShape;
-          if (!group || !isGroup(group)) return false;
-          for (const childId of group.childIds) {
-            if (childId === checkId) return true;
-            const child = shapes[childId];
-            if (child && isGroup(child) && isDescendant(childId, checkId)) return true;
-          }
-          return false;
-        };
-        if (isDescendant(draggedId, targetId)) return;
-      }
+    if (!draggedId) return;
+    if (draggedId === targetId) {
+      // Back over the dragged row: the place shown over another row no longer applies.
+      setDropZone(null);
+      return;
     }
 
     // Calculate drop position based on mouse Y relative to the element
@@ -353,12 +340,15 @@ export function LayerPanel() {
       dropType = 'after';
     }
 
-    setDropZone({
-      type: dropType,
-      targetId,
-      groupId: targetGroupId,
-    });
-  }, [draggedId, shapes]);
+    const zone = { type: dropType, targetId, groupId: targetGroupId };
+    // Only a drop the panel would carry out is shown (DSK-24): not onto a
+    // moving shape, nor a group into itself or a group inside it.
+    if (!planLayerDrop(shapes, shapeOrder, movingRef.current, zone)) {
+      setDropZone(null);
+      return;
+    }
+    setDropZone(zone);
+  }, [draggedId, shapes, shapeOrder]);
 
   const handleDragLeave = useCallback((e: React.DragEvent) => {
     // Only clear if leaving the layer panel entirely
@@ -375,87 +365,28 @@ export function LayerPanel() {
 
     if (!draggedId || !dropZone) {
       setDraggedId(null);
-      setDragSourceGroupId(null);
       setDropZone(null);
       return;
     }
 
-    const { type, targetId, groupId: targetGroupId } = dropZone;
-
-    // Don't do anything if dropping on self
-    if (draggedId === targetId && type !== 'into-group') {
-      setDraggedId(null);
-      setDragSourceGroupId(null);
-      setDropZone(null);
-      return;
-    }
-
-    push('Move layer');
-
-    if (type === 'into-group') {
-      // Dropping into a group - add as child
-      const targetGroup = shapes[targetId];
-      if (targetGroup && isGroup(targetGroup)) {
-        moveShapeInHierarchy(draggedId, targetId, 0); // Add at beginning (top in visual order)
-        // Expand the group to show the dropped item
-        setExpandedGroups((prev) => new Set([...prev, targetId]));
+    // Every moving shape lands together (DSK-24): moved into the target's
+    // container, then the container takes the planned order, one undo step.
+    const moving = movingRef.current.length > 0 ? movingRef.current : [draggedId];
+    const plan = planLayerDrop(shapes, shapeOrder, moving, dropZone);
+    if (plan) {
+      push(moving.length > 1 ? 'Move layers' : 'Move layer');
+      for (const id of moving) {
+        const parent = findParentGroup(id, useDocumentStore.getState().shapes)?.id ?? null;
+        if (parent !== plan.containerId) moveShapeInHierarchy(id, plan.containerId);
       }
-    } else {
-      // Dropping before/after a target
-      if (dragSourceGroupId === targetGroupId) {
-        // Same container - reorder within
-        if (targetGroupId) {
-          // Reorder within group
-          const group = shapes[targetGroupId] as GroupShape;
-          const newOrder = [...group.childIds];
-          const fromIndex = newOrder.indexOf(draggedId);
-          let toIndex = newOrder.indexOf(targetId);
-
-          if (fromIndex !== -1) {
-            newOrder.splice(fromIndex, 1);
-            // Recalculate target index after removal
-            toIndex = newOrder.indexOf(targetId);
-            if (type === 'after') toIndex++;
-            newOrder.splice(toIndex, 0, draggedId);
-            reorderChildrenInGroup(targetGroupId, newOrder);
-          }
-        } else {
-          // Reorder at top level
-          const newOrder = [...shapeOrder];
-          const fromIndex = newOrder.indexOf(draggedId);
-          let toIndex = newOrder.indexOf(targetId);
-
-          if (fromIndex !== -1 && toIndex !== -1) {
-            newOrder.splice(fromIndex, 1);
-            // Recalculate target index after removal
-            toIndex = newOrder.indexOf(targetId);
-            if (type === 'after') toIndex++;
-            newOrder.splice(toIndex, 0, draggedId);
-            reorderShapes(newOrder);
-          }
-        }
-      } else {
-        // Different containers - move between
-        // Calculate insert index in target container
-        let insertIndex: number;
-        if (targetGroupId) {
-          // Moving to a group
-          const group = shapes[targetGroupId] as GroupShape;
-          insertIndex = group.childIds.indexOf(targetId);
-          if (type === 'after') insertIndex++;
-        } else {
-          // Moving to top level
-          insertIndex = shapeOrder.indexOf(targetId);
-          if (type === 'after') insertIndex++;
-        }
-        moveShapeInHierarchy(draggedId, targetGroupId, insertIndex);
-      }
+      if (plan.containerId) reorderChildrenInGroup(plan.containerId, plan.order);
+      else reorderShapes(plan.order);
+      if (dropZone.type === 'into-group') setExpandedGroups((prev) => new Set([...prev, dropZone.targetId]));
     }
 
     setDraggedId(null);
-    setDragSourceGroupId(null);
     setDropZone(null);
-  }, [draggedId, dropZone, dragSourceGroupId, shapes, shapeOrder, push, moveShapeInHierarchy, reorderChildrenInGroup, reorderShapes]);
+  }, [draggedId, dropZone, shapes, shapeOrder, push, moveShapeInHierarchy, reorderChildrenInGroup, reorderShapes]);
 
   const handleDragEnd = useCallback((e: React.DragEvent) => {
     // Reset opacity
@@ -463,9 +394,41 @@ export function LayerPanel() {
     target.style.opacity = '1';
 
     setDraggedId(null);
-    setDragSourceGroupId(null);
     setDropZone(null);
   }, []);
+
+  // Auto-scroll (DSK-24). Capture phase: the rows stop their own dragover
+  // from bubbling. The nearer the edge, the faster, up to 12px a frame.
+  const handleListDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (!draggedId) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const edge = Math.min(AUTO_SCROLL_EDGE, rect.height / 4);
+    const fromTop = e.clientY - rect.top;
+    const fromBottom = rect.bottom - e.clientY;
+    if (fromTop < edge) autoScrollSpeed.current = -Math.ceil(AUTO_SCROLL_MAX * (1 - fromTop / edge));
+    else if (fromBottom < edge) autoScrollSpeed.current = Math.ceil(AUTO_SCROLL_MAX * (1 - fromBottom / edge));
+    else autoScrollSpeed.current = 0;
+  }, [draggedId]);
+
+  const handleListDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    const related = e.relatedTarget as Node | null;
+    if (!related || !e.currentTarget.contains(related)) autoScrollSpeed.current = 0;
+  }, []);
+
+  useEffect(() => {
+    if (!draggedId) return;
+    let frame = 0;
+    const tick = () => {
+      const list = listRef.current;
+      if (list && autoScrollSpeed.current !== 0) list.scrollTop += autoScrollSpeed.current;
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(frame);
+      autoScrollSpeed.current = 0;
+    };
+  }, [draggedId]);
 
   const handleToggleLock = useCallback((id: string, currentLocked: boolean) => {
     push(currentLocked ? 'Unlock shape' : 'Lock shape');
@@ -540,6 +503,15 @@ export function LayerPanel() {
     }
     setContextMenu(null);
   }, [selectedIds, push, groupShapes, select]);
+
+  // Add the shapes to a group (DSK-25), in one undo step. Appended in their
+  // stacking order, so they keep it inside the group.
+  const handleAddToGroup = useCallback((groupId: string, ids: readonly string[]) => {
+    push('Add to group');
+    for (const id of ids) moveShapeInHierarchy(id, groupId);
+    setExpandedGroups((prev) => new Set([...prev, groupId]));
+    setContextMenu(null);
+  }, [push, moveShapeInHierarchy]);
 
   // Ungroup a specific group
   const handleUngroup = useCallback((groupId: string) => {
@@ -682,7 +654,7 @@ export function LayerPanel() {
         <div
           className={classNames}
           draggable
-          onDragStart={(e) => handleDragStart(e, id, parentGroupId)}
+          onDragStart={(e) => handleDragStart(e, id)}
           onDragOver={(e) => handleDragOver(e, id, parentGroupId, isGroupShape)}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
@@ -850,14 +822,14 @@ export function LayerPanel() {
       {!isCollapsed && (
         <div
           className="layer-panel-resize-handle-vertical"
-          onMouseDown={handleVerticalResizeStart}
+          onPointerDown={handleVerticalResizeStart}
         />
       )}
       {/* Horizontal resize handle (right edge) - only show when expanded */}
       {!isCollapsed && (
         <div
           className="layer-panel-resize-handle-horizontal"
-          onMouseDown={handleHorizontalResizeStart}
+          onPointerDown={handleHorizontalResizeStart}
         />
       )}
       <div
@@ -872,19 +844,19 @@ export function LayerPanel() {
         <>
           {/* View selector */}
           {views.length > 0 && (
-            <div className="layer-view-selector">
-              <select
+            <div className="layer-view-selector" onClick={(e) => e.stopPropagation()}>
+              {/* Clicks here, and in the select's menu (a portal, but a React
+                  child), mustn't reach the panel's own click handling. */}
+              <RichSelect
+                size="compact"
+                label="Layer view"
                 value={activeViewId || ''}
-                onChange={(e) => setActiveView(e.target.value || null)}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <option value="">All Layers</option>
-                {views.map((view) => (
-                  <option key={view.id} value={view.id}>
-                    {view.name}
-                  </option>
-                ))}
-              </select>
+                items={[
+                  { value: '', label: 'All Layers' },
+                  ...views.map((view) => ({ value: view.id, label: view.name })),
+                ]}
+                onChange={(next) => setActiveView(next || null)}
+              />
               <button
                 className="layer-view-manage-btn"
                 onClick={(e) => {
@@ -922,7 +894,12 @@ export function LayerPanel() {
               </button>
             </div>
           )}
-          <div className="layer-panel-list">
+          <div
+            className="layer-panel-list"
+            ref={listRef}
+            onDragOverCapture={handleListDragOver}
+            onDragLeave={handleListDragLeave}
+          >
             {filteredDisplayOrder.map((id) => {
               const shape = shapes[id];
               if (!shape) return null;
@@ -992,6 +969,32 @@ export function LayerPanel() {
               Group Selected
             </button>
           )}
+          {/* Add to Group (DSK-25): the clicked shape, or the selection it's in. */}
+          {(() => {
+            const moving = shapesToMove(shapes, shapeOrder, contextMenu.shapeId, selectedIds);
+            const targets = groupsToJoin(shapes, shapeOrder, moving);
+            if (targets.length === 0) return null;
+            return (
+              <div className="layer-context-menu-submenu">
+                <button className="layer-context-menu-item layer-context-menu-submenu-trigger">
+                  Add to Group
+                  <span className="layer-context-menu-arrow">▶</span>
+                </button>
+                <div className="layer-context-menu-submenu-content">
+                  {targets.map(({ id, depth }) => (
+                    <button
+                      key={id}
+                      className="layer-context-menu-item layer-context-menu-item--nested"
+                      style={{ '--layer-depth': depth } as React.CSSProperties}
+                      onClick={() => handleAddToGroup(id, moving)}
+                    >
+                      {getShapeName(shapes[id]!)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
           <button
             className="layer-context-menu-item"
             onClick={() => handleMoveToFront(contextMenu.shapeId)}

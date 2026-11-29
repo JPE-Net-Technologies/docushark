@@ -5,9 +5,8 @@
  * editor (and, in collab, the Y.Doc fragment) is the source of truth; the store
  * mirrors it. To keep that single-source invariant **by construction, not just
  * by convention**, only an allowlisted set of modules may imperatively WRITE
- * prose content. Everyone else — metadata like the custom dictionary, future
- * injectors — must go through a dedicated method (e.g. `addDictionaryWord`) or
- * the CRDT bus (`mutateDocument` / `YjsDocument.appendProse`).
+ * prose content. Everyone else — metadata, future injectors — must go through a
+ * dedicated method or the CRDT bus (`mutateDocument` / `YjsDocument.appendProse`).
  *
  * Detection (modeled on `src/platform/importBoundary.test.ts`):
  *  - the precise imperative vector `useRichText{Store,PagesStore}.getState().<write>(`

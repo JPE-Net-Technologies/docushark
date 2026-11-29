@@ -22,7 +22,7 @@ A layout decides how much tooling surrounds your work. The four are levels, not 
 
 **Write · Split · Canvas** at the top of Relaxed changes what fills the window: your writing alone, writing and canvas side by side, or the canvas. `Ctrl+Shift+\` cycles them. In a narrow window, Split shows one at a time.
 
-The layout applies to the whole app, not one document, and changes you make to one layout stay with it. To arrange each layout's panels, choose **Customize layout…** at the bottom of the layout menu, which opens **Settings → Appearance → Layout**: for every layout, which panels show, which side each docks on, and which stay pinned open. You can also right-click a panel's header to move it to the other side, hide it or pin it. **Reading width** there sets how wide the writing column grows: **Normal** suits a laptop, **Wide** a large display.
+The layout applies to the whole app, not one document, and changes you make to one layout stay with it. To arrange each layout's panels, choose **Customize layout…** at the bottom of the layout menu, which opens **Settings → Appearance → Layout**: for every layout, which panels show, which side each docks on, and which stay pinned open. You can also right-click a panel's header to move it to the other side, hide it or pin it. **Reading width** there sets how wide the writing column grows: **Narrow** keeps lines short, **Normal** suits a laptop, **Wide** a large display. **Margins** sets the space beside the text wherever you write (**Compact**, **Normal** or **Roomy**); Paper Mode keeps the PDF's own page margins. **Writing ribbon** sets the order of the ribbon's Home groups: drag a group by its handle, or press the arrow keys on it, and **Reset to the default order** puts them back. Wherever they sit, the groups you'll use least still fold into **More tools** first in a narrow panel.
 
 ## Appearance {#appearance}
 
@@ -38,7 +38,9 @@ The layout applies to the whole app, not one document, and changes you make to o
 - **Caret:** a thin **Bar** or a **Block**; **Smooth writing** glides it between positions as you type; and its colour.
 - **Rounded tables:** off gives square, grid-style tables.
 - **Formatting on selection:** the small bar beside selected text.
-- **Spellcheck:** **Custom** (DocuShark's dictionary, with **Add to dictionary**), **System** (your browser's or computer's) or **Off**.
+- **Spellcheck:** **System** (your browser's or computer's checker, the web app's default), **Custom** (DocuShark's own dictionary, the desktop app's default) or **Off**.
+  - With **System**, the browser underlines misspellings; on a computer, Shift+right-click a word for its suggestions.
+  - With **Custom**, right-click an underlined word for suggestions and **Add to dictionary**. The words you add count in every document on this device. **Your dictionary**, which appears with the Custom setting, lists them: add a word there, or remove one with its **×**.
 
 **Interface:**
 
@@ -84,13 +86,13 @@ A few things that feel like settings live where you use them: signing in to a wo
 
 ## On a phone {#phone}
 
-DocuShark has an early, experimental layout for phones and other small touch screens. It's good for quick edits and reading documents on the go, though not yet a full replacement for a computer.
+DocuShark has an early, experimental layout for phones. It's good for quick edits and reading documents on the go, though not yet a full replacement for a computer. A phone keeps it whichever way up you hold it; a tablet keeps the computer's layout, with controls sized for a finger, so turning it never swaps the whole interface.
 
-**Turn it on** from the prompt that appears the first time you open DocuShark on a small touch screen (**Not now** asks again next time), or with **Settings → Appearance → Mobile preview**. Turning it off there keeps the desktop layout, even on a phone, until you turn it back on. Resizing a desktop browser never triggers it.
+**Turn it on** from the prompt that appears the first time you open DocuShark on a phone (**Not now** asks again next time), or with **Settings → Appearance → Mobile preview**. Turning it off there keeps the desktop layout, even on a phone, until you turn it back on. Resizing a desktop browser never triggers it.
 
-- **Your library** fits a narrow screen either way. Each document's **⋯** is always showing, with the actions a mouse finds on the row (**Move to Cloud**, **Move to personal**, **Move to Trash**). To pick several documents, choose **Select** from one document's menu, then tap the others. Your collections, Trash and storage are in the menu at the top left.
+- **Your library** fits a phone held upright or sideways, whether or not this layout is on; sideways, its header is a single row. Each document's **⋯** is always showing, with the actions a mouse finds on the row (**Move to Cloud**, **Move to personal**, **Move to Trash**). To pick several documents, choose **Select** from one document's menu, then tap the others. Your collections, Trash and storage are in the menu at the top left.
 - **The top bar** is icons only: **Documents**, the document's name, **Write** and **Canvas**, **Share** and **Tools**. **Share** offers what it does on a computer, and says why when something isn't available yet. **Tools** also holds the layout, **Settings**, these docs and the command palette. **Settings** shows its sections as a row of tabs.
-- **Writing:** a bar above the keyboard has **Undo** and **Redo**, the text style, bold, italic, underline and strikethrough, lists (with **Indent** and **Outdent**) and **Link**; swipe it sideways for more, and **Format** at its end opens everything else, table tools included. Type `/` for the insert menu. On a misspelled word, the bar offers corrections; on an image, **Replace image…** and **Remove image**.
+- **Writing:** a bar above the keyboard has **Undo** and **Redo**, the text style, bold, italic, underline and strikethrough, lists (with **Indent** and **Outdent**) and **Link**; swipe it sideways for more, and **Format** at its end opens everything else, table tools included. Type `/` for the insert menu. With the **Custom** spellcheck, the bar offers corrections on a misspelled word (with **System**, your phone suggests them as it does elsewhere); on an image, the bar has **Replace image…** and **Remove image**.
 - **Diagrams:** tap a shape to select it and drag it to move it. **Properties** rises over the lower part of the screen with the shape still in view, and follows as you tap other shapes; **Done** puts it away.
 - Menus open as sheets from the bottom of the screen; tap outside one, or swipe it down, to close it.
 

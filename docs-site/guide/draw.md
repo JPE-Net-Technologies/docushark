@@ -43,7 +43,7 @@ The tool row above the canvas holds the tools. Rest the pointer on one for its n
 | **Insert icon shape** | | Pick from cloud-provider and technology icons. |
 | **Embed files** | | Add files to the canvas. See [Write → Files](./write#files). |
 
-Right-click empty canvas for **Paste here**, **Add text here** and **Add shape here** (a rectangle, an ellipse or a diamond), plus **Undo**, **Redo**, **Select all**, **Zoom to fit** and **Zoom to 100%**.
+Right-click empty canvas, or press and hold it on a touch screen, for **Paste here**, **Add text here** and **Add shape here** (a rectangle, an ellipse or a diamond), plus **Undo**, **Redo**, **Select all**, **Zoom to fit** and **Zoom to 100%**.
 
 ## Select, move and arrange {#arrange}
 
@@ -51,12 +51,12 @@ Right-click empty canvas for **Paste here**, **Add text here** and **Add shape h
 - **Resize** by dragging a handle. Hold `Shift` to keep the proportions; some library shapes and icons always keep theirs.
 - **Rotate** by dragging the round handle above the shape. Hold `Shift` to turn in steps of 15°.
 - **Copy and paste** with `Ctrl+C` and `Ctrl+V`; a pasted copy lands slightly offset so you can see it.
-- **Group** shapes with `Ctrl+G` and ungroup them with `Ctrl+Shift+G`, or right-click. Groups can hold groups. Double-click a group to work on a shape inside it; the status bar shows **In group**, and its **×** takes you back out.
+- **Group** shapes with `Ctrl+G` and ungroup them with `Ctrl+Shift+G`, or right-click. Groups can hold groups. Double-click a group to work on a shape inside it; the status bar shows **In group**, and its **×** takes you back out. To put a shape into an existing group, right-click it in the **Layers** panel and choose **Add to Group**. To move several, select them and right-click one of them.
 - **Align and distribute:** select two or more shapes, and Properties shows buttons to line them up by their edges or centres, or space them evenly. The same actions are in the command palette (`Ctrl+K`).
 - **Tidy a diagram** in one step: select a shape, press `Ctrl+Shift+A` to select everything connected to it, then `Ctrl+Shift+L` to lay it out from top to bottom. **Auto-layout selection (left to right)** is in the command palette.
-- **Stacking:** right-click a shape and choose **Bring to Front** or **Send to Back**, or drag it in the **Layers** panel.
+- **Stacking:** right-click a shape and choose **Bring to Front** or **Send to Back**, or drag it in the **Layers** panel. To move several, select them and drag one: they move together, keeping their order. Dragging near the top or bottom of the list scrolls it.
 
-Right-click a shape for everything else you can do with it: group and ungroup, **Select connected**, stacking, **Save to Library…**, **Export Selection…** and **Delete**.
+Right-click a shape, or press and hold it on a touch screen, for everything else you can do with it: group and ungroup, **Select connected**, **Auto-layout** (with two or more selected), stacking, **Save to Library…**, **Export Selection…** and **Delete**. On a touch screen, tap a submenu such as **Auto-layout** to open it.
 
 ## Text and labels {#text-and-labels}
 
@@ -99,7 +99,7 @@ To save a look and reuse it across shapes and documents, see [Style profiles](./
 
 A connector links two shapes and stays attached as you move them.
 
-**Draw one** with the **Connector** tool (`C`): drag from one shape to another. A shape's connection points are the middle of each side and its centre; the corners are resize handles. UML classes and ERD entities also have a point for each row.
+**Draw one** with the **Connector** tool (`C`): drag from one shape to another. Start or let go anywhere on a shape and the connector attaches to the side facing the other end; to choose the point yourself, start or let go on one of the shape's connection points: the middle of each side and its centre (the corners are resize handles). UML classes and ERD entities also have a point for each row. On a touch screen the points are larger and easier to hit.
 
 **Shape its path** in Properties, under **Routing**:
 

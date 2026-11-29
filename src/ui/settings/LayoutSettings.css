@@ -120,13 +120,11 @@
   color: var(--color-primary, var(--color-primary));
 }
 
-.layout-settings-table select {
+.layout-settings-table .rich-select-trigger {
   width: 100%;
-  padding: 4px 6px;
   font-size: 13px;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
   background: var(--bg-primary);
+  --rich-select-border: var(--border-color);
 }
 
 .layout-settings-reset {
@@ -185,4 +183,38 @@
 
 .layout-settings-reading-option .layout-settings-default-text {
   text-align: left;
+}
+
+/* The writing ribbon's Home groups, in the person's order (DSK-255). */
+.ribbon-order-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+
+.ribbon-order-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.ribbon-order-handle {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-secondary);
+  cursor: grab;
+}
+
+.ribbon-order-handle:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+  border-radius: var(--radius-sm);
 }

@@ -9,11 +9,12 @@
  *                    to decide whether to *prompt*: real phones, not a narrowed
  *                    desktop window (desktop has no coarse pointer).
  * - `mobileActive` — render the mobile chrome *now*: accepted, not opted out, on
- *                    a touch device, and not a `wide` viewport. Slices 2–5
- *                    consume only this. It holds through the `medium` band too,
- *                    so a phone rotating portrait↔landscape (which crosses the
- *                    640px boundary) keeps one consistent shell instead of
- *                    thrashing between mobile and desktop chrome mid-session.
+ *                    a touch device with a phone-sized screen. Slices 2–5
+ *                    consume only this. It's keyed on the *screen*, which a
+ *                    turn doesn't change, not the window (DSK-264): a phone
+ *                    keeps the phone's shell either way up, and a tablet the
+ *                    computer's (sized for a finger), instead of swapping the
+ *                    whole interface as its width crosses a band.
  *
  * The predicate is a pure function (`shouldAdaptToMobile`) so it is unit-tested
  * without React, alongside `useBreakpoint.test.ts` / `modes.test.ts`.
@@ -33,22 +34,37 @@ export interface MobileAdaptation {
   forceDesktop: boolean;
 }
 
-/** A touch device at a narrow viewport (the prompt trigger). Pure. */
-export function isMobileViewport(bp: BreakpointState): boolean {
-  return bp.isTouch && bp.band === 'narrow';
+/** Below this shorter screen side (CSS px), a screen is a phone's: phones are about 360–440, tablets 744 and up. */
+export const PHONE_SCREEN_PX = 600;
+
+/**
+ * A phone-sized screen (DSK-264), whichever way up. Where the screen's size
+ * is unknown, falls back to the window: anything short of `wide`.
+ */
+export function isPhoneSized(bp: BreakpointState): boolean {
+  return bp.screenShortSide > 0 ? bp.screenShortSide < PHONE_SCREEN_PX : bp.band !== 'wide';
 }
 
 /**
- * Should the mobile chrome render? Accepted + not opted out, on a touch device,
- * and not a `wide` viewport. Holds through `medium` (phone/tablet landscape) so
- * an orientation change doesn't swap the whole shell mid-session. Pure.
+ * A touch phone (the prompt trigger). Pure. Where the screen's size is
+ * unknown, a narrow window, as before.
+ */
+export function isMobileViewport(bp: BreakpointState): boolean {
+  if (!bp.isTouch) return false;
+  return bp.screenShortSide > 0 ? bp.screenShortSide < PHONE_SCREEN_PX : bp.band === 'narrow';
+}
+
+/**
+ * Should the mobile chrome render? Accepted + not opted out, on a touch device
+ * with a phone-sized screen. A turn doesn't change it, so the shell never
+ * swaps mid-session (DSK-264). Pure.
  */
 export function shouldAdaptToMobile(
   bp: BreakpointState,
   accepted: boolean,
   forceDesktop: boolean,
 ): boolean {
-  return accepted && !forceDesktop && bp.isTouch && bp.band !== 'wide';
+  return accepted && !forceDesktop && bp.isTouch && isPhoneSized(bp);
 }
 
 /**

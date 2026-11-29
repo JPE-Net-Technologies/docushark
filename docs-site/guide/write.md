@@ -17,13 +17,14 @@ Above the page sits the **ribbon**:
 - **Table** and **Image** tabs appear while your cursor is in a table or an image is selected. They never switch the ribbon over by themselves.
 - **Find and replace** sits at the end (`Ctrl+F`).
 
-Rest the pointer on any button for its name and shortcut. In a narrow window, such as Split, the buttons that don't fit move under **More tools** (**…**) at the end of the row, the least used first; click **…** to show them. A dot on **…** means one of them applies to your text, such as a list or an alignment.
+Rest the pointer on any button for its name and shortcut. In a narrow window, such as Split, the buttons that don't fit move under **More tools** (**…**) at the end of the row, the least used first, wherever they sit; click **…** to show them. A dot on **…** means one of them applies to your text, such as a list or an alignment. In a very narrow panel, such as Power's notes column, **Home** and **Insert** become a menu, and **Undo** and **Redo** join the row as the first to fold. You can put Home's groups in another order: see [Layouts](./make-it-yours#layouts).
 
-Three shortcuts save trips to the ribbon:
+Four shortcuts save trips to the ribbon:
 
 - Type `/` at the start of a line for a menu of everything you can insert: headings, lists, quotes, code, dividers, callouts, tables, equations, images, files, galleries, fields, citations and a bibliography.
 - Select some text and a small bar appears beside it with the common formatting. You can turn it off in **Settings → Appearance → Formatting on selection**.
-- Right-click for what fits where you clicked: spelling suggestions and **Add to dictionary** on a misspelled word, **Open link**, **Edit link…** and **Remove link** on a link, plus **Insert**, the clipboard and formatting.
+- The command palette (`Ctrl+K`) has the formatting tools too: type **Bold**, **Heading 2** or **Align text right**, for example.
+- Right-click for what fits where you clicked: spelling suggestions and **Add to dictionary** on a misspelled word, **Open link**, **Edit link…** and **Remove link** on a link, plus **Insert**, the clipboard and formatting. Shift+right-click opens your browser's own menu instead: with the **System** spellcheck, that's where its spelling suggestions are (see [Make it yours](./make-it-yours#appearance)).
 
 The status bar counts the page's words, or the selected words while you have a selection. Click the count for document statistics: words, characters, paragraphs and reading time.
 
@@ -87,7 +88,7 @@ Shape labels on the canvas can be equations too; see [Draw](./draw#text-and-labe
 
 ## Diagrams in your writing {#diagrams}
 
-To show part of a canvas inside your writing, group the shapes on the canvas first ([Draw](./draw#arrange)). Then right-click in your writing, choose **Insert Group**, and pick the group. It appears as a picture of the diagram. After you change the diagram, use the refresh button on the picture to update it. Embedded groups are included in PDF exports.
+To show part of a canvas inside your writing, group the shapes on the canvas first ([Draw](./draw#arrange)). Then choose **Diagram group** on the ribbon's **Insert** tab, or type `/group`, and pick the group; on a computer, right-clicking in your writing and choosing **Insert Group** lists them too. It appears as a picture of the diagram. After you change the diagram, use the refresh button on the picture to update it. Embedded groups are included in PDF exports.
 
 ## Citations {#citations}
 
@@ -125,7 +126,7 @@ PDFs, spreadsheets, images, audio, video and any other file can live in a docume
 
 **On the canvas**, drag files from your computer onto it, click **Embed files** (the paperclip) in the canvas's tool row, or right-click an empty spot and choose **Embed file…**. Each file becomes a card with a preview, which you can move and resize like any shape. Several files dropped at once arrange themselves in a grid.
 
-**Open a file** by clicking its chip or double-clicking its card. The viewer shows the file with its size and type, and a **Download** button. On a large screen, the pop-out button detaches the viewer into a floating panel you can move and resize, so you can read while you write.
+**Open a file** by clicking its chip or double-clicking its card. The viewer shows the file with its size and type, and a **Download** button. Close it with **×** at its top right, or with `Escape`. In a PDF's immersive reading, the last button in the strip at the top brings the viewer's controls back. On a large screen, the pop-out button detaches the viewer into a floating panel you can move and resize, so you can read while you write.
 
 | File | What the viewer offers |
 |---|---|

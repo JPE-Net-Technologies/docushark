@@ -265,9 +265,34 @@ export async function importAsNewDocument(
     );
   }
   await untilMirrorTarget(deps.bindTimeoutMs ?? BIND_TIMEOUT_MS);
+  // The page(s) a new document starts with, read once its session has adopted.
+  const starterIds = [...useRichTextPagesStore.getState().pageOrder];
   const result = await addMirrorPage(provider, externalId, { fetchResource: async () => fetched }, { index: 0 });
+  dropBlankStarterPages(starterIds);
   usePersistenceStore.getState().renameDocument(fetched.title || 'Untitled mirror');
   return result;
+}
+
+/**
+ * Delete the pages a just-created document started with, once the import's
+ * page is in, if nothing has been written in them (DSK-206). Kept, the empty
+ * default writing page sat beside the import as its second tab.
+ */
+function dropBlankStarterPages(starterIds: readonly string[]): void {
+  const yjsDoc = boundYjsDoc();
+  for (const id of starterIds) {
+    const pages = useRichTextPagesStore.getState();
+    const page = pages.pages[id];
+    if (page && isBlankWritingPage(id, page.content, yjsDoc)) pages.deletePage(id);
+  }
+}
+
+/** Only empty paragraphs, or nothing: in the shared prose and the stored HTML alike. */
+function isBlankWritingPage(id: string, html: string, yjsDoc: YjsDocument | null): boolean {
+  const shared = yjsDoc?.getProse(id) ?? null;
+  const sharedBlank = (shared?.content ?? []).every((block) => block.type === 'paragraph' && !block.content?.length);
+  const htmlBlank = html.replace(/<p(?:\s[^>]*)?>(?:\s|&nbsp;|<br\s*\/?>)*<\/p>/gi, '').trim() === '';
+  return sharedBlank && htmlBlank;
 }
 
 /**

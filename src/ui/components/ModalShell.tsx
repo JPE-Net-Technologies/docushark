@@ -7,12 +7,13 @@
  * keyframes, and they had drifted — z-index 1000 vs 10050 vs 10300, three
  * different backdrop tints, and (in two of them) no keyboard handling at all.
  *
- * This is the shared shell, introduced with `AccessPanel` and adopted by it
- * only. Migrating the other four is a deliberate follow-up rather than a
- * drive-by refactor of five dialogs in a feature PR.
+ * This is the shared shell, introduced with `AccessPanel`; `VersionHistoryPanel`
+ * has since moved onto it. Migrating the others is a deliberate follow-up
+ * rather than a drive-by refactor of several dialogs in a feature PR.
  *
  * Provides: portal to `document.body`, backdrop dismissal (optionally blocked),
- * Escape + Tab focus trap via [[useDialogKeys]], initial focus on close, and
+ * Escape + Tab focus trap via [[useDialogKeys]], initial focus on the close
+ * button, focus back to the opener when it closes via [[useReturnFocus]], and
  * `role="dialog"` + `aria-modal` wiring.
  */
 
@@ -20,6 +21,7 @@ import { useCallback, useEffect, useId, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useDialogKeys } from './useDialogKeys';
+import { useReturnFocus } from './useReturnFocus';
 import './ModalShell.css';
 
 export interface ModalShellProps {
@@ -53,6 +55,7 @@ export function ModalShell({
   const titleId = useId();
 
   useDialogKeys(cardRef, onClose, { closeOnEscape: dismissable });
+  useReturnFocus();
 
   // Land focus inside the dialog on open, so a keyboard user isn't left on the
   // element behind it and the Tab trap has somewhere to start.

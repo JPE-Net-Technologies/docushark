@@ -3,7 +3,9 @@
   bottom: 20px;
   left: 20px;
   min-width: 180px;
-  max-width: 400px;
+  /* Wider by default since DSK-90 (340px), so it also stays inside a narrow
+     canvas: 20px from each side at most. */
+  max-width: min(600px, calc(100% - 40px));
   background: var(--bg-primary);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
@@ -27,6 +29,7 @@
 
 /* Vertical resize handle at the top */
 .layer-panel-resize-handle-vertical {
+  touch-action: none;
   position: absolute;
   top: 0;
   left: 0;
@@ -44,6 +47,7 @@
 
 /* Horizontal resize handle at the right */
 .layer-panel-resize-handle-horizontal {
+  touch-action: none;
   position: absolute;
   top: 0;
   right: 0;
@@ -544,20 +548,10 @@
   background: var(--bg-secondary);
 }
 
-.layer-view-selector select {
-  flex: 1;
-  padding: var(--space-1) var(--space-2);
+.layer-view-selector .rich-select-trigger {
   font-size: var(--font-size-xs);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-sm);
   background: var(--bg-primary);
-  color: var(--text-primary);
-  cursor: pointer;
-}
-
-.layer-view-selector select:focus {
-  outline: none;
-  border-color: var(--color-primary, var(--color-primary));
+  --rich-select-border: var(--border-color);
 }
 
 .layer-view-manage-btn {
@@ -605,9 +599,9 @@
   border-color: var(--border-color);
 }
 
-[data-theme="dark"] .layer-view-selector select {
+[data-theme="dark"] .layer-view-selector .rich-select-trigger {
   background: var(--bg-primary);
-  border-color: var(--border-color);
+  --rich-select-border: var(--border-color);
   color: var(--text-primary);
 }
 
@@ -622,4 +616,10 @@
 [data-theme="dark"] .layer-view-create-btn:hover {
   border-color: var(--color-primary);
   color: var(--color-primary);
+}
+
+/* A nested group in "Add to Group" (DSK-25), indented by its depth. */
+.layer-context-menu-item--nested {
+  padding-left: calc(var(--space-3) + var(--layer-depth, 0) * 12px);
+  white-space: nowrap;
 }

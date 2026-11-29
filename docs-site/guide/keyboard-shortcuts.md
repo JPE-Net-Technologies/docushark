@@ -74,6 +74,7 @@ More typing shortcuts, such as `#` for a heading, are in [Write](./write#formatt
 | Lay out the selection, top to bottom | `Ctrl+Shift+L` |
 | Nudge the selection | Arrow keys; hold `Shift` for bigger steps |
 | Keep proportions while resizing; turn in 15° steps while rotating | Hold `Shift` |
+| Cancel a move, resize or turn and put the shapes back (nothing to undo); clear the selection | `Escape` |
 | Finish a label / new line / cancel | `Enter` / `Shift+Enter` / `Escape` |
 
 ## Moving around the canvas {#moving-around}

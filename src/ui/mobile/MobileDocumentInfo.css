@@ -58,7 +58,9 @@
   top: calc(100% + 6px);
   left: 0;
   z-index: 100;
-  min-width: 240px;
+  /* Room for a name beside the Rename button (DSK-290), short of the screen's
+     edge from 320px up. */
+  min-width: min(280px, calc(100vw - 96px));
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -69,10 +71,29 @@
   box-shadow: var(--shadow-lg);
 }
 
+.mobile-doc-info-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
 .mobile-doc-info-field {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.mobile-doc-info-rename {
+  flex: 0 0 auto;
+  height: 36px;
+  padding: 0 14px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: var(--color-cta);
+  color: var(--color-cta-text);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  cursor: pointer;
 }
 .mobile-doc-info-label {
   font-size: var(--font-size-xs);
@@ -125,10 +146,15 @@
   background: var(--bg-hover);
 }
 
-/* A 16px field on touch, so iOS Safari doesn't zoom into it (DSK-197). */
+/* A 16px field on touch, so iOS Safari doesn't zoom into it (DSK-197), and
+   the field and its Rename button at the 44px finger target (DSK-290). */
 @media (pointer: coarse) {
   .mobile-doc-info-input {
     font-size: 16px;
+    height: 44px;
+  }
+  .mobile-doc-info-rename {
+    height: 44px;
   }
 }
 

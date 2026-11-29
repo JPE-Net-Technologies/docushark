@@ -10,6 +10,7 @@ import { useProfileActions } from './styleProfile/useProfileActions';
 import { ProfileCard, type MenuAnchor } from './styleProfile/ProfileCard';
 import { StudioModal } from './styleProfile/studio/StudioModal';
 import './StyleProfilePanel.css';
+import { RichSelect } from './components/RichSelect';
 
 type ViewMode = 'grid' | 'list';
 
@@ -294,19 +295,16 @@ export function StyleProfilePanel({ picker = false, onApplied, currentProfileId 
           "All" option is chrome, not a feature. */}
       {filterableCollections.length > 0 && (
         <div className="style-profile-collection-filter">
-          <select
+          <RichSelect
             className="style-profile-collection-select"
+            label="Filter style profiles by collection"
             value={collectionFilter ?? ''}
-            onChange={(e) => setCollectionFilter(e.target.value === '' ? null : e.target.value)}
-            aria-label="Filter style profiles by collection"
-          >
-            <option value="">All profiles</option>
-            {filterableCollections.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
+            items={[
+              { value: '', label: 'All profiles' },
+              ...filterableCollections.map((c) => ({ value: c.id, label: c.name })),
+            ]}
+            onChange={(next) => setCollectionFilter(next === '' ? null : next)}
+          />
         </div>
       )}
 

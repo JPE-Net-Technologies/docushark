@@ -368,3 +368,10 @@
   opacity: 1;
 }
 
+
+/* A finger drags the note by its toolbar and resizes it by the grip, rather
+   than scrolling the page (DSK-286). The text keeps its own scrolling. */
+.note-toolbar,
+.note-resize-handle {
+  touch-action: none;
+}

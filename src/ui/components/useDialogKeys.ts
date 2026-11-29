@@ -10,9 +10,13 @@
  *
  * The selector here is the widest of the three, so a dialog containing links,
  * selects, or a disclosure traps correctly without each caller inventing its own.
+ *
+ * Used by `ModalShell` and, since DSK-273, `ConfirmDialog` and its prompt.
+ * `CloudSignInModal` and `FlyoutPanel` still keep their own copies.
  */
 
 import { useEffect, type RefObject } from 'react';
+import { isEscapeForMenuAbove } from './escapeLayers';
 
 /**
  * Everything focusable a dialog body might realistically contain. Disabled
@@ -45,6 +49,16 @@ export function useDialogKeys(
     const handleKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         if (!closeOnEscape) return;
+        // A select's or menu's list open over the dialog takes its own Escape
+        // (DSK-93). This runs in the capture phase, before the menu has.
+        if (isEscapeForMenuAbove(e, ref.current)) return;
+        // Only the dialog the key was pressed in closes (DSK-273): with a
+        // confirmation open over this dialog, Escape is the confirmation's,
+        // and closing both at once lost the dialog underneath.
+        const target = e.target instanceof Element ? e.target : null;
+        const owner = target?.closest('[role="dialog"], [role="alertdialog"]');
+        const root = ref.current;
+        if (owner && root && owner !== root && !root.contains(owner)) return;
         e.preventDefault();
         onClose();
         return;

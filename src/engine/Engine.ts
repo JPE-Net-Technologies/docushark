@@ -24,7 +24,7 @@ import { calculateConnectorWaypoints } from './OrthogonalRouter';
 import { collectChangedShapes, isConnectorAffected } from './connectorReroute';
 import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore, ToolType } from '../store/sessionStore';
-import { pushHistory } from '../store/historyStore';
+import { markHistory, pushHistory, rollbackHistory } from '../store/historyStore';
 import { dispatchKey } from './CommandRegistry';
 import { useShapeLibraryStore } from '../store/shapeLibraryStore';
 import { useCustomShapeLibraryStore } from '../store/customShapeLibraryStore';
@@ -259,7 +259,8 @@ export class Engine {
       this.camera,
       (event) => this.handlePointerEvent(event),
       (event) => this.handleKeyEvent(event),
-      (event, screenPoint, _worldPoint) => this.handleWheel(event, screenPoint)
+      (event, screenPoint, _worldPoint) => this.handleWheel(event, screenPoint),
+      (clientX, clientY) => this.handleLongPress(clientX, clientY)
     );
 
     // Subscribe to stores
@@ -479,6 +480,7 @@ export class Engine {
       addShape: (shape) => documentStore.getState().addShape(applyDefaultStyleProfile(shape)),
       updateShape: (id, updates) => documentStore.getState().updateShape(id, updates),
       updateShapes: (updates) => documentStore.getState().updateShapes(updates),
+      replaceShape: (shape) => documentStore.getState().replaceShape(shape),
       deleteShape: (id) => documentStore.getState().deleteShape(id),
       deleteShapes: (ids) => documentStore.getState().deleteShapes(ids),
 
@@ -512,6 +514,8 @@ export class Engine {
 
       // History
       pushHistory: (description) => pushHistory(description),
+      markHistory: () => markHistory(),
+      rollbackHistory: (mark) => rollbackHistory(mark),
     };
   }
 
@@ -1133,6 +1137,23 @@ export class Engine {
     // The next paste lands a little offset from these.
     clipboard = clipboard.map((shape) => translateShape(shape, delta));
     this.renderer.requestRender();
+  }
+
+  /**
+   * A finger or pen held still on the canvas (DSK-287): open the canvas's menu
+   * there, as a right-click does. A touch screen never sends `contextmenu` for
+   * a hold, so on an iPad the menu (Auto layout and the rest) was out of reach.
+   * With the Select tool only: a drawing tool's press is the start of a shape.
+   * The press's own gesture is abandoned first, so lifting the finger doesn't
+   * click (which would change the selection the menu acts on) or drag.
+   */
+  private handleLongPress(clientX: number, clientY: number): boolean {
+    if (this.toolManager.getActiveToolType() !== 'select') return false;
+    this.toolManager.cancelGesture();
+    this.canvas.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX, clientY, button: 2 }),
+    );
+    return true;
   }
 
   private handleWheel(event: WheelEvent, screenPoint: Vec2): void {

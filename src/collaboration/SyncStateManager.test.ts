@@ -6,6 +6,7 @@ import {
   type SyncStateManagerOptions,
 } from './SyncStateManager';
 import { resetOfflineQueue } from './OfflineQueue';
+import { useDocumentRegistry } from '../store/documentRegistry';
 import type { DiagramDocument } from '../types/Document';
 
 // Mock stores
@@ -37,6 +38,7 @@ vi.mock('../storage/SyncQueueStorage', () => ({
   getSyncQueueStorage: vi.fn(() => ({
     loadAll: vi.fn().mockResolvedValue({ success: true, data: [] }),
     saveAll: vi.fn().mockResolvedValue({ success: true }),
+    removeAll: vi.fn().mockResolvedValue({ success: true }),
     clearAll: vi.fn().mockResolvedValue({ success: true }),
   })),
 }));
@@ -253,6 +255,63 @@ describe('SyncStateManager', () => {
       expect(results).toHaveLength(1);
       expect(results[0]?.success).toBe(false);
       expect(manager.getState().syncing).toBe(false);
+    });
+  });
+
+  describe('saves the relay refuses for good (DSK-282)', () => {
+    it('hands back the body of a queued save, and nothing for a delete or an unknown document', () => {
+      manager.queueSave(createTestDocument('doc-1', 'Test'), 'host-1');
+      manager.queueDelete('doc-2', 'host-1');
+      expect(manager.pendingDocument('doc-1')?.id).toBe('doc-1');
+      expect(manager.pendingDocument('doc-2')).toBeUndefined();
+      expect(manager.pendingDocument('doc-3')).toBeUndefined();
+    });
+
+    it('leaves the sync state alone for a save dropped while it was replayed', async () => {
+      // A refused replay keeps the work elsewhere and drops the document's saves
+      // (handleReplayFailure). The document is in Trash or local by then, so it
+      // mustn't be marked as failing to sync.
+      const getState = vi.mocked(useDocumentRegistry.getState);
+      const original = getState.getMockImplementation()!;
+      const setSyncState = vi.fn();
+      getState.mockImplementation(() => ({ ...(original() as object), setSyncState }) as never);
+      try {
+        const provider = createMockProvider();
+        (provider.saveDocument as Mock).mockImplementation(async (doc: DiagramDocument) => {
+          manager.discardPending(doc.id);
+          throw new Error('document was deleted');
+        });
+        manager.setProvider(provider as never);
+        manager.queueSave(createTestDocument('doc-1', 'Test'), 'host-1');
+
+        const results = await manager.processQueue();
+
+        expect(results[0]?.success).toBe(false);
+        expect(manager.hasPendingChanges('doc-1')).toBe(false);
+        expect(setSyncState).not.toHaveBeenCalledWith('doc-1', 'error');
+      } finally {
+        getState.mockImplementation(original);
+      }
+    });
+
+    it('still marks a save that stays queued as failing', async () => {
+      const getState = vi.mocked(useDocumentRegistry.getState);
+      const original = getState.getMockImplementation()!;
+      const setSyncState = vi.fn();
+      getState.mockImplementation(() => ({ ...(original() as object), setSyncState }) as never);
+      try {
+        const provider = createMockProvider();
+        (provider.saveDocument as Mock).mockRejectedValue(new Error('Network error'));
+        manager.setProvider(provider as never);
+        manager.queueSave(createTestDocument('doc-1', 'Test'), 'host-1');
+
+        await manager.processQueue();
+
+        expect(manager.hasPendingChanges('doc-1')).toBe(true);
+        expect(setSyncState).toHaveBeenCalledWith('doc-1', 'error');
+      } finally {
+        getState.mockImplementation(original);
+      }
     });
   });
 

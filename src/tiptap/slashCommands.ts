@@ -16,7 +16,7 @@
 import type { Editor } from '@tiptap/core';
 import {
   BookMarked, Braces, Heading1, Heading2, Heading3, Image, Images, Info, List, ListOrdered, ListTodo,
-  Minus, Paperclip, Pilcrow, Quote, SquareCode, SquareSigma, Table, TextQuote, type LucideIcon,
+  Minus, Paperclip, Pilcrow, Quote, Shapes, SquareCode, SquareSigma, Table, TextQuote, type LucideIcon,
 } from 'lucide-react';
 import * as cmd from '../ui/editorCommands';
 
@@ -42,7 +42,7 @@ export interface SlashCommand {
 // ─── UI-flow seam (inserts whose UI lives in React) ──────────────────────────
 
 /** Inserts that open React UI rather than running a pure editor command. */
-export type SlashUiAction = 'image' | 'citation' | 'gallery' | 'field' | 'file' | 'references';
+export type SlashUiAction = 'image' | 'citation' | 'gallery' | 'field' | 'file' | 'references' | 'group';
 
 const uiHandlers = new Map<SlashUiAction, () => void>();
 
@@ -81,6 +81,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { id: 'image', title: 'Image', keywords: ['image', 'picture', 'photo', 'upload'], group: 'Insert', place: 'insert', icon: Image, run: () => runSlashUi('image') },
   { id: 'file', title: 'File attachment', keywords: ['file', 'attach', 'attachment', 'document', 'pdf', 'upload'], group: 'Insert', place: 'insert', icon: Paperclip, description: 'Attach a file to the document, shown as a chip you can open.', run: () => runSlashUi('file') },
   { id: 'gallery', title: 'Image gallery', keywords: ['gallery', 'images', 'grid', 'photos', 'album'], group: 'Insert', place: 'insert', icon: Images, description: 'Several images side by side, in one block.', run: () => runSlashUi('gallery') },
+  { id: 'group', title: 'Diagram group', keywords: ['group', 'diagram', 'canvas', 'shapes', 'figure', 'embed'], group: 'Insert', place: 'insert', icon: Shapes, description: 'A picture of a group of shapes from the diagram, which you refresh when the diagram changes.', run: () => runSlashUi('group') },
   { id: 'field', title: 'Field', keywords: ['field', 'variable', 'merge', 'term', 'placeholder', 'value'], group: 'Insert', place: 'insert', icon: Braces, description: 'A value defined once and shown wherever you insert it.', run: () => runSlashUi('field') },
   { id: 'citation', title: 'Citation', keywords: ['cite', 'citation', 'reference', 'source'], group: 'References', place: 'insert', icon: Quote, description: 'A reference to a source, in the document’s citation style.', run: () => runSlashUi('citation') },
   { id: 'bibliography', title: 'Bibliography', keywords: ['bibliography', 'references', 'works cited'], group: 'References', place: 'insert', icon: BookMarked, description: 'The list of every source the document cites.', run: (e) => cmd.insertBibliographyOnce(e) },

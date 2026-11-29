@@ -29,6 +29,7 @@ import { useKeyboardInset } from './mobile/useKeyboardInset';
 import { TiptapEditor } from './TiptapEditor';
 import { resolveBlobImagesIn } from './proseBlobImages';
 import { TiptapEditorProvider } from './TiptapEditorContext';
+import { getActiveProseEditor, setActiveProseEditor } from './formatPalette';
 import { useRichTextPagesStore, initializeRichTextPages } from '../store/richTextPagesStore';
 import { usePendingSyncPages } from '../store/pendingSyncPages';
 import { useRichTextStore } from '../store/richTextStore';
@@ -48,6 +49,7 @@ import { usePaperLayout, usePaperOptions } from '../paper/usePaperLayout';
 import { paperCssVariables } from '../paper/paperLayout';
 import { CODE_FONT } from '../fonts/catalogue';
 import { pdfFontFor } from '../utils/pdfExport/fonts';
+import { isEscapeForMenuAbove } from './components/escapeLayers';
 import './DocumentEditorPanel.css';
 import '../paper/paper-mode.css';
 
@@ -116,6 +118,7 @@ export function DocumentEditorPanel({
 }: DocumentEditorPanelProps) {
   const { mobileActive } = useMobileAdaptation();
   const readingWidth = useUIPreferencesStore((s) => s.layout.readingWidth);
+  const proseMargins = useUIPreferencesStore((s) => s.layout.proseMargins ?? 'normal');
   // Reserve the on-screen keyboard's height as panel padding so the mobile
   // bottom toolbar (last flex child) rides above the keyboard (JP-332).
   const keyboardInset = useKeyboardInset();
@@ -217,6 +220,14 @@ export function DocumentEditorPanel({
   const restoreInProgressRef = useRef(false);
   const pendingLoadRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
+
+  // The palette's format commands act on this editor (DSK-255).
+  useEffect(() => {
+    setActiveProseEditor(editor);
+    return () => {
+      if (getActiveProseEditor() === editor) setActiveProseEditor(null);
+    };
+  }, [editor]);
 
   // Paper Mode (DSK-48): the prose as the PDF's pages, in the reading column.
   const paperMode = usePaperModeActive() && presentation === 'reading';
@@ -520,6 +531,9 @@ export function DocumentEditorPanel({
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isFullscreen && onToggleFullscreen) {
+        // An open list (a code block's language, say) closes itself, and full
+        // screen stays (DSK-93).
+        if (isEscapeForMenuAbove(e, null)) return;
         onToggleFullscreen();
       }
     },
@@ -557,6 +571,7 @@ export function DocumentEditorPanel({
         // affects the reading column, so it needs no global side effect and stays
         // trivially testable.
         data-reading-width={readingWidth}
+        data-prose-margins={proseMargins}
         // F6 moves focus between the top bar, the text and the canvas (DSK-214).
         data-focus-region="prose"
         style={

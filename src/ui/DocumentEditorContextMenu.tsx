@@ -70,13 +70,13 @@ import {
   FileText,
   Hash,
   BookPlus,
+  SpellCheck,
   ExternalLink,
   Link,
   Unlink,
   SquarePlus,
 } from 'lucide-react';
 import { useDocumentStore } from '../store/documentStore';
-import { isGroup, type GroupShape } from '../shapes/Shape';
 import { Icon } from './icons';
 import { IMAGE_FILE_ACCEPT } from './proseImageUpload';
 import { replaceSelectedImageWithFile, selectedImage } from './proseImageActions';
@@ -86,6 +86,7 @@ import * as cmd from './editorCommands';
 import { SpellcheckService } from '../services/SpellcheckService';
 import { addToDictionary, replaceMisspelling } from './proseSpelling';
 import { INSERT_COMMANDS, INSERT_GROUPS } from '../tiptap/slashCommands';
+import { availableGroups, groupDisplayName, matchGroups } from './embeddedGroups';
 import './DocumentEditorContextMenu.css';
 
 /** Suggestions offered for a misspelled word, best first. */
@@ -102,6 +103,11 @@ export interface DocumentEditorContextMenuProps {
   editor: Editor | null;
   /** The misspelled word that was right-clicked: its fixes head the menu. */
   misspelling?: { word: string; range: { from: number; to: number } } | undefined;
+  /**
+   * With System spellcheck, a word was right-clicked: the menu's head says the
+   * browser's own suggestions are a Shift+right-click away (DSK-92).
+   */
+  browserSpelling?: boolean | undefined;
   /** The link that was right-clicked: its href, and a position inside it. */
   link?: { href: string; pos: number } | undefined;
   /** Opens the link dialog on the (already selected) link. */
@@ -122,31 +128,13 @@ function SubmenuArrow() {
   );
 }
 
-/**
- * Get all groups from the document store.
- */
-function getAvailableGroups(
-  shapes: Record<string, unknown>,
-  shapeOrder: string[]
-): GroupShape[] {
-  const groups: GroupShape[] = [];
-
-  for (const id of shapeOrder) {
-    const shape = shapes[id];
-    if (shape && isGroup(shape as GroupShape)) {
-      groups.push(shape as GroupShape);
-    }
-  }
-
-  return groups;
-}
-
 export function DocumentEditorContextMenu({
   x,
   y,
   onClose,
   editor,
   misspelling,
+  browserSpelling,
   link,
   onEditLink,
   onOpenLink,
@@ -169,7 +157,7 @@ export function DocumentEditorContextMenu({
   // Get groups from document store
   const shapes = useDocumentStore((state) => state.shapes);
   const shapeOrder = useDocumentStore((state) => state.shapeOrder);
-  const groups = getAvailableGroups(shapes, shapeOrder);
+  const groups = availableGroups(shapes, shapeOrder);
 
   // Check if cursor is in a table
   const isInTable = editor?.isActive('table') ?? false;
@@ -210,21 +198,8 @@ export function DocumentEditorContextMenu({
   );
 
   // Get group display name
-  const getGroupName = useCallback((group: GroupShape): string => {
-    if (group.name) return group.name;
-    if (group.label) return group.label;
-    return `Group (${group.childIds.length} items)`;
-  }, []);
-
   // Filter groups based on search query
-  const filteredGroups = useMemo(() => {
-    if (!searchQuery.trim()) return groups;
-    const query = searchQuery.toLowerCase();
-    return groups.filter((group) => {
-      const name = getGroupName(group).toLowerCase();
-      return name.includes(query);
-    });
-  }, [groups, searchQuery, getGroupName]);
+  const filteredGroups = useMemo(() => matchGroups(groups, searchQuery), [groups, searchQuery]);
 
   // Close on click outside
   useEffect(() => {
@@ -432,6 +407,19 @@ export function DocumentEditorContextMenu({
             >
               <span className="doc-editor-context-menu-icon"><Icon icon={BookPlus} /></span>
               <span className="doc-editor-context-menu-label">Add to dictionary</span>
+            </div>
+            <div className="doc-editor-context-menu-divider" />
+          </>
+        )}
+
+        {/* System spellcheck (DSK-92): the browser underlines, and only its own
+            menu holds the suggestions. */}
+        {browserSpelling && (
+          <>
+            <div className="doc-editor-context-menu-item disabled">
+              <span className="doc-editor-context-menu-icon"><Icon icon={SpellCheck} /></span>
+              <span className="doc-editor-context-menu-label">Browser spelling suggestions</span>
+              <span className="doc-editor-context-menu-shortcut">Shift+right-click</span>
             </div>
             <div className="doc-editor-context-menu-divider" />
           </>
@@ -699,7 +687,8 @@ export function DocumentEditorContextMenu({
           {INSERT_GROUPS.map((group, index) => (
             <Fragment key={group}>
               {index > 0 && <div className="doc-editor-context-menu-divider" />}
-              {INSERT_COMMANDS.filter((command) => command.group === group).map((command) => (
+              {/* This menu lists the groups in its own Insert Group (DSK-206). */}
+              {INSERT_COMMANDS.filter((command) => command.group === group && command.id !== 'group').map((command) => (
                 <div
                   key={command.id}
                   className="doc-editor-context-menu-item"
@@ -1057,7 +1046,7 @@ export function DocumentEditorContextMenu({
                     />
                   )}
                   <span className="doc-editor-context-menu-label">
-                    {getGroupName(group)}
+                    {groupDisplayName(group)}
                   </span>
                 </div>
               ))

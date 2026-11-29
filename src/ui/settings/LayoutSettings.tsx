@@ -18,13 +18,18 @@ import {
   READING_WIDTHS,
   READING_WIDTH_DESCRIPTIONS,
   READING_WIDTH_LABELS,
+  PROSE_MARGINS,
+  PROSE_MARGIN_DESCRIPTIONS,
+  PROSE_MARGIN_LABELS,
   type DockSide,
   type LayoutMode,
   type PanelId,
   type PanelState,
 } from '../layout/types';
 import { LayoutThumbnail } from '../layout/LayoutThumbnail';
+import { RibbonOrderSettings } from './RibbonOrderSettings';
 import './LayoutSettings.css';
+import { RichSelect, type RichSelectItem } from '../components/RichSelect';
 
 const PANEL_LABELS: Record<PanelId, string> = {
   document: 'Document',
@@ -37,6 +42,11 @@ const DOCK_LABELS: Record<DockSide, string> = {
   left: 'Left',
   right: 'Right',
 };
+
+const DOCK_ITEMS: RichSelectItem<DockSide>[] = (['left', 'right'] as const).map((side) => ({
+  value: side,
+  label: DOCK_LABELS[side],
+}));
 
 export interface LayoutSettingsProps {
   /**
@@ -55,6 +65,8 @@ export function LayoutSettings({ embedded = false }: LayoutSettingsProps = {}) {
   const togglePinFor = useUIPreferencesStore((s) => s.togglePinFor);
   const resetLayoutCustomization = useUIPreferencesStore((s) => s.resetLayoutCustomization);
   const setReadingWidth = useUIPreferencesStore((s) => s.setReadingWidth);
+  const setProseMargins = useUIPreferencesStore((s) => s.setProseMargins);
+  const proseMargins = layout.proseMargins ?? 'normal';
 
   const handleReset = () => {
     const ok = window.confirm(
@@ -125,6 +137,38 @@ export function LayoutSettings({ embedded = false }: LayoutSettingsProps = {}) {
           ))}
         </div>
       </section>
+
+      <section className="layout-settings-section">
+        <h4>Margins</h4>
+        <p className="layout-settings-section-hint">
+          The space beside the text, wherever you write. Paper Mode keeps the
+          PDF&apos;s own page margins.
+        </p>
+        <div className="layout-settings-reading-row">
+          {PROSE_MARGINS.map((margins) => (
+            <label
+              key={margins}
+              className={`layout-settings-reading-option ${proseMargins === margins ? 'active' : ''}`}
+            >
+              <input
+                type="radio"
+                name="prose-margins"
+                value={margins}
+                checked={proseMargins === margins}
+                onChange={() => setProseMargins(margins)}
+              />
+              <div className="layout-settings-default-text">
+                <div className="layout-settings-default-name">{PROSE_MARGIN_LABELS[margins]}</div>
+                <div className="layout-settings-default-desc">
+                  {PROSE_MARGIN_DESCRIPTIONS[margins]}
+                </div>
+              </div>
+            </label>
+          ))}
+        </div>
+      </section>
+
+      <RibbonOrderSettings />
 
       {LAYOUT_MODES.map((mode) => (
         <LayoutEditor
@@ -197,14 +241,14 @@ function LayoutEditor({ mode, overrides, onSetDock, onSetVisible, onTogglePin }:
                   />
                 </td>
                 <td>
-                  <select
+                  <RichSelect
+                    size="compact"
+                    label={`${LAYOUT_LABELS[mode]}: ${PANEL_LABELS[panel]} dock`}
                     value={state.dock}
-                    onChange={(e) => onSetDock(panel, e.target.value as DockSide)}
+                    items={DOCK_ITEMS}
+                    onChange={(next) => onSetDock(panel, next)}
                     disabled={!state.visible}
-                  >
-                    <option value="left">Left</option>
-                    <option value="right">Right</option>
-                  </select>
+                  />
                 </td>
                 <td>
                   <input

@@ -14,6 +14,13 @@
 import type { ImageOptions, TextOptionsLight } from 'jspdf';
 
 export interface PdfDoc {
+  /**
+   * True when only laying out (a `MeasureDoc`): renderers then skip work that
+   * only drawing needs, such as turning a diagram into pixels (DSK-42). A
+   * real jsPDF doesn't have it.
+   */
+  readonly measuring?: boolean;
+
   // Metrics. They depend on the font and size set before them.
   setFont(fontName: string, fontStyle?: string): unknown;
   setFontSize(size: number): unknown;
@@ -46,6 +53,7 @@ export type PdfMetrics = Pick<PdfDoc, 'setFont' | 'setFontSize' | 'getTextWidth'
  * pages so that page-dependent bookkeeping in the renderers still adds up.
  */
 export class MeasureDoc implements PdfDoc {
+  readonly measuring: boolean = true;
   private pageCount = 1;
 
   constructor(private readonly metrics: PdfMetrics) {}

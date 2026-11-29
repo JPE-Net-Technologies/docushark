@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
+import { installFakeVisualViewport, removeFakeVisualViewport } from '../../test/fakeVisualViewport';
 import { ConfirmDialogHost } from './ConfirmDialog';
 import { confirmDialog, useConfirmStore } from './confirmStore';
 
@@ -58,5 +59,27 @@ describe('ConfirmDialogHost', () => {
 
     expect(screen.getByRole('button', { name: 'Confirm' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+  });
+});
+
+describe('ConfirmDialogHost with an on-screen keyboard (DSK-206)', () => {
+  beforeEach(() => {
+    cleanup();
+    useConfirmStore.setState({ current: null, queue: [] });
+  });
+  afterEach(() => removeFakeVisualViewport());
+
+  it('sits in what the keyboard leaves visible, so its buttons can be tapped', async () => {
+    const vv = installFakeVisualViewport();
+    render(<ConfirmDialogHost />);
+    const p = confirmDialog({ title: 'Delete the page?', confirmLabel: 'Delete', danger: true });
+    await screen.findByRole('alertdialog');
+    const overlay = document.querySelector('.confirm-overlay') as HTMLElement;
+
+    act(() => vv.update({ height: window.innerHeight - 300 }));
+    expect(overlay.style.height).toBe(`${window.innerHeight - 300}px`);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await expect(p).resolves.toBe(false);
   });
 });

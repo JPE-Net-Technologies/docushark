@@ -156,31 +156,18 @@
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.pdf-export-field select {
-  appearance: none;
-  -webkit-appearance: none;
-  -moz-appearance: none;
+/* The app's own select (DSK-93), at the dialog's field size. */
+.pdf-export-field .rich-select-trigger {
   width: 100%;
-  padding: 8px 32px 8px 12px;
-  border: 1px solid var(--border-color);
+  height: 38px;
+  padding: 0 12px;
+  --rich-select-border: var(--border-color);
   border-radius: 6px;
   font-size: 14px;
   background-color: var(--bg-secondary);
-  color: var(--text-primary);
-  cursor: pointer;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 10px center;
-  background-size: 12px;
-}
-
-[data-theme="dark"] .pdf-export-field select {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
 }
 
 .pdf-export-field input:focus,
-.pdf-export-field select:focus,
 .pdf-export-field textarea:focus {
   outline: none;
   border-color: var(--color-primary, var(--color-primary));
@@ -188,7 +175,6 @@
 }
 
 .pdf-export-field input:disabled,
-.pdf-export-field select:disabled,
 .pdf-export-field textarea:disabled {
   opacity: 0.6;
   cursor: not-allowed;
@@ -333,9 +319,10 @@
   box-shadow: 0 0 0 2px var(--color-primary-alpha, rgba(31, 51, 84, 0.15));
 }
 
-.pdf-export-inline-select {
-  width: auto !important;
-  padding: 6px 28px 6px 10px !important;
+.pdf-export-field .rich-select-trigger.pdf-export-inline-select {
+  width: auto;
+  height: 32px;
+  padding: 0 10px;
 }
 
 .pdf-export-logo-field {
@@ -529,10 +516,14 @@
 }
 
 [data-theme="dark"] .pdf-export-field input,
-[data-theme="dark"] .pdf-export-field select,
 [data-theme="dark"] .pdf-export-field textarea {
   background: var(--bg-primary);
   border-color: var(--border-color);
+  color: var(--text-primary);
+}
+[data-theme="dark"] .pdf-export-field .rich-select-trigger {
+  background: var(--bg-primary);
+  --rich-select-border: var(--border-color);
   color: var(--text-primary);
 }
 

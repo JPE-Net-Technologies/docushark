@@ -12,6 +12,8 @@
  * button also still work).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isEscapeForMenuAbove } from '../components/escapeLayers';
+import { useBackdropDismiss } from '../components/useBackdropDismiss';
 import { Cloud, X } from 'lucide-react';
 import { CloudConnectPanel } from './CloudConnectPanel';
 import bannerUrl from '../../assets/cloud-signin-banner.webp';
@@ -39,6 +41,8 @@ export function CloudSignInModal({ onClose }: CloudSignInModalProps) {
 
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // The location select's open list takes its own Escape (DSK-93).
+        if (isEscapeForMenuAbove(e, dialogRef.current)) return;
         e.preventDefault();
         onClose();
         return;
@@ -61,10 +65,10 @@ export function CloudSignInModal({ onClose }: CloudSignInModalProps) {
     return () => document.removeEventListener('keydown', handleKey, true);
   }, [onClose]);
 
-  const handleBackdropMouseDown = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      // Backdrop click only (not a drag from inside the card).
-      if (e.target !== e.currentTarget) return;
+  // A press on the backdrop itself (not a drag from inside the card, and not
+  // one that only dismissed the location select's open list, DSK-93).
+  const handleBackdropPress = useCallback(
+    () => {
       if (!panelBusy) {
         onClose();
         return;
@@ -79,9 +83,10 @@ export function CloudSignInModal({ onClose }: CloudSignInModalProps) {
     },
     [panelBusy, onClose],
   );
+  const backdrop = useBackdropDismiss(handleBackdropPress);
 
   return (
-    <div className="cloud-signin-overlay" onMouseDown={handleBackdropMouseDown}>
+    <div className="cloud-signin-overlay" {...backdrop}>
       <div
         ref={dialogRef}
         className={`cloud-signin-modal${pulsing ? ' cloud-signin-modal--pulse' : ''}`}

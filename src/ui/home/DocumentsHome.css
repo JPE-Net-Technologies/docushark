@@ -846,9 +846,9 @@
   background: var(--border-color);
 }
 
-/* Phone-width header (DSK-196), rendered by DocumentsHome in place of the
-   one-row header when `(max-width: 640px)` matches: two explicit rows instead
-   of letting nine controls wrap into four. Row 1 says where you are and holds
+/* Phone header (DSK-196), rendered by DocumentsHome in place of the wide
+   header when DOCUMENTS_COMPACT_QUERY matches: two explicit rows instead of
+   letting nine controls wrap into four. Row 1 says where you are and holds
    the View menu; row 2 is search and New, full width under the drawer toggle.
    Row 1 starts after the absolutely placed toggle and is at least its height,
    so the two line up. */
@@ -880,6 +880,17 @@
    last word. */
 .dh-top--narrow .dh-crumb-unit {
   display: none;
+}
+/* One row on a phone held sideways (DSK-206): the title, search, View and New
+   after the drawer toggle. The title gives way first; the search keeps a
+   floor. */
+.dh-top--one-row .dh-crumb {
+  flex: 0 1 auto;
+}
+.dh-top--one-row .dh-search {
+  flex: 1 1 140px;
+  min-width: 120px;
+  max-width: 420px;
 }
 
 /* Sort + Group, in one designed trigger instead of two native selects. */
@@ -1299,7 +1310,9 @@ button.dh-colhead-col:hover {
     flex-basis: 224px;
   }
 }
-@media (max-width: 640px) {
+/* A phone, or a phone held sideways (DSK-206): DOCUMENTS_COMPACT_QUERY in
+   layout/useMediaQuery.ts, which DocumentsHome reads for the same switch. */
+@media (max-width: 640px), (max-height: 500px) and (max-width: 1000px) {
   /* Off-canvas drawer: the rail slides over the content instead of squeezing it,
      so the main area gets the full width. The parked (translated-out) rail is
      clipped by `.documents-home`'s `overflow: hidden`, so it never adds a

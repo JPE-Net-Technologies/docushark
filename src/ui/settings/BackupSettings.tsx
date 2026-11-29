@@ -27,6 +27,13 @@ import {
 } from '../../storage/BackupExportService';
 import { validateBackup, restoreBackup } from '../../storage/BackupImportService';
 import './BackupSettings.css';
+import { RichSelect, type RichSelectItem } from '../components/RichSelect';
+
+const RESOLUTION_ITEMS: RichSelectItem<ConflictResolution>[] = [
+  { value: 'keep-existing', label: 'Keep Existing' },
+  { value: 'replace', label: 'Replace' },
+  { value: 'keep-both', label: 'Keep Both' },
+];
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B';
@@ -509,15 +516,14 @@ function ConflictRow({
         </div>
         <div className="backup-conflict-type">{conflict.type}</div>
       </div>
-      <select
+      <RichSelect
         className="backup-conflict-select"
+        ariaLabel={`${conflict.incomingName}: ${RESOLUTION_ITEMS.find((i) => i.value === resolution)?.label ?? ''}`}
         value={resolution}
-        onChange={(e) => onResolve(e.target.value as ConflictResolution)}
-      >
-        <option value="keep-existing">Keep Existing</option>
-        <option value="replace">Replace</option>
-        <option value="keep-both">Keep Both</option>
-      </select>
+        items={RESOLUTION_ITEMS}
+        onChange={onResolve}
+        align="end"
+      />
     </div>
   );
 }

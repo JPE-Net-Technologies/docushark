@@ -41,6 +41,7 @@ import { useLongPress } from './useLongPress';
 import { useProsePageHeadings } from './useProsePageHeadings';
 import { isMenuKey, menuAnchorBelow, menuAnchorFor } from './menuAnchor';
 import { openPage } from './openPage';
+import { duplicateWritingPage } from './duplicateWritingPage';
 import { parseTabKey, tabKey } from './tabKey';
 import { applyStripDrop, groupChipColors, proseGroupMenu, resolveStripDrop, stripRuns, type StripRun } from './pageGroups';
 
@@ -283,6 +284,13 @@ export function useWritingTabs(lit: string | null): TabPart {
           color: menuPage.mirror ? undefined : { current: menuPage.color, onPick: (color) => setPageColor(menuPageId, color) },
           onAddSubpage: menuGroup.onAddSubpage,
           group: menuGroup.group,
+          // The copy, with copies of its subpages, opens (DSK-281).
+          onDuplicate: readOnly
+            ? undefined
+            : () => {
+                const copy = duplicateWritingPage(menuPageId);
+                if (copy) openPage('prose', copy);
+              },
           mirror: menuPage.mirror
             ? mirrorPageMenuEntries(menuPageId, menuPage.mirror, () => openIngestSubpages(menuPageId))
             : undefined,

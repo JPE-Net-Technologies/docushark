@@ -24,6 +24,7 @@ import { PageMenu, pageMenuEntries, type PageMenuAnchor } from './PageMenu';
 import { usePageHoverCard } from './PageHoverCard';
 import { useLongPress } from './useLongPress';
 import { isMenuKey, menuAnchorBelow, menuAnchorFor } from './menuAnchor';
+import { duplicateDiagramPage } from './duplicateDiagramPage';
 import { openPage } from './openPage';
 import { parseTabKey, tabKey } from './tabKey';
 import type { TabPart } from './useWritingTabs';
@@ -36,7 +37,6 @@ export function useDiagramTabs(lit: string | null): TabPart {
   const pages = usePageStore((state) => state.pages);
   const pageOrder = usePageStore((state) => state.pageOrder);
   const renamePage = usePageStore((state) => state.renamePage);
-  const duplicatePage = usePageStore((state) => state.duplicatePage);
   const readOnly = useActiveDocReadOnly();
   const hidden = usePendingDeleteIds();
   const { isTouch } = useBreakpoint();
@@ -141,7 +141,7 @@ export function useDiagramTabs(lit: string | null): TabPart {
         heading: isTouch && !mobileActive ? menuFacts : undefined,
         onRename: () => startRename(menuPageId),
         onDuplicate: () => {
-          const copyId = duplicatePage(menuPageId);
+          const copyId = duplicateDiagramPage(menuPageId);
           if (copyId) openPage('canvas', copyId);
         },
         onDelete: () => requestPageDelete('canvas', menuPageId, labelOf(menuPageId)),

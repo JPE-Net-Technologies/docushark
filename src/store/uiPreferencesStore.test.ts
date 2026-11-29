@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { useUIPreferencesStore } from './uiPreferencesStore';
+import { DEFAULT_SPELLCHECK_MODE, resolveSpellcheck, useUIPreferencesStore } from './uiPreferencesStore';
 import { LAYOUT_PRESETS, resolvePanelState } from '../ui/layout/modes';
 
 const STORAGE_KEY = 'docushark-ui-preferences';
@@ -139,15 +139,62 @@ describe('uiPreferencesStore — glass chrome', () => {
 });
 
 describe('uiPreferencesStore — spellcheck mode', () => {
-  it('defaults to the custom (built-in) checker', () => {
-    expect(useUIPreferencesStore.getState().appearancePrefs.spellcheck).toBe('custom');
+  it("defaults to the browser's checker in the web app, as nobody's choice (DSK-92)", () => {
+    expect(DEFAULT_SPELLCHECK_MODE).toBe('system');
+    const prefs = useUIPreferencesStore.getState().appearancePrefs;
+    expect(prefs.spellcheck).toBe('system');
+    expect(prefs.spellcheckChosen).toBe(false);
   });
 
-  it('setSpellcheckMode switches the active checker', () => {
-    useUIPreferencesStore.getState().setSpellcheckMode('system');
-    expect(useUIPreferencesStore.getState().appearancePrefs.spellcheck).toBe('system');
+  it('setSpellcheckMode switches the active checker and records the choice', () => {
+    useUIPreferencesStore.getState().setSpellcheckMode('custom');
+    expect(useUIPreferencesStore.getState().appearancePrefs).toMatchObject({ spellcheck: 'custom', spellcheckChosen: true });
     useUIPreferencesStore.getState().setSpellcheckMode('off');
     expect(useUIPreferencesStore.getState().appearancePrefs.spellcheck).toBe('off');
+  });
+
+  /** Rehydrate from a stored current-version payload with these appearance prefs. */
+  async function hydrate(appearancePrefs: Record<string, unknown>) {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ state: { appearancePrefs }, version: 14 }));
+    await useUIPreferencesStore.persist.rehydrate();
+    const { spellcheck, spellcheckChosen } = useUIPreferencesStore.getState().appearancePrefs;
+    return { spellcheck, spellcheckChosen };
+  }
+
+  it('moves a stored Custom from before DSK-92 to the default: it was stored for everyone', async () => {
+    expect(await hydrate({ spellcheck: 'custom' })).toEqual({ spellcheck: 'system', spellcheckChosen: false });
+  });
+
+  it('keeps a stored System or Off from before DSK-92: only a choice could store them', async () => {
+    expect(await hydrate({ spellcheck: 'system' })).toEqual({ spellcheck: 'system', spellcheckChosen: true });
+    expect(await hydrate({ spellcheck: 'off' })).toEqual({ spellcheck: 'off', spellcheckChosen: true });
+  });
+
+  it('keeps a choice made since DSK-92, and follows the default while there is none', async () => {
+    expect(await hydrate({ spellcheck: 'custom', spellcheckChosen: true })).toEqual({
+      spellcheck: 'custom',
+      spellcheckChosen: true,
+    });
+    expect(await hydrate({ spellcheck: 'off', spellcheckChosen: false })).toEqual({
+      spellcheck: 'system',
+      spellcheckChosen: false,
+    });
+  });
+
+  it('a payload too old to have appearance prefs gets the default, not a choice', async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ state: { expandedSections: {} }, version: 3 }));
+    await useUIPreferencesStore.persist.rehydrate();
+    expect(useUIPreferencesStore.getState().appearancePrefs).toMatchObject({
+      spellcheck: 'system',
+      spellcheckChosen: false,
+    });
+  });
+
+  it('resolveSpellcheck ignores a value it does not know', () => {
+    expect(resolveSpellcheck({ spellcheck: 'bogus' as never, spellcheckChosen: true })).toEqual({
+      spellcheck: 'system',
+      spellcheckChosen: false,
+    });
   });
 });
 
@@ -327,7 +374,8 @@ describe('uiPreferencesStore — migration', () => {
       caretStyle: 'bar',
       smoothCaret: true,
       caretColor: null,
-      spellcheck: 'custom',
+      spellcheck: 'system',
+      spellcheckChosen: false,
       roundedTables: true,
       selectionBubble: true,
       glass: true,
@@ -361,7 +409,8 @@ describe('uiPreferencesStore — migration', () => {
       caretStyle: 'bar',
       smoothCaret: true,
       caretColor: null,
-      spellcheck: 'custom',
+      spellcheck: 'system',
+      spellcheckChosen: false,
       roundedTables: true,
       selectionBubble: true,
       glass: true,
@@ -392,7 +441,8 @@ describe('uiPreferencesStore — migration', () => {
       caretStyle: 'bar',
       smoothCaret: true,
       caretColor: null,
-      spellcheck: 'custom',
+      spellcheck: 'system',
+      spellcheckChosen: false,
       roundedTables: true,
       selectionBubble: true,
       glass: true,
@@ -507,7 +557,8 @@ describe('uiPreferencesStore — appearance slice', () => {
       caretStyle: 'bar',
       smoothCaret: true,
       caretColor: null,
-      spellcheck: 'custom',
+      spellcheck: 'system',
+      spellcheckChosen: false,
       roundedTables: true,
       selectionBubble: true,
       glass: true,

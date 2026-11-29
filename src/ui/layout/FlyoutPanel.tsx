@@ -17,6 +17,7 @@
  */
 
 import { ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { isEscapeForMenuAbove } from '../components/escapeLayers';
 import { X } from 'lucide-react';
 import { useSessionStore } from '../../store/sessionStore';
 import { useActivePanelState, useLayoutActions } from './useLayout';
@@ -156,6 +157,8 @@ export function FlyoutPanel({
 
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // A select's list open over the panel takes its own Escape (DSK-93).
+        if (isEscapeForMenuAbove(e, panelRef.current)) return;
         // Whatever else Escape does: if it clears the selection too, this still
         // meant the panel.
         onDismiss?.();

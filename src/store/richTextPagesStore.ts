@@ -58,6 +58,18 @@ interface RichTextPagesState {
   pageOrder: string[];
 }
 
+/** One page a duplicate adds (DSK-281). */
+export interface PageCopy {
+  /** A new page id; one already in the store is skipped, never overwritten. */
+  id: string;
+  name: string;
+  color?: string | undefined;
+  /** A page already in the store, or one earlier in the same call. */
+  parentId?: string | undefined;
+  /** A local document's copied text; '' in a shared document, whose copies take their text from the shared content. */
+  content: string;
+}
+
 /**
  * Actions for the rich text pages store.
  */
@@ -68,6 +80,11 @@ interface RichTextPagesActions {
    *  a single store transition, so collab peers see one page-list delta.
    *  `opts.parentId` makes it a subpage of that page (DSK-262). */
   createPage: (name?: string, color?: string, id?: string, opts?: { index?: number; parentId?: string }) => string;
+  /** Insert copies of pages at `index`, in order (DSK-281): new pages with the
+   *  text they're given, in one store transition, so collab peers see one
+   *  page-list delta. The text goes only to pages that don't exist yet, which
+   *  no editor is showing, so the store stays a projection (JP-198). */
+  insertPageCopies: (copies: PageCopy[], index: number) => void;
   /** Delete a page by ID */
   deletePage: (id: string) => void;
   /** Rename a page */
@@ -181,6 +198,37 @@ export const useRichTextPagesStore = create<RichTextPagesState & RichTextPagesAc
       });
 
       return pageId;
+    },
+
+    insertPageCopies: (copies: PageCopy[], index: number) => {
+      set((draft) => {
+        const now = Date.now();
+        const added: string[] = [];
+        for (const copy of copies) {
+          if (draft.pages[copy.id]) continue;
+          const page: RichTextPage = {
+            id: copy.id,
+            name: copy.name,
+            content: copy.content,
+            order: 0,
+            createdAt: now,
+            modifiedAt: now,
+          };
+          if (copy.color !== undefined) page.color = copy.color;
+          if (copy.parentId !== undefined && copy.parentId !== copy.id && draft.pages[copy.parentId]) {
+            page.parentId = copy.parentId;
+          }
+          draft.pages[copy.id] = page;
+          added.push(copy.id);
+        }
+        const at = Math.max(0, Math.min(index, draft.pageOrder.length));
+        draft.pageOrder.splice(at, 0, ...added);
+        draft.pageOrder.forEach((pid, i) => {
+          const p = draft.pages[pid];
+          if (p) p.order = i;
+        });
+        if (!draft.activePageId && added[0]) draft.activePageId = added[0];
+      });
     },
 
     deletePage: (id: string) => {

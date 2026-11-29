@@ -31,6 +31,8 @@ const h = vi.hoisted(() => ({
   isLocalDocument: vi.fn(() => false),
   getDocument: vi.fn(),
   registerRemote: vi.fn(),
+  pendingDocument: vi.fn((): unknown => undefined),
+  getTrashItem: vi.fn((): unknown => undefined),
 }));
 
 vi.mock('../storage/RelayDocumentCache', () => ({
@@ -44,7 +46,15 @@ vi.mock('../storage/RelayDocumentCache', () => ({
   },
 }));
 vi.mock('../collaboration/SyncStateManager', () => ({
-  getSyncStateManager: () => ({ hasPendingChanges: h.hasPendingChanges, discardPending: h.discardPending }),
+  getSyncStateManager: () => ({
+    hasPendingChanges: h.hasPendingChanges,
+    discardPending: h.discardPending,
+    pendingDocument: h.pendingDocument,
+  }),
+}));
+vi.mock('../storage/TrashStorage', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../storage/TrashStorage')>()),
+  getTrashItem: h.getTrashItem,
 }));
 vi.mock('./trashStore', () => ({
   useTrashStore: { getState: () => ({ trashStranded: h.trashStranded }) },
@@ -85,11 +95,18 @@ function forbidden(): RelayError {
   return new RelayError(403, `/api/docs/${DOC}`, 'ERR_VIEW_FORBIDDEN');
 }
 
+/** The relay's answer to a save for a deleted id, or one replaced by a restore (JP-375). */
+function gone(): RelayError {
+  return new RelayError(410, `/api/docs/${DOC}`, 'document was deleted; pass overrideTombstone=true to restore it');
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   h.hasPendingChanges.mockReturnValue(false);
   h.cacheGet.mockResolvedValue(null);
   h.isLocalDocument.mockReturnValue(false);
+  h.pendingDocument.mockReturnValue(undefined);
+  h.getTrashItem.mockReturnValue(undefined);
   // A provider that refuses this document, and an online-looking connection so
   // the load actually attempts the network rather than short-circuiting.
   useRelayDocumentStore.setState({
@@ -184,7 +201,31 @@ describe('a refused replay of a queued save (DSK-13)', () => {
 
   it('leaves any other failure to the queue’s retries', async () => {
     await handleReplayFailure(DOC, new RelayError(500, `/api/docs/${DOC}`, 'ERR_INTERNAL'));
+    await handleReplayFailure(DOC, new RelayError(503, `/api/docs/${DOC}`, 'unavailable'));
+    await handleReplayFailure(DOC, new RelayError(429, `/api/docs/${DOC}`, 'ERR_RATE_LIMIT'));
+    await handleReplayFailure(DOC, new RelayError(401, `/api/docs/${DOC}`, 'expired'));
+    await handleReplayFailure(DOC, new RelayError(507, `/api/docs/${DOC}`, 'storage full'));
     await handleReplayFailure(DOC, new Error('Network down'));
+    expect(h.trashStranded).not.toHaveBeenCalled();
+    expect(h.discardPending).not.toHaveBeenCalled();
+  });
+
+  it('treats a 410 the same way: the document was deleted, or replaced by a restored version (DSK-282)', async () => {
+    await handleReplayFailure(DOC, gone());
+    expect(h.trashStranded).toHaveBeenCalledWith(
+      expect.objectContaining({ id: DOC, name: 'Field notes' }),
+      expect.objectContaining({ relayId: expect.any(String) }),
+    );
+    expect(h.discardPending).toHaveBeenCalledWith(DOC);
+    expect(h.removeDocument).toHaveBeenCalledWith(DOC);
+    expect(h.notifyInfo).toHaveBeenCalledWith(
+      '“Field notes” was deleted, or replaced by a restored version. Your unsaved changes are in Trash, where you can restore them as a personal copy.',
+    );
+  });
+
+  it('leaves the open document to the collaboration layer on a 410 too', async () => {
+    usePersistenceStore.setState({ currentDocumentId: DOC });
+    await handleReplayFailure(DOC, gone());
     expect(h.trashStranded).not.toHaveBeenCalled();
     expect(h.discardPending).not.toHaveBeenCalled();
   });
@@ -207,5 +248,33 @@ describe('a refused replay of a queued save (DSK-13)', () => {
     const provider = app.slice(app.indexOf('syncManager.setProvider({'), app.indexOf('syncManager.initialize()'));
     expect(provider).toContain('saveToHost(');
     expect(provider).toContain('handleReplayFailure(doc.id, e)');
+  });
+});
+
+describe('queued saves left behind by a document that already went (DSK-282)', () => {
+  // Before DSK-282 a document deleted elsewhere went to Trash and left its
+  // queued saves behind, along with its offline copy gone: every reconnect
+  // replayed them into a 410. Only the queued body is left of their work.
+  const queued = { id: DOC, name: 'Field notes', pages: {}, pageOrder: [], modifiedAt: 300 };
+
+  beforeEach(() => {
+    usePersistenceStore.setState({ currentDocumentId: null });
+    h.cacheGet.mockResolvedValue(null);
+    h.pendingDocument.mockReturnValue(queued);
+  });
+
+  it('keeps the queued body in Trash when Trash has nothing as new, then drops the saves', async () => {
+    h.getTrashItem.mockReturnValue({ id: DOC, originalMetadata: { modifiedAt: 200 } });
+    await handleReplayFailure(DOC, gone());
+    expect(h.trashStranded).toHaveBeenCalledWith(queued, expect.objectContaining({ relayId: expect.any(String) }));
+    expect(h.discardPending).toHaveBeenCalledWith(DOC);
+  });
+
+  it('only drops the saves when Trash already holds a copy at least as new', async () => {
+    h.getTrashItem.mockReturnValue({ id: DOC, originalMetadata: { modifiedAt: 300 } });
+    await handleReplayFailure(DOC, gone());
+    expect(h.trashStranded).not.toHaveBeenCalled();
+    expect(h.notifyInfo).not.toHaveBeenCalled();
+    expect(h.discardPending).toHaveBeenCalledWith(DOC);
   });
 });
