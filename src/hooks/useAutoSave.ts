@@ -12,6 +12,7 @@ import { useDocumentStore } from '../store/documentStore';
 import { usePageStore } from '../store/pageStore';
 import { usePersistenceStore, AUTO_SAVE_DEBOUNCE } from '../store/persistenceStore';
 import { useRichTextStore } from '../store/richTextStore';
+import { useRichTextPagesStore } from '../store/richTextPagesStore';
 import { useDocumentSettingsStore } from '../store/documentSettingsStore';
 import {
   isAutoSaveSuppressed,
@@ -123,6 +124,18 @@ function install(debounceMs: number): void {
   useRichTextStore.subscribe((state, prevState) => {
     if (isAutoSaveSuppressed()) return;
     if (state.isDirty && !prevState.isDirty) {
+      usePersistenceStore.getState().markDirty();
+      scheduleDebouncedSave();
+    }
+  });
+
+  // The writing pages are part of the document too: adding, renaming,
+  // recolouring, reordering or deleting one saves it, as the diagram pages do
+  // above (DSK-280). Opening another page changes only `activePageId`, which
+  // isn't a change to the document.
+  useRichTextPagesStore.subscribe((state, prevState) => {
+    if (isAutoSaveSuppressed()) return;
+    if (state.pages !== prevState.pages || state.pageOrder !== prevState.pageOrder) {
       usePersistenceStore.getState().markDirty();
       scheduleDebouncedSave();
     }
