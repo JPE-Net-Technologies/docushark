@@ -77,10 +77,10 @@ describe('embedded', () => {
     const dataTransfer = () => ({ setData: vi.fn(), getData: vi.fn(), effectAllowed: '', dropEffect: '' });
     expect(useDocumentStore.getState().shapeOrder).toEqual(['grp', 'r3', 'r4']);
     fireEvent.dragStart(row('r3')!, { dataTransfer: dataTransfer() });
-    // jsdom has no DragEvent: the height goes on the event itself. The lower
-    // half of r4's row is a drop after it in the stacking order.
+    // jsdom has no DragEvent: the height goes on the event itself. The upper
+    // half of r4's row: above it, so in front of it (DSK-295).
     const over = createEvent.dragOver(r4, { dataTransfer: dataTransfer() });
-    Object.defineProperty(over, 'clientY', { value: 25 });
+    Object.defineProperty(over, 'clientY', { value: 5 });
     fireEvent(r4, over);
     fireEvent.drop(r4, { dataTransfer: dataTransfer() });
     expect(useDocumentStore.getState().shapeOrder).toEqual(['grp', 'r4', 'r3']);

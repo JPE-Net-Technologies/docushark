@@ -38,6 +38,13 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
+/** The rows as listed, top to bottom. */
+const listed = () =>
+  [...document.querySelectorAll('.layer-item-id')].map((el) => {
+    const id = useDocumentStore.getState().shapeOrder.find((sid) => sid.startsWith(el.textContent ?? '-'));
+    return id ?? el.textContent ?? '';
+  });
+
 function openPanel() {
   const view = render(<LayerPanel />);
   fireEvent.click(view.container.querySelector('.layer-panel-header')!);
@@ -59,11 +66,12 @@ describe('dragging several layers', () => {
     const { row } = openPanel();
 
     fireEvent.dragStart(row('r1'), { dataTransfer: dataTransfer() });
-    // The top quarter of r4's row: before it.
+    // The top quarter of r4's row: above it, so in front of it (DSK-295).
     dragOverAt(row('r4'), 5);
     fireEvent.drop(row('r4'), { dataTransfer: dataTransfer() });
 
-    expect(useDocumentStore.getState().shapeOrder).toEqual(['r3', 'r1', 'r2', 'r4']);
+    expect(useDocumentStore.getState().shapeOrder).toEqual(['r3', 'r4', 'r1', 'r2']);
+    expect(listed()).toEqual(['r2', 'r1', 'r4', 'r3']);
     expect(push).toHaveBeenCalledTimes(1);
     expect(push).toHaveBeenCalledWith('Move layers');
     push.mockRestore();
@@ -73,9 +81,11 @@ describe('dragging several layers', () => {
     act(() => useSessionStore.getState().select(['r2', 'r3']));
     const { row } = openPanel();
     fireEvent.dragStart(row('r1'), { dataTransfer: dataTransfer() });
+    // The lower half of r4's row: below it.
     dragOverAt(row('r4'), 25);
     fireEvent.drop(row('r4'), { dataTransfer: dataTransfer() });
-    expect(useDocumentStore.getState().shapeOrder).toEqual(['r2', 'r3', 'r4', 'r1']);
+    expect(useDocumentStore.getState().shapeOrder).toEqual(['r2', 'r3', 'r1', 'r4']);
+    expect(listed()).toEqual(['r4', 'r1', 'r3', 'r2']);
   });
 
   it('refuses a drop onto one of the dragged shapes', () => {
@@ -128,5 +138,77 @@ describe('auto-scroll while dragging', () => {
     const ended = scrollTop;
     await frames();
     expect(scrollTop).toBe(ended);
+  });
+});
+
+describe('where a drop lands (DSK-295)', () => {
+  it('moves a row down onto the next row’s lower half', () => {
+    const { row } = openPanel();
+    // Listed r4, r3, r2, r1: r4 to below r3.
+    fireEvent.dragStart(row('r4'), { dataTransfer: dataTransfer() });
+    dragOverAt(row('r3'), 25);
+    fireEvent.drop(row('r3'), { dataTransfer: dataTransfer() });
+    expect(listed()).toEqual(['r3', 'r4', 'r2', 'r1']);
+  });
+
+  it('moves a row to the top onto the first row’s upper half', () => {
+    const { row } = openPanel();
+    fireEvent.dragStart(row('r1'), { dataTransfer: dataTransfer() });
+    dragOverAt(row('r4'), 5);
+    fireEvent.drop(row('r4'), { dataTransfer: dataTransfer() });
+    expect(listed()).toEqual(['r1', 'r4', 'r3', 'r2']);
+  });
+
+  it('draws the line on the side the row lands', () => {
+    const { row } = openPanel();
+    fireEvent.dragStart(row('r1'), { dataTransfer: dataTransfer() });
+    dragOverAt(row('r3'), 5);
+    expect(row('r3').classList.contains('drop-above')).toBe(true);
+    dragOverAt(row('r3'), 25);
+    expect(row('r3').classList.contains('drop-below')).toBe(true);
+  });
+});
+
+describe('inside a group (DSK-295)', () => {
+  beforeEach(() => {
+    // r1 and r2 into a group, which takes r2's place: r3, r4 stay above it.
+    useDocumentStore.getState().groupShapes(['r1', 'r2'], 'grp');
+  });
+
+  /** Opens the panel with every group open. */
+  function openWithGroups() {
+    const view = openPanel();
+    for (const expand of view.list.querySelectorAll<HTMLElement>('.layer-item-expand-btn[title="Expand"]')) {
+      fireEvent.click(expand);
+    }
+    return view;
+  }
+
+  it('lists a group’s shapes front first, as the top level is', () => {
+    openWithGroups();
+    const children = [...document.querySelectorAll('.layer-group-children .layer-item-id')].map((el) => el.textContent);
+    // r2 is drawn over r1.
+    expect(children).toEqual(['r2', 'r1']);
+  });
+
+  it('brings a grouped shape to the front of its group, in one undo step', () => {
+    const push = vi.spyOn(useHistoryStore.getState(), 'push');
+    const { row } = openWithGroups();
+    fireEvent.click(row('r1').querySelector('[title="Bring to front"]')!);
+    const group = useDocumentStore.getState().shapes['grp'] as unknown as { childIds: string[] };
+    expect(group.childIds).toEqual(['r2', 'r1']);
+    expect(push).toHaveBeenCalledTimes(1);
+    push.mockClear();
+    // Already in front: no step recorded for nothing.
+    fireEvent.click(row('r1').querySelector('[title="Bring to front"]')!);
+    expect(push).not.toHaveBeenCalled();
+    push.mockRestore();
+  });
+
+  it('sends a grouped shape to the back of its group', () => {
+    const { row } = openWithGroups();
+    fireEvent.click(row('r2').querySelector('[title="Send to back"]')!);
+    const group = useDocumentStore.getState().shapes['grp'] as unknown as { childIds: string[] };
+    expect(group.childIds).toEqual(['r2', 'r1']);
   });
 });

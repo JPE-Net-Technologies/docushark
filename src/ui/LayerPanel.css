@@ -145,13 +145,13 @@
   opacity: 0.5;
 }
 
-/* Drop indicator - before target */
-.layer-item.drop-before {
+/* Drop indicator - above the target row */
+.layer-item.drop-above {
   box-shadow: inset 0 3px 0 0 var(--color-primary, var(--color-primary));
 }
 
-/* Drop indicator - after target */
-.layer-item.drop-after {
+/* Drop indicator - below the target row */
+.layer-item.drop-below {
   box-shadow: inset 0 -3px 0 0 var(--color-primary, var(--color-primary));
 }
 
