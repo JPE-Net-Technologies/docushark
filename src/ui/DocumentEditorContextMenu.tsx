@@ -70,6 +70,7 @@ import {
   FileText,
   Hash,
   BookPlus,
+  SpellCheck,
   ExternalLink,
   Link,
   Unlink,
@@ -102,6 +103,11 @@ export interface DocumentEditorContextMenuProps {
   editor: Editor | null;
   /** The misspelled word that was right-clicked: its fixes head the menu. */
   misspelling?: { word: string; range: { from: number; to: number } } | undefined;
+  /**
+   * With System spellcheck, a word was right-clicked: the menu's head says the
+   * browser's own suggestions are a Shift+right-click away (DSK-92).
+   */
+  browserSpelling?: boolean | undefined;
   /** The link that was right-clicked: its href, and a position inside it. */
   link?: { href: string; pos: number } | undefined;
   /** Opens the link dialog on the (already selected) link. */
@@ -128,6 +134,7 @@ export function DocumentEditorContextMenu({
   onClose,
   editor,
   misspelling,
+  browserSpelling,
   link,
   onEditLink,
   onOpenLink,
@@ -400,6 +407,19 @@ export function DocumentEditorContextMenu({
             >
               <span className="doc-editor-context-menu-icon"><Icon icon={BookPlus} /></span>
               <span className="doc-editor-context-menu-label">Add to dictionary</span>
+            </div>
+            <div className="doc-editor-context-menu-divider" />
+          </>
+        )}
+
+        {/* System spellcheck (DSK-92): the browser underlines, and only its own
+            menu holds the suggestions. */}
+        {browserSpelling && (
+          <>
+            <div className="doc-editor-context-menu-item disabled">
+              <span className="doc-editor-context-menu-icon"><Icon icon={SpellCheck} /></span>
+              <span className="doc-editor-context-menu-label">Browser spelling suggestions</span>
+              <span className="doc-editor-context-menu-shortcut">Shift+right-click</span>
             </div>
             <div className="doc-editor-context-menu-divider" />
           </>
