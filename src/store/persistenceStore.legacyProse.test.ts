@@ -70,6 +70,16 @@ describe('loading a doc with a fossilized legacy richTextContent', () => {
     expect(JSON.stringify(live.content)).not.toContain('Hello');
   });
 
+  it("keeps the fossil's dictionary, without its prose (DSK-92)", () => {
+    const doc = fossilDoc();
+    doc.richTextContent = { ...doc.richTextContent!, customDictionary: ['Tiptap'] };
+    saveDocumentToStorage(doc);
+    expect(usePersistenceStore.getState().loadDocument(doc.id)).toBe(true);
+    const live = useRichTextStore.getState().getContent();
+    expect(live.customDictionary).toEqual(['Tiptap']);
+    expect(JSON.stringify(live.content)).not.toContain('Hello');
+  });
+
   it('still loads legacy-only documents through richTextContent', () => {
     const doc = fossilDoc();
     delete doc.richTextPages;

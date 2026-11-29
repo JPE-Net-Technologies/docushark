@@ -16,7 +16,7 @@ import {
 } from '../types/Document';
 import { validateDocumentJSON } from '../types/DocumentValidation';
 import { normalizeTags, tagsEqual } from '../types/DocumentTags';
-import { isRichTextEmpty } from '../types/RichText';
+import { createEmptyRichTextContent, isRichTextEmpty } from '../types/RichText';
 import { migrateDocument, DocumentVersionError } from '../migrations/documentMigrations';
 import { usePageStore, PageStoreSnapshot } from './pageStore';
 import { useNotificationStore } from './notificationStore';
@@ -760,7 +760,18 @@ function loadDocumentToPageStore(input: DiagramDocument): void {
     // store from it makes the editor open on first-save-era prose (JP-428).
     // Legacy-only documents (pre-multi-page) still load through it.
     const hasProsePages = (doc.richTextPages?.pageOrder.length ?? 0) > 0;
-    useRichTextStore.getState().loadContent(hasProsePages ? undefined : doc.richTextContent);
+    // The fossil's dictionary is still the document's own words (DSK-92):
+    // keep that list, never its prose, so they count while it's open.
+    const fossilWords = doc.richTextContent?.customDictionary;
+    useRichTextStore
+      .getState()
+      .loadContent(
+        hasProsePages
+          ? fossilWords?.length
+            ? { ...createEmptyRichTextContent(), customDictionary: fossilWords }
+            : undefined
+          : doc.richTextContent,
+      );
 
     // Load rich text pages (or initialize with default if not present)
     if (doc.richTextPages) {

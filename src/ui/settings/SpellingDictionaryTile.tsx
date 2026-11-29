@@ -62,7 +62,7 @@ export function SpellingDictionaryTile() {
           spellCheck={false}
           enterKeyHint="done"
         />
-        <button type="submit" className="storage-btn spelling-dictionary-add" disabled={!draft.trim()}>
+        <button type="submit" className="spelling-dictionary-add" disabled={!draft.trim()}>
           Add
         </button>
       </form>
