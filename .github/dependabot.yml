@@ -1,0 +1,53 @@
+# Security updates only. GitHub opens a pull request when a published
+# advisory affects a dependency; routine version bumps stay off
+# (open-pull-requests-limit: 0) because versions here are pinned and changed
+# on purpose. Each area's fixes come as one grouped pull request, and nothing
+# merges itself: every update takes the usual path (CI, review, staging, then
+# production).
+version: 2
+updates:
+  - package-ecosystem: "bun"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      editor-security:
+        applies-to: security-updates
+        patterns: ["*"]
+  - package-ecosystem: "bun"
+    directory: "/docs-site"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      docs-site-security:
+        applies-to: security-updates
+        patterns: ["*"]
+  - package-ecosystem: "cargo"
+    directory: "/relay"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      relay-security:
+        applies-to: security-updates
+        patterns: ["*"]
+  - package-ecosystem: "cargo"
+    directory: "/src-tauri"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      desktop-security:
+        applies-to: security-updates
+        patterns: ["*"]
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
