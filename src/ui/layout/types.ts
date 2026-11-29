@@ -84,6 +84,14 @@ export interface LayoutState {
    * migration.
    */
   readingWidth: ReadingWidth;
+  /**
+   * The Pages sidebar (the `navigator` panel) moved to the left (DSK-263).
+   * Every visibility toggle stored a whole copy of the panel's state, so the
+   * old default dock, `right`, sits in the override of anyone who ever turned
+   * the sidebar on. Hydration moves that dock to the left once and sets this,
+   * so a dock chosen afterwards is kept. Additive: absent means not yet moved.
+   */
+  pagesSidebarMovedLeft?: boolean;
 }
 
 /**

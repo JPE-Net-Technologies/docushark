@@ -587,3 +587,37 @@ describe('uiPreferencesStore — overrides preserve preset visibility (JP-410)',
     expect(resolved.visible).toBe(true);
   });
 });
+
+describe('the Pages sidebar moves to the left (DSK-263)', () => {
+  const merge = (persisted: unknown) =>
+    useUIPreferencesStore.persist.getOptions().merge!(persisted, useUIPreferencesStore.getState());
+  const stored = (navigator: object, extra: object = {}) => ({
+    layout: {
+      defaultMode: 'power',
+      customChrome: false,
+      readingWidth: 'normal',
+      modeOverrides: { relaxed: { navigator }, designer: {}, technician: {}, power: { navigator } },
+      ...extra,
+    },
+  });
+
+  it('moves a dock stored while the default was the right, in every layout, once', () => {
+    const state = merge(stored({ dock: 'right', visible: true, order: 2, width: 300 }));
+    expect(state.layout.modeOverrides.relaxed.navigator).toEqual({ dock: 'left', visible: true, order: 2, width: 300 });
+    expect(state.layout.modeOverrides.power.navigator?.dock).toBe('left');
+    expect(state.layout.pagesSidebarMovedLeft).toBe(true);
+    // The layout it was saved in is kept.
+    expect(state.layout.defaultMode).toBe('power');
+  });
+
+  it('keeps a dock chosen after the move', () => {
+    const state = merge(stored({ dock: 'right', visible: true, order: 2 }, { pagesSidebarMovedLeft: true }));
+    expect(state.layout.modeOverrides.relaxed.navigator?.dock).toBe('right');
+  });
+
+  it('puts the sidebar on the left for someone who never moved it', () => {
+    const state = merge(undefined);
+    expect(resolvePanelState('relaxed', 'navigator', state.layout.modeOverrides.relaxed.navigator).dock).toBe('left');
+    expect(LAYOUT_PRESETS.technician.navigator.dock).toBe('left');
+  });
+});

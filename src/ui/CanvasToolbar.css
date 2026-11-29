@@ -31,18 +31,6 @@
   white-space: nowrap;
 }
 
-/* Page-tabs group fills the remaining width on a single row, and wraps to its
- * own row in a narrow pane instead of squeezing the tool groups. */
-.canvas-toolbar-pages {
-  flex: 1 1 200px;
-  min-width: 120px;
-}
-
-/* Keep the page tabs from monopolizing a wrapped row's width. */
-.canvas-toolbar .inline-page-tabs {
-  min-width: 120px;
-}
-
 /* lucide icons inherit currentColor — carry the tool-button colour states here
  * since the old emoji span (.tool-button-icon) is gone. */
 .canvas-toolbar .tool-button {

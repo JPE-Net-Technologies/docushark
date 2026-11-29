@@ -18,7 +18,7 @@ A layout decides how much tooling surrounds your work. The four are levels, not 
 | **Technician** | Writing and canvas side by side; Properties flies out when you need it. |
 | **Power** | Everything on screen at once, at the tightest spacing. |
 
-**Switch** with the layout button at the top (it shows a preview of each), with `Ctrl+Shift+1` to `4`, or with **Switch to … layout** in the command palette. The same menu's **Panels** section shows or hides the **Document**, **Properties**, **Layers** and **Navigator** panels, which is the quickest way to bring back a panel you've hidden; the Navigator starts hidden in every layout.
+**Switch** with the layout button at the top (it shows a preview of each), with `Ctrl+Shift+1` to `4`, or with **Switch to … layout** in the command palette. The same menu's **Panels** section shows or hides the **Document**, **Properties**, **Layers** and **Pages** panels, which is the quickest way to bring back a panel you've hidden. **Pages** starts hidden in every layout, because the page strip shows the pages; turned on, it takes the strip's place on a wide window (see [Organize](./organize#pages)).
 
 **Write · Split · Canvas** at the top of Relaxed changes what fills the window: your writing alone, writing and canvas side by side, or the canvas. `Ctrl+Shift+\` cycles them. In a narrow window, Split shows one at a time.
 

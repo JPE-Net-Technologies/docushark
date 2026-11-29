@@ -1,7 +1,8 @@
 /**
  * CanvasToolbar — the canvas-editing toolbar, rendered inside the canvas region
  * (not the app-wide top bar). Holds the drawing tools, shape/custom pickers,
- * file import, rebuild-connectors, undo/redo, and the canvas page tabs.
+ * file import, rebuild-connectors and undo/redo. The diagram pages' tabs are in
+ * the page strip under the top bar (DSK-263).
  *
  * Living inside the canvas region means it hides with the canvas in Relaxed
  * `write` focus (no app-wide leak) and `flex-wrap`s downward in the narrow
@@ -31,8 +32,6 @@ import { createIconShapeAtCenter } from '../engine/CommandRegistry';
 import { ShapePicker } from './ShapePicker';
 import { IconPicker } from './IconPicker';
 import { FileImportButton } from './FileImportButton';
-import { InlinePageTabs } from './InlinePageTabs';
-import { usePageBar } from './mobile/usePageBar';
 import { ConnectorStyleMenu } from './ConnectorStyleMenu';
 import type { ImportContext } from '../services/FileImportService';
 import { ICON } from './icons';
@@ -110,8 +109,6 @@ export function CanvasToolbar({ onRebuildConnectors, getImportContext }: CanvasT
   // (drawing, shapes, insert, history) entirely and show a "View only" marker.
   // The relay drops a viewer's writes regardless; this removes the dead UI.
   const isReadOnly = useActiveDocReadOnly();
-  // On a phone the page bar stands in for the diagram tabs (DSK-261).
-  const pageBar = usePageBar();
 
   // Subscribe to history state for undo/redo button updates
   const pageHistory = useHistoryStore((state) => state.pageHistory);
@@ -151,11 +148,6 @@ export function CanvasToolbar({ onRebuildConnectors, getImportContext }: CanvasT
             View only
           </span>
         </ToolbarGroup>
-        {!pageBar && (
-          <ToolbarGroup label="Pages" className="canvas-toolbar-pages">
-            <InlinePageTabs />
-          </ToolbarGroup>
-        )}
       </div>
     );
   }
@@ -235,13 +227,6 @@ export function CanvasToolbar({ onRebuildConnectors, getImportContext }: CanvasT
           <Redo2 size={ICON.size} strokeWidth={ICON.strokeWidth} />
         </button>
       </ToolbarGroup>
-
-      {/* On a phone the page bar stands in for the diagram tabs (DSK-261). */}
-      {!pageBar && (
-        <ToolbarGroup label="Pages" className="canvas-toolbar-pages">
-          <InlinePageTabs />
-        </ToolbarGroup>
-      )}
     </div>
   );
 }

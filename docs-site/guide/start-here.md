@@ -41,15 +41,15 @@ Across the top of the window, from left to right:
 | **?** | These docs. |
 | **Settings** | Everything you can adjust. See [Make it yours](./make-it-yours). |
 
-Above your writing are its page tabs and the **ribbon**: **Home** for formatting and **Insert** for tables, images and other blocks. Above the canvas are the canvas's page tabs and its tool row: Select, Pan, Rectangle, Ellipse, Line, Connector, Text, shape libraries, icons and files. Zoom controls and a minimap sit at the canvas's bottom right.
+Under the top bar, the **page strip** has a tab for every page: your writing pages, then your diagrams. Above your writing is the **ribbon**: **Home** for formatting and **Insert** for tables, images and other blocks. Above the canvas is its tool row: Select, Pan, Rectangle, Ellipse, Line, Connector, Text, shape libraries, icons and files. Zoom controls and a minimap sit at the canvas's bottom right.
 
-Three panels open from the layout button: **Properties** shows everything about what you've selected, **Layers** lists the shapes in stacking order, and **Navigator** lists every page. At the bottom of the window, the status bar counts words while you write (click the count for document statistics) and shapes while you draw.
+Three panels open from the layout button: **Properties** shows everything about what you've selected, **Layers** lists the shapes in stacking order, and **Pages** lists every page down the side. At the bottom of the window, the status bar counts words while you write (click the count for document statistics) and shapes while you draw.
 
 `Ctrl+K` (`Cmd+K` on a Mac) opens the **command palette**: every action by name, including the ones without a button.
 
 ## How it fits together {#how-it-fits-together}
 
-**Documents and pages.** A document is what you open, name and share. It's made of pages of two kinds, **writing pages** and **diagrams**, and each kind has its own tabs. A new document starts with one of each. Treat pages as the sections of one piece of work, such as "Overview", "Data model" and "API flow", so one document holds the whole thing. See [Organize](./organize#pages).
+**Documents and pages.** A document is what you open, name and share. It's made of pages of two kinds, **writing pages** and **diagrams**, each with its tab in the page strip. A new document starts with one of each. Treat pages as the sections of one piece of work, such as "Overview", "Data model" and "API flow", so one document holds the whole thing. See [Organize](./organize#pages).
 
 **Writing and drawing side by side.** Write, Split and Canvas change what you see, never the document. The **layout** decides how much tooling surrounds it:
 

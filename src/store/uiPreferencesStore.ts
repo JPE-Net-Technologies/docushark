@@ -392,6 +392,28 @@ const initialState: UIPreferencesState = {
  * Merge a single panel override into a layout's existing overrides without
  * dropping fields the caller didn't touch.
  */
+/**
+ * Move the Pages sidebar's stored dock to the left, once (DSK-263).
+ *
+ * The sidebar (the `navigator` panel) now docks on the left by default. An
+ * override written while the default was `right` carries `dock: 'right'`
+ * whether or not anyone chose it, because `mergePanelOverride` stores the
+ * whole state, so this moves it once and records that it has; a dock chosen
+ * after that is left alone. No version bump: a rollback keeps the overrides
+ * and only reads the dock from its own preset.
+ */
+export function movePagesSidebarLeft(layout: LayoutState): LayoutState {
+  if (layout.pagesSidebarMovedLeft) return layout;
+  const modeOverrides = { ...layout.modeOverrides };
+  for (const mode of LAYOUT_MODES) {
+    const navigator = modeOverrides[mode]?.navigator;
+    if (navigator?.dock === 'right') {
+      modeOverrides[mode] = { ...modeOverrides[mode], navigator: { ...navigator, dock: 'left' } };
+    }
+  }
+  return { ...layout, modeOverrides, pagesSidebarMovedLeft: true };
+}
+
 function mergePanelOverride(
   current: LayoutState['modeOverrides'],
   mode: LayoutMode,
@@ -878,14 +900,14 @@ export const useUIPreferencesStore = create<UIPreferencesState & UIPreferencesAc
         // Hand-rolled merge so partial persisted state (e.g. missing layout
         // sub-fields after a future migration) doesn't crash hydration.
         const p = (persisted ?? {}) as Partial<UIPreferencesState>;
-        const layout: LayoutState = {
+        const layout: LayoutState = movePagesSidebarLeft({
           ...initialLayoutState,
           ...(p.layout ?? {}),
           modeOverrides: {
             ...EMPTY_MODE_OVERRIDES,
             ...(p.layout?.modeOverrides ?? {}),
           },
-        };
+        });
         const persistedAp = (p.appearancePrefs ?? {}) as Partial<AppearancePrefs>;
         const appearancePrefs: AppearancePrefs = {
           ...initialAppearancePrefs,

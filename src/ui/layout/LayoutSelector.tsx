@@ -7,10 +7,10 @@
  * Two sections:
  *  - **Layout** — the four presets, with thumbnails and shortcuts.
  *  - **Panels** — per-panel show/hide for the active layout. This is the only
- *    always-visible affordance for bringing a hidden panel back. The Navigator
- *    in particular ships `visible: false` in every preset, so without this row
- *    it is reachable only from Settings or the command palette — a panel you
- *    cannot find is a panel that does not exist.
+ *    always-visible affordance for bringing a hidden panel back. The Pages
+ *    sidebar ships `visible: false` in every preset (the page strip shows the
+ *    pages instead), so without this row it would be reachable only from the
+ *    strip's sidebar button, Settings or the command palette.
  *
  * The footer hosts a "Customize layout…" link into Settings. The custom-chrome
  * opt-in lives in Settings → Appearance → Window (gated to the desktop shell),
@@ -42,7 +42,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { commandShortcut } from '../../engine/CommandRegistry';
 import { createPortal } from 'react-dom';
-import { PanelsTopLeft, Settings2, SlidersHorizontal, Layers, Compass, FileText } from 'lucide-react';
+import { PanelsTopLeft, Settings2, SlidersHorizontal, Layers, Files, FileText } from 'lucide-react';
 import { Icon } from '../icons';
 import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
 import { LAYOUT_DESCRIPTIONS, LAYOUT_LABELS, propertiesDockedVisible, resolvePanelState } from './modes';
@@ -60,7 +60,8 @@ const PANEL_LABELS: Record<PanelId, string> = {
   document: 'Document',
   properties: 'Properties',
   layers: 'Layers',
-  navigator: 'Navigator',
+  // The panel's id stays `navigator`: it keys the stored layout overrides (DSK-263).
+  navigator: 'Pages',
 };
 
 /** One glyph per panel, so the panel tiles are icon-first like every other tile. */
@@ -68,7 +69,7 @@ const PANEL_ICONS = {
   document: FileText,
   properties: SlidersHorizontal,
   layers: Layers,
-  navigator: Compass,
+  navigator: Files,
 } as const;
 
 /** Matches the tab strip's overflow menu — long enough to cross the gap

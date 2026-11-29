@@ -26,9 +26,9 @@
  * ## Where the picker opens
  *
  * The command dispatches an event rather than calling the picker directly: the
- * picker is owned by `RichTextTabBar`'s local state, and a command must be
- * runnable from the palette, where there is no such component in scope. Same
- * bridge the PDF and version-history commands use.
+ * picker is owned by `MirrorDialogsHost`, mounted once in App, and a command
+ * must be runnable from the palette, where that component is not in scope.
+ * Same bridge the PDF and version-history commands use.
  */
 
 import {
@@ -59,6 +59,20 @@ export interface OpenMirrorPickerDetail {
 export function openMirrorPicker(provider: string): void {
   window.dispatchEvent(
     new CustomEvent<OpenMirrorPickerDetail>(OPEN_MIRROR_PICKER, { detail: { provider } }),
+  );
+}
+
+/** Event the editor listens for to open the subpages dialog for a mirrored page. */
+export const OPEN_INGEST_SUBPAGES = 'docushark:open-ingest-subpages';
+
+export interface OpenIngestSubpagesDetail {
+  pageId: string;
+}
+
+/** Ask the editor to open "Add subpages…" for a mirrored writing page (JP-475). */
+export function openIngestSubpages(pageId: string): void {
+  window.dispatchEvent(
+    new CustomEvent<OpenIngestSubpagesDetail>(OPEN_INGEST_SUBPAGES, { detail: { pageId } }),
   );
 }
 

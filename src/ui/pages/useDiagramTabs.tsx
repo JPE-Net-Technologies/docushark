@@ -1,0 +1,255 @@
+/**
+ * The diagram pages' tabs in the page strip (DSK-263; before that, a row in
+ * the canvas toolbar), after the writing pages and a divider.
+ *
+ * Click opens a diagram, in the canvas ({@link openPage}). A page's menu opens
+ * from the ⋯ on its tab, a right-click, press and hold on touch, or Shift+F10
+ * on a focused tab; F2 or a double-click renames; Delete can be undone for ten
+ * seconds (DSK-260). Diagrams are reordered in the Pages sidebar or with
+ * Move to…, since they print as one block.
+ */
+
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { MoreHorizontal, Shapes } from 'lucide-react';
+import { Icon } from '../icons';
+import type { PageTabProps, PageTabStripItem } from '../components/PageTabStrip';
+import { usePageStore } from '../../store/pageStore';
+import { useActiveDocReadOnly } from '../../store/documentRegistry';
+import { canDeletePage, requestPageDelete, usePendingDeleteIds } from '../../store/pendingPageDeleteStore';
+import { useBreakpoint } from '../layout/useBreakpoint';
+import { useMobileAdaptation } from '../layout/useMobileAdaptation';
+import { pageLabel } from './pageLabel';
+import { factsLine, pageFacts } from './pageFacts';
+import { PageMenu, pageMenuEntries, type PageMenuAnchor } from './PageMenu';
+import { usePageHoverCard } from './PageHoverCard';
+import { useLongPress } from './useLongPress';
+import { isMenuKey, menuAnchorBelow, menuAnchorFor } from './menuAnchor';
+import { openPage } from './openPage';
+import { parseTabKey, tabKey } from './tabKey';
+import type { TabPart } from './useWritingTabs';
+
+/** Kind glyph distinguishing a diagram from a writing page. */
+const canvasKindIcon = <Icon icon={Shapes} size={13} className="page-tab-kind-icon" />;
+
+/** The diagram part of the strip. `lit` is the diagram on screen, if the canvas is. */
+export function useDiagramTabs(lit: string | null): TabPart {
+  const pages = usePageStore((state) => state.pages);
+  const pageOrder = usePageStore((state) => state.pageOrder);
+  const renamePage = usePageStore((state) => state.renamePage);
+  const duplicatePage = usePageStore((state) => state.duplicatePage);
+  const readOnly = useActiveDocReadOnly();
+  const hidden = usePendingDeleteIds();
+  const { isTouch } = useBreakpoint();
+  const { mobileActive } = useMobileAdaptation();
+
+  const [menu, setMenu] = useState<PageMenuAnchor | null>(null);
+  const [editingPageId, setEditingPageId] = useState<string | null>(null);
+  const [editValue, setEditValue] = useState('');
+  const editInputRef = useRef<HTMLInputElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  // Where focus goes when a rename asked for from elsewhere (F2 on the canvas) ends by key.
+  const renameReturnRef = useRef<HTMLElement | null>(null);
+
+  const labelOf = useCallback((pageId: string) => pageLabel('canvas', pages[pageId]?.name ?? ''), [pages]);
+
+  const card = usePageHoverCard((key) => {
+    const { id } = parseTabKey(key);
+    return pages[id] ? { title: labelOf(id), facts: pageFacts('canvas', id) } : null;
+  });
+  const openMenu = useCallback(
+    (anchor: PageMenuAnchor) => {
+      if (readOnly) return;
+      card.hide();
+      setMenu(anchor);
+    },
+    [readOnly, card],
+  );
+  const longPress = useLongPress((point, target) => {
+    const pageId = target.dataset['pageId'];
+    if (pageId) openMenu({ pageId, ...point });
+  });
+
+  // A page gone from under its open menu (deleted elsewhere) closes the menu.
+  useEffect(() => {
+    if (menu && !pages[menu.pageId]) setMenu(null);
+  }, [menu, pages]);
+
+  const handleTabClick = useCallback(
+    (pageId: string) => {
+      if (editingPageId) return;
+      openPage('canvas', pageId);
+    },
+    [editingPageId],
+  );
+
+  const startRename = useCallback(
+    (pageId: string, returnTo: HTMLElement | null = null): boolean => {
+      if (readOnly || !pages[pageId]) return false;
+      renameReturnRef.current = returnTo;
+      setEditingPageId(pageId);
+      setEditValue(labelOf(pageId));
+      return true;
+    },
+    [readOnly, pages, labelOf],
+  );
+
+  const endRename = useCallback(() => {
+    setEditingPageId(null);
+    setEditValue('');
+    renameReturnRef.current = null;
+  }, []);
+
+  const commitRename = useCallback(() => {
+    const value = editValue.trim();
+    // Unchanged text leaves a default name as it is.
+    if (editingPageId && value && value !== labelOf(editingPageId)) renamePage(editingPageId, value);
+    endRename();
+  }, [editingPageId, editValue, labelOf, renamePage, endRename]);
+
+  const handleEditKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (e.key !== 'Enter' && e.key !== 'Escape') return;
+      // Back to where the rename started once the field has gone.
+      returnFocusRef.current = renameReturnRef.current ?? e.currentTarget.closest<HTMLElement>('[role="tab"]');
+      if (e.key === 'Enter') commitRename();
+      else endRename();
+    },
+    [commitRename, endRename],
+  );
+
+  // Focus the field when renaming starts, and the tab again when it ends by key.
+  useEffect(() => {
+    if (editingPageId && editInputRef.current) {
+      editInputRef.current.focus();
+      editInputRef.current.select();
+    } else if (!editingPageId && returnFocusRef.current) {
+      returnFocusRef.current.focus();
+      returnFocusRef.current = null;
+    }
+  }, [editingPageId]);
+
+  const items: PageTabStripItem[] = pageOrder.flatMap((pageId) =>
+    pages[pageId] && !hidden.has(pageId)
+      ? [{ id: tabKey('canvas', pageId), label: labelOf(pageId), icon: canvasKindIcon }]
+      : [],
+  );
+
+  const menuPageId = menu && pages[menu.pageId] ? menu.pageId : null;
+  const menuFacts = menuPageId ? factsLine(pageFacts('canvas', menuPageId)) : undefined;
+  const menuEntries = menuPageId
+    ? pageMenuEntries({
+        heading: isTouch && !mobileActive ? menuFacts : undefined,
+        onRename: () => startRename(menuPageId),
+        onDuplicate: () => {
+          const copyId = duplicatePage(menuPageId);
+          if (copyId) openPage('canvas', copyId);
+        },
+        onDelete: () => requestPageDelete('canvas', menuPageId, labelOf(menuPageId)),
+        canDelete: canDeletePage('canvas', menuPageId),
+      })
+    : [];
+
+  const renderTab = (item: PageTabStripItem, tab: PageTabProps): ReactNode => {
+    const { id: pageId } = parseTabKey(item.id);
+    const isEditing = pageId === editingPageId;
+    const isLit = pageId === lit;
+    const hover = card.bind(item.id);
+    return (
+      <button
+        key={item.id}
+        type="button"
+        data-tab-key={item.id}
+        data-page-id={pageId}
+        // The strip is a tablist; its tabs say so, and which are shown (DSK-194).
+        role="tab"
+        // The tab's name is its label alone, not the ⋯ inside it too.
+        aria-label={item.label}
+        aria-selected={isLit}
+        aria-haspopup="menu"
+        tabIndex={tab.tabIndex}
+        className={`page-tab page-tab--diagram${isLit ? ' active' : ''}`}
+        onClick={() => handleTabClick(pageId)}
+        onDoubleClick={() => startRename(pageId)}
+        onContextMenu={(e) => {
+          if (readOnly) return;
+          e.preventDefault();
+          openMenu(menuAnchorFor(e, pageId));
+        }}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === 'F2') {
+            e.preventDefault();
+            // This tab's page, not the open one: the window's F2 must not run too.
+            e.stopPropagation();
+            startRename(pageId);
+          } else if (isMenuKey(e) && !readOnly) {
+            // Opened here rather than left to the browser, which raises
+            // no contextmenu for these keys on a Mac; preventDefault
+            // stops a second one where it would.
+            e.preventDefault();
+            openMenu(menuAnchorBelow(e.currentTarget, pageId));
+          }
+        }}
+        onPointerEnter={hover.onPointerEnter}
+        onPointerLeave={hover.onPointerLeave}
+        onPointerDown={(e) => {
+          hover.onPointerDown();
+          longPress.onPointerDown(e);
+        }}
+        onPointerMove={longPress.onPointerMove}
+        onPointerUp={longPress.onPointerUp}
+        onPointerCancel={longPress.onPointerCancel}
+        onClickCapture={longPress.onClickCapture}
+      >
+        {canvasKindIcon}
+        {isEditing ? (
+          <input
+            ref={editInputRef}
+            type="text"
+            className="page-tab-edit-input"
+            value={editValue}
+            aria-label="Page name"
+            onChange={(e) => setEditValue(e.target.value)}
+            onBlur={commitRename}
+            onKeyDown={handleEditKeyDown}
+            onClick={(e) => e.stopPropagation()}
+          />
+        ) : (
+          <span className="page-tab-name">{item.label}</span>
+        )}
+        {!isEditing && !readOnly && (
+          <span
+            role="button"
+            tabIndex={-1}
+            className="page-tab-menu-btn"
+            aria-label={`${item.label}: page menu`}
+            aria-expanded={menu?.pageId === pageId}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              const r = e.currentTarget.getBoundingClientRect();
+              openMenu({ pageId, x: r.left, y: r.bottom + 4 });
+            }}
+          >
+            <Icon icon={MoreHorizontal} size={14} />
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  const overlays = (
+    <>
+      <PageMenu
+        anchor={menuPageId ? menu : null}
+        entries={menuEntries}
+        title={menuPageId ? labelOf(menuPageId) : ''}
+        subtitle={menuFacts}
+        onClose={() => setMenu(null)}
+      />
+      {card.element}
+    </>
+  );
+
+  return { items, renderTab, overlays, startRename };
+}

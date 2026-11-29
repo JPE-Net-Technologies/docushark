@@ -38,6 +38,7 @@ import {
   Network,
   PanelLeft,
   PanelsTopLeft,
+  PencilLine,
   Percent,
   Redo2,
   Save,
@@ -88,7 +89,7 @@ import { zoomTo100, zoomToFit } from './canvasZoom';
 import { LAYOUT_LABELS, LAYOUT_PRESETS } from '../ui/layout/modes';
 import { LAYOUT_MODES, type LayoutMode } from '../ui/layout/types';
 import { parseCombo, eventMatchesAny, formatCombo, type KeyScope } from './keybindings';
-import { navigateActivePage } from './pageNavigation';
+import { canRenameCurrentPage, navigateActivePage, renameCurrentPage } from './pageNavigation';
 import { cycleFocusRegion, focusRegion, isRegionShown } from '../ui/layout/focusRegions';
 
 /**
@@ -383,20 +384,30 @@ function buildCommands(): Command[] {
       },
     },
 
-    // --- Page navigation (JP-357) --- steps the focused surface's pages (prose
-    // when the editor is focused, canvas otherwise). Literal Ctrl (not Mod):
-    // Ctrl+Tab is the cross-platform tab-cycle even on macOS. whileTyping so it
-    // works while the prose editor is focused. The keys are browser-reserved in
-    // the web PWA (work in desktop); the palette entries are the web path.
+    // --- Page navigation (JP-357, DSK-263) --- steps through every page in
+    // print order (writing, then diagrams) from the current one, and opens it
+    // in the view it needs. Alt+PgDn/PgUp work in a browser too; Ctrl+PgDn and
+    // Ctrl+Tab (literal Ctrl, the cross-platform tab cycle even on macOS) only
+    // reach the desktop app, since a browser keeps them for its own tabs.
+    // whileTyping so they work while the prose editor is focused.
     {
       id: 'page.next', icon: ChevronRight, label: 'Next page', category: 'Navigation',
-      keys: 'Ctrl+PageDown | Ctrl+Tab', scope: 'global', whileTyping: true,
+      keys: 'Alt+PageDown | Ctrl+PageDown | Ctrl+Tab', scope: 'global', whileTyping: true,
       execute: () => navigateActivePage('next'),
     },
     {
       id: 'page.prev', icon: ChevronLeft, label: 'Previous page', category: 'Navigation',
-      keys: 'Ctrl+PageUp | Ctrl+Shift+Tab', scope: 'global', whileTyping: true,
+      keys: 'Alt+PageUp | Ctrl+PageUp | Ctrl+Shift+Tab', scope: 'global', whileTyping: true,
       execute: () => navigateActivePage('prev'),
+    },
+    {
+      // F2 renames the current page (DSK-263): inline on its tab, or in a
+      // dialog where the strip isn't showing it. Not in a text field, where
+      // F2 is the field's own; a focused tab renames its own page.
+      id: 'page.rename', icon: PencilLine, label: 'Rename this page', category: 'Editing',
+      keys: 'F2', scope: 'global', whileTyping: true,
+      canExecute: canRenameCurrentPage,
+      execute: renameCurrentPage,
     },
 
     // --- Editing (canvas scope — active when the canvas owns focus) ---
@@ -582,8 +593,9 @@ function buildCommands(): Command[] {
       canExecute: () => useUIPreferencesStore.getState().layout.defaultMode === 'relaxed',
     },
     {
+      // The Pages sidebar (DSK-263); its id keeps the panel's stored name.
       id: 'view.toggleNavigator', icon: PanelLeft,
-      label: 'Toggle Navigator panel',
+      label: 'Show or hide the Pages sidebar',
       category: 'View',
       scope: 'global',
       // No default binding — Mod+Shift+1..4 belong to layouts; the palette (and

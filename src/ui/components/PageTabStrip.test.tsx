@@ -3,46 +3,26 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { PageTabStrip, type PageTabStripItem } from './PageTabStrip';
 
 const ITEMS: PageTabStripItem[] = [
-  { id: 'a', label: 'Canvas' },
-  { id: 'b', label: 'Canvas p.2' },
-  { id: 'c', label: 'Canvas p.3' },
+  { id: 'canvas:a', label: 'Diagram 1' },
+  { id: 'canvas:b', label: 'Diagram 2' },
+  { id: 'canvas:c', label: 'Diagram 3' },
 ];
 
-function renderStrip(onSelect = vi.fn()) {
+function renderStrip(onSelect = vi.fn(), activeId = 'canvas:a') {
   const utils = render(
     <PageTabStrip
-      className="inline-page-tabs"
-      ariaLabel="Canvas pages"
+      ariaLabel="Pages"
       items={ITEMS}
-      activeId="a"
+      activeId={activeId}
       onSelect={onSelect}
-      renderTab={(item) => (
-        <button key={item.id} data-page-id={item.id} className="inline-tab">
+      renderTab={(item, _index, tab) => (
+        <button key={item.id} data-tab-key={item.id} role="tab" tabIndex={tab.tabIndex}>
           {item.label}
         </button>
       )}
     />
   );
   return { ...utils, onSelect };
-}
-
-/**
- * jsdom doesn't lay out, so force the scroll element to report overflow by
- * stubbing scrollWidth/clientWidth on HTMLElement.
- */
-function forceOverflow(scrollWidth: number, clientWidth: number) {
-  Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
-    configurable: true,
-    get() {
-      return this.classList.contains('page-tab-strip-scroll') ? scrollWidth : 0;
-    },
-  });
-  Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
-    configurable: true,
-    get() {
-      return this.classList.contains('page-tab-strip-scroll') ? clientWidth : 0;
-    },
-  });
 }
 
 describe('PageTabStrip', () => {
@@ -59,51 +39,52 @@ describe('PageTabStrip', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
-    // @ts-expect-error - reset the stubbed accessors
-    delete HTMLElement.prototype.scrollWidth;
-    // @ts-expect-error - reset the stubbed accessors
-    delete HTMLElement.prototype.clientWidth;
   });
 
-  it('renders all tabs', () => {
-    renderStrip();
-    expect(screen.getByText('Canvas')).toBeTruthy();
-    expect(screen.getByText('Canvas p.3')).toBeTruthy();
+  it('renders all tabs, with one tab stop on the current page’s tab', () => {
+    renderStrip(vi.fn(), 'canvas:b');
+    expect(screen.getByText('Diagram 1')).toBeTruthy();
+    expect(screen.getByText('Diagram 3')).toBeTruthy();
+    const stops = screen.getAllByRole('tab').filter((t) => t.tabIndex === 0);
+    expect(stops.map((t) => t.textContent)).toEqual(['Diagram 2']);
   });
 
-  it('renders the add button and fires onAdd', () => {
+  it('renders the add button and passes its rect to onAdd', () => {
     const onAdd = vi.fn();
     render(
       <PageTabStrip
         items={ITEMS}
-        activeId="a"
+        activeId="canvas:a"
         onSelect={() => {}}
         onAdd={onAdd}
-        addTitle="Add page"
+        addTitle="Add a page"
+        addExpanded={false}
         renderTab={(item) => (
-          <button key={item.id} data-page-id={item.id} className="inline-tab">
+          <button key={item.id} data-tab-key={item.id}>
             {item.label}
           </button>
         )}
       />
     );
-    fireEvent.click(screen.getByLabelText('Add page'));
+    const add = screen.getByLabelText('Add a page');
+    // It opens a menu, and says so.
+    expect(add.getAttribute('aria-haspopup')).toBe('menu');
+    fireEvent.click(add);
     expect(onAdd).toHaveBeenCalledTimes(1);
+    expect(onAdd.mock.calls[0]![0]).toBeDefined();
   });
 
-  it('shows no overflow affordance when everything fits', () => {
-    forceOverflow(100, 400);
-    renderStrip();
-    expect(screen.queryByLabelText('All pages')).toBeNull();
+  it('opens the focused tab by its key on Enter, and moves between tabs with the arrows', () => {
+    const { onSelect } = renderStrip();
+    const [first, second] = screen.getAllByRole('tab');
+    first!.focus();
+    fireEvent.keyDown(first!, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(second);
+    fireEvent.keyDown(second!, { key: 'Enter' });
+    expect(onSelect).toHaveBeenCalledWith('canvas:b');
   });
 
-  it('reveals the ⋯ overflow button when tabs overflow', () => {
-    forceOverflow(800, 200);
-    renderStrip();
-    expect(screen.getByLabelText('All pages')).toBeTruthy();
-  });
-
-  it('keeps the open tab in view when the row changes width (DSK-260)', () => {
+  it('keeps the current tab in view when the row changes width (DSK-260)', () => {
     let onResize: () => void = () => {};
     vi.stubGlobal(
       'ResizeObserver',
@@ -117,7 +98,7 @@ describe('PageTabStrip', () => {
     );
     renderStrip();
     const row = screen.getByRole('tablist');
-    const open = row.querySelector<HTMLElement>('[data-page-id="a"]')!;
+    const open = row.querySelector<HTMLElement>('[data-tab-key="canvas:a"]')!;
     const box = (left: number, right: number) => () => ({ left, right }) as DOMRect;
     // The row narrowed: the open tab (60-180) now ends past its right edge (150).
     row.getBoundingClientRect = box(0, 150);
@@ -132,17 +113,23 @@ describe('PageTabStrip', () => {
     expect(row.scrollLeft).toBe(15);
   });
 
-  it('opens the page menu on hover and jumps on click', () => {
-    forceOverflow(800, 200);
-    const { onSelect } = renderStrip();
-    const overflow = screen.getByLabelText('All pages').parentElement as HTMLElement;
-
-    fireEvent.mouseEnter(overflow);
-    // Every page is listed in the menu.
-    const menuItems = screen.getAllByRole('menuitemradio');
-    expect(menuItems).toHaveLength(3);
-
-    fireEvent.click(screen.getByRole('menuitemradio', { name: /Canvas p\.2/ }));
-    expect(onSelect).toHaveBeenCalledWith('b');
+  it('says when two tabs can be lit at once', () => {
+    const { rerender } = renderStrip();
+    expect(screen.getByRole('tablist').getAttribute('aria-multiselectable')).toBeNull();
+    rerender(
+      <PageTabStrip
+        ariaLabel="Pages"
+        items={ITEMS}
+        activeId="canvas:a"
+        onSelect={() => {}}
+        multiselectable
+        renderTab={(item) => (
+          <button key={item.id} data-tab-key={item.id}>
+            {item.label}
+          </button>
+        )}
+      />
+    );
+    expect(screen.getByRole('tablist').getAttribute('aria-multiselectable')).toBe('true');
   });
 });

@@ -103,7 +103,7 @@ describe('currentIntegrationActions', () => {
 
 describe('openMirrorPicker', () => {
   it('asks for the picker by event, naming the provider', () => {
-    // The picker is owned by RichTextTabBar's local state, and a command must
+    // The picker is owned by MirrorDialogsHost (mounted in App), and a command must
     // run from the palette where that component is not in scope.
     const seen: string[] = [];
     const onOpen = (e: Event) => seen.push((e as CustomEvent<{ provider: string }>).detail.provider);

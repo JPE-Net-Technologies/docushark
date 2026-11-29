@@ -4,7 +4,7 @@
  * waiting out its Undo.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 vi.mock('../store/integrationHubStore', () => {
   const state = { hub: null, ensureLoaded: async () => {} };
@@ -23,6 +23,8 @@ import { usePageStore } from '../store/pageStore';
 import { useDocumentStore } from '../store/documentStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { usePendingPageDeletes } from '../store/pendingPageDeleteStore';
+import { useSessionStore } from '../store/sessionStore';
+import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 
 let c1 = '';
 let c2 = '';
@@ -31,6 +33,9 @@ let c3 = '';
 beforeEach(() => {
   useNotificationStore.getState().dismissAll();
   usePendingPageDeletes.setState({ pending: {} });
+  Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+  useUIPreferencesStore.getState().setDefaultLayout('relaxed');
+  useSessionStore.setState({ relaxedFocus: 'write', lastSurface: null, editorFullscreen: false, pagesOverlayOpen: false });
   useRichTextPagesStore.setState({ pages: {}, pageOrder: [], activePageId: null });
   const prose = useRichTextPagesStore.getState();
   prose.createPage('Prose', undefined, 'p1');
@@ -100,5 +105,69 @@ describe('subpages in the Navigator (DSK-262)', () => {
     expect(rowNames()).toEqual(['Appendix', 'One', 'Two', 'Three']);
     const { notifications } = useNotificationStore.getState();
     expect(notifications[notifications.length - 1]?.message).toBe('“Overview” and 1 subpage deleted');
+  });
+});
+
+describe('the Pages sidebar (DSK-263)', () => {
+  const litRows = () =>
+    Array.from(document.querySelectorAll('.navigator-row.active .navigator-row-name')).map((el) => el.textContent);
+
+  it('is called Pages, and lights the rows of the pages on screen, as the strip lights their tabs', () => {
+    render(<NavigatorPanel />);
+    expect(screen.getByRole('heading', { name: 'Pages' })).toBeTruthy();
+    expect(screen.getByLabelText('Pages')).toBeTruthy();
+    // Relaxed Write: the text alone.
+    expect(litRows()).toEqual(['Overview']);
+    act(() => useSessionStore.getState().setRelaxedFocus('split'));
+    expect(litRows()).toEqual(['Overview', 'One']);
+  });
+
+  it('opens a page in the view it needs', () => {
+    render(<NavigatorPanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'One' }));
+    expect(usePageStore.getState().activePageId).toBe(c1);
+    expect(useSessionStore.getState().relaxedFocus).toBe('diagram');
+  });
+
+  it('"+ Page" asks which kind', () => {
+    render(<NavigatorPanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add a page' }));
+    expect(screen.getAllByRole('menuitem').map((i) => i.textContent?.trim())).toEqual(['Writing page', 'Diagram']);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Writing page' }));
+    expect(useRichTextPagesStore.getState().pageOrder).toHaveLength(3);
+  });
+
+  it('Show as tabs turns the sidebar off for the layout, and closes one over the page', () => {
+    useUIPreferencesStore.getState().setPanelVisibleFor('relaxed', 'navigator', true);
+    useSessionStore.setState({ pagesOverlayOpen: true });
+    render(<NavigatorPanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show as tabs' }));
+    expect(useUIPreferencesStore.getState().layout.modeOverrides.relaxed.navigator?.visible).toBe(false);
+    expect(useSessionStore.getState().pagesOverlayOpen).toBe(false);
+  });
+
+  it("F2 on a row renames that row's page, and doesn't reach the window", async () => {
+    const { ConfirmDialogHost } = await import('./confirm/ConfirmDialog');
+    render(
+      <>
+        <NavigatorPanel />
+        <ConfirmDialogHost />
+      </>,
+    );
+    const seen = vi.fn();
+    window.addEventListener('keydown', seen);
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Two' }), { key: 'F2' });
+    window.removeEventListener('keydown', seen);
+    expect(seen).not.toHaveBeenCalled();
+    expect(await screen.findByRole('textbox', { name: 'Page name' })).toHaveProperty('value', 'Two');
+  });
+
+  it('offers no "+ Page" on a view-only document', async () => {
+    const registry = await import('../store/documentRegistry');
+    const spy = vi.spyOn(registry, 'useActiveDocReadOnly').mockReturnValue(true);
+    render(<NavigatorPanel />);
+    expect(screen.queryByRole('button', { name: 'Add a page' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Show as tabs' })).toBeTruthy();
+    spy.mockRestore();
   });
 });
