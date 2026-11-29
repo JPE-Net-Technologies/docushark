@@ -36,6 +36,8 @@ mod lifecycle_tests;
 mod prose_fixture_tests;
 #[cfg(test)]
 mod roundtrip_tests;
+#[cfg(test)]
+mod restore_contract_tests;
 
 /// Apply an anchored, block-level prose edit to a page's HTML off the live path
 /// (the MCP cold path for a non-resident document). See [`prose_block`].
