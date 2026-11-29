@@ -615,3 +615,9 @@
   border-color: var(--color-primary);
   color: var(--color-primary);
 }
+
+/* A nested group in "Add to Group" (DSK-25), indented by its depth. */
+.layer-context-menu-item--nested {
+  padding-left: calc(var(--space-3) + var(--layer-depth, 0) * 12px);
+  white-space: nowrap;
+}
