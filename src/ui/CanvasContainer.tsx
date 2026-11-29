@@ -597,6 +597,11 @@ export function CanvasContainer({
           display: 'block',
           outline: 'none',
           touchAction: 'none', // Prevent browser touch gestures
+          // A press and hold opens the canvas's menu (DSK-287), not the
+          // browser's callout or a text selection.
+          WebkitTouchCallout: 'none',
+          WebkitUserSelect: 'none',
+          userSelect: 'none',
         }}
       />
       {/* Focus indicator - shows when canvas is not focused */}

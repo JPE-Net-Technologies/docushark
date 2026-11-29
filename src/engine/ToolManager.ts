@@ -101,6 +101,18 @@ export class ToolManager {
   /**
    * Get the active tool type.
    */
+  /**
+   * Abandon the active tool's gesture mid-press (DSK-287): a press and hold
+   * that opens the canvas's menu mustn't also click or drag when the finger
+   * lifts. Every tool resets its gesture when it's deactivated, so this
+   * deactivates and reactivates it; the active tool doesn't change.
+   */
+  cancelGesture(): void {
+    if (!this.activeTool) return;
+    this.activeTool.onDeactivate(this.context);
+    this.activeTool.onActivate(this.context);
+  }
+
   getActiveToolType(): ToolType | null {
     return this.activeTool?.type ?? null;
   }

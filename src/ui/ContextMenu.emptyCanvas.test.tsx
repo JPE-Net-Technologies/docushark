@@ -113,6 +113,15 @@ describe('the empty-canvas menu (DSK-213)', () => {
     expect(useSessionStore.getState().getSelectedIds()).toEqual([shape.id]);
   });
 
+  it('opens a submenu on a tap, with no hover first, and a second tap leaves it open (DSK-287)', () => {
+    render(<ContextMenu x={10} y={10} world={WORLD} onClose={vi.fn()} />);
+    expect(screen.queryByText('Rectangle', { selector: '.context-menu-label' })).toBeNull();
+    fireEvent.click(item('Add shape here'));
+    fireEvent.click(item('Add shape here'));
+    fireEvent.click(item('Rectangle'));
+    expect(added()?.type).toBe('rectangle');
+  });
+
   it('Add text here makes text at the point and opens it for typing', () => {
     render(<ContextMenu x={10} y={10} world={WORLD} onClose={vi.fn()} />);
     fireEvent.click(item('Add text here'));

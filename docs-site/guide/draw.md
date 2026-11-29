@@ -43,7 +43,7 @@ The tool row above the canvas holds the tools. Rest the pointer on one for its n
 | **Insert icon shape** | | Pick from cloud-provider and technology icons. |
 | **Embed files** | | Add files to the canvas. See [Write → Files](./write#files). |
 
-Right-click empty canvas for **Paste here**, **Add text here** and **Add shape here** (a rectangle, an ellipse or a diamond), plus **Undo**, **Redo**, **Select all**, **Zoom to fit** and **Zoom to 100%**.
+Right-click empty canvas, or press and hold it on a touch screen, for **Paste here**, **Add text here** and **Add shape here** (a rectangle, an ellipse or a diamond), plus **Undo**, **Redo**, **Select all**, **Zoom to fit** and **Zoom to 100%**.
 
 ## Select, move and arrange {#arrange}
 
@@ -56,7 +56,7 @@ Right-click empty canvas for **Paste here**, **Add text here** and **Add shape h
 - **Tidy a diagram** in one step: select a shape, press `Ctrl+Shift+A` to select everything connected to it, then `Ctrl+Shift+L` to lay it out from top to bottom. **Auto-layout selection (left to right)** is in the command palette.
 - **Stacking:** right-click a shape and choose **Bring to Front** or **Send to Back**, or drag it in the **Layers** panel.
 
-Right-click a shape for everything else you can do with it: group and ungroup, **Select connected**, stacking, **Save to Library…**, **Export Selection…** and **Delete**.
+Right-click a shape, or press and hold it on a touch screen, for everything else you can do with it: group and ungroup, **Select connected**, **Auto-layout** (with two or more selected), stacking, **Save to Library…**, **Export Selection…** and **Delete**. On a touch screen, tap a submenu such as **Auto-layout** to open it.
 
 ## Text and labels {#text-and-labels}
 
