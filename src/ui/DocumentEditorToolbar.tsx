@@ -31,12 +31,10 @@ import { Fragment, useState, useEffect, useCallback, useId, useMemo, useRef, typ
 import { formatCombo } from '../engine/keybindings';
 import { createPortal } from 'react-dom';
 import {
-  Bold, Italic, Underline, Strikethrough, Code, Subscript, Superscript,
-  Highlighter, RemoveFormatting, List, ListOrdered, ListTodo, TextQuote,
-  Link, AlignLeft, AlignCenter, AlignRight, AlignJustify,
-  Sigma, SquareSigma, Search, Settings2, PaintBucket, Trash2, Library, Info,
-  BetweenVerticalStart, BetweenVerticalEnd, BetweenHorizontalStart, BetweenHorizontalEnd,
-  ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Eye, X, Undo2, Redo2, ImageUp, Ellipsis,
+  Code, Highlighter, AlignLeft, AlignCenter, AlignRight, Sigma, SquareSigma, Search, Settings2,
+  PaintBucket, Trash2, Library, Info, BetweenVerticalStart, BetweenVerticalEnd,
+  BetweenHorizontalStart, BetweenHorizontalEnd, ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Eye, X,
+  Undo2, Redo2, ImageUp, Ellipsis,
 } from 'lucide-react';
 import type { CalloutVariant } from '../tiptap/CalloutExtension';
 import { useTiptapEditor } from './TiptapEditorContext';
@@ -63,6 +61,7 @@ import { ICON } from './icons';
 import './DocumentEditorToolbar.css';
 import { tip } from './TooltipLayer';
 import { DocumentMenu } from './DocumentMenu';
+import { HOME_FOLD_PRIORITY, homeGroupEntries, labelOn, normalizeHomeOrder, tipOn, type FormatCustom, type FormatUi, type HomeGroup } from './formatCatalogue';
 
 /** Home and Insert are always there; Table and Image only in their context. */
 type PlainTab = 'home' | 'insert';
@@ -83,14 +82,20 @@ const INSERT_ACTIVE_NODE: Partial<Record<string, string>> = { code: 'codeBlock' 
 const VIEW_ONLY_NOTICE_MS = 30_000;
 
 /**
- * The Home tab's groups, most used first. The order is also the fold order: in a
- * narrow panel, groups wrap from the end into More tools, so the rarest go last
- * and the Document menu ("Aa", settings for the whole document) folds first.
- * The order is one list so that a custom order, a user preference, can replace it
- * later. See "The prose ribbon: where a new tool goes" in AGENTS.md.
+ * Below this width the ribbon's fixed parts collapse (DSK-255). Undo/Redo, the
+ * tab switch, "…" and Find take about 290 px; under 420 the strip would be left
+ * too little for even the text style (Power's 320 px column left it 10 px).
  */
-export const HOME_GROUP_ORDER = ['style', 'inline', 'blocks', 'link', 'colour', 'script', 'align', 'document'] as const;
-export type HomeGroup = (typeof HOME_GROUP_ORDER)[number];
+const NARROW_RIBBON_PX = 420;
+
+/** Undo/Redo's fold priority when they join the strip: below every tab's tools. */
+const HISTORY_FOLD_PRIORITY = 5;
+
+/**
+ * Home's groups and tools come from the format catalogue (DSK-255), which the
+ * selection bubble, the phone's bar and the palette read too.
+ */
+export { HOME_GROUP_ORDER, type HomeGroup } from './formatCatalogue';
 
 interface DocumentEditorToolbarProps {
   /**
@@ -177,7 +182,34 @@ export function DocumentEditorToolbar({ layout = 'fold' }: DocumentEditorToolbar
   const toolbarRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
   const stripId = useId();
-  const overflow = useRibbonOverflow(stripRef, toolbarRef, activeTab, layout === 'fold');
+  // A very narrow ribbon (Power's notes column) collapses its fixed parts
+  // (DSK-255): the tab switch becomes a compact menu, and Undo/Redo join the
+  // strip as the group that folds first, so the tab's own tools have room.
+  const [narrow, setNarrow] = useState(false);
+  // The ribbon gives way to the View-only strip or a mirror's banner: measure
+  // again when it comes back, as its element is a new one.
+  const ribbonShown = !docReadOnly && !(activeMirror && activePageId);
+  useEffect(() => {
+    const toolbar = toolbarRef.current;
+    if (!toolbar || layout !== 'fold') {
+      setNarrow(false);
+      return undefined;
+    }
+    const check = () => {
+      // An unmeasured ribbon (hidden, or no layout) keeps its usual row.
+      const width = toolbar.getBoundingClientRect().width;
+      setNarrow(width > 0 && width < NARROW_RIBBON_PX);
+    };
+    check();
+    const observer = new ResizeObserver(check);
+    observer.observe(toolbar);
+    return () => observer.disconnect();
+  }, [layout, ribbonShown]);
+
+  // Home's groups in the person's order (DSK-255); a new order is measured afresh.
+  const storedHomeOrder = useUIPreferencesStore((s) => s.ribbonHomeOrder);
+  const homeOrder = useMemo(() => normalizeHomeOrder(storedHomeOrder), [storedHomeOrder]);
+  const overflow = useRibbonOverflow(stripRef, toolbarRef, `${activeTab}:${homeOrder.join(',')}:${narrow}:${ribbonShown}`, layout === 'fold');
   const chooseTab = (tab: RibbonTab) => {
     setChosenTab(tab);
     if (tab === 'home' || tab === 'insert') setLastPlainTab(tab);
@@ -415,11 +447,29 @@ export function DocumentEditorToolbar({ layout = 'fold' }: DocumentEditorToolbar
     return <MirrorBanner pageId={activePageId} mirror={activeMirror} />;
   }
 
-  // The Home tab's groups, each named. HOME_GROUP_ORDER (top of this file) lays them out.
-  const homeGroups: Record<HomeGroup, ReactNode> = {
+  // Undo and redo: first in the row, or, in a narrow ribbon, the strip's first
+  // group, folding before any of the tab's tools (DSK-255).
+  const renderHistory = (inStrip = false) => (
+    <div
+      className="document-editor-toolbar-group ribbon-history"
+      {...(inStrip ? { 'data-fold-priority': HISTORY_FOLD_PRIORITY } : {})}
+    >
+          <button className="document-editor-toolbar-btn" onClick={() => editor && cmd.undo(editor)} disabled={!editor || !cmd.canUndo(editor)} {...tip('Undo', formatCombo('Mod+Z'))} aria-label="Undo">
+            <Undo2 {...ICON} />
+          </button>
+          <button className="document-editor-toolbar-btn" onClick={() => editor && cmd.redo(editor)} disabled={!editor || !cmd.canRedo(editor)} {...tip('Redo', formatCombo('Mod+Shift+Z'))} aria-label="Redo">
+            <Redo2 {...ICON} />
+          </button>
+    </div>
+  );
+
+  // What a Home tool can ask of the ribbon (DSK-255).
+  const homeUi: FormatUi = { openLink: () => setShowLinkDialog(true) };
+
+  // The controls the ribbon draws itself; the catalogue says where they go.
+  const homeCustom: Record<FormatCustom['id'], ReactNode> = {
     // Text style: a compact "Text" / "H2" at button height, opening a list with each entry drawn as its level.
-    style: (
-    <div data-group="style" className="document-editor-toolbar-group">
+    textStyle: (
       <RichSelect<TextStyle>
         value={textStyle}
         onChange={(value) => editor && applyTextStyle(editor, value)}
@@ -436,53 +486,8 @@ export function DocumentEditorToolbar({ layout = 'fold' }: DocumentEditorToolbar
           </>
         }
       />
-    </div>
     ),
-    // Text formatting
-    inline: (
-    <div data-group="inline" className="document-editor-toolbar-group">
-      <button className={`document-editor-toolbar-btn ${isActive('bold') ? 'active' : ''}`} onClick={() => editor && cmd.toggleBold(editor)} {...tip('Bold', formatCombo('Mod+B'))} aria-label="Bold">
-        <Bold {...ICON} />
-      </button>
-      <button className={`document-editor-toolbar-btn ${isActive('italic') ? 'active' : ''}`} onClick={() => editor && cmd.toggleItalic(editor)} {...tip('Italic', formatCombo('Mod+I'))} aria-label="Italic">
-        <Italic {...ICON} />
-      </button>
-      <button className={`document-editor-toolbar-btn ${isActive('underline') ? 'active' : ''}`} onClick={() => editor && cmd.toggleUnderline(editor)} {...tip('Underline', formatCombo('Mod+U'))} aria-label="Underline">
-        <Underline {...ICON} />
-      </button>
-      <button className={`document-editor-toolbar-btn ${isActive('strike') ? 'active' : ''}`} onClick={() => editor && cmd.toggleStrike(editor)} {...tip('Strikethrough')} aria-label="Strikethrough">
-        <Strikethrough {...ICON} />
-      </button>
-    </div>
-    ),
-    // Lists & Blockquote
-    blocks: (
-    <div data-group="blocks" className="document-editor-toolbar-group">
-      <button className={`document-editor-toolbar-btn ${isActive('bulletList') ? 'active' : ''}`} onClick={() => editor && cmd.toggleBulletList(editor)} {...tip('Bullet List')} aria-label="Bullet list">
-        <List {...ICON} />
-      </button>
-      <button className={`document-editor-toolbar-btn ${isActive('orderedList') ? 'active' : ''}`} onClick={() => editor && cmd.toggleOrderedList(editor)} {...tip('Numbered List')} aria-label="Numbered list">
-        <ListOrdered {...ICON} />
-      </button>
-      <button className={`document-editor-toolbar-btn ${isActive('taskList') ? 'active' : ''}`} onClick={() => editor && cmd.toggleTaskList(editor)} {...tip('Task List')} aria-label="Task list">
-        <ListTodo {...ICON} />
-      </button>
-      <button className={`document-editor-toolbar-btn ${isActive('blockquote') ? 'active' : ''}`} onClick={() => editor && cmd.toggleBlockquote(editor)} {...tip('Block Quote')} aria-label="Block quote">
-        <TextQuote {...ICON} />
-      </button>
-    </div>
-    ),
-    // Link: its own group, so the lists before it stay a small unit.
-    link: (
-    <div data-group="link" className="document-editor-toolbar-group">
-      <button className={`document-editor-toolbar-btn ${isActive('link') ? 'active' : ''}`} onClick={() => editor && setShowLinkDialog(true)} {...tip('Insert / Edit Link')} aria-label="Insert or edit link">
-        <Link {...ICON} />
-      </button>
-    </div>
-    ),
-    // Color controls
-    colour: (
-    <div data-group="colour" className="document-editor-toolbar-group">
+    textColor: (
       <ToolbarDropdown
         trigger={<span className="color-btn-icon">A<span className="color-underline" style={{ background: 'var(--text-primary)' }} /></span>}
         isOpen={showColorPicker === 'text'}
@@ -503,7 +508,8 @@ export function DocumentEditorToolbar({ layout = 'fold' }: DocumentEditorToolbar
           compact
         />
       </ToolbarDropdown>
-
+    ),
+    highlightColor: (
       <ToolbarDropdown
         trigger={<span className="highlight-btn-icon"><Highlighter {...ICON} /></span>}
         isOpen={showColorPicker === 'highlight'}
@@ -523,94 +529,97 @@ export function DocumentEditorToolbar({ layout = 'fold' }: DocumentEditorToolbar
           compact
         />
       </ToolbarDropdown>
+    ),
+    // Settings for the whole document (its font, DSK-246), not the selection.
+    document: <DocumentMenu />,
+  };
 
-      <button className="document-editor-toolbar-btn" onClick={() => editor && cmd.clearFormatting(editor)} {...tip('Clear Formatting')} aria-label="Clear formatting">
-        <RemoveFormatting {...ICON} />
-      </button>
-    </div>
-    ),
-    // Subscript/Superscript
-    script: (
-    <div data-group="script" className="document-editor-toolbar-group">
-      <button className={`document-editor-toolbar-btn ${isActive('subscript') ? 'active' : ''}`} onClick={() => editor && cmd.toggleSubscript(editor)} {...tip('Subscript')} aria-label="Subscript">
-        <Subscript {...ICON} />
-      </button>
-      <button className={`document-editor-toolbar-btn ${isActive('superscript') ? 'active' : ''}`} onClick={() => editor && cmd.toggleSuperscript(editor)} {...tip('Superscript')} aria-label="Superscript">
-        <Superscript {...ICON} />
-      </button>
-    </div>
-    ),
-    // Text Alignment
-    align: (
-    <div data-group="align" className="document-editor-toolbar-group">
-      <button className={`document-editor-toolbar-btn ${editor?.isActive({ textAlign: 'left' }) ? 'active' : ''}`} onClick={() => editor && cmd.setTextAlign(editor, 'left')} {...tip('Align Left')} aria-label="Align left">
-        <AlignLeft {...ICON} />
-      </button>
-      <button className={`document-editor-toolbar-btn ${editor?.isActive({ textAlign: 'center' }) ? 'active' : ''}`} onClick={() => editor && cmd.setTextAlign(editor, 'center')} {...tip('Align Center')} aria-label="Align center">
-        <AlignCenter {...ICON} />
-      </button>
-      <button className={`document-editor-toolbar-btn ${editor?.isActive({ textAlign: 'right' }) ? 'active' : ''}`} onClick={() => editor && cmd.setTextAlign(editor, 'right')} {...tip('Align Right')} aria-label="Align right">
-        <AlignRight {...ICON} />
-      </button>
-      <button className={`document-editor-toolbar-btn ${editor?.isActive({ textAlign: 'justify' }) ? 'active' : ''}`} onClick={() => editor && cmd.setTextAlign(editor, 'justify')} {...tip('Justify')} aria-label="Justify">
-        <AlignJustify {...ICON} />
-      </button>
-    </div>
-    ),
-    // Settings for the whole document (its font, DSK-246), not the selection. Last on purpose: groups wrap from the end into More tools, so this folds before any formatting does.
-    document: (
-    <div
-      data-group="document"
-      className="document-editor-toolbar-group document-editor-toolbar-group--document"
-      {...tip('Document', undefined, 'Settings for the whole document, such as its font. Shapes use the document font too, unless they have their own.')}
-    >
-      <DocumentMenu />
-    </div>
-    ),
+  // A Home group: its catalogue entries in order, as buttons or the ribbon's own controls.
+  const renderHomeGroup = (group: HomeGroup) => {
+    const isDocument = group === 'document';
+    return (
+      <div
+        key={group}
+        data-group={group}
+        data-fold-priority={HOME_FOLD_PRIORITY[group]}
+        className={`document-editor-toolbar-group${isDocument ? ' document-editor-toolbar-group--document' : ''}`}
+        {...(isDocument
+          ? tip('Document', undefined, 'Settings for the whole document, such as its font. Shapes use the document font too, unless they have their own.')
+          : {})}
+      >
+        {homeGroupEntries(group).map((entry) => {
+          if (entry.kind === 'custom') return <Fragment key={entry.id}>{homeCustom[entry.id]}</Fragment>;
+          const Icon = entry.icon;
+          const active = !!editor && !!entry.isActive?.(editor);
+          return (
+            <button
+              key={entry.id}
+              className={`document-editor-toolbar-btn ${active ? 'active' : ''}`}
+              onClick={() => editor && entry.run(editor, homeUi)}
+              {...tip(tipOn(entry, 'home'), entry.shortcut ? formatCombo(entry.shortcut) : undefined)}
+              aria-label={labelOn(entry, 'home')}
+            >
+              <Icon {...ICON} />
+            </button>
+          );
+        })}
+      </div>
+    );
   };
 
   return (
     <div className={`document-editor-toolbar${layout === 'wrap' ? ' document-editor-toolbar--wrap' : ''}`} ref={toolbarRef}>
       <div className="ribbon-row">
         {/* Undo and redo first, where the canvas toolbar keeps them (DSK-200). */}
-        <div className="document-editor-toolbar-group ribbon-history">
-          <button className="document-editor-toolbar-btn" onClick={() => editor && cmd.undo(editor)} disabled={!editor || !cmd.canUndo(editor)} {...tip('Undo', formatCombo('Mod+Z'))} aria-label="Undo">
-            <Undo2 {...ICON} />
-          </button>
-          <button className="document-editor-toolbar-btn" onClick={() => editor && cmd.redo(editor)} disabled={!editor || !cmd.canRedo(editor)} {...tip('Redo', formatCombo('Mod+Shift+Z'))} aria-label="Redo">
-            <Redo2 {...ICON} />
-          </button>
-        </div>
+        {!narrow && renderHistory()}
 
-        <div className="ribbon-tabs" role="tablist" aria-label="Ribbon">
-          {tabs.map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === tab}
-              className={`ribbon-tab${activeTab === tab ? ' active' : ''}${tab === 'table' || tab === 'image' ? ' ribbon-tab--contextual' : ''}`}
-              onClick={() => chooseTab(tab)}
-            >
-              {TAB_LABELS[tab]}
-            </button>
-          ))}
-        </div>
+        {narrow ? (
+          <RichSelect<RibbonTab>
+            value={activeTab}
+            onChange={chooseTab}
+            items={tabs.map((tab) => ({ value: tab, label: TAB_LABELS[tab] }))}
+            ariaLabel={`Ribbon tab: ${TAB_LABELS[activeTab]}`}
+            className="text-style-trigger ribbon-tab-select"
+            trigger={
+              <>
+                <span className="text-style-token">{TAB_LABELS[activeTab]}</span>
+                <svg className="rich-select-chevron" width="10" height="10" viewBox="0 0 12 12" aria-hidden="true">
+                  <path fill="currentColor" d="M2 4l4 4 4-4" />
+                </svg>
+              </>
+            }
+          />
+        ) : (
+          <div className="ribbon-tabs" role="tablist" aria-label="Ribbon">
+            {tabs.map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === tab}
+                className={`ribbon-tab${activeTab === tab ? ' active' : ''}${tab === 'table' || tab === 'image' ? ' ribbon-tab--contextual' : ''}`}
+                onClick={() => chooseTab(tab)}
+              >
+                {TAB_LABELS[tab]}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="ribbon-strip" data-open={overflow.open || undefined}>
         <div className="ribbon-strip__content" id={stripId} ref={stripRef} {...overflow.stripProps}>
         {/* === HOME TAB === */}
         {activeTab === 'home' && (
           <div className="ribbon-panel-content" role="tabpanel">
-            {HOME_GROUP_ORDER.map((group) => (
-              <Fragment key={group}>{homeGroups[group]}</Fragment>
-            ))}
+            {narrow && renderHistory(true)}
+            {homeOrder.map(renderHomeGroup)}
           </div>
         )}
 
         {/* === INSERT TAB === */}
         {activeTab === 'insert' && (
           <div className="ribbon-panel-content" role="tabpanel">
+            {narrow && renderHistory(true)}
             {INSERT_GROUPS.map((group) => (
               <div key={group} className="document-editor-toolbar-group">
                 {INSERT_COMMANDS.filter((command) => command.group === group).map((command) => (
@@ -643,6 +652,7 @@ export function DocumentEditorToolbar({ layout = 'fold' }: DocumentEditorToolbar
         {/* === TABLE TAB (contextual) === */}
         {activeTab === 'table' && (
           <div className="ribbon-panel-content" role="tabpanel">
+            {narrow && renderHistory(true)}
 
 
             {/* Columns - disabled when not in table */}
@@ -754,6 +764,7 @@ export function DocumentEditorToolbar({ layout = 'fold' }: DocumentEditorToolbar
         {/* === IMAGE TAB (contextual) === — the context menu's image actions. */}
         {activeTab === 'image' && image && (
           <div className="ribbon-panel-content" role="tabpanel">
+            {narrow && renderHistory(true)}
             <div className="document-editor-toolbar-group">
               <button className="document-editor-toolbar-btn" onClick={() => replaceInputRef.current?.click()} {...tip('Replace image')} aria-label="Replace image">
                 <ImageUp {...ICON} />

@@ -34,28 +34,18 @@
  * mounted when collapsed (no duplicate shortcut listeners).
  */
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
 import type { Editor } from '@tiptap/core';
 import type { LucideIcon } from 'lucide-react';
 import {
-  Bold,
   BookPlus,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ImageUp,
-  IndentDecrease,
-  IndentIncrease,
-  Italic,
-  Link,
-  List,
-  ListChecks,
-  ListOrdered,
   Redo2,
-  Strikethrough,
   Trash2,
   Type,
-  Underline,
   Undo2,
   X,
 } from 'lucide-react';
@@ -73,6 +63,7 @@ import { SpellcheckService } from '../../services/SpellcheckService';
 import { useActiveDocReadOnly } from '../../store/documentRegistry';
 import { useActivePageMirror, useRichTextPagesStore } from '../../store/richTextPagesStore';
 import { useKeyboardInset } from './useKeyboardInset';
+import { PHONE_SECTIONS, labelOn, phoneEntries, type FormatUi, type PhoneSection } from '../formatCatalogue';
 import './MobileProseToolbar.css';
 
 /**
@@ -143,6 +134,9 @@ function BarButton({ label, icon, onPress, active, disabled }: BarButtonProps) {
     </button>
   );
 }
+
+/** The bar's sections that open with a separator (DSK-255): the style menu and the marks sit together. */
+const PHONE_SECTION_BREAKS: ReadonlySet<PhoneSection> = new Set<PhoneSection>(['lists', 'link']);
 
 /** How many of the checker's suggestions the bar offers; the best come first. */
 const MAX_SUGGESTIONS = 5;
@@ -288,7 +282,8 @@ export function MobileProseToolbar() {
 
   const style = currentTextStyle(editor);
   const styleInfo = TEXT_STYLES.find((s) => s.id === style) ?? TEXT_STYLES[0]!;
-  const inList = cmd.isInList(editor);
+  // What a bar tool can ask of the bar (DSK-255).
+  const phoneUi: FormatUi = { openLink: () => setShowLink(true) };
 
   // What the selection brings to the bar (DSK-202): a selected image's actions,
   // or the fixes for the underlined word the caret is in. Hiding a word's fixes
@@ -347,64 +342,25 @@ export function MobileProseToolbar() {
                   }),
                 )}
               />
-              <BarButton label="Bold" icon={Bold} onPress={() => cmd.toggleBold(editor)} active={editor.isActive('bold')} />
-              <BarButton
-                label="Italic"
-                icon={Italic}
-                onPress={() => cmd.toggleItalic(editor)}
-                active={editor.isActive('italic')}
-              />
-              <BarButton
-                label="Underline"
-                icon={Underline}
-                onPress={() => cmd.toggleUnderline(editor)}
-                active={editor.isActive('underline')}
-              />
-              <BarButton
-                label="Strikethrough"
-                icon={Strikethrough}
-                onPress={() => cmd.toggleStrike(editor)}
-                active={editor.isActive('strike')}
-              />
-
-              <span className="mpt-sep" aria-hidden="true" />
-              <BarButton
-                label="Bullet list"
-                icon={List}
-                onPress={() => cmd.toggleBulletList(editor)}
-                active={editor.isActive('bulletList')}
-              />
-              <BarButton
-                label="Numbered list"
-                icon={ListOrdered}
-                onPress={() => cmd.toggleOrderedList(editor)}
-                active={editor.isActive('orderedList')}
-              />
-              <BarButton
-                label="Task list"
-                icon={ListChecks}
-                onPress={() => cmd.toggleTaskList(editor)}
-                active={editor.isActive('taskList')}
-              />
-              {inList && (
-                <>
-                  <BarButton
-                    label="Outdent"
-                    icon={IndentDecrease}
-                    onPress={() => cmd.outdentListItem(editor)}
-                    disabled={!cmd.canOutdentListItem(editor)}
-                  />
-                  <BarButton
-                    label="Indent"
-                    icon={IndentIncrease}
-                    onPress={() => cmd.indentListItem(editor)}
-                    disabled={!cmd.canIndentListItem(editor)}
-                  />
-                </>
-              )}
-
-              <span className="mpt-sep" aria-hidden="true" />
-              <BarButton label="Link" icon={Link} onPress={() => setShowLink(true)} active={editor.isActive('link')} />
+              {/* The style menu above is the section's custom control; any buttons placed beside it follow. */}
+              {PHONE_SECTIONS.map((section) => (
+                <Fragment key={section}>
+                  {PHONE_SECTION_BREAKS.has(section) && <span className="mpt-sep" aria-hidden="true" />}
+                  {phoneEntries(section).map((entry) => {
+                    if (entry.kind !== 'button' || (entry.isShown && !entry.isShown(editor))) return null;
+                    return (
+                      <BarButton
+                        key={entry.id}
+                        label={labelOn(entry, 'phone')}
+                        icon={entry.phoneIcon ?? entry.icon}
+                        onPress={() => entry.run(editor, phoneUi)}
+                        active={entry.isActive ? entry.isActive(editor) : undefined}
+                        disabled={entry.isEnabled ? !entry.isEnabled(editor) : undefined}
+                      />
+                    );
+                  })}
+                </Fragment>
+              ))}
             </>
           )}
         </div>
