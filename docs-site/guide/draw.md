@@ -99,7 +99,7 @@ To save a look and reuse it across shapes and documents, see [Style profiles](./
 
 A connector links two shapes and stays attached as you move them.
 
-**Draw one** with the **Connector** tool (`C`): drag from one shape to another. A shape's connection points are the middle of each side and its centre; the corners are resize handles. UML classes and ERD entities also have a point for each row.
+**Draw one** with the **Connector** tool (`C`): drag from one shape to another. Start or let go anywhere on a shape and the connector attaches to the side facing the other end; to choose the point yourself, start or let go on one of the shape's connection points: the middle of each side and its centre (the corners are resize handles). UML classes and ERD entities also have a point for each row. On a touch screen the points are larger and easier to hit.
 
 **Shape its path** in Properties, under **Routing**:
 
