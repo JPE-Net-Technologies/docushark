@@ -739,3 +739,149 @@
   border-color: var(--color-primary);
 }
 
+
+/* ---------------------------------------------------------------------------
+   Fitting the computer's bar to its width (DSK-285).
+
+   The document's name gives way first: the left group shrinks and the name
+   truncates, and the right group keeps its own width, so its controls never
+   paint over the name (they used to spill out of its left edge: on an iPad in
+   portrait the Documents button and the name disappeared under them).
+
+   As the bar narrows, the controls drop their names in steps, the most used
+   last. Each keeps its icon, its tooltip and its accessible name, which is
+   hidden from view rather than removed:
+     1. Share, Tools and Settings;
+     2. Documents, Paper (and PDF) and the layout chip;
+     3. Write, Split and Canvas.
+   Each step comes where the name would otherwise get less than about 200px,
+   with every control showing (Paper on adds a PDF button), so they come
+   sooner in Relaxed, whose Write · Split · Canvas control needs about 220px
+   more. A tablet keeps this bar in both orientations (DSK-264):
+   about 1,180px wide in landscape and 820px in portrait. The phone's bar
+   (data-mobile) has its own rules above. The bar spans the window, so these
+   are media queries: a container query would make the bar a containing block
+   for the fixed-position panels it opens, in some browsers.
+   ------------------------------------------------------------------------ */
+.unified-toolbar-left {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.unified-toolbar-left .document-info,
+.unified-toolbar-left .document-name-button {
+  min-width: 0;
+}
+
+.unified-toolbar-right {
+  flex: 1 0 auto;
+}
+
+/* Relaxed: steps below 1,200, 1,060 and 850px. */
+@media (max-width: 1199px) {
+  .app:not([data-mobile='true'])
+    .unified-toolbar:has(.relaxed-focus-control:not(.paper-mode-control))
+    :is(.toolbar-share-btn, .toolbar-tools-btn, .toolbar-settings-btn)
+    .toolbar-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+  .app:not([data-mobile='true'])
+    .unified-toolbar:has(.relaxed-focus-control:not(.paper-mode-control))
+    .toolbar-settings-btn {
+    width: var(--control-height-lg);
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 1059px) {
+  .app:not([data-mobile='true'])
+    .unified-toolbar:has(.relaxed-focus-control:not(.paper-mode-control))
+    :is(.toolbar-documents-btn .toolbar-label, .paper-mode-control .relaxed-focus-segment-label, .layout-selector-chip-label) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+  .app:not([data-mobile='true'])
+    .unified-toolbar:has(.relaxed-focus-control:not(.paper-mode-control))
+    .toolbar-documents-btn {
+    width: var(--control-height-lg);
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 849px) {
+  .app:not([data-mobile='true'])
+    .unified-toolbar
+    .relaxed-focus-control:not(.paper-mode-control)
+    .relaxed-focus-segment-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+}
+
+/* The other layouts: steps below 930 and 790px. */
+@media (max-width: 929px) {
+  .app:not([data-mobile='true'])
+    .unified-toolbar
+    :is(.toolbar-share-btn, .toolbar-tools-btn, .toolbar-settings-btn)
+    .toolbar-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+  .app:not([data-mobile='true']) .unified-toolbar .toolbar-settings-btn {
+    width: var(--control-height-lg);
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 789px) {
+  .app:not([data-mobile='true'])
+    .unified-toolbar
+    :is(.toolbar-documents-btn .toolbar-label, .paper-mode-control .relaxed-focus-segment-label, .layout-selector-chip-label) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+  .app:not([data-mobile='true']) .unified-toolbar .toolbar-documents-btn {
+    width: var(--control-height-lg);
+    padding: 0;
+    justify-content: center;
+  }
+}

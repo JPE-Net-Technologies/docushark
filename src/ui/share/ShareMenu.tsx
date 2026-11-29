@@ -60,7 +60,7 @@ export function ShareMenu() {
       <DropdownMenu.Trigger asChild>
         <button type="button" className="toolbar-menu-chip toolbar-share-btn" title="Share this document">
           <Icon icon={Share2} size={14} aria-hidden="true" />
-          <span>Share</span>
+          <span className="toolbar-label">Share</span>
           <span className="toolbar-tools-chevron" aria-hidden="true">▾</span>
         </button>
       </DropdownMenu.Trigger>
