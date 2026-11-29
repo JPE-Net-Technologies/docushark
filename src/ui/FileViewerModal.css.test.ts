@@ -81,3 +81,22 @@ describe('the file viewer fits what is visible (DSK-288)', () => {
     expect(readerCss.indexOf('@media (hover: none)')).toBeGreaterThan(readerCss.indexOf('.pdf-reader__immersive-strip {'));
   });
 });
+
+/**
+ * DSK-291: on a phone the header's buttons drew over the file's icon and title.
+ * The title group had no minimum and a zero flex basis, so it never claimed room
+ * and the header never wrapped.
+ */
+describe('the file viewer header fits a phone (DSK-291)', () => {
+  it('keeps room for the title, so the buttons wrap instead of covering it', () => {
+    expect(rule(modalCss, '.file-viewer-header-info')).toMatch(/min-width:\s*120px/);
+  });
+
+  it('goes icon-only on a phone, without the size and type, as the floating panel does', () => {
+    const phone = block(modalCss, '@media (max-width: 600px)');
+    const hidden = phone.slice(0, phone.indexOf('{', phone.indexOf('.file-viewer-meta')));
+    expect(hidden).toMatch(/\.file-viewer-meta,/);
+    expect(hidden).toMatch(/\.file-viewer-action-label/);
+    expect(rule(phone, '.file-viewer-action-label')).toMatch(/display:\s*none/);
+  });
+});
