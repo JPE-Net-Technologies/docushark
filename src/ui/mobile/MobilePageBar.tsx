@@ -23,7 +23,7 @@ import { pageLabel } from '../pages/pageLabel';
 import { PageKindIcon } from '../pages/PageKindIcon';
 import { indexInSequence, usePageSequence, type PageRef } from '../pages/pageSequence';
 import { useProsePageHeadings } from '../pages/useProsePageHeadings';
-import { buildMirrorFamilyIndex } from '../../services/mirrorFamily';
+import { buildPageFamilyIndex } from '../../services/pageFamilies';
 import { usePageStore } from '../../store/pageStore';
 import { useRichTextPagesStore } from '../../store/richTextPagesStore';
 import { useSessionStore } from '../../store/sessionStore';
@@ -45,7 +45,7 @@ export function MobilePageBar({ trailing }: MobilePageBarProps) {
   const sequence = usePageSequence();
   const [sheetOpen, setSheetOpen] = useState(false);
 
-  const familyIndex = useMemo(() => buildMirrorFamilyIndex(prosePages, proseOrder), [prosePages, proseOrder]);
+  const familyIndex = useMemo(() => buildPageFamilyIndex(prosePages, proseOrder), [prosePages, proseOrder]);
 
   const labelOf = (page: PageRef): string =>
     page.kind === 'prose'

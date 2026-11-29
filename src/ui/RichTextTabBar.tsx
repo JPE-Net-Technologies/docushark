@@ -5,33 +5,33 @@
  *   (DSK-260); the hover card gives the full name, size and place in the PDF.
  * - Click opens a page; double-click or F2 renames it inline.
  * - Each page's menu opens from the ⋯ on its tab, a right-click, press and
- *   hold on touch, or Shift+F10: rename, color, delete (with Undo), and a
- *   mirrored page's source actions.
- * - Drag to reorder; a family root drags its subpages with it (JP-475).
+ *   hold on touch, or Shift+F10: rename, color, add a subpage, the group
+ *   actions, delete (with Undo), and a mirrored page's source actions.
+ * - A page and the subpages that follow it show as a group (DSK-262): a chip
+ *   with the page's name, a count and its colour, then the group's tabs with a
+ *   line under them. Clicking the chip folds the group; the open page's tab
+ *   stays in view while folded. A Notion family is a group too.
+ * - Drag to reorder. The chip, or a group's first tab, drags the whole group;
+ *   another tab drags itself and the subpages that follow it. Dropping on a
+ *   tab's left or right half lands before or after it, joining that tab's
+ *   group where it can (see `pageGroups.ts`).
  * - "+ Page" adds a page.
  */
 
-import { useState, useCallback, useMemo, useRef, useEffect, type ReactNode } from 'react';
+import { Fragment, useState, useCallback, useMemo, useRef, useEffect, type ReactNode } from 'react';
 import { ChevronDown, FileText, MoreHorizontal } from 'lucide-react';
 import { Icon } from './icons';
-import { createPortal } from 'react-dom';
 import { PageTabStrip, type PageTabStripItem } from './components/PageTabStrip';
 import { useRichTextPagesStore } from '../store/richTextPagesStore';
 import { addPage } from './pages/addPage';
 import { useActiveDocReadOnly } from '../store/documentRegistry';
-import { canDeletePage, requestPageDelete, usePendingDeleteIds } from '../store/pendingPageDeleteStore';
+import { canDeletePages, requestPageDelete, usePendingDeleteIds } from '../store/pendingPageDeleteStore';
 import { useIntegrationHubStore, providerLabel } from '../store/integrationHubStore';
 import { OPEN_MIRROR_PICKER, type OpenMirrorPickerDetail } from '../services/integrationActions';
 import { MirrorResourcePicker } from './integrations/MirrorResourcePicker';
 import { IngestSubpagesDialog } from './integrations/IngestSubpagesDialog';
 import { ProviderIcon } from './integrations/ProviderIcon';
-import {
-  buildMirrorFamilyIndex,
-  descendantEntries,
-  familyBlock,
-  isFamilyRoot,
-} from '../services/mirrorFamily';
-import { clampToViewport } from './contextMenuUtils';
+import { buildPageFamilyIndex } from '../services/pageFamilies';
 import type { IntegrationProvider } from '../api/webClient';
 import { useBreakpoint } from './layout/useBreakpoint';
 import { useMobileAdaptation } from './layout/useMobileAdaptation';
@@ -42,6 +42,7 @@ import { usePageHoverCard } from './pages/PageHoverCard';
 import { useLongPress } from './pages/useLongPress';
 import { useProsePageHeadings } from './pages/useProsePageHeadings';
 import { isMenuKey, menuAnchorBelow, menuAnchorFor } from './pages/menuAnchor';
+import { applyStripDrop, groupChipColors, proseGroupMenu, resolveStripDrop, stripRuns, type StripRun } from './pages/pageGroups';
 import './RichTextTabBar.css';
 
 interface RichTextTabBarProps {
@@ -58,8 +59,20 @@ interface RichTextTabBarProps {
 /** Kind glyph distinguishing a prose page from a canvas (diagram) page. */
 const proseKindIcon = <Icon icon={FileText} size={13} className="page-tab-kind-icon" />;
 
+/** Where a dragged tab would land: before or after the tab under the pointer. */
+interface DropTarget {
+  id: string;
+  side: 'before' | 'after';
+}
+
+/** Which half of an element the pointer is over. */
+function sideOf(e: React.DragEvent): 'before' | 'after' {
+  const r = e.currentTarget.getBoundingClientRect();
+  return e.clientX < r.left + r.width / 2 ? 'before' : 'after';
+}
+
 export function RichTextTabBar({ trailing, stripHidden = false }: RichTextTabBarProps = {}) {
-  const { pages, pageOrder, activePageId, setActivePage, renamePage, setPageColor, movePages } = useRichTextPagesStore();
+  const { pages, pageOrder, activePageId, setActivePage, renamePage, setPageColor } = useRichTextPagesStore();
   const readOnly = useActiveDocReadOnly();
   const hidden = usePendingDeleteIds();
   const headings = useProsePageHeadings();
@@ -69,20 +82,23 @@ export function RichTextTabBar({ trailing, stripHidden = false }: RichTextTabBar
   const [editingPageId, setEditingPageId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
   const [menu, setMenu] = useState<PageMenuAnchor | null>(null);
-  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
-  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  // Folded groups, by their first page. A view choice for this window only.
+  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set<string>());
   // JP-415: the resource browser for "New page from …", opened by event.
   const [pickerProvider, setPickerProvider] = useState<IntegrationProvider | null>(null);
-  // JP-475 mirror families: descendants collapse under their root's tab. The
-  // flyout navigates a family; the ingest dialog mirrors new subpages.
-  const [familyFlyout, setFamilyFlyout] = useState<{ rootId: string; x: number; y: number } | null>(null);
+  // JP-475: the ingest dialog mirrors new subpages.
   const [ingestPageId, setIngestPageId] = useState<string | null>(null);
   const hub = useIntegrationHubStore((s) => s.hub);
 
-  // The pages on show. One waiting out a delete's Undo is gone from here, and
-  // its subpages stand on their own, as they will once it's deleted.
+  // The pages on show. One waiting out a delete's Undo is gone from here.
   const visibleOrder = useMemo(() => pageOrder.filter((id) => !hidden.has(id)), [pageOrder, hidden]);
-  const familyIndex = useMemo(() => buildMirrorFamilyIndex(pages, visibleOrder), [pages, visibleOrder]);
+  const familyIndex = useMemo(() => buildPageFamilyIndex(pages, visibleOrder), [pages, visibleOrder]);
+  const runs = useMemo(
+    () => stripRuns(familyIndex, visibleOrder.filter((id) => pages[id] !== undefined)),
+    [familyIndex, visibleOrder, pages],
+  );
   const labelOf = useCallback(
     (pageId: string) => pageLabel('prose', pages[pageId]?.name ?? '', headings[pageId]),
     [pages, headings],
@@ -90,8 +106,6 @@ export function RichTextTabBar({ trailing, stripHidden = false }: RichTextTabBar
 
   const editInputRef = useRef<HTMLInputElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
-  const familyFlyoutRef = useRef<HTMLDivElement>(null);
-  const [adjustedFlyoutPos, setAdjustedFlyoutPos] = useState<{ x: number; y: number } | null>(null);
 
   const card = usePageHoverCard((pageId) =>
     pages[pageId] ? { title: labelOf(pageId), facts: pageFacts('prose', pageId) } : null,
@@ -100,7 +114,6 @@ export function RichTextTabBar({ trailing, stripHidden = false }: RichTextTabBar
     (anchor: PageMenuAnchor) => {
       if (readOnly) return;
       card.hide();
-      setFamilyFlyout(null);
       setMenu(anchor);
     },
     [readOnly, card],
@@ -114,25 +127,6 @@ export function RichTextTabBar({ trailing, stripHidden = false }: RichTextTabBar
   useEffect(() => {
     if (menu && !pages[menu.pageId]) setMenu(null);
   }, [menu, pages]);
-
-  // Family flyout: measured-then-clamped portal + outside-click close.
-  useEffect(() => {
-    if (!familyFlyout || !familyFlyoutRef.current) {
-      setAdjustedFlyoutPos(null);
-      return;
-    }
-    const rect = familyFlyoutRef.current.getBoundingClientRect();
-    setAdjustedFlyoutPos(clampToViewport(familyFlyout.x, familyFlyout.y, rect.width, rect.height));
-  }, [familyFlyout]);
-
-  useEffect(() => {
-    if (!familyFlyout) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (familyFlyoutRef.current && !familyFlyoutRef.current.contains(e.target as Node)) setFamilyFlyout(null);
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [familyFlyout]);
 
   // Focus the field when renaming starts, and the tab again when it ends by key.
   useEffect(() => {
@@ -210,62 +204,45 @@ export function RichTextTabBar({ trailing, stripHidden = false }: RichTextTabBar
     return () => window.removeEventListener(OPEN_MIRROR_PICKER, open);
   }, [hub]);
 
-  // One strip item per family ROOT (or plain page); descendants collapse under
-  // their root. Item index ≠ pageOrder index from here on — every reorder
-  // translates through `itemBlocks` (a root drags its contiguous block).
-  const rootIds = useMemo(
-    () => visibleOrder.filter((id) => pages[id] !== undefined && isFamilyRoot(familyIndex, id)),
-    [visibleOrder, pages, familyIndex],
-  );
-  const itemBlocks = useMemo(
-    () => rootIds.map((id) => (familyIndex.childrenOf.has(id) ? familyBlock(familyIndex, visibleOrder, id) : [id])),
-    [rootIds, familyIndex, visibleOrder],
-  );
+  const toggleFold = useCallback((rootId: string) => {
+    setFolded((prev) => {
+      const next = new Set(prev);
+      if (next.has(rootId)) next.delete(rootId);
+      else next.add(rootId);
+      return next;
+    });
+  }, []);
 
-  // Drag handlers
-  const handleDragStart = useCallback((e: React.DragEvent, index: number) => {
+  // Drag handlers. Drops resolve through `resolveStripDrop`, which knows the
+  // groups; this only tracks what is dragged and where it would land.
+  const handleDragStart = useCallback((e: React.DragEvent, pageId: string) => {
     setMenu(null);
     card.hide();
-    setDraggedIndex(index);
+    setDraggedId(pageId);
     e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', String(index));
+    e.dataTransfer.setData('text/plain', pageId);
   }, [card]);
 
-  const handleDragOver = useCallback((e: React.DragEvent, index: number) => {
+  const handleDragOver = useCallback((e: React.DragEvent, pageId: string, side?: 'before' | 'after') => {
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
-    setDragOverIndex(index);
+    const next: DropTarget = { id: pageId, side: side ?? sideOf(e) };
+    setDropTarget((cur) => (cur && cur.id === next.id && cur.side === next.side ? cur : next));
   }, []);
 
-  const handleDragLeave = useCallback(() => {
-    setDragOverIndex(null);
+  const clearDrag = useCallback(() => {
+    setDraggedId(null);
+    setDropTarget(null);
   }, []);
 
-  const handleDrop = useCallback((e: React.DragEvent, toIndex: number) => {
+  const handleDrop = useCallback((e: React.DragEvent, pageId: string, side?: 'before' | 'after') => {
     e.preventDefault();
-    if (draggedIndex !== null && draggedIndex !== toIndex) {
-      const moved = itemBlocks[draggedIndex];
-      if (moved && moved.length > 0) {
-        // Translate the ITEM-level drop into a page index: the block lands
-        // before the first page of the item now at the target position, counted
-        // in the whole order with the moved pages taken out (movePages'
-        // convention). The whole order, because pages waiting out a delete's
-        // Undo are hidden here but still in it.
-        const rest = itemBlocks.filter((_, i) => i !== draggedIndex);
-        const itemTo = Math.max(0, Math.min(toIndex, rest.length));
-        const remaining = pageOrder.filter((id) => !moved.includes(id));
-        const before = rest[itemTo]?.[0];
-        movePages(moved, before === undefined ? remaining.length : remaining.indexOf(before));
-      }
+    if (draggedId !== null) {
+      const drop = resolveStripDrop(pages, familyIndex, visibleOrder, draggedId, pageId, side ?? sideOf(e));
+      if (drop) applyStripDrop(drop);
     }
-    setDraggedIndex(null);
-    setDragOverIndex(null);
-  }, [draggedIndex, itemBlocks, pageOrder, movePages]);
-
-  const handleDragEnd = useCallback(() => {
-    setDraggedIndex(null);
-    setDragOverIndex(null);
-  }, []);
+    clearDrag();
+  }, [draggedId, pages, familyIndex, visibleOrder, clearDrag]);
 
   /** Tab glyph for a mirror page: the provider's brand mark (JP-415) — the
    *  "nice Notion icon" that says at a glance the page is mirrored. */
@@ -273,43 +250,212 @@ export function RichTextTabBar({ trailing, stripHidden = false }: RichTextTabBar
     <ProviderIcon provider={provider} size={13} className="page-tab-kind-icon" />
   );
 
-  // Items are a TREE: one entry per root, descendants nested under `children`
-  // (the strip's overflow menu renders them indented; the flyout navigates).
-  const toStripItem = (pageId: string): PageTabStripItem | null => {
+  const stripItem = (pageId: string): PageTabStripItem => {
     const page = pages[pageId];
-    if (!page) return null;
     const item: PageTabStripItem = {
       id: pageId,
       label: labelOf(pageId),
-      icon: page.mirror ? mirrorGlyph(page.mirror.provider) : proseKindIcon,
+      icon: page?.mirror ? mirrorGlyph(page.mirror.provider) : proseKindIcon,
     };
-    if (page.color) item.color = page.color;
-    const children = (familyIndex.childrenOf.get(pageId) ?? [])
-      .map(toStripItem)
-      .filter((c): c is PageTabStripItem => c !== null);
-    if (children.length > 0) item.children = children;
+    if (page?.color) item.color = page.color;
     return item;
   };
-  const items: PageTabStripItem[] = rootIds
-    .map(toStripItem)
-    .filter((c): c is PageTabStripItem => c !== null);
+  // One strip item per run: a group's item holds its other pages as children,
+  // which the strip's All pages list shows indented.
+  const runById = new Map<string, StripRun>();
+  const items: PageTabStripItem[] = runs.map((run) => {
+    if (run.kind === 'page') {
+      runById.set(run.id, run);
+      return stripItem(run.id);
+    }
+    runById.set(run.rootId, run);
+    return { ...stripItem(run.rootId), children: run.ids.slice(1).map(stripItem) };
+  });
 
   const menuPage = menu ? pages[menu.pageId] : undefined;
   const menuPageId = menuPage && menu ? menu.pageId : null;
   const menuFacts = menuPageId ? factsLine(pageFacts('prose', menuPageId)) : undefined;
+  const menuGroup = menuPageId
+    ? proseGroupMenu(pages, familyIndex, visibleOrder, menuPageId, labelOf, readOnly, setActivePage)
+    : null;
   const menuEntries =
-    menuPage && menuPageId
+    menuPage && menuPageId && menuGroup
       ? pageMenuEntries({
           heading: isTouch && !mobileActive ? menuFacts : undefined,
           onRename: menuPage.mirror ? undefined : () => startRename(menuPageId),
           color: menuPage.mirror ? undefined : { current: menuPage.color, onPick: (color) => setPageColor(menuPageId, color) },
+          onAddSubpage: menuGroup.onAddSubpage,
+          group: menuGroup.group,
           mirror: menuPage.mirror
             ? mirrorPageMenuEntries(menuPageId, menuPage.mirror, () => setIngestPageId(menuPageId))
             : undefined,
-          onDelete: () => requestPageDelete('prose', menuPageId, labelOf(menuPageId)),
-          canDelete: canDeletePage('prose', menuPageId),
+          onDelete: () => requestPageDelete('prose', menuPageId, labelOf(menuPageId), menuGroup.deleteIds.slice(1)),
+          canDelete: canDeletePages('prose', menuGroup.deleteIds),
+          subpageCount: menuGroup.deleteIds.length - 1,
         })
       : [];
+
+  /** One page's tab. In a group, `groupColor` draws the group's line under it, and `groupRootId` is the group's first page. */
+  const renderPageTab = (pageId: string, tabIndex: 0 | -1, groupColor?: string, groupRootId?: string): ReactNode => {
+    const page = pages[pageId];
+    if (!page) return null;
+    const label = labelOf(pageId);
+    const isActive = pageId === activePageId;
+    const isEditing = pageId === editingPageId;
+    // A group's first page drags the whole group (its block), so its tabs all look dragged.
+    const isDragging = draggedId !== null && (draggedId === pageId || draggedId === groupRootId);
+    const dropSide = dropTarget?.id === pageId && draggedId !== null ? dropTarget.side : null;
+    const hover = card.bind(pageId);
+
+    return (
+      <div
+        key={pageId}
+        data-page-id={pageId}
+        // The strip is a tablist; its tabs say so, and which is shown (DSK-194).
+        role="tab"
+        // The tab's name is what it shows, not the buttons inside it too.
+        aria-label={label}
+        aria-selected={isActive}
+        aria-haspopup="menu"
+        tabIndex={tabIndex}
+        className={[
+          'rich-text-tab',
+          isActive ? 'active' : '',
+          isDragging ? 'dragging' : '',
+          dropSide ? `drop-${dropSide}` : '',
+          groupColor ? 'in-group' : '',
+        ].filter(Boolean).join(' ')}
+        style={{
+          '--tab-color': page.color || 'transparent',
+          ...(groupColor ? { '--group-color': groupColor } : {}),
+        } as React.CSSProperties}
+        onClick={() => handleTabClick(pageId)}
+        onDoubleClick={() => startRename(pageId)}
+        onContextMenu={(e) => {
+          if (readOnly) return;
+          e.preventDefault();
+          openMenu(menuAnchorFor(e, pageId));
+        }}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === 'F2') {
+            e.preventDefault();
+            startRename(pageId);
+          } else if (isMenuKey(e) && !readOnly) {
+            // Opened here rather than left to the browser, which raises
+            // no contextmenu for these keys on a Mac; preventDefault
+            // stops a second one where it would.
+            e.preventDefault();
+            openMenu(menuAnchorBelow(e.currentTarget, pageId));
+          }
+        }}
+        onPointerEnter={hover.onPointerEnter}
+        onPointerLeave={hover.onPointerLeave}
+        onPointerDown={(e) => {
+          hover.onPointerDown();
+          longPress.onPointerDown(e);
+        }}
+        onPointerMove={longPress.onPointerMove}
+        onPointerUp={longPress.onPointerUp}
+        onPointerCancel={longPress.onPointerCancel}
+        onClickCapture={longPress.onClickCapture}
+        draggable={!isEditing && !readOnly}
+        onDragStart={(e) => handleDragStart(e, pageId)}
+        onDragOver={(e) => handleDragOver(e, pageId)}
+        onDragLeave={() => setDropTarget((cur) => (cur?.id === pageId ? null : cur))}
+        onDrop={(e) => handleDrop(e, pageId)}
+        onDragEnd={clearDrag}
+      >
+        {page.mirror ? (
+          <span
+            className="rich-text-tab-mirror-glyph"
+            title={`Mirrored from ${providerLabel(hub, page.mirror.provider)}`}
+          >
+            {mirrorGlyph(page.mirror.provider)}
+          </span>
+        ) : page.color ? (
+          <span className="rich-text-tab-color" />
+        ) : (
+          proseKindIcon
+        )}
+        {isEditing ? (
+          <input
+            ref={editInputRef}
+            type="text"
+            className="rich-text-tab-edit-input"
+            value={editingName}
+            aria-label="Page name"
+            onChange={(e) => setEditingName(e.target.value)}
+            onBlur={commitRename}
+            onKeyDown={handleEditKeyDown}
+            onClick={(e) => e.stopPropagation()}
+          />
+        ) : (
+          <span className="rich-text-tab-name">{label}</span>
+        )}
+        {!isEditing && !readOnly && (
+          <span
+            role="button"
+            tabIndex={-1}
+            className="page-tab-menu-btn"
+            aria-label={`${label}: page menu`}
+            aria-expanded={menu?.pageId === pageId}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              const r = e.currentTarget.getBoundingClientRect();
+              openMenu({ pageId, x: r.left, y: r.bottom + 4 });
+            }}
+          >
+            <Icon icon={MoreHorizontal} size={14} />
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  /** A group: its chip, then its tabs (or only the open page's, while folded). */
+  const renderGroup = (run: Extract<StripRun, { kind: 'group' }>, holdsStop: boolean): ReactNode => {
+    const rootId = run.rootId;
+    const root = pages[rootId];
+    if (!root) return null;
+    const { background, text } = groupChipColors(root.color);
+    const isFolded = folded.has(rootId);
+    const activeInGroup = activePageId !== null && run.ids.includes(activePageId) ? activePageId : null;
+    const shown = isFolded ? (activeInGroup ? [activeInGroup] : []) : run.ids;
+    // The row's one tab stop, when it falls in this group: the open page's tab, else the first shown.
+    const stopId = holdsStop ? (activeInGroup && shown.includes(activeInGroup) ? activeInGroup : shown[0]) : undefined;
+    const label = labelOf(rootId);
+    const count = run.ids.length;
+    const dropBefore = dropTarget?.id === rootId && dropTarget.side === 'before' && draggedId !== null;
+
+    return (
+      <Fragment key={rootId}>
+        <button
+          type="button"
+          className={`page-group-chip ${dropBefore ? 'drop-before' : ''}`.trim()}
+          data-group-chip={rootId}
+          style={{ background, color: text }}
+          aria-expanded={!isFolded}
+          aria-label={`${label}: group of ${count} pages, ${isFolded ? 'folded' : 'open'}`}
+          title={isFolded ? `Show the ${count} pages in “${label}”` : `Fold “${label}”`}
+          tabIndex={holdsStop && shown.length === 0 ? 0 : -1}
+          onClick={() => toggleFold(rootId)}
+          draggable={!readOnly}
+          onDragStart={(e) => handleDragStart(e, rootId)}
+          onDragOver={(e) => handleDragOver(e, rootId, 'before')}
+          onDragLeave={() => setDropTarget((cur) => (cur?.id === rootId ? null : cur))}
+          onDrop={(e) => handleDrop(e, rootId, 'before')}
+          onDragEnd={clearDrag}
+        >
+          <Icon icon={ChevronDown} size={12} className="page-group-chip-twist" />
+          <span className="page-group-chip-name">{label}</span>
+          <span className="page-group-chip-count">{count}</span>
+        </button>
+        {shown.map((id) => renderPageTab(id, id === stopId ? 0 : -1, background, rootId))}
+      </Fragment>
+    );
+  };
 
   return (
     <>
@@ -321,143 +467,11 @@ export function RichTextTabBar({ trailing, stripHidden = false }: RichTextTabBar
         activeId={activePageId}
         onSelect={handleTabClick}
         trailing={trailing}
-        renderTab={(item, index, tab) => {
-          const page = pages[item.id];
-          if (!page) return null;
-          const descendants = item.children ? descendantEntries(familyIndex, item.id) : [];
-          const activeChild =
-            activePageId !== null && descendants.some((d) => d.pageId === activePageId) ? activePageId : null;
-          const isActive = item.id === activePageId || activeChild !== null;
-          const isEditing = item.id === editingPageId;
-          const isDragging = index === draggedIndex;
-          const isDragOver = index === dragOverIndex;
-          const hover = card.bind(item.id);
-
-          return (
-            <div
-              key={item.id}
-              data-page-id={item.id}
-              // The strip is a tablist; its tabs say so, and which is shown
-              // (DSK-194). A family's tab counts as selected while one of its
-              // subpages is the page shown.
-              role="tab"
-              // The tab's name is what it shows, not the buttons inside it too.
-              aria-label={activeChild ? `${item.label} › ${labelOf(activeChild)}` : item.label}
-              aria-selected={isActive}
-              aria-haspopup="menu"
-              tabIndex={tab.tabIndex}
-              className={`rich-text-tab ${isActive ? 'active' : ''} ${isDragging ? 'dragging' : ''} ${isDragOver ? 'drag-over' : ''}`}
-              style={{ '--tab-color': page.color || 'transparent' } as React.CSSProperties}
-              onClick={() => handleTabClick(item.id)}
-              onDoubleClick={() => startRename(item.id)}
-              onContextMenu={(e) => {
-                if (readOnly) return;
-                e.preventDefault();
-                openMenu(menuAnchorFor(e, item.id));
-              }}
-              onKeyDown={(e) => {
-                if (e.target !== e.currentTarget) return;
-                if (e.key === 'F2') {
-                  e.preventDefault();
-                  startRename(item.id);
-                } else if (isMenuKey(e) && !readOnly) {
-                  // Opened here rather than left to the browser, which raises
-                  // no contextmenu for these keys on a Mac; preventDefault
-                  // stops a second one where it would.
-                  e.preventDefault();
-                  openMenu(menuAnchorBelow(e.currentTarget, item.id));
-                }
-              }}
-              onPointerEnter={hover.onPointerEnter}
-              onPointerLeave={hover.onPointerLeave}
-              onPointerDown={(e) => {
-                hover.onPointerDown();
-                longPress.onPointerDown(e);
-              }}
-              onPointerMove={longPress.onPointerMove}
-              onPointerUp={longPress.onPointerUp}
-              onPointerCancel={longPress.onPointerCancel}
-              onClickCapture={longPress.onClickCapture}
-              draggable={!isEditing && !readOnly}
-              onDragStart={(e) => handleDragStart(e, index)}
-              onDragOver={(e) => handleDragOver(e, index)}
-              onDragLeave={handleDragLeave}
-              onDrop={(e) => handleDrop(e, index)}
-              onDragEnd={handleDragEnd}
-            >
-              {page.mirror ? (
-                <span
-                  className="rich-text-tab-mirror-glyph"
-                  title={`Mirrored from ${providerLabel(hub, page.mirror.provider)}`}
-                >
-                  {mirrorGlyph(page.mirror.provider)}
-                </span>
-              ) : page.color ? (
-                <span className="rich-text-tab-color" />
-              ) : (
-                proseKindIcon
-              )}
-              {isEditing ? (
-                <input
-                  ref={editInputRef}
-                  type="text"
-                  className="rich-text-tab-edit-input"
-                  value={editingName}
-                  aria-label="Page name"
-                  onChange={(e) => setEditingName(e.target.value)}
-                  onBlur={commitRename}
-                  onKeyDown={handleEditKeyDown}
-                  onClick={(e) => e.stopPropagation()}
-                />
-              ) : activeChild ? (
-                // Two spans so the ROOT truncates first — the child name is the
-                // informative half of the breadcrumb and must stay visible.
-                <span className="rich-text-tab-name rich-text-tab-breadcrumb">
-                  <span className="rich-text-tab-breadcrumb-root">{item.label}</span>
-                  <span className="rich-text-tab-breadcrumb-child">› {labelOf(activeChild)}</span>
-                </span>
-              ) : (
-                <span className="rich-text-tab-name">{item.label}</span>
-              )}
-              {item.children && (
-                <button
-                  type="button"
-                  className="rich-text-tab-family-btn"
-                  title={`${descendants.length} subpage${descendants.length === 1 ? '' : 's'}`}
-                  aria-haspopup="menu"
-                  aria-expanded={familyFlyout?.rootId === item.id}
-                  tabIndex={-1}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const r = e.currentTarget.getBoundingClientRect();
-                    setFamilyFlyout((f) =>
-                      f?.rootId === item.id ? null : { rootId: item.id, x: r.left, y: r.bottom + 4 },
-                    );
-                  }}
-                >
-                  <span className="rich-text-tab-family-count">{descendants.length}</span>
-                  <Icon icon={ChevronDown} size={11} />
-                </button>
-              )}
-              {!isEditing && !readOnly && (
-                <span
-                  role="button"
-                  tabIndex={-1}
-                  className="page-tab-menu-btn"
-                  aria-label={`${item.label}: page menu`}
-                  aria-expanded={menu?.pageId === item.id}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const r = e.currentTarget.getBoundingClientRect();
-                    openMenu({ pageId: item.id, x: r.left, y: r.bottom + 4 });
-                  }}
-                >
-                  <Icon icon={MoreHorizontal} size={14} />
-                </span>
-              )}
-            </div>
-          );
+        renderTab={(item, _index, tab) => {
+          const run = runById.get(item.id);
+          if (!run) return null;
+          if (run.kind === 'group') return renderGroup(run, tab.tabIndex === 0);
+          return renderPageTab(item.id, tab.tabIndex);
         }}
         onAdd={handleAddPage}
         addLabel="Page"
@@ -473,56 +487,6 @@ export function RichTextTabBar({ trailing, stripHidden = false }: RichTextTabBar
         onClose={() => setMenu(null)}
       />
       {card.element}
-
-      {/* Family flyout (JP-475): the logical descendants of one root, indented;
-          complete regardless of physical scatter in pageOrder. */}
-      {familyFlyout && createPortal(
-        (() => {
-          const root = pages[familyFlyout.rootId];
-          if (!root) return null;
-          const pos = adjustedFlyoutPos ?? { x: familyFlyout.x, y: familyFlyout.y };
-          const pick = (pageId: string) => {
-            setActivePage(pageId);
-            setFamilyFlyout(null);
-          };
-          return (
-            <div
-              ref={familyFlyoutRef}
-              className="rich-text-tab-context-menu rich-text-tab-family-flyout"
-              role="menu"
-              style={{ left: pos.x, top: pos.y }}
-            >
-              <div
-                className={`rich-text-tab-context-item rich-text-tab-family-row ${
-                  activePageId === familyFlyout.rootId ? 'active' : ''
-                }`}
-                onClick={() => pick(familyFlyout.rootId)}
-              >
-                {root.mirror ? mirrorGlyph(root.mirror.provider) : proseKindIcon}
-                <span className="rich-text-tab-family-row-name">{labelOf(familyFlyout.rootId)}</span>
-              </div>
-              {descendantEntries(familyIndex, familyFlyout.rootId).map(({ pageId, depth }) => {
-                const p = pages[pageId];
-                if (!p) return null;
-                return (
-                  <div
-                    key={pageId}
-                    className={`rich-text-tab-context-item rich-text-tab-family-row ${
-                      activePageId === pageId ? 'active' : ''
-                    }`}
-                    style={{ paddingLeft: 10 + depth * 14 }}
-                    onClick={() => pick(pageId)}
-                  >
-                    {p.mirror ? mirrorGlyph(p.mirror.provider) : proseKindIcon}
-                    <span className="rich-text-tab-family-row-name">{labelOf(pageId)}</span>
-                  </div>
-                );
-              })}
-            </div>
-          );
-        })(),
-        document.body
-      )}
 
       {/* Resource browser (JP-415). */}
       {pickerProvider && (

@@ -28,8 +28,9 @@ Press `Tab` to reach a row of page tabs; it lands on the page that's open.
 
 | Action | Shortcut |
 |---|---|
-| Move along the tabs | `←` / `→`, `Home` / `End` |
+| Move along the tabs and group chips | `←` / `→`, `Home` / `End` |
 | Open the page | `Enter` |
+| Fold or unfold a group (on its chip) | `Enter` or `Space` |
 | Rename the page | `F2` |
 | Open the page's menu | `Shift+F10` or the Menu key |
 

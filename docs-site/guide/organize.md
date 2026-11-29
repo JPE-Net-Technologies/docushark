@@ -13,10 +13,18 @@ A document holds two kinds of pages: **writing pages** and **diagrams**. Each ki
 
 - **A page's name** comes from its first heading, the way a browser tab takes its title from the page, until you rename it. A page with no heading is "Page 2" or "Diagram 2".
 - **Add a page** with **+ Page** or **+ Diagram** at the end of its row.
-- **A page's menu** has **Rename**, **Color** (writing pages), **Duplicate** (diagrams) and **Delete page**. Open it with the **⋯** on the tab, by right-clicking the tab, by pressing and holding it on a touch screen, or with `Shift+F10` on a focused tab. `F2` or a double-click on the tab also renames.
-- **Delete page** removes the page straight away. For ten seconds, **Undo** in the message that appears brings it back. A document always keeps at least one page of each kind.
+- **A page's menu** has **Rename**, **Color** and **Add a subpage** (writing pages), **Duplicate** (diagrams) and **Delete page**. Open it with the **⋯** on the tab, by right-clicking the tab, by pressing and holding it on a touch screen, or with `Shift+F10` on a focused tab. `F2` or a double-click on the tab also renames.
+- **Delete page** removes the page straight away. For ten seconds, **Undo** in the message that appears brings it back. A page with subpages takes them with it, and the menu says how many; one **Undo** brings them all back. A document always keeps at least one page of each kind.
 - **Rest the pointer** on a tab to see the page's full name, its length, and where it falls in the PDF.
 - **Reorder** writing pages by dragging their tabs; reorder diagrams, or any page, in the Navigator.
+
+**Subpages.** A writing page can have subpages, such as a chapter's sections. Choose **Add a subpage** from its menu, or drag a tab onto a group's tabs. The writing tabs show a page and its subpages as a group: a coloured chip with the page's name and how many pages it holds, then the group's tabs with a line under them.
+
+- **Click the chip** to fold the group, and again to unfold it. While it's folded, the page you have open keeps its tab.
+- **Drag the chip**, or the group's first tab, to move the whole group. Drag any other tab into or out of a group; dropping on a tab's left or right half puts the page before or after it.
+- **Without dragging:** a page's menu has **Subpage of…** to join a group, and **Move out of** to leave one.
+- **The PDF** prints a page's subpages right after it.
+- **One level:** a subpage can't have subpages of its own, and a page with subpages can't join another group. The Navigator and the phone's Pages sheet show every page under its parent.
 
 **On a phone**, or in any small or short window in the Relaxed layout, a page bar takes the place of the tabs. Its arrows step through every page, writing pages first and then diagrams, and tapping the page's name opens **Pages**: find a page, add one (it asks whether you want a writing page or a diagram), reorder pages with their handles, or use any page's **⋯**. A writing page's colour shows beside its name there and in the page bar. Choosing a diagram opens the canvas, and choosing a writing page opens the text.
 
@@ -30,7 +38,7 @@ A **mirrored page** shows a live, read-only copy of a Notion page inside a works
 
 - **Add one** with **Tools → New page from Notion…** (or from the command palette), then search for the page. To start a whole document from a page, use the arrow beside **New** in Documents and choose **From Notion…**.
 - **A banner** above the page names the source and when it last synced, with **Refresh**, **Open in Notion** and **Detach**. Detach turns it into an ordinary editable page with the content as last synced; it can't be undone.
-- **Subpages:** open the tab's menu (its **⋯**, or a right-click) and choose **Add subpages…** to mirror the source's subpages too, a few levels deep if you like. They share one tab with a menu, and the Navigator shows them under their parent, with how long ago each synced, **Refresh all**, and a button to put pages back in the source's order.
+- **Subpages:** open the tab's menu (its **⋯**, or a right-click) and choose **Add subpages…** to mirror the source's subpages too, a few levels deep if you like. They show as a group in the writing tabs, and the Navigator shows them under their parent, with how long ago each synced, **Refresh all**, and a button to put pages back in the source's order. A mirrored page's subpages come from Notion: it takes no subpages of your own, and it stays in its Notion group.
 
 Headings, lists, tables, images and attachments come across; anything the import can't represent is reported when the page is added. Mirrored pages aren't offered in a local document, because they live in your workspace.
 

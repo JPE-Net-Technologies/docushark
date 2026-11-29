@@ -92,7 +92,15 @@ describe('the Pages sheet', () => {
   it("gives a writing page the tabs' menu, Color included", () => {
     render(<NavigatorPanel variant="sheet" />);
     fireEvent.click(screen.getByRole('button', { name: 'Actions for Page 2' }));
-    expect(menuItems()).toEqual(['Open', 'Rename…', expect.stringContaining('Color'), 'Move to…', 'Delete page']);
+    expect(menuItems()).toEqual([
+      'Open',
+      'Rename…',
+      expect.stringContaining('Color'),
+      'Add a subpage',
+      'Move to…',
+      'Subpage of…',
+      'Delete page',
+    ]);
     expect(screen.queryByRole('button', { name: 'Hide Navigator panel' })).toBeNull();
   });
 

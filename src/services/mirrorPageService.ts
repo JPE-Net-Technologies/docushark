@@ -31,7 +31,7 @@ import type { YjsDocument } from '../collaboration/YjsDocument';
 import { usePersistenceStore } from '../store/persistenceStore';
 import { useRichTextPagesStore } from '../store/richTextPagesStore';
 import type { PageMirrorMeta } from '../types/PageMirror';
-import { buildMirrorFamilyIndex, externalKey, subtreeInsertionIndex } from './mirrorFamily';
+import { buildPageFamilyIndex, externalKey, subtreeInsertionIndex } from './pageFamilies';
 
 /** A mirror operation the user can understand failed — message is UI-ready. */
 export class MirrorPageError extends Error {
@@ -356,7 +356,7 @@ export async function listSubpages(parentPageId: string, deps: MirrorPageDeps = 
   const { warnings, childRefs } = await refreshMirrorPage(parentPageId, deps);
 
   const state = useRichTextPagesStore.getState();
-  const index = buildMirrorFamilyIndex(state.pages, state.pageOrder);
+  const index = buildPageFamilyIndex(state.pages, state.pageOrder);
   const candidates: SubpageCandidate[] = childRefs.map((c) => ({
     externalId: c.externalId,
     title: c.title,
@@ -442,7 +442,7 @@ export async function ingestSubpages(
     }
 
     const state = useRichTextPagesStore.getState();
-    const index = buildMirrorFamilyIndex(state.pages, state.pageOrder);
+    const index = buildPageFamilyIndex(state.pages, state.pageOrder);
 
     // Peer race: someone mirrored this source while the run was underway.
     if (index.byExternal.has(externalKey(provider, item.externalId))) {

@@ -54,10 +54,10 @@ describe('the writing tabs', () => {
     expect(tabNames()).toEqual(['Overview', 'Requirements', 'Page 3']);
   });
 
-  it("offer rename, color and delete in a page's menu", () => {
+  it("offer rename, color, subpages and delete in a page's menu", () => {
     render(<RichTextTabBar />);
     openMenuOf('Overview');
-    expect(menuItems()).toEqual(['Rename', expect.stringContaining('Color'), 'Delete page']);
+    expect(menuItems()).toEqual(['Rename', expect.stringContaining('Color'), 'Add a subpage', 'Subpage of…', 'Delete page']);
   });
 
   it("give a mirrored page its source's actions instead of rename and color", () => {

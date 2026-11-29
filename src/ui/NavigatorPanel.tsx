@@ -53,13 +53,13 @@ import { usePageStore } from '../store/pageStore';
 import { providerLabel, useIntegrationHubStore } from '../store/integrationHubStore';
 import { useNotificationStore } from '../store/notificationStore';
 import {
-  buildMirrorFamilyIndex,
+  buildPageFamilyIndex,
   descendantEntries,
   familyBlock,
   isFamilyRoot,
-} from '../services/mirrorFamily';
+} from '../services/pageFamilies';
 import { refreshMirrorPage } from '../services/mirrorPageService';
-import { canDeletePage, requestPageDelete, usePendingDeleteIds } from '../store/pendingPageDeleteStore';
+import { canDeletePage, canDeletePages, requestPageDelete, usePendingDeleteIds } from '../store/pendingPageDeleteStore';
 import { IngestSubpagesDialog } from './integrations/IngestSubpagesDialog';
 import { ProviderIcon } from './integrations/ProviderIcon';
 import { ReorderableList, type ReorderHandleProps } from './properties/ReorderableList';
@@ -73,6 +73,7 @@ import { pageLabel, type PageKind } from './pages/pageLabel';
 import { PageKindIcon } from './pages/PageKindIcon';
 import { mirrorPageMenuEntries, pageMenuEntries, type PageMoveOptions } from './pages/PageMenu';
 import { useProsePageHeadings } from './pages/useProsePageHeadings';
+import { proseGroupMenu } from './pages/pageGroups';
 import './NavigatorPanel.css';
 
 /** Width of one guide column. Also the twisty's box, so a branch toggle costs
@@ -154,7 +155,7 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
   const [query, setQuery] = useState('');
   const [adding, setAdding] = useState(false);
 
-  const familyIndex = useMemo(() => buildMirrorFamilyIndex(pages, proseOrder), [pages, proseOrder]);
+  const familyIndex = useMemo(() => buildPageFamilyIndex(pages, proseOrder), [pages, proseOrder]);
   const topLevel = useMemo(
     () => proseOrder.filter((id) => pages[id] !== undefined && isFamilyRoot(familyIndex, id)),
     [proseOrder, pages, familyIndex],
@@ -353,11 +354,16 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
     if (!page) return [];
     const hasChildren = (familyIndex.childrenOf.get(pageId) ?? []).length > 0;
     const ownName = !readOnly && !page.mirror;
+    // Add a subpage, Subpage of… and Move out of, and what Delete takes: the
+    // same as on the page's tab (DSK-262).
+    const groupMenu = proseGroupMenu(pages, familyIndex, proseOrder, pageId, proseLabel, readOnly, (id) => open('prose', id));
     return pageMenuEntries({
       onOpen: () => open('prose', pageId),
       onRename: ownName ? () => renameFrom(proseLabel(pageId), (name) => renamePage(pageId, name)) : undefined,
       renameInDialog: true,
       color: ownName ? { current: page.color, onPick: (color) => setPageColor(pageId, color) } : undefined,
+      onAddSubpage: groupMenu.onAddSubpage,
+      group: groupMenu.group,
       move: readOnly ? undefined : proseMove(pageId),
       extra: hasChildren
         ? [
@@ -370,9 +376,13 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
         : undefined,
       mirror: readOnly ? undefined : mirrorMenuEntries(pageId),
       // Undo for ten seconds, in place of a confirmation (DSK-260); the last
-      // page of a kind can't go, and the menu says so.
-      onDelete: readOnly ? undefined : () => requestPageDelete('prose', pageId, proseLabel(pageId)),
-      canDelete: canDeletePage('prose', pageId),
+      // page of a kind can't go, and the menu says so. Its subpages go with
+      // it, under the same Undo (DSK-262).
+      onDelete: readOnly
+        ? undefined
+        : () => requestPageDelete('prose', pageId, proseLabel(pageId), groupMenu.deleteIds.slice(1)),
+      canDelete: canDeletePages('prose', groupMenu.deleteIds),
+      subpageCount: groupMenu.deleteIds.length - 1,
     });
   };
 

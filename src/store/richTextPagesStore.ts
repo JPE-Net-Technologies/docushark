@@ -65,8 +65,9 @@ interface RichTextPagesActions {
   /** Create a new page. `id` lets callers pin a deterministic id (e.g. the
    *  default page on a relay doc, so collaborators' fragments align).
    *  `opts.index` inserts at a position in `pageOrder` (default: append) —
-   *  a single store transition, so collab peers see one page-list delta. */
-  createPage: (name?: string, color?: string, id?: string, opts?: { index?: number }) => string;
+   *  a single store transition, so collab peers see one page-list delta.
+   *  `opts.parentId` makes it a subpage of that page (DSK-262). */
+  createPage: (name?: string, color?: string, id?: string, opts?: { index?: number; parentId?: string }) => string;
   /** Delete a page by ID */
   deletePage: (id: string) => void;
   /** Rename a page */
@@ -76,6 +77,9 @@ interface RichTextPagesActions {
   /** Set or clear a page's inbound-mirror provenance (JP-415). Clearing
    *  (undefined) is the "detach" operation — the page becomes a normal page. */
   setPageMirror: (id: string, mirror: PageMirrorMeta | undefined) => void;
+  /** Make a page a subpage of another, or top level again with undefined
+   *  (DSK-262). The one place a page's parent changes after it's created. */
+  setPageParent: (id: string, parentId: string | undefined) => void;
   /** Set active page */
   setActivePage: (id: string) => void;
   /** Update page content */
@@ -141,7 +145,7 @@ export const useRichTextPagesStore = create<RichTextPagesState & RichTextPagesAc
     activePageId: null,
     pageOrder: [],
 
-    createPage: (name?: string, color?: string, id?: string, opts?: { index?: number }) => {
+    createPage: (name?: string, color?: string, id?: string, opts?: { index?: number; parentId?: string }) => {
       const pageId = id ?? generatePageId();
       const state = get();
       const index = Math.max(0, Math.min(opts?.index ?? state.pageOrder.length, state.pageOrder.length));
@@ -160,6 +164,9 @@ export const useRichTextPagesStore = create<RichTextPagesState & RichTextPagesAc
         };
         if (color !== undefined) {
           page.color = color;
+        }
+        if (opts?.parentId !== undefined && opts.parentId !== pageId && draft.pages[opts.parentId]) {
+          page.parentId = opts.parentId;
         }
         draft.pages[pageId] = page;
         draft.pageOrder.splice(index, 0, pageId);
@@ -245,6 +252,20 @@ export const useRichTextPagesStore = create<RichTextPagesState & RichTextPagesAc
           }
           page.modifiedAt = Date.now();
         }
+      });
+    },
+
+    setPageParent: (id: string, parentId: string | undefined) => {
+      set((draft) => {
+        const page = draft.pages[id];
+        if (!page || page.parentId === parentId) return;
+        if (parentId === undefined) {
+          delete page.parentId;
+        } else {
+          if (parentId === id || !draft.pages[parentId]) return;
+          page.parentId = parentId;
+        }
+        page.modifiedAt = Date.now();
       });
     },
 

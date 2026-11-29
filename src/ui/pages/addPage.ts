@@ -15,9 +15,21 @@ import { usePersistenceStore } from '../../store/persistenceStore';
 import { useRichTextPagesStore } from '../../store/richTextPagesStore';
 import type { PageKind } from './pageLabel';
 
-/** Create a page at the end of its kind's order and return its id. Doesn't open it. */
-export function addPage(kind: PageKind): string {
-  const id = kind === 'prose' ? useRichTextPagesStore.getState().createPage() : usePageStore.getState().createPage();
+/** Where a new writing page goes: a place in the order, and a page it's a subpage of (DSK-262). */
+export interface AddPageOptions {
+  index?: number;
+  parentId?: string;
+}
+
+/**
+ * Create a page and return its id. Doesn't open it. It goes at the end of its
+ * kind's order unless a writing page's `options` place it.
+ */
+export function addPage(kind: PageKind, options: AddPageOptions = {}): string {
+  const id =
+    kind === 'prose'
+      ? useRichTextPagesStore.getState().createPage(undefined, undefined, undefined, options)
+      : usePageStore.getState().createPage();
   if (sharedDocOffline()) {
     const docId = usePersistenceStore.getState().currentDocumentId;
     if (docId) usePendingSyncPages.getState().markPending(id, docId);

@@ -32,10 +32,9 @@ export interface PageTabStripItem {
   color?: string;
   /** Optional kind icon (canvas vs prose), shown in the overflow-menu row. */
   icon?: ReactNode;
-  /** Pages grouped UNDER this tab (JP-475 mirror families). They render no
-   *  tab of their own; the overflow menu lists them indented so every page
-   *  stays reachable, and the consumer provides its own expanded navigation
-   *  (e.g. a flyout on the tab). */
+  /** The other pages of this page's group (DSK-262). The consumer's
+   *  `renderTab` draws the group; the All pages list shows them indented
+   *  under it, and the row's tab stop counts the group as one item. */
   children?: PageTabStripItem[];
 }
 
@@ -80,6 +79,9 @@ export interface PageTabProps {
 }
 
 const CLOSE_DELAY_MS = 200;
+
+/** What the arrow keys move between: tabs, and group chips (DSK-262). */
+const STRIP_STOPS = '[data-page-id], [data-group-chip]';
 
 /** The top-level item showing `activeId`: itself, or the family it belongs to. */
 function itemShowing(items: PageTabStripItem[], activeId: string | null): string | null {
@@ -129,17 +131,23 @@ export function PageTabStrip({
     setOverflowing(el.scrollWidth - el.clientWidth > 1);
   }, []);
 
-  // The tab showing the open page, for the resize observer, which outlives a render.
+  // The open page, and the item showing it, for the resize observer, which outlives a render.
   const shownIdRef = useRef(stopId);
   shownIdRef.current = itemShowing(items, activeId);
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
 
   /** Scroll the row, and only the row, until the open page's tab is in view. */
   const revealShown = useCallback(() => {
     const row = scrollRef.current;
-    const id = shownIdRef.current;
-    if (!row || !id) return;
-    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
-    const tab = row.querySelector<HTMLElement>(`[data-page-id="${escaped}"]`);
+    if (!row) return;
+    const find = (id: string | null) => {
+      if (!id) return null;
+      const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id;
+      return row.querySelector<HTMLElement>(`[data-page-id="${escaped}"]`);
+    };
+    // The page's own tab (in a group, it may be the only one shown), else its item's.
+    const tab = find(activeIdRef.current) ?? find(shownIdRef.current);
     if (!tab) return;
     const t = tab.getBoundingClientRect();
     const r = row.getBoundingClientRect();
@@ -219,17 +227,18 @@ export function PageTabStrip({
     [onSelect]
   );
 
-  // Arrow keys, Home and End move between tabs; Enter or Space opens the one
-  // focused (DSK-260). The menu key and Shift+F10 fire the tab's own
+  // Arrow keys, Home and End move between tabs and group chips; Enter or
+  // Space opens the tab focused (DSK-260), and a chip's own click folds its
+  // group (DSK-262). The menu key and Shift+F10 fire the tab's own
   // `contextmenu`, which opens its page menu.
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
       const target = e.target as HTMLElement;
       if (target.closest('input, textarea')) return; // renaming
-      const tab = target.closest<HTMLElement>('[data-page-id]');
+      const tab = target.closest<HTMLElement>(STRIP_STOPS);
       const row = scrollRef.current;
       if (!tab || !row || target !== tab) return;
-      const tabs = Array.from(row.querySelectorAll<HTMLElement>('[data-page-id]'));
+      const tabs = Array.from(row.querySelectorAll<HTMLElement>(STRIP_STOPS));
       const at = tabs.indexOf(tab);
       let next: HTMLElement | undefined;
       if (e.key === 'ArrowRight') next = tabs[at + 1];
@@ -237,9 +246,10 @@ export function PageTabStrip({
       else if (e.key === 'Home') next = tabs[0];
       else if (e.key === 'End') next = tabs[tabs.length - 1];
       else if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
         const id = tab.dataset['pageId'];
-        if (id) onSelect(id);
+        if (!id) return; // a group chip: its click folds the group
+        e.preventDefault();
+        onSelect(id);
         return;
       } else return;
       e.preventDefault();
