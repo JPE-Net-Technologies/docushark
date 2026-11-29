@@ -45,6 +45,14 @@ it('marks the document unsaved when a writing page is renamed, added, recoloured
   expect(markDirty).toHaveBeenCalledTimes(5);
 });
 
+it("leaves a page's text to the editor's own dirty flag, so typing keeps its save rhythm", () => {
+  const markDirty = vi.spyOn(usePersistenceStore.getState(), 'markDirty');
+  render(<Harness />);
+
+  pages().updatePageContent('p1', '<p>typing</p>');
+  expect(markDirty).not.toHaveBeenCalled();
+});
+
 it('does not when another page is opened, or when pages load', () => {
   const markDirty = vi.spyOn(usePersistenceStore.getState(), 'markDirty');
   render(<Harness />);

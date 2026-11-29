@@ -12,7 +12,8 @@ import { useDocumentStore } from '../store/documentStore';
 import { usePageStore } from '../store/pageStore';
 import { usePersistenceStore, AUTO_SAVE_DEBOUNCE } from '../store/persistenceStore';
 import { useRichTextStore } from '../store/richTextStore';
-import { useRichTextPagesStore } from '../store/richTextPagesStore';
+import { useRichTextPagesStore, type RichTextPage } from '../store/richTextPagesStore';
+import { prosePageMetaChanged } from '../collaboration/proseInvariant';
 import { useDocumentSettingsStore } from '../store/documentSettingsStore';
 import {
   isAutoSaveSuppressed,
@@ -82,6 +83,15 @@ function scheduleDebouncedSave(): void {
   timeoutId = setTimeout(performSave, installedDebounceMs);
 }
 
+/** Whether a writing page was added, removed, or had its name, colour, order, parent or mirror changed. Text alone doesn't count. */
+function writingPagesChanged(prev: Record<string, RichTextPage>, next: Record<string, RichTextPage>): boolean {
+  if (prev === next) return false;
+  for (const [id, page] of Object.entries(next)) {
+    if (prosePageMetaChanged(prev[id], page)) return true;
+  }
+  return Object.keys(prev).some((id) => !(id in next));
+}
+
 function flushNow(): void {
   if (timeoutId) {
     clearTimeout(timeoutId);
@@ -132,10 +142,11 @@ function install(debounceMs: number): void {
   // The writing pages are part of the document too: adding, renaming,
   // recolouring, reordering or deleting one saves it, as the diagram pages do
   // above (DSK-280). Opening another page changes only `activePageId`, which
-  // isn't a change to the document.
+  // isn't a change to the document. A page's text is left to the editor's
+  // dirty flag above, so typing keeps its save rhythm.
   useRichTextPagesStore.subscribe((state, prevState) => {
     if (isAutoSaveSuppressed()) return;
-    if (state.pages !== prevState.pages || state.pageOrder !== prevState.pageOrder) {
+    if (state.pageOrder !== prevState.pageOrder || writingPagesChanged(prevState.pages, state.pages)) {
       usePersistenceStore.getState().markDirty();
       scheduleDebouncedSave();
     }
