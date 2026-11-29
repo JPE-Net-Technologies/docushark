@@ -10,7 +10,7 @@
  * the list, Enter opens the page, Escape closes.
  */
 
-import { useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { Icon } from '../icons';
 import { Popover } from '../components/Popover';
@@ -92,6 +92,17 @@ export function AllPagesList({ items, lit, onPick, onCancel }: AllPagesListProps
   const [active, setActive] = useState(0);
   const listId = useId();
   const { isTouch } = useBreakpoint();
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // The field is what the keys are for. Focused a frame after opening: the
+  // popover stays hidden until it has measured itself, and a hidden field
+  // can't take focus (so `autoFocus` would be lost). On touch it would pop the
+  // keyboard over the list, so it waits to be tapped there.
+  useEffect(() => {
+    if (isTouch) return undefined;
+    const frame = requestAnimationFrame(() => inputRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [isTouch]);
 
   const all = useMemo(() => flatten(items), [items]);
   const q = query.trim().toLowerCase();
@@ -125,6 +136,7 @@ export function AllPagesList({ items, lit, onPick, onCancel }: AllPagesListProps
   return (
     <div className="all-pages">
       <input
+        ref={inputRef}
         type="search"
         className="all-pages-search"
         role="combobox"
@@ -134,9 +146,6 @@ export function AllPagesList({ items, lit, onPick, onCancel }: AllPagesListProps
         aria-label="Find a page"
         placeholder="Find a page"
         autoComplete="off"
-        // The field is what the keys are for; on touch it would pop the
-        // keyboard over the list, so it waits to be tapped there.
-        autoFocus={!isTouch}
         value={query}
         onChange={(e) => {
           setQuery(e.target.value);

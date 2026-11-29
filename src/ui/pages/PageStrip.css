@@ -43,7 +43,7 @@
   flex: 0 1 auto;
   align-items: center;
   gap: var(--space-1-5);
-  min-width: 72px;
+  min-width: 84px;
   max-width: 100%;
   padding: var(--space-1-5) var(--space-3);
   background: var(--bg-tertiary);
@@ -111,6 +111,18 @@
 
 .page-tab.active .page-tab-name {
   max-width: 32ch;
+}
+
+/* An unlit tab's ⋯ takes no room until it shows, laid over the end of the
+ * name: a tab that has given way keeps as much of its name as it can. A lit
+ * tab keeps its ⋯ in the row, where touch always shows it. */
+.page-tab:not(.active) .page-tab-menu-btn {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  margin: 0;
+  transform: translateY(-50%);
+  background: var(--bg-hover);
 }
 
 .page-tab.dragging {

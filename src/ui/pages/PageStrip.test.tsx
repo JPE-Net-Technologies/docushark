@@ -243,6 +243,22 @@ describe('the page strip', () => {
     expect(event.defaultPrevented).toBe(false);
   });
 
+  it('ends with full screen for the text in Relaxed, while the text is on screen', () => {
+    const view = render(<PageStrip />);
+    fireEvent.click(screen.getByRole('button', { name: 'Full screen' }));
+    expect(session().editorFullscreen).toBe(true);
+    act(() => session().setEditorFullscreen(false));
+
+    act(() => session().setRelaxedFocus('diagram'));
+    expect(screen.queryByRole('button', { name: 'Full screen' })).toBeNull();
+    view.unmount();
+
+    // The docked layouts have it in the document panel's header instead.
+    useUIPreferencesStore.getState().setDefaultLayout('technician');
+    render(<PageStrip />);
+    expect(screen.queryByRole('button', { name: 'Full screen' })).toBeNull();
+  });
+
   it('shows the pages in the sidebar instead: docked where the window is wide, over the page where it isn’t', () => {
     const view = render(<PageStrip />);
     fireEvent.click(screen.getByRole('button', { name: 'Pages sidebar' }));

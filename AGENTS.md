@@ -363,9 +363,9 @@ a writing page; a diagram leaves the writing view's full screen). Use
   layout; narrower ones keep the strip and lay the sidebar over the page on
   request (`sessionStore.pagesOverlayOpen`, closed by `openPage`); a phone in
   Relaxed has the page bar instead (DSK-261); full screen hides both.
-- **Full screen** is `sessionStore.editorFullscreen`: its button is in the
-  top bar's View group in Relaxed, and in the document panel's slim header in
-  the docked layouts (beside Hide editor).
+- **Full screen** is `sessionStore.editorFullscreen`: its button ends the
+  strip in Relaxed (the top bar has no room for it), and sits in the document
+  panel's slim header in the docked layouts (beside Hide editor).
 - **Keys and palette:** `page.next` / `page.prev` walk the whole print order
   (`Alt+PgDn` / `Alt+PgUp`, plus `Ctrl+PgDn` / `Ctrl+Tab` in the desktop app),
   `page.rename` is F2, and the palette lists pages through

@@ -51,6 +51,14 @@
   background: var(--bg-secondary);
 }
 
+/* A finger's target on a touch screen: full screen's way out is here on a phone. */
+@media (pointer: coarse) {
+  .document-editor-panel-header .document-editor-panel-collapse {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 .document-editor-panel-header-title {
   flex: 1 1 auto;
   min-width: 0;

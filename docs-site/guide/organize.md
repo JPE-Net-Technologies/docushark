@@ -21,7 +21,7 @@ A document holds two kinds of pages: **writing pages** and **diagrams**. A new d
 - **Rest the pointer** on a tab to see the page's full name, its length, and where it falls in the PDF.
 - **Reorder** writing pages by dragging their tabs; reorder diagrams, or any page, in the Pages sidebar.
 - **From the keyboard**, `Alt+PgDn` and `Alt+PgUp` step to the next and previous page, writing pages and then diagrams, and `Ctrl+K` finds a page by name. See [Keyboard shortcuts](./keyboard-shortcuts#everywhere).
-- **Full screen** hides the strip, as a browser's does. In Relaxed it's the button beside **Write · Split · Canvas**; in the other layouts it's in the document panel's header, beside **Hide editor**. `Esc` leaves it.
+- **Full screen** hides the strip, as a browser's does. In Relaxed it's the last button on the strip; in the other layouts it's in the document panel's header, beside **Hide editor**. `Esc` leaves it.
 
 **Subpages.** A writing page can have subpages, such as a chapter's sections. Choose **Add a subpage** from its menu, or drag a tab onto a group's tabs. The strip shows a page and its subpages as a group: a coloured chip with the page's name and how many pages it holds, then the group's tabs with a line under them.
 

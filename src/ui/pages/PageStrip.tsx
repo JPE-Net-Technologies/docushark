@@ -11,9 +11,10 @@
  * - Tabs share the width; the lit tabs keep their whole names.
  * - "+ Page" asks whether you want writing or a diagram ({@link addPageEntries}).
  * - All pages lists every page, with search ({@link AllPagesMenu}).
- * - The last button shows the pages in the Pages sidebar instead: docked in
+ * - The sidebar button shows the pages in the Pages sidebar instead: docked in
  *   the strip's place on a wide window, over the page on a narrower one
  *   ({@link pagesPlacement}).
+ * - In Relaxed, full screen for the text is the last button.
  *
  * Each kind's tabs (rename, menus, groups, drag) live in
  * {@link useWritingTabs} and {@link useDiagramTabs}; App mounts the strip
@@ -27,6 +28,7 @@ import { PageTabStrip } from '../components/PageTabStrip';
 import { DropdownMenu } from '../components/DropdownMenu';
 import { useIntegrationHubStore } from '../../store/integrationHubStore';
 import { useSessionStore } from '../../store/sessionStore';
+import { FullScreenToggle } from '../layout/FullScreenToggle';
 import { paneBand } from '../layout/modes';
 import { useBreakpoint } from '../layout/useBreakpoint';
 import { useLayoutActions } from '../layout/useLayout';
@@ -117,6 +119,7 @@ export function PageStrip() {
           <>
             <AllPagesMenu items={items} lit={litKeys} onPick={openKey} />
             <PagesSidebarButton />
+            <FullScreenToggle />
           </>
         }
       />
