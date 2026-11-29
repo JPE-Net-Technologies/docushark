@@ -22,16 +22,23 @@
  *   shared content has loaded there is nothing to copy from, so Duplicate waits.
  * - **A local document** keeps it in the pages store, so the open page's editor
  *   is flushed into the store first, and the copies take the HTML.
+ *
+ * A copy made while a shared document is offline waits for the relay like any
+ * page made offline (JP-335): it's marked pending-sync, so the reconnect's page
+ * list spares it and the handoff uploads it. Its fresh id means its content
+ * can't collide with anything.
  */
 
 import type { JSONContent } from '@tiptap/core';
 import { nanoid } from 'nanoid';
 import { useCollaborationStore } from '../../collaboration/collaborationStore';
+import { sharedDocOffline } from '../../collaboration/sharedDocOffline';
 import type { YjsDocument } from '../../collaboration/YjsDocument';
 import { buildPageFamilyIndex, descendantEntries, familyBlock, type FamilyPage } from '../../services/pageFamilies';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { useNotificationStore } from '../../store/notificationStore';
 import { isPageDeletePending } from '../../store/pendingPageDeleteStore';
+import { usePendingSyncPages } from '../../store/pendingSyncPages';
 import { usePersistenceStore } from '../../store/persistenceStore';
 import { runPreSaveFlushes } from '../../store/preSaveFlush';
 import { useRichTextPagesStore } from '../../store/richTextPagesStore';
@@ -221,6 +228,10 @@ export function duplicateWritingPage(pageId: string): string | null {
       useCollaborationStore.getState().setProse(copy.copyId, remapLinksInJson(text.json, copyOf));
     }
   });
+  if (sharedDocOffline()) {
+    const docId = usePersistenceStore.getState().currentDocumentId;
+    if (docId) for (const copy of plan.copies) usePendingSyncPages.getState().markPending(copy.copyId, docId);
+  }
 
   return plan.copies[0]!.copyId;
 }

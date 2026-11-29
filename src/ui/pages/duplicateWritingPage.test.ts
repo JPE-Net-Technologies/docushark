@@ -11,7 +11,9 @@ import { registerProseSchema } from '../../collaboration/proseSchema';
 import { extensions } from '../TiptapEditor';
 import { useCollaborationStore } from '../../collaboration/collaborationStore';
 import { useDocumentRegistry } from '../../store/documentRegistry';
+import { useConnectionStore } from '../../store/connectionStore';
 import { useNotificationStore } from '../../store/notificationStore';
+import { isPagePendingSync, usePendingSyncPages } from '../../store/pendingSyncPages';
 import { usePersistenceStore } from '../../store/persistenceStore';
 import { registerPreSaveFlush } from '../../store/preSaveFlush';
 import { useRichTextPagesStore, type RichTextPage } from '../../store/richTextPagesStore';
@@ -172,6 +174,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  usePendingSyncPages.setState({ pending: {} });
+  useConnectionStore.setState({ status: 'disconnected' });
   useCollaborationStore.setState(collabInitial, true);
   useDocumentRegistry.setState(registryInitial, true);
   vi.restoreAllMocks();
@@ -231,6 +235,7 @@ describe('duplicating in a shared document', () => {
   }
 
   it('writes each copy from the shared content, block ids kept, nothing seeded from HTML', () => {
+    useConnectionStore.setState({ status: 'authenticated' });
     seedStore({ P: '<p>stale projection</p>' });
     const doc = new YjsDocument();
     doc.setProse('P', { type: 'doc', content: [heading('blk-p', 'Plan'), para('see costs', 'docushark://heading/C1/id:blk-c1')] });
@@ -249,6 +254,21 @@ describe('duplicating in a shared document', () => {
     expect(doc.getProse(c22!)).toBeNull();
     expect([copyId, c12!, c22!].map((id) => pages[id]!.content)).toEqual(['', '', '']);
     expect(pages[c12!]!.parentId).toBe(copyId);
+    // Online, the relay takes the copies as it takes any new page.
+    expect([copyId, c12!, c22!].some(isPagePendingSync)).toBe(false);
+  });
+
+  it('marks copies made offline to be handed to the relay on reconnect, as a page made offline is', () => {
+    useConnectionStore.setState({ status: 'disconnected' });
+    seedStore({});
+    const doc = new YjsDocument();
+    doc.setProse('P', { type: 'doc', content: [heading('blk-p', 'Plan')] });
+    share(doc);
+    const copyId = duplicateWritingPage('P')!;
+    const copies = useRichTextPagesStore.getState().pageOrder.slice(4, 7);
+    expect(copies[0]).toBe(copyId);
+    expect(copies.every(isPagePendingSync)).toBe(true);
+    expect(isPagePendingSync('P')).toBe(false);
   });
 
   it('waits until the shared content has loaded, and says so', () => {
