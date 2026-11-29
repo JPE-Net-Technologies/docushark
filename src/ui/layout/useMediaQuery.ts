@@ -20,6 +20,18 @@ import { useEffect, useState } from 'react';
  */
 export const COMPACT_WIDTH_QUERY = '(max-width: 640px)';
 
+/**
+ * The Documents surface's phone layout: phone width, or a phone held sideways,
+ * which is wide but short (DSK-206). With width alone, a sideways phone got the
+ * desktop layout: at 667x375 a docked sidebar left a header that wrapped into
+ * three rows and cut New off. Pairs with the `@media` block of the same query
+ * in DocumentsHome.css. No tablet is this short.
+ */
+export const DOCUMENTS_COMPACT_QUERY = `${COMPACT_WIDTH_QUERY}, (max-height: 500px) and (max-width: 1000px)`;
+
+/** A short screen, such as a phone held sideways (DSK-206). */
+export const SHORT_HEIGHT_QUERY = '(max-height: 500px)';
+
 function readQuery(query: string): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
     ? window.matchMedia(query).matches

@@ -81,7 +81,7 @@ import {
 } from '../../utils/byteSize';
 import { CapacityRing, type CapacitySegment } from './CapacityRing';
 import { openCloudSignIn } from '../cloud/cloudSignInStore';
-import { COMPACT_WIDTH_QUERY, useMediaQuery } from '../layout/useMediaQuery';
+import { DOCUMENTS_COMPACT_QUERY, SHORT_HEIGHT_QUERY, useMediaQuery } from '../layout/useMediaQuery';
 import { useElementWidth } from '../layout/useElementWidth';
 import { LIST_ROWS_NARROW_MAX } from './documentsLayout';
 import type {
@@ -224,10 +224,11 @@ export function DocumentsHome({
   }, [sidebarOpen]);
   // The surface's narrow layout (DSK-196): the sidebar becomes a drawer, list
   // rows become two lines, the header two rows, and the column header gives
-  // way to sorting in the View menu. The same query as the `max-width: 640px`
-  // blocks in DocumentsHome.css and DocumentCard.css, so JS and CSS switch at
-  // the same pixel.
-  const narrow = useMediaQuery(COMPACT_WIDTH_QUERY);
+  // way to sorting in the View menu. On a phone or a phone held sideways
+  // (DSK-206): the same query as its `@media` block in DocumentsHome.css, so JS
+  // and CSS switch at the same pixel. A short screen gets a one-row header.
+  const narrow = useMediaQuery(DOCUMENTS_COMPACT_QUERY);
+  const short = useMediaQuery(SHORT_HEIGHT_QUERY);
   // List rows follow the list's own width, not the viewport's (DSK-196): a
   // phone held sideways, or a narrowed window, leaves a docked sidebar beside a
   // list too narrow for the table's fixed columns. Pairs with the
@@ -531,6 +532,17 @@ export function DocumentsHome({
       />
     </div>
   );
+  // The narrow header's View menu: the display controls folded into one.
+  const viewMenu = (
+    <BrowserViewMenu
+      columnSort={false}
+      sort={sort}
+      setSort={setSort}
+      groupBy={groupBy}
+      setGroupBy={setGroupBy}
+      compact={{ view, setView, onRefresh: refreshList }}
+    />
+  );
 
   return (
     <div className="documents-home" data-theme={resolvedTheme}>
@@ -786,7 +798,19 @@ export function DocumentsHome({
           <TrashView onBack={() => setMainView('documents')} />
         ) : (
           <>
-        {narrow ? (
+        {narrow && short ? (
+          /* One row on a phone held sideways (DSK-206): the two rows below
+             cost a third of a 375px-tall screen. */
+          <header className="dh-top dh-top--narrow dh-top--one-row">
+            <div className="dh-top-row">
+              {backButton}
+              {crumb}
+              {search}
+              {viewMenu}
+              {newSplit}
+            </div>
+          </header>
+        ) : narrow ? (
           /* Two rows on a phone (DSK-196): where you are, then what you do.
              The display controls fold into one View menu, and Import joins
              New's menu, so neither costs a header row of its own. */
@@ -794,14 +818,7 @@ export function DocumentsHome({
             <div className="dh-top-row">
               {backButton}
               {crumb}
-              <BrowserViewMenu
-                columnSort={false}
-                sort={sort}
-                setSort={setSort}
-                groupBy={groupBy}
-                setGroupBy={setGroupBy}
-                compact={{ view, setView, onRefresh: refreshList }}
-              />
+              {viewMenu}
             </div>
             <div className="dh-top-row">
               {search}

@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
-import { COMPACT_WIDTH_QUERY } from '../layout/useMediaQuery';
+import { COMPACT_WIDTH_QUERY, DOCUMENTS_COMPACT_QUERY } from '../layout/useMediaQuery';
 import { DOCUMENTS_LIST_CONTAINER, LIST_ROWS_NARROW_MAX } from './documentsLayout';
 
 function css(path: string): string {
@@ -70,7 +70,7 @@ describe('narrow Documents layout (DSK-196)', () => {
   });
 
   it('lays the grid out in two columns on a phone', () => {
-    const home = block(css('src/ui/home/DocumentsHome.css'), `@media ${COMPACT_WIDTH_QUERY}`);
+    const home = block(css('src/ui/home/DocumentsHome.css'), `@media ${DOCUMENTS_COMPACT_QUERY}`);
     expect(rule(home, '.dh-content .document-browser__section-body--grid')).toMatch(
       /grid-template-columns:\s*repeat\(auto-fill, minmax\(150px, 1fr\)\)/,
     );
@@ -79,5 +79,35 @@ describe('narrow Documents layout (DSK-196)', () => {
   it('switches at the --bp-compact token', () => {
     expect(css('src/index.css')).toMatch(/--bp-compact:\s*640px/);
     expect(COMPACT_WIDTH_QUERY).toBe('(max-width: 640px)');
+  });
+});
+
+/**
+ * DSK-206: a phone held sideways is wide but short. With width alone it got the
+ * desktop layout, a docked sidebar beside a header that wrapped into three rows
+ * and cut New off (667x375).
+ */
+describe('Documents layout on a phone held sideways (DSK-206)', () => {
+  const homeCss = css('src/ui/home/DocumentsHome.css');
+
+  it('counts a short screen up to 1000px wide as a phone', () => {
+    expect(DOCUMENTS_COMPACT_QUERY).toBe('(max-width: 640px), (max-height: 500px) and (max-width: 1000px)');
+  });
+
+  it('makes the sidebar a drawer under the same query the TSX reads', () => {
+    const drawer = rule(block(homeCss, `@media ${DOCUMENTS_COMPACT_QUERY}`), '.dh-side');
+    expect(drawer).toMatch(/position:\s*absolute/);
+    expect(drawer).toMatch(/transform:\s*translateX\(-100%\)/);
+    expect(css('src/ui/home/DocumentsHome.tsx')).toMatch(/const narrow = useMediaQuery\(DOCUMENTS_COMPACT_QUERY\)/);
+  });
+
+  it('gives the one-row header its rules after the two-row ones they refine', () => {
+    for (const part of ['.dh-crumb', '.dh-search']) {
+      const twoRows = homeCss.indexOf(`.dh-top--narrow ${part} {`);
+      const oneRow = homeCss.indexOf(`.dh-top--one-row ${part} {`);
+      expect(twoRows, part).toBeGreaterThanOrEqual(0);
+      expect(oneRow, part).toBeGreaterThan(twoRows);
+    }
+    expect(rule(homeCss, '.dh-top--one-row .dh-search')).toMatch(/min-width:\s*120px/);
   });
 });

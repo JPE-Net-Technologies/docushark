@@ -1,7 +1,6 @@
 /**
- * Storage Settings component for the Settings modal.
- *
- * Embedded version of StorageManager for managing IndexedDB blob storage.
+ * The Storage page (Documents home → Storage): the images and icons this
+ * device keeps in IndexedDB.
  *
  * Features:
  * - Display storage usage statistics
@@ -14,6 +13,7 @@
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { X } from 'lucide-react';
 import { blobStorage } from '../../storage/BlobStorage';
 import { getTrashItems } from '../../storage/TrashStorage';
 import { BlobGarbageCollector } from '../../storage/BlobGarbageCollector';
@@ -26,6 +26,9 @@ import { deriveBlobReferences } from '../../storage/AssetBundler';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { isRemoteDocument, type DocumentRecord } from '../../types/DocumentRegistry';
 import { SyncStatusBadge, type ExtendedSyncState } from '../SyncStatusBadge';
+import { confirmDialog } from '../confirm/confirmStore';
+import { useNotificationStore } from '../../store/notificationStore';
+import { Icon } from '../icons';
 import './StorageSettings.css';
 
 type TabId = 'images' | 'icons';
@@ -63,7 +66,6 @@ export function StorageSettings() {
   const [isCollecting, setIsCollecting] = useState(false);
   const [isRecalculating, setIsRecalculating] = useState(false);
   const [gcResult, setGcResult] = useState<GCStats | null>(null);
-  const [showCleanupConfirm, setShowCleanupConfirm] = useState(false);
   // JP-212: per-blob owning documents + derived sync state.
   const [ownership, setOwnership] = useState<Record<string, BlobOwnership>>({});
 
@@ -173,13 +175,20 @@ export function StorageSettings() {
     loadIconData2();
   }, [loadIconData2]);
 
-  const handleCleanupClick = () => {
-    if (orphanedBlobs.length === 0) return;
-    setShowCleanupConfirm(true);
-  };
+  // The app's dialog, not a hand-rolled one (DSK-206): this one had no dialog
+  // role, no Escape and no focus handling. It deletes the images it counted.
+  const handleCleanupClick = async () => {
+    const toDelete = orphanedBlobs;
+    if (toDelete.length === 0) return;
+    const count = toDelete.length;
+    const confirmed = await confirmDialog({
+      title: `Delete ${count} orphaned image${count === 1 ? '' : 's'}?`,
+      message: `Total: ${formatFileSize(toDelete.reduce((sum, b) => sum + b.size, 0))}`,
+      confirmLabel: 'Delete',
+      danger: true,
+    });
+    if (!confirmed) return;
 
-  const handleConfirmCleanup = async () => {
-    setShowCleanupConfirm(false);
     setIsCollecting(true);
     setGcResult(null);
 
@@ -187,7 +196,7 @@ export function StorageSettings() {
       let bytesFreed = 0;
       let blobsDeleted = 0;
 
-      for (const blob of orphanedBlobs) {
+      for (const blob of toDelete) {
         try {
           await blobStorage.deleteBlob(blob.id);
           bytesFreed += blob.size;
@@ -207,7 +216,7 @@ export function StorageSettings() {
       setTimeout(() => setGcResult(null), 5000);
     } catch (error) {
       console.error('Cleanup failed:', error);
-      alert('Cleanup failed. See console for details.');
+      useNotificationStore.getState().error('The cleanup did not finish.');
     } finally {
       setIsCollecting(false);
     }
@@ -246,16 +255,21 @@ export function StorageSettings() {
       await loadBlobData();
     } catch (error) {
       console.error('Recalculate failed:', error);
-      alert('Failed to recalculate usage counts. See console for details.');
+      useNotificationStore.getState().error('Image use could not be recounted.');
     } finally {
       setIsRecalculating(false);
     }
   };
 
+  // The app's dialog and notifications, not the browser's (DSK-206). "May": a
+  // cloud document can download the image again (JP-129).
   const handleDeleteBlob = async (blobId: string, name: string) => {
-    const confirmed = confirm(
-      `Delete blob "${name}"?\n\nWARNING: This will break any documents that reference this image.`
-    );
+    const confirmed = await confirmDialog({
+      title: `Delete the image “${name}”?`,
+      message: 'Documents that use it may no longer show it.',
+      confirmLabel: 'Delete',
+      danger: true,
+    });
     if (!confirmed) return;
 
     try {
@@ -263,22 +277,26 @@ export function StorageSettings() {
       await loadBlobData();
     } catch (error) {
       console.error('Failed to delete blob:', error);
-      alert('Failed to delete blob. See console for details.');
+      useNotificationStore.getState().error(`“${name}” was not deleted.`);
     }
   };
 
   const handleDeleteIcon = async (iconId: string, name: string) => {
-    const confirmed = confirm(
-      `Delete icon "${name}"?\n\nWARNING: This will remove the icon from shapes that use it.`
-    );
+    const confirmed = await confirmDialog({
+      title: `Delete the icon “${name}”?`,
+      message: 'Shapes that use it will no longer show it.',
+      confirmLabel: 'Delete',
+      danger: true,
+    });
     if (!confirmed) return;
 
     try {
       await deleteIcon(iconId);
-      await loadIconData2();
+      // An icon's image is listed under Images too, and goes with it.
+      await Promise.all([loadIconData2(), loadBlobData()]);
     } catch (error) {
       console.error('Failed to delete icon:', error);
-      alert('Failed to delete icon. See console for details.');
+      useNotificationStore.getState().error(`The icon “${name}” was not deleted.`);
     }
   };
 
@@ -293,7 +311,7 @@ export function StorageSettings() {
     e.target.value = '';
 
     if (!file.type.includes('svg')) {
-      alert('Please select an SVG file.');
+      useNotificationStore.getState().warning('Icons must be SVG files.');
       return;
     }
 
@@ -302,13 +320,16 @@ export function StorageSettings() {
     try {
       const result = await uploadIcon(file, file.name);
       if (!result.success) {
-        alert(result.error || 'Failed to upload icon');
+        useNotificationStore
+          .getState()
+          .error(result.error ? `The icon was not added: ${result.error}` : 'The icon was not added.');
         return;
       }
-      await loadIconData2();
+      // The new icon's image is listed under Images too.
+      await Promise.all([loadIconData2(), loadBlobData()]);
     } catch (error) {
       console.error('Failed to upload icon:', error);
-      alert('Failed to upload icon. See console for details.');
+      useNotificationStore.getState().error('The icon was not added.');
     } finally {
       setIsUploadingIcon(false);
     }
@@ -396,7 +417,7 @@ export function StorageSettings() {
             </button>
             {gcResult && (
               <span className="storage-gc-result">
-                Freed {formatFileSize(gcResult.bytesFreed)} ({gcResult.blobsDeleted} blob
+                Freed {formatFileSize(gcResult.bytesFreed)} ({gcResult.blobsDeleted} image
                 {gcResult.blobsDeleted !== 1 ? 's' : ''})
               </span>
             )}
@@ -472,6 +493,7 @@ export function StorageSettings() {
                         <button
                           className="storage-delete-btn"
                           onClick={() => handleDeleteBlob(blob.id, blob.name)}
+                          aria-label={`Delete ${blob.name}`}
                         >
                           Delete
                         </button>
@@ -552,8 +574,9 @@ export function StorageSettings() {
                         className="storage-icon-delete"
                         onClick={() => handleDeleteIcon(icon.id, icon.name)}
                         title="Delete icon"
+                        aria-label={`Delete the icon ${icon.name}`}
                       >
-                        x
+                        <Icon icon={X} size={14} aria-hidden="true" />
                       </button>
                     )}
                   </div>
@@ -564,28 +587,6 @@ export function StorageSettings() {
         </>
       )}
 
-      {/* Cleanup confirmation */}
-      {showCleanupConfirm && (
-        <div className="storage-confirm-overlay" onClick={() => setShowCleanupConfirm(false)}>
-          <div className="storage-confirm-modal" onClick={(e) => e.stopPropagation()}>
-            <h4 className="storage-confirm-title">Confirm Cleanup</h4>
-            <p className="storage-confirm-text">
-              Delete {orphanedBlobs.length} orphaned blob{orphanedBlobs.length !== 1 ? 's' : ''}?
-            </p>
-            <p className="storage-confirm-total">
-              Total: {formatFileSize(orphanedBlobs.reduce((sum, b) => sum + b.size, 0))}
-            </p>
-            <div className="storage-confirm-actions">
-              <button className="storage-btn" onClick={() => setShowCleanupConfirm(false)}>
-                Cancel
-              </button>
-              <button className="storage-btn storage-btn-danger" onClick={handleConfirmCleanup}>
-                Delete
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

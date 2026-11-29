@@ -1,0 +1,132 @@
+/* GroupPickerDialog (DSK-206): the citation picker's shape, for diagram groups. */
+.group-picker-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+}
+.group-picker {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  box-shadow: var(--shadow-xl);
+  width: min(420px, 92vw);
+  /* The last term keeps it on screen when the overlay is pinned above an
+     on-screen keyboard; the body scrolls instead. */
+  max-height: min(80vh, calc(100% - 16px));
+  display: flex;
+  flex-direction: column;
+}
+.group-picker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--border-color);
+}
+.group-picker-header h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.group-picker-close {
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 1.3rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 0.25rem;
+  min-width: var(--control-height-lg);
+  min-height: var(--control-height-lg);
+}
+.group-picker-close:hover {
+  color: var(--text-primary);
+}
+.group-picker-body {
+  padding: 1rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.group-picker-filter {
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color-input);
+  border-radius: 4px;
+  padding: 0.4rem 0.5rem;
+  font: inherit;
+  width: 100%;
+  box-sizing: border-box;
+}
+.group-picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.group-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: var(--control-height-lg);
+  text-align: left;
+  padding: 0.45rem 0.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.85rem;
+}
+.group-picker-item:hover,
+.group-picker-item:focus-visible {
+  background: var(--bg-primary);
+  border-color: var(--color-primary);
+  outline: none;
+}
+.group-picker-color {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+.group-picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-picker-empty,
+.group-picker-noresults {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+}
+/* A finger needs a taller row and a bigger close button, and the filter goes
+   to 16px so iOS doesn't zoom into it when it takes focus. */
+@media (pointer: coarse) {
+  .group-picker-item {
+    min-height: 44px;
+  }
+  .group-picker-close {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .group-picker-filter {
+    min-height: 44px;
+    font-size: 16px;
+  }
+}

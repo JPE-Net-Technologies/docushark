@@ -14,6 +14,8 @@ import { Plus, Upload, Download, Pencil, Trash2, Boxes, Square, X, Library } fro
 import { useCustomShapeLibraryStore, initializeCustomShapeLibrary } from '../store/customShapeLibraryStore';
 import type { CustomShapeLibrary, CustomShapeItem } from '../storage/ShapeLibraryTypes';
 import { Icon } from './icons';
+import { confirmDialog } from './confirm/confirmStore';
+import { useNotificationStore } from '../store/notificationStore';
 import './ShapeLibraryManager.css';
 
 /**
@@ -90,12 +92,19 @@ export function ShapeLibraryManager() {
     setEditingLibraryName('');
   }, [editingLibraryId, editingLibraryName, renameLibrary]);
 
-  // Delete library
+  // Delete library. The app's dialog, not the browser's (DSK-206).
   const handleDeleteLibrary = useCallback(
     async (library: CustomShapeLibrary) => {
-      if (!confirm(`Delete library "${library.name}"? This will delete all items in the library.`)) {
-        return;
-      }
+      const shapes = library.itemCount;
+      const confirmed = await confirmDialog({
+        title: `Delete the library “${library.name}”?`,
+        ...(shapes > 0
+          ? { message: shapes === 1 ? 'Its one shape is deleted with it.' : `Its ${shapes} shapes are deleted with it.` }
+          : {}),
+        confirmLabel: 'Delete library',
+        danger: true,
+      });
+      if (!confirmed) return;
 
       await deleteLibrary(library.id);
     },
@@ -133,7 +142,9 @@ export function ShapeLibraryManager() {
 
       const result = await importLibrary(file);
       if (!result.success) {
-        alert(`Import failed: ${result.error}`);
+        useNotificationStore
+          .getState()
+          .error(result.error ? `The library was not imported: ${result.error}` : 'The library was not imported.');
       }
 
       // Reset input
@@ -160,9 +171,12 @@ export function ShapeLibraryManager() {
   // Delete item
   const handleDeleteItem = useCallback(
     async (item: CustomShapeItem) => {
-      if (!confirm(`Delete "${item.name}"?`)) {
-        return;
-      }
+      const confirmed = await confirmDialog({
+        title: `Delete the shape “${item.name}”?`,
+        confirmLabel: 'Delete',
+        danger: true,
+      });
+      if (!confirmed) return;
 
       await deleteItem(item.id);
     },
@@ -386,6 +400,7 @@ export function ShapeLibraryManager() {
                           className="shape-library-shape-action-btn"
                           onClick={() => handleStartEditItem(item)}
                           title="Rename"
+                          aria-label={`Rename ${item.name}`}
                         >
                           <Icon icon={Pencil} />
                         </button>
@@ -393,6 +408,7 @@ export function ShapeLibraryManager() {
                           className="shape-library-shape-action-btn danger"
                           onClick={() => handleDeleteItem(item)}
                           title="Delete"
+                          aria-label={`Delete ${item.name}`}
                         >
                           <Icon icon={Trash2} />
                         </button>

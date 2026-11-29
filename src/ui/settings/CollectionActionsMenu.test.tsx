@@ -86,3 +86,23 @@ describe('CollectionActionsMenu on a phone (DSK-196)', () => {
     expect(document.querySelector('.document-browser__section-menu')).not.toBeNull();
   });
 });
+
+describe('CollectionActionsMenu on a computer (DSK-206)', () => {
+  beforeEach(() => {
+    cleanup();
+    h.mobile = false;
+  });
+
+  it('names each colour and checks the current one, as the phone’s sheet does', () => {
+    const { onRecolor } = setup();
+    const menu = document.querySelector('.document-browser__section-menu')!;
+    expect(menu.getAttribute('role')).toBe('menu');
+    expect(screen.getByRole('menuitemradio', { name: 'Blue' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('menuitemradio', { name: 'Pink' }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByRole('menuitemradio', { name: 'No colour' }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByRole('menuitem', { name: 'Rename…' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Delete collection' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Pink' }));
+    expect(onRecolor).toHaveBeenLastCalledWith(specs, '#ec4899');
+  });
+});

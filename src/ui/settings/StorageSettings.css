@@ -120,17 +120,6 @@
   border-color: var(--color-primary-dark);
 }
 
-.storage-btn-danger {
-  color: white;
-  background: var(--danger);
-  border-color: var(--danger);
-}
-
-.storage-btn-danger:hover:not(:disabled) {
-  background: var(--danger);
-  border-color: var(--danger);
-}
-
 .storage-gc-result {
   font-size: 12px;
   color: var(--success-color, #22c55e);
@@ -376,10 +365,12 @@
   position: absolute;
   top: 4px;
   right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 18px;
   height: 18px;
-  font-size: 12px;
-  line-height: 1;
+  padding: 0;
   color: var(--text-muted);
   background: transparent;
   border: none;
@@ -396,51 +387,6 @@
 .storage-icon-delete:hover {
   color: var(--danger);
   background: var(--danger-bg);
-}
-
-/* Confirm modal */
-.storage-confirm-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 10001;
-}
-
-.storage-confirm-modal {
-  background: var(--bg-primary);
-  border-radius: 8px;
-  padding: 20px;
-  max-width: 360px;
-  box-shadow: var(--shadow-xl);
-}
-
-.storage-confirm-title {
-  margin: 0 0 12px 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.storage-confirm-text {
-  margin: 0 0 8px 0;
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
-.storage-confirm-total {
-  margin: 0 0 16px 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.storage-confirm-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
 }
 
 /* Dark mode */
@@ -505,14 +451,34 @@
   background: var(--bg-tertiary);
 }
 
-:root[data-theme='dark'] .storage-confirm-modal {
-  background: var(--bg-primary);
+/* Touch (DSK-206). An icon's delete button showed only on hover, which a touch
+   screen never has, and every control here was under the 44px target the app
+   uses for a finger. Last in the file so it outranks the rules it resizes. */
+@media (hover: none) {
+  .storage-icon-delete {
+    opacity: 1;
+  }
 }
 
-:root[data-theme='dark'] .storage-confirm-title {
-  color: var(--text-primary);
-}
-
-:root[data-theme='dark'] .storage-confirm-total {
-  color: var(--text-primary);
+@media (pointer: coarse) {
+  .storage-tab,
+  .storage-btn {
+    min-height: 44px;
+  }
+  .storage-delete-btn {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+  /* A 44px corner button clears the centred 40px preview from 128px up. */
+  .storage-icon-grid {
+    grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  }
+  .storage-icon-delete {
+    top: 0;
+    right: 0;
+    width: 44px;
+    height: 44px;
+  }
 }

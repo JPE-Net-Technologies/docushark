@@ -11,7 +11,9 @@
 
 .link-dialog {
   width: min(520px, 92vw);
-  max-height: min(640px, 85vh);
+  /* The last term keeps the footer on screen when the overlay is pinned above
+     an on-screen keyboard (DSK-206); the body scrolls instead. */
+  max-height: min(640px, 85vh, calc(100% - 16px));
   background: var(--bg-primary);
   border: 1px solid var(--border-color);
   border-radius: 10px;

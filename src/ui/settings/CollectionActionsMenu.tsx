@@ -85,31 +85,49 @@ export function CollectionActionsMenu({
       )}
       {isOpen && !asSheet && (
         <div className="document-browser__section-menu" role="menu">
-          <button className="document-browser__assign-item" onClick={() => onRename(collection)}>
+          <button type="button" role="menuitem" className="document-browser__assign-item" onClick={() => onRename(collection)}>
             Rename…
           </button>
           <div className="document-browser__assign-sep" />
-          <div className="document-browser__swatch-row">
-            {COLLECTION_SWATCHES.map((color) => (
-              <button
-                key={color}
-                className="document-browser__swatch"
-                style={{ background: color }}
-                onClick={() => onRecolor(collection, color)}
-                title={color}
-              />
-            ))}
+          {/* Each colour is named and the current one is checked, as on the
+              phone's sheet: they were unnamed dots, read out by their hex
+              codes, with nothing to say which was chosen (DSK-206). */}
+          <div className="document-browser__swatch-row" role="group" aria-label="Colour">
+            {COLLECTION_SWATCHES.map((color) => {
+              const current = collection.color === color;
+              const name = COLLECTION_SWATCH_NAMES[color] ?? color;
+              return (
+                <button
+                  key={color}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={current}
+                  aria-label={name}
+                  title={name}
+                  className={`document-browser__swatch${current ? ' document-browser__swatch--current' : ''}`}
+                  style={{ background: color }}
+                  onClick={() => onRecolor(collection, color)}
+                >
+                  {current && <Check size={12} aria-hidden="true" />}
+                </button>
+              );
+            })}
             <button
-              className="document-browser__swatch document-browser__swatch--clear"
+              type="button"
+              role="menuitemradio"
+              aria-checked={!collection.color}
+              aria-label="No colour"
+              title="No colour"
+              className={`document-browser__swatch document-browser__swatch--clear${!collection.color ? ' document-browser__swatch--current' : ''}`}
               onClick={() => onRecolor(collection, undefined)}
-              title="Clear colour"
-              aria-label="Clear colour"
             >
               <X size={12} aria-hidden="true" />
             </button>
           </div>
           <div className="document-browser__assign-sep" />
           <button
+            type="button"
+            role="menuitem"
             className="document-browser__assign-item document-browser__assign-item--danger"
             onClick={() => onDelete(collection)}
           >

@@ -364,6 +364,39 @@ describe('mirror writes follow the open document (DSK-192)', () => {
       expect(stages).toEqual(['fetching', 'adding']);
     });
 
+    it('drops the empty page a new document starts with, so the import is its only tab (DSK-206)', async () => {
+      const starter = useRichTextPagesStore.getState().createPage('Prose');
+      newDocumentOpens('doc-new');
+
+      const { pageId } = await importAsNewDocument('notion', 'p-1', {}, { fetchResource: async () => fetched() });
+
+      const { pageOrder, pages, activePageId } = useRichTextPagesStore.getState();
+      expect(pageOrder).toEqual([pageId]);
+      expect(pages[starter]).toBeUndefined();
+      expect(activePageId).toBe(pageId);
+    });
+
+    it('keeps a starter page with something in it, in the shared prose or the stored page', async () => {
+      const setStored = (id: string, content: string) => {
+        const { pages } = useRichTextPagesStore.getState();
+        useRichTextPagesStore.setState({ pages: { ...pages, [id]: { ...pages[id]!, content } } });
+      };
+      const typed = useRichTextPagesStore.getState().createPage('Prose');
+      yjsDoc.setProse(typed, {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Already typed' }] }],
+      });
+      const stored = useRichTextPagesStore.getState().createPage('Notes');
+      setStored(stored, '<h2>Plan</h2>');
+      const blank = useRichTextPagesStore.getState().createPage('Blank');
+      setStored(blank, '<p></p><p data-block-id="b1"><br></p>');
+      newDocumentOpens('doc-new');
+
+      const { pageId } = await importAsNewDocument('notion', 'p-1', {}, { fetchResource: async () => fetched() });
+
+      expect(useRichTextPagesStore.getState().pageOrder).toEqual([pageId, typed, stored]);
+    });
+
     it('waits for the new session to adopt before writing into it', async () => {
       // Bound at once, adopted later: the relay's page list and name replace
       // anything written in between, which is what the local stack showed.
