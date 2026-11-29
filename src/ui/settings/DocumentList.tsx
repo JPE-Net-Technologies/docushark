@@ -279,6 +279,8 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
           docId={versionHistoryDocId}
           docName={versionHistoryDoc?.name ?? 'Document'}
           onClose={() => setVersionHistoryDocId(null)}
+          // Open the restored copy, as opening a document from here does (DSK-272).
+          onRestored={onOpen}
         />
       )}
     </>

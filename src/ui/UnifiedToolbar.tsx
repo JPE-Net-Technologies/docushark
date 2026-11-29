@@ -222,7 +222,13 @@ export function UnifiedToolbar({
   const [toolsAnchor, setToolsAnchor] = useState<DOMRect | null>(null);
   const toolsOpen = toolsAnchor !== null;
   const toolsBtnRef = useRef<HTMLButtonElement>(null);
-  const [showVersionHistory, setShowVersionHistory] = useState(false);
+  // The document version history is open for (DSK-272): the panel belongs to
+  // it, and closes if another document opens, unless a restore is under way
+  // (a restore retires the document, then opens its copy).
+  const [historyDocId, setHistoryDocId] = useState<string | null>(null);
+  // Its name as it was when opened: a restore retires the document midway.
+  const [historyDocName, setHistoryDocName] = useState('');
+  const restoringRef = useRef(false);
   // JP-370: import writes into the active doc → disable it on a view-only doc.
   // Whiteboard (scratch overlay), Export, Help and Settings stay read-safe.
   // Re-render subscription only; the guard itself is the command's canExecute.
@@ -239,9 +245,18 @@ export function UnifiedToolbar({
   // JP-185: version history is a cloud-doc, REST-backed affordance — show it
   // only for the active relay doc while the cached session token is usable.
   const activeDocId = useActiveDocumentId();
+  // The open document, for the version-history opener (an event listener).
+  const activeDocIdRef = useRef(activeDocId);
+  activeDocIdRef.current = activeDocId;
+  // Another document opened: version history was for the last one (DSK-272).
+  useEffect(() => {
+    if (historyDocId && activeDocId !== historyDocId && !restoringRef.current) setHistoryDocId(null);
+  }, [activeDocId, historyDocId]);
   const activeDocRecord = useActiveDocumentRecord();
   const relaySessionUsable = useRelaySessionUsable();
   const documentName = usePersistenceStore((state) => state.currentDocumentName);
+  const documentNameRef = useRef(documentName);
+  documentNameRef.current = documentName;
   // Subscriptions kept purely to drive re-render: the Tools panel reads each
   // command's `canExecute` at render time, so this component must re-render
   // when the state behind those guards moves. The availability RULE itself now
@@ -301,7 +316,10 @@ export function UnifiedToolbar({
   // from the palette entirely.
   useEffect(() => {
     const openPdf = () => setShowPdfExport(true);
-    const openHistory = () => setShowVersionHistory(true);
+    const openHistory = () => {
+      setHistoryDocName(documentNameRef.current);
+      setHistoryDocId(activeDocIdRef.current);
+    };
     window.addEventListener('docushark:open-pdf-export', openPdf);
     window.addEventListener('docushark:open-version-history', openHistory);
     return () => {
@@ -472,12 +490,21 @@ export function UnifiedToolbar({
       </div>
     </div>
     <PDFExportDialog isOpen={showPdfExport} onClose={() => setShowPdfExport(false)} />
-    {showVersionHistory && activeDocId && (
+    {historyDocId && (
       <VersionHistoryPanel
-        docId={activeDocId}
-        docName={documentName}
-        onClose={() => setShowVersionHistory(false)}
-        onRestored={(newDocId) => void handleRestored(newDocId)}
+        docId={historyDocId}
+        docName={historyDocName}
+        onClose={() => {
+          restoringRef.current = false;
+          setHistoryDocId(null);
+        }}
+        onRestoreStart={() => {
+          restoringRef.current = true;
+        }}
+        onRestoreEnd={() => {
+          restoringRef.current = false;
+        }}
+        onRestored={handleRestored}
       />
     )}
     </>

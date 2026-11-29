@@ -310,6 +310,20 @@ pub(crate) fn blob_read_allowed(
     })
 }
 
+/// A restored copy's name (DSK-272): the original's, marked "(Restored)" once.
+/// Restoring a copy that was itself restored keeps a single mark rather than
+/// stacking them ("X (Restored) (Restored)").
+pub(crate) fn restored_name(base: &str) -> String {
+    let mut name = base.trim_end();
+    while let Some(stripped) = name.strip_suffix("(Restored)") {
+        name = stripped.trim_end();
+    }
+    if name.is_empty() {
+        name = "Document";
+    }
+    format!("{name} (Restored)")
+}
+
 /// Build the authorization principal for an authenticated REST caller.
 ///
 /// Replaces the previous `role_str` stringification. Two different spellings of
@@ -1578,7 +1592,7 @@ async fn restore_recovery_handler(
     if let Some(obj) = json.as_object_mut() {
         let base = obj.get("name").and_then(Value::as_str).unwrap_or("Document").to_string();
         obj.insert("id".into(), json!(new_id));
-        obj.insert("name".into(), json!(format!("{base} (Restored)")));
+        obj.insert("name".into(), json!(restored_name(&base)));
         obj.insert("createdAt".into(), json!(now));
         obj.insert("modifiedAt".into(), json!(now));
         obj.remove("serverVersion"); // the save assigns v1
@@ -3280,6 +3294,16 @@ mod blob_ref_fixture_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restored_name_is_marked_once() {
+        assert_eq!(restored_name("Plan"), "Plan (Restored)");
+        assert_eq!(restored_name("Plan (Restored)"), "Plan (Restored)");
+        assert_eq!(restored_name("Plan (Restored) (Restored) "), "Plan (Restored)");
+        assert_eq!(restored_name("(Restored)"), "Document (Restored)");
+        // Only a trailing mark is the restore's; one inside the name is the name's.
+        assert_eq!(restored_name("(Restored) notes"), "(Restored) notes (Restored)");
+    }
 
     #[test]
     fn blob_hash_validation_accepts_sha256_and_rejects_path_tricks() {

@@ -23,12 +23,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getDocProvider, useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useNotificationStore } from '../store/notificationStore';
-import { saveDocumentToStorage } from '../store/persistenceStore';
-import { collectBlobReferences } from '../storage/AssetBundler';
+import { usePersistenceStore } from '../store/persistenceStore';
+import { deriveBlobReferences } from '../storage/AssetBundler';
 import { useDocumentRegistry } from '../store/documentRegistry';
-import { getDocumentMetadata } from '../types/Document';
+import { useUserStore } from '../store/userStore';
 import type { DiagramDocument } from '../types/Document';
-import { migrateDocument, stripRestoredSuffix } from '../migrations/documentMigrations';
+import { canRestoreVersions } from './settings/useDocumentBrowserModel';
+import { collapseRestoredMarks, migrateDocument, stripRestoredSuffix } from '../migrations/documentMigrations';
 import { confirmDialog } from './confirm/confirmStore';
 import {
   summarizeDocument,
@@ -49,9 +50,20 @@ interface VersionHistoryPanelProps {
   docName: string;
   /** Close the panel. */
   onClose: () => void;
-  /** Called after a successful restore with the new document id. */
-  onRestored?: (newDocId: string) => void;
+  /**
+   * Called after a successful restore with the new document id, to open it.
+   * The panel stays open, as "Restoring…", until this settles (DSK-272).
+   */
+  onRestored?: (newDocId: string) => void | Promise<void>;
+  /** A restore has started: its document is about to be retired (DSK-272). */
+  onRestoreStart?: () => void;
+  /** A restore has ended, opened or failed. */
+  onRestoreEnd?: () => void;
 }
+
+/** Why Restore isn't offered here, shown in its place (DSK-272). */
+export const RESTORE_OWNERS_ONLY =
+  "Only the document's owner or a workspace owner can restore a version. Save to local makes a copy of your own.";
 
 /**
  * Build the local-document copy of a version's content (JP-428): runs the
@@ -76,10 +88,15 @@ export function buildLocalCopyFromVersion(
     // restoring a document that was named under the old scheme would carry its
     // suffix straight into the new copy. This stamp supersedes whatever the
     // name yielded, since this restore is the newer one.
-    name: stripRestoredSuffix(docName).name,
+    name: collapseRestoredMarks(stripRestoredSuffix(docName).name),
     restoredFrom: createdAt,
     isRelayDocument: false,
   };
+  // The version's own references (DSK-272): the content endpoint serves the
+  // version over the current document's body, whose `blobReferences` are the
+  // current document's. A copy holding those would keep the wrong images and
+  // let the right ones be cleaned up.
+  copy.blobReferences = deriveBlobReferences({ ...copy, blobReferences: [] });
   delete copy.ownerId;
   delete copy.ownerName;
   delete copy.sharedWith;
@@ -130,8 +147,17 @@ export function VersionHistoryPanel({
   docName,
   onClose,
   onRestored,
+  onRestoreStart,
+  onRestoreEnd,
 }: VersionHistoryPanelProps) {
   const [points, setPoints] = useState<RelayRecoveryPoint[] | null>(null);
+  // Restoring: the panel stays, saying so, until the new copy opens (DSK-272).
+  const [restoring, setRestoring] = useState(false);
+  // Restore is offered to those who can use it: the owner, or a workspace
+  // owner (DSK-272). Anyone else used to get "Restore failed".
+  const record = useDocumentRegistry((s) => s.entries[docId]?.record);
+  const role = useUserStore((s) => s.currentUser?.role);
+  const mayRestore = record ? canRestoreVersions(record, role) : true;
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -223,6 +249,8 @@ export function VersionHistoryPanel({
       });
       if (!ok) return;
       setBusyId(point.id);
+      setRestoring(true);
+      onRestoreStart?.();
       try {
         const ack = await provider.restoreRecoveryPoint(docId, point.id);
         const { newDocId } = ack;
@@ -254,18 +282,22 @@ export function VersionHistoryPanel({
         // relay's Created broadcast (a REST-only session never receives it, and a
         // list view may not re-subscribe), which left it hidden until a reload.
         await useRelayDocumentStore.getState().fetchDocumentList().catch(() => {});
+        // Open the new copy before the panel goes, so it never closes onto the
+        // retired document (DSK-272).
+        await onRestored?.(newDocId);
         useNotificationStore.getState().success('Document restored as a new copy.');
-        onRestored?.(newDocId);
         onClose();
       } catch (e) {
+        setRestoring(false);
         useNotificationStore
           .getState()
           .error(`Restore failed: ${e instanceof Error ? e.message : 'unknown error'}`);
       } finally {
         setBusyId(null);
+        onRestoreEnd?.();
       }
     },
-    [docId, docName, onClose, onRestored],
+    [docId, docName, onClose, onRestored, onRestoreStart, onRestoreEnd],
   );
 
   const handleSaveLocal = useCallback(
@@ -282,12 +314,14 @@ export function VersionHistoryPanel({
           `[version-history] save-to-local doc=${docId} point=${point.id} words=${summarizeDocument(content).totalWords}`,
         );
         const copy = buildLocalCopyFromVersion(content, docName, point.createdAt);
-        saveDocumentToStorage(copy);
-        useDocumentRegistry.getState().registerLocal(getDocumentMetadata(copy));
+        // Into the local index too, as any local document (DSK-272): image
+        // cleanup and Export Backup read the index, and missed a copy that was
+        // only written to storage.
+        usePersistenceStore.getState().adoptDocument(copy);
         // Pin the copy's blob bytes into local storage while the relay is at
         // hand (JP-428): a local doc can't re-fetch after sign-out, and its
         // images shouldn't depend on a live download when it's first opened.
-        const blobHashes = collectBlobReferences(copy);
+        const blobHashes = copy.blobReferences ?? [];
         if (blobHashes.length > 0 && provider.downloadBlobs) {
           console.info(`[version-history] pinning ${blobHashes.length} blob(s) for local copy`);
           void provider.downloadBlobs(blobHashes).catch(() => undefined);
@@ -376,12 +410,14 @@ export function VersionHistoryPanel({
           </button>
           <button
             className="version-history__btn version-history__btn--primary"
-            disabled={busyId !== null}
+            disabled={busyId !== null || !mayRestore}
+            title={mayRestore ? undefined : RESTORE_OWNERS_ONLY}
             onClick={() => handleRestore(point)}
           >
             Restore
           </button>
         </div>
+        {!mayRestore && <p className="version-history__summary-note">{RESTORE_OWNERS_ONLY}</p>}
       </div>
     );
   };
@@ -399,6 +435,11 @@ export function VersionHistoryPanel({
       className="version-history"
     >
       <div className="version-history__content">
+          {restoring && (
+            <p className="version-history__restoring" role="status">
+              Restoring… The restored copy opens when it's ready.
+            </p>
+          )}
           <div className="version-history__current">
             <span className="version-history__time">Current version</span>
             <span className="version-history__sub">

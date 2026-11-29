@@ -1376,6 +1376,16 @@ export function canDelete(record: DocumentRecord, _userId?: string, userRole?: s
   return false;
 }
 
+/**
+ * Whether the user can restore a version of a cloud document (DSK-272): its
+ * owner, or a workspace owner, as the relay allows. A local document has no
+ * versions to restore.
+ */
+export function canRestoreVersions(record: DocumentRecord, userRole?: string): boolean {
+  if (record.type !== 'remote' && record.type !== 'cached') return false;
+  return record.permission === 'owner' || managesWorkspace(userRole);
+}
+
 /** Check if user can edit a document */
 export function canEdit(record: DocumentRecord, _userId?: string, userRole?: string): boolean {
   if (record.type === 'local') return true;
