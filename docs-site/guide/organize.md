@@ -15,7 +15,7 @@ A document holds two kinds of pages: **writing pages** and **diagrams**. A new d
 - **The lit tab** is the page on screen. Where your writing and the canvas both show, two tabs are lit, one of each kind.
 - **A page's name** comes from its first heading, the way a browser tab takes its title from the page, until you rename it. A page with no heading is "Page 2" or "Diagram 2".
 - **Add a page** with **+ Page**, which asks whether you want a writing page or a diagram, and offers **New page from Notion…** when Notion is connected.
-- **All pages**, the arrow at the strip's end, lists every page, with search: type part of a name, then pick the page, or press `Enter` for the one highlighted. It's the way to a page whose tab has scrolled out of the strip.
+- **All pages**, the arrow after **+ Page**, lists every page, with search: type part of a name, then pick the page, or press `Enter` for the one highlighted. It's the way to a page whose tab has scrolled out of the strip.
 - **A page's menu** has **Rename**, **Color** and **Add a subpage** (writing pages), **Duplicate** (diagrams) and **Delete page**. Open it with the **⋯** on the tab, by right-clicking the tab, by pressing and holding it on a touch screen, or with `Shift+F10` on a focused tab. `F2` or a double-click on the tab also renames, and `F2` renames the page you're on from anywhere else too, your writing included, though not from a field such as a search box.
 - **Delete page** removes the page straight away. For ten seconds, **Undo** in the message that appears brings it back. A page with subpages takes them with it, and the menu says how many; one **Undo** brings them all back. A document always keeps at least one page of each kind.
 - **Rest the pointer** on a tab to see the page's full name, its length, and where it falls in the PDF.
@@ -35,7 +35,7 @@ A document holds two kinds of pages: **writing pages** and **diagrams**. A new d
 
 Treat pages as the sections of one piece of work, ordered from overview to detail: "Overview", "Data model", "API flow". A PDF export prints the pages in order; see [Export and import](./export-import).
 
-**The Pages sidebar** lists the same pages down the side, with subpages under their page. Open it with the sidebar button at the end of the strip. On a wide window it docks on the left in the strip's place and stays there in that layout, until you choose **Show as tabs** in its header; on a narrower one it opens over the page and closes once you pick a page. Click a page to go to it, or drag pages to reorder them; a page's **⋯** also has **Move to…**, to reorder without dragging, and the header has **+ Page**. The layout button's **Panels** section and **Show or hide the Pages sidebar** in the command palette turn it on too.
+**The Pages sidebar** lists the same pages down the side, with subpages under their page. Open it with the sidebar button beside **All pages**. On a wide window it docks on the left in the strip's place and stays there in that layout, until you choose **Show as tabs** in its header; on a narrower one it opens over the page and closes once you pick a page. Click a page to go to it, or drag pages to reorder them; a page's **⋯** also has **Move to…**, to reorder without dragging, and the header has **+ Page**. The layout button's **Panels** section and **Show or hide the Pages sidebar** in the command palette turn it on too.
 
 ### Pages from Notion {#mirrored-pages}
 

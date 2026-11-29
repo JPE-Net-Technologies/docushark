@@ -471,6 +471,7 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
           type="button"
           className="navigator-row-main"
           onClick={() => open('prose', pageId)}
+          onKeyDown={(e) => renameKey(e, 'prose', pageId)}
           // Without this the name and the staleness badge run together into
           // "Concepts8d" for a screen reader.
           aria-label={m ? `${proseLabel(pageId)}, synced ${syncedShort(m.syncedAt)} ago` : proseLabel(pageId)}
@@ -526,6 +527,17 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
   const addAndOpen = (kind: RowKind) => {
     setAdding(false);
     open(kind, addPage(kind));
+  };
+
+  /** F2 on a row renames that row's page, as on a tab, and not the open page (the window's F2). */
+  const renameKey = (e: React.KeyboardEvent, kind: RowKind, pageId: string) => {
+    if (e.key !== 'F2') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (readOnly) return;
+    if (kind === 'prose') {
+      if (!pages[pageId]?.mirror) renameFrom(proseLabel(pageId), (name) => renamePage(pageId, name));
+    } else renameFrom(canvasLabel(pageId), (name) => renameCanvasPage(pageId, name));
   };
 
   /** Back to the strip: the sidebar is turned off for this layout, and one over the page closes. */
@@ -674,6 +686,7 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
                     type="button"
                     className="navigator-row-main"
                     onClick={() => open('canvas', id)}
+                    onKeyDown={(e) => renameKey(e, 'canvas', id)}
                     aria-label={canvasLabel(id)}
                   >
                     <span className="navigator-row-name">{canvasLabel(id)}</span>

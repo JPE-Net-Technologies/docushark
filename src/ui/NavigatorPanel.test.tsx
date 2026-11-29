@@ -146,6 +146,22 @@ describe('the Pages sidebar (DSK-263)', () => {
     expect(useSessionStore.getState().pagesOverlayOpen).toBe(false);
   });
 
+  it("F2 on a row renames that row's page, and doesn't reach the window", async () => {
+    const { ConfirmDialogHost } = await import('./confirm/ConfirmDialog');
+    render(
+      <>
+        <NavigatorPanel />
+        <ConfirmDialogHost />
+      </>,
+    );
+    const seen = vi.fn();
+    window.addEventListener('keydown', seen);
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Two' }), { key: 'F2' });
+    window.removeEventListener('keydown', seen);
+    expect(seen).not.toHaveBeenCalled();
+    expect(await screen.findByRole('textbox', { name: 'Page name' })).toHaveProperty('value', 'Two');
+  });
+
   it('offers no "+ Page" on a view-only document', async () => {
     const registry = await import('../store/documentRegistry');
     const spy = vi.spyOn(registry, 'useActiveDocReadOnly').mockReturnValue(true);

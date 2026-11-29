@@ -116,5 +116,22 @@ describe('the page keys', () => {
     field.focus();
     expect(canRenameCurrentPage()).toBe(false);
     field.remove();
+
+    // Editable text on the canvas (a sticky note) keeps its F2; the writing doesn't.
+    const note = document.createElement('div');
+    note.setAttribute('contenteditable', 'true');
+    note.tabIndex = 0;
+    document.body.appendChild(note);
+    note.focus();
+    expect(canRenameCurrentPage()).toBe(false);
+    note.remove();
+    const writing = document.createElement('div');
+    writing.className = 'ProseMirror';
+    writing.setAttribute('contenteditable', 'true');
+    writing.tabIndex = 0;
+    document.body.appendChild(writing);
+    writing.focus();
+    expect(canRenameCurrentPage()).toBe(true);
+    writing.remove();
   });
 });

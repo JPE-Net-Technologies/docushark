@@ -535,45 +535,16 @@ export function DocumentEditorPanel({
   // "Hide editor" only makes sense in the docked sidebar presentation; in the
   // primary reading column the focus switch governs prose vs canvas instead.
   const canHideEditor = !!onCollapse && !isFullscreen && presentation === 'docked';
-  const dock = useActivePanelState('document').dock;
-  const headings = useProsePageHeadings();
-  const pageName = useRichTextPagesStore((s) => (activePageId ? s.pages[activePageId]?.name : undefined));
-
   // A slim header where the panel is a sidebar (Designer, Technician, Power)
-  // and in full screen (DSK-263). The page strip has the pages; this says which
-  // one the panel shows, and holds what the tab row used to: full screen, and
-  // Hide editor. In Relaxed, full screen is with the view controls in the top
-  // bar, so the reading column keeps its height.
+  // and in full screen (DSK-263). In Relaxed, full screen ends the page strip,
+  // so the reading column keeps its height.
   const header =
     isFullscreen || canHideEditor ? (
-      <div className="document-editor-panel-header">
-        <span className="document-editor-panel-header-title">
-          {activePageId ? pageLabel('prose', pageName ?? '', headings[activePageId]) : ''}
-        </span>
-        {onToggleFullscreen && (
-          <button
-            type="button"
-            className="document-editor-panel-collapse"
-            onClick={onToggleFullscreen}
-            title={isFullscreen ? 'Exit full screen (Esc)' : 'Full screen'}
-            aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
-            aria-pressed={isFullscreen}
-          >
-            <Icon icon={isFullscreen ? Minimize2 : Maximize2} aria-hidden="true" />
-          </button>
-        )}
-        {canHideEditor && (
-          <button
-            type="button"
-            className="document-editor-panel-collapse"
-            onClick={onCollapse}
-            title="Hide editor"
-            aria-label="Hide editor"
-          >
-            <Icon icon={dock === 'right' ? PanelRightClose : PanelLeftClose} aria-hidden="true" />
-          </button>
-        )}
-      </div>
+      <DocumentPanelHeader
+        isFullscreen={!!isFullscreen}
+        onToggleFullscreen={onToggleFullscreen}
+        onHide={canHideEditor ? onCollapse : undefined}
+      />
     ) : null;
 
   return (
@@ -642,5 +613,49 @@ export function DocumentEditorPanel({
         {mobileActive && <MobileProseToolbar />}
       </div>
     </TiptapEditorProvider>
+  );
+}
+
+interface DocumentPanelHeaderProps {
+  isFullscreen: boolean;
+  onToggleFullscreen: (() => void) | undefined;
+  /** Hide editor, where the panel is a sidebar. */
+  onHide: (() => void) | undefined;
+}
+
+/**
+ * The document panel's slim header (DSK-263): which page it shows, full
+ * screen, and Hide editor, which the tab row above the text used to hold.
+ * Its own component so that reading page headings (which follows a shared
+ * document's updates) re-renders the header, not the whole editor panel.
+ */
+function DocumentPanelHeader({ isFullscreen, onToggleFullscreen, onHide }: DocumentPanelHeaderProps) {
+  const dock = useActivePanelState('document').dock;
+  const headings = useProsePageHeadings();
+  const activePageId = useRichTextPagesStore((s) => s.activePageId);
+  const pageName = useRichTextPagesStore((s) => (s.activePageId ? s.pages[s.activePageId]?.name : undefined));
+  return (
+    <div className="document-editor-panel-header">
+      <span className="document-editor-panel-header-title">
+        {activePageId ? pageLabel('prose', pageName ?? '', headings[activePageId]) : ''}
+      </span>
+      {onToggleFullscreen && (
+        <button
+          type="button"
+          className="document-editor-panel-collapse"
+          onClick={onToggleFullscreen}
+          title={isFullscreen ? 'Exit full screen (Esc)' : 'Full screen'}
+          aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'}
+          aria-pressed={isFullscreen}
+        >
+          <Icon icon={isFullscreen ? Minimize2 : Maximize2} aria-hidden="true" />
+        </button>
+      )}
+      {onHide && (
+        <button type="button" className="document-editor-panel-collapse" onClick={onHide} title="Hide editor" aria-label="Hide editor">
+          <Icon icon={dock === 'right' ? PanelRightClose : PanelLeftClose} aria-hidden="true" />
+        </button>
+      )}
+    </div>
   );
 }

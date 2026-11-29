@@ -40,11 +40,19 @@ export function navigateActivePage(dir: 'next' | 'prev'): void {
   if (target) openPage(target.kind, target.id);
 }
 
-/** True while a text field has focus, where F2 is the field's own. */
+/**
+ * True while a field other than the writing has focus, where F2 is the
+ * field's own: an input, or editable text on the canvas such as a sticky note.
+ * The prose editor is editable text too, but F2 renames its page from there.
+ */
 function inTextField(): boolean {
   const el = typeof document !== 'undefined' ? document.activeElement : null;
-  const tag = el?.tagName.toLowerCase();
-  return tag === 'input' || tag === 'textarea' || tag === 'select';
+  if (!el) return false;
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+  const editable =
+    (el as HTMLElement).isContentEditable === true || el.closest('[contenteditable=""], [contenteditable="true"]') !== null;
+  return editable && !el.closest('.ProseMirror');
 }
 
 /** Whether F2 can rename the current page: the document is editable, and a mirrored page takes its source's name. */
