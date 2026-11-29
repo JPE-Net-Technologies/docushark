@@ -14,6 +14,7 @@ import { Icon } from './icons';
 import './LayerPanel.css';
 import { RichSelect } from './components/RichSelect';
 import { beginPointerDrag, followPointerDrag } from './pointerDrag';
+import { groupsToJoin, shapesToMove } from './layerGroups';
 
 /**
  * Drop zone type for layer reordering.
@@ -531,6 +532,15 @@ export function LayerPanel() {
     setContextMenu(null);
   }, [selectedIds, push, groupShapes, select]);
 
+  // Add the shapes to a group (DSK-25), in one undo step. Appended in their
+  // stacking order, so they keep it inside the group.
+  const handleAddToGroup = useCallback((groupId: string, ids: readonly string[]) => {
+    push('Add to group');
+    for (const id of ids) moveShapeInHierarchy(id, groupId);
+    setExpandedGroups((prev) => new Set([...prev, groupId]));
+    setContextMenu(null);
+  }, [push, moveShapeInHierarchy]);
+
   // Ungroup a specific group
   const handleUngroup = useCallback((groupId: string) => {
     const shape = shapes[groupId];
@@ -982,6 +992,32 @@ export function LayerPanel() {
               Group Selected
             </button>
           )}
+          {/* Add to Group (DSK-25): the clicked shape, or the selection it's in. */}
+          {(() => {
+            const moving = shapesToMove(shapes, shapeOrder, contextMenu.shapeId, selectedIds);
+            const targets = groupsToJoin(shapes, shapeOrder, moving);
+            if (targets.length === 0) return null;
+            return (
+              <div className="layer-context-menu-submenu">
+                <button className="layer-context-menu-item layer-context-menu-submenu-trigger">
+                  Add to Group
+                  <span className="layer-context-menu-arrow">▶</span>
+                </button>
+                <div className="layer-context-menu-submenu-content">
+                  {targets.map(({ id, depth }) => (
+                    <button
+                      key={id}
+                      className="layer-context-menu-item layer-context-menu-item--nested"
+                      style={{ '--layer-depth': depth } as React.CSSProperties}
+                      onClick={() => handleAddToGroup(id, moving)}
+                    >
+                      {getShapeName(shapes[id]!)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
           <button
             className="layer-context-menu-item"
             onClick={() => handleMoveToFront(contextMenu.shapeId)}

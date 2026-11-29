@@ -51,7 +51,7 @@ Right-click empty canvas, or press and hold it on a touch screen, for **Paste he
 - **Resize** by dragging a handle. Hold `Shift` to keep the proportions; some library shapes and icons always keep theirs.
 - **Rotate** by dragging the round handle above the shape. Hold `Shift` to turn in steps of 15°.
 - **Copy and paste** with `Ctrl+C` and `Ctrl+V`; a pasted copy lands slightly offset so you can see it.
-- **Group** shapes with `Ctrl+G` and ungroup them with `Ctrl+Shift+G`, or right-click. Groups can hold groups. Double-click a group to work on a shape inside it; the status bar shows **In group**, and its **×** takes you back out.
+- **Group** shapes with `Ctrl+G` and ungroup them with `Ctrl+Shift+G`, or right-click. Groups can hold groups. Double-click a group to work on a shape inside it; the status bar shows **In group**, and its **×** takes you back out. To put a shape into an existing group, right-click it in the **Layers** panel and choose **Add to Group**. To move several, select them and right-click one of them.
 - **Align and distribute:** select two or more shapes, and Properties shows buttons to line them up by their edges or centres, or space them evenly. The same actions are in the command palette (`Ctrl+K`).
 - **Tidy a diagram** in one step: select a shape, press `Ctrl+Shift+A` to select everything connected to it, then `Ctrl+Shift+L` to lay it out from top to bottom. **Auto-layout selection (left to right)** is in the command palette.
 - **Stacking:** right-click a shape and choose **Bring to Front** or **Send to Back**, or drag it in the **Layers** panel.
