@@ -1606,6 +1606,7 @@ impl ServerState {
         body: serde_json::Value,
     ) {
         if let Ok(mut recent) = self.recent_restores.lock() {
+            recent.retain(|_, r| r.at.elapsed() < RECENT_RESTORE_TTL);
             recent.insert(
                 (ws.as_str().to_string(), doc_id.as_str().to_string(), point_id.to_string()),
                 RecentRestore { at: std::time::Instant::now(), user: user.to_string(), body },

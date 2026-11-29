@@ -1635,6 +1635,11 @@ async fn restore_recovery_handler(
     }
 }
 
+/// Whether a document's index entry and body are both still present.
+fn original_intact(state: &ServerState, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+    state.doc_store().get_metadata(ws, doc_id).is_some() && state.doc_store().has_local_body(ws, doc_id)
+}
+
 /// The writing half of a restore (DSK-270): save the restored copy, give it
 /// the original's history, retire the original, and tell everyone. Every step
 /// whose failure matters is checked; if the original can't be retired, the
@@ -1712,6 +1717,17 @@ async fn commit_restore(
     let former = state.doc_store().get_metadata(ws, doc_id);
     match state.doc_store().delete_document(ws, doc_id) {
         Ok(true) => {}
+        // A delete can fail after it has removed the original's files (its
+        // index write comes last). Then the copy is all that's left: keep it
+        // and finish retiring the original rather than lose both.
+        Err(e) if !original_intact(state, ws, doc_id) => {
+            log::warn!(
+                "restore: retiring {}/{} failed partway ({e}); keeping the copy {}",
+                ws.as_str(),
+                doc_id.as_str(),
+                new_doc_id.as_str()
+            );
+        }
         outcome => {
             // DSK-270: the original couldn't be retired, so the restore is
             // undone: the copy goes and the original stays as it was.

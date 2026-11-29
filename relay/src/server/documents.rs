@@ -1247,7 +1247,7 @@ impl DocumentStore {
                 let _ = std::fs::remove_file(p);
             }
         }
-        // More than one on-demand point only after a race: keep the newest.
+        // Keep only the newest on-demand point: a new one replaces the last.
         if on_demand.len() > 1 {
             for p in &on_demand[..on_demand.len() - 1] {
                 remove_point(p);
@@ -1264,16 +1264,8 @@ impl DocumentStore {
         if !self.sidecar_differs_from_newest_point(ws, doc_id) {
             return false;
         }
-        if let Some(dir) = self.recovery_dir(ws, doc_id) {
-            if let Ok(entries) = std::fs::read_dir(&dir) {
-                for marker in entries
-                    .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| p.extension().is_some_and(|x| x == ON_DEMAND_MARKER))
-                {
-                    remove_point(&marker.with_extension("ydoc"));
-                }
-            }
-        }
+        // The new point is written first; the prune then keeps only the
+        // newest on-demand point, so a failed copy can't lose the old one.
         self.push_point(ws, doc_id, true)
     }
 
