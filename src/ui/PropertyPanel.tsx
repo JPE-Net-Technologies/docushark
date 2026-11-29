@@ -79,6 +79,8 @@ import {
 import { FontSelect } from './FontSelect';
 import { FOLLOW_DOCUMENT_FONT } from '../fonts/fontFamily';
 import './PropertyPanel.css';
+import { LayerPanel } from './LayerPanel';
+import { SharedPanelTabs, SIDE_PANEL_TABPANEL_ID, sidePanelTabElementId } from './layout/SidePanelTabs';
 import { beginPointerDrag, followPointerDrag } from './pointerDrag';
 
 /** Connector "Type" options for the icon'd radio (semantic marker style). */
@@ -1574,9 +1576,16 @@ function FileShapeProperties({
 export interface PropertyPanelProps {
   /** Optional extra class — used by the layout system to apply dock-side styling. */
   className?: string;
+  /**
+   * Layers shares this panel as a second tab (DSK-26): a tab row, and the
+   * Layers list in this frame when its tab shows.
+   */
+  layersTab?: boolean;
+  /** A flyout draws the tab row in its header, so the panel doesn't. */
+  tabRowInHeader?: boolean;
 }
 
-function PropertyPanelBody({ className }: PropertyPanelProps) {
+function PropertyPanelBody({ layersTab = false }: { layersTab?: boolean }) {
   const selectedIds = useSessionStore((state) => state.selectedIds);
   const shapes = useDocumentStore((state) => state.shapes);
   const writeShape = useDocumentStore((state) => state.updateShape);
@@ -1590,26 +1599,6 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
     },
     [writeShape],
   );
-  // JP-370: read-only entry clears the selection (so this normally renders the
-  // empty state), but if a selection lingers a frame, neutralize edit controls
-  // defensively — pointer-events:none over the `inert` attribute, which is
-  // unreliable on WebKitGTK/Tauri.
-  const isReadOnly = useActiveDocReadOnly();
-
-  // Width is sourced from the layout store now — single source of truth so
-  // both PropertyPanel and FlyoutPanel (when wrapping it) stay in sync.
-  const propertiesState = useActivePanelState('properties');
-  const { setPanelWidth } = useLayoutActions();
-  const storedWidth = propertiesState.width ?? 240;
-
-  const [width, setWidth] = useState(storedWidth);
-  const [isResizing, setIsResizing] = useState(false);
-  const startXRef = useRef(0);
-  const startWidthRef = useRef(storedWidth);
-  // Live drag bookkeeping kept in refs so the resize effect can subscribe once
-  // per drag (not re-run every frame) while still committing the freshest width.
-  const latestWidthRef = useRef(storedWidth);
-  const resizeRafRef = useRef<number | null>(null);
 
   // Expand / collapse-all: operate on whatever sections are currently rendered
   // (varies by shape type), read from the DOM so there's no section-id registry
@@ -1620,71 +1609,8 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
   const setRotationUnit = useUIPreferencesStore((s) => s.setRotationUnit);
   const contentRef = useRef<HTMLDivElement>(null);
   const [allExpanded, setAllExpanded] = useState(true);
+  const setSidePanelTab = useUIPreferencesStore((s) => s.setSidePanelTab);
 
-  // Sync width with store
-  useEffect(() => {
-    setWidth(storedWidth);
-  }, [storedWidth]);
-
-  // Handle resize start
-  const handleResizeStart = useCallback(
-    (e: React.PointerEvent) => {
-      if (!beginPointerDrag(e)) return;
-      setIsResizing(true);
-      startXRef.current = e.clientX;
-      startWidthRef.current = width;
-      latestWidthRef.current = width;
-    },
-    [width]
-  );
-
-  // Handle resize move and end. Deps deliberately exclude `width` so the
-  // listeners subscribe once per drag; the live width lives in refs instead.
-  useEffect(() => {
-    if (!isResizing) return;
-
-    // When docked on the left, dragging the handle rightward grows the panel
-    // (the handle is on the panel's right edge in that case); on the right
-    // dock side the handle is on the left edge so dragging leftward grows it.
-    const isLeftDock = className?.includes('property-panel-left-dock') ?? false;
-    const handleMouseMove = (e: PointerEvent) => {
-      const delta = isLeftDock
-        ? e.clientX - startXRef.current
-        : startXRef.current - e.clientX;
-      const newWidth = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidthRef.current + delta));
-      latestWidthRef.current = newWidth;
-      setWidth(newWidth);
-      // Mirror the live width into the layout store (rAF-throttled to one write
-      // per frame) so an unpinned FlyoutPanel body — which sizes itself from the
-      // store — tracks the drag in real time instead of overflowing and only
-      // snapping back on release.
-      if (resizeRafRef.current === null) {
-        resizeRafRef.current = requestAnimationFrame(() => {
-          resizeRafRef.current = null;
-          setPanelWidth('properties', latestWidthRef.current);
-        });
-      }
-    };
-
-    const handleMouseUp = () => {
-      if (resizeRafRef.current !== null) {
-        cancelAnimationFrame(resizeRafRef.current);
-        resizeRafRef.current = null;
-      }
-      setPanelWidth('properties', latestWidthRef.current);
-      setIsResizing(false);
-    };
-
-    const stop = followPointerDrag(handleMouseMove, handleMouseUp);
-
-    return () => {
-      stop();
-      if (resizeRafRef.current !== null) {
-        cancelAnimationFrame(resizeRafRef.current);
-        resizeRafRef.current = null;
-      }
-    };
-  }, [isResizing, setPanelWidth, className]);
 
   // Get selected shapes
   const selectedShapes = Array.from(selectedIds)
@@ -1771,14 +1697,13 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
   // No selection state
   if (!shape) {
     return (
-      <div className={`property-panel ${className ?? ''}`} style={{ width }}>
-        <div
-          className={`property-panel-resize-handle ${isResizing ? 'resizing' : ''}`}
-          onPointerDown={handleResizeStart}
-        />
-        <div className="property-panel-header">
-          <span className="property-panel-header-title">Properties</span>
-        </div>
+      <>
+        {/* With tabs, the Properties tab already says what this is. */}
+        {!layersTab && (
+          <div className="property-panel-header">
+            <span className="property-panel-header-title">Properties</span>
+          </div>
+        )}
         <div className="property-panel-empty">
           <span className="property-panel-empty-icon" aria-hidden="true">
             <MousePointerClick size={26} strokeWidth={1.5} />
@@ -1787,21 +1712,23 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
           <span className="property-panel-empty-hint">
             Select a shape on the canvas to edit its properties.
           </span>
+          {layersTab && (
+            <button
+              type="button"
+              className="property-panel-empty-action"
+              onClick={() => setSidePanelTab('layers')}
+            >
+              Browse layers
+            </button>
+          )}
         </div>
         <StyleProfilePanel />
-      </div>
+      </>
     );
   }
 
   return (
-    <div
-      className={`property-panel ${className ?? ''}`}
-      style={isReadOnly ? { width, pointerEvents: 'none', opacity: 0.6 } : { width }}
-    >
-      <div
-        className={`property-panel-resize-handle ${isResizing ? 'resizing' : ''}`}
-        onPointerDown={handleResizeStart}
-      />
+    <>
       <div className="property-panel-header">
         <span className="property-panel-header-title">
           {isMultiple
@@ -3183,6 +3110,138 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
           <FileShapeProperties shape={shape} updateShape={updateShape} />
         )}
       </div>
+    </>
+  );
+}
+
+/**
+ * The panel's frame: its width, the resize handle and, when Layers shares the
+ * panel, the tab row and the Layers tab (DSK-26). Only the shown tab mounts, so
+ * on the Layers tab none of the properties' hooks run.
+ */
+function PropertyPanelFrame({ className, layersTab = false, tabRowInHeader = false }: PropertyPanelProps) {
+  const hasSelection = useSessionStore((state) => state.selectedIds.size > 0);
+  const storedTab = useUIPreferencesStore((s) => s.sidePanelTab);
+  const setSidePanelTab = useUIPreferencesStore((s) => s.setSidePanelTab);
+  const showingLayers = layersTab && storedTab === 'layers';
+  const showProperties = useCallback(() => setSidePanelTab('properties'), [setSidePanelTab]);
+  // JP-370: read-only entry clears the selection (so this normally renders the
+  // empty state), but if a selection lingers a frame, neutralize edit controls
+  // defensively — pointer-events:none over the `inert` attribute, which is
+  // unreliable on WebKitGTK/Tauri.
+  const isReadOnly = useActiveDocReadOnly();
+
+  // Width is sourced from the layout store now — single source of truth so
+  // both PropertyPanel and FlyoutPanel (when wrapping it) stay in sync.
+  const propertiesState = useActivePanelState('properties');
+  const { setPanelWidth } = useLayoutActions();
+  const storedWidth = propertiesState.width ?? 240;
+
+  const [width, setWidth] = useState(storedWidth);
+  const [isResizing, setIsResizing] = useState(false);
+  const startXRef = useRef(0);
+  const startWidthRef = useRef(storedWidth);
+  // Live drag bookkeeping kept in refs so the resize effect can subscribe once
+  // per drag (not re-run every frame) while still committing the freshest width.
+  const latestWidthRef = useRef(storedWidth);
+  const resizeRafRef = useRef<number | null>(null);
+
+  // Sync width with store
+  useEffect(() => {
+    setWidth(storedWidth);
+  }, [storedWidth]);
+
+  // Handle resize start
+  const handleResizeStart = useCallback(
+    (e: React.PointerEvent) => {
+      if (!beginPointerDrag(e)) return;
+      setIsResizing(true);
+      startXRef.current = e.clientX;
+      startWidthRef.current = width;
+      latestWidthRef.current = width;
+    },
+    [width]
+  );
+
+  // Handle resize move and end. Deps deliberately exclude `width` so the
+  // listeners subscribe once per drag; the live width lives in refs instead.
+  useEffect(() => {
+    if (!isResizing) return;
+
+    // When docked on the left, dragging the handle rightward grows the panel
+    // (the handle is on the panel's right edge in that case); on the right
+    // dock side the handle is on the left edge so dragging leftward grows it.
+    const isLeftDock = className?.includes('property-panel-left-dock') ?? false;
+    const handleMouseMove = (e: PointerEvent) => {
+      const delta = isLeftDock
+        ? e.clientX - startXRef.current
+        : startXRef.current - e.clientX;
+      const newWidth = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidthRef.current + delta));
+      latestWidthRef.current = newWidth;
+      setWidth(newWidth);
+      // Mirror the live width into the layout store (rAF-throttled to one write
+      // per frame) so an unpinned FlyoutPanel body — which sizes itself from the
+      // store — tracks the drag in real time instead of overflowing and only
+      // snapping back on release.
+      if (resizeRafRef.current === null) {
+        resizeRafRef.current = requestAnimationFrame(() => {
+          resizeRafRef.current = null;
+          setPanelWidth('properties', latestWidthRef.current);
+        });
+      }
+    };
+
+    const handleMouseUp = () => {
+      if (resizeRafRef.current !== null) {
+        cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
+      setPanelWidth('properties', latestWidthRef.current);
+      setIsResizing(false);
+    };
+
+    const stop = followPointerDrag(handleMouseMove, handleMouseUp);
+
+    return () => {
+      stop();
+      if (resizeRafRef.current !== null) {
+        cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
+    };
+  }, [isResizing, setPanelWidth, className]);
+
+  // The read-only neutralizing (JP-370) covers a lingering selection's
+  // properties, as before; the Layers list keeps selecting in a view-only
+  // document, and disables its own edits.
+  const style: React.CSSProperties =
+    isReadOnly && hasSelection && !showingLayers ? { width, pointerEvents: 'none', opacity: 0.6 } : { width };
+
+  return (
+    <div className={`property-panel ${className ?? ''}`} style={style}>
+      <div
+        className={`property-panel-resize-handle ${isResizing ? 'resizing' : ''}`}
+        onPointerDown={handleResizeStart}
+      />
+      {layersTab ? (
+        <>
+          {!tabRowInHeader && <SharedPanelTabs className="side-panel-tabs--row" />}
+          <div
+            className="property-panel-tabpanel"
+            role="tabpanel"
+            id={SIDE_PANEL_TABPANEL_ID}
+            aria-labelledby={sidePanelTabElementId(showingLayers ? 'layers' : 'properties')}
+          >
+            {showingLayers ? (
+              <LayerPanel embedded onShowProperties={showProperties} />
+            ) : (
+              <PropertyPanelBody layersTab />
+            )}
+          </div>
+        </>
+      ) : (
+        <PropertyPanelBody />
+      )}
     </div>
   );
 }
@@ -3190,7 +3249,7 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
 export function PropertyPanel(props: PropertyPanelProps = {}) {
   return (
     <ProfileDeparturesProvider>
-      <PropertyPanelBody {...props} />
+      <PropertyPanelFrame {...props} />
     </ProfileDeparturesProvider>
   );
 }

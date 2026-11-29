@@ -122,3 +122,47 @@ export function planLayerDrop(
   }
   return { containerId, order: [...base.slice(0, index), ...moving, ...base.slice(index)] };
 }
+
+/**
+ * The groups that hold these shapes, at any depth (DSK-26): what the Layers list
+ * opens to show a selection. One pass maps each child to its group, so a large
+ * selection stays cheap; a group already counted ends its climb, which also
+ * stops a malformed cycle.
+ */
+export function groupsHolding(shapes: Record<string, Shape>, ids: readonly string[]): string[] {
+  const parentOf = new Map<string, string>();
+  for (const shape of Object.values(shapes)) {
+    if (isGroup(shape)) for (const child of (shape as GroupShape).childIds) parentOf.set(child, shape.id);
+  }
+  const holding = new Set<string>();
+  for (const id of ids) {
+    let parent = parentOf.get(id);
+    while (parent !== undefined && !holding.has(parent)) {
+      holding.add(parent);
+      parent = parentOf.get(parent);
+    }
+  }
+  return [...holding];
+}
+
+/**
+ * What the Layers list draws, as one string (DSK-26): the order, and for each
+ * shape its type, label or text, visibility, lock, and a group's name, colour
+ * and children (what views match on, too). The list subscribes to this instead
+ * of the shapes, so moving or resizing a shape, every frame of a drag, leaves
+ * it alone.
+ */
+export function layerListKey(shapes: Record<string, Shape>, shapeOrder: readonly string[]): string {
+  let key = shapeOrder.join(',');
+  for (const id in shapes) {
+    const shape = shapes[id]!;
+    key += `\n${id}|${shape.type}|${shape.visible ? 1 : 0}${shape.locked ? 1 : 0}|`;
+    if ('label' in shape && typeof shape.label === 'string') key += shape.label;
+    if ('text' in shape && typeof shape.text === 'string') key += `|${shape.text}`;
+    if (isGroup(shape)) {
+      const group = shape as GroupShape;
+      key += `|${group.name ?? ''}|${group.layerColor ?? ''}|${group.childIds.join(',')}`;
+    }
+  }
+  return key;
+}

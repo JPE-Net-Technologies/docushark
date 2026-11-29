@@ -120,6 +120,13 @@
   color: var(--color-primary, var(--color-primary));
 }
 
+/* Layers sharing Properties' panel (DSK-26), on its own line under the name. */
+.layout-settings-note {
+  display: block;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
 .layout-settings-table .rich-select-trigger {
   width: 100%;
   font-size: 13px;
