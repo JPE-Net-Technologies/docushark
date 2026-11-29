@@ -9,6 +9,34 @@
   /* Transparent so the panel's background (flat or a chosen prose-background
    * gradient) shows through in both modes — see DocumentEditorPanel.css. */
   background-color: transparent;
+  /* A thin scrollbar in the theme's colours on every engine (DSK-90): the
+     standard properties for Firefox and current Chromium, the -webkit-
+     pseudo-elements below for WebKitGTK (the Linux desktop app) and Safari. */
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-faint) 55%, transparent) transparent;
+}
+
+.tiptap-editor::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.tiptap-editor::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.tiptap-editor::-webkit-scrollbar-thumb {
+  /* The transparent border insets the thumb, so it reads as thin but is
+     still easy to grab. */
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+  background-color: color-mix(in srgb, var(--text-faint) 55%, transparent);
+}
+
+.tiptap-editor::-webkit-scrollbar-thumb:hover {
+  border-width: 2px;
+  background-color: var(--text-faint);
 }
 
 /* The content wrapper fills the scroll area, and the editor fills the wrapper
@@ -30,7 +58,8 @@
 .tiptap-editor .ProseMirror {
   flex: 1 0 auto;
   min-height: 100%;
-  padding: 1rem;
+  /* Margins beside the text: Settings → Layout → Margins (DSK-90). */
+  padding: 1rem var(--prose-margin, 1rem);
   outline: none;
   color: var(--text-primary);
   /* The document's font (DSK-246), set by `src/fonts/applyDocumentFont.ts`. */
