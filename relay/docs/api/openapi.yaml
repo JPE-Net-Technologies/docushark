@@ -348,11 +348,21 @@ paths:
         source id (JP-183). Owner-scoped (it deletes the source). Connected
         clients receive the source's `Deleted` event (and strand their copy to
         Trash) and the new document's `Created` event.
+
+        Before the source is retired, what it holds then is kept as the newest
+        version in the new document's history. The new document keeps the
+        source's owner; a source with no owner gives a copy with no owner.
+        One restore of a document runs at a time, and repeating a restore you
+        just made returns the same result rather than another copy. If the
+        source can't be retired, the new document is removed again and the
+        source is left as it was.
       security:
         - bearerAuth: []
       responses:
         '200':
-          description: Restored as a new document.
+          description: |
+            Restored as a new document. A repeat of a restore this caller made
+            in the last 10 minutes returns the same body.
           content:
             application/json:
               schema:
@@ -368,6 +378,10 @@ paths:
           description: Caller is not the document owner.
         '404':
           description: Document or recovery point not found.
+        '409':
+          description: A restore of this document is already running.
+        '500':
+          description: The source couldn't be retired; nothing was changed.
 
   /api/collections:
     get:

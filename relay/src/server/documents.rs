@@ -295,6 +295,18 @@ pub struct RecoveryPoint {
 /// [`DocumentStore::set_recovery_ring`] from `[sync] version_ring`.
 const DEFAULT_RECOVERY_RING: usize = 20;
 
+/// Extension of the empty marker file beside an on-demand recovery point
+/// (`<stem>.ondemand` next to `<stem>.ydoc`), DSK-270. A marker rather than a
+/// name change, so the point's name keeps the `<ms>-v<version>` shape every
+/// build parses.
+const ON_DEMAND_MARKER: &str = "ondemand";
+
+/// Remove a recovery point and its on-demand marker, if any. Best-effort.
+fn remove_point(ydoc: &std::path::Path) {
+    let _ = std::fs::remove_file(ydoc);
+    let _ = std::fs::remove_file(ydoc.with_extension(ON_DEMAND_MARKER));
+}
+
 /// Default tombstone retention window (JP-375). A deleted id is fenced for this
 /// long so a returning offline editor's stale state can't merge back into a
 /// re-created/restored doc; after the window the record is pruned so
@@ -511,6 +523,10 @@ pub struct DocumentStore {
     /// Recovery-ring depth (JP-185): how many recovery points each document
     /// retains. Set from `[sync] version_ring` via [`Self::set_recovery_ring`].
     recovery_ring: usize,
+    /// Deletes to fail on purpose, by workspace and document id: integration
+    /// tests of a restore's rollback (DSK-270). Never compiled into a release.
+    #[cfg(feature = "test-helpers")]
+    fail_deletes: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
 }
 
 impl DocumentStore {
@@ -544,6 +560,8 @@ impl DocumentStore {
             deleted_ids: RwLock::new(HashMap::new()),
             tombstone_ttl_ms,
             recovery_ring: DEFAULT_RECOVERY_RING,
+            #[cfg(feature = "test-helpers")]
+            fail_deletes: std::sync::Mutex::new(std::collections::HashSet::new()),
         };
 
         // Eagerly preload every workspace index (and collection registry) so
@@ -1144,12 +1162,19 @@ impl DocumentStore {
     /// Best-effort: a missing source or any IO error is logged, never fatal.
     /// Retains the newest `recovery_ring` points.
     pub fn push_recovery_point(&self, ws: &WorkspaceId, doc_id: &DocId) {
+        self.push_point(ws, doc_id, false);
+    }
+
+    /// Copy the current sidecar into the ring as a new point; `on_demand`
+    /// marks it as a capture someone asked for (DSK-270). Returns whether a
+    /// point was written.
+    fn push_point(&self, ws: &WorkspaceId, doc_id: &DocId, on_demand: bool) -> bool {
         let src = self.ydoc_path(ws, doc_id);
         if !src.exists() {
-            return; // nothing persisted yet — nothing to back up
+            return false; // nothing persisted yet — nothing to back up
         }
         let Some(dir) = self.recovery_dir(ws, doc_id) else {
-            return;
+            return false;
         };
         if let Err(e) = std::fs::create_dir_all(&dir) {
             log::warn!(
@@ -1158,12 +1183,18 @@ impl DocumentStore {
                 doc_id.as_str(),
                 e
             );
-            return;
+            return false;
         }
         let mut ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
+        // A point is never older than the newest one (DSK-270, R10). If the
+        // server clock steps back, a point stamped from it would sort as the
+        // oldest and be the first pruned, so versions would stop being kept.
+        if let Some(newest) = self.newest_recovery_point(ws, doc_id) {
+            ts = ts.max(newest.created_at.saturating_add(1));
+        }
         let version = self
             .get_metadata(ws, doc_id)
             .and_then(|m| m.server_version)
@@ -1182,14 +1213,24 @@ impl DocumentStore {
                 doc_id.as_str(),
                 e
             );
-            return;
+            return false;
+        }
+        if on_demand {
+            // Marked before pruning, so the prune doesn't count it.
+            let marker = dest.with_extension(ON_DEMAND_MARKER);
+            if let Err(e) = std::fs::write(&marker, b"") {
+                log::warn!("on-demand marker write failed {}/{}: {}", ws.as_str(), doc_id.as_str(), e);
+            }
         }
         self.prune_recovery_points(&dir);
+        true
     }
 
     /// Drop all but the newest `recovery_ring` recovery points in `dir`.
     /// Filenames lead with the millisecond timestamp, so a lexical sort is
-    /// chronological.
+    /// chronological. An on-demand point (DSK-270) isn't counted: at most one
+    /// is kept, beside the ring, so asking for one never pushes an older
+    /// version out.
     fn prune_recovery_points(&self, dir: &std::path::Path) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -1199,24 +1240,45 @@ impl DocumentStore {
             .filter(|p| p.extension().is_some_and(|x| x == "ydoc"))
             .collect();
         files.sort();
-        if files.len() > self.recovery_ring {
-            for p in &files[..files.len() - self.recovery_ring] {
+        let (on_demand, regular): (Vec<PathBuf>, Vec<PathBuf>) =
+            files.into_iter().partition(|p| p.with_extension(ON_DEMAND_MARKER).exists());
+        if regular.len() > self.recovery_ring {
+            for p in &regular[..regular.len() - self.recovery_ring] {
                 let _ = std::fs::remove_file(p);
+            }
+        }
+        // More than one on-demand point only after a race: keep the newest.
+        if on_demand.len() > 1 {
+            for p in &on_demand[..on_demand.len() - 1] {
+                remove_point(p);
             }
         }
     }
 
-    /// The newest recovery point for a doc, if any (JP-185 capture gating).
-    pub fn newest_recovery_point(&self, ws: &WorkspaceId, doc_id: &DocId) -> Option<RecoveryPoint> {
-        self.list_recovery_points(ws, doc_id).into_iter().next()
+    /// Capture the current sidecar as an on-demand point unless it's
+    /// byte-identical to the newest point (DSK-270). It replaces the previous
+    /// on-demand point, so repeated captures (opening Version history again
+    /// and again) can't push older versions out. Returns whether a point was
+    /// written.
+    pub fn push_on_demand_point_if_changed(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+        if !self.sidecar_differs_from_newest_point(ws, doc_id) {
+            return false;
+        }
+        if let Some(dir) = self.recovery_dir(ws, doc_id) {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for marker in entries
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.extension().is_some_and(|x| x == ON_DEMAND_MARKER))
+                {
+                    remove_point(&marker.with_extension("ydoc"));
+                }
+            }
+        }
+        self.push_point(ws, doc_id, true)
     }
 
-    /// Push a recovery point unless the current sidecar is byte-identical to
-    /// the newest existing point (JP-185 session-end capture). `serverVersion`
-    /// can't discriminate here — quiet CRDT snapshots preserve it — so identity
-    /// is checked on the bytes (size first, then content). Returns whether a
-    /// point was captured.
-    pub fn push_recovery_point_if_changed(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+    /// Whether the current sidecar exists and differs from the newest point.
+    fn sidecar_differs_from_newest_point(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
         let src = self.ydoc_path(ws, doc_id);
         let Ok(src_meta) = std::fs::metadata(&src) else {
             return false; // nothing persisted yet — nothing to back up
@@ -1234,8 +1296,24 @@ impl DocumentStore {
                 }
             }
         }
-        self.push_recovery_point(ws, doc_id);
         true
+    }
+
+    /// The newest recovery point for a doc, if any (JP-185 capture gating).
+    pub fn newest_recovery_point(&self, ws: &WorkspaceId, doc_id: &DocId) -> Option<RecoveryPoint> {
+        self.list_recovery_points(ws, doc_id).into_iter().next()
+    }
+
+    /// Push a recovery point unless the current sidecar is byte-identical to
+    /// the newest existing point (JP-185 session-end capture). `serverVersion`
+    /// can't discriminate here — quiet CRDT snapshots preserve it — so identity
+    /// is checked on the bytes (size first, then content). Returns whether a
+    /// point was captured.
+    pub fn push_recovery_point_if_changed(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+        if !self.sidecar_differs_from_newest_point(ws, doc_id) {
+            return false;
+        }
+        self.push_point(ws, doc_id, false)
     }
 
     /// Read one recovery point's raw binary `.ydoc` bytes by its filename stem
@@ -1268,7 +1346,7 @@ impl DocumentStore {
         }
         for e in entries.flatten() {
             let p = e.path();
-            if p.extension().is_some_and(|x| x == "ydoc") {
+            if p.extension().is_some_and(|x| x == "ydoc" || x == ON_DEMAND_MARKER) {
                 if let Some(name) = p.file_name() {
                     let _ = std::fs::copy(&p, dest_dir.join(name));
                 }
@@ -2508,6 +2586,17 @@ impl DocumentStore {
                 None => return Ok(false),
             }
         };
+        #[cfg(feature = "test-helpers")]
+        {
+            let fail = self
+                .fail_deletes
+                .lock()
+                .map(|mut f| f.remove(&(ws.as_str().to_string(), doc_id.as_str().to_string())))
+                .unwrap_or(false);
+            if fail {
+                return Err("delete failed on purpose (test)".to_string());
+            }
+        }
 
         // Remove document file.
         let path = self.doc_path(ws, doc_id);
@@ -2556,6 +2645,15 @@ impl DocumentStore {
 
         log::info!("Deleted relay document: {}/{}", ws.as_str(), doc_id.as_str());
         Ok(true)
+    }
+
+    /// Make the next delete of this document fail, as a full disk or a
+    /// permissions fault would (DSK-270: tests of a restore's rollback).
+    #[cfg(feature = "test-helpers")]
+    pub fn fail_next_delete(&self, ws: &WorkspaceId, doc_id: &DocId) {
+        if let Ok(mut f) = self.fail_deletes.lock() {
+            f.insert((ws.as_str().to_string(), doc_id.as_str().to_string()));
+        }
     }
 
     /// Get document metadata by ID, scoped to the requesting workspace.
@@ -3676,6 +3774,79 @@ mod tests {
             let id = DocId::from_http_path(name.to_string()).unwrap();
             assert_eq!(store.list_recovery_points(&ws, &id).len(), 1, "{name}'s version survives");
         }
+    }
+
+    /// DSK-270 (R10): a version is never stamped earlier than the newest one,
+    /// so a server clock that steps back can't make new versions sort as the
+    /// oldest and be pruned first.
+    #[test]
+    fn a_version_is_never_older_than_the_newest() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("clock-doc".to_string()).unwrap();
+        store
+            .save_document(&ws, serde_json::json!({"id": "clock-doc", "name": "C", "pages": {}}))
+            .unwrap();
+        store.persist_ydoc_binary(&ws, &doc_id, b"DSKY-fake-sidecar").unwrap();
+
+        // A version stamped an hour ahead of this clock, as one taken before
+        // the clock stepped back would be.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let ahead = now + 3_600_000;
+        let recovery = store.recovery_dir(&ws, &doc_id).unwrap();
+        std::fs::create_dir_all(&recovery).unwrap();
+        std::fs::write(recovery.join(format!("{ahead}-v1.ydoc")), b"older").unwrap();
+
+        store.push_recovery_point(&ws, &doc_id);
+        let points = store.list_recovery_points(&ws, &doc_id);
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[0].created_at, ahead + 1, "the new version sorts newest");
+        assert_eq!(points[0].size_bytes, b"DSKY-fake-sidecar".len() as u64);
+    }
+
+    /// DSK-270 (R5, E3): a capture someone asks for (opening Version history)
+    /// replaces the previous one and isn't counted in the ring, so asking
+    /// again and again can't push older versions out.
+    #[test]
+    fn on_demand_versions_replace_each_other_and_push_nothing_out() {
+        let dir = tempdir().unwrap();
+        let mut store = DocumentStore::new(dir.path().to_path_buf());
+        store.set_recovery_ring(3);
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("asked-doc".to_string()).unwrap();
+        store
+            .save_document(&ws, serde_json::json!({"id": "asked-doc", "name": "A", "pages": {}}))
+            .unwrap();
+
+        // A full ring of three ordinary versions.
+        for i in 0..3u8 {
+            store.persist_ydoc_binary(&ws, &doc_id, &[b'r', i]).unwrap();
+            store.push_recovery_point(&ws, &doc_id);
+        }
+        let ring: Vec<String> = store.list_recovery_points(&ws, &doc_id).into_iter().map(|p| p.id).collect();
+        assert_eq!(ring.len(), 3);
+
+        // Asking with nothing changed captures nothing.
+        assert!(!store.push_on_demand_point_if_changed(&ws, &doc_id));
+
+        // Asking after a change adds one version and keeps all three.
+        store.persist_ydoc_binary(&ws, &doc_id, b"asked-1").unwrap();
+        assert!(store.push_on_demand_point_if_changed(&ws, &doc_id));
+        let listed: Vec<String> = store.list_recovery_points(&ws, &doc_id).into_iter().map(|p| p.id).collect();
+        assert_eq!(listed.len(), 4);
+        assert!(ring.iter().all(|id| listed.contains(id)), "no older version was pushed out");
+
+        // Asking again replaces the asked-for version rather than adding one.
+        store.persist_ydoc_binary(&ws, &doc_id, b"asked-2").unwrap();
+        assert!(store.push_on_demand_point_if_changed(&ws, &doc_id));
+        let points = store.list_recovery_points(&ws, &doc_id);
+        assert_eq!(points.len(), 4);
+        assert_eq!(points[0].size_bytes, b"asked-2".len() as u64, "the newest is the latest asked-for one");
+        assert!(ring.iter().all(|id| points.iter().any(|p| &p.id == id)));
     }
 
     #[test]

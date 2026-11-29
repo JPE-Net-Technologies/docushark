@@ -594,6 +594,13 @@ pub struct ServerState {
     /// Total recovery points captured this process (periodic + session-end +
     /// poison guard). Read by `/metrics` as `relay_version_points_total`.
     version_points: AtomicU64,
+    /// Restores running now, by workspace and document id (DSK-270): a second
+    /// restore of a document while one runs is refused.
+    restores_in_flight: std::sync::Mutex<HashSet<(String, String)>>,
+    /// Recent restore results by workspace, document id and version id
+    /// (DSK-270), so a retried restore returns the first result rather than
+    /// making a second copy.
+    recent_restores: std::sync::Mutex<HashMap<(String, String, String), RecentRestore>>,
     /// Collaborative snapshots persisted past the configured per-document
     /// size ceiling (JP-443) — flushes are never refused, so this counter is
     /// the observability for docs that grew over the cap mid-session. Read by
@@ -629,6 +636,31 @@ pub struct ServerState {
     /// config, so a startup-built policy is equivalent to the old per-request one.
     /// A `reqwest::Client` clone is a cheap `Arc` bump sharing the pool.
     ingest_http_client: reqwest::Client,
+}
+
+/// How long a restore's result answers a retry of it (DSK-270).
+const RECENT_RESTORE_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// A finished restore, kept so a retry returns the same result (DSK-270).
+struct RecentRestore {
+    at: std::time::Instant,
+    user: String,
+    body: serde_json::Value,
+}
+
+/// A running restore of one document (DSK-270). While it lives, another
+/// restore of that document is refused; dropping it frees the document.
+pub(crate) struct RestoreSlot {
+    state: Arc<ServerState>,
+    key: (String, String),
+}
+
+impl Drop for RestoreSlot {
+    fn drop(&mut self) {
+        if let Ok(mut running) = self.state.restores_in_flight.lock() {
+            running.remove(&self.key);
+        }
+    }
 }
 
 impl ServerState {
@@ -759,6 +791,8 @@ impl ServerState {
             poison_guard,
             version_interval_secs,
             version_points: AtomicU64::new(0),
+            restores_in_flight: std::sync::Mutex::new(HashSet::new()),
+            recent_restores: std::sync::Mutex::new(HashMap::new()),
             doc_over_cap_snapshots: AtomicU64::new(0),
             enforce_private_docs,
             #[cfg(debug_assertions)]
@@ -1520,6 +1554,65 @@ impl ServerState {
         false
     }
 
+    /// Capture an on-demand recovery point (DSK-270): one someone asked for,
+    /// as opening Version history does. It replaces the previous on-demand
+    /// point and isn't counted in the ring, so asking repeatedly can't push
+    /// older versions out. Returns whether a point was written.
+    pub(crate) fn capture_on_demand_point(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+        if !self.binary_persistence {
+            return false;
+        }
+        if self.doc_store.push_on_demand_point_if_changed(ws, doc_id) {
+            self.version_points.fetch_add(1, Ordering::Relaxed);
+            log::info!("on-demand recovery point captured for {}/{}", ws.as_str(), doc_id.as_str());
+            return true;
+        }
+        false
+    }
+
+    /// Start a restore of `doc_id` (DSK-270), or None while one is already
+    /// running. The slot is released when the returned value is dropped.
+    pub(crate) fn begin_restore(self: &Arc<Self>, ws: &WorkspaceId, doc_id: &DocId) -> Option<RestoreSlot> {
+        let key = (ws.as_str().to_string(), doc_id.as_str().to_string());
+        let mut running = self.restores_in_flight.lock().ok()?;
+        if !running.insert(key.clone()) {
+            return None;
+        }
+        Some(RestoreSlot { state: Arc::clone(self), key })
+    }
+
+    /// The result of a restore of this version that `user` finished recently,
+    /// if any (DSK-270).
+    pub(crate) fn recent_restore(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        point_id: &str,
+        user: &str,
+    ) -> Option<serde_json::Value> {
+        let mut recent = self.recent_restores.lock().ok()?;
+        recent.retain(|_, r| r.at.elapsed() < RECENT_RESTORE_TTL);
+        let key = (ws.as_str().to_string(), doc_id.as_str().to_string(), point_id.to_string());
+        recent.get(&key).filter(|r| r.user == user).map(|r| r.body.clone())
+    }
+
+    /// Remember a finished restore's result for retries (DSK-270).
+    pub(crate) fn remember_restore(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        point_id: &str,
+        user: &str,
+        body: serde_json::Value,
+    ) {
+        if let Ok(mut recent) = self.recent_restores.lock() {
+            recent.insert(
+                (ws.as_str().to_string(), doc_id.as_str().to_string(), point_id.to_string()),
+                RecentRestore { at: std::time::Instant::now(), user: user.to_string(), body },
+            );
+        }
+    }
+
     /// Flatten one dirty Y.Doc back to its JSON snapshot (JP-36). The flatten
     /// writes every page's shapes (JP-340), but we still gate on the hydrated
     /// active page: no-op if the doc isn't dirty, has no active page, was
@@ -1528,6 +1621,12 @@ impl ServerState {
     /// the one we hydrated, so we skip rather than risk clobbering it).
     pub(crate) fn snapshot_doc(&self, ws: &WorkspaceId, doc_id: &DocId, handle: &Arc<DocHandle>) {
         if !handle.take_dirty() {
+            return;
+        }
+        // A deleted document writes nothing (DSK-270): a session still open on
+        // it would otherwise put a sidecar, and a version, back on disk for an
+        // id that no longer exists, where nothing would ever remove them.
+        if self.doc_store.is_deleted(ws, doc_id) {
             return;
         }
 
@@ -4630,6 +4729,35 @@ mod tests {
             JwksCache::new("https://test.example.com/.well-known/jwks.json".to_string()),
             RevocationSet::new(),
         )
+    }
+
+    /// DSK-270: a session still open on a deleted document writes nothing for
+    /// it. Without the check, the next snapshot put a sidecar (and possibly a
+    /// version) back on disk for an id that no longer exists, where nothing
+    /// would ever remove it.
+    #[tokio::test]
+    async fn a_deleted_documents_session_writes_nothing() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("gone-doc".to_string()).unwrap();
+        state
+            .doc_store()
+            .save_document(
+                &ws,
+                serde_json::json!({
+                    "id": "gone-doc", "name": "Gone", "pageOrder": ["p1"], "activePageId": "p1",
+                    "pages": { "p1": { "id": "p1", "shapes": {}, "shapeOrder": [] } }
+                }),
+            )
+            .unwrap();
+        assert!(state.doc_store().delete_document(&ws, &doc_id).unwrap());
+
+        let handle = Arc::new(crate::sync::DocHandle::from_decoded(yrs::Doc::new(), Some("p1".to_string())));
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+
+        assert!(state.doc_store().load_ydoc_binary(&ws, &doc_id).is_none(), "no sidecar for a deleted id");
+        assert!(state.doc_store().list_recovery_points(&ws, &doc_id).is_empty(), "no version for a deleted id");
     }
 
     // AU-3 (JP-300): the live-session recheck flags a revoked or expired token.

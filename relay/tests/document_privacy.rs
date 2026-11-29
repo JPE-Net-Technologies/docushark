@@ -64,10 +64,13 @@ impl Harness {
         let ws_dir = data_dir.join("relay_documents/workspaces").join(WS);
         let docs = ws_dir.join("docs");
         std::fs::create_dir_all(&docs).expect("create docs dir");
+        // One page `p1`, so a version of it can be restored (DSK-270).
         let body = json!({
             "id": doc_id,
             "name": "Legacy",
-            "pageOrder": [],
+            "pageOrder": ["p1"],
+            "activePageId": "p1",
+            "pages": { "p1": { "id": "p1", "shapes": {}, "shapeOrder": [] } },
             "serverVersion": 1,
         });
         std::fs::write(docs.join(format!("{doc_id}.json")), serde_json::to_vec(&body).unwrap())
@@ -155,6 +158,50 @@ impl Harness {
             .expect("create doc");
         assert!(resp.status().is_success(), "seed PUT failed: {}", resp.status());
         id.to_string()
+    }
+
+    /// Create a document owned by `sub` with one page `p1`, so a version of
+    /// it can be restored.
+    async fn create_doc_with_page(&self, sub: &str, id: &str) {
+        let resp = reqwest::Client::new()
+            .put(format!("{}/api/docs/{}", self.base, id))
+            .bearer_auth(self.token(sub, WorkspaceRole::Owner))
+            .json(&json!({
+                "id": id, "name": "Private Doc", "pageOrder": ["p1"], "activePageId": "p1",
+                "pages": { "p1": { "id": "p1", "shapes": {}, "shapeOrder": [] } }
+            }))
+            .send()
+            .await
+            .expect("create doc");
+        assert!(resp.status().is_success(), "seed PUT failed: {}", resp.status());
+    }
+
+    /// Lay down a version of `doc_id` and return its id. REST saves never
+    /// write the binary sidecar a version copies (a live session does), so
+    /// seed one through the store, built with the real envelope.
+    async fn seed_version(&self, doc_id: &str) -> String {
+        let ws = WorkspaceId::from_configured(WS).expect("workspace id");
+        let id = DocId::from_http_path(doc_id.to_string()).expect("doc id");
+        let store = self.server.get_doc_store().await.expect("doc store");
+        let sidecar = docushark_relay::sync::DocHandle::from_decoded(yrs::Doc::new(), Some("p1".to_string()))
+            .encode_binary(1);
+        store.persist_ydoc_binary(&ws, &id, &sidecar).expect("persist sidecar");
+        store.push_recovery_point(&ws, &id);
+        store.list_recovery_points(&ws, &id).first().map(|p| p.id.clone()).expect("a version")
+    }
+
+    /// Restore a version as `sub`; returns the new document's id.
+    async fn restore(&self, sub: &str, role: WorkspaceRole, doc_id: &str, point_id: &str) -> String {
+        let resp = reqwest::Client::new()
+            .post(format!("{}/api/docs/{}/recovery/{}/restore", self.base, doc_id, point_id))
+            .bearer_auth(self.token(sub, role))
+            .send()
+            .await
+            .expect("restore");
+        let status = resp.status();
+        let body: Value = resp.json().await.unwrap_or(Value::Null);
+        assert!(status.is_success(), "restore failed: {status}: {body}");
+        body["newDocId"].as_str().expect("newDocId").to_string()
     }
 
     async fn share(&self, owner: &str, doc_id: &str, with: &str, permission: &str) {
@@ -688,54 +735,43 @@ async fn version_history_needs_edit_access() {
 #[tokio::test]
 async fn restoring_a_recovery_point_leaves_the_new_document_owned() {
     let h = Harness::start(true).await;
-    let doc = h.create_doc("alice", WorkspaceRole::Owner, "doc-alpha").await;
+    h.create_doc_with_page("alice", "doc-alpha").await;
+    // A real version: before DSK-270 this test captured through REST, which
+    // writes no sidecar, so it found no version and passed without asserting.
+    let point_id = h.seed_version("doc-alpha").await;
 
-    let capture = reqwest::Client::new()
-        .post(format!("{}/api/docs/{}/recovery/capture", h.base, doc))
-        .bearer_auth(h.token("alice", WorkspaceRole::Owner))
-        .send()
-        .await
-        .expect("capture recovery point");
-    assert!(capture.status().is_success(), "capture failed: {}", capture.status());
+    let new_id = h.restore("alice", WorkspaceRole::Owner, "doc-alpha", &point_id).await;
 
-    let points: Value = reqwest::Client::new()
-        .get(format!("{}/api/docs/{}/recovery", h.base, doc))
-        .bearer_auth(h.token("alice", WorkspaceRole::Owner))
-        .send()
-        .await
-        .expect("list recovery")
-        .json()
-        .await
-        .expect("json");
-    let Some(point_id) = points["recoveryPoints"]
-        .as_array()
-        .and_then(|a| a.first())
-        .and_then(|p| p["id"].as_str())
-        .map(str::to_string)
-    else {
-        // No point captured (a fresh doc may be byte-identical to its baseline);
-        // nothing to assert rather than a false pass.
-        return;
-    };
-
-    let restored: Value = reqwest::Client::new()
-        .post(format!("{}/api/docs/{}/recovery/{}/restore", h.base, doc, point_id))
-        .bearer_auth(h.token("alice", WorkspaceRole::Owner))
-        .send()
-        .await
-        .expect("restore")
-        .json()
-        .await
-        .expect("restore json");
-    let new_id = restored["id"].as_str().unwrap_or_default().to_string();
-    assert!(!new_id.is_empty(), "restore did not report a new id: {restored}");
-
-    // Alice must be able to read the restored copy as a plain member — which is
-    // only true if it carries an owner.
+    // The copy is alice's: she reads it as a plain member, and bob, a member
+    // it isn't shared with, can't.
     assert!(
         h.get_doc("alice", WorkspaceRole::Member, &new_id).await.is_success(),
-        "the restored document must be owned, not orphaned into the carve-out"
+        "the restored document must be owned by the original's owner"
     );
+    assert!(
+        !h.get_doc("bob", WorkspaceRole::Member, &new_id).await.is_success(),
+        "the restored copy stays private, not orphaned into the carve-out"
+    );
+}
+
+/// Restoring a legacy document (no recorded owner, open to every member)
+/// must not take it away from the others (DSK-270, R8). Restore used to make
+/// the restorer its owner, so with private documents enforced, everyone else
+/// lost it; writing a legacy document doesn't seize it, and neither does this.
+#[tokio::test]
+async fn restoring_a_legacy_document_keeps_it_open_to_the_workspace() {
+    let doc_id = "doc-legacy";
+    let h = Harness::start_with_legacy_doc(true, doc_id).await;
+    let point_id = h.seed_version(doc_id).await;
+
+    // Only a workspace owner can restore a document with no owner.
+    let new_id = h.restore("carol", WorkspaceRole::Owner, doc_id, &point_id).await;
+
+    assert!(
+        h.get_doc("bob", WorkspaceRole::Member, &new_id).await.is_success(),
+        "a member who could open the original can open the restored copy"
+    );
+    assert!(h.get_doc("alice", WorkspaceRole::Member, &new_id).await.is_success());
 }
 
 /// A legacy document with no recorded owner must NOT be seized by whoever
