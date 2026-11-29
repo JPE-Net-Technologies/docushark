@@ -97,6 +97,7 @@ describe('the Pages sheet', () => {
       'Rename…',
       expect.stringContaining('Color'),
       'Add a subpage',
+      'Duplicate',
       'Move to…',
       'Subpage of…',
       'Delete page',
