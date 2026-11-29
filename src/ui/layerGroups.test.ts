@@ -2,7 +2,7 @@
  * The groups the Layers panel offers under "Add to Group" (DSK-25).
  */
 import { describe, it, expect } from 'vitest';
-import { groupsToJoin, planLayerDrop, shapesToMove } from './layerGroups';
+import { groupsHolding, groupsToJoin, layerListKey, planLayerDrop, shapesToMove } from './layerGroups';
 import type { GroupShape, RectangleShape, Shape } from '../shapes/Shape';
 
 function rect(id: string): RectangleShape {
@@ -117,5 +117,54 @@ describe('planLayerDrop', () => {
 
   it('refuses a drop into something that is not a group', () => {
     expect(plan(['a'], 'into-group', 'x')).toBeNull();
+  });
+});
+
+describe('groupsHolding', () => {
+  it('climbs from each shape to the top-level group that holds it', () => {
+    expect(groupsHolding(shapes, ['c']).sort()).toEqual(['G1', 'G2']);
+    expect(groupsHolding(shapes, ['b'])).toEqual(['G1']);
+    expect(groupsHolding(shapes, ['b', 'c']).sort()).toEqual(['G1', 'G2']);
+  });
+
+  it('holds nothing for top-level shapes and unknown ids', () => {
+    expect(groupsHolding(shapes, ['a', 'G1', 'G3', 'missing'])).toEqual([]);
+  });
+
+  it('stops on a malformed cycle', () => {
+    const looped: Record<string, Shape> = { X: group('X', ['Y']), Y: group('Y', ['X', 'z']), z: rect('z') };
+    expect(groupsHolding(looped, ['z']).sort()).toEqual(['X', 'Y']);
+  });
+});
+
+describe('layerListKey', () => {
+  const key = (next: Record<string, Shape>, nextOrder = order) => layerListKey(next, nextOrder);
+  const base = key(shapes);
+  const edit = (id: string, patch: Record<string, unknown>) => ({ ...shapes, [id]: { ...shapes[id]!, ...patch } as Shape });
+
+  it('ignores what the list doesn’t draw: moving, sizing, turning, styling', () => {
+    expect(key(edit('a', { x: 40, y: -3, width: 99, height: 5, rotation: 30, fill: '#f00', opacity: 0.5 }))).toBe(base);
+  });
+
+  it('changes with what the rows show and what views match on', () => {
+    for (const [id, patch] of [
+      ['a', { visible: false }],
+      ['a', { locked: true }],
+      ['a', { label: 'Start' }],
+      ['a', { text: 'Note' }],
+      ['a', { type: 'ellipse' }],
+      ['G1', { name: 'Header' }],
+      ['G1', { layerColor: '#22c55e' }],
+      ['G1', { childIds: ['G2', 'b'] }],
+    ] as const) {
+      expect(key(edit(id, patch)), `${id} ${JSON.stringify(patch)}`).not.toBe(base);
+    }
+  });
+
+  it('changes with the order and with shapes added or removed', () => {
+    expect(key(shapes, ['G1', 'a', 'G3'])).not.toBe(base);
+    expect(key({ ...shapes, d: rect('d') })).not.toBe(base);
+    const { c: _c, ...withoutC } = shapes;
+    expect(key(withoutC)).not.toBe(base);
   });
 });

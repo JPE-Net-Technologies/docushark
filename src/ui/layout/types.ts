@@ -15,6 +15,12 @@ export type PanelId = 'document' | 'properties' | 'layers' | 'navigator';
 export type DockSide = 'left' | 'right';
 
 /**
+ * The tabs of the side panel that Properties and Layers share when they dock on
+ * the same side (DSK-26). See `layersPlacement`.
+ */
+export type SidePanelTabId = 'properties' | 'layers';
+
+/**
  * Focus within the writing-first Relaxed layout. `write` is prose-only (canvas
  * one tap away), `split` shows prose alongside a secondary canvas, `diagram`
  * promotes the canvas to primary. Ephemeral app-level UI state (sessionStore),

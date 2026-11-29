@@ -27,6 +27,7 @@ import {
   type PanelState,
 } from '../layout/types';
 import { LayoutThumbnail } from '../layout/LayoutThumbnail';
+import { layersPlacement } from '../layout/layersPlacement';
 import { RibbonOrderSettings } from './RibbonOrderSettings';
 import './LayoutSettings.css';
 import { RichSelect, type RichSelectItem } from '../components/RichSelect';
@@ -223,6 +224,16 @@ function LayoutEditor({ mode, overrides, onSetDock, onSetVisible, onTogglePin }:
             const state = resolvePanelState(mode, panel, overrides[panel]);
             const preset = LAYOUT_PRESETS[mode][panel];
             const hasOverride = overrides[panel] !== undefined;
+            // Docked on Properties' side, Layers is a tab of its panel (DSK-26),
+            // which moves and pins as one.
+            const layersTab =
+              panel === 'layers' &&
+              layersPlacement({
+                mode,
+                properties: resolvePanelState(mode, 'properties', overrides.properties),
+                layers: state,
+                mobileActive: false,
+              }) === 'tab';
             return (
               <tr key={panel}>
                 <td>
@@ -232,6 +243,7 @@ function LayoutEditor({ mode, overrides, onSetDock, onSetVisible, onTogglePin }:
                       • customized
                     </span>
                   )}
+                  {layersTab && <span className="layout-settings-note">A tab beside Properties</span>}
                 </td>
                 <td>
                   <input
@@ -255,8 +267,14 @@ function LayoutEditor({ mode, overrides, onSetDock, onSetVisible, onTogglePin }:
                     type="checkbox"
                     checked={state.pinned ?? false}
                     onChange={() => onTogglePin(panel)}
-                    disabled={!state.visible}
-                    title={!state.visible ? 'Pin only applies when the panel is visible' : 'Pin this panel open (skips fly-out auto-collapse)'}
+                    disabled={!state.visible || layersTab}
+                    title={
+                      !state.visible
+                        ? 'Pin only applies when the panel is visible'
+                        : layersTab
+                          ? 'Pinned with Properties, whose panel it shares'
+                          : 'Pin this panel open (skips fly-out auto-collapse)'
+                    }
                   />
                 </td>
               </tr>

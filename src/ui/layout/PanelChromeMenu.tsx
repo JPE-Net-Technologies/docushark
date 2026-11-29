@@ -6,6 +6,10 @@
  *
  * Edits are scoped to the active layout via `useLayoutActions`, matching the
  * "deltas stored per-layout" rule.
+ *
+ * On a panel that several panels share as tabs (Properties and Layers, DSK-26),
+ * moving moves them all, so a right-click never splits them, and Hide hides the
+ * tab that shows, by name.
  */
 
 import { useEffect, useRef } from 'react';
@@ -15,14 +19,23 @@ import { useActiveLayoutMode } from './useLayout';
 import type { PanelId } from './types';
 import './PanelChromeMenu.css';
 
+/** The panels sharing one side panel as tabs, and the one whose tab shows. */
+export interface SharedPanelChrome {
+  members: readonly PanelId[];
+  active: PanelId;
+  /** The shown tab's name, for "Hide Layers". */
+  activeLabel: string;
+}
+
 export interface PanelChromeMenuProps {
   panelId: PanelId;
   x: number;
   y: number;
   onClose: () => void;
+  shared?: SharedPanelChrome | undefined;
 }
 
-export function PanelChromeMenu({ panelId, x, y, onClose }: PanelChromeMenuProps) {
+export function PanelChromeMenu({ panelId, x, y, onClose, shared }: PanelChromeMenuProps) {
   const state = useActivePanelState(panelId);
   const mode = useActiveLayoutMode();
   const { setPanelDock, setPanelVisible, togglePin } = useLayoutActions();
@@ -63,7 +76,7 @@ export function PanelChromeMenu({ panelId, x, y, onClose }: PanelChromeMenuProps
         className="panel-chrome-menu-item"
         disabled={state.dock === 'left'}
         onClick={() => {
-          setPanelDock(panelId, 'left');
+          for (const id of shared?.members ?? [panelId]) setPanelDock(id, 'left');
           onClose();
         }}
       >
@@ -75,7 +88,7 @@ export function PanelChromeMenu({ panelId, x, y, onClose }: PanelChromeMenuProps
         className="panel-chrome-menu-item"
         disabled={state.dock === 'right'}
         onClick={() => {
-          setPanelDock(panelId, 'right');
+          for (const id of shared?.members ?? [panelId]) setPanelDock(id, 'right');
           onClose();
         }}
       >
@@ -87,11 +100,11 @@ export function PanelChromeMenu({ panelId, x, y, onClose }: PanelChromeMenuProps
         className="panel-chrome-menu-item"
         disabled={!state.visible}
         onClick={() => {
-          setPanelVisible(panelId, false);
+          setPanelVisible(shared?.active ?? panelId, false);
           onClose();
         }}
       >
-        Hide
+        {shared ? `Hide ${shared.activeLabel}` : 'Hide'}
       </button>
       {!state.visible && (
         <button

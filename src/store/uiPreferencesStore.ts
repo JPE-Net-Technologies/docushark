@@ -14,6 +14,7 @@ import type {
   PanelState,
   ReadingWidth,
   ProseMargins,
+  SidePanelTabId,
 } from '../ui/layout/types';
 import { LAYOUT_MODES } from '../ui/layout/types';
 import { LAYOUT_PRESETS } from '../ui/layout/modes';
@@ -206,6 +207,13 @@ export interface UIPreferencesState {
   ribbonHomeOrder: string[] | null;
   /** Paper Mode: the prose shown as the PDF's pages (DSK-48). Per device. */
   paperMode: boolean;
+  /**
+   * The tab the shared side panel shows when Layers docks beside Properties
+   * (DSK-26). Per device. Additive: state saved before it existed hydrates with
+   * the default through `merge`, and an older build ignores it, so there's no
+   * version bump.
+   */
+  sidePanelTab: SidePanelTabId;
   /** Layout manager slice — modes, per-doc memory, per-mode overrides, chrome. */
   layout: LayoutState;
   /** Appearance slice — accent + motion (theme is in `themeStore`). */
@@ -276,6 +284,8 @@ export interface UIPreferencesActions {
   setRibbonHomeOrder: (order: readonly string[] | null) => void;
   /** Turn Paper Mode on or off (DSK-48). */
   setPaperMode: (paperMode: boolean) => void;
+  /** Show this tab of the shared side panel (DSK-26). */
+  setSidePanelTab: (tab: SidePanelTabId) => void;
   /** Accept (or clear) the experimental mobile-preview layout. */
   setMobilePreviewAccepted: (accepted: boolean) => void;
   /** Force the desktop layout on a touch device (mobile-preview opt-out). */
@@ -430,6 +440,7 @@ const initialState: UIPreferencesState = {
   viewOnlyNoticeDismissed: false,
   ribbonHomeOrder: null,
   paperMode: false,
+  sidePanelTab: 'properties',
   layout: initialLayoutState,
   appearancePrefs: { ...initialAppearancePrefs, spellcheck: DEFAULT_SPELLCHECK_MODE, spellcheckChosen: false },
   collabIndicatorPos: null,
@@ -616,6 +627,8 @@ export const useUIPreferencesStore = create<UIPreferencesState & UIPreferencesAc
 
       setPaperMode: (paperMode) => set({ paperMode }),
 
+      setSidePanelTab: (sidePanelTab) => set({ sidePanelTab }),
+
       setMobilePreviewAccepted: (accepted) => set({ mobilePreviewAccepted: accepted }),
       setForceDesktopSite: (force) => set({ forceDesktopSite: force }),
 
@@ -792,6 +805,7 @@ export const useUIPreferencesStore = create<UIPreferencesState & UIPreferencesAc
         viewOnlyNoticeDismissed: state.viewOnlyNoticeDismissed,
         ribbonHomeOrder: state.ribbonHomeOrder,
         paperMode: state.paperMode,
+        sidePanelTab: state.sidePanelTab,
         layout: state.layout,
         appearancePrefs: state.appearancePrefs,
         collabIndicatorPos: state.collabIndicatorPos,
