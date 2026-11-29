@@ -148,17 +148,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  errorCode:
-                    type: string
-                    const: DOC_TOO_LARGE
-                  sizeBytes:
-                    type: integer
-                    format: int64
-                  maxBytes:
-                    type: integer
-                    format: int64
+                $ref: '#/components/schemas/DocTooLarge'
         '507':
           description: |
             The save would grow the workspace's combined storage (document +
@@ -252,12 +242,17 @@ paths:
       summary: List a document's recovery points
       description: |
         Recovery points are relay-captured document versions, newest first.
-        The relay captures them automatically: periodically while a document
-        is actively edited, when its last participant leaves (skipped if
-        nothing changed), and before a suspicious zeroing would overwrite
-        prior state (the JP-180 poison guard). Retention is a bounded
-        per-document ring. Needs edit access (DSK-268): an older version can
-        hold content removed before a viewer was given access.
+        The relay captures them automatically: at most once per
+        `[sync].version_interval_secs` (600 by default) while a document is
+        actively edited, when its last participant leaves (skipped if nothing
+        changed), and before a suspicious zeroing would overwrite prior state
+        (the JP-180 poison guard). It keeps the newest
+        `[sync].version_ring` points (20 by default), plus the latest
+        on-demand capture (`POST /api/docs/{id}/recovery/capture`). Points are
+        stored beside the document: they're deleted with it, and dropped with
+        its local files when the working-set cache evicts it
+        (`RELAY_DOC_CACHE_MAX_BYTES`). Needs edit access (DSK-268): an older
+        version can hold content removed before a viewer was given access.
       security:
         - bearerAuth: []
       responses:
@@ -272,8 +267,14 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/RecoveryPoint'
+        '400':
+          description: The id isn't a valid document id.
+        '401':
+          description: Missing or invalid bearer token.
         '403':
-          description: The caller can't edit the document (a viewer).
+          description: |
+            The caller can't edit the document (a viewer), or the token's
+            workspace isn't served by this relay.
         '404':
           description: Document not found in the caller's workspace.
 
@@ -289,6 +290,10 @@ paths:
         state instead of the last periodic tick. A resident document is
         flushed first so the point reflects "now"; state byte-identical to
         the newest existing point dedupes to a no-op (`captured: false`).
+        The point is on-demand (DSK-270): it replaces the previous on-demand
+        point and isn't counted in `[sync].version_ring`, so repeated captures
+        never push older versions out. (When the flush itself is due a
+        periodic point, that regular point is the capture.)
         Write-scoped like PUT /api/docs/{id}.
       security:
         - bearerAuth: []
@@ -304,8 +309,14 @@ paths:
                   captured:
                     type: boolean
                     description: Whether a new recovery point was written.
+        '400':
+          description: The id isn't a valid document id.
+        '401':
+          description: Missing or invalid bearer token.
         '403':
-          description: Caller lacks write permission on the document.
+          description: |
+            Caller lacks write permission on the document, or the token's
+            workspace isn't served by this relay.
         '404':
           description: Document not found in the caller's workspace.
 
@@ -329,12 +340,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Document'
+        '400':
+          description: The id isn't a valid document id, or `pointId` isn't a recovery point id.
+        '401':
+          description: Missing or invalid bearer token.
         '403':
-          description: The caller can't edit the document (a viewer).
+          description: |
+            The caller can't edit the document (a viewer), or the token's
+            workspace isn't served by this relay.
         '404':
           description: Document or recovery point not found.
         '422':
-          description: Recovery point is corrupt or incompatible with the current structure.
+          description: The recovery point is corrupt.
+        '500':
+          description: The recovery point is incompatible with the document's current structure.
 
   /api/docs/{id}/recovery/{pointId}/restore:
     parameters:
@@ -356,6 +375,11 @@ paths:
         just made returns the same result rather than another copy. If the
         source can't be retired, the new document is removed again and the
         source is left as it was.
+
+        The new document is named after the source with one " (Restored)"
+        suffix: restoring a restored document doesn't add a second. If the
+        source is published, its frozen publication moves to the new id
+        unchanged (JP-470), and the response says so.
       security:
         - bearerAuth: []
       responses:
@@ -367,21 +391,62 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [newDocId, serverVersion]
+                required: [newDocId, serverVersion, publishCarried]
                 properties:
                   newDocId:
                     type: string
                   serverVersion:
                     type: integer
                     format: int64
+                    description: Always 1, the new document's first version.
+                  publishCarried:
+                    type: boolean
+                    description: Whether the source's publication moved to the new document.
+                  publishArtifactKey:
+                    type: [string, 'null']
+                    description: |
+                      Present when `publishCarried`: the moved artifact's object
+                      key, or null on the filesystem storage backend.
+                  publishManifestKey:
+                    type: [string, 'null']
+                    description: |
+                      Present when `publishCarried`: the moved manifest's object
+                      key, or null on the filesystem storage backend.
+                  publishBytes:
+                    type: integer
+                    format: int64
+                    description: |
+                      Present when `publishCarried`: the moved publication's size.
+        '400':
+          description: The id isn't a valid document id, or `pointId` isn't a recovery point id.
+        '401':
+          description: Missing or invalid bearer token.
         '403':
-          description: Caller is not the document owner.
+          description: |
+            The caller is neither the document's owner nor a workspace owner
+            (a document with no owner needs a workspace owner), or the token's
+            workspace isn't served by this relay.
         '404':
           description: Document or recovery point not found.
         '409':
           description: A restore of this document is already running.
+        '413':
+          description: |
+            The version is larger than the per-document size ceiling allows a
+            new document to be (the workspace's storage quota doesn't apply,
+            so an over-quota workspace can still restore).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocTooLarge'
+        '422':
+          description: The recovery point is corrupt.
         '500':
-          description: The source couldn't be retired; nothing was changed.
+          description: |
+            The restore failed. When the source couldn't be retired, the new
+            document is removed again and nothing is changed. A version
+            incompatible with the document's current structure also answers
+            500.
 
   /api/collections:
     get:
@@ -1011,6 +1076,19 @@ components:
         type: string
 
   schemas:
+    DocTooLarge:
+      type: object
+      description: A document over the per-document size ceiling (`DOC_TOO_LARGE`).
+      properties:
+        errorCode:
+          type: string
+          const: DOC_TOO_LARGE
+        sizeBytes:
+          type: integer
+          format: int64
+        maxBytes:
+          type: integer
+          format: int64
     RecoveryPoint:
       type: object
       required: [id, createdAt, serverVersion, sizeBytes]

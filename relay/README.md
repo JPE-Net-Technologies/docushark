@@ -228,7 +228,7 @@ This table is the canonical inventory — a drift test
 | `RELAY_SNAPSHOT_INTERVAL_SECS` | `[sync].snapshot_interval_secs` (Y.Doc → JSON flush cadence; `0` disables the timer) |
 | `RELAY_BINARY_PERSISTENCE` | `[sync].binary_persistence` (binary Y.Doc sidecar on snapshot; default on) |
 | `RELAY_POISON_GUARD` | `[sync].poison_guard` (hydrate sanity + N→0 backup; default on) |
-| `RELAY_DOC_CACHE_MAX_BYTES` | `[sync].doc_cache_max_bytes` (working-set cache cap driving LRU eviction; `0` disables) |
+| `RELAY_DOC_CACHE_MAX_BYTES` | `[sync].doc_cache_max_bytes` (working-set cache cap driving LRU eviction; `0` disables). An evicted document comes back from object storage on its next use, but its recovery points don't: they live only on the volume, so its version history starts again empty |
 | `RELAY_VERSION_INTERVAL_SECS` | `[sync].version_interval_secs` (minimum spacing between automatic recovery-point captures while a doc is edited; `0` disables periodic capture) |
 | `RELAY_VERSION_RING` | `[sync].version_ring` (recovery points retained per document; the images and files a retained point refers to are kept until it goes, so a restore brings them back) |
 | `RELAY_ENFORCE_PRIVATE_DOCS` | `[permissions].enforce_private_docs` (gate document access on the owner/share set; **default on** — set `0` for workspace-wide access) |

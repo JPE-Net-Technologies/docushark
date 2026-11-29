@@ -1257,7 +1257,9 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
           .info(
             reason === 'access-revoked'
               ? `You no longer have access to “${doc.name}”. Your local copy was moved to Trash.`
-              : `“${doc.name}” was deleted from the relay and moved to Trash.`,
+              : // A delete and a restore elsewhere look alike here (the restored copy
+                // arrives as a new document), so the message covers both (DSK-274).
+                `“${doc.name}” was deleted, or replaced by a restored version. Your copy is in Trash.`,
           );
         // Leave the now-trashed doc — the editor resets to a blank document (the
         // copy is recoverable from Trash).
