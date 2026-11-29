@@ -550,7 +550,7 @@ describe('Renderer', () => {
 
       expect(overlayCallback).toHaveBeenCalled();
       // Callback receives the 2D context
-      expect(overlayCallback.mock.calls[0][0]).toBeDefined();
+      expect(overlayCallback.mock.calls[0]?.[0]).toBeDefined();
     });
 
     it('saves and restores context around tool overlay', () => {

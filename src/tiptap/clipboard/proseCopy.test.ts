@@ -19,7 +19,7 @@ vi.mock('../../storage/BlobStorage', () => ({
 
 let editor: Editor;
 let clipboard: Map<string, string>;
-let execCommand: Mock<[string], boolean>;
+let execCommand: Mock<(a0: string) => boolean>;
 const writes: Array<Record<string, Blob | Promise<Blob>>> = [];
 
 class FakeClipboardItem {

@@ -44,7 +44,7 @@ describe('sniffMimeFromBytes', () => {
 });
 
 describe('blobResolver', () => {
-  let loadBlobSpy: MockInstance<[id: string], Promise<Blob | null>>;
+  let loadBlobSpy: MockInstance<(id: string) => Promise<Blob | null>>;
   let urlCounter: number;
 
   beforeEach(() => {
