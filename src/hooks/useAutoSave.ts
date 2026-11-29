@@ -18,6 +18,7 @@ import { useDocumentSettingsStore } from '../store/documentSettingsStore';
 import {
   isAutoSaveSuppressed,
   withAutoSaveSuppressed,
+  registerAutoSaveCancel,
   registerAutoSaveFlush,
   registerSaveNow,
 } from '../store/autoSaveGuard';
@@ -114,6 +115,12 @@ function install(debounceMs: number): void {
   registerAutoSaveFlush(() => {
     if (!pendingSave && !timeoutId) return;
     flushNow();
+  });
+  registerAutoSaveCancel(() => {
+    if (timeoutId) clearTimeout(timeoutId);
+    timeoutId = null;
+    if (pendingSave) setStatus('idle');
+    pendingSave = false;
   });
   registerSaveNow(saveNow);
 

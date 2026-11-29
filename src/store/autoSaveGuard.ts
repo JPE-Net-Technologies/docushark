@@ -45,6 +45,20 @@ export function flushAutoSaveNow(): void {
   flushImpl?.();
 }
 
+// Also registered by useAutoSave: drop a pending debounced save without running
+// it. For when the open document was just deleted (DSK-292): saving it would
+// write it back under its own id.
+let cancelImpl: (() => void) | null = null;
+
+export function registerAutoSaveCancel(fn: () => void): void {
+  cancelImpl = fn;
+}
+
+/** Drop any pending debounced autosave. No-op until useAutoSave has installed. */
+export function cancelPendingAutoSave(): void {
+  cancelImpl?.();
+}
+
 // Also registered by useAutoSave on install: an unconditional save, where the
 // flush above only runs a pending one. The command registry's Mod+S saves
 // through this, so the engine never imports the hook (DSK-203).
