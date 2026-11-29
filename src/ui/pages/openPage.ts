@@ -1,16 +1,22 @@
 /**
- * Open a page, in the view it needs (DSK-261).
+ * Open a page, in the view it needs (DSK-261, DSK-263): the layout decides
+ * what's on screen, and the page only chooses what's shown in it.
  *
- * In Relaxed, a diagram opens in the canvas and a writing page in the text, so
- * picking a page never means finding the Write · Split · Canvas switch first.
- * Split already shows both, so it stays, except where the panes are laid out
- * narrow (a phone, either way up): there Split shows the text alone.
+ * - **Relaxed:** a diagram opens in the canvas and a writing page in the text,
+ *   switching Write · Split · Canvas only when the page isn't on screen. Split
+ *   shows both, except where the panes are laid out narrow (a phone, either
+ *   way up): there Split shows the text alone.
+ * - **Designer, Technician, Power:** the canvas is always on screen; a writing
+ *   page opens the document panel if it's hidden.
+ * - **Full screen** covers the canvas, so a diagram leaves it.
+ * - **The Pages sidebar over the page** (a narrow window) closes: a page has
+ *   been picked.
  *
- * The other layouts keep the view as it is for now; DSK-263 brings them the
- * same rule.
+ * The page's view becomes the one last worked in, so the page keys step on
+ * from it.
  */
 
-import { paneBand } from '../layout/modes';
+import { paneBand, resolvePanelState } from '../layout/modes';
 import { readBreakpointState } from '../layout/useBreakpoint';
 import { usePageStore } from '../../store/pageStore';
 import { useRichTextPagesStore } from '../../store/richTextPagesStore';
@@ -18,13 +24,24 @@ import { useSessionStore } from '../../store/sessionStore';
 import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
 import type { PageKind } from './pageLabel';
 
-/** Show a page, switching Relaxed's view to the text or the canvas when it isn't on screen. */
+/** Show a page, bringing its view on screen when it isn't. */
 export function openPage(kind: PageKind, id: string): void {
   if (kind === 'prose') useRichTextPagesStore.getState().setActivePage(id);
   else usePageStore.getState().setActivePage(id);
 
-  if (useUIPreferencesStore.getState().layout.defaultMode !== 'relaxed') return;
   const session = useSessionStore.getState();
+  session.setLastSurface(kind);
+  if (kind === 'canvas' && session.editorFullscreen) session.setEditorFullscreen(false);
+  session.setPagesOverlayOpen(false);
+
+  const prefs = useUIPreferencesStore.getState();
+  const mode = prefs.layout.defaultMode;
+  if (kind === 'prose') {
+    const documentPanel = resolvePanelState(mode, 'document', prefs.layout.modeOverrides[mode]?.document);
+    if (!documentPanel.visible) prefs.setPanelVisibleFor(mode, 'document', true);
+  }
+  if (mode !== 'relaxed') return;
+
   const focus = session.relaxedFocus;
   const onePane = paneBand(readBreakpointState()) === 'narrow';
   const textShown = focus === 'write' || focus === 'split';

@@ -22,7 +22,11 @@ import { MobilePreviewGate } from './mobile/MobilePreviewGate';
 import { MobileSelection } from './mobile/MobileSelection';
 import { MobilePageBar } from './mobile/MobilePageBar';
 import { usePageBar } from './mobile/usePageBar';
-import { Maximize2 } from 'lucide-react';
+import { PageStrip } from './pages/PageStrip';
+import { PagesOverlay } from './pages/PagesOverlay';
+import { pagesPlacement } from './pages/pagesPlacement';
+import { MirrorDialogsHost } from './integrations/MirrorDialogsHost';
+import { Files, Maximize2 } from 'lucide-react';
 import { Icon } from './icons';
 import { FlyoutPanel } from './layout/FlyoutPanel';
 import { usePropertiesOnSelection } from './selectionBar/usePropertiesOnSelection';
@@ -208,8 +212,27 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
     .filter(Boolean)
     .join(' ');
 
-  // Full-screen editor state
-  const [isEditorFullscreen, setIsEditorFullscreen] = useState(false);
+  // The writing view's full screen: in the session store, since the top bar,
+  // the document panel's header and the page commands reach it too (DSK-263).
+  const isEditorFullscreen = useSessionStore((s) => s.editorFullscreen);
+
+  // Where the pages show: the strip, or the Pages sidebar docked in its place
+  // or over the page (DSK-263).
+  const pagesOverlayOpen = useSessionStore((s) => s.pagesOverlayOpen);
+  const placement = pagesPlacement({
+    editorView: appView === 'editor',
+    pageBar,
+    fullscreen: isEditorFullscreen,
+    sidebarOn: isNavigatorVisible,
+    band,
+    mobileActive,
+    overlayOpen: pagesOverlayOpen,
+  });
+  // The sidebar over the page goes once the window can dock it, or the page
+  // bar takes over, so it doesn't come back by surprise later.
+  useEffect(() => {
+    if (pagesOverlayOpen && !placement.sidebarOver) useSessionStore.getState().setPagesOverlayOpen(false);
+  }, [pagesOverlayOpen, placement.sidebarOver]);
 
   // Import context from canvas engine
   const getImportContextRef = useRef<(() => ImportContext | null) | null>(null);
@@ -277,7 +300,8 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
 
   // Full-screen toggle for document editor
   const handleToggleFullscreen = useCallback(() => {
-    setIsEditorFullscreen((v) => !v);
+    const session = useSessionStore.getState();
+    session.setEditorFullscreen(!session.editorFullscreen);
   }, []);
 
   // Global keyboard shortcuts — the single window-level owner. Every global
@@ -531,7 +555,33 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
             }
           />
         )}
+        {/* Every page in one row under the top bar, in all four layouts (DSK-263). */}
+        {placement.strip && (
+          <ErrorBoundary sectionName="Pages">
+            <PageStrip />
+          </ErrorBoundary>
+        )}
         <main className="app-main" onPointerDownCapture={noteSurface} onFocusCapture={noteSurface}>
+          {/* The Pages sidebar on the left (JP-475, DSK-263): outermost, where
+              browsers and document apps keep their lists of pages. Docked =
+              resizable (DockedPanel), so a deep subpage tree can be given the
+              width it needs. */}
+          {placement.sidebarDocked && navigatorPanelState.dock === 'left' && (
+            <PanelChromeWrapper panelId="navigator">
+              <ErrorBoundary sectionName="Pages">
+                {navigatorUsesFlyout ? (
+                  <FlyoutPanel panelId="navigator" label="Pages" icon={<Icon icon={Files} size={14} />} side="left">
+                    <NavigatorPanel />
+                  </FlyoutPanel>
+                ) : (
+                  <DockedPanel panelId="navigator" side="left" defaultWidth={300} minWidth={240}>
+                    <NavigatorPanel />
+                  </DockedPanel>
+                )}
+              </ErrorBoundary>
+            </PanelChromeWrapper>
+          )}
+
           {/* Document on left. In Relaxed the editor is the primary reading
               column (not a fixed sidebar); the focus switch in the toolbar
               decides whether the canvas shows alongside it. Hidden — not
@@ -575,29 +625,6 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
                 </DockedPanel>
               </PanelChromeWrapper>
             )
-          )}
-
-          {/* Navigator on left (JP-475). Docked = resizable (DockedPanel), so a
-              deep subpage tree can be given the width it needs. */}
-          {!mobileActive && isNavigatorVisible && navigatorPanelState.dock === 'left' && (
-            <PanelChromeWrapper panelId="navigator">
-              <ErrorBoundary sectionName="Navigator">
-                {navigatorUsesFlyout ? (
-                  <FlyoutPanel
-                    panelId="navigator"
-                    label="Navigator"
-                    icon={<span style={{ fontSize: 12, fontWeight: 700 }}>N</span>}
-                    side="left"
-                  >
-                    <NavigatorPanel />
-                  </FlyoutPanel>
-                ) : (
-                  <DockedPanel panelId="navigator" side="left" defaultWidth={300} minWidth={240}>
-                    <NavigatorPanel />
-                  </DockedPanel>
-                )}
-              </ErrorBoundary>
-            </PanelChromeWrapper>
           )}
 
           {/* Properties on left (suppressed on mobile — MobilePropertySheet,
@@ -684,18 +711,12 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
             </PanelChromeWrapper>
           )}
 
-          {/* Navigator on right (JP-475). Docked = resizable (DockedPanel), so a
-              deep subpage tree can be given the width it needs. */}
-          {!mobileActive && isNavigatorVisible && navigatorPanelState.dock === 'right' && (
+          {/* The Pages sidebar on the right, where someone has moved it. */}
+          {placement.sidebarDocked && navigatorPanelState.dock === 'right' && (
             <PanelChromeWrapper panelId="navigator">
-              <ErrorBoundary sectionName="Navigator">
+              <ErrorBoundary sectionName="Pages">
                 {navigatorUsesFlyout ? (
-                  <FlyoutPanel
-                    panelId="navigator"
-                    label="Navigator"
-                    icon={<span style={{ fontSize: 12, fontWeight: 700 }}>N</span>}
-                    side="right"
-                  >
+                  <FlyoutPanel panelId="navigator" label="Pages" icon={<Icon icon={Files} size={14} />} side="right">
                     <NavigatorPanel />
                   </FlyoutPanel>
                 ) : (
@@ -723,6 +744,9 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
               </DockedPanel>
             </PanelChromeWrapper>
           )}
+
+          {/* The Pages sidebar over the page, on a window too narrow to dock it (DSK-263). */}
+          {placement.sidebarOver && <PagesOverlay />}
 
           {/* Documents surface (JP-218) overlays the editor *content area* only,
               so the title bar + toolbar (and the window controls) stay above it
@@ -778,6 +802,9 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
       {/* Cloud sign-in / workspace management modal (portaled over any view) */}
       <CloudSignInHost />
       <AccessPanelHost />
+
+      {/* The mirrored pages' dialogs: the Notion picker and Add subpages (DSK-263). */}
+      <MirrorDialogsHost />
 
       {/* File viewer — app-level, not inside the canvas: a collapsed canvas is
           `display: none`, and a prose chip is usually clicked with the canvas

@@ -117,7 +117,7 @@ describe('isActiveDocReadOnly (fail-closed, JP-464)', () => {
     const { PageTabStrip } = await import('../ui/components/PageTabStrip');
     const items = [{ id: 'p1', label: 'Page 1' }];
     const renderTab = (item: { id: string; label: string }) => (
-      <button key={item.id} data-page-id={item.id}>
+      <button key={item.id} data-tab-key={item.id}>
         {item.label}
       </button>
     );

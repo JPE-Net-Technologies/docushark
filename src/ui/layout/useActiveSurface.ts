@@ -4,25 +4,16 @@
  * Read from the same inputs App renders with, so the status line can't describe
  * a surface that isn't on screen. When both are, it follows the one last
  * focused or pointed at (`sessionStore.lastSurface`), falling back to the
- * layout's primary region before the first interaction.
+ * layout's primary region before the first interaction. The writing view's
+ * full screen shows prose alone (DSK-263).
  */
 import type { SyntheticEvent } from 'react';
 import { useSessionStore } from '../../store/sessionStore';
-import { useBreakpoint } from './useBreakpoint';
-import { useActiveLayoutMode, useActivePanelState } from './useLayout';
-import { paneBand, resolveActiveSurface, resolveRegions, surfacesOnScreen } from './modes';
+import { currentView, useScreenInputs } from '../pages/pagesOnScreen';
 import type { EditingSurface } from './types';
 
 export function useActiveSurface(): EditingSurface {
-  const mode = useActiveLayoutMode();
-  const focus = useSessionStore((s) => s.relaxedFocus);
-  const last = useSessionStore((s) => s.lastSurface);
-  const band = paneBand(useBreakpoint());
-  const documentVisible = useActivePanelState('document').visible;
-
-  const onScreen = surfacesOnScreen(mode, focus, band, documentVisible);
-  const primary = resolveRegions(mode, focus, band).primary === 'document' ? 'prose' : 'canvas';
-  return resolveActiveSurface(onScreen, last, primary);
+  return currentView(useScreenInputs());
 }
 
 /**

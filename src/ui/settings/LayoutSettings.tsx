@@ -30,7 +30,7 @@ const PANEL_LABELS: Record<PanelId, string> = {
   document: 'Document',
   properties: 'Properties',
   layers: 'Layers',
-  navigator: 'Navigator',
+  navigator: 'Pages',
 };
 
 const DOCK_LABELS: Record<DockSide, string> = {

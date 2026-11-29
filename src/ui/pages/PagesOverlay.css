@@ -1,0 +1,44 @@
+/* The Pages sidebar over the page (DSK-263). Positioned in `.app-main`. */
+
+.pages-overlay-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  background: color-mix(in srgb, var(--bg-primary) 30%, transparent);
+}
+
+.pages-overlay {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 61;
+  display: flex;
+  width: min(320px, calc(100% - 48px));
+  background: var(--bg-primary);
+  border-right: 1px solid var(--border-color);
+  box-shadow: var(--shadow-lg);
+  outline: none;
+}
+
+.pages-overlay > .navigator-panel {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pages-overlay {
+    animation: pages-overlay-in 140ms ease-out;
+  }
+
+  @keyframes pages-overlay-in {
+    from {
+      transform: translateX(-12px);
+      opacity: 0;
+    }
+    to {
+      transform: none;
+      opacity: 1;
+    }
+  }
+}

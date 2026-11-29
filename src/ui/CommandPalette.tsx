@@ -1,26 +1,27 @@
 /**
- * Command palette — commands and documents, one list.
+ * Command palette — commands, the open document's pages, and documents, one
+ * list.
  *
- * ## Two sources, one keyboard model
+ * ## Many sources, one keyboard model
  *
- * The palette used to search commands only, so "open that document I was in
- * yesterday" meant leaving the keyboard for the document browser. It now
- * searches documents too, and the two are merged into a single flat list that
- * arrow keys traverse continuously; the section headings are labels drawn
- * between runs, not stops. A reader holding Down should never have to notice
- * that a boundary exists.
- *
- * Sources are a small internal array rather than a registry. There are two of
- * them, and `registerCommandSource` already exists for contributing *commands*
- * — inventing a second seam for one more result type would be a registry built
- * for an audience of one. If a third type arrives (pages, shapes), promoting
- * this to a `registerResultSource` is mechanical.
+ * Commands come from the command registry. Everything else the palette finds
+ * comes from a result source (`palette/resultSources.ts`): documents (quick
+ * open) and pages (DSK-263) register one each. Their results merge into a
+ * single flat list that arrow keys traverse continuously; the section headings
+ * are labels drawn between runs, not stops. A reader holding Down should never
+ * have to notice that a boundary exists.
  *
  * ## What an empty query shows
  *
- * Recent commands, exactly as before. Documents appear only once you type:
- * quick-open is something you go looking for, and putting documents in the
+ * Recent commands, exactly as before. Pages and documents appear only once you
+ * type: quick-open is something you go looking for, and putting them in the
  * default view would push the recents people already rely on below the fold.
+ *
+ * ## Which run comes first
+ *
+ * The run with the better best match: a name containing the query beats one
+ * that only has its letters in order. Ties keep commands first, since the
+ * palette's primary job is still running an action, then sources by rank.
  *
  * ## Styling
  *
@@ -31,7 +32,6 @@
  */
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { FileText, Cloud, HardDrive } from 'lucide-react';
 
 import {
   getPaletteCommands,
@@ -41,8 +41,9 @@ import {
   type Command,
 } from '../engine/CommandRegistry';
 import { useDocumentRegistry } from '../store/documentRegistry';
-import { openDocumentById } from '../services/openDocument';
-import type { DocumentRecord } from '../types/DocumentRegistry';
+import { getResultSources, type MatchStrength, type PaletteResultItem, type PaletteResultSource } from './palette/resultSources';
+import './palette/documentResults';
+import './palette/pageResults';
 import { Icon } from './icons';
 import { device } from '../platform/device';
 import './CommandPalette.css';
@@ -52,22 +53,21 @@ export interface CommandPaletteProps {
   onClose: () => void;
 }
 
-/** Most documents a query contributes, so commands are never pushed off-screen. */
-const MAX_DOCUMENT_RESULTS = 6;
-
 type PaletteResult =
   | { kind: 'command'; id: string; command: Command }
-  | { kind: 'document'; id: string; record: DocumentRecord };
+  | { kind: 'item'; id: string; source: PaletteResultSource; item: PaletteResultItem };
 
 /** Section label a result belongs under. Runs are drawn in encounter order. */
 function sectionOf(r: PaletteResult): string {
-  return r.kind === 'command' ? 'Commands' : 'Documents';
+  return r.kind === 'command' ? 'Commands' : r.source.section;
 }
 
-/** A relay-backed document is worth distinguishing from a local one at a glance. */
-function documentIcon(record: DocumentRecord) {
-  if (record.type === 'remote' || record.type === 'cached') return Cloud;
-  return record.type === 'local' ? HardDrive : FileText;
+/** One run of results under a heading, with its best match. */
+interface Run {
+  results: PaletteResult[];
+  strength: MatchStrength;
+  /** Commands 0; sources by their rank, after. */
+  rank: number;
 }
 
 export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
@@ -75,8 +75,8 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  // The registry loads in the background: a change re-runs the search.
   const entries = useDocumentRegistry((s) => s.entries);
-  const activeDocumentId = useDocumentRegistry((s) => s.activeDocumentId);
 
   const commands = useMemo(() => {
     const all = getPaletteCommands();
@@ -99,39 +99,45 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       return [...recent, ...rest].map((command) => ({ kind: 'command', id: command.id, command }));
     }
 
-    const scoredCommands: Array<{ result: PaletteResult; score: number }> = [];
+    const scored: Array<{ result: PaletteResult; score: number; strength: MatchStrength }> = [];
     for (const command of commands) {
       const labelMatch = fuzzyMatch(q, command.label);
       const catMatch = fuzzyMatch(q, command.category);
       if (labelMatch.match || catMatch.match) {
-        scoredCommands.push({
+        const lower = q.toLowerCase();
+        const contains = command.label.toLowerCase().includes(lower) || command.category.toLowerCase().includes(lower);
+        scored.push({
           result: { kind: 'command', id: command.id, command },
           score: Math.max(labelMatch.score, catMatch.score),
+          strength: contains ? 2 : 1,
         });
       }
     }
-    scoredCommands.sort((a, b) => b.score - a.score);
-
-    const scoredDocs: Array<{ result: PaletteResult; score: number }> = [];
-    for (const [id, entry] of Object.entries(entries)) {
-      // The open document is not somewhere you can go.
-      if (id === activeDocumentId) continue;
-      const record = entry.record;
-      const match = fuzzyMatch(q, record.name);
-      if (match.match) {
-        scoredDocs.push({ result: { kind: 'document', id, record }, score: match.score });
-      }
+    scored.sort((a, b) => b.score - a.score);
+    const runs: Run[] = [];
+    if (scored.length > 0) {
+      runs.push({
+        results: scored.map((s) => s.result),
+        strength: Math.max(...scored.map((s) => s.strength)) as MatchStrength,
+        rank: 0,
+      });
     }
-    scoredDocs.sort((a, b) => b.score - a.score);
 
-    // Commands first: the palette's primary job is still running an action, and
-    // a workspace with many similarly-named documents should not be able to
-    // bury the command you typed three letters of.
-    return [
-      ...scoredCommands.map((s) => s.result),
-      ...scoredDocs.slice(0, MAX_DOCUMENT_RESULTS).map((s) => s.result),
-    ];
-  }, [query, commands, entries, activeDocumentId]);
+    for (const source of getResultSources()) {
+      const items = source.search(q).sort((a, b) => b.strength - a.strength || b.score - a.score).slice(0, source.limit);
+      if (items.length === 0) continue;
+      runs.push({
+        results: items.map((item) => ({ kind: 'item', id: `${source.id}:${item.id}`, source, item })),
+        strength: items[0]!.strength,
+        rank: 1 + source.rank,
+      });
+    }
+
+    runs.sort((a, b) => b.strength - a.strength || a.rank - b.rank);
+    return runs.flatMap((run) => run.results);
+    // `entries` is the trigger for searching again as documents load.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, commands, entries]);
 
   useEffect(() => {
     if (isOpen) {
@@ -182,7 +188,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
           recordRecent(result.command.id);
           result.command.execute();
         } else {
-          void openDocumentById(result.id);
+          result.item.run();
         }
       });
     },
@@ -226,7 +232,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
           ref={inputRef}
           className="command-palette-input"
           type="text"
-          placeholder="Search commands and documents…"
+          placeholder="Search commands, pages and documents…"
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -236,7 +242,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
 
         <div className="command-palette-list" ref={listRef}>
           {results.length === 0 ? (
-            <div className="command-palette-empty">No matching commands or documents</div>
+            <div className="command-palette-empty">No matching commands, pages or documents</div>
           ) : (
             results.map((result, i) => {
               const section = sectionOf(result);
@@ -252,16 +258,13 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
                     onMouseEnter={() => setSelectedIndex(i)}
                   >
                     <span className="command-palette-chip" aria-hidden="true">
-                      {result.kind === 'command' ? (
-                        result.command.iconNode ?? (
-                          result.command.icon ? <Icon icon={result.command.icon} size={15} /> : null
-                        )
-                      ) : (
-                        <Icon icon={documentIcon(result.record)} size={15} />
-                      )}
+                      {result.kind === 'command'
+                        ? (result.command.iconNode ??
+                          (result.command.icon ? <Icon icon={result.command.icon} size={15} /> : null))
+                        : result.item.icon}
                     </span>
                     <span className="command-palette-item-label">
-                      {result.kind === 'command' ? result.command.label : result.record.name}
+                      {result.kind === 'command' ? result.command.label : result.item.label}
                     </span>
                     <span className="command-palette-item-meta">
                       {result.kind === 'command' ? (
@@ -272,9 +275,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
                           <span className="command-palette-category">{result.command.category}</span>
                         </>
                       ) : (
-                        <span className="command-palette-category">
-                          {result.record.type === 'local' ? 'Local' : 'Cloud'}
-                        </span>
+                        result.item.meta && <span className="command-palette-category">{result.item.meta}</span>
                       )}
                     </span>
                   </button>

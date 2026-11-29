@@ -322,18 +322,56 @@ window chrome.
 │  TitleBar (28px, OPTIONAL — opt-in custom chrome)   │
 ├─────────────────────────────────────────────────────┤
 │  Unified Toolbar (~44px)                            │
-│  [Tools][PageTabs...][LayoutChip][Settings]         │
-├──────────────────┬──────────┬───────────────────────┤
-│  Document        │  Canvas  │  Properties           │
-│  (DockedPanel,   │          │  (docked OR fly-out   │
-│   left|right|    │          │   overlay; left|right │
-│   hidden)        │          │   |hidden per layout) │
-│                  │  Layers  │                       │
-│                  │  (chip)  │                       │
-├──────────────────┴──────────┴───────────────────────┤
+│  [Documents][Name] … [View][Layout][Share][Tools]   │
+├─────────────────────────────────────────────────────┤
+│  Page strip (~36px): writing tabs │ diagram tabs    │
+│                  [+ Page][All pages][Pages sidebar] │
+├───────┬─────────────┬──────────┬────────────────────┤
+│ Pages │  Document   │  Canvas  │  Properties        │
+│ (side-│  (Docked-   │          │  (docked OR fly-out│
+│  bar, │   Panel,    │          │   overlay; left|   │
+│  opt- │   left|     │  Layers  │   right|hidden per │
+│  in)  │   right|    │  (chip)  │   layout)          │
+│       │   hidden)   │          │                    │
+├───────┴─────────────┴──────────┴────────────────────┤
 │  Status Bar (coords, zoom, shape count, tool)       │
 └─────────────────────────────────────────────────────┘
 ```
+
+### Pages: the strip and the sidebar (DSK-263)
+
+Every page has a tab in **one page strip** under the toolbar, in all four
+layouts (`src/ui/pages/PageStrip.tsx`): writing pages, a divider, then
+diagrams, the PDF's order. The layout decides what's on screen; the strip only
+chooses the page, and `openPage(kind, id)` opens it in the view it needs
+(Relaxed switches Write/Canvas; the docked layouts show the document panel for
+a writing page; a diagram leaves the writing view's full screen). Use
+`openPage` for every page switch a person makes, never a store's
+`setActivePage` alone.
+
+- **Lit tabs** (`pagesOnScreen.ts`): a tab is lit while its page is on screen,
+  so two light up where the text and the canvas both show. The *current* page
+  (the one on the view last worked in) is what the page keys and F2 act on.
+- **Tab keys** are `kind:id` (`tabKey.ts`): a writing page and a diagram can
+  share a page id, so the strip never finds a tab by page id alone.
+- **Each kind's tabs** live in `useWritingTabs` (groups, rename, drag, menus)
+  and `useDiagramTabs`; `PageTabStrip` is the scroll shell (one tab stop,
+  arrow keys, keeps the current tab in view).
+- **The Pages sidebar** is the `navigator` panel, shown as "Pages" (the id
+  keys stored layout overrides, so it stays). `pagesPlacement.ts` is the one
+  rule: wide windows dock it in the strip's place when it's turned on for the
+  layout; narrower ones keep the strip and lay the sidebar over the page on
+  request (`sessionStore.pagesOverlayOpen`, closed by `openPage`); a phone in
+  Relaxed has the page bar instead (DSK-261); full screen hides both.
+- **Full screen** is `sessionStore.editorFullscreen`: its button ends the
+  strip in Relaxed (the top bar has no room for it), and sits in the document
+  panel's slim header in the docked layouts (beside Hide editor).
+- **Keys and palette:** `page.next` / `page.prev` walk the whole print order
+  (`Alt+PgDn` / `Alt+PgUp`, plus `Ctrl+PgDn` / `Ctrl+Tab` in the desktop app),
+  `page.rename` is F2, and the palette lists pages through
+  `registerResultSource` (`src/ui/palette/`), as it does documents.
+- **The mirror dialogs** (Notion picker, Add subpages) open by event in
+  `MirrorDialogsHost`, mounted once in App.
 
 ### Four named layouts
 

@@ -24,6 +24,23 @@
   --nav-row-min-height: 26px;
 }
 
+/* The sidebar's own head (DSK-263): its name, "+ Page", and Show as tabs. */
+.navigator-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px 4px 6px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.navigator-panel-head h2 {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--text-primary);
+}
+
 .navigator-section-head {
   display: flex;
   align-items: center;
