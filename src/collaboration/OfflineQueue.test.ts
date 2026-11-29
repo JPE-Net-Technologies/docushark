@@ -212,6 +212,27 @@ describe('OfflineQueue', () => {
       expect(op?.lastError).toBe('Fail');
     });
 
+    it('says once that an operation has used up its retries, not on every pass (DSK-282)', async () => {
+      // A save that keeps failing for a transient reason stays queued and is
+      // tried again on each reconnect; logging the same error every time only
+      // buries the first one.
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const processor = vi.fn().mockRejectedValue(new Error('Fail'));
+        queue.enqueueSave(createTestDocument('doc-1', 'Doc 1'), 'host-1');
+        for (let pass = 0; pass < 5; pass++) await queue.processAll(processor, 2);
+
+        const exhausted = error.mock.calls.filter((call) => String(call[0]).includes('Max retries reached'));
+        expect(exhausted).toHaveLength(1);
+        expect(processor).toHaveBeenCalledTimes(5);
+        expect(queue.getByDocumentId('doc-1')?.retryCount).toBe(5);
+      } finally {
+        error.mockRestore();
+        warn.mockRestore();
+      }
+    });
+
     it('prevents concurrent processing', async () => {
       let concurrent = 0;
       let maxConcurrent = 0;

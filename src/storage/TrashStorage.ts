@@ -180,8 +180,11 @@ export function moveToTrash(
     };
     if (options.origin) trashItem.origin = options.origin;
 
-    // Add to trash list
-    const items = getTrashItems();
+    // Add to trash list. A document already in Trash is replaced, not listed
+    // twice: its body was just overwritten under the same key, and a document
+    // can be stranded twice (deleted elsewhere, then its left-behind saves kept,
+    // DSK-282).
+    const items = getTrashItems().filter((item) => item.id !== doc.id);
     items.unshift(trashItem);
 
     // Enforce max items (remove oldest beyond limit)
