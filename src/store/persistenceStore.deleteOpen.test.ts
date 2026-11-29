@@ -85,6 +85,24 @@ describe('deleting the open document', () => {
     expect(useTrashStore.getState().items.filter((item) => item.id === ID)).toHaveLength(1);
   });
 
+  it('leaves without saving even if a save is pending again after the Trash copy', () => {
+    // A save that comes due again after the flush (for example, one the save
+    // itself schedules) must not run on the way out.
+    let rearm = true;
+    registerAutoSaveFlush(() => {
+      if (!pending) return;
+      pending = false;
+      usePersistenceStore.getState().saveDocument();
+      if (rearm) {
+        rearm = false;
+        pending = true;
+      }
+    });
+    editUnsaved('s1');
+    usePersistenceStore.getState().deleteDocument(ID);
+    expect(liveCopy()).toBeNull();
+  });
+
   it('puts the edits still waiting to be saved in the Trash copy', () => {
     editUnsaved('s-unsaved');
     usePersistenceStore.getState().deleteDocument(ID);
