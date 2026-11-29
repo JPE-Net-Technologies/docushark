@@ -183,6 +183,24 @@ describe('connectionStore', () => {
       expect(onExpired).not.toHaveBeenCalled();
     });
 
+    it("acts on the caller's own test of whether the session is live (DSK-289)", () => {
+      const onExpiring = vi.fn();
+      let live = true;
+
+      // A REST-only session: the socket is 'disconnected', the token is held.
+      useConnectionStore.getState().setToken('test-token', Date.now() + 4 * 60 * 1000);
+      startTokenExpirationMonitor({ onTokenExpiring: onExpiring, isActive: () => live });
+      expect(onExpiring).toHaveBeenCalledTimes(1);
+
+      // Once that session ends, the monitor stops acting on it.
+      stopTokenExpirationMonitor();
+      onExpiring.mockClear();
+      live = false;
+      startTokenExpirationMonitor({ onTokenExpiring: onExpiring, isActive: () => live });
+      vi.advanceTimersByTime(120000);
+      expect(onExpiring).not.toHaveBeenCalled();
+    });
+
     it('checks periodically', () => {
       const onExpiring = vi.fn();
       const onExpired = vi.fn();

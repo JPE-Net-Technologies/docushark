@@ -27,7 +27,11 @@ import { RestDocumentProvider } from './restDocumentProvider';
 import { userFromRelayToken, workspaceIdFromRelayToken } from './relayTokenUser';
 import { relayFetch } from '../platform/relayFetch';
 import { rememberWorkspaceId } from '../store/activeWorkspace';
-import { useConnectionStore } from '../store/connectionStore';
+import {
+  startTokenExpirationMonitor,
+  stopTokenExpirationMonitor,
+  useConnectionStore,
+} from '../store/connectionStore';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useNotificationStore } from '../store/notificationStore';
 
@@ -132,20 +136,10 @@ export function standUpRestProvider(
     fetchImpl: relayFetch,
     onUnauthorized: () => {
       // JP-420: try a silent token refresh before giving up (no-op until a
-      // refresher is registered). On success, rebuild the REST provider with
-      // the fresh token; only on failure drop it and prompt a re-sign-in.
-      void attemptTokenRefresh().then((refreshed) => {
-        if (refreshed) {
-          const fresh = useConnectionStore.getState().token;
-          if (fresh) {
-            standUpRestProvider(relayUrl, fresh, { fetchList: false });
-            return;
-          }
-        }
-        const s = useRelayDocumentStore.getState();
-        s.setProvider(null);
-        s.setAuthenticated(false);
-        notifyCloudSessionExpired();
+      // refresher is registered). On success the provider is rebuilt with the
+      // fresh token; only on failure is it dropped, with a prompt to sign in.
+      void renewRestSession(relayUrl).then((renewed) => {
+        if (!renewed) endRestSession();
       });
     },
   });
@@ -178,4 +172,47 @@ export function standUpRestProvider(
     const user = userFromRelayToken(token);
     if (user) conn.setUser(user);
   }
+
+  // Keep the token renewing while no socket session does. That session's
+  // monitor acts only while its socket is authenticated, so with a local
+  // document open the hour-long token lapsed, and a lapsed token can't be
+  // renewed: the editor went on as if signed out of the workspace (DSK-289).
+  // A live socket session keeps its own monitor.
+  if (useConnectionStore.getState().status !== 'authenticated') startRestSessionTokenMonitor(relayUrl);
+}
+
+/**
+ * Renewal for a REST-only session (DSK-289): renew the token before it lapses,
+ * and end the session, with the sign-in prompt, if it lapses unrenewed.
+ */
+function startRestSessionTokenMonitor(relayUrl: string): void {
+  startTokenExpirationMonitor({
+    isActive: () => useRelayDocumentStore.getState().authenticated,
+    onTokenExpiring: () => {
+      void renewRestSession(relayUrl);
+    },
+    onTokenExpired: () => {
+      void renewRestSession(relayUrl).then((renewed) => {
+        if (!renewed) endRestSession();
+      });
+    },
+  });
+}
+
+/** Renew the relay token and move the REST provider onto it. */
+async function renewRestSession(relayUrl: string): Promise<boolean> {
+  if (!(await attemptTokenRefresh())) return false;
+  const fresh = useConnectionStore.getState().token;
+  if (!fresh) return false;
+  standUpRestProvider(relayUrl, fresh, { fetchList: false });
+  return true;
+}
+
+/** The REST-only session can't go on: drop it and prompt a re-sign-in. */
+function endRestSession(): void {
+  stopTokenExpirationMonitor();
+  const s = useRelayDocumentStore.getState();
+  s.setProvider(null);
+  s.setAuthenticated(false);
+  notifyCloudSessionExpired();
 }

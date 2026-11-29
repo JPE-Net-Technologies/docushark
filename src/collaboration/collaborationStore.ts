@@ -38,11 +38,13 @@ import {
   startTokenExpirationMonitor,
   stopTokenExpirationMonitor,
   getTokenTimeRemaining,
+  relaySessionUsable,
   muteConnectionToasts,
   markReconnectCancelled,
   clearReconnectTerminal,
 } from '../store/connectionStore';
 import { attemptTokenRefresh } from '../api/tokenRefresh';
+import { standUpRestProvider } from '../api/restoreCloudSession';
 import { usePresenceStore } from '../store/presenceStore';
 import { RelayClient } from '../api/relayClient';
 import { RestDocumentProvider } from '../api/restDocumentProvider';
@@ -825,7 +827,22 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
     leaveDocument: () => {
       // Leave the doc but stay signed in: same teardown, but keep the relay
       // token/host/user so reopening a relay doc reconnects authenticated.
+      //
+      // DSK-289: destroying the per-document socket reports "disconnected",
+      // which clears `relayDocumentStore.authenticated` (setHostConnected). So
+      // from a local document the editor acted signed out of the workspace (the
+      // New menu's workspace items went dark) while it held a usable token. Read
+      // the session's REST endpoint and whether it was signed in first, then
+      // stand the REST-only session back up: the state a boot onto a local
+      // document has, token renewal included.
+      const { config } = get();
+      const restBase = config?.serverUrl ? wsUrlToHttpOrigin(config.serverUrl) : null;
+      const wasSignedIn = useRelayDocumentStore.getState().authenticated;
       teardownSession(set, { preserveAuth: true });
+      const token = useConnectionStore.getState().token;
+      if (wasSignedIn && restBase && token && relaySessionUsable()) {
+        standUpRestProvider(restBase, token, { fetchList: false });
+      }
     },
 
     cancelReconnect: () => {
