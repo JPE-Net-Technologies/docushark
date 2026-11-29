@@ -21,11 +21,14 @@ export type PDFOrientation = 'portrait' | 'landscape';
 export type PDFQuality = 'standard' | 'high' | 'print';
 
 /**
- * DPI values for each quality level.
+ * DPI values for each quality level: how many pixels to the inch the export
+ * draws diagrams, embedded groups and SVG images with, at the size they're
+ * placed (DSK-42). Photos and other raster images keep all their pixels.
+ * Standard was 72 DPI (and nothing used it), which is blurry on paper.
  */
 export const PDF_QUALITY_DPI: Record<PDFQuality, number> = {
-  standard: 72,
-  high: 150,
+  standard: 150,
+  high: 200,
   print: 300,
 };
 

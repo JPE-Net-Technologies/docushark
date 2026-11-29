@@ -9,7 +9,7 @@
 
 import type { ImageCompression } from 'jspdf';
 import type { RichTextContent } from '../../types/RichText';
-import { getPageDimensions, type PDFExportOptions, type PDFQuality } from '../../types/PDFExport';
+import { getPageDimensions, PDF_QUALITY_DPI, type PDFExportOptions, type PDFQuality } from '../../types/PDFExport';
 import { renderAllDiagramPages } from './canvas';
 import { newPage, type PDFCanvasPage, type PDFRenderContext, type PDFRichTextPage } from './context';
 import type { PdfDoc } from './doc';
@@ -116,6 +116,7 @@ export async function layOut(doc: PdfDoc, textFont: string, input: LayoutInput, 
     pageNumberFormat: options.pageNumberFormat,
     images,
     imageCompression: QUALITY_TO_COMPRESSION[options.quality],
+    imageDpi: PDF_QUALITY_DPI[options.quality],
     pageIdToPdfPage: {},
     collectedHeadings: [],
     currentPageHeadingIndex: 0,

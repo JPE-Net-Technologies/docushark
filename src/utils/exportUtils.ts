@@ -265,6 +265,17 @@ function cleanupCanvas(canvas: HTMLCanvasElement): void {
 }
 
 /**
+ * The pixel size of a PNG export of `bounds`: the shapes plus their padding,
+ * at `scale`. The PDF lays a diagram out from this without drawing it (DSK-42).
+ */
+export function exportPixelSize(bounds: Box, padding: number, scale: number): { width: number; height: number } {
+  return {
+    width: Math.ceil((bounds.width + padding * 2) * scale),
+    height: Math.ceil((bounds.height + padding * 2) * scale),
+  };
+}
+
+/**
  * Export shapes to PNG.
  */
 export async function exportToPng(
@@ -279,8 +290,7 @@ export async function exportToPng(
   const { scale, padding, background } = options;
 
   // Calculate canvas size
-  const width = Math.ceil((bounds.width + padding * 2) * scale);
-  const height = Math.ceil((bounds.height + padding * 2) * scale);
+  const { width, height } = exportPixelSize(bounds, padding, scale);
 
   // Create offscreen canvas
   const canvas = document.createElement('canvas');

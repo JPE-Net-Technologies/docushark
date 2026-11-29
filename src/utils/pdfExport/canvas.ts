@@ -5,14 +5,97 @@
 
 import type { JSONContent } from '@tiptap/core';
 import { PDFDiagramEmbed } from '../../types/PDFExport';
-import { exportToPng, type ExportData } from '../exportUtils';
+import { exportPixelSize, exportToPng, getExportBounds, type ExportData } from '../exportUtils';
 import { useDocumentStore } from '../../store/documentStore';
 import { isGroup, type GroupShape, type Shape, type ConnectorShape } from '../../shapes/Shape';
 import { normalizeAutoColorsForExport } from '../../engine/ContrastResolver';
 import { checkPageBreak, newPage, type PDFCanvasPage, type PDFRenderContext } from './context';
 import type { BreakAt } from './pager';
-import { calculateScaledDimensions, getImageDimensions } from './images';
+import { blobToDataUrl, calculateScaledDimensions, rasterScale } from './images';
 import { PDF_STYLE } from './style';
+
+/** Room around a diagram's shapes in its picture. */
+const DIAGRAM_PADDING = 20;
+/** Room around an embedded group, for group labels outside its bounds. */
+const GROUP_PADDING = 40;
+/** The scale embedded groups have always been placed at. */
+const GROUP_BASE_SCALE = 2;
+
+/**
+ * Shapes as one picture for the PDF (DSK-42). It's placed where its pixels at
+ * `baseScale` have always put it (96 to the inch, shrunk to fit `maxWidth` by
+ * `maxHeight`), and drawn with enough pixels for the export's DPI at that
+ * size, never fewer than `baseScale` gives. While only measuring it's placed
+ * but not drawn (`dataUrl` is null). Null when there's nothing to draw.
+ */
+async function placeShapesPicture(
+  ctx: PDFRenderContext,
+  exportData: ExportData,
+  scope: 'all' | 'selection',
+  picture: { baseScale: number; padding: number; background: string; filename: string },
+  maxWidth: number,
+  maxHeight: number,
+): Promise<{ dataUrl: string | null; width: number; height: number } | null> {
+  const bounds = getExportBounds(exportData, scope);
+  if (!bounds) return null;
+  const laid = exportPixelSize(bounds, picture.padding, picture.baseScale);
+  const size = calculateScaledDimensions(laid.width, laid.height, maxWidth, maxHeight);
+  if (ctx.doc.measuring) return { dataUrl: null, ...size };
+  const scale = rasterScale(
+    bounds.width + picture.padding * 2,
+    bounds.height + picture.padding * 2,
+    size.width,
+    ctx.imageDpi,
+    picture.baseScale,
+  );
+  const blob = await exportToPng(exportData, {
+    format: 'png',
+    scope,
+    scale,
+    background: picture.background,
+    padding: picture.padding,
+    filename: picture.filename,
+  });
+  return { dataUrl: await blobToDataUrl(blob), ...size };
+}
+
+/** A diagram, centred, below what's already on the page. */
+async function placeDiagram(
+  ctx: PDFRenderContext,
+  embedOptions: PDFDiagramEmbed,
+  exportData: ExportData,
+  at: BreakAt,
+  themeBackground: string | undefined,
+): Promise<void> {
+  const background = embedOptions.useThemeBackground && themeBackground ? themeBackground : '#ffffff';
+  const footerSpace = ctx.showPageNumbers ? PDF_STYLE.pageNumberFooterHeight : 0;
+  const maxHeight = ctx.pageHeight - ctx.marginTop - ctx.marginBottom - footerSpace - 20;
+  const picture = await placeShapesPicture(
+    ctx,
+    exportData,
+    'all',
+    { baseScale: embedOptions.scale, padding: DIAGRAM_PADDING, background, filename: 'diagram' },
+    ctx.contentWidth,
+    maxHeight,
+  );
+  if (!picture) return;
+
+  checkPageBreak(ctx, picture.height + 10, at);
+
+  const x = ctx.marginLeft + (ctx.contentWidth - picture.width) / 2;
+  if (picture.dataUrl) {
+    ctx.doc.addImage({
+      imageData: picture.dataUrl,
+      format: 'PNG',
+      x,
+      y: ctx.y,
+      width: picture.width,
+      height: picture.height,
+      compression: ctx.imageCompression,
+    });
+  }
+  ctx.y += picture.height + 10;
+}
 
 /**
  * Render all canvas pages as diagrams to PDF.
@@ -69,53 +152,7 @@ async function renderDiagramPageToPdf(
       selectedIds: [],
     };
 
-    const backgroundColor = embedOptions.useThemeBackground && themeBackground
-      ? themeBackground
-      : '#ffffff';
-
-    const pngBlob = await exportToPng(exportData, {
-      format: 'png',
-      scope: 'all',
-      scale: embedOptions.scale,
-      background: backgroundColor,
-      padding: 20,
-      filename: 'diagram',
-    });
-
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(pngBlob);
-    });
-
-    const dimensions = await getImageDimensions(dataUrl);
-
-    const maxWidth = ctx.contentWidth;
-    const footerSpace = ctx.showPageNumbers ? PDF_STYLE.pageNumberFooterHeight : 0;
-    const maxHeight = ctx.pageHeight - ctx.marginTop - ctx.marginBottom - footerSpace - 20;
-
-    const scaled = calculateScaledDimensions(
-      dimensions.width,
-      dimensions.height,
-      maxWidth,
-      maxHeight
-    );
-
-    checkPageBreak(ctx, scaled.height + 10, at);
-
-    const x = ctx.marginLeft + (ctx.contentWidth - scaled.width) / 2;
-    ctx.doc.addImage({
-      imageData: dataUrl,
-      format: 'PNG',
-      x,
-      y: ctx.y,
-      width: scaled.width,
-      height: scaled.height,
-      compression: ctx.imageCompression,
-    });
-    ctx.y += scaled.height + 10;
-
+    await placeDiagram(ctx, embedOptions, exportData, at, themeBackground);
   } catch (error) {
     console.error('[PDF Export] Failed to embed diagram page:', error);
   }
@@ -146,62 +183,7 @@ async function renderDiagramToPdf(
       selectedIds: [], // Export all shapes
     };
 
-    // Determine background color
-    const backgroundColor = embedOptions.useThemeBackground && themeBackground
-      ? themeBackground
-      : '#ffffff';
-
-    // Export diagram as PNG
-    const pngBlob = await exportToPng(exportData, {
-      format: 'png',
-      scope: 'all',
-      scale: embedOptions.scale,
-      background: backgroundColor,
-      padding: 20,
-      filename: 'diagram',
-    });
-
-    // Convert blob to data URL
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(pngBlob);
-    });
-
-    // Get image dimensions
-    const dimensions = await getImageDimensions(dataUrl);
-
-    // Calculate scaled dimensions to fit on page
-    const maxWidth = ctx.contentWidth;
-    const footerSpace = ctx.showPageNumbers ? PDF_STYLE.pageNumberFooterHeight : 0;
-    const maxHeight = ctx.pageHeight - ctx.marginTop - ctx.marginBottom - footerSpace - 20;
-
-    const scaled = calculateScaledDimensions(
-      dimensions.width,
-      dimensions.height,
-      maxWidth,
-      maxHeight
-    );
-
-    // Check if we need a page break
-    checkPageBreak(ctx, scaled.height + 10, at);
-
-    // Center the diagram
-    const x = ctx.marginLeft + (ctx.contentWidth - scaled.width) / 2;
-
-    // Add image to PDF
-    ctx.doc.addImage({
-      imageData: dataUrl,
-      format: 'PNG',
-      x,
-      y: ctx.y,
-      width: scaled.width,
-      height: scaled.height,
-      compression: ctx.imageCompression,
-    });
-    ctx.y += scaled.height + 10;
-
+    await placeDiagram(ctx, embedOptions, exportData, at, themeBackground);
   } catch (error) {
     console.error('[PDF Export] Failed to embed diagram:', error);
   }
@@ -299,58 +281,37 @@ export async function renderEmbeddedGroup(ctx: PDFRenderContext, node: JSONConte
       selectedIds: [groupId],
     };
 
-    // Export as PNG at 2x scale for quality
-    // Use larger padding to accommodate group labels that may be outside bounds
-    const pngBlob = await exportToPng(exportData, {
-      format: 'png',
-      scope: 'selection',
-      scale: 2,
-      background: '#ffffff',
-      padding: 40,
-      filename: 'group',
-    });
-
-    // Convert blob to data URL
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(pngBlob);
-    });
-
-    // Get image dimensions
-    const dimensions = await getImageDimensions(dataUrl);
-
-    // Calculate scaled dimensions to fit on page
-    const maxWidth = ctx.contentWidth;
+    // Placed at its pixels at 2x, as always; drawn for the export's DPI (DSK-42).
     const footerSpace = ctx.showPageNumbers ? PDF_STYLE.pageNumberFooterHeight : 0;
     const maxHeight = ctx.pageHeight - ctx.marginTop - ctx.marginBottom - footerSpace - 20;
-
-    const scaled = calculateScaledDimensions(
-      dimensions.width,
-      dimensions.height,
-      maxWidth,
-      maxHeight
+    const picture = await placeShapesPicture(
+      ctx,
+      exportData,
+      'selection',
+      // Larger padding for group labels that may sit outside its bounds.
+      { baseScale: GROUP_BASE_SCALE, padding: GROUP_PADDING, background: '#ffffff', filename: 'group' },
+      ctx.contentWidth,
+      maxHeight,
     );
+    if (!picture) return;
 
     // Check if we need a page break
-    checkPageBreak(ctx, scaled.height + 10);
+    checkPageBreak(ctx, picture.height + 10);
 
     // Center the image
-    const x = ctx.marginLeft + (ctx.contentWidth - scaled.width) / 2;
-
-    // Add image to PDF
-    ctx.doc.addImage({
-      imageData: dataUrl,
-      format: 'PNG',
-      x,
-      y: ctx.y,
-      width: scaled.width,
-      height: scaled.height,
-      compression: ctx.imageCompression,
-    });
-    ctx.y += scaled.height + 8;
-
+    const x = ctx.marginLeft + (ctx.contentWidth - picture.width) / 2;
+    if (picture.dataUrl) {
+      ctx.doc.addImage({
+        imageData: picture.dataUrl,
+        format: 'PNG',
+        x,
+        y: ctx.y,
+        width: picture.width,
+        height: picture.height,
+        compression: ctx.imageCompression,
+      });
+    }
+    ctx.y += picture.height + 8;
   } catch (error) {
     console.error('[PDF Export] Failed to render embedded group:', error);
   }

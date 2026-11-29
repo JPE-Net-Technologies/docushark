@@ -6,11 +6,12 @@ import type { JSONContent } from '@tiptap/core';
 import { checkPageBreak, type PDFRenderContext } from './context';
 import {
   calculateScaledDimensions,
-  convertSvgToPng,
   getImageDimensions,
   getImageFormat,
   isSvgDataUrl,
   loadPdfImage,
+  SVG_BASE_SCALE,
+  svgToPdfImage,
 } from './images';
 import { PDF_STYLE } from './style';
 import { extractText, renderCenteredText } from './text';
@@ -36,14 +37,12 @@ export async function renderImage(ctx: PDFRenderContext, node: JSONContent): Pro
   }
 
   try {
-    // Convert SVG to PNG if needed
-    let imageDataUrl = dataUrl;
-    if (isSvgDataUrl(dataUrl)) {
-      imageDataUrl = await convertSvgToPng(dataUrl);
-    }
-
-    // Get actual image dimensions from the data URL
-    const dimensions = await getImageDimensions(imageDataUrl);
+    // Pixel size, which places it. An SVG is placed as its pixels at the base
+    // scale, as always; it's drawn once its place is known (DSK-42).
+    const svgNatural = isSvgDataUrl(dataUrl) ? await getImageDimensions(dataUrl) : null;
+    const dimensions = svgNatural
+      ? { width: svgNatural.width * SVG_BASE_SCALE, height: svgNatural.height * SVG_BASE_SCALE }
+      : await getImageDimensions(dataUrl);
 
     // Use explicit width/height from ResizableImage attrs if available
     const attrWidth = node.attrs?.['width'] as number | null | undefined;
@@ -63,6 +62,9 @@ export async function renderImage(ctx: PDFRenderContext, node: JSONContent): Pro
       maxWidth,
       maxHeight
     );
+
+    // An SVG gets enough pixels for the export's DPI at that size.
+    const imageDataUrl = svgNatural ? await svgToPdfImage(ctx, dataUrl, svgNatural, scaled.width) : dataUrl;
 
     checkPageBreak(ctx, scaled.height + 4);
 
@@ -116,7 +118,7 @@ export async function renderGallery(ctx: PDFRenderContext, node: JSONContent): P
   for (let i = 0; i < images.length; i += cols) {
     const rowImages = images.slice(i, i + cols);
     const loaded = await Promise.all(
-      rowImages.map((im) => loadPdfImage(ctx, im.attrs?.['src'] as string | undefined)),
+      rowImages.map((im) => loadPdfImage(ctx, im.attrs?.['src'] as string | undefined, cellW)),
     );
     const cellHeights = loaded.map((l) => (l ? (l.height * cellW) / l.width : 0));
     const rowH = Math.max(0, ...cellHeights);

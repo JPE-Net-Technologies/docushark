@@ -84,18 +84,84 @@ export function isSvgDataUrl(dataUrl: string): boolean {
   return dataUrl.startsWith('data:image/svg+xml');
 }
 
+/** Millimetres in a CSS pixel: the PDF places pixels at 96 to the inch. */
+export const MM_PER_CSS_PX = 25.4 / 96;
+
+/** The scale SVGs have always been drawn and placed at (their pixels at 2x). */
+export const SVG_BASE_SCALE = 2;
+
+/**
+ * The most pixels one picture may have: under the smallest canvas limit a
+ * browser sets (iOS Safari: 16,777,216), past which a canvas draws nothing.
+ */
+export const MAX_RASTER_PIXELS = 16_000_000;
+
+/** The longest side one picture may have. */
+export const MAX_RASTER_SIDE = 8192;
+
+/**
+ * The scale to draw a picture at (DSK-42): enough pixels for `dpi` at the
+ * width it's placed at, never fewer than `minScale` gives, and within the
+ * canvas limits. `cssWidth` and `cssHeight` are its size at scale 1, in CSS
+ * pixels; `placedWidthMm` is how wide the PDF shows it.
+ */
+export function rasterScale(
+  cssWidth: number,
+  cssHeight: number,
+  placedWidthMm: number,
+  dpi: number,
+  minScale = 1,
+): number {
+  if (!(cssWidth > 0) || !(cssHeight > 0)) return minScale;
+  const forDpi = (dpi * placedWidthMm) / 25.4 / cssWidth;
+  const wanted = Math.max(minScale, forDpi);
+  const limit = Math.min(
+    Math.sqrt(MAX_RASTER_PIXELS / (cssWidth * cssHeight)),
+    MAX_RASTER_SIDE / cssWidth,
+    MAX_RASTER_SIDE / cssHeight,
+  );
+  return Math.min(wanted, limit);
+}
+
+/** Read a blob (a PNG export) as a data URL. */
+export function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * An SVG as a picture for the PDF (DSK-42): drawn with enough pixels for the
+ * export's DPI at `placedWidthMm`. `natural` is the SVG's own size. While
+ * only measuring nothing is drawn, and the SVG itself comes back: a
+ * `MeasureDoc` never reads it.
+ */
+export async function svgToPdfImage(
+  ctx: PDFRenderContext,
+  svgDataUrl: string,
+  natural: ImageDimensions,
+  placedWidthMm: number,
+): Promise<string> {
+  if (ctx.doc.measuring) return svgDataUrl;
+  const scale = rasterScale(natural.width, natural.height, placedWidthMm, ctx.imageDpi, SVG_BASE_SCALE);
+  return convertSvgToPng(svgDataUrl, scale);
+}
+
 /**
  * Convert an SVG data URL to a PNG data URL using canvas.
  * This is needed because jsPDF doesn't support SVG directly.
  */
-export async function convertSvgToPng(svgDataUrl: string, scale: number = 2): Promise<string> {
+export async function convertSvgToPng(svgDataUrl: string, scale: number = SVG_BASE_SCALE): Promise<string> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
       // Create canvas with scaled dimensions for better quality
       const canvas = document.createElement('canvas');
-      canvas.width = img.naturalWidth * scale;
-      canvas.height = img.naturalHeight * scale;
+      canvas.width = Math.round(img.naturalWidth * scale);
+      canvas.height = Math.round(img.naturalHeight * scale);
 
       const ctx = canvas.getContext('2d');
       if (!ctx) {
@@ -170,9 +236,8 @@ export function calculateScaledDimensions(
   maxHeight: number
 ): { width: number; height: number } {
   // Convert pixels to mm (assuming 96 DPI for screen images)
-  const pxToMm = 25.4 / 96;
-  let imgWidthMm = width * pxToMm;
-  let imgHeightMm = height * pxToMm;
+  let imgWidthMm = width * MM_PER_CSS_PX;
+  let imgHeightMm = height * MM_PER_CSS_PX;
 
   // Scale down if needed, preserving aspect ratio
   if (imgWidthMm > maxWidth) {
@@ -190,17 +255,29 @@ export function calculateScaledDimensions(
   return { width: imgWidthMm, height: imgHeightMm };
 }
 
-/** Load an image node's data URL (blob:// or data:), converting SVG → PNG. */
+/**
+ * Load an image node's data URL (blob:// or data:), converting SVG → PNG.
+ * `width` and `height` are in pixels (an SVG's at its base scale).
+ * `placedWidthMm` is how wide the PDF will show it, so an SVG is drawn with
+ * enough pixels for the export's DPI there (DSK-42).
+ */
 export async function loadPdfImage(
   ctx: PDFRenderContext,
   src: string | undefined,
+  placedWidthMm?: number,
 ): Promise<{ dataUrl: string; width: number; height: number } | null> {
   if (!src) return null;
   let dataUrl: string | undefined;
   if (src.startsWith('blob://')) dataUrl = ctx.images.get(src.slice(7));
   else if (src.startsWith('data:')) dataUrl = src;
   if (!dataUrl) return null;
-  if (isSvgDataUrl(dataUrl)) dataUrl = await convertSvgToPng(dataUrl);
+  if (isSvgDataUrl(dataUrl)) {
+    const natural = await getImageDimensions(dataUrl);
+    const width = natural.width * SVG_BASE_SCALE;
+    const height = natural.height * SVG_BASE_SCALE;
+    const placed = placedWidthMm ?? width * MM_PER_CSS_PX;
+    return { dataUrl: await svgToPdfImage(ctx, dataUrl, natural, placed), width, height };
+  }
   const dim = await getImageDimensions(dataUrl);
   return { dataUrl, width: dim.width, height: dim.height };
 }
