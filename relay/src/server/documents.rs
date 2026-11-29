@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
@@ -307,6 +307,27 @@ fn remove_point(ydoc: &std::path::Path) {
     let _ = std::fs::remove_file(ydoc.with_extension(ON_DEMAND_MARKER));
 }
 
+/// A recovery point's id: its file stem (`<ms>-v<version>`).
+fn point_id(ydoc: &std::path::Path) -> Option<String> {
+    ydoc.file_stem().and_then(|s| s.to_str()).map(str::to_string)
+}
+
+/// Told whenever a document's kept versions change (DSK-271), so blob cleanup
+/// can keep the images and files a kept version still refers to: restoring a
+/// version must bring them back. Set on the store before it's shared, like
+/// [`DocumentStore::set_mirror_sink`]; the blob store implements it.
+pub trait VersionRingObserver: Send + Sync {
+    /// A version was written: its id and its bytes.
+    fn version_added(&self, ws: &WorkspaceId, doc_id: &DocId, point_id: &str, bytes: &[u8]);
+    /// Versions were removed: pruned past the ring's depth, or replaced.
+    fn versions_removed(&self, ws: &WorkspaceId, doc_id: &DocId, point_ids: &[String]);
+    /// All of a document's versions are gone: the document was deleted, or its
+    /// local files evicted.
+    fn all_versions_removed(&self, ws: &WorkspaceId, doc_id: &DocId);
+    /// A document's versions were copied to another document (a restore).
+    fn versions_copied(&self, ws: &WorkspaceId, from: &DocId, to: &DocId);
+}
+
 /// Default tombstone retention window (JP-375). A deleted id is fenced for this
 /// long so a returning offline editor's stale state can't merge back into a
 /// re-created/restored doc; after the window the record is pruned so
@@ -527,6 +548,9 @@ pub struct DocumentStore {
     /// tests of a restore's rollback (DSK-270). Never compiled into a release.
     #[cfg(feature = "test-helpers")]
     fail_deletes: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+    /// Told when a document's kept versions change (DSK-271), so the blobs a
+    /// kept version refers to are kept. `None` when nothing listens.
+    version_observer: Option<Arc<dyn VersionRingObserver>>,
 }
 
 impl DocumentStore {
@@ -562,6 +586,7 @@ impl DocumentStore {
             recovery_ring: DEFAULT_RECOVERY_RING,
             #[cfg(feature = "test-helpers")]
             fail_deletes: std::sync::Mutex::new(std::collections::HashSet::new()),
+            version_observer: None,
         };
 
         // Eagerly preload every workspace index (and collection registry) so
@@ -577,6 +602,13 @@ impl DocumentStore {
     /// the s3 backend is active; shared into the MCP store too.
     pub fn set_mirror_sink(&mut self, tx: UnboundedSender<MirrorOp>) {
         self.mirror_tx = Some(tx);
+    }
+
+    /// Attach the observer told when a document's kept versions change
+    /// (DSK-271): the blob store, which keeps what a kept version refers to.
+    /// Call on the `&mut` store before `Arc::new`, like [`Self::set_mirror_sink`].
+    pub fn set_version_observer(&mut self, observer: Arc<dyn VersionRingObserver>) {
+        self.version_observer = Some(observer);
     }
 
     /// Set the recovery-ring depth (JP-185, `[sync] version_ring`). Call on the
@@ -861,6 +893,10 @@ impl DocumentStore {
             if rec.exists() {
                 let _ = std::fs::remove_dir_all(&rec);
             }
+        }
+        // Its versions are volume-only, so they're gone with it (DSK-271).
+        if let Some(observer) = &self.version_observer {
+            observer.all_versions_removed(ws, doc_id);
         }
         if let Ok(mut cache) = self.cache.write() {
             if let Some(e) = cache.get_mut(ws).and_then(|m| m.get_mut(doc_id.as_str())) {
@@ -1222,7 +1258,15 @@ impl DocumentStore {
                 log::warn!("on-demand marker write failed {}/{}: {}", ws.as_str(), doc_id.as_str(), e);
             }
         }
-        self.prune_recovery_points(&dir);
+        // Before pruning: a point recorded and then pruned at once leaves no
+        // trace, but one pruned before it was recorded would linger.
+        if let (Some(observer), Some(id)) = (&self.version_observer, point_id(&dest)) {
+            match std::fs::read(&dest) {
+                Ok(bytes) => observer.version_added(ws, doc_id, &id, &bytes),
+                Err(e) => log::warn!("recovery point read failed {}/{}: {}", ws.as_str(), doc_id.as_str(), e),
+            }
+        }
+        self.prune_recovery_points(ws, doc_id, &dir);
         true
     }
 
@@ -1231,10 +1275,11 @@ impl DocumentStore {
     /// chronological. An on-demand point (DSK-270) isn't counted: at most one
     /// is kept, beside the ring, so asking for one never pushes an older
     /// version out.
-    fn prune_recovery_points(&self, dir: &std::path::Path) {
+    fn prune_recovery_points(&self, ws: &WorkspaceId, doc_id: &DocId, dir: &std::path::Path) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
+        let mut removed: Vec<String> = Vec::new();
         let mut files: Vec<PathBuf> = entries
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.extension().is_some_and(|x| x == "ydoc"))
@@ -1245,12 +1290,19 @@ impl DocumentStore {
         if regular.len() > self.recovery_ring {
             for p in &regular[..regular.len() - self.recovery_ring] {
                 let _ = std::fs::remove_file(p);
+                removed.extend(point_id(p));
             }
         }
         // Keep only the newest on-demand point: a new one replaces the last.
         if on_demand.len() > 1 {
             for p in &on_demand[..on_demand.len() - 1] {
                 remove_point(p);
+                removed.extend(point_id(p));
+            }
+        }
+        if let Some(observer) = &self.version_observer {
+            if !removed.is_empty() {
+                observer.versions_removed(ws, doc_id, &removed);
             }
         }
     }
@@ -1343,6 +1395,9 @@ impl DocumentStore {
                     let _ = std::fs::copy(&p, dest_dir.join(name));
                 }
             }
+        }
+        if let Some(observer) = &self.version_observer {
+            observer.versions_copied(ws, from, to);
         }
     }
 
@@ -2616,6 +2671,11 @@ impl DocumentStore {
                 }
             }
         }
+        // Even a leftover dir can't be restored from once the id is gone, so
+        // its versions no longer keep blobs (DSK-271).
+        if let Some(observer) = &self.version_observer {
+            observer.all_versions_removed(ws, doc_id);
+        }
 
         // Remove from this workspace's index.
         {
@@ -3841,6 +3901,94 @@ mod tests {
         assert!(ring.iter().all(|id| points.iter().any(|p| &p.id == id)));
     }
 
+    /// Records the version-ring events a store reports (DSK-271).
+    #[derive(Default)]
+    struct RingEvents(std::sync::Mutex<Vec<String>>);
+
+    impl VersionRingObserver for RingEvents {
+        fn version_added(&self, _ws: &WorkspaceId, doc_id: &DocId, point_id: &str, bytes: &[u8]) {
+            let shown = String::from_utf8_lossy(bytes);
+            self.0.lock().unwrap().push(format!("added {} {point_id} {shown}", doc_id.as_str()));
+        }
+        fn versions_removed(&self, _ws: &WorkspaceId, doc_id: &DocId, point_ids: &[String]) {
+            self.0.lock().unwrap().push(format!("removed {} {}", doc_id.as_str(), point_ids.join(",")));
+        }
+        fn all_versions_removed(&self, _ws: &WorkspaceId, doc_id: &DocId) {
+            self.0.lock().unwrap().push(format!("all removed {}", doc_id.as_str()));
+        }
+        fn versions_copied(&self, _ws: &WorkspaceId, from: &DocId, to: &DocId) {
+            self.0.lock().unwrap().push(format!("copied {} {}", from.as_str(), to.as_str()));
+        }
+    }
+
+    #[test]
+    fn version_ring_changes_are_reported_to_the_observer() {
+        let dir = tempdir().unwrap();
+        let events = Arc::new(RingEvents::default());
+        let mut store = DocumentStore::new(dir.path().to_path_buf());
+        store.set_recovery_ring(2);
+        store.set_version_observer(events.clone());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("observed".to_string()).unwrap();
+        let taken = || std::mem::take(&mut *events.0.lock().unwrap());
+
+        // Each new version is reported with its id and bytes; past the ring's
+        // depth, the oldest is reported removed.
+        for n in 1..=3u8 {
+            store.persist_ydoc_binary(&ws, &doc_id, format!("state {n}").as_bytes()).unwrap();
+            store.push_recovery_point(&ws, &doc_id);
+        }
+        let ids: Vec<String> = store.list_recovery_points(&ws, &doc_id).into_iter().map(|p| p.id).collect();
+        let log = taken();
+        assert_eq!(log.len(), 4, "{log:?}");
+        assert!(log[0].starts_with("added observed ") && log[0].ends_with(" state 1"), "{log:?}");
+        assert!(log[2].ends_with(" state 3"), "{log:?}");
+        assert!(log[3].starts_with("removed observed "), "{log:?}");
+        assert!(!ids.iter().any(|id| log[3].ends_with(id.as_str())), "a kept version was reported removed: {log:?}");
+
+        // A restore copies the ring.
+        let copy = DocId::from_http_path("restored".to_string()).unwrap();
+        store.copy_recovery_ring(&ws, &doc_id, &copy);
+        assert_eq!(taken(), vec!["copied observed restored".to_string()]);
+
+        // Evicting the copy's local files drops its versions.
+        store.evict_doc_files(&ws, &copy);
+        assert_eq!(taken(), vec!["all removed restored".to_string()]);
+
+        // Deleting the document drops its versions too.
+        store
+            .save_document(
+                &ws,
+                serde_json::json!({
+                    "id": "observed", "name": "Observed", "pages": {},
+                    "createdAt": 1000, "modifiedAt": 2000, "version": 1, "isRelayDocument": true
+                }),
+            )
+            .unwrap();
+        assert!(store.delete_document(&ws, &doc_id).unwrap());
+        assert_eq!(taken(), vec!["all removed observed".to_string()]);
+    }
+
+    #[test]
+    fn replacing_the_on_demand_version_reports_the_old_one_removed() {
+        let dir = tempdir().unwrap();
+        let events = Arc::new(RingEvents::default());
+        let mut store = DocumentStore::new(dir.path().to_path_buf());
+        store.set_version_observer(events.clone());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("asked".to_string()).unwrap();
+
+        store.persist_ydoc_binary(&ws, &doc_id, b"first").unwrap();
+        assert!(store.push_on_demand_point_if_changed(&ws, &doc_id));
+        store.persist_ydoc_binary(&ws, &doc_id, b"second").unwrap();
+        assert!(store.push_on_demand_point_if_changed(&ws, &doc_id));
+
+        let log = std::mem::take(&mut *events.0.lock().unwrap());
+        assert_eq!(log.len(), 3, "{log:?}");
+        let first_id = log[0].split(' ').nth(2).unwrap().to_string();
+        assert_eq!(log[2], format!("removed asked {first_id}"));
+    }
+
     #[test]
     fn recovery_ring_prunes_to_configured_depth() {
         let dir = tempdir().unwrap();
@@ -3855,7 +4003,7 @@ mod tests {
         for ts in 1000u64..1007 {
             std::fs::write(recovery.join(format!("{ts}-v1.ydoc")), b"x").unwrap();
         }
-        store.prune_recovery_points(&recovery);
+        store.prune_recovery_points(&ws, &doc_id, &recovery);
 
         let points = store.list_recovery_points(&ws, &doc_id);
         assert_eq!(points.len(), 5, "ring bounded to configured depth");
@@ -3865,7 +4013,7 @@ mod tests {
 
         // Re-pruning at a tighter depth drops down to it (clamped ≥ 1).
         store.set_recovery_ring(0);
-        store.prune_recovery_points(&recovery);
+        store.prune_recovery_points(&ws, &doc_id, &recovery);
         assert_eq!(
             store.list_recovery_points(&ws, &doc_id).len(),
             1,
