@@ -3,7 +3,9 @@
   bottom: 20px;
   left: 20px;
   min-width: 180px;
-  max-width: 600px;
+  /* Wider by default since DSK-90 (340px), so it also stays inside a narrow
+     canvas: 20px from each side at most. */
+  max-width: min(600px, calc(100% - 40px));
   background: var(--bg-primary);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
