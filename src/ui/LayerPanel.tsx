@@ -21,7 +21,8 @@ import { findParentGroup } from '../shapes/GroupHierarchy';
  * Drop zone type for layer reordering.
  */
 interface DropZone {
-  type: 'before' | 'after' | 'into-group';
+  /** Above or below the row, as the list shows it (DSK-295), or into a group. */
+  type: 'above' | 'below' | 'into-group';
   targetId: string;
   groupId: string | null; // null for top-level, groupId for within a group
 }
@@ -330,14 +331,14 @@ export function LayerPanel() {
     const mouseY = e.clientY - rect.top;
     const threshold = rect.height / 3;
 
-    let dropType: 'before' | 'after' | 'into-group';
+    let dropType: DropZone['type'];
     if (isGroupItem && mouseY > threshold && mouseY < rect.height - threshold) {
       // Drop into group (middle third of the element)
       dropType = 'into-group';
     } else if (mouseY < rect.height / 2) {
-      dropType = 'before';
+      dropType = 'above';
     } else {
-      dropType = 'after';
+      dropType = 'below';
     }
 
     const zone = { type: dropType, targetId, groupId: targetGroupId };
@@ -458,27 +459,26 @@ export function LayerPanel() {
     focusOnShape(id);
   }, [focusOnShape]);
 
-  const handleMoveToFront = useCallback((id: string) => {
-    push('Bring to front');
-    const index = shapeOrder.indexOf(id);
-    if (index !== -1 && index !== shapeOrder.length - 1) {
-      const newOrder = [...shapeOrder];
-      newOrder.splice(index, 1);
-      newOrder.push(id);
-      reorderShapes(newOrder);
-    }
-  }, [push, shapeOrder, reorderShapes]);
+  // Bring to front or send to back within the shape's own container: the
+  // page's top level, or its group, which only the top level used to be
+  // (DSK-295). One undo step, and none when it's already there.
+  const moveToEnd = useCallback((id: string, end: 'front' | 'back', label: string) => {
+    const current = useDocumentStore.getState();
+    const parent = findParentGroup(id, current.shapes);
+    const order = parent ? parent.childIds : current.shapeOrder;
+    const index = order.indexOf(id);
+    if (index === -1 || index === (end === 'front' ? order.length - 1 : 0)) return;
+    const next = order.filter((other) => other !== id);
+    if (end === 'front') next.push(id);
+    else next.unshift(id);
+    push(label);
+    if (parent) reorderChildrenInGroup(parent.id, next);
+    else reorderShapes(next);
+  }, [push, reorderChildrenInGroup, reorderShapes]);
 
-  const handleMoveToBack = useCallback((id: string) => {
-    push('Send to back');
-    const index = shapeOrder.indexOf(id);
-    if (index !== -1 && index !== 0) {
-      const newOrder = [...shapeOrder];
-      newOrder.splice(index, 1);
-      newOrder.unshift(id);
-      reorderShapes(newOrder);
-    }
-  }, [push, shapeOrder, reorderShapes]);
+  const handleMoveToFront = useCallback((id: string) => moveToEnd(id, 'front', 'Bring to front'), [moveToEnd]);
+
+  const handleMoveToBack = useCallback((id: string) => moveToEnd(id, 'back', 'Send to back'), [moveToEnd]);
 
   const handleToggleExpand = useCallback((id: string) => {
     setExpandedGroups((prev) => {
@@ -635,8 +635,8 @@ export function LayerPanel() {
     const isChild = parentGroupId !== null;
 
     // Calculate drop indicator styles
-    const isDropBefore = dropZone?.targetId === id && dropZone?.type === 'before';
-    const isDropAfter = dropZone?.targetId === id && dropZone?.type === 'after';
+    const isDropAbove = dropZone?.targetId === id && dropZone?.type === 'above';
+    const isDropBelow = dropZone?.targetId === id && dropZone?.type === 'below';
     const isDropInto = dropZone?.targetId === id && dropZone?.type === 'into-group';
 
     const classNames = [
@@ -644,8 +644,8 @@ export function LayerPanel() {
       isSelected && 'selected',
       isDragging && 'dragging',
       isChild && 'child',
-      isDropBefore && 'drop-before',
-      isDropAfter && 'drop-after',
+      isDropAbove && 'drop-above',
+      isDropBelow && 'drop-below',
       isDropInto && 'drop-into',
     ].filter(Boolean).join(' ');
 
@@ -775,10 +775,11 @@ export function LayerPanel() {
           </div>
         </div>
 
-        {/* Render children if this is an expanded group */}
+        {/* Render children if this is an expanded group: front first, as the
+            top level is (DSK-295); childIds are bottom first. */}
         {isGroupShape && isExpanded && (
           <div className="layer-group-children">
-            {(shape as GroupShape).childIds.map((childId) => {
+            {[...(shape as GroupShape).childIds].reverse().map((childId) => {
               const childShape = shapes[childId];
               if (!childShape) return null;
               return renderLayerItem(childShape, id);

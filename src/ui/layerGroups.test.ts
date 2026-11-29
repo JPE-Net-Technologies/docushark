@@ -71,34 +71,48 @@ describe('shapesToMove', () => {
 });
 
 describe('planLayerDrop', () => {
-  // A wider top level for reordering: a, x, y, G1, G3 (bottom to top).
+  // A wider top level for reordering: a, x, y, G1, G3 (bottom to top), which
+  // the list shows front first: G3, G1, y, x, a.
   const more: Record<string, Shape> = { ...shapes, x: rect('x'), y: rect('y') };
   const topOrder = ['a', 'x', 'y', 'G1', 'G3'];
-  const plan = (moving: string[], type: 'before' | 'after' | 'into-group', targetId: string, groupId: string | null = null) =>
+  const plan = (moving: string[], type: 'above' | 'below' | 'into-group', targetId: string, groupId: string | null = null) =>
     planLayerDrop(more, topOrder, moving, { type, targetId, groupId });
+  /** The list's order, front first, for an order bottom first. */
+  const listed = (order: string[]) => [...order].reverse();
 
-  it('places one shape where the single drag did', () => {
-    expect(plan(['a'], 'after', 'y')).toEqual({ containerId: null, order: ['x', 'y', 'a', 'G1', 'G3'] });
-    expect(plan(['G3'], 'before', 'x')).toEqual({ containerId: null, order: ['a', 'G3', 'x', 'y', 'G1'] });
+  it('puts a shape directly above or below the row, where the line shows (DSK-295)', () => {
+    // Above y: in front of it.
+    expect(plan(['a'], 'above', 'y')).toEqual({ containerId: null, order: ['x', 'y', 'a', 'G1', 'G3'] });
+    expect(listed(plan(['a'], 'above', 'y')!.order)).toEqual(['G3', 'G1', 'a', 'y', 'x']);
+    // Below x: behind it.
+    expect(listed(plan(['G3'], 'below', 'x')!.order)).toEqual(['G1', 'y', 'x', 'G3', 'a']);
+  });
+
+  it('moves a row down onto the next one’s lower half, and to the top above the first', () => {
+    // These two left the order as it was, or put the row on the far side of the line.
+    expect(listed(plan(['G3'], 'below', 'G1')!.order)).toEqual(['G1', 'G3', 'y', 'x', 'a']);
+    expect(listed(plan(['a'], 'above', 'G3')!.order)).toEqual(['a', 'G3', 'G1', 'y', 'x']);
   });
 
   it('keeps several shapes together, in their stacking order', () => {
-    expect(plan(['a', 'y'], 'after', 'G1')).toEqual({ containerId: null, order: ['x', 'G1', 'a', 'y', 'G3'] });
+    expect(listed(plan(['a', 'y'], 'above', 'G1')!.order)).toEqual(['G3', 'y', 'a', 'G1', 'x']);
   });
 
-  it('puts shapes first in a group they are dropped into', () => {
-    expect(plan(['a', 'x'], 'into-group', 'G1')).toEqual({ containerId: 'G1', order: ['a', 'x', 'b', 'G2'] });
+  it('puts shapes in front in a group they are dropped into, as Add to Group does', () => {
+    expect(plan(['a', 'x'], 'into-group', 'G1')).toEqual({ containerId: 'G1', order: ['b', 'G2', 'a', 'x'] });
   });
 
   it('moves shapes beside a row inside a group, from another container', () => {
-    expect(plan(['a'], 'after', 'b', 'G1')).toEqual({ containerId: 'G1', order: ['b', 'a', 'G2'] });
+    // G1 holds b, G2 (bottom to top), listed G2, b.
+    expect(listed(plan(['a'], 'below', 'b', 'G1')!.order)).toEqual(['G2', 'b', 'a']);
+    expect(listed(plan(['a'], 'above', 'b', 'G1')!.order)).toEqual(['G2', 'a', 'b']);
   });
 
   it('refuses a drop onto a moving shape, or a group into itself or a group inside it', () => {
-    expect(plan(['a', 'x'], 'before', 'x')).toBeNull();
+    expect(plan(['a', 'x'], 'below', 'x')).toBeNull();
     expect(plan(['G1'], 'into-group', 'G1')).toBeNull();
     expect(plan(['G1'], 'into-group', 'G2')).toBeNull();
-    expect(plan(['G1'], 'before', 'c', 'G2')).toBeNull();
+    expect(plan(['G1'], 'below', 'c', 'G2')).toBeNull();
   });
 
   it('refuses a drop into something that is not a group', () => {
