@@ -78,3 +78,53 @@ describe('phone title chip (DSK-209)', () => {
     expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Quarterly Report');
   });
 });
+
+/**
+ * DSK-290: on a phone a new name didn't submit. The popover had no button to
+ * confirm, and the keyboard's Done only closes the keyboard.
+ */
+describe('phone title chip: confirming a new name (DSK-290)', () => {
+  beforeEach(() => {
+    usePersistenceStore.setState({ currentDocumentName: 'Old name' });
+  });
+
+  function openAndType(value: string) {
+    render(<MobileDocumentInfo />);
+    fireEvent.click(screen.getByRole('button', { name: /^Document:/ }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value } });
+  }
+
+  it('has a Rename button that renames and closes', () => {
+    openAndType('New name');
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    expect(rename).toHaveBeenCalledTimes(1);
+    expect(rename).toHaveBeenCalledWith('New name');
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it("renames when the field's form is submitted, as a phone keyboard's return does", () => {
+    openAndType('New name');
+    fireEvent.submit(screen.getByRole('textbox').closest('form')!);
+    expect(rename).toHaveBeenCalledWith('New name');
+  });
+
+  it("keeps an edited name when the field loses focus, as the keyboard's Done does", () => {
+    openAndType('New name');
+    fireEvent.blur(screen.getByRole('textbox'));
+    expect(rename).toHaveBeenCalledWith('New name');
+    expect(screen.getByRole('textbox')).toBeTruthy();
+  });
+
+  it('Escape keeps the old name, even as the field loses focus while the popover closes', () => {
+    openAndType('New name');
+    const field = screen.getByRole('textbox');
+    // The blur a browser sends as the popover closes, in the same tick as the
+    // Escape, while the field is still on the page.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(rename).not.toHaveBeenCalled();
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+});
