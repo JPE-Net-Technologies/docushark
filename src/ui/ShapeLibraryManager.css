@@ -468,3 +468,37 @@
     transform: none;
   }
 }
+
+/* Touch (DSK-206). A shape's actions showed only on hover or focus, which a
+   touch screen reaches only after a first tap, and the panel's buttons, rows
+   and fields were under the app's 44px finger target. The fields go to 16px
+   because iOS Safari zooms into a focused input set smaller. Last in the file
+   so it outranks the rules it resizes, the container queries included. */
+@media (hover: none) {
+  .shape-library-shape-actions {
+    opacity: 1;
+  }
+}
+
+@media (pointer: coarse) {
+  .shape-library-action-btn,
+  .shape-library-shape-action-btn,
+  .shape-library-error-dismiss {
+    width: 44px;
+    height: 44px;
+  }
+  .shape-library-create-btn,
+  .shape-library-cancel-btn,
+  .shape-library-item {
+    min-height: 44px;
+  }
+  .shape-library-create-input,
+  .shape-library-edit-input,
+  .shape-library-shape-edit-input {
+    font-size: 16px;
+  }
+  /* A card holds two 44px actions from about 106px. */
+  .shape-library-items-grid {
+    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  }
+}
