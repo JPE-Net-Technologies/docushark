@@ -307,9 +307,12 @@ export function VersionHistoryPanel({
         title: 'Restore this version?',
         message: `Restore "${docName}" to its state from ${formatTimestamp(point.createdAt)}.`,
         // Says what happens to everyone else's copy, which goes to their Trash
-        // (DSK-273): it used to say they keep it.
+        // (DSK-273): it used to say they keep it. And what comes back (DSK-16,
+        // pinned by relay/src/sync/restore_contract_tests.rs): the version's
+        // pages and their content, references, fields and document settings;
+        // everything else is the document's as it is now.
         details:
-          "The version becomes a new document that takes this one's place. Anyone else with this document open, or with a copy on their device, is told, and their copy goes to their Trash.",
+          "The version becomes a new document that takes this one's place, with its pages, writing, diagrams, references, fields and document settings as they were. Its tags, collection, whiteboard notes and PDF settings stay as they are now. Anyone else with this document open, or with a copy on their device, is told, and their copy goes to their Trash.",
         confirmLabel: 'Restore',
         danger: true,
       });

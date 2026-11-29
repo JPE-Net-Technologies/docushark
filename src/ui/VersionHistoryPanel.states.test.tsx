@@ -99,6 +99,18 @@ describe('the restore confirmation', () => {
     expect(vi.mocked(confirmDialog).mock.calls[0]![0].details).not.toMatch(/keep/i);
     expect(provider.restoreRecoveryPoint).not.toHaveBeenCalled();
   });
+
+  it('says what comes back with the version and what stays as it is now (DSK-16)', async () => {
+    asOwner();
+    vi.mocked(confirmDialog).mockResolvedValueOnce(false);
+    await openVersion();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
+    });
+    const details = vi.mocked(confirmDialog).mock.calls[0]![0].details ?? '';
+    expect(details).toMatch(/pages, writing, diagrams, references, fields and document settings as they were/);
+    expect(details).toMatch(/tags, collection, whiteboard notes and PDF settings stay as they are now/);
+  });
 });
 
 describe('the figures it compares against', () => {
