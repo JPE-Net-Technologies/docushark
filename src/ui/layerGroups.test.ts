@@ -2,7 +2,7 @@
  * The groups the Layers panel offers under "Add to Group" (DSK-25).
  */
 import { describe, it, expect } from 'vitest';
-import { groupsToJoin, shapesToMove } from './layerGroups';
+import { groupsToJoin, planLayerDrop, shapesToMove } from './layerGroups';
 import type { GroupShape, RectangleShape, Shape } from '../shapes/Shape';
 
 function rect(id: string): RectangleShape {
@@ -67,5 +67,41 @@ describe('shapesToMove', () => {
 
   it('moves a shape with its group, not out of it', () => {
     expect(move('G1', ['G1', 'b', 'c'])).toEqual(['G1']);
+  });
+});
+
+describe('planLayerDrop', () => {
+  // A wider top level for reordering: a, x, y, G1, G3 (bottom to top).
+  const more: Record<string, Shape> = { ...shapes, x: rect('x'), y: rect('y') };
+  const topOrder = ['a', 'x', 'y', 'G1', 'G3'];
+  const plan = (moving: string[], type: 'before' | 'after' | 'into-group', targetId: string, groupId: string | null = null) =>
+    planLayerDrop(more, topOrder, moving, { type, targetId, groupId });
+
+  it('places one shape where the single drag did', () => {
+    expect(plan(['a'], 'after', 'y')).toEqual({ containerId: null, order: ['x', 'y', 'a', 'G1', 'G3'] });
+    expect(plan(['G3'], 'before', 'x')).toEqual({ containerId: null, order: ['a', 'G3', 'x', 'y', 'G1'] });
+  });
+
+  it('keeps several shapes together, in their stacking order', () => {
+    expect(plan(['a', 'y'], 'after', 'G1')).toEqual({ containerId: null, order: ['x', 'G1', 'a', 'y', 'G3'] });
+  });
+
+  it('puts shapes first in a group they are dropped into', () => {
+    expect(plan(['a', 'x'], 'into-group', 'G1')).toEqual({ containerId: 'G1', order: ['a', 'x', 'b', 'G2'] });
+  });
+
+  it('moves shapes beside a row inside a group, from another container', () => {
+    expect(plan(['a'], 'after', 'b', 'G1')).toEqual({ containerId: 'G1', order: ['b', 'a', 'G2'] });
+  });
+
+  it('refuses a drop onto a moving shape, or a group into itself or a group inside it', () => {
+    expect(plan(['a', 'x'], 'before', 'x')).toBeNull();
+    expect(plan(['G1'], 'into-group', 'G1')).toBeNull();
+    expect(plan(['G1'], 'into-group', 'G2')).toBeNull();
+    expect(plan(['G1'], 'before', 'c', 'G2')).toBeNull();
+  });
+
+  it('refuses a drop into something that is not a group', () => {
+    expect(plan(['a'], 'into-group', 'x')).toBeNull();
   });
 });

@@ -54,7 +54,7 @@ Right-click empty canvas, or press and hold it on a touch screen, for **Paste he
 - **Group** shapes with `Ctrl+G` and ungroup them with `Ctrl+Shift+G`, or right-click. Groups can hold groups. Double-click a group to work on a shape inside it; the status bar shows **In group**, and its **×** takes you back out. To put a shape into an existing group, right-click it in the **Layers** panel and choose **Add to Group**. To move several, select them and right-click one of them.
 - **Align and distribute:** select two or more shapes, and Properties shows buttons to line them up by their edges or centres, or space them evenly. The same actions are in the command palette (`Ctrl+K`).
 - **Tidy a diagram** in one step: select a shape, press `Ctrl+Shift+A` to select everything connected to it, then `Ctrl+Shift+L` to lay it out from top to bottom. **Auto-layout selection (left to right)** is in the command palette.
-- **Stacking:** right-click a shape and choose **Bring to Front** or **Send to Back**, or drag it in the **Layers** panel.
+- **Stacking:** right-click a shape and choose **Bring to Front** or **Send to Back**, or drag it in the **Layers** panel. To move several, select them and drag one: they move together, keeping their order. Dragging near the top or bottom of the list scrolls it.
 
 Right-click a shape, or press and hold it on a touch screen, for everything else you can do with it: group and ungroup, **Select connected**, **Auto-layout** (with two or more selected), stacking, **Save to Library…**, **Export Selection…** and **Delete**. On a touch screen, tap a submenu such as **Auto-layout** to open it.
 

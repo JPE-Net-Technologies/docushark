@@ -68,3 +68,57 @@ export function shapesToMove(
   visit(shapeOrder, false);
   return result;
 }
+
+/** Where a Layers drop goes (DSK-24): beside a row, or into a group row. */
+export interface LayerDrop {
+  type: 'before' | 'after' | 'into-group';
+  targetId: string;
+  /** The container the target row sits in: a group's id, or null for the page's top level. */
+  groupId: string | null;
+}
+
+/** A drop's outcome: the container the shapes go into, and its new order. */
+export interface LayerDropPlan {
+  containerId: string | null;
+  order: string[];
+}
+
+/**
+ * Where dropping `moving` lands them (DSK-24), or null when the drop is
+ * refused: onto one of the moving shapes, or a group into itself, a group
+ * inside it, or past the nesting limit.
+ *
+ * `moving` comes from shapesToMove, in stacking order, and stays together in
+ * that order. Beside a row they go next to it, as a single dragged shape
+ * would; into a group they go first, where the panel drops one.
+ */
+export function planLayerDrop(
+  shapes: Record<string, Shape>,
+  shapeOrder: readonly string[],
+  moving: readonly string[],
+  drop: LayerDrop,
+): LayerDropPlan | null {
+  // A target that is itself moving is refused below: it isn't in `base`, and
+  // a moving group can't take itself in (wouldCreateCycle).
+  if (moving.length === 0) return null;
+  const containerId = drop.type === 'into-group' ? drop.targetId : drop.groupId;
+  if (containerId) {
+    const container = shapes[containerId];
+    if (!container || !isGroup(container)) return null;
+    if (moving.some((m) => wouldCreateCycle(m, containerId, shapes) || wouldExceedMaxDepth(m, containerId, shapes))) {
+      return null;
+    }
+  }
+  const current = containerId ? (shapes[containerId] as GroupShape).childIds : shapeOrder;
+  const movingSet = new Set(moving);
+  const base = current.filter((id) => !movingSet.has(id));
+  let index: number;
+  if (drop.type === 'into-group') {
+    index = 0;
+  } else {
+    index = base.indexOf(drop.targetId);
+    if (index === -1) return null;
+    if (drop.type === 'after') index += 1;
+  }
+  return { containerId, order: [...base.slice(0, index), ...moving, ...base.slice(index)] };
+}
