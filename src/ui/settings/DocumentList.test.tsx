@@ -45,7 +45,7 @@ describe('DocumentList — collection management menu', () => {
     const handleDeleteCollection = vi.fn();
     render(<DocumentList model={stubModel({ handleDeleteCollection })} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Delete collection' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete collection' }));
     expect(handleDeleteCollection).toHaveBeenCalledWith(collection);
   });
 
@@ -53,7 +53,7 @@ describe('DocumentList — collection management menu', () => {
     const handleRenameCollection = vi.fn();
     render(<DocumentList model={stubModel({ handleRenameCollection })} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Rename…' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename…' }));
     expect(handleRenameCollection).toHaveBeenCalledWith(collection);
   });
 });
