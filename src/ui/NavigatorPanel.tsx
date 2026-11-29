@@ -70,6 +70,7 @@ import { DropdownMenu, menuAction, type DropdownMenuEntry } from './components/D
 import { promptDialog } from './confirm/confirmStore';
 import { useLayoutActions } from './layout/useLayout';
 import { useSessionStore } from '../store/sessionStore';
+import { duplicateDiagramPage } from './pages/duplicateDiagramPage';
 import { addPageEntries } from './pages/addPageEntries';
 import { useLitPages } from './pages/pagesOnScreen';
 import { useActiveDocReadOnly } from '../store/documentRegistry';
@@ -134,7 +135,6 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
   const lit = useLitPages();
   const reorderCanvas = usePageStore((s) => s.reorderPages);
   const renameCanvasPage = usePageStore((s) => s.renamePage);
-  const duplicateCanvasPage = usePageStore((s) => s.duplicatePage);
   const hub = useIntegrationHubStore((s) => s.hub);
   const hidden = usePendingDeleteIds();
   const headings = useProsePageHeadings();
@@ -408,7 +408,7 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
       onDuplicate: readOnly
         ? undefined
         : () => {
-            const copy = duplicateCanvasPage(pageId);
+            const copy = duplicateDiagramPage(pageId);
             if (copy) open('canvas', copy);
           },
       move: readOnly ? undefined : canvasMove(pageId),
