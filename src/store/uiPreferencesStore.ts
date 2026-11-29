@@ -18,6 +18,7 @@ import { LAYOUT_MODES } from '../ui/layout/types';
 import { LAYOUT_PRESETS } from '../ui/layout/modes';
 import type { MotionPreference } from '../platform/adaptiveBudget';
 import { device } from '../platform/device';
+import { IS_TAURI } from '../platform/runtime';
 
 export type DocumentBrowserView = 'list' | 'grid';
 export type DocumentBrowserSort =
@@ -75,6 +76,34 @@ export type CaretStyle = 'bar' | 'block';
  */
 export type SpellcheckMode = 'custom' | 'system' | 'off';
 
+/**
+ * The spellchecker that runs until the user picks one (DSK-92). Browsers'
+ * own checkers know far more words than the built-in dictionary and learn the
+ * user's, so the web app uses them. The desktop app keeps the built-in one:
+ * Linux's WebKitGTK ships with native spell checking off, and the macOS and
+ * Windows webviews haven't been checked.
+ */
+export const DEFAULT_SPELLCHECK_MODE: SpellcheckMode = IS_TAURI ? 'custom' : 'system';
+
+/**
+ * The spellcheck mode a stored payload stands for (DSK-92). A choice made
+ * since DSK-92 is kept. Before it, `custom` was the default and was stored for
+ * everyone, so it can't be told from a choice and gives way to today's default;
+ * `system` and `off` could only have been chosen, so they are kept.
+ */
+export function resolveSpellcheck(stored: Partial<AppearancePrefs>): {
+  spellcheck: SpellcheckMode;
+  spellcheckChosen: boolean;
+} {
+  const mode = stored.spellcheck;
+  const valid = mode === 'custom' || mode === 'system' || mode === 'off';
+  if (valid && stored.spellcheckChosen === true) return { spellcheck: mode, spellcheckChosen: true };
+  if (stored.spellcheckChosen === undefined && (mode === 'system' || mode === 'off')) {
+    return { spellcheck: mode, spellcheckChosen: true };
+  }
+  return { spellcheck: DEFAULT_SPELLCHECK_MODE, spellcheckChosen: false };
+}
+
 /** Bounds for the interface-size (UI scale) multiplier. */
 export const UI_SCALE_MIN = 0.9;
 export const UI_SCALE_MAX = 1.25;
@@ -105,6 +134,10 @@ export interface AppearancePrefs {
   /** Which spellchecker runs in the prose editor (custom dictionary / system /
    *  off). Drives both the custom decorations and the native `spellcheck` attr. */
   spellcheck: SpellcheckMode;
+  /** Whether `spellcheck` is the user's own choice (DSK-92). While it isn't, the
+   *  platform's default applies (`DEFAULT_SPELLCHECK_MODE`), and follows that
+   *  default if it changes. Absent from payloads saved before DSK-92. */
+  spellcheckChosen?: boolean;
   /** Rounded corners on prose tables. Opt-out — on by default (JP-416). */
   roundedTables: boolean;
   /** Formatting floats above selected prose text (DSK-200). Opt-out; on by default. */
@@ -360,6 +393,10 @@ const initialAppearancePrefs: AppearancePrefs = {
   caretStyle: 'bar',
   smoothCaret: true,
   caretColor: null,
+  // The default before DSK-92, kept here because the migrations below spread
+  // these values under older payloads, where `custom` must read as "not
+  // chosen" (resolveSpellcheck) and a stored `system` as a choice. The initial
+  // state and the persist merge put in the real default.
   spellcheck: 'custom',
   roundedTables: true,
   selectionBubble: true,
@@ -390,7 +427,7 @@ const initialState: UIPreferencesState = {
   ribbonHomeOrder: null,
   paperMode: false,
   layout: initialLayoutState,
-  appearancePrefs: { ...initialAppearancePrefs },
+  appearancePrefs: { ...initialAppearancePrefs, spellcheck: DEFAULT_SPELLCHECK_MODE, spellcheckChosen: false },
   collabIndicatorPos: null,
   floatingViewerBounds: null,
   mobilePreviewAccepted: false,
@@ -723,7 +760,7 @@ export const useUIPreferencesStore = create<UIPreferencesState & UIPreferencesAc
       },
 
       setSpellcheckMode: (spellcheck) => {
-        set({ appearancePrefs: { ...get().appearancePrefs, spellcheck } });
+        set({ appearancePrefs: { ...get().appearancePrefs, spellcheck, spellcheckChosen: true } });
       },
 
       reset: () => {
@@ -929,6 +966,9 @@ export const useUIPreferencesStore = create<UIPreferencesState & UIPreferencesAc
             light: { ...(persistedAp.themeInputs?.light ?? {}) },
             dark: { ...(persistedAp.themeInputs?.dark ?? {}) },
           },
+          // Unchosen means the platform's default, even where an older build
+          // stored its own default (DSK-92).
+          ...resolveSpellcheck(persistedAp),
         };
         return { ...current, ...p, layout, appearancePrefs };
       },

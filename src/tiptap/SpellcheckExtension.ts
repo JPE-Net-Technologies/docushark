@@ -2,12 +2,14 @@ import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { SpellcheckService } from '../services/SpellcheckService';
+import { findMisspellings } from '../services/spellTokens';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 import type { Node as PMNode } from '@tiptap/pm/model';
 
 export const SPELLCHECK_PLUGIN_KEY = new PluginKey<DecorationSet>('spellcheck');
-const WORD_RE = /\p{L}[\p{L}\p{M}'’-]*/gu;
 const RECHECK_DEBOUNCE_MS = 500;
+
+const isKnown = (word: string) => !SpellcheckService.isMisspelled(word);
 
 function buildDecorations(doc: PMNode): DecorationSet {
   // Only the built-in checker draws decorations. In `system` mode the native
@@ -24,19 +26,11 @@ function buildDecorations(doc: PMNode): DecorationSet {
     if (parent.type.name === 'codeBlock') return;
     if (node.marks.some((m) => m.type.name === 'code' || m.type.name === 'link')) return;
 
-    const text = node.text;
-    WORD_RE.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = WORD_RE.exec(text)) !== null) {
-      const word = match[0];
-      if (word.length < 3) continue;
-      if (/\d/.test(word)) continue;
-      if (/^[A-Z]+$/.test(word)) continue;
-      if (!SpellcheckService.isMisspelled(word)) continue;
-      const from = pos + match.index;
-      const to = from + word.length;
+    // Which words are checked (hyphen parts, possessives, no web addresses or
+    // identifiers) is findMisspellings' call (DSK-92).
+    for (const error of findMisspellings(node.text, isKnown)) {
       decorations.push(
-        Decoration.inline(from, to, {
+        Decoration.inline(pos + error.from, pos + error.to, {
           class: 'spellcheck-error',
           nodeName: 'span',
         }),

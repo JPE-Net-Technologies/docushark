@@ -120,6 +120,14 @@ export default defineConfig({
             handler: 'CacheFirst',
             options: { cacheName: 'docushark-fonts', expiration: { maxEntries: 40 } },
           },
+          {
+            // The built-in spell-checker's dictionary (DSK-92): kept once
+            // fetched, so the installed app checks spelling offline. Its names
+            // carry no hash, so a newer copy is fetched in the background.
+            urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/dictionaries/'),
+            handler: 'StaleWhileRevalidate',
+            options: { cacheName: 'docushark-dictionaries', expiration: { maxEntries: 10 } },
+          },
         ],
       },
     }),

@@ -15,16 +15,14 @@ vi.mock('../../services/SpellcheckService', () => ({
     isReady: () => true,
     isMisspelled: (w: string) => w.toLowerCase() === 'mispeled',
     suggest: () => ['misspelled', 'dispelled'],
-    addToSession: vi.fn(),
-    loadCustomWords: vi.fn(),
+    setDocumentWords: vi.fn(),
   },
 }));
 
 import { extensions } from '../TiptapEditor';
 import { TiptapEditorProvider } from '../TiptapEditorContext';
 import { MobileProseToolbar } from './MobileProseToolbar';
-import { SpellcheckService } from '../../services/SpellcheckService';
-import { useRichTextStore } from '../../store/richTextStore';
+import { useSpellingDictionaryStore } from '../../store/spellingDictionaryStore';
 import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
 
 let editor: Editor | null = null;
@@ -123,11 +121,10 @@ describe('spelling fixes in the bar (DSK-202)', () => {
   });
 
   it('add the word to the dictionary', async () => {
-    const addWord = vi.spyOn(useRichTextStore.getState(), 'addDictionaryWord').mockImplementation(() => {});
+    const addWord = vi.spyOn(useSpellingDictionaryStore.getState(), 'addWord').mockImplementation(() => true);
     const ed = await mount('<p>one mispeled word</p>');
     select(ed, posOf(ed, 'mispeled', 1));
     fireEvent.click(bar().getByRole('button', { name: 'Add to dictionary' }));
-    expect(SpellcheckService.addToSession).toHaveBeenCalledWith('mispeled');
     expect(addWord).toHaveBeenCalledWith('mispeled');
     addWord.mockRestore();
   });

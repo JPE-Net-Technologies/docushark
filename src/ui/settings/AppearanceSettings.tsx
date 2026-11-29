@@ -76,6 +76,7 @@ import {
   TileGroup,
   ToggleTile,
 } from '../tiles/Tile';
+import { SpellingDictionaryTile } from './SpellingDictionaryTile';
 import { resetAppearance } from '../appearance/appearanceConfig';
 import { LayoutSettings } from './LayoutSettings';
 import './AppearanceSettings.css';
@@ -109,8 +110,8 @@ const CARET_OPTIONS = [
 ];
 
 const SPELLCHECK_OPTIONS = [
-  { value: 'custom' as const, label: 'Custom', title: "DocuShark's dictionary + Add to dictionary" },
   { value: 'system' as const, label: 'System', title: 'Your browser / OS spellchecker' },
+  { value: 'custom' as const, label: 'Custom', title: "DocuShark's dictionary + Add to dictionary" },
   { value: 'off' as const, label: 'Off', title: 'No spellchecking' },
 ];
 
@@ -331,8 +332,10 @@ export function AppearanceSettings() {
           value={spellcheck}
           onValueChange={(v: SpellcheckMode) => setSpellcheckMode(v)}
           options={SPELLCHECK_OPTIONS}
-          hint="Custom uses DocuShark's dictionary and “Add to dictionary”; System uses your browser or OS checker. Only one runs at a time."
+          hint="System uses your browser's or computer's checker; on a computer, Shift+right-click a word for its suggestions. Custom uses DocuShark's dictionary and “Add to dictionary”. Only one runs at a time."
         />
+
+        {spellcheck === 'custom' && <SpellingDictionaryTile />}
       </TileGroup>
 
       {/* ---------------------------------------------------------------- */}

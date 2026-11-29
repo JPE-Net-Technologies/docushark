@@ -12,9 +12,8 @@
 
 import type { Editor } from '@tiptap/core';
 import type { EditorState } from '@tiptap/pm/state';
-import { SpellcheckService } from '../services/SpellcheckService';
 import { SPELLCHECK_PLUGIN_KEY, rebuildSpellcheck } from '../tiptap/SpellcheckExtension';
-import { useRichTextStore } from '../store/richTextStore';
+import { useSpellingDictionaryStore } from '../store/spellingDictionaryStore';
 
 /** A misspelled word and its document range. */
 export interface Misspelling {
@@ -50,15 +49,15 @@ export function replaceMisspelling(
   rebuildSpellcheck(editor.view);
 }
 
-/** Accept a word, for this session and in the document's dictionary. */
+/**
+ * Accept a word in every document: it joins your dictionary (DSK-92), which
+ * Settings lists. The store's change reaches the checker at once, so the
+ * re-check below already sees the word.
+ */
 export function addToDictionary(editor: Editor, word: string): void {
-  // Same fail-closed rule: the dictionary is document metadata a viewer has
-  // no business writing.
+  // Same fail-closed rule: neither surface offers this to a viewer, who sees
+  // no underlines.
   if (!editor.isEditable) return;
-  SpellcheckService.addToSession(word);
-  // Persist via the structural metadata method — never round-trip through
-  // loadContent to append a word (that abused the prose content-write path
-  // and once dropped the dictionary; JP-198).
-  useRichTextStore.getState().addDictionaryWord(word);
+  useSpellingDictionaryStore.getState().addWord(word);
   rebuildSpellcheck(editor.view);
 }

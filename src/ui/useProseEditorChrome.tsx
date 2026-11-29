@@ -16,10 +16,11 @@
  * `overlay` node (the menu and link dialog portals) to render inside it.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/core';
 import { CellSelection } from '@tiptap/pm/tables';
 import { useRichTextStore } from '../store/richTextStore';
+import { useSpellingDictionaryStore } from '../store/spellingDictionaryStore';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 import { rebuildSpellcheck } from '../tiptap/SpellcheckExtension';
 import { SpellcheckService } from '../services/SpellcheckService';
@@ -28,6 +29,7 @@ import { InsertLinkDialog } from './InsertLinkDialog';
 import { useResolveBlobImages } from './useProseBlobImages';
 import { followProseLink, useProseLinkClicks } from './useProseLinkClicks';
 import { readMobileActive } from './layout/useMobileAdaptation';
+import { isMenuKey } from './pages/menuAnchor';
 
 /** Select the image whose node view holds `dom` (a long-press on a phone). */
 function selectImageNode(editor: Editor, dom: Element): void {
@@ -41,8 +43,24 @@ interface ContextMenuState {
   y: number;
   /** The misspelled word that was right-clicked, if any (DSK-213). */
   misspelling?: { word: string; range: { from: number; to: number } };
+  /** System spellcheck and a word was right-clicked (DSK-92). */
+  browserSpelling?: boolean;
   /** The link that was right-clicked, if any: its href and a position inside it. */
   link?: { href: string; pos: number };
+}
+
+/** Whether a point in the viewport lands on a letter of the editor's text. */
+function pointIsOnWord(editor: Editor, x: number, y: number): boolean {
+  try {
+    const hit = editor.view.posAtCoords({ left: x, top: y });
+    if (!hit) return false;
+    const { doc } = editor.state;
+    const around = doc.textBetween(Math.max(0, hit.pos - 1), Math.min(doc.content.size, hit.pos + 1), ' ', ' ');
+    return /\p{L}/u.test(around);
+  } catch {
+    // posAtCoords needs layout, which some environments lack.
+    return false;
+  }
 }
 
 export interface ProseEditorChromeOptions {
@@ -68,6 +86,7 @@ export function useProseEditorChrome(
 ): ProseEditorChrome {
   const { headingAnchors = false } = opts;
   const customDictionary = useRichTextStore((s) => s.content.customDictionary);
+  const userDictionary = useSpellingDictionaryStore((s) => s.words);
   const spellcheckMode = useUIPreferencesStore((s) => s.appearancePrefs.spellcheck);
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState>({
@@ -94,6 +113,19 @@ export function useProseEditorChrome(
     };
   }, [editor]);
 
+  // When Shift+F10 or the Menu key was last pressed in the editor: the
+  // `contextmenu` event that follows is the keyboard's, not a Shift+right-click.
+  const menuKeyAt = useRef(0);
+  useEffect(() => {
+    if (!editor) return;
+    const dom = editor.view.dom;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isMenuKey(e)) menuKeyAt.current = Date.now();
+    };
+    dom.addEventListener('keydown', onKeyDown);
+    return () => dom.removeEventListener('keydown', onKeyDown);
+  }, [editor]);
+
   // Right-click opens the context menu. Over a misspelled word its fixes head
   // the menu, and over a link its actions do (DSK-213; the word's fixes used
   // to open a separate popover). Read-only surfaces get no menu — it leads to
@@ -111,6 +143,13 @@ export function useProseEditorChrome(
   const onContextMenu = useCallback(
     (e: React.MouseEvent) => {
       if (!editor || !editor.isEditable) return;
+      // Shift+right-click opens the browser's own menu (DSK-92). With System
+      // spellcheck it's the only place the browser's suggestions appear.
+      // (Firefox already gives Shift+right-click to its own menu.) Shift+F10
+      // raises this event with Shift held too, but that's the keyboard asking
+      // for this menu: it follows a menu key, or reports no position.
+      const fromKeyboard = Date.now() - menuKeyAt.current < 1000 || (e.clientX === 0 && e.clientY === 0);
+      if (e.shiftKey && !fromKeyboard) return;
       const target = e.target as HTMLElement | null;
       if (readMobileActive()) {
         const image = target?.closest('.resizable-image-container');
@@ -134,28 +173,31 @@ export function useProseEditorChrome(
       if (anchor && editor.view.dom.contains(anchor)) {
         menu.link = { href: anchor.getAttribute('href') ?? '', pos: editor.view.posAtDOM(anchor, 0) };
       }
+      if (spellcheckMode === 'system' && !menu.link && pointIsOnWord(editor, e.clientX, e.clientY)) {
+        menu.browserSpelling = true;
+      }
       setContextMenu(menu);
     },
-    [editor],
+    [editor, spellcheckMode],
   );
 
   const closeContextMenu = useCallback(() => {
     setContextMenu((prev) => ({ ...prev, isOpen: false }));
   }, []);
 
-  // Push the document's custom dictionary into the spellcheck service whenever
-  // it changes, then force a fresh pass so already-typed words update.
+  // Hand the service the open document's own words (the legacy per-document
+  // list, replacing the last document's), and re-check whenever they or your
+  // dictionary change: a word added or removed in Settings, or another editor,
+  // updates the underlines here too (DSK-92).
   useEffect(() => {
     if (!editor) return;
-    if (customDictionary && customDictionary.length > 0) {
-      SpellcheckService.loadCustomWords(customDictionary);
-      // rebuildSpellcheck dispatches a Tiptap transaction; defer past the
-      // effect commit so flushSync doesn't fire inside a lifecycle.
-      queueMicrotask(() => {
-        if (!editor.isDestroyed) rebuildSpellcheck(editor.view);
-      });
-    }
-  }, [editor, customDictionary]);
+    SpellcheckService.setDocumentWords(customDictionary ?? []);
+    // rebuildSpellcheck dispatches a Tiptap transaction; defer past the
+    // effect commit so flushSync doesn't fire inside a lifecycle.
+    queueMicrotask(() => {
+      if (!editor.isDestroyed) rebuildSpellcheck(editor.view);
+    });
+  }, [editor, customDictionary, userDictionary]);
 
   // Spellcheck mode (custom / system / off) × editability. Toggle the
   // contenteditable's NATIVE browser spellcheck — only `system` on an EDITABLE
@@ -222,6 +264,7 @@ export function useProseEditorChrome(
           onClose={closeContextMenu}
           editor={editor}
           misspelling={contextMenu.misspelling}
+          browserSpelling={contextMenu.browserSpelling}
           link={contextMenu.link}
           onEditLink={() => setLinkDialogOpen(true)}
           onOpenLink={(href) => followProseLink(href, { headingAnchors })}

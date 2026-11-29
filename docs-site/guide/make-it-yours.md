@@ -38,7 +38,9 @@ The layout applies to the whole app, not one document, and changes you make to o
 - **Caret:** a thin **Bar** or a **Block**; **Smooth writing** glides it between positions as you type; and its colour.
 - **Rounded tables:** off gives square, grid-style tables.
 - **Formatting on selection:** the small bar beside selected text.
-- **Spellcheck:** **Custom** (DocuShark's dictionary, with **Add to dictionary**), **System** (your browser's or computer's) or **Off**.
+- **Spellcheck:** **System** (your browser's or computer's checker, the web app's default), **Custom** (DocuShark's own dictionary, the desktop app's default) or **Off**.
+  - With **System**, the browser underlines misspellings; on a computer, Shift+right-click a word for its suggestions.
+  - With **Custom**, right-click an underlined word for suggestions and **Add to dictionary**. The words you add count in every document on this device. **Your dictionary**, which appears with the Custom setting, lists them: add a word there, or remove one with its **×**.
 
 **Interface:**
 
@@ -90,7 +92,7 @@ DocuShark has an early, experimental layout for phones. It's good for quick edit
 
 - **Your library** fits a phone held upright or sideways, whether or not this layout is on; sideways, its header is a single row. Each document's **⋯** is always showing, with the actions a mouse finds on the row (**Move to Cloud**, **Move to personal**, **Move to Trash**). To pick several documents, choose **Select** from one document's menu, then tap the others. Your collections, Trash and storage are in the menu at the top left.
 - **The top bar** is icons only: **Documents**, the document's name, **Write** and **Canvas**, **Share** and **Tools**. **Share** offers what it does on a computer, and says why when something isn't available yet. **Tools** also holds the layout, **Settings**, these docs and the command palette. **Settings** shows its sections as a row of tabs.
-- **Writing:** a bar above the keyboard has **Undo** and **Redo**, the text style, bold, italic, underline and strikethrough, lists (with **Indent** and **Outdent**) and **Link**; swipe it sideways for more, and **Format** at its end opens everything else, table tools included. Type `/` for the insert menu. On a misspelled word, the bar offers corrections; on an image, **Replace image…** and **Remove image**.
+- **Writing:** a bar above the keyboard has **Undo** and **Redo**, the text style, bold, italic, underline and strikethrough, lists (with **Indent** and **Outdent**) and **Link**; swipe it sideways for more, and **Format** at its end opens everything else, table tools included. Type `/` for the insert menu. With the **Custom** spellcheck, the bar offers corrections on a misspelled word (with **System**, your phone suggests them as it does elsewhere); on an image, the bar has **Replace image…** and **Remove image**.
 - **Diagrams:** tap a shape to select it and drag it to move it. **Properties** rises over the lower part of the screen with the shape still in view, and follows as you tap other shapes; **Done** puts it away.
 - Menus open as sheets from the bottom of the screen; tap outside one, or swipe it down, to close it.
 

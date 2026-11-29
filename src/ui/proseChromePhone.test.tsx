@@ -21,8 +21,7 @@ vi.mock('../services/SpellcheckService', () => ({
     isReady: () => true,
     isMisspelled: (w: string) => w.toLowerCase() === 'mispeled',
     suggest: () => ['misspelled'],
-    addToSession: vi.fn(),
-    loadCustomWords: vi.fn(),
+    setDocumentWords: vi.fn(),
   },
 }));
 
