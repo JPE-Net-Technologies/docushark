@@ -15,7 +15,9 @@
   border-radius: 8px;
   box-shadow: var(--shadow-xl);
   width: min(420px, 92vw);
-  max-height: 80vh;
+  /* The last term keeps it on screen when the overlay is pinned above an
+     on-screen keyboard; the body scrolls instead. */
+  max-height: min(80vh, calc(100% - 16px));
   display: flex;
   flex-direction: column;
 }
@@ -113,9 +115,18 @@
   color: var(--text-secondary);
   font-size: 0.85rem;
 }
-/* A finger needs a taller row. */
+/* A finger needs a taller row and a bigger close button, and the filter goes
+   to 16px so iOS doesn't zoom into it when it takes focus. */
 @media (pointer: coarse) {
   .group-picker-item {
     min-height: 44px;
+  }
+  .group-picker-close {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .group-picker-filter {
+    min-height: 44px;
+    font-size: 16px;
   }
 }

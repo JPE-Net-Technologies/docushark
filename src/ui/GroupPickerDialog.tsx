@@ -14,6 +14,7 @@ import { useDocumentStore } from '../store/documentStore';
 import type { GroupShape } from '../shapes/Shape';
 import { availableGroups, groupDisplayName, matchGroups } from './embeddedGroups';
 import { useBackdropDismiss } from './components/useBackdropDismiss';
+import { useVisualViewportBox } from './mobile/useVisualViewportBox';
 import './GroupPickerDialog.css';
 
 export interface GroupPickerDialogProps {
@@ -28,6 +29,7 @@ export function GroupPickerDialog({ editor, onClose }: GroupPickerDialogProps) {
   const [query, setQuery] = useState('');
   const shown = useMemo(() => matchGroups(groups, query), [groups, query]);
   const backdrop = useBackdropDismiss(onClose);
+  const viewportBox = useVisualViewportBox();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -46,7 +48,8 @@ export function GroupPickerDialog({ editor, onClose }: GroupPickerDialogProps) {
   };
 
   return createPortal(
-    <div className="group-picker-overlay" {...backdrop}>
+    // Pinned to the visible part of the screen while a keyboard is up.
+    <div className="group-picker-overlay" style={viewportBox} {...backdrop}>
       <div className="group-picker" role="dialog" aria-label="Insert a diagram group">
         <header className="group-picker-header">
           <h3>

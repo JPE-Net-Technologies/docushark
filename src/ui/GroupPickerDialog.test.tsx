@@ -3,12 +3,13 @@
  * touch screen can: the right-click menu's Insert Group needs a right-click.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { GroupPickerDialog } from './GroupPickerDialog';
 import { INSERT_COMMANDS, SLASH_COMMANDS, registerSlashUiHandler } from '../tiptap/slashCommands';
 import { useDocumentStore } from '../store/documentStore';
 import type { Shape } from '../shapes/Shape';
+import { installFakeVisualViewport, removeFakeVisualViewport } from '../test/fakeVisualViewport';
 
 const group = (id: string, extra: Record<string, unknown> = {}) =>
   ({ id, type: 'group', x: 0, y: 0, rotation: 0, opacity: 1, locked: false, visible: true, childIds: ['a', 'b'], ...extra }) as unknown as Shape;
@@ -40,7 +41,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  removeFakeVisualViewport();
+});
 
 describe('the diagram group picker', () => {
   it('lists the diagram’s groups by name, searches them, and inserts the one chosen', () => {
@@ -73,6 +77,20 @@ describe('the diagram group picker', () => {
     fireEvent.pointerDown(backdrop);
     fireEvent.click(backdrop);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('sits in what an on-screen keyboard leaves visible, and fills the screen again after', () => {
+    const vv = installFakeVisualViewport();
+    render(<GroupPickerDialog editor={fakeEditor().editor} onClose={() => {}} />);
+    const overlay = document.querySelector('.group-picker-overlay') as HTMLElement;
+    expect(overlay.style.height).toBe('');
+
+    act(() => vv.update({ height: window.innerHeight - 300 }));
+    expect(overlay.style.top).toBe('0px');
+    expect(overlay.style.height).toBe(`${window.innerHeight - 300}px`);
+
+    act(() => vv.update({ height: window.innerHeight }));
+    expect(overlay.style.height).toBe('');
   });
 });
 

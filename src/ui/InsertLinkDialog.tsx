@@ -14,6 +14,7 @@ import {
 import { mintBlockId } from '../tiptap/BlockIdExtension';
 import { usePendingDeleteIds } from '../store/pendingPageDeleteStore';
 import { pageLabel } from './pages/pageLabel';
+import { useVisualViewportBox } from './mobile/useVisualViewportBox';
 import './InsertLinkDialog.css';
 
 /**
@@ -83,6 +84,7 @@ function parseHeadings(pageId: string, storedName: string, html: string): Headin
 export function InsertLinkDialog({ editor, onClose }: InsertLinkDialogProps) {
   const { pages, pageOrder, activePageId } = useRichTextPagesStore();
   const pendingDeletes = usePendingDeleteIds();
+  const viewportBox = useVisualViewportBox();
 
   const initial = useMemo(() => {
     const { from, to, empty } = editor.state.selection;
@@ -279,7 +281,8 @@ export function InsertLinkDialog({ editor, onClose }: InsertLinkDialogProps) {
   const isEditing = !!initial.existingHref;
 
   return createPortal(
-    <div className="link-dialog-overlay" onMouseDown={onClose}>
+    // Pinned to the visible part of the screen while a keyboard is up (DSK-206).
+    <div className="link-dialog-overlay" style={viewportBox} onMouseDown={onClose}>
       <div
         className="link-dialog"
         role="dialog"
