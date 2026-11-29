@@ -1,63 +1,66 @@
 /**
- * Keyboard page navigation (JP-357).
+ * Keyboard page navigation (JP-357, DSK-263).
  *
- * Steps the active page of whichever surface currently has focus: the prose
- * editor's pages when the Tiptap editable owns focus, otherwise the canvas
- * pages. Bound to Ctrl+PageUp/PageDown and Ctrl+Tab/Ctrl+Shift+Tab in the
- * command registry, and surfaced as "Next/Previous page" palette commands — the
- * web-reliable path, since those keys are browser-reserved in the PWA and only
- * reach us in the Tauri desktop webview.
+ * Steps through every page in print order, the writing pages and then the
+ * diagrams, as the page strip shows them, from the current page (the one on
+ * the view last worked in), and opens the next one in the view it needs. It
+ * stops at both ends.
+ *
+ * Bound to Alt+PageDown and Alt+PageUp, which browsers leave alone, and to
+ * Ctrl+PageDown and Ctrl+Tab, which only reach the desktop app (a browser keeps
+ * them for its own tabs). "Next page" and "Previous page" are in the palette
+ * too.
  */
 
 import { usePageStore } from '../store/pageStore';
 import { useRichTextPagesStore } from '../store/richTextPagesStore';
-import { useHistoryStore } from '../store/historyStore';
 import { isPageDeletePending } from '../store/pendingPageDeleteStore';
+import { isActiveDocReadOnly } from '../store/documentRegistry';
+import { openPage } from '../ui/pages/openPage';
+import { readCurrentPage } from '../ui/pages/pagesOnScreen';
+import { buildPageSequence, indexInSequence, type PageRef } from '../ui/pages/pageSequence';
+import { renamePageFromAnywhere } from '../ui/pages/renamePage';
 
-/** The order without pages waiting out a delete's Undo, which are gone from view (DSK-260). */
-function shown(order: readonly string[]): string[] {
-  return order.filter((id) => !isPageDeletePending(id));
+/** Every page with a record, in print order, without those waiting out a delete's Undo (DSK-260). */
+function pagesInOrder(): PageRef[] {
+  const prose = useRichTextPagesStore.getState();
+  const canvas = usePageStore.getState();
+  const pending = new Set([...prose.pageOrder, ...canvas.pageOrder].filter(isPageDeletePending));
+  return buildPageSequence(prose.pageOrder, canvas.pageOrder, pending).filter((page) =>
+    page.kind === 'prose' ? prose.pages[page.id] !== undefined : canvas.pages[page.id] !== undefined,
+  );
 }
 
-/** True when the Tiptap prose editor (its `.ProseMirror` editable) owns focus. */
-function defaultIsProseFocused(): boolean {
+/** Open the page one step from the current one. */
+export function navigateActivePage(dir: 'next' | 'prev'): void {
+  const sequence = pagesInOrder();
+  const at = indexInSequence(sequence, readCurrentPage());
+  if (at === -1) return;
+  const target = sequence[at + (dir === 'next' ? 1 : -1)];
+  if (target) openPage(target.kind, target.id);
+}
+
+/** True while a text field has focus, where F2 is the field's own. */
+function inTextField(): boolean {
   const el = typeof document !== 'undefined' ? document.activeElement : null;
-  return !!el && !!(el as Element).closest?.('.ProseMirror');
+  const tag = el?.tagName.toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select';
 }
 
-/** The page id one step away, or null when there's nothing to move to. */
-function neighbor(order: readonly string[], activeId: string | null, step: number): string | null {
-  if (order.length < 2 || !activeId) return null;
-  const idx = order.indexOf(activeId);
-  if (idx === -1) return null;
-  const next = idx + step;
-  if (next < 0 || next >= order.length) return null;
-  return order[next] ?? null;
+/** Whether F2 can rename the current page: the document is editable, and a mirrored page takes its source's name. */
+export function canRenameCurrentPage(): boolean {
+  if (inTextField() || isActiveDocReadOnly()) return false;
+  const page = readCurrentPage();
+  if (!page) return false;
+  if (page.kind === 'prose') {
+    const record = useRichTextPagesStore.getState().pages[page.id];
+    return record !== undefined && !record.mirror;
+  }
+  return usePageStore.getState().pages[page.id] !== undefined;
 }
 
-/**
- * Move the focused surface's active page by one step. Clamps at both ends (no
- * wrap) and no-ops when there are fewer than two pages. `isProseFocused` is
- * injectable for testing.
- */
-export function navigateActivePage(
-  dir: 'next' | 'prev',
-  isProseFocused: () => boolean = defaultIsProseFocused,
-): void {
-  const step = dir === 'next' ? 1 : -1;
-
-  if (isProseFocused()) {
-    const { pageOrder, activePageId, setActivePage } = useRichTextPagesStore.getState();
-    const target = neighbor(shown(pageOrder), activePageId, step);
-    if (target) setActivePage(target);
-    return;
-  }
-
-  const { pageOrder, activePageId, setActivePage } = usePageStore.getState();
-  const target = neighbor(shown(pageOrder), activePageId, step);
-  if (target) {
-    setActivePage(target);
-    // Mirror the tab-click path (InlinePageTabs) so history tracks the switch.
-    useHistoryStore.getState().setActivePage(target);
-  }
+/** Rename the current page (F2): on its tab where the strip draws it, else in a dialog. */
+export function renameCurrentPage(): void {
+  const page = readCurrentPage();
+  if (page) renamePageFromAnywhere(page);
 }

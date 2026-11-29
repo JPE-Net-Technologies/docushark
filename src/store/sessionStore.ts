@@ -192,6 +192,18 @@ export interface SessionState {
    * screen — see `resolveActiveSurface` in ui/layout/modes.ts.
    */
   lastSurface: EditingSurface | null;
+  /**
+   * The writing view fills the window (DSK-263). App-level and ephemeral. The
+   * top bar, the document panel's header and the page commands all reach it,
+   * so it lives here rather than in App's state.
+   */
+  editorFullscreen: boolean;
+  /**
+   * The Pages sidebar showing over the page, on a window too narrow to dock it
+   * (DSK-263). Transient: it closes once a page is picked. Whether someone
+   * prefers the sidebar to the strip is the layout's `navigator` visibility.
+   */
+  pagesOverlayOpen: boolean;
 }
 
 /**
@@ -273,6 +285,10 @@ export interface SessionActions {
   cycleRelaxedFocus: () => void;
   /** Record the editing surface last focused or pointed at. */
   setLastSurface: (surface: EditingSurface) => void;
+  /** Enter or leave the writing view's full screen. */
+  setEditorFullscreen: (on: boolean) => void;
+  /** Open or close the Pages sidebar over the page (narrow windows). */
+  setPagesOverlayOpen: (open: boolean) => void;
 
   // Page Camera
   /** Save current camera state for a page */
@@ -337,6 +353,8 @@ const initialState: SessionState = {
   editingGroupId: null,
   relaxedFocus: 'write',
   lastSurface: null,
+  editorFullscreen: false,
+  pagesOverlayOpen: false,
 };
 
 /**
@@ -577,6 +595,14 @@ export const useSessionStore = create<SessionState & SessionActions>()((set, get
 
   setLastSurface: (surface: EditingSurface) => {
     if (get().lastSurface !== surface) set({ lastSurface: surface });
+  },
+
+  setEditorFullscreen: (on: boolean) => {
+    if (get().editorFullscreen !== on) set({ editorFullscreen: on });
+  },
+
+  setPagesOverlayOpen: (open: boolean) => {
+    if (get().pagesOverlayOpen !== open) set({ pagesOverlayOpen: open });
   },
 
 

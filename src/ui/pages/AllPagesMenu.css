@@ -1,0 +1,111 @@
+/**
+ * All pages (DSK-263): the search field and the list, inside a Popover.
+ */
+
+.all-pages {
+  display: flex;
+  flex-direction: column;
+  width: min(320px, calc(100vw - 32px));
+  max-height: min(420px, calc(100vh - 120px));
+  padding: var(--space-1-5);
+}
+
+.all-pages-search {
+  flex: none;
+  width: 100%;
+  height: 30px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: var(--font-size-md);
+}
+
+.all-pages-search:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -1px;
+}
+
+.all-pages-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: var(--space-1-5);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.all-pages-head {
+  padding: var(--space-1-5) var(--space-2) var(--space-0-5);
+  color: var(--text-muted);
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.all-pages-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 30px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: var(--font-size-md);
+  cursor: pointer;
+}
+
+.all-pages-row.is-active {
+  background: var(--bg-hover);
+}
+
+/* The pages shown in the strip's lit tabs. */
+.all-pages-row.is-lit {
+  color: var(--color-primary, var(--text-primary));
+  font-weight: var(--font-weight-medium);
+}
+
+.all-pages-icon {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.all-pages-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 0 4px;
+  border-radius: var(--radius-full);
+}
+
+.all-pages-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.all-pages-kind {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--font-size-xs, 0.75rem);
+}
+
+.all-pages-empty {
+  margin: 0;
+  padding: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--font-size-md);
+}
+
+/* Touch: rows a finger can hit (DSK-260). */
+@media (hover: none) {
+  .all-pages-row {
+    min-height: 44px;
+  }
+}

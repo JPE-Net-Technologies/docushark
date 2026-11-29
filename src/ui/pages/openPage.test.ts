@@ -70,3 +70,46 @@ describe('openPage', () => {
     useUIPreferencesStore.getState().setDefaultLayout('relaxed');
   });
 });
+
+describe('openPage in every layout (DSK-263)', () => {
+  const prefs = () => useUIPreferencesStore.getState();
+  const documentShown = (mode: 'designer' | 'technician' | 'power') =>
+    prefs().layout.modeOverrides[mode]?.document?.visible;
+
+  it('opens the document panel for a writing page in Designer, where it starts hidden', () => {
+    prefs().setDefaultLayout('designer');
+    openPage('prose', 'w2');
+    expect(useRichTextPagesStore.getState().activePageId).toBe('w2');
+    expect(documentShown('designer')).toBe(true);
+  });
+
+  it('brings back a hidden document panel in Technician and Power', () => {
+    for (const mode of ['technician', 'power'] as const) {
+      prefs().setDefaultLayout(mode);
+      prefs().setPanelVisibleFor(mode, 'document', false);
+      openPage('prose', 'w1');
+      expect(documentShown(mode)).toBe(true);
+    }
+  });
+
+  it('leaves the layouts alone for a diagram, which their canvas always shows', () => {
+    prefs().setDefaultLayout('designer');
+    const before = JSON.stringify(prefs().layout.modeOverrides.designer);
+    openPage('canvas', diagram);
+    expect(usePageStore.getState().activePageId).toBe(diagram);
+    expect(JSON.stringify(prefs().layout.modeOverrides.designer)).toBe(before);
+  });
+
+  it('makes the page’s view the one last worked in, leaves full screen for a diagram, and closes the sidebar over the page', () => {
+    useSessionStore.setState({ editorFullscreen: true, pagesOverlayOpen: true });
+    openPage('canvas', diagram);
+    expect(useSessionStore.getState()).toMatchObject({
+      lastSurface: 'canvas',
+      editorFullscreen: false,
+      pagesOverlayOpen: false,
+    });
+    useSessionStore.setState({ editorFullscreen: true });
+    openPage('prose', 'w1');
+    expect(useSessionStore.getState()).toMatchObject({ lastSurface: 'prose', editorFullscreen: true });
+  });
+});

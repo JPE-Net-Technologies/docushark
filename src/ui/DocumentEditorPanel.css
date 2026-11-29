@@ -38,52 +38,28 @@
   overflow: hidden;
 }
 
-/* Tab-row trailing controls: full-screen button + overflow menu group. */
-.document-editor-panel-trailing {
+/* The slim header (DSK-263): the page's name, full screen and Hide editor, where
+ * the panel is a sidebar and in full screen. */
+.document-editor-panel-header {
+  flex: none;
   display: flex;
   align-items: center;
   gap: var(--space-0-5);
+  min-height: 30px;
+  padding: var(--space-0-5) var(--space-1) var(--space-0-5) var(--space-3);
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-secondary);
 }
 
-/* Header action buttons group (anchors the overflow menu) */
-.document-editor-panel-actions {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: var(--space-0-5);
-}
-
-/* Overflow ("⋮") dropdown menu */
-.document-editor-panel-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: 30;
-  min-width: 168px;
-  padding: var(--space-1);
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-primary);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-md);
-}
-
-.document-editor-panel-menu button {
-  display: block;
-  width: 100%;
-  padding: 7px 10px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-primary);
-  font-size: var(--font-size-md);
-  text-align: left;
-  cursor: pointer;
-}
-
-.document-editor-panel-menu button:hover {
-  background: var(--bg-hover);
+.document-editor-panel-header-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* The reading measure — the one knob. `[data-reading-width]` is set from the

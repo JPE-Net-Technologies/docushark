@@ -1,5 +1,9 @@
 /**
- * NavigatorPanel (JP-475) — the per-document hub: composition + sources.
+ * NavigatorPanel (JP-475), shown as **Pages** (DSK-263) — the sidebar view of
+ * the document's pages, the same pages the page strip shows, with the full
+ * tree. Turned on per layout (it replaces the strip where the window docks
+ * it, and opens over the page where it doesn't; see `pagesPlacement`), and
+ * the phone's Pages sheet (`variant="sheet"`).
  *
  * Two sections, matching how export actually works (prose and canvas are two
  * independent `pageOrder` sequences in the PDF pipeline):
@@ -40,8 +44,7 @@ import {
   ChevronRight,
   GripVertical,
   MoreHorizontal,
-  PanelLeftClose,
-  PanelRightClose,
+  PanelTop,
   Plus,
   RefreshCw,
   Search,
@@ -60,12 +63,15 @@ import {
 } from '../services/pageFamilies';
 import { refreshMirrorPage } from '../services/mirrorPageService';
 import { canDeletePage, canDeletePages, requestPageDelete, usePendingDeleteIds } from '../store/pendingPageDeleteStore';
-import { IngestSubpagesDialog } from './integrations/IngestSubpagesDialog';
+import { openIngestSubpages } from '../services/integrationActions';
 import { ProviderIcon } from './integrations/ProviderIcon';
 import { ReorderableList, type ReorderHandleProps } from './properties/ReorderableList';
 import { DropdownMenu, menuAction, type DropdownMenuEntry } from './components/DropdownMenu';
 import { promptDialog } from './confirm/confirmStore';
-import { useActivePanelState, useLayoutActions } from './layout/useLayout';
+import { useLayoutActions } from './layout/useLayout';
+import { useSessionStore } from '../store/sessionStore';
+import { addPageEntries } from './pages/addPageEntries';
+import { useLitPages } from './pages/pagesOnScreen';
 import { useActiveDocReadOnly } from '../store/documentRegistry';
 import { addPage } from './pages/addPage';
 import { openPage } from './pages/openPage';
@@ -100,12 +106,13 @@ type RowKind = PageKind;
 
 export interface NavigatorPanelProps {
   /**
-   * `panel` (default): the docked or flyout Navigator. `sheet`: the phone's
-   * Pages sheet (DSK-261), which adds a search, "+ Page", and opens a page in
-   * the view it needs, then closes.
+   * `panel` (default): the Pages sidebar, docked, flying out, or over the
+   * page; it has a header with "+ Page" and Show as tabs. `sheet`: the
+   * phone's Pages sheet (DSK-261), which adds a search and a "+ Page" footer,
+   * and closes once a page is chosen.
    */
   variant?: 'panel' | 'sheet';
-  /** Sheet: a page was chosen, so the sheet can close. */
+  /** A page was chosen, so a sheet can close. */
   onPick?: () => void;
 }
 
@@ -117,13 +124,13 @@ interface RowMenuTarget {
 }
 
 export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProps = {}) {
-  const { pages, pageOrder, activePageId, setActivePage, movePages, renamePage, setPageColor } = useRichTextPagesStore();
+  const { pages, pageOrder, activePageId, movePages, renamePage, setPageColor } = useRichTextPagesStore();
   const readOnly = useActiveDocReadOnly();
   const asSheet = variant === 'sheet';
   const canvasPages = usePageStore((s) => s.pages);
   const canvasOrder = usePageStore((s) => s.pageOrder);
-  const canvasActiveId = usePageStore((s) => s.activePageId);
-  const setCanvasActive = usePageStore((s) => s.setActivePage);
+  // A row is lit while its page is on screen, as its tab is (DSK-263).
+  const lit = useLitPages();
   const reorderCanvas = usePageStore((s) => s.reorderPages);
   const renameCanvasPage = usePageStore((s) => s.renamePage);
   const duplicateCanvasPage = usePageStore((s) => s.duplicatePage);
@@ -144,10 +151,8 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
     [canvasPages],
   );
 
-  const navigatorState = useActivePanelState('navigator');
   const { setPanelVisible } = useLayoutActions();
 
-  const [ingestPageId, setIngestPageId] = useState<string | null>(null);
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set<string>());
   const [rowMenu, setRowMenu] = useState<RowMenuTarget | null>(null);
@@ -289,7 +294,7 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
    *  builder the tab strip uses (DSK-260). */
   const mirrorMenuEntries = (pageId: string): DropdownMenuEntry[] => {
     const m = pages[pageId]?.mirror;
-    return m ? mirrorPageMenuEntries(pageId, m, () => setIngestPageId(pageId)) : [];
+    return m ? mirrorPageMenuEntries(pageId, m, () => openIngestSubpages(pageId)) : [];
   };
 
   /** Rename from what the row shows; unchanged text leaves a default name as it is. */
@@ -299,14 +304,11 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
       if (value && value !== shown) apply(value);
     });
 
-  /** Choosing a page: in the sheet it opens in the view it needs and the sheet
-   *  closes (DSK-261); in the panel it opens as before. */
+  /** Choosing a page opens it in the view it needs (DSK-261, DSK-263); a sheet
+   *  then closes, and so does the sidebar over the page. */
   const open = (kind: RowKind, pageId: string) => {
-    if (asSheet) {
-      openPage(kind, pageId);
-      onPick?.();
-    } else if (kind === 'prose') setActivePage(pageId);
-    else setCanvasActive(pageId);
+    openPage(kind, pageId);
+    onPick?.();
   };
 
   /** Reorder diagrams. reorderPages replaces the whole order, so build it from
@@ -440,7 +442,7 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
     return (
       <div
         key={pageId}
-        className={`navigator-row ${activePageId === pageId ? 'active' : ''}`}
+        className={`navigator-row ${lit.prose === pageId ? 'active' : ''}`}
         onContextMenu={(e) => openRowMenu('prose', pageId, e)}
       >
         {guides(chain)}
@@ -501,8 +503,6 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
     );
   };
 
-  const dockedRight = navigatorState.dock === 'right';
-
   /** A row's drag handle; a view-only document gets none. */
   const dragHandle = (handleProps: ReorderHandleProps) =>
     readOnly ? (
@@ -528,11 +528,46 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
     open(kind, addPage(kind));
   };
 
+  /** Back to the strip: the sidebar is turned off for this layout, and one over the page closes. */
+  const showAsTabs = () => {
+    setPanelVisible('navigator', false);
+    useSessionStore.getState().setPagesOverlayOpen(false);
+  };
+
   return (
     <div
       className={`navigator-panel${asSheet ? ' navigator-panel--sheet' : ''}`}
-      aria-label={asSheet ? undefined : 'Navigator'}
+      aria-label={asSheet ? undefined : 'Pages'}
     >
+      {!asSheet && (
+        <div className="navigator-panel-head">
+          <h2>Pages</h2>
+          {!readOnly && (
+            <DropdownMenu
+              trigger={
+                <>
+                  <Icon icon={Plus} size={14} />
+                  <span>Page</span>
+                </>
+              }
+              triggerTitle="Add a page"
+              triggerClassName="navigator-head-btn navigator-add-page"
+              sheetTitle="Add a page"
+              entries={addPageEntries()}
+            />
+          )}
+          <button
+            type="button"
+            className="navigator-collapse-btn"
+            onClick={showAsTabs}
+            title="Show as tabs: the pages in the strip under the top bar"
+            aria-label="Show as tabs"
+          >
+            <Icon icon={PanelTop} size={14} />
+          </button>
+        </div>
+      )}
+
       {asSheet && (
         <label className="navigator-search">
           <Icon icon={Search} size={14} />
@@ -555,7 +590,7 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
           {matches.map((m) => (
             <div
               key={`${m.kind}-${m.id}`}
-              className={`navigator-row ${(m.kind === 'prose' ? activePageId : canvasActiveId) === m.id ? 'active' : ''}`}
+              className={`navigator-row ${(m.kind === 'prose' ? lit.prose : lit.canvas) === m.id ? 'active' : ''}`}
             >
               <button
                 type="button"
@@ -598,17 +633,6 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
                   Match structure
                 </button>
               )}
-              {!asSheet && (
-                <button
-                  type="button"
-                  className="navigator-collapse-btn"
-                  onClick={() => setPanelVisible('navigator', false)}
-                  title="Hide the Navigator — reopen it from the layout menu in the toolbar"
-                  aria-label="Hide Navigator panel"
-                >
-                  <Icon icon={dockedRight ? PanelRightClose : PanelLeftClose} size={14} />
-                </button>
-              )}
             </div>
           </div>
 
@@ -642,7 +666,7 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
               <div className="navigator-block-inner">
                 {dragHandle(handleProps)}
                 <div
-                  className={`navigator-row ${canvasActiveId === id ? 'active' : ''}`}
+                  className={`navigator-row ${lit.canvas === id ? 'active' : ''}`}
                   onContextMenu={(e) => openRowMenu('canvas', id, e)}
                 >
                   <span className="navigator-twisty-spacer" style={{ width: INDENT_PX }} aria-hidden="true" />
@@ -710,7 +734,6 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
         />
       )}
 
-      {ingestPageId && <IngestSubpagesDialog pageId={ingestPageId} onClose={() => setIngestPageId(null)} />}
     </div>
   );
 }

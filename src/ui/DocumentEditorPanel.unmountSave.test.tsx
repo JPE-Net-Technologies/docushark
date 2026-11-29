@@ -23,7 +23,6 @@ vi.mock('./CollaborativeProseEditor', () => ({ CollaborativeProseEditor: () => n
 vi.mock('./DocumentEditorToolbar', () => ({ DocumentEditorToolbar: () => null }));
 vi.mock('./mobile/MobileProseToolbar', () => ({ MobileProseToolbar: () => null }));
 vi.mock('./ProseSelectionBubble', () => ({ ProseSelectionBubble: () => null }));
-vi.mock('./RichTextTabBar', () => ({ RichTextTabBar: () => null }));
 
 import { DocumentEditorPanel } from './DocumentEditorPanel';
 import { usePersistenceStore } from '../store/persistenceStore';

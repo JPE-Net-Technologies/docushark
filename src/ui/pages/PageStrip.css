@@ -1,0 +1,295 @@
+/**
+ * The page strip (DSK-263): one row of page tabs under the top bar. Writing
+ * pages and diagrams share one tab style; a divider sits between them. The
+ * scroll shell is PageTabStrip's (`.page-tab-strip*`).
+ */
+
+.page-strip {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  min-height: 36px;
+  padding: var(--space-1) var(--space-2) 0;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.page-strip > .page-tab-strip {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-self: stretch;
+  align-items: flex-end;
+}
+
+.page-strip .page-tab-strip-scroll {
+  align-items: flex-end;
+  align-self: stretch;
+}
+
+/* The add button and the tools sit centred in the row, not on its floor. */
+.page-strip .page-tab-strip-add,
+.page-strip .page-tab-strip-trailing {
+  align-self: center;
+  margin-bottom: var(--space-1);
+}
+
+/* --- Tabs ------------------------------------------------------------------
+ * They share the width, as a browser's do: each gives way down to a minimum,
+ * and past that the row scrolls (All pages lists them all). A lit tab keeps
+ * its whole name, up to a cap the hover card goes past. */
+
+.page-tab {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 72px;
+  max-width: 100%;
+  padding: var(--space-1-5) var(--space-3);
+  background: var(--bg-tertiary);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--font-size-md);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  text-align: left;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  user-select: none;
+  position: relative;
+}
+
+.page-tab::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--tab-color, transparent);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.page-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.page-tab:hover::before {
+  opacity: 0.5;
+}
+
+.page-tab:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+/* Lit: its page is on screen. Two tabs light up where the text and the canvas both show. */
+.page-tab.active {
+  flex-shrink: 0;
+  background: var(--bg-primary);
+  border-color: var(--border-color);
+  border-bottom-color: var(--bg-primary);
+  color: var(--text-primary);
+  margin-bottom: -1px;
+  padding-bottom: 7px;
+}
+
+.page-tab.active::before {
+  opacity: 1;
+}
+
+.page-tab-name {
+  min-width: 0;
+  max-width: 16ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.page-tab.active .page-tab-name {
+  max-width: 32ch;
+}
+
+.page-tab.dragging {
+  opacity: 0.5;
+}
+
+/* Where a dragged tab would land: before or after this one (DSK-262). */
+.page-tab.drop-before {
+  box-shadow: inset 2px 0 0 var(--color-primary);
+}
+
+.page-tab.drop-after {
+  box-shadow: inset -2px 0 0 var(--color-primary);
+}
+
+.page-tab-color {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--tab-color);
+  flex-shrink: 0;
+}
+
+.page-tab-edit-input {
+  width: 120px;
+  min-width: 0;
+  padding: var(--space-0-5) var(--space-1);
+  border: 1px solid var(--color-primary);
+  border-radius: 3px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: var(--font-size-md);
+  outline: none;
+}
+
+/* JP-415: a mirrored page's glyph (the provider's mark). */
+.page-tab-mirror-glyph {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+/* --- Groups (DSK-262) --------------------------------------------------------
+ * A chip with the first page's name, a count and its colour, then the group's
+ * tabs with a line under them. The chip's colours are set inline (the page's
+ * colour, and black or white text by contrast). */
+
+.page-group-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 180px;
+  height: 24px;
+  margin: 0 2px 4px;
+  padding: 0 9px 0 7px;
+  border: none;
+  /* A pixel radius: --radius-full draws an ellipse. */
+  border-radius: 12px;
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  align-self: flex-end;
+}
+
+.page-group-chip:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+.page-group-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.page-group-chip-count {
+  font-weight: 500;
+  opacity: 0.85;
+}
+
+.page-group-chip-twist {
+  flex: none;
+  transition: transform 0.15s ease;
+}
+
+.page-group-chip[aria-expanded='false'] .page-group-chip-twist {
+  transform: rotate(-90deg);
+}
+
+.page-group-chip.drop-before {
+  box-shadow: -3px 0 0 var(--color-primary);
+}
+
+.page-tab.in-group::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--group-color);
+  pointer-events: none;
+}
+
+.page-tab.active.in-group::after {
+  bottom: 1px;
+}
+
+/* Touch: a taller chip beside the 44 px tabs. */
+.page-tab-strip--touch .page-group-chip {
+  height: 30px;
+  margin-bottom: 7px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-group-chip-twist,
+  .page-tab,
+  .page-tab::before {
+    transition: none;
+  }
+}
+
+/* The gap after the last writing tab takes a drop: the page goes last, at top level (DSK-262). */
+.page-tab-end-drop {
+  flex: 0 0 14px;
+  align-self: stretch;
+}
+
+.page-tab-end-drop.drop-before {
+  box-shadow: inset 2px 0 0 var(--color-primary);
+}
+
+/* Writing pages, then diagrams. */
+.page-strip-divider {
+  flex: none;
+  align-self: center;
+  width: 1px;
+  height: 20px;
+  margin: 0 var(--space-2) var(--space-1) var(--space-1);
+  background: var(--border-color);
+}
+
+/* --- Tools at the row's end: All pages and the sidebar button. */
+
+.page-strip-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.page-strip-tool:hover,
+.page-strip-tool[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.page-strip-tool:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+.page-strip .page-tab-strip-trailing {
+  gap: var(--space-0-5);
+  padding-left: var(--space-1);
+}
+
+.page-tab-strip--touch .page-strip-tool {
+  width: 44px;
+  height: 44px;
+}

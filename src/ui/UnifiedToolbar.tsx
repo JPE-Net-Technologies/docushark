@@ -40,6 +40,8 @@ import { useAutoSave } from '../hooks/useAutoSave';
 import { opener } from '../platform/opener';
 import { LayoutSelector } from './layout/LayoutSelector';
 import { RelaxedFocusControl } from './layout/RelaxedFocusControl';
+import { FullScreenToggle } from './layout/FullScreenToggle';
+import { usePageBar } from './mobile/usePageBar';
 import { PaperModeToggle } from './layout/PaperModeToggle';
 import { PhoneShareMenu, ShareMenu } from './share/ShareMenu';
 import { useActiveLayoutMode } from './layout/useLayout';
@@ -291,6 +293,7 @@ export function UnifiedToolbar({
   // On mobile the bar goes icon-only and Tools opens as a sheet, which also holds
   // the documentation: there is no room for a Help button (DSK-222).
   const { mobileActive } = useMobileAdaptation();
+  const pageBar = usePageBar();
 
   // The PDF export dialog lives in this component's local state, so the palette
   // (and any other caller) opens it via an event — mirroring the import bridge.
@@ -375,6 +378,8 @@ export function UnifiedToolbar({
       <div className="unified-toolbar-right">
         <ToolbarGroup label="View" className="unified-toolbar-view">
           {activeLayout === 'relaxed' && <RelaxedFocusControl />}
+          {/* A phone has full screen in its page bar (DSK-261). */}
+          {activeLayout === 'relaxed' && !pageBar && <FullScreenToggle />}
           <PaperModeToggle />
           {/* A phone's bar has no room for the chip: Tools → Layout… opens the
               same choice as a sheet (DSK-276). */}
