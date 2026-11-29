@@ -218,6 +218,18 @@
   color: var(--text-muted);
 }
 
+/* People who have left the workspace (DSK-17): what their grant means, and
+   one button to clear them all. */
+.access-former {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  line-height: var(--line-height-relaxed);
+}
+
 .access-panel__btn {
   display: inline-flex;
   align-items: center;

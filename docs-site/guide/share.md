@@ -41,7 +41,7 @@ Open the access panel with **Share → Share with people…**, or from Documents
 2. Click **Add**. Change or remove anyone's access in the same list.
 3. Click **Save**. Nothing changes until you do, and the button counts your pending changes.
 
-You can share only with people already in your workspace, so [invite them](#invite) first. Someone who has left the workspace is marked **former member**, so you can clear their access.
+You can share only with people already in your workspace, so [invite them](#invite) first. Someone who has left the workspace is marked **former member**: they can no longer open the document. **Remove their access**, below the list of people, clears everyone who has left at once; like any change there, it takes effect when you save.
 
 The panel reads top to bottom in the order access works: the **workspace** (its owners can manage everything), the **collection** (which grants nothing yet), and **this document** (its owner, and anyone it's shared with). Each person is labelled **via workspace** or **shared directly**.
 
