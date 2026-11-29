@@ -6,10 +6,20 @@
  * sharing with people first, then the files you can send. Like the canvas
  * menu, it keeps what can't run now in the list, greyed, and says why under
  * the people items, so sharing is never just missing.
+ *
+ * A phone gets {@link PhoneShareMenu}: the same items and reason, as a bottom
+ * sheet from an icon in the top bar (DSK-276).
  */
 
 import { useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+import {
+  DropdownMenu as SheetMenu,
+  MENU_SEPARATOR,
+  menuAction,
+  menuNote,
+  type DropdownMenuEntry,
+} from '../components/DropdownMenu';
 import { Share2 } from 'lucide-react';
 import { getShareMenuCommands, recordRecent, type Command } from '../../engine/CommandRegistry';
 import { SHARE_BLOCK_REASONS, shareBlock } from '../../services/shareActions';
@@ -77,5 +87,51 @@ export function ShareMenu() {
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
+  );
+}
+
+/**
+ * The phone's Share (DSK-276): an icon in the top bar, opening the same items
+ * as {@link ShareMenu} as a bottom sheet, greyed with the same reason where
+ * they can't run. Availability is read as it opens, as the desktop menu's is.
+ */
+export function PhoneShareMenu() {
+  const [open, setOpen] = useState(false);
+  const commands = open ? getShareMenuCommands() : [];
+  const block = open ? shareBlock() : null;
+  const toEntry = (command: Command): DropdownMenuEntry =>
+    menuAction({
+      id: command.id,
+      label: command.label,
+      icon: command.icon ? <Icon icon={command.icon} size={16} aria-hidden="true" /> : undefined,
+      disabled: !(!command.canExecute || command.canExecute()),
+      onSelect: () => {
+        recordRecent(command.id);
+        command.execute();
+      },
+    });
+  const people = commands.filter((c) => PEOPLE.has(c.id)).map(toEntry);
+  const files = commands.filter((c) => !PEOPLE.has(c.id)).map(toEntry);
+  const entries: DropdownMenuEntry[] = [
+    ...people,
+    ...(block ? [menuNote(SHARE_BLOCK_REASONS[block])] : []),
+    ...(people.length > 0 && files.length > 0 ? [MENU_SEPARATOR] : []),
+    ...files,
+  ];
+
+  return (
+    <SheetMenu
+      trigger={
+        <>
+          <Icon icon={Share2} size={14} aria-hidden="true" />
+          <span>Share</span>
+        </>
+      }
+      triggerTitle="Share this document"
+      triggerClassName="toolbar-menu-chip toolbar-share-btn"
+      sheetTitle="Share"
+      entries={entries}
+      onOpenChange={setOpen}
+    />
   );
 }

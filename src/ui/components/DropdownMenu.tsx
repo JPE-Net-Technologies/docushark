@@ -61,6 +61,7 @@ export type DropdownMenuEntry =
   | { kind: 'action'; action: DropdownMenuAction }
   | { kind: 'separator' }
   | { kind: 'heading'; label: string }
+  | { kind: 'note'; text: string }
   | {
       kind: 'submenu';
       id: string;
@@ -84,6 +85,14 @@ export const MENU_SEPARATOR: DropdownMenuEntry = { kind: 'separator' };
  */
 export function menuHeading(label: string): DropdownMenuEntry {
   return { kind: 'heading', label };
+}
+
+/**
+ * A sentence under the items it explains, such as why they can't run now
+ * (DSK-276: the Share menu's reason). Not focusable: it's text, not a target.
+ */
+export function menuNote(text: string): DropdownMenuEntry {
+  return { kind: 'note', text };
 }
 
 export interface DropdownMenuProps {
@@ -514,6 +523,13 @@ export function DropdownMenu({
           <div key={`head-${i}`} className="dropdown-menu__heading" role="presentation">
             {entry.label}
           </div>
+        );
+      }
+      if (entry.kind === 'note') {
+        return (
+          <p key={`note-${i}`} className="dropdown-menu__note" role="note">
+            {entry.text}
+          </p>
         );
       }
       if (entry.kind === 'action') {

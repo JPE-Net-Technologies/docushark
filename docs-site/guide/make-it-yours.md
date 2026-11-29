@@ -5,7 +5,7 @@ description: Layouts and panels, themes and the rest of Appearance, style profil
 
 # Make it yours
 
-How much is on screen, how DocuShark looks, and how your diagrams are styled are yours to choose. This page covers layouts, appearance, style profiles and the rest of **Settings** (the button at the top right), then DocuShark on a phone. These choices belong to you on this device; they never change a document for anyone else.
+How much is on screen, how DocuShark looks, and how your diagrams are styled are yours to choose. This page covers layouts, appearance, style profiles and the rest of **Settings** (the button at the top right, or in **Tools** on a phone), then DocuShark on a phone. These choices belong to you on this device; they never change a document for anyone else.
 
 ## Layouts {#layouts}
 
@@ -89,7 +89,7 @@ DocuShark has an early, experimental layout for phones and other small touch scr
 **Turn it on** from the prompt that appears the first time you open DocuShark on a small touch screen (**Not now** asks again next time), or with **Settings → Appearance → Mobile preview**. Turning it off there keeps the desktop layout, even on a phone, until you turn it back on. Resizing a desktop browser never triggers it.
 
 - **Your library** fits a narrow screen either way. Each document's **⋯** is always showing, with the actions a mouse finds on the row (**Move to Cloud**, **Move to personal**, **Move to Trash**). To pick several documents, choose **Select** from one document's menu, then tap the others. Your collections, Trash and storage are in the menu at the top left.
-- **The top bar** is icons only: **Documents**, the document's name, **Write** and **Canvas**, the layout, **Tools** and **Settings**. On a phone, **Tools** also holds these docs and the command palette.
+- **The top bar** is icons only: **Documents**, the document's name, **Write** and **Canvas**, **Share** and **Tools**. **Share** offers what it does on a computer, and says why when something isn't available yet. **Tools** also holds the layout, **Settings**, these docs and the command palette. **Settings** shows its sections as a row of tabs.
 - **Writing:** a bar above the keyboard has **Undo** and **Redo**, the text style, bold, italic, underline and strikethrough, lists (with **Indent** and **Outdent**) and **Link**; swipe it sideways for more, and **Format** at its end opens everything else, table tools included. Type `/` for the insert menu. On a misspelled word, the bar offers corrections; on an image, **Replace image…** and **Remove image**.
 - **Diagrams:** tap a shape to select it and drag it to move it. **Properties** rises over the lower part of the screen with the shape still in view, and follows as you tap other shapes; **Done** puts it away.
 - Menus open as sheets from the bottom of the screen; tap outside one, or swipe it down, to close it.

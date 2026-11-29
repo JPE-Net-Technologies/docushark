@@ -1,29 +1,36 @@
 /**
- * Mirror families (JP-475) — pure derivation of the LOGICAL subpage tree from
- * `PageMirrorMeta.parentExternalId`, decoupled from the PHYSICAL page sequence.
+ * Page families (JP-475, DSK-262) — pure derivation of the LOGICAL subpage
+ * tree, decoupled from the PHYSICAL page sequence.
  *
- * The two axes never merge: `pageOrder` stays a flat array (it is the export
- * order); a family is derived by chaining `parentExternalId` → `externalId`
- * among the document's mirror pages of the same provider. An orphan (parent
- * page deleted or detached) is a root. Ingestion inserts contiguously, but the
- * user may scatter a family by dragging — a family's physical *block* is the
- * contiguous descendant run starting at the root, while the logical tree
- * (flyout, Navigator) renders complete regardless of scatter.
+ * A writing page's parent is, in this order:
+ *  1. its `parentId` (DSK-262), when that names another page in the document;
+ *  2. for a mirrored page, the page mirroring its source's parent, found by
+ *     chaining `PageMirrorMeta.parentExternalId` → `externalId` among the
+ *     document's mirror pages of the same provider (JP-475).
+ * A page whose parent is gone (deleted or detached) is a root.
+ *
+ * The two axes never merge: `pageOrder` stays a flat array (it is the print
+ * order). Adding and moving subpages keep a family contiguous, but an older
+ * build could scatter one by dragging, so a family's physical *block* is the
+ * contiguous descendant run starting at its root, while the logical tree (the
+ * Navigator, the Pages sheet) renders complete regardless of scatter.
  *
  * Everything here is pure over `(pages, pageOrder)` snapshots — no store
- * imports, no React — so it unit-tests directly and both the tab bar and the
- * Navigator consume one implementation.
+ * imports, no React — so it unit-tests directly and the tab strip, the
+ * Navigator and the page bar consume one implementation.
  */
 
 import type { PageMirrorMeta } from '../types/PageMirror';
 
 /** The minimal page shape the derivation needs (RichTextPage satisfies it). */
-export interface MirrorFamilyPage {
+export interface FamilyPage {
   id: string;
   mirror?: PageMirrorMeta;
+  /** The page this one is a subpage of (DSK-262). */
+  parentId?: string;
 }
 
-export interface MirrorFamilyIndex {
+export interface PageFamilyIndex {
   /** `(provider, externalId)` → owning pageId, for mirror pages in the doc. */
   byExternal: Map<string, string>;
   /** parent pageId → child pageIds, in `pageOrder` sequence. */
@@ -38,14 +45,16 @@ export function externalKey(provider: string, externalId: string): string {
 }
 
 /**
- * Build the family index for one page-list snapshot. Cycle-defensive: an edge
- * that would close a `parentExternalId` loop is dropped (its child renders as
- * a root) rather than ever looping a traversal.
+ * Build the family index for one page-list snapshot. Only pages in `pageOrder`
+ * take part, as children or as parents. Cycle-defensive: an edge that would
+ * close a loop is dropped (its child renders as a root) rather than ever
+ * looping a traversal.
  */
-export function buildMirrorFamilyIndex(
-  pages: Record<string, MirrorFamilyPage>,
+export function buildPageFamilyIndex(
+  pages: Record<string, FamilyPage>,
   pageOrder: string[],
-): MirrorFamilyIndex {
+): PageFamilyIndex {
+  const listed = new Set(pageOrder.filter((id) => pages[id] !== undefined));
   const byExternal = new Map<string, string>();
   for (const id of pageOrder) {
     const m = pages[id]?.mirror;
@@ -54,7 +63,14 @@ export function buildMirrorFamilyIndex(
 
   const parentOf = new Map<string, string>();
   for (const id of pageOrder) {
-    const m = pages[id]?.mirror;
+    const page = pages[id];
+    if (!page) continue;
+    const explicit = page.parentId;
+    if (explicit !== undefined && explicit !== id && listed.has(explicit)) {
+      parentOf.set(id, explicit);
+      continue;
+    }
+    const m = page.mirror;
     if (!m?.parentExternalId) continue;
     const parentId = byExternal.get(externalKey(m.provider, m.parentExternalId));
     if (parentId !== undefined && parentId !== id) parentOf.set(id, parentId);
@@ -90,7 +106,7 @@ export function buildMirrorFamilyIndex(
 }
 
 /** True when the page has no in-doc parent (top-level in every surface). */
-export function isFamilyRoot(index: MirrorFamilyIndex, pageId: string): boolean {
+export function isFamilyRoot(index: PageFamilyIndex, pageId: string): boolean {
   return !index.parentOf.has(pageId);
 }
 
@@ -105,7 +121,7 @@ export interface FamilyTreeEntry {
  * itself), children in `pageOrder` sequence. Complete regardless of physical
  * scatter.
  */
-export function descendantEntries(index: MirrorFamilyIndex, pageId: string, depth = 1): FamilyTreeEntry[] {
+export function descendantEntries(index: PageFamilyIndex, pageId: string, depth = 1): FamilyTreeEntry[] {
   const out: FamilyTreeEntry[] = [];
   for (const child of index.childrenOf.get(pageId) ?? []) {
     out.push({ pageId: child, depth });
@@ -114,12 +130,24 @@ export function descendantEntries(index: MirrorFamilyIndex, pageId: string, dept
   return out;
 }
 
+/** Whether `pageId` is `ancestorId` itself or one of its logical descendants. */
+export function isSelfOrDescendant(index: PageFamilyIndex, pageId: string, ancestorId: string): boolean {
+  let cur: string | undefined = pageId;
+  const seen = new Set<string>();
+  while (cur !== undefined && !seen.has(cur)) {
+    if (cur === ancestorId) return true;
+    seen.add(cur);
+    cur = index.parentOf.get(cur);
+  }
+  return false;
+}
+
 /**
  * The PHYSICAL block a root drags as one unit: the root plus the contiguous
  * run of its descendants directly following it in `pageOrder`. Descendants the
  * user moved elsewhere stay where the user put them.
  */
-export function familyBlock(index: MirrorFamilyIndex, pageOrder: string[], rootId: string): string[] {
+export function familyBlock(index: PageFamilyIndex, pageOrder: string[], rootId: string): string[] {
   const start = pageOrder.indexOf(rootId);
   if (start === -1) return [];
   const descendants = new Set(descendantEntries(index, rootId).map((e) => e.pageId));
@@ -133,12 +161,12 @@ export function familyBlock(index: MirrorFamilyIndex, pageOrder: string[], rootI
 }
 
 /**
- * Where ingestion inserts a new child of `parentId`: directly after the
- * parent's contiguous block, so out of the box the physical order reads
- * depth-first. Falls back to appending when the parent left the order.
+ * Where a new child of `parentId` goes: directly after the parent's contiguous
+ * block, so out of the box the physical order reads depth-first. Falls back to
+ * appending when the parent left the order.
  */
 export function subtreeInsertionIndex(
-  index: MirrorFamilyIndex,
+  index: PageFamilyIndex,
   pageOrder: string[],
   parentId: string,
 ): number {

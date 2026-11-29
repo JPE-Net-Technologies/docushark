@@ -72,8 +72,13 @@
   opacity: 0.5;
 }
 
-.rich-text-tab.drag-over {
-  border-left: 2px solid var(--color-primary);
+/* Where a dragged tab would land: before or after this one (DSK-262). */
+.rich-text-tab.drop-before {
+  box-shadow: inset 2px 0 0 var(--color-primary);
+}
+
+.rich-text-tab.drop-after {
+  box-shadow: inset -2px 0 0 var(--color-primary);
 }
 
 .rich-text-tab-color {
@@ -103,111 +108,98 @@
 
 /* The add-page (+) button now lives in PageTabStrip (`.page-tab-strip-add`). */
 
-/* Context Menu */
-.rich-text-tab-context-menu {
-  position: fixed;
-  z-index: 10000;
-  min-width: 140px;
-  background: var(--bg-primary);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-lg);
-  padding: var(--space-1);
-  font-size: var(--font-size-md);
-}
-
-.rich-text-tab-context-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  color: var(--text-primary);
-  transition: background-color 0.1s ease;
-  position: relative;
-}
-
-.rich-text-tab-context-item:hover {
-  background: var(--bg-secondary);
-}
-
-/* Dark mode */
-[data-theme="dark"] .rich-text-tab-context-menu {
-  background: var(--bg-secondary);
-  box-shadow: var(--shadow-lg);
-}
-
-/* JP-415: mirror-page tab glyph (provider brand mark) + add-menu provider rows. */
+/* JP-415: mirror-page tab glyph (provider brand mark). */
 .rich-text-tab-mirror-glyph {
   display: inline-flex;
   align-items: center;
   flex: none;
 }
-.rich-text-tab-context-item-provider {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
 
-/* JP-475: mirror families — subpage chevron on a root tab + the family flyout. */
-.rich-text-tab-family-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
+/* Groups (DSK-262): a chip with the first page's name, a count and its
+ * colour, then the group's tabs with a line under them. The chip's colours
+ * are set inline (the page's colour, and black or white text by contrast). */
+.page-group-chip {
   flex: none;
-  margin-left: 2px;
-  padding: 1px 4px;
-  border: none;
-  border-radius: var(--radius-sm, 4px);
-  background: var(--bg-secondary);
-  color: var(--text-muted);
-  font-size: 10px;
-  line-height: 1;
-  cursor: pointer;
-}
-.rich-text-tab-family-btn:hover {
-  color: var(--text-primary);
-  background: var(--bg-tertiary, var(--bg-secondary));
-}
-.rich-text-tab-family-count {
-  font-variant-numeric: tabular-nums;
-}
-.rich-text-tab-family-flyout {
-  min-width: 180px;
-  max-width: 300px;
-}
-.rich-text-tab-family-row {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  /* The context-item base uses space-between (submenu arrows); family rows
-     are icon + name and read left-aligned. */
-  justify-content: flex-start;
-}
-.rich-text-tab-family-row.active {
-  color: var(--color-primary);
-  font-weight: var(--font-weight-medium, 500);
-}
-.rich-text-tab-family-row-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  max-width: 180px;
+  height: 24px;
+  margin: 0 2px 4px;
+  padding: 0 9px 0 7px;
+  border: none;
+  /* A pixel radius: --radius-full draws an ellipse. */
+  border-radius: 12px;
+  font-size: var(--font-size-xs, 0.75rem);
+  font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
+  cursor: pointer;
+  align-self: flex-end;
 }
 
-/* Active-child breadcrumb: the root half yields, the child half never clips. */
-.rich-text-tab-breadcrumb {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
-  min-width: 0;
+.page-group-chip:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
 }
-.rich-text-tab-breadcrumb-root {
+
+.page-group-chip-name {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 24px;
 }
-.rich-text-tab-breadcrumb-child {
+
+.page-group-chip-count {
+  font-weight: 500;
+  opacity: 0.85;
+}
+
+.page-group-chip-twist {
   flex: none;
+  transition: transform 0.15s ease;
+}
+
+.page-group-chip[aria-expanded='false'] .page-group-chip-twist {
+  transform: rotate(-90deg);
+}
+
+.page-group-chip.drop-before {
+  box-shadow: -3px 0 0 var(--color-primary);
+}
+
+.rich-text-tab.in-group::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--group-color);
+  pointer-events: none;
+}
+
+.rich-text-tab.active.in-group::after {
+  bottom: 1px;
+}
+
+/* Touch: a taller chip beside the 44 px tabs. */
+.page-tab-strip--touch .page-group-chip {
+  height: 30px;
+  margin-bottom: 7px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-group-chip-twist {
+    transition: none;
+  }
+}
+
+/* The row's empty end takes a drop: the page goes last, at top level (DSK-262). */
+.rich-text-tab-end-drop {
+  flex: 1 0 24px;
+  align-self: stretch;
+}
+
+.rich-text-tab-end-drop.drop-before {
+  box-shadow: inset 2px 0 0 var(--color-primary);
 }

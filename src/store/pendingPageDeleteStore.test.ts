@@ -9,6 +9,7 @@ import { usePageStore } from './pageStore';
 import {
   PAGE_UNDO_WINDOW_MS,
   canDeletePage,
+  canDeletePages,
   flushPendingPageDeletes,
   requestPageDelete,
   usePendingPageDeletes,
@@ -105,5 +106,53 @@ describe('deleting a page', () => {
     expect(visiblePageIds('canvas')).toEqual([a]);
     vi.advanceTimersByTime(PAGE_UNDO_WINDOW_MS);
     expect(usePageStore.getState().pages[b]).toBeUndefined();
+  });
+});
+
+describe('deleting a page with its subpages (DSK-262)', () => {
+  beforeEach(() => {
+    // p1, then p2 with its subpages s1 and s2, then p3.
+    prose().createPage('Sub one', undefined, 's1', { index: 2, parentId: 'p2' });
+    prose().createPage('Sub two', undefined, 's2', { index: 3, parentId: 'p2' });
+  });
+
+  it('hides them all at once, under one toast that counts the subpages', () => {
+    expect(requestPageDelete('prose', 'p2', 'Two', ['s1', 's2'])).toBe(true);
+    expect(visiblePageIds('prose')).toEqual(['p1', 'p3']);
+    expect(toast()).toMatchObject({ message: '“Two” and 2 subpages deleted', actionLabel: 'Undo' });
+    expect(useNotificationStore.getState().notifications).toHaveLength(1);
+
+    vi.advanceTimersByTime(PAGE_UNDO_WINDOW_MS);
+    for (const id of ['p2', 's1', 's2']) expect(prose().pages[id]).toBeUndefined();
+    expect(prose().pageOrder).toEqual(['p1', 'p3']);
+  });
+
+  it('brings them all back with one Undo, and shows again the one that was shown', () => {
+    prose().setActivePage('s1');
+    requestPageDelete('prose', 'p2', 'Two', ['s1', 's2']);
+    // The page shown next is the first one that stays, after the family.
+    expect(prose().activePageId).toBe('p3');
+
+    toast().onAction!();
+    expect(usePendingPageDeletes.getState().pending).toEqual({});
+    expect(visiblePageIds('prose')).toEqual(['p1', 'p2', 's1', 's2', 'p3']);
+    expect(prose().activePageId).toBe('s1');
+
+    vi.advanceTimersByTime(PAGE_UNDO_WINDOW_MS);
+    expect(prose().pages['s2']).toBeDefined();
+  });
+
+  it('is refused when it would leave no page on show', () => {
+    expect(canDeletePages('prose', ['p1', 'p2', 's1', 's2', 'p3'])).toBe(false);
+    expect(requestPageDelete('prose', 'p1', 'One', ['p2', 's1', 's2', 'p3'])).toBe(false);
+    expect(visiblePageIds('prose')).toHaveLength(5);
+  });
+
+  it('is carried out at once by a flush, each page once', () => {
+    requestPageDelete('prose', 'p2', 'Two', ['s1', 's2']);
+    flushPendingPageDeletes();
+    expect(prose().pageOrder).toEqual(['p1', 'p3']);
+    expect(usePendingPageDeletes.getState().pending).toEqual({});
+    expect(useNotificationStore.getState().notifications).toHaveLength(0);
   });
 });

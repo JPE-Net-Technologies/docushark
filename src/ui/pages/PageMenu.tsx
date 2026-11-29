@@ -55,6 +55,15 @@ export interface PageMoveOptions {
   onMove: (afterId: string | null) => void;
 }
 
+/** A writing page's group actions (DSK-262). */
+export interface PageGroupOptions {
+  /** The pages it could become a subpage of, by the names they show. */
+  candidates: readonly { id: string; label: string }[];
+  onJoin: (parentId: string) => void;
+  /** Present when it's a subpage that can leave its group. */
+  leave?: { parentLabel: string; onLeave: () => void } | undefined;
+}
+
 export interface PageMenuOptions {
   /** The page's facts as one line, heading the menu where there's no hover card (touch). */
   heading?: string | undefined;
@@ -66,7 +75,11 @@ export interface PageMenuOptions {
   renameInDialog?: boolean | undefined;
   /** Writing pages only: diagram pages have no color. */
   color?: { current: string | undefined; onPick: (color: string | undefined) => void } | undefined;
+  /** Writing pages that can take subpages (DSK-262). */
+  onAddSubpage?: (() => void) | undefined;
   onDuplicate?: (() => void) | undefined;
+  /** Subpage of… and Move out of: a writing page's group, without dragging (DSK-262). */
+  group?: PageGroupOptions | undefined;
   /** Move to…, the way to reorder without dragging. */
   move?: PageMoveOptions | undefined;
   /** More of the list's own actions, after Duplicate and Move to…. */
@@ -77,6 +90,8 @@ export interface PageMenuOptions {
   onDelete?: (() => void) | undefined;
   /** False for the last page of its kind on show: Delete is shown but unavailable. */
   canDelete: boolean;
+  /** How many subpages Delete takes with it (DSK-262). */
+  subpageCount?: number | undefined;
 }
 
 function moveSubmenu({ targets, currentAfter, onMove }: PageMoveOptions): DropdownMenuEntry {
@@ -96,6 +111,30 @@ function moveSubmenu({ targets, currentAfter, onMove }: PageMoveOptions): Dropdo
       ),
     ],
   };
+}
+
+/** "Delete page", or "Delete page and its 2 subpages": it says what goes (DSK-262). */
+export function deleteLabel(subpages: number): string {
+  if (subpages <= 0) return 'Delete page';
+  return `Delete page and its ${subpages} subpage${subpages === 1 ? '' : 's'}`;
+}
+
+function groupEntries({ candidates, onJoin, leave }: PageGroupOptions): DropdownMenuEntry[] {
+  const entries: DropdownMenuEntry[] = [];
+  if (candidates.length > 0) {
+    entries.push({
+      kind: 'submenu',
+      id: 'subpage-of',
+      label: 'Subpage of…',
+      entries: candidates.map((c) =>
+        menuAction({ id: `subpage-of-${c.id}`, label: `“${c.label}”`, onSelect: () => onJoin(c.id) }),
+      ),
+    });
+  }
+  if (leave) {
+    entries.push(menuAction({ id: 'move-out', label: `Move out of “${leave.parentLabel}”`, onSelect: leave.onLeave }));
+  }
+  return entries;
 }
 
 export function pageMenuEntries(options: PageMenuOptions): DropdownMenuEntry[] {
@@ -128,14 +167,22 @@ export function pageMenuEntries(options: PageMenuOptions): DropdownMenuEntry[] {
       ],
     });
   }
+  if (options.onAddSubpage) entries.push(menuAction({ id: 'add-subpage', label: 'Add a subpage', onSelect: options.onAddSubpage }));
   if (options.onDuplicate) entries.push(menuAction({ id: 'duplicate', label: 'Duplicate', onSelect: options.onDuplicate }));
   if (options.move && options.move.targets.length > 0) entries.push(moveSubmenu(options.move));
+  if (options.group) entries.push(...groupEntries(options.group));
   if (options.extra) entries.push(...options.extra);
   if (options.mirror && options.mirror.length > 0) entries.push(MENU_SEPARATOR, ...options.mirror);
   if (options.onDelete) {
     entries.push(
       MENU_SEPARATOR,
-      menuAction({ id: 'delete', label: 'Delete page', danger: true, disabled: !options.canDelete, onSelect: options.onDelete }),
+      menuAction({
+        id: 'delete',
+        label: deleteLabel(options.subpageCount ?? 0),
+        danger: true,
+        disabled: !options.canDelete,
+        onSelect: options.onDelete,
+      }),
     );
   }
   return entries;
