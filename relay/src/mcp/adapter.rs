@@ -247,8 +247,19 @@ pub fn apply_dsl_patch(shape: &mut Value, patch: &DslPatch) -> Vec<String> {
         }
         if let Some(lc) = &style.label_color {
             obj.insert("labelColor".into(), json!(normalize_auto(lc.clone())));
+            // A text shape's words are drawn in `fill` (DSK-76).
+            if obj.get("type").and_then(|v| v.as_str()) == Some("text") {
+                obj.insert("fill".into(), json!(normalize_auto(lc.clone())));
+            }
             changed.push("style.labelColor".into());
         }
+    }
+    // A text shape written with no colour (before DSK-76's follow-up) drew
+    // nothing: any edit gives it one.
+    if obj.get("type").and_then(|v| v.as_str()) == Some("text")
+        && obj.get("fill").map_or(true, Value::is_null)
+    {
+        obj.insert("fill".into(), json!("auto"));
     }
     if let Some(icon_id) = &patch.icon_id {
         // Empty string clears the icon (mirrors the editor's handleUpdate).
@@ -697,10 +708,18 @@ fn connector(dsl: &DslShape, id: &str) -> Value {
 
 fn text(dsl: &DslShape, id: &str) -> Value {
     let mut o = base_object(id, "text", dsl);
-    // DEFAULT_TEXT: fill=null, stroke=null, strokeWidth=0
+    // DEFAULT_TEXT: fill="auto", stroke=null, strokeWidth=0. A text shape draws
+    // its words in `fill`, and a null fill draws nothing (DSK-76), so the
+    // caller's text colour goes there: labelColor, else fill, else "auto".
     let (fill, stroke, stroke_width, label_color) =
         resolve_style(dsl.style.as_ref(), None, None, 0.0, Some("auto"));
-    o.insert("fill".into(), value_or_null(fill));
+    let explicit_label = dsl
+        .style
+        .as_ref()
+        .and_then(|s| s.label_color.clone())
+        .map(normalize_auto);
+    let text_colour = explicit_label.or(fill).unwrap_or_else(|| "auto".to_string());
+    o.insert("fill".into(), json!(text_colour));
     o.insert("stroke".into(), value_or_null(stroke));
     o.insert("strokeWidth".into(), json!(stroke_width));
     o.insert("width".into(), json!(dsl.w.unwrap_or(200.0)));
@@ -814,13 +833,16 @@ mod tests {
         assert_eq!(s["radiusY"], 40.0);
     }
 
+    /// A text shape draws its words in `fill` (the editor's TextShape), so it
+    /// defaults to "auto", as the editor's text tool does. A null fill drew
+    /// nothing: the words were there but invisible (DSK-76 follow-up).
     #[test]
-    fn text_defaults_have_null_fill_and_stroke() {
+    fn text_defaults_to_an_automatic_colour_and_no_stroke() {
         let mut d = make(DslKind::Text, 5.0, 5.0);
         d.text = Some("hello".into());
         let s = dsl_to_shape_json(&d, "t1");
         assert_eq!(s["type"], "text");
-        assert!(s["fill"].is_null());
+        assert_eq!(s["fill"], "auto");
         assert!(s["stroke"].is_null());
         assert_eq!(s["strokeWidth"], 0.0);
         assert_eq!(s["text"], "hello");
@@ -842,6 +864,47 @@ mod tests {
             assert!(s.get(field).is_some_and(|v| !v.is_null()), "missing {field}");
         }
         assert!(s.get("content").is_none(), "no field the editor ignores");
+    }
+
+    /// The caller's text colour lands in `fill`: labelColor (the documented
+    /// text colour) first, then fill.
+    #[test]
+    fn text_colour_is_the_callers_label_colour_or_fill() {
+        let mut d = make(DslKind::Text, 0.0, 0.0);
+        d.style = Some(DslStyle { label_color: Some("#123456".into()), fill: Some("#abcdef".into()), ..Default::default() });
+        assert_eq!(dsl_to_shape_json(&d, "t1")["fill"], "#123456");
+        d.style = Some(DslStyle { fill: Some("#abcdef".into()), ..Default::default() });
+        assert_eq!(dsl_to_shape_json(&d, "t2")["fill"], "#abcdef");
+        d.style = Some(DslStyle { label_color: Some("AUTO".into()), ..Default::default() });
+        assert_eq!(dsl_to_shape_json(&d, "t3")["fill"], "auto");
+    }
+
+    #[test]
+    fn patching_a_text_shapes_label_colour_sets_its_fill() {
+        let mut s = dsl_to_shape_json(&make(DslKind::Text, 0.0, 0.0), "t1");
+        let patch = DslPatch {
+            style: Some(DslStyle { label_color: Some("#ff0000".into()), ..Default::default() }),
+            ..Default::default()
+        };
+        apply_dsl_patch(&mut s, &patch);
+        assert_eq!(s["fill"], "#ff0000");
+        assert_eq!(s["labelColor"], "#ff0000");
+    }
+
+    /// A text shape written with a null fill (before this fix) is repaired by
+    /// any edit, so it shows.
+    #[test]
+    fn editing_a_text_shape_with_no_colour_gives_it_one() {
+        let mut s = json!({
+            "id": "t0", "type": "text", "x": 0.0, "y": 0.0, "width": 200.0, "height": 50.0,
+            "text": "old", "fill": null, "labelColor": "auto",
+        });
+        let patch = DslPatch {
+            text: Some("new".into()),
+            ..Default::default()
+        };
+        apply_dsl_patch(&mut s, &patch);
+        assert_eq!(s["fill"], "auto");
     }
 
     #[test]
