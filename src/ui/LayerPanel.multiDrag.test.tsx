@@ -86,6 +86,16 @@ describe('dragging several layers', () => {
     fireEvent.drop(row('r2'), { dataTransfer: dataTransfer() });
     expect(useDocumentStore.getState().shapeOrder).toEqual(['r1', 'r2', 'r3', 'r4']);
   });
+
+  it('drops nothing back onto the dragged row, after passing over another', () => {
+    const { row } = openPanel();
+    fireEvent.dragStart(row('r1'), { dataTransfer: dataTransfer() });
+    dragOverAt(row('r4'), 25);
+    // Back over the row being dragged: the place shown over r4 no longer applies.
+    dragOverAt(row('r1'), 15);
+    fireEvent.drop(row('r1'), { dataTransfer: dataTransfer() });
+    expect(useDocumentStore.getState().shapeOrder).toEqual(['r1', 'r2', 'r3', 'r4']);
+  });
 });
 
 describe('auto-scroll while dragging', () => {

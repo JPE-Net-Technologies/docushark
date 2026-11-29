@@ -318,7 +318,12 @@ export function LayerPanel() {
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'move';
 
-    if (!draggedId || draggedId === targetId) return;
+    if (!draggedId) return;
+    if (draggedId === targetId) {
+      // Back over the dragged row: the place shown over another row no longer applies.
+      setDropZone(null);
+      return;
+    }
 
     // Calculate drop position based on mouse Y relative to the element
     const rect = e.currentTarget.getBoundingClientRect();
