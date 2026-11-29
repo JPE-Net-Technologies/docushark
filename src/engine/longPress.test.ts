@@ -38,8 +38,8 @@ function mockCanvas() {
 
 describe('holding a finger on the canvas', () => {
   let canvas: ReturnType<typeof mockCanvas>;
-  let onPointer: Mock<[NormalizedPointerEvent], void>;
-  let onLongPress: Mock<[number, number], boolean>;
+  let onPointer: Mock<(a0: NormalizedPointerEvent) => void>;
+  let onLongPress: Mock<(a0: number, a1: number) => boolean>;
   let handler: InputHandler;
 
   beforeEach(() => {
@@ -47,8 +47,8 @@ describe('holding a finger on the canvas', () => {
     canvas = mockCanvas();
     const camera = new Camera();
     camera.setViewport(800, 600);
-    onPointer = vi.fn<[NormalizedPointerEvent], void>();
-    onLongPress = vi.fn<[number, number], boolean>(() => true);
+    onPointer = vi.fn<(a0: NormalizedPointerEvent) => void>();
+    onLongPress = vi.fn<(a0: number, a1: number) => boolean>(() => true);
     handler = new InputHandler(canvas as unknown as HTMLCanvasElement, camera, onPointer, vi.fn(), vi.fn(), onLongPress);
   });
 

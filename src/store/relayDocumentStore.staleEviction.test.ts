@@ -16,12 +16,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const cacheMock = vi.hoisted(() => ({
   // JP-370: the sweep is now WORKSPACE-scoped — `getCachedIds(workspaceId)`
   // returns only the active workspace's cached docs (was host-scoped).
-  getCachedIds: vi.fn<[string], string[]>(() => []),
-  getMeta: vi.fn<[string, string], { cachedAt: number; relayId: string } | null>(() => null),
-  remove: vi.fn<[string, string], Promise<void>>(async () => {}),
+  getCachedIds: vi.fn<(a0: string) => string[]>(() => []),
+  getMeta: vi.fn<(a0: string, a1: string) => { cachedAt: number; relayId: string } | null>(() => null),
+  remove: vi.fn<(a0: string, a1: string) => Promise<void>>(async () => {}),
   // The strand path reads the cached bytes before removing. Default: no bytes
   // (nothing to preserve → the entry is just cleaned up).
-  get: vi.fn<[string, string], Promise<unknown>>(async () => null),
+  get: vi.fn<(a0: string, a1: string) => Promise<unknown>>(async () => null),
 }));
 
 vi.mock('../storage/RelayDocumentCache', () => ({
@@ -29,7 +29,7 @@ vi.mock('../storage/RelayDocumentCache', () => ({
 }));
 
 const syncManagerMock = vi.hoisted(() => ({
-  hasPendingChanges: vi.fn<[string], boolean>(() => false),
+  hasPendingChanges: vi.fn<(a0: string) => boolean>(() => false),
 }));
 
 vi.mock('../collaboration/SyncStateManager', () => ({

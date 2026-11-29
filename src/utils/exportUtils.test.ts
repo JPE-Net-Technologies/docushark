@@ -545,7 +545,7 @@ describe('exportUtils', () => {
       // measureText→40 ⇒ label box half-height = 12/2+4 = 10 ⇒ the crossing line
       // resumes at y≈10 after the gap (a moveTo at the box exit on x=0).
       const resumes = ctx.moveTo.mock.calls.some(
-        ([x, y]: [number, number]) => x === 0 && Math.abs(y - 10) < 1e-6
+        ([x, y]) => x === 0 && Math.abs(Number(y) - 10) < 1e-6
       );
       expect(resumes).toBe(true);
     });
