@@ -4,6 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
 import type { Editor } from '@tiptap/core';
 import { GroupPickerDialog } from './GroupPickerDialog';
 import { INSERT_COMMANDS, SLASH_COMMANDS, registerSlashUiHandler } from '../tiptap/slashCommands';
@@ -77,6 +78,31 @@ describe('the diagram group picker', () => {
     fireEvent.pointerDown(backdrop);
     fireEvent.click(backdrop);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes on Escape and gives focus back to what opened it', () => {
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    function Host() {
+      const [open, setOpen] = useState(true);
+      return open ? <GroupPickerDialog editor={fakeEditor().editor} onClose={() => setOpen(false)} /> : null;
+    }
+    render(<Host />);
+    const search = screen.getByRole('textbox', { name: 'Search groups' });
+    expect(document.activeElement).toBe(search);
+
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
+  });
+
+  it('is modal, and with no search field its close button takes focus', () => {
+    useDocumentStore.setState({ shapes: { r1: rect('r1') }, shapeOrder: ['r1'] });
+    render(<GroupPickerDialog editor={fakeEditor().editor} onClose={() => {}} />);
+    expect(screen.getByRole('dialog').getAttribute('aria-modal')).toBe('true');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }));
   });
 
   it('sits in what an on-screen keyboard leaves visible, and fills the screen again after', () => {

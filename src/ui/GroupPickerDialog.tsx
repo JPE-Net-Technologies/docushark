@@ -5,7 +5,7 @@
  * and hold on text is the system's text selection. Same convention as the
  * citation picker: a portal with `{ editor, onClose }`.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Editor } from '@tiptap/core';
 import { Shapes } from 'lucide-react';
@@ -14,6 +14,8 @@ import { useDocumentStore } from '../store/documentStore';
 import type { GroupShape } from '../shapes/Shape';
 import { availableGroups, groupDisplayName, matchGroups } from './embeddedGroups';
 import { useBackdropDismiss } from './components/useBackdropDismiss';
+import { useDialogKeys } from './components/useDialogKeys';
+import { useReturnFocus } from './components/useReturnFocus';
 import { useVisualViewportBox } from './mobile/useVisualViewportBox';
 import './GroupPickerDialog.css';
 
@@ -30,14 +32,19 @@ export function GroupPickerDialog({ editor, onClose }: GroupPickerDialogProps) {
   const shown = useMemo(() => matchGroups(groups, query), [groups, query]);
   const backdrop = useBackdropDismiss(onClose);
   const viewportBox = useVisualViewportBox();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
 
+  // As the app's other dialogs: Escape reaches it before the writing
+  // underneath, Tab stays inside, and a cancel gives focus back to what opened
+  // it. An insert leaves focus in the writing.
+  useReturnFocus();
+  useDialogKeys(dialogRef, onClose);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    // The search field takes focus as it mounts; without groups there is
+    // none, so the close button does.
+    if (!dialogRef.current?.contains(document.activeElement)) closeRef.current?.focus();
+  }, []);
 
   const insert = (group: GroupShape) => {
     const attrs: { groupId: string; groupName?: string } = { groupId: group.id };
@@ -50,12 +57,12 @@ export function GroupPickerDialog({ editor, onClose }: GroupPickerDialogProps) {
   return createPortal(
     // Pinned to the visible part of the screen while a keyboard is up.
     <div className="group-picker-overlay" style={viewportBox} {...backdrop}>
-      <div className="group-picker" role="dialog" aria-label="Insert a diagram group">
+      <div ref={dialogRef} className="group-picker" role="dialog" aria-modal="true" aria-label="Insert a diagram group">
         <header className="group-picker-header">
           <h3>
             <Icon icon={Shapes} size={16} /> Insert a diagram group
           </h3>
-          <button type="button" className="group-picker-close" onClick={onClose} aria-label="Close">
+          <button ref={closeRef} type="button" className="group-picker-close" onClick={onClose} aria-label="Close">
             ×
           </button>
         </header>
