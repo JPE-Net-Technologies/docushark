@@ -22,6 +22,7 @@ import {
   type Point,
   type Size,
 } from './floatingPosition';
+import { useContentAnchor } from './contentAnchor';
 import './FloatingCollabIndicator.css';
 
 /** Pixels nudged per arrow-key press on the focused grip (a11y). */
@@ -75,7 +76,9 @@ export function FloatingCollabIndicator() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const resolved = resolveIndicatorPosition(stored, size, viewport);
+  // Below every toolbar row, at the editing area's right edge (DSK-267).
+  const anchor = useContentAnchor();
+  const resolved = resolveIndicatorPosition(stored, size, viewport, anchor);
   const rendered = dragPos ?? resolved;
 
   const startDrag = useCallback(

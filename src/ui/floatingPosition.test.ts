@@ -8,6 +8,7 @@ import {
   MIN_PANEL_SIZE,
   VIEWPORT_MARGIN,
   DEFAULT_TOP,
+  BELOW_ROWS_GAP,
 } from './floatingPosition';
 
 const SIZE = { w: 120, h: 40 };
@@ -48,7 +49,38 @@ describe('resolveIndicatorPosition', () => {
   it('defaults a null position to the top-right anchor', () => {
     expect(resolveIndicatorPosition(null, SIZE, VP)).toEqual({
       x: VP.w - SIZE.w - VIEWPORT_MARGIN, // 864
-      y: DEFAULT_TOP, // 64
+      y: DEFAULT_TOP,
+    });
+  });
+
+  // DSK-267: the rows as the editor lays them out in Relaxed Write at 1,122 px:
+  // top bar 0-44, page strip 44-82, ribbon 82-133.
+  const ROWS = [
+    { top: 0, bottom: 44 },
+    { top: 44, bottom: 82 },
+    { top: 82, bottom: 133 },
+  ];
+
+  it('hangs below every toolbar row, so it covers none of their controls (DSK-267)', () => {
+    const anchor = { right: VP.w, rowsBottom: 133 };
+    const at = resolveIndicatorPosition(null, SIZE, VP, anchor);
+    expect(at).toEqual({ x: VP.w - SIZE.w - VIEWPORT_MARGIN, y: 133 + BELOW_ROWS_GAP });
+    for (const row of ROWS) expect(at.y).toBeGreaterThanOrEqual(row.bottom);
+  });
+
+  it('keeps to the editing area, clear of a Properties panel docked to its right', () => {
+    const at = resolveIndicatorPosition(null, SIZE, VP, { right: 760, rowsBottom: 126 });
+    expect(at.x + SIZE.w).toBe(760 - VIEWPORT_MARGIN);
+  });
+
+  it('falls back below the top bar and the strip where the rows can’t be measured', () => {
+    expect(DEFAULT_TOP).toBeGreaterThanOrEqual(82);
+  });
+
+  it('keeps a saved position, whatever the rows', () => {
+    expect(resolveIndicatorPosition({ x: 200, y: 20 }, SIZE, VP, { right: VP.w, rowsBottom: 133 })).toEqual({
+      x: 200,
+      y: 20,
     });
   });
 
@@ -104,6 +136,10 @@ describe('resolveViewerPanelBounds', () => {
   it('defaults to a right-side panel below the toolbar', () => {
     const out = resolveViewerPanelBounds(null, VIEWPORT);
     expect(out.y).toBe(DEFAULT_TOP);
+    // Below the measured rows when there are rows (DSK-267).
+    expect(resolveViewerPanelBounds(null, VIEWPORT, { right: VIEWPORT.w, rowsBottom: 133 }).y).toBe(
+      133 + BELOW_ROWS_GAP,
+    );
     expect(out.x + out.w).toBe(VIEWPORT.w - VIEWPORT_MARGIN);
     expect(out.w).toBeGreaterThanOrEqual(MIN_PANEL_SIZE.w);
     expect(out.h).toBeGreaterThanOrEqual(MIN_PANEL_SIZE.h);
