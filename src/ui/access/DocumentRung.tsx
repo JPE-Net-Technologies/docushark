@@ -144,6 +144,23 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
     setSaved(null);
   }, []);
 
+  // Grants held by people who have left the workspace (DSK-17). They're inert:
+  // a token for this workspace needs live membership, so these people can't
+  // open the document. Still listed, they inflate who has access.
+  const formerRows = useMemo(
+    () => shares.filter((s) => s.permission !== 'none' && isFormerMember(s.userId)),
+    [shares, isFormerMember],
+  );
+
+  /** Mark every former member's grant for removal; Save writes it, as any change here. */
+  const removeFormerMembers = useCallback(() => {
+    const gone = new Set(formerRows.map((s) => s.userId));
+    setShares((prev) => prev.map((s) => (gone.has(s.userId) ? { ...s, permission: 'none' } : s)));
+    setDirty(true);
+    setError(null);
+    setSaved(null);
+  }, [formerRows]);
+
   const handleAdd = useCallback(() => {
     const member = roster.find((m) => m.userId === addUserId);
     if (!member || shares.some((s) => s.userId === member.userId)) return;
@@ -259,6 +276,10 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
                   </span>
                 ) : null}
               </span>
+              {/* Said on the row, not only in a tooltip a touch screen never shows (DSK-17). */}
+              {isFormerMember(row.userId) ? (
+                <span className="access-person__sub access-person__sub--note">Left the workspace, so they can no longer open this document</span>
+              ) : null}
             </span>
             <span className="access-via access-via--direct">shared directly</span>
             {canManage ? (
@@ -285,6 +306,25 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
           </li>
         ))}
       </ul>
+
+      {canManage && formerRows.length > 0 ? (
+        <div className="access-former" role="note">
+          <span>
+            {formerRows.length === 1
+              ? 'One person listed here has left the workspace.'
+              : `${formerRows.length} people listed here have left the workspace.`}{' '}
+            Their access does nothing now; removing it tidies the list.
+          </span>
+          <button
+            type="button"
+            className="access-panel__btn access-panel__btn--compact"
+            onClick={removeFormerMembers}
+            disabled={saving}
+          >
+            Remove their access
+          </button>
+        </div>
+      ) : null}
 
       {canManage ? (
         <>

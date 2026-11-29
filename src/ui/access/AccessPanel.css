@@ -159,6 +159,12 @@
   white-space: nowrap;
 }
 
+/* A sentence, not an address: it wraps rather than trailing off (DSK-17). */
+.access-person__sub--note {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .access-person__you,
 .access-person__flag {
   font-size: var(--font-size-xs);
@@ -216,6 +222,18 @@
 .access-save__note {
   font-size: var(--font-size-sm);
   color: var(--text-muted);
+}
+
+/* People who have left the workspace (DSK-17): what their grant means, and
+   one button to clear them all. */
+.access-former {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  line-height: var(--line-height-relaxed);
 }
 
 .access-panel__btn {
