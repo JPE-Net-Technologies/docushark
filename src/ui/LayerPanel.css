@@ -544,20 +544,10 @@
   background: var(--bg-secondary);
 }
 
-.layer-view-selector select {
-  flex: 1;
-  padding: var(--space-1) var(--space-2);
+.layer-view-selector .rich-select-trigger {
   font-size: var(--font-size-xs);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-sm);
   background: var(--bg-primary);
-  color: var(--text-primary);
-  cursor: pointer;
-}
-
-.layer-view-selector select:focus {
-  outline: none;
-  border-color: var(--color-primary, var(--color-primary));
+  border-color: var(--border-color);
 }
 
 .layer-view-manage-btn {
@@ -605,7 +595,7 @@
   border-color: var(--border-color);
 }
 
-[data-theme="dark"] .layer-view-selector select {
+[data-theme="dark"] .layer-view-selector .rich-select-trigger {
   background: var(--bg-primary);
   border-color: var(--border-color);
   color: var(--text-primary);

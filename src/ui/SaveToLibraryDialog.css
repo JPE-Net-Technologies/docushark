@@ -142,21 +142,14 @@
   gap: 8px;
 }
 
-.save-to-library-select {
+.rich-select-trigger.save-to-library-select {
   flex: 1;
-  padding: 10px 12px;
-  border: 1px solid var(--border-color);
+  height: 40px;
+  padding: 0 12px;
+  border-color: var(--border-color);
   border-radius: 6px;
-  background: var(--bg-primary);
-  color: var(--text-primary);
   font-size: 14px;
-  cursor: pointer;
-}
-
-.save-to-library-select:focus {
-  outline: none;
-  border-color: var(--color-primary, var(--color-primary));
-  box-shadow: 0 0 0 2px var(--color-primary-alpha);
+  background: var(--bg-primary);
 }
 
 .save-to-library-new-library-btn {
@@ -306,12 +299,6 @@
 }
 
 [data-theme="dark"] .save-to-library-input,
-[data-theme="dark"] .save-to-library-select {
-  background: var(--bg-primary);
-  border-color: var(--border-color);
-  color: var(--text-primary);
-}
-
 [data-theme="dark"] .save-to-library-new-library-btn {
   background: var(--bg-primary);
   border-color: var(--border-color);

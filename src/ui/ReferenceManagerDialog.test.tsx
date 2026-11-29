@@ -39,7 +39,9 @@ describe('ReferenceManagerDialog', () => {
 
   it('changes the active citation style', () => {
     render(<ReferenceManagerDialog onClose={noop} />);
-    fireEvent.change(screen.getByLabelText('Citation style'), { target: { value: 'mla' } });
+    // The app's own select (DSK-93): open its list, then choose.
+    fireEvent.keyDown(screen.getByRole('button', { name: /^Citation style:/ }), { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /^MLA/ }));
     expect(useReferenceStore.getState().activeStyle).toBe('mla');
   });
 

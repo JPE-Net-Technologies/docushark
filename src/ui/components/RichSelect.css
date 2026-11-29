@@ -24,6 +24,13 @@
   border-color: var(--color-primary);
   box-shadow: 0 0 0 2px var(--color-primary-alpha);
 }
+/* Clicks land on the button itself, never its label or chevron: an editor's
+   node view lets a button's own events through, but not its children's
+   (Tiptap's stopEvent), so a click on the label would move the text
+   selection instead of opening the menu (DSK-18). */
+.rich-select-trigger > * {
+  pointer-events: none;
+}
 .rich-select-trigger-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -36,6 +43,24 @@
 }
 .rich-select-trigger[data-state='open'] .rich-select-chevron {
   transform: rotate(180deg);
+}
+.rich-select-trigger:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.rich-select-trigger:disabled:hover {
+  border-color: var(--border-color-input);
+}
+
+/* Compact: fills a form row at the panel's control height, like the native
+   selects it replaced in the Properties panel and dialogs (DSK-93). */
+.rich-select-trigger--compact {
+  flex: 1;
+  min-width: 0;
+  height: var(--control-height-md);
+  font-size: var(--font-size-sm);
+  background: var(--bg-secondary);
+  border-radius: var(--radius-md);
 }
 
 .rich-select-content {
@@ -81,6 +106,23 @@
 .rich-select-item-body {
   flex: 1 1 auto;
   min-width: 0;
+}
+.rich-select-item[data-disabled] {
+  color: var(--text-tertiary, var(--text-secondary));
+  cursor: default;
+}
+
+/* A heading over a run of options, as <optgroup> gives a native select. */
+.rich-select-group {
+  padding: var(--space-1) var(--space-2) 2px;
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.rich-select-separator {
+  height: 1px;
+  margin: var(--space-1) 0;
+  background: var(--border-color);
 }
 
 /* Honor reduced-motion: drop the chevron spin. */

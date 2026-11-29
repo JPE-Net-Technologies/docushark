@@ -16,6 +16,7 @@
  */
 
 import { useEffect, type RefObject } from 'react';
+import { isEscapeForMenuAbove } from './escapeLayers';
 
 /**
  * Everything focusable a dialog body might realistically contain. Disabled
@@ -48,6 +49,9 @@ export function useDialogKeys(
     const handleKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         if (!closeOnEscape) return;
+        // A select's or menu's list open over the dialog takes its own Escape
+        // (DSK-93). This runs in the capture phase, before the menu has.
+        if (isEscapeForMenuAbove(e, ref.current)) return;
         // Only the dialog the key was pressed in closes (DSK-273): with a
         // confirmation open over this dialog, Escape is the confirmation's,
         // and closing both at once lost the dialog underneath.

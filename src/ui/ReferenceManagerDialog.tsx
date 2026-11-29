@@ -8,6 +8,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { isEscapeForMenuAbove } from './components/escapeLayers';
 import { createPortal } from 'react-dom';
 import { BookOpen, Plus, Trash2 } from 'lucide-react';
 import { Icon } from './icons';
@@ -18,6 +19,7 @@ import { parseReferences, resolveDoi, type IngestResult } from '../services/cita
 import { importReferences } from '../services/citations/referenceImport';
 import { useNotificationStore } from '../store/notificationStore';
 import './ReferenceManagerDialog.css';
+import { RichSelect } from './components/RichSelect';
 
 export interface ReferenceManagerDialogProps {
   onClose: () => void;
@@ -44,7 +46,8 @@ export function ReferenceManagerDialog({ onClose }: ReferenceManagerDialogProps)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      // An open select's list takes its own Escape (DSK-93).
+      if (e.key === 'Escape' && !isEscapeForMenuAbove(e, null)) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -159,17 +162,13 @@ export function ReferenceManagerDialog({ onClose }: ReferenceManagerDialogProps)
           {/* Style selector */}
           <div className="reference-manager-field">
             <label htmlFor="ref-style">Citation style</label>
-            <select
+            <RichSelect
               id="ref-style"
+              label="Citation style"
               value={activeStyle}
-              onChange={(e) => setStyle(e.target.value as CitationStyle)}
-            >
-              {CITATION_STYLES.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.label}
-                </option>
-              ))}
-            </select>
+              items={CITATION_STYLES.map((s) => ({ value: s.id, label: s.label }))}
+              onChange={(next) => setStyle(next as CitationStyle)}
+            />
           </div>
 
           {/* Reference list */}

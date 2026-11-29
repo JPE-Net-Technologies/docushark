@@ -483,7 +483,33 @@
 }
 
 .compact-segmented-row .segmented-control {
+  display: flex;
   width: 100%;
+  box-sizing: border-box;
+}
+
+/* The segments share the row, so three labelled choices (Routing, Connector
+   Type) fit the panel instead of running off its edge (DSK-93). */
+.compact-segmented-row .segmented-control__item {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 5px 6px;
+}
+
+.compact-segmented-row .segmented-control__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A narrow panel stacks each segment's icon over its label. */
+@container (max-width: 280px) {
+  .compact-segmented-row .segmented-control__item {
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px 2px;
+    font-size: var(--font-size-xs);
+  }
 }
 
 .compact-select-label {
@@ -491,47 +517,6 @@
   color: var(--text-secondary);
   min-width: 55px;
   font-weight: var(--font-weight-medium);
-}
-
-.compact-select {
-  flex: 1;
-  height: var(--control-height-md);
-  padding: 0 var(--space-2);
-  font-size: var(--font-size-sm);
-  border: 1px solid var(--border-color-input);
-  border-radius: var(--radius-md);
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-  cursor: pointer;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
-  /* Ensure proper appearance on all browsers */
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%236b7280' d='M3 5l3 3 3-3'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 8px center;
-  padding-right: var(--space-6);
-}
-
-.compact-select option {
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-  padding: var(--space-2);
-}
-
-.compact-select:hover {
-  /* Use background-color, not the `background` shorthand: the shorthand resets
-     background-repeat to `repeat`, which would tile the chevron SVG across the
-     control. Keeping only the color preserves the base no-repeat chevron. */
-  background-color: var(--bg-tertiary);
-}
-
-.compact-select:focus {
-  outline: none;
-  border-color: var(--color-primary);
-  box-shadow: 0 0 0 2px rgba(31, 51, 84, 0.15);
-  background-color: var(--bg-primary);
 }
 
 /* Compact String Row */
@@ -869,35 +854,20 @@
 
 [data-theme="dark"] .compact-number-input,
 [data-theme="dark"] .property-text-input,
-[data-theme="dark"] .property-textarea,
-[data-theme="dark"] .compact-select {
-  /* background-color (not the shorthand) so the chevron set just below keeps the
-     base `background-repeat: no-repeat`; the shorthand would reset it to `repeat`
-     and tile the chevron into a striped texture. */
+[data-theme="dark"] .property-textarea {
   background-color: var(--bg-secondary);
   border-color: var(--border-color-input);
 }
 
-[data-theme="dark"] .compact-select {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%239ca3af' d='M3 5l3 3 3-3'/%3E%3C/svg%3E");
-}
-
-[data-theme="dark"] .compact-select option {
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-}
-
 [data-theme="dark"] .compact-number-input:hover,
 [data-theme="dark"] .property-text-input:hover,
-[data-theme="dark"] .property-textarea:hover,
-[data-theme="dark"] .compact-select:hover {
+[data-theme="dark"] .property-textarea:hover {
   background-color: var(--bg-tertiary);
 }
 
 [data-theme="dark"] .compact-number-input:focus,
 [data-theme="dark"] .property-text-input:focus,
-[data-theme="dark"] .property-textarea:focus,
-[data-theme="dark"] .compact-select:focus {
+[data-theme="dark"] .property-textarea:focus {
   background-color: var(--bg-primary);
 }
 
@@ -1205,32 +1175,33 @@
   border-radius: var(--radius-sm);
 }
 
-.uml-member-visibility {
-  appearance: none;
-  -webkit-appearance: none;
-  -moz-appearance: none;
+/* The visibility picker (DSK-93): the app's own select, drawn as the symbol
+   box it replaced. The menu names each symbol. */
+.rich-select-trigger.uml-member-visibility {
   flex-shrink: 0;
+  justify-content: center;
   width: 36px;
-  padding: var(--space-1) var(--space-0-5);
-  font-size: var(--font-size-sm);
+  padding: 0;
   font-family: monospace;
+  font-size: var(--font-size-sm);
   background-color: var(--bg-secondary);
-  border: 1px solid var(--border-color);
+  border-color: var(--border-color);
   border-radius: var(--radius-sm);
-  color: var(--text-primary);
-  text-align: center;
-  cursor: pointer;
-  transition: border-color 0.15s ease;
 }
 
-.uml-member-visibility option {
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-  text-align: center;
+.rich-select-trigger.uml-member-visibility .rich-select-chevron {
+  display: none;
 }
 
-.uml-member-visibility:hover {
+.rich-select-trigger.uml-member-visibility:hover {
   border-color: var(--color-primary-light);
+}
+
+.uml-visibility-symbol {
+  display: inline-block;
+  width: 1.25em;
+  font-family: monospace;
+  text-align: center;
 }
 
 .uml-member-name {
@@ -1335,11 +1306,6 @@
 [data-theme="dark"] .uml-member-type {
   background: var(--bg-secondary);
   border-color: var(--border-color);
-}
-
-[data-theme="dark"] .uml-member-visibility option {
-  background: var(--bg-secondary);
-  color: var(--text-primary);
 }
 
 [data-theme="dark"] .property-select {

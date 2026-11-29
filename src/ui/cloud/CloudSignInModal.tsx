@@ -12,6 +12,7 @@
  * button also still work).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isEscapeForMenuAbove } from '../components/escapeLayers';
 import { Cloud, X } from 'lucide-react';
 import { CloudConnectPanel } from './CloudConnectPanel';
 import bannerUrl from '../../assets/cloud-signin-banner.webp';
@@ -39,6 +40,8 @@ export function CloudSignInModal({ onClose }: CloudSignInModalProps) {
 
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // The location select's open list takes its own Escape (DSK-93).
+        if (isEscapeForMenuAbove(e, dialogRef.current)) return;
         e.preventDefault();
         onClose();
         return;

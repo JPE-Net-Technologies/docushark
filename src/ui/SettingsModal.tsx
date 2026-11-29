@@ -11,6 +11,7 @@
  */
 
 import { useState, useCallback, useEffect } from 'react';
+import { isEscapeForMenuAbove } from './components/escapeLayers';
 import { Settings, Package, Palette, SwatchBook, Info } from 'lucide-react';
 import { GeneralSettings } from './settings/GeneralSettings';
 import { StyleProfileSettings } from './settings/StyleProfileSettings';
@@ -67,7 +68,8 @@ export function SettingsModal({ isOpen, onClose, initialTab = 'general' }: Setti
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      // An open select's list takes its own Escape (DSK-93).
+      if (e.key === 'Escape' && !isEscapeForMenuAbove(e, null)) {
         onClose();
       }
     };

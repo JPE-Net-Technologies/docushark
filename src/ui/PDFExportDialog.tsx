@@ -41,6 +41,37 @@ import { documentFont } from '../fonts/documentFont';
 import { collectPdfPages } from '../paper/collectPdfPages';
 import { PAGE_SETTING, resolvePageSetup, setPageSetup } from '../paper/pageSetup';
 import { useDocumentSettingsStore } from '../store/documentSettingsStore';
+import { RichSelect, type RichSelectItem } from './components/RichSelect';
+
+const PAGE_SIZE_ITEMS: RichSelectItem<PDFPageSize>[] = [
+  { value: 'a4', label: 'A4 (210 × 297 mm)' },
+  { value: 'letter', label: 'Letter (8.5 × 11 in)' },
+  { value: 'a3', label: 'A3 (297 × 420 mm)' },
+  { value: 'tabloid', label: 'Tabloid (11 × 17 in)' },
+];
+
+const QUALITY_ITEMS: RichSelectItem<PDFQuality>[] = [
+  { value: 'standard', label: 'Standard (72 DPI)' },
+  { value: 'high', label: 'High (150 DPI)' },
+  { value: 'print', label: 'Print (300 DPI)' },
+];
+
+const PAGE_NUMBER_FORMAT_ITEMS: RichSelectItem<PDFPageNumberFormat>[] = [
+  { value: 'x-of-y', label: 'Page X of Y' },
+  { value: 'numeric', label: 'X' },
+];
+
+const DIAGRAM_POSITION_ITEMS: RichSelectItem<PDFDiagramPosition>[] = [
+  { value: 'after-cover', label: 'After Cover Page' },
+  { value: 'before-content', label: 'Before Content' },
+  { value: 'after-content', label: 'After Content' },
+];
+
+const DIAGRAM_SCALE_ITEMS: RichSelectItem<'1' | '2' | '3'>[] = [
+  { value: '1', label: '1x Standard' },
+  { value: '2', label: '2x High' },
+  { value: '3', label: '3x Print' },
+];
 
 export interface PDFExportDialogProps {
   isOpen: boolean;
@@ -414,12 +445,7 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
             {/* Page Size */}
             <div className="pdf-export-field">
               <label>Page Size</label>
-              <select value={pageSize} onChange={(e) => setPageSize(e.target.value as PDFPageSize)}>
-                <option value="a4">A4 (210 × 297 mm)</option>
-                <option value="letter">Letter (8.5 × 11 in)</option>
-                <option value="a3">A3 (297 × 420 mm)</option>
-                <option value="tabloid">Tabloid (11 × 17 in)</option>
-              </select>
+              <RichSelect label="Page Size" value={pageSize} items={PAGE_SIZE_ITEMS} onChange={setPageSize} />
             </div>
 
             {/* Orientation */}
@@ -444,11 +470,7 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
             {/* Quality */}
             <div className="pdf-export-field">
               <label>Image Quality</label>
-              <select value={quality} onChange={(e) => setQuality(e.target.value as PDFQuality)}>
-                <option value="standard">Standard (72 DPI)</option>
-                <option value="high">High (150 DPI)</option>
-                <option value="print">Print (300 DPI)</option>
-              </select>
+              <RichSelect label="Image Quality" value={quality} items={QUALITY_ITEMS} onChange={setQuality} />
             </div>
           </div>
 
@@ -514,14 +536,13 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
                 Show Page Numbers
               </label>
               {showPageNumbers && (
-                <select
-                  value={pageNumberFormat}
-                  onChange={(e) => setPageNumberFormat(e.target.value as PDFPageNumberFormat)}
+                <RichSelect
                   className="pdf-export-inline-select"
-                >
-                  <option value="x-of-y">Page X of Y</option>
-                  <option value="numeric">X</option>
-                </select>
+                  label="Page number format"
+                  value={pageNumberFormat}
+                  items={PAGE_NUMBER_FORMAT_ITEMS}
+                  onChange={setPageNumberFormat}
+                />
               )}
             </div>
 
@@ -709,29 +730,25 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
                 {/* Position */}
                 <div className="pdf-export-field">
                   <label>Position</label>
-                  <select
+                  <RichSelect
+                    label="Diagram position"
                     value={diagramPosition}
-                    onChange={(e) => setDiagramPosition(e.target.value as PDFDiagramPosition)}
+                    items={DIAGRAM_POSITION_ITEMS}
+                    onChange={setDiagramPosition}
                     disabled={!diagramEmbedEnabled}
-                  >
-                    <option value="after-cover">After Cover Page</option>
-                    <option value="before-content">Before Content</option>
-                    <option value="after-content">After Content</option>
-                  </select>
+                  />
                 </div>
 
                 {/* Scale */}
                 <div className="pdf-export-field">
                   <label>Scale</label>
-                  <select
-                    value={diagramScale}
-                    onChange={(e) => setDiagramScale(parseInt(e.target.value) as 1 | 2 | 3)}
+                  <RichSelect
+                    label="Diagram scale"
+                    value={String(diagramScale) as '1' | '2' | '3'}
+                    items={DIAGRAM_SCALE_ITEMS}
+                    onChange={(next) => setDiagramScale(Number(next) as 1 | 2 | 3)}
                     disabled={!diagramEmbedEnabled}
-                  >
-                    <option value={1}>1x Standard</option>
-                    <option value={2}>2x High</option>
-                    <option value={3}>3x Print</option>
-                  </select>
+                  />
                 </div>
 
                 {/* Theme Background */}

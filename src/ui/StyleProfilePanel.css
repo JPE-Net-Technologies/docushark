@@ -833,20 +833,15 @@
   padding: 0 var(--space-2) var(--space-1);
 }
 
-.style-profile-collection-select {
+.rich-select-trigger.style-profile-collection-select {
   width: 100%;
-  padding: 3px 6px;
+  height: 26px;
+  padding: 0 6px;
   font-size: var(--font-size-xs);
   color: var(--text-secondary);
   background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
+  border-color: var(--border-color);
   border-radius: var(--radius-sm);
-  cursor: pointer;
-}
-
-.style-profile-collection-select:focus-visible {
-  outline: 2px solid var(--accent-color, var(--brand-gold));
-  outline-offset: -1px;
 }
 
 /* Coverage indicator (JP-301). The swatch shows what a profile looks like on

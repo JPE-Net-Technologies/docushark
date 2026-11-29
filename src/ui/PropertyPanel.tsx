@@ -62,6 +62,20 @@ import { getFileTypeLucideIcon } from '../utils/fileTypeIcons';
 import { centeredIconRenderSize, iconOnlyLabelOffsetY } from '../utils/iconRenderer';
 import { Icon } from './icons';
 import { SegmentedControl, type SegmentedOption } from './components/SegmentedControl';
+import { CompactSelect } from './components/CompactSelect';
+import { RichSelect } from './components/RichSelect';
+import {
+  ARROW_STYLE_ITEMS,
+  ERD_CARDINALITY_ITEMS,
+  ICON_BADGE_SHAPE_ITEMS,
+  ICON_DISPLAY_MODE_ITEMS,
+  ICON_POSITION_ITEMS,
+  LINE_STYLE_ITEMS,
+  ROUTING_MODE_OPTIONS,
+  UML_MARKER_ITEMS,
+  UML_VISIBILITY_ITEMS,
+  UML_VISIBILITY_NAMES,
+} from './shapeOptionItems';
 import { FontSelect } from './FontSelect';
 import { FOLLOW_DOCUMENT_FONT } from '../fonts/fontFamily';
 import './PropertyPanel.css';
@@ -369,20 +383,12 @@ function MetadataPropertyEditor({
       );
     case 'select':
       return (
-        <div className="compact-select-row">
-          <label className="compact-select-label">{definition.label}</label>
-          <select
-            value={(value as string) ?? ''}
-            onChange={(e) => onChange(e.target.value)}
-            className="compact-select"
-          >
-            {definition.options?.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-        </div>
+        <CompactSelect
+          label={definition.label}
+          value={(value as string) ?? ''}
+          items={(definition.options ?? []).map((opt) => ({ value: String(opt.value), label: opt.label }))}
+          onChange={(next) => onChange(next)}
+        />
       );
     default:
       return null;
@@ -664,18 +670,12 @@ function LibraryShapeProperties({
 
                   {/* Display Mode */}
                   <ProfileProp name="iconDisplayMode">
-                    <div className="compact-select-row">
-                      <label className="compact-select-label">Mode</label>
-                      <select
-                        value={shape.iconDisplayMode || 'inside'}
-                        onChange={(e) => handleUpdate('iconDisplayMode', e.target.value as IconDisplayMode)}
-                        className="compact-select"
-                      >
-                        <option value="inside">Inside</option>
-                        <option value="badge">Badge</option>
-                        <option value="icon-only">Icon Only</option>
-                      </select>
-                    </div>
+                    <CompactSelect
+                      label="Mode"
+                      value={shape.iconDisplayMode || 'inside'}
+                      items={ICON_DISPLAY_MODE_ITEMS}
+                      onChange={(next) => handleUpdate('iconDisplayMode', next as IconDisplayMode)}
+                    />
                   </ProfileProp>
 
                   <ProfileProp name="iconSize">
@@ -701,36 +701,12 @@ function LibraryShapeProperties({
                         />
                       </ProfileProp>
                       <ProfileProp name="iconPosition">
-                        <div className="compact-select-row">
-                          <label className="compact-select-label">Position</label>
-                          <select
-                            value={shape.iconPosition || 'top-left'}
-                            onChange={(e) => handleUpdate('iconPosition', e.target.value as IconPosition)}
-                            className="compact-select"
-                          >
-                            <optgroup label="Corners">
-                              <option value="top-left">Top Left</option>
-                              <option value="top-right">Top Right</option>
-                              <option value="bottom-left">Bottom Left</option>
-                              <option value="bottom-right">Bottom Right</option>
-                            </optgroup>
-                            <optgroup label="Edges">
-                              <option value="top">Top Center</option>
-                              <option value="bottom">Bottom Center</option>
-                              <option value="left">Left Center</option>
-                              <option value="right">Right Center</option>
-                            </optgroup>
-                            <optgroup label="Other">
-                              <option value="center">Center</option>
-                            </optgroup>
-                            <optgroup label="Outside">
-                              <option value="top-left-outer">Top Left (Outside)</option>
-                              <option value="top-right-outer">Top Right (Outside)</option>
-                              <option value="bottom-left-outer">Bottom Left (Outside)</option>
-                              <option value="bottom-right-outer">Bottom Right (Outside)</option>
-                            </optgroup>
-                          </select>
-                        </div>
+                        <CompactSelect
+                          label="Position"
+                          value={shape.iconPosition || 'top-left'}
+                          items={ICON_POSITION_ITEMS}
+                          onChange={(next) => handleUpdate('iconPosition', next as IconPosition)}
+                        />
                       </ProfileProp>
                     </>
                   )}
@@ -759,21 +735,15 @@ function LibraryShapeProperties({
                     <ProfileProp name="iconBadge" tall>
                       <div className="badge-options">
                         <div className="badge-options-header">Badge Options</div>
-                        <div className="compact-select-row">
-                          <label className="compact-select-label">Shape</label>
-                          <select
-                            value={shape.iconBadge?.shape || 'circle'}
-                            onChange={(e) => {
-                              const currentBadge = shape.iconBadge || { ...DEFAULT_BADGE_CONFIG };
-                              handleUpdate('iconBadge', { ...currentBadge, shape: e.target.value as IconBadgeShape });
-                            }}
-                            className="compact-select"
-                          >
-                            <option value="circle">Circle</option>
-                            <option value="rounded-rect">Rounded</option>
-                            <option value="square">Square</option>
-                          </select>
-                        </div>
+                        <CompactSelect
+                          label="Shape"
+                          value={shape.iconBadge?.shape || 'circle'}
+                          items={ICON_BADGE_SHAPE_ITEMS}
+                          onChange={(next) => {
+                            const currentBadge = shape.iconBadge || { ...DEFAULT_BADGE_CONFIG };
+                            handleUpdate('iconBadge', { ...currentBadge, shape: next as IconBadgeShape });
+                          }}
+                        />
                         <CompactColorInput
                           label="Background"
                           value={shape.iconBadge?.backgroundColor || '#ffffff'}
@@ -1174,17 +1144,15 @@ function UMLClassProperties({
           renderItem={(attr, index, handleProps) => (
             <>
               <span className="member-drag-handle" title="Drag to reorder" {...handleProps}>⋮⋮</span>
-              <select
-                value={attr.visibility}
-                onChange={(e) => handleUpdateAttribute(index, { visibility: e.target.value as UMLClassMember['visibility'] })}
+              <RichSelect
                 className="uml-member-visibility"
+                value={attr.visibility}
+                items={UML_VISIBILITY_ITEMS}
+                onChange={(next) => handleUpdateAttribute(index, { visibility: next })}
+                ariaLabel={`Visibility: ${UML_VISIBILITY_NAMES[attr.visibility]}`}
                 title="Visibility"
-              >
-                <option value="+">+</option>
-                <option value="-">-</option>
-                <option value="#">#</option>
-                <option value="~">~</option>
-              </select>
+                minWidth={0}
+              />
               <input
                 type="text"
                 value={attr.name}
@@ -1234,17 +1202,15 @@ function UMLClassProperties({
           renderItem={(method, index, handleProps) => (
             <>
               <span className="member-drag-handle" title="Drag to reorder" {...handleProps}>⋮⋮</span>
-              <select
-                value={method.visibility}
-                onChange={(e) => handleUpdateMethod(index, { visibility: e.target.value as UMLClassMember['visibility'] })}
+              <RichSelect
                 className="uml-member-visibility"
+                value={method.visibility}
+                items={UML_VISIBILITY_ITEMS}
+                onChange={(next) => handleUpdateMethod(index, { visibility: next })}
+                ariaLabel={`Visibility: ${UML_VISIBILITY_NAMES[method.visibility]}`}
                 title="Visibility"
-              >
-                <option value="+">+</option>
-                <option value="-">-</option>
-                <option value="#">#</option>
-                <option value="~">~</option>
-              </select>
+                minWidth={0}
+              />
               <input
                 type="text"
                 value={method.name}
@@ -2418,25 +2384,19 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
 
                     {/* Display Mode Selector */}
                     <ProfileProp name="iconDisplayMode">
-                      <div className="compact-select-row">
-                        <label className="compact-select-label">Mode</label>
-                        <select
-                          value={shape.iconDisplayMode || 'inside'}
-                          onChange={(e) => {
-                            const val = e.target.value as IconDisplayMode;
-                            selectedShapes.forEach((s) => {
-                              if (isRectangle(s) || isEllipse(s)) {
-                                updateShape(s.id, { iconDisplayMode: val });
-                              }
-                            });
-                          }}
-                          className="compact-select"
-                        >
-                          <option value="inside">Inside</option>
-                          <option value="badge">Badge</option>
-                          <option value="icon-only">Icon Only</option>
-                        </select>
-                      </div>
+                      <CompactSelect
+                        label="Mode"
+                        value={shape.iconDisplayMode || 'inside'}
+                        items={ICON_DISPLAY_MODE_ITEMS}
+                        onChange={(next) => {
+                          const val = next as IconDisplayMode;
+                          selectedShapes.forEach((s) => {
+                            if (isRectangle(s) || isEllipse(s)) {
+                              updateShape(s.id, { iconDisplayMode: val });
+                            }
+                          });
+                        }}
+                      />
                     </ProfileProp>
 
                     <ProfileProp name="iconSize">
@@ -2476,43 +2436,19 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
                           />
                         </ProfileProp>
                         <ProfileProp name="iconPosition">
-                          <div className="compact-select-row">
-                            <label className="compact-select-label">Position</label>
-                            <select
-                              value={shape.iconPosition || 'top-left'}
-                              onChange={(e) => {
-                                const val = e.target.value as IconPosition;
-                                selectedShapes.forEach((s) => {
-                                  if (isRectangle(s) || isEllipse(s)) {
-                                    updateShape(s.id, { iconPosition: val });
-                                  }
-                                });
-                              }}
-                              className="compact-select"
-                            >
-                              <optgroup label="Corners">
-                                <option value="top-left">Top Left</option>
-                                <option value="top-right">Top Right</option>
-                                <option value="bottom-left">Bottom Left</option>
-                                <option value="bottom-right">Bottom Right</option>
-                              </optgroup>
-                              <optgroup label="Edges">
-                                <option value="top">Top Center</option>
-                                <option value="bottom">Bottom Center</option>
-                                <option value="left">Left Center</option>
-                                <option value="right">Right Center</option>
-                              </optgroup>
-                              <optgroup label="Other">
-                                <option value="center">Center</option>
-                              </optgroup>
-                              <optgroup label="Outside">
-                                <option value="top-left-outer">Top Left (Outside)</option>
-                                <option value="top-right-outer">Top Right (Outside)</option>
-                                <option value="bottom-left-outer">Bottom Left (Outside)</option>
-                                <option value="bottom-right-outer">Bottom Right (Outside)</option>
-                              </optgroup>
-                            </select>
-                          </div>
+                          <CompactSelect
+                            label="Position"
+                            value={shape.iconPosition || 'top-left'}
+                            items={ICON_POSITION_ITEMS}
+                            onChange={(next) => {
+                              const val = next as IconPosition;
+                              selectedShapes.forEach((s) => {
+                                if (isRectangle(s) || isEllipse(s)) {
+                                  updateShape(s.id, { iconPosition: val });
+                                }
+                              });
+                            }}
+                          />
                         </ProfileProp>
                       </>
                     )}
@@ -2553,28 +2489,22 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
                       <ProfileProp name="iconBadge" tall>
                         <div className="badge-options">
                           <div className="badge-options-header">Badge Options</div>
-                          <div className="compact-select-row">
-                            <label className="compact-select-label">Shape</label>
-                            <select
-                              value={shape.iconBadge?.shape || 'circle'}
-                              onChange={(e) => {
-                                const badgeShape = e.target.value as IconBadgeShape;
-                                selectedShapes.forEach((s) => {
-                                  if (isRectangle(s) || isEllipse(s)) {
-                                    const currentBadge = s.iconBadge || { ...DEFAULT_BADGE_CONFIG };
-                                    updateShape(s.id, {
-                                      iconBadge: { ...currentBadge, shape: badgeShape },
-                                    });
-                                  }
-                                });
-                              }}
-                              className="compact-select"
-                            >
-                              <option value="circle">Circle</option>
-                              <option value="rounded-rect">Rounded</option>
-                              <option value="square">Square</option>
-                            </select>
-                          </div>
+                          <CompactSelect
+                            label="Shape"
+                            value={shape.iconBadge?.shape || 'circle'}
+                            items={ICON_BADGE_SHAPE_ITEMS}
+                            onChange={(next) => {
+                              const badgeShape = next as IconBadgeShape;
+                              selectedShapes.forEach((s) => {
+                                if (isRectangle(s) || isEllipse(s)) {
+                                  const currentBadge = s.iconBadge || { ...DEFAULT_BADGE_CONFIG };
+                                  updateShape(s.id, {
+                                    iconBadge: { ...currentBadge, shape: badgeShape },
+                                  });
+                                }
+                              });
+                            }}
+                          />
                           <CompactColorInput
                             label="Background"
                             value={shape.iconBadge?.backgroundColor || '#ffffff'}
@@ -2827,12 +2757,12 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
         {/* Connector Routing Section */}
         {isConnector(shape) && (
           <PropertySection id="connector-routing" title="Routing" defaultExpanded>
-            <div className="compact-select-row">
-              <label className="compact-select-label">Mode</label>
-              <select
-                value={shape.routingMode || 'straight'}
-                onChange={(e) => {
-                  const val = e.target.value as RoutingMode;
+            <div className="compact-segmented-row">
+              <SegmentedControl
+                ariaLabel="Routing"
+                value={(shape.routingMode as RoutingMode) || 'straight'}
+                options={ROUTING_MODE_OPTIONS}
+                onValueChange={(val) => {
                   selectedShapes.forEach((s) => {
                     if (isConnector(s)) {
                       // When switching to straight, clear waypoints by setting empty array
@@ -2844,12 +2774,7 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
                     }
                   });
                 }}
-                className="compact-select"
-              >
-                <option value="straight">Straight</option>
-                <option value="orthogonal">Orthogonal</option>
-                <option value="curved">Curved</option>
-              </select>
+              />
             </div>
           </PropertySection>
         )}
@@ -2883,24 +2808,19 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
               />
             </div>
             <ProfileProp name="lineStyle">
-              <div className="compact-select-row">
-                <label className="compact-select-label">Line Style</label>
-                <select
-                  value={shape.lineStyle || 'solid'}
-                  onChange={(e) => {
-                    const val = e.target.value as LineStyle;
-                    selectedShapes.forEach((s) => {
-                      if (isConnector(s)) {
-                        updateShape(s.id, { lineStyle: val });
-                      }
-                    });
-                  }}
-                  className="compact-select"
-                >
-                  <option value="solid">Solid</option>
-                  <option value="dashed">Dashed</option>
-                </select>
-              </div>
+              <CompactSelect
+                label="Line Style"
+                value={shape.lineStyle || 'solid'}
+                items={LINE_STYLE_ITEMS}
+                onChange={(next) => {
+                  const val = next as LineStyle;
+                  selectedShapes.forEach((s) => {
+                    if (isConnector(s)) {
+                      updateShape(s.id, { lineStyle: val });
+                    }
+                  });
+                }}
+              />
             </ProfileProp>
             {/*
               Per-endpoint arrowhead style. Hidden when the connector type uses
@@ -2910,56 +2830,42 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
             {(!shape.connectorType || shape.connectorType === 'default') && (
               <>
                 <ProfileProp name="startArrow">
-                  <div className="compact-select-row">
-                    <label className="compact-select-label">Start Arrow</label>
-                    <select
-                      value={resolveArrowStyle(shape, 'start')}
-                      onChange={(e) => {
-                        const val = e.target.value as ArrowStyle;
-                        selectedShapes.forEach((s) => {
-                          if (isConnector(s)) {
-                            updateShape(s.id, {
-                              startArrowStyle: val,
-                              // Mirror to legacy boolean so older code paths
-                              // and downstream consumers stay in sync.
-                              startArrow: val !== 'none',
-                            });
-                          }
-                        });
-                      }}
-                      className="compact-select"
-                    >
-                      <option value="none">None</option>
-                      <option value="triangle">Triangle</option>
-                      <option value="open">Open</option>
-                      <option value="diamond">Diamond</option>
-                    </select>
-                  </div>
+                  <CompactSelect
+                    label="Start Arrow"
+                    value={resolveArrowStyle(shape, 'start')}
+                    items={ARROW_STYLE_ITEMS}
+                    onChange={(next) => {
+                      const val = next as ArrowStyle;
+                      selectedShapes.forEach((s) => {
+                        if (isConnector(s)) {
+                          updateShape(s.id, {
+                            startArrowStyle: val,
+                            // Mirror to legacy boolean so older code paths
+                            // and downstream consumers stay in sync.
+                            startArrow: val !== 'none',
+                          });
+                        }
+                      });
+                    }}
+                  />
                 </ProfileProp>
                 <ProfileProp name="endArrow">
-                  <div className="compact-select-row">
-                    <label className="compact-select-label">End Arrow</label>
-                    <select
-                      value={resolveArrowStyle(shape, 'end')}
-                      onChange={(e) => {
-                        const val = e.target.value as ArrowStyle;
-                        selectedShapes.forEach((s) => {
-                          if (isConnector(s)) {
-                            updateShape(s.id, {
-                              endArrowStyle: val,
-                              endArrow: val !== 'none',
-                            });
-                          }
-                        });
-                      }}
-                      className="compact-select"
-                    >
-                      <option value="none">None</option>
-                      <option value="triangle">Triangle</option>
-                      <option value="open">Open</option>
-                      <option value="diamond">Diamond</option>
-                    </select>
-                  </div>
+                  <CompactSelect
+                    label="End Arrow"
+                    value={resolveArrowStyle(shape, 'end')}
+                    items={ARROW_STYLE_ITEMS}
+                    onChange={(next) => {
+                      const val = next as ArrowStyle;
+                      selectedShapes.forEach((s) => {
+                        if (isConnector(s)) {
+                          updateShape(s.id, {
+                            endArrowStyle: val,
+                            endArrow: val !== 'none',
+                          });
+                        }
+                      });
+                    }}
+                  />
                 </ProfileProp>
               </>
             )}
@@ -2969,54 +2875,32 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
         {/* UML Class Diagram Markers Section */}
         {isConnector(shape) && shape.connectorType === 'uml-class' && (
           <PropertySection id="uml-markers" title="UML Markers" defaultExpanded>
-            <div className="compact-select-row">
-              <label className="compact-select-label">Start</label>
-              <select
-                value={shape.startUMLMarker || 'none'}
-                onChange={(e) => {
-                  const val = e.target.value as UMLClassMarker;
-                  selectedShapes.forEach((s) => {
-                    if (isConnector(s)) {
-                      updateShape(s.id, { startUMLMarker: val });
-                    }
-                  });
-                }}
-                className="compact-select"
-              >
-                <option value="none">None</option>
-                <option value="arrow">Arrow (navigable)</option>
-                <option value="triangle">Triangle (inheritance)</option>
-                <option value="triangle-filled">Triangle Filled</option>
-                <option value="diamond">Diamond (aggregation)</option>
-                <option value="diamond-filled">Diamond Filled (composition)</option>
-                <option value="circle">Circle (interface)</option>
-                <option value="socket">Socket (required interface)</option>
-              </select>
-            </div>
-            <div className="compact-select-row">
-              <label className="compact-select-label">End</label>
-              <select
-                value={shape.endUMLMarker || 'none'}
-                onChange={(e) => {
-                  const val = e.target.value as UMLClassMarker;
-                  selectedShapes.forEach((s) => {
-                    if (isConnector(s)) {
-                      updateShape(s.id, { endUMLMarker: val });
-                    }
-                  });
-                }}
-                className="compact-select"
-              >
-                <option value="none">None</option>
-                <option value="arrow">Arrow (navigable)</option>
-                <option value="triangle">Triangle (inheritance)</option>
-                <option value="triangle-filled">Triangle Filled</option>
-                <option value="diamond">Diamond (aggregation)</option>
-                <option value="diamond-filled">Diamond Filled (composition)</option>
-                <option value="circle">Circle (interface)</option>
-                <option value="socket">Socket (required interface)</option>
-              </select>
-            </div>
+            <CompactSelect
+              label="Start"
+              value={shape.startUMLMarker || 'none'}
+              items={UML_MARKER_ITEMS}
+              onChange={(next) => {
+                const val = next as UMLClassMarker;
+                selectedShapes.forEach((s) => {
+                  if (isConnector(s)) {
+                    updateShape(s.id, { startUMLMarker: val });
+                  }
+                });
+              }}
+            />
+            <CompactSelect
+              label="End"
+              value={shape.endUMLMarker || 'none'}
+              items={UML_MARKER_ITEMS}
+              onChange={(next) => {
+                const val = next as UMLClassMarker;
+                selectedShapes.forEach((s) => {
+                  if (isConnector(s)) {
+                    updateShape(s.id, { endUMLMarker: val });
+                  }
+                });
+              }}
+            />
             <div className="property-hint">
               Quick presets:
             </div>
@@ -3118,50 +3002,32 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
         {/* Connector Cardinality Section (ERD Crow's Foot) - only show when connectorType is 'erd' */}
         {isConnector(shape) && (shape.connectorType === 'erd' || (!shape.connectorType && (shape.startCardinality || shape.endCardinality))) && (
           <PropertySection id="connector-cardinality" title="ERD Cardinality" defaultExpanded>
-            <div className="compact-select-row">
-              <label className="compact-select-label">Start</label>
-              <select
-                value={shape.startCardinality || 'none'}
-                onChange={(e) => {
-                  const val = e.target.value as ERDCardinality;
-                  selectedShapes.forEach((s) => {
-                    if (isConnector(s)) {
-                      updateShape(s.id, { startCardinality: val });
-                    }
-                  });
-                }}
-                className="compact-select"
-              >
-                <option value="none">None (Arrow)</option>
-                <option value="one">One (|)</option>
-                <option value="many">Many (Crow's Foot)</option>
-                <option value="zero-one">Zero or One (o|)</option>
-                <option value="zero-many">Zero or Many (o&lt;)</option>
-                <option value="one-many">One or Many (|&lt;)</option>
-              </select>
-            </div>
-            <div className="compact-select-row">
-              <label className="compact-select-label">End</label>
-              <select
-                value={shape.endCardinality || 'none'}
-                onChange={(e) => {
-                  const val = e.target.value as ERDCardinality;
-                  selectedShapes.forEach((s) => {
-                    if (isConnector(s)) {
-                      updateShape(s.id, { endCardinality: val });
-                    }
-                  });
-                }}
-                className="compact-select"
-              >
-                <option value="none">None (Arrow)</option>
-                <option value="one">One (|)</option>
-                <option value="many">Many (Crow's Foot)</option>
-                <option value="zero-one">Zero or One (o|)</option>
-                <option value="zero-many">Zero or Many (o&lt;)</option>
-                <option value="one-many">One or Many (|&lt;)</option>
-              </select>
-            </div>
+            <CompactSelect
+              label="Start"
+              value={shape.startCardinality || 'none'}
+              items={ERD_CARDINALITY_ITEMS}
+              onChange={(next) => {
+                const val = next as ERDCardinality;
+                selectedShapes.forEach((s) => {
+                  if (isConnector(s)) {
+                    updateShape(s.id, { startCardinality: val });
+                  }
+                });
+              }}
+            />
+            <CompactSelect
+              label="End"
+              value={shape.endCardinality || 'none'}
+              items={ERD_CARDINALITY_ITEMS}
+              onChange={(next) => {
+                const val = next as ERDCardinality;
+                selectedShapes.forEach((s) => {
+                  if (isConnector(s)) {
+                    updateShape(s.id, { endCardinality: val });
+                  }
+                });
+              }}
+            />
             <div className="property-hint">
               Crow's Foot notation for entity-relationship diagrams
             </div>

@@ -10,8 +10,46 @@
 import { useState } from 'react';
 import { NodeViewWrapper, NodeViewContent } from '@tiptap/react';
 import type { NodeViewProps } from '@tiptap/react';
-import { CODE_BLOCK_LANGUAGES } from '../tiptap/CodeBlockExtension';
+import { CODE_BLOCK_LANGUAGES } from '../tiptap/codeBlockLanguages';
+import { RichSelect, type RichSelectItem } from './components/RichSelect';
 import './CodeBlockComponent.css';
+
+/** How each language is named in the picker; the stored value is the id. */
+const LANGUAGE_NAMES: Record<(typeof CODE_BLOCK_LANGUAGES)[number], string> = {
+  plaintext: 'Plain text',
+  bash: 'Bash',
+  c: 'C',
+  cpp: 'C++',
+  csharp: 'C#',
+  css: 'CSS',
+  go: 'Go',
+  html: 'HTML',
+  java: 'Java',
+  javascript: 'JavaScript',
+  json: 'JSON',
+  markdown: 'Markdown',
+  python: 'Python',
+  rust: 'Rust',
+  sql: 'SQL',
+  typescript: 'TypeScript',
+  xml: 'XML',
+  yaml: 'YAML',
+};
+
+const LANGUAGE_ITEMS: RichSelectItem<string>[] = CODE_BLOCK_LANGUAGES.map((id) => ({
+  value: id,
+  label: LANGUAGE_NAMES[id],
+}));
+
+/**
+ * The picker's options. A language the picker doesn't offer (a pasted or
+ * imported block's) is listed as it is, so it shows and survives.
+ */
+export function codeLanguageItems(language: string): RichSelectItem<string>[] {
+  return LANGUAGE_ITEMS.some((item) => item.value === language)
+    ? LANGUAGE_ITEMS
+    : [...LANGUAGE_ITEMS, { value: language, label: language }];
+}
 
 export function CodeBlockComponent({ node, updateAttributes, editor }: NodeViewProps) {
   const language = (node.attrs['language'] as string | null) || 'plaintext';
@@ -30,19 +68,14 @@ export function CodeBlockComponent({ node, updateAttributes, editor }: NodeViewP
   return (
     <NodeViewWrapper className="code-block">
       <div className="code-block-header" contentEditable={false}>
-        <select
+        <RichSelect
           className="code-block-lang"
           value={language}
+          items={codeLanguageItems(language)}
+          onChange={(next) => updateAttributes({ language: next })}
+          label="Code language"
           disabled={!editor.isEditable}
-          onChange={(e) => updateAttributes({ language: e.target.value })}
-          aria-label="Code language"
-          // Keep the editor selection from collapsing when interacting.
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          {CODE_BLOCK_LANGUAGES.map((lang) => (
-            <option key={lang} value={lang}>{lang}</option>
-          ))}
-        </select>
+        />
         <button
           type="button"
           className="code-block-copy"
