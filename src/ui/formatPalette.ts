@@ -4,12 +4,13 @@
  * the editor's (`shortcut` is display only), so nothing here dispatches twice.
  *
  * The commands are always listed, so the shortcut panel shows Mod+B and the
- * rest; each runs only while an editable prose editor is the surface in use.
+ * rest; each runs only while an editable prose editor is the surface in use:
+ * the one on screen, or the last worked in when both are.
  */
 import type { Editor } from '@tiptap/core';
 import { registerCommandSource, type Command } from '../engine/CommandRegistry';
 import { formatCombo } from '../engine/keybindings';
-import { useSessionStore } from '../store/sessionStore';
+import { currentView, readScreenInputs } from './pages/pagesOnScreen';
 import { labelOn, paletteEntries } from './formatCatalogue';
 
 let activeEditor: Editor | null = null;
@@ -24,11 +25,15 @@ export function getActiveProseEditor(): Editor | null {
   return activeEditor && !activeEditor.isDestroyed ? activeEditor : null;
 }
 
-/** The editor a format command acts on: editable, and not while the canvas is the surface in use. */
+/**
+ * The editor a format command acts on: editable, and the writing view the
+ * surface in use, as the status bar reads it (on screen; the last worked in
+ * when both are; the layout's main one before any). Never hidden prose.
+ */
 function formatTarget(): Editor | null {
   const editor = getActiveProseEditor();
   if (!editor || !editor.isEditable) return null;
-  return useSessionStore.getState().lastSurface === 'canvas' ? null : editor;
+  return currentView(readScreenInputs()) === 'prose' ? editor : null;
 }
 
 /** The palette's format commands. */

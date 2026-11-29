@@ -186,6 +186,9 @@ export function DocumentEditorToolbar({ layout = 'fold' }: DocumentEditorToolbar
   // (DSK-255): the tab switch becomes a compact menu, and Undo/Redo join the
   // strip as the group that folds first, so the tab's own tools have room.
   const [narrow, setNarrow] = useState(false);
+  // The ribbon gives way to the View-only strip or a mirror's banner: measure
+  // again when it comes back, as its element is a new one.
+  const ribbonShown = !docReadOnly && !(activeMirror && activePageId);
   useEffect(() => {
     const toolbar = toolbarRef.current;
     if (!toolbar || layout !== 'fold') {
@@ -201,12 +204,12 @@ export function DocumentEditorToolbar({ layout = 'fold' }: DocumentEditorToolbar
     const observer = new ResizeObserver(check);
     observer.observe(toolbar);
     return () => observer.disconnect();
-  }, [layout]);
+  }, [layout, ribbonShown]);
 
   // Home's groups in the person's order (DSK-255); a new order is measured afresh.
   const storedHomeOrder = useUIPreferencesStore((s) => s.ribbonHomeOrder);
   const homeOrder = useMemo(() => normalizeHomeOrder(storedHomeOrder), [storedHomeOrder]);
-  const overflow = useRibbonOverflow(stripRef, toolbarRef, `${activeTab}:${homeOrder.join(',')}:${narrow}`, layout === 'fold');
+  const overflow = useRibbonOverflow(stripRef, toolbarRef, `${activeTab}:${homeOrder.join(',')}:${narrow}:${ribbonShown}`, layout === 'fold');
   const chooseTab = (tab: RibbonTab) => {
     setChosenTab(tab);
     if (tab === 'home' || tab === 'insert') setLastPlainTab(tab);

@@ -6,6 +6,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { Editor } from '@tiptap/core';
+
+const h = vi.hoisted(() => ({ readOnly: false }));
+vi.mock('../store/documentRegistry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../store/documentRegistry')>()),
+  useActiveDocReadOnly: () => h.readOnly,
+}));
 import { extensions } from './TiptapEditor';
 import { TiptapEditorProvider } from './TiptapEditorContext';
 import { DocumentEditorToolbar } from './DocumentEditorToolbar';
@@ -14,6 +20,7 @@ let editor: Editor | null = null;
 let host: HTMLElement | null = null;
 
 afterEach(() => {
+  h.readOnly = false;
   cleanup();
   vi.restoreAllMocks();
   editor?.destroy();
@@ -48,6 +55,20 @@ describe('a narrow ribbon (DSK-255)', () => {
     expect(Number(history!.getAttribute('data-fold-priority'))).toBeLessThan(
       Math.min(...[...container.querySelectorAll('[data-group]')].map((g) => Number(g.getAttribute('data-fold-priority')))),
     );
+  });
+
+  it('measures the ribbon again when it replaces the View-only strip', () => {
+    h.readOnly = true;
+    const view = renderAt(320);
+    expect(view.container.querySelector('.ribbon-history')).toBeNull();
+    h.readOnly = false;
+    view.rerender(
+      <TiptapEditorProvider value={editor}>
+        <DocumentEditorToolbar />
+      </TiptapEditorProvider>,
+    );
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(view.container.querySelector('.ribbon-panel-content .ribbon-history')).not.toBeNull();
   });
 
   it('keeps the tabs and Undo/Redo in the row when there is room', () => {

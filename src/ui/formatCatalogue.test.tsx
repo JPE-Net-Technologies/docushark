@@ -40,6 +40,7 @@ afterEach(() => {
   cleanup();
   setActiveProseEditor(null);
   useSessionStore.setState({ lastSurface: null });
+  useSessionStore.getState().setRelaxedFocus('write');
   editor?.destroy();
   host?.remove();
   editor = null;
@@ -146,7 +147,19 @@ describe('the palette', () => {
     command('format.bold').execute();
     expect(ed.getHTML()).toContain('<strong>Some</strong>');
 
+    // Writing and canvas both on screen: the one last worked in decides.
+    useSessionStore.getState().setRelaxedFocus('split');
     useSessionStore.setState({ lastSurface: 'canvas' });
+    expect(command('format.bold').canExecute!()).toBe(false);
+  });
+
+  it('never acts on prose that isn’t on screen, before any click as after', () => {
+    const ed = makeEditor();
+    setActiveProseEditor(ed);
+    useSessionStore.getState().setRelaxedFocus('diagram');
+    useSessionStore.setState({ lastSurface: null });
+    expect(command('format.bold').canExecute!()).toBe(false);
+    useSessionStore.setState({ lastSurface: 'prose' });
     expect(command('format.bold').canExecute!()).toBe(false);
   });
 
