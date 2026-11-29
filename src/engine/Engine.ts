@@ -259,7 +259,8 @@ export class Engine {
       this.camera,
       (event) => this.handlePointerEvent(event),
       (event) => this.handleKeyEvent(event),
-      (event, screenPoint, _worldPoint) => this.handleWheel(event, screenPoint)
+      (event, screenPoint, _worldPoint) => this.handleWheel(event, screenPoint),
+      (clientX, clientY) => this.handleLongPress(clientX, clientY)
     );
 
     // Subscribe to stores
@@ -1136,6 +1137,23 @@ export class Engine {
     // The next paste lands a little offset from these.
     clipboard = clipboard.map((shape) => translateShape(shape, delta));
     this.renderer.requestRender();
+  }
+
+  /**
+   * A finger or pen held still on the canvas (DSK-287): open the canvas's menu
+   * there, as a right-click does. A touch screen never sends `contextmenu` for
+   * a hold, so on an iPad the menu (Auto layout and the rest) was out of reach.
+   * With the Select tool only: a drawing tool's press is the start of a shape.
+   * The press's own gesture is abandoned first, so lifting the finger doesn't
+   * click (which would change the selection the menu acts on) or drag.
+   */
+  private handleLongPress(clientX: number, clientY: number): boolean {
+    if (this.toolManager.getActiveToolType() !== 'select') return false;
+    this.toolManager.cancelGesture();
+    this.canvas.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX, clientY, button: 2 }),
+    );
+    return true;
   }
 
   private handleWheel(event: WheelEvent, screenPoint: Vec2): void {

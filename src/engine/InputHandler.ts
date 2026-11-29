@@ -80,6 +80,26 @@ const PIXELS_PER_LINE = 20;
 const PIXELS_PER_PAGE = 800;
 
 /**
+ * A finger or pen held still this long opens the canvas's menu (DSK-287): a
+ * touch screen never sends `contextmenu` for a press and hold.
+ */
+export const LONG_PRESS_MS = 500;
+
+/**
+ * How far a held press may wander (screen px) and still count as held: under
+ * the Select tool's drag threshold under a finger (3 × 1.6), so a hold never
+ * opens the menu after a drag has begun.
+ */
+export const LONG_PRESS_SLOP = 4;
+
+/**
+ * Called when a finger or pen has been held still on the canvas, with where it
+ * is. Returns whether it took the press, in which case the rest of the press
+ * (its moves and its lift) is swallowed.
+ */
+export type LongPressCallback = (clientX: number, clientY: number) => boolean;
+
+/**
  * InputHandler normalizes all input events (pointer, keyboard, wheel) into
  * a consistent format for the engine to consume.
  *
@@ -128,6 +148,18 @@ export class InputHandler {
   // Track active pointer positions for gesture detection
   private activePointers: Map<number, Vec2> = new Map();
 
+  // A finger or pen held on the canvas, until it opens the menu (DSK-287).
+  private onLongPress: LongPressCallback | undefined;
+  private pendingLongPress: {
+    pointerId: number;
+    start: Vec2;
+    clientX: number;
+    clientY: number;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+  // Presses that became a long press: the rest of each is swallowed.
+  private consumedPointers: Set<number> = new Set();
+
   // Pinch-zoom gesture state
   private pinchStartDistance: number = 0;
   private pinchStartZoom: number = 1;
@@ -144,13 +176,15 @@ export class InputHandler {
     camera: Camera,
     onPointerEvent: PointerEventCallback,
     onKeyEvent: KeyEventCallback,
-    onWheelEvent: WheelEventCallback
+    onWheelEvent: WheelEventCallback,
+    onLongPress?: LongPressCallback
   ) {
     this.canvas = canvas;
     this.camera = camera;
     this.onPointerEvent = onPointerEvent;
     this.onKeyEvent = onKeyEvent;
     this.onWheelEvent = onWheelEvent;
+    this.onLongPress = onLongPress;
 
     // Bind event handlers
     this.boundPointerDown = this.handlePointerDown.bind(this);
@@ -173,6 +207,7 @@ export class InputHandler {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.cancelLongPress();
 
     // Release any captured pointers
     for (const pointerId of this.capturedPointers) {
@@ -251,6 +286,7 @@ export class InputHandler {
 
     // Detect pinch-zoom start (2 fingers)
     if (this.activePointers.size === 2) {
+      this.cancelLongPress();
       this.startPinchGesture();
       return;
     }
@@ -260,6 +296,18 @@ export class InputHandler {
 
     const normalized = this.normalizePointerEvent(e, 'down');
     this.onPointerEvent(normalized);
+
+    // A finger or pen may be held to open the canvas's menu (DSK-287).
+    this.cancelLongPress();
+    if (this.onLongPress && e.isPrimary && (e.pointerType === 'touch' || e.pointerType === 'pen')) {
+      this.pendingLongPress = {
+        pointerId: e.pointerId,
+        start: screenPoint,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        timer: setTimeout(() => this.fireLongPress(), LONG_PRESS_MS),
+      };
+    }
   }
 
   /**
@@ -271,6 +319,13 @@ export class InputHandler {
     // Update tracked position
     const screenPoint = this.getScreenPoint(e);
     this.activePointers.set(e.pointerId, screenPoint);
+
+    // A long press has opened the menu: the rest of the press is its own.
+    if (this.consumedPointers.has(e.pointerId)) return;
+    const held = this.pendingLongPress;
+    if (held && held.pointerId === e.pointerId && screenPoint.distanceTo(held.start) > LONG_PRESS_SLOP) {
+      this.cancelLongPress();
+    }
 
     // Handle pinch-zoom gesture
     if (this.isPinching && this.activePointers.size >= 2) {
@@ -295,6 +350,11 @@ export class InputHandler {
     this.releasePointer(e.pointerId);
     this.activePointers.delete(e.pointerId);
 
+    // A press lifted before it was held long enough; or one that opened the
+    // menu, whose lift isn't a click (DSK-287).
+    if (this.pendingLongPress?.pointerId === e.pointerId) this.cancelLongPress();
+    if (this.consumedPointers.delete(e.pointerId)) return;
+
     // End pinch gesture
     if (this.isPinching) {
       if (this.activePointers.size < 2) {
@@ -318,6 +378,9 @@ export class InputHandler {
     this.releasePointer(e.pointerId);
     this.activePointers.delete(e.pointerId);
 
+    if (this.pendingLongPress?.pointerId === e.pointerId) this.cancelLongPress();
+    if (this.consumedPointers.delete(e.pointerId)) return;
+
     // End pinch gesture
     if (this.isPinching && this.activePointers.size < 2) {
       this.isPinching = false;
@@ -328,6 +391,25 @@ export class InputHandler {
     // Treat cancel as up
     const normalized = this.normalizePointerEvent(e, 'up');
     this.onPointerEvent(normalized);
+  }
+
+  /**
+   * The held press has lasted (DSK-287). It counts only while it's still the
+   * one pointer on the canvas; if the callback takes it, the rest of the press
+   * is swallowed, so lifting the finger doesn't click.
+   */
+  private fireLongPress(): void {
+    const held = this.pendingLongPress;
+    this.pendingLongPress = null;
+    if (!held || this.destroyed || !this.onLongPress) return;
+    if (this.activePointers.size !== 1 || !this.activePointers.has(held.pointerId)) return;
+    if (this.onLongPress(held.clientX, held.clientY)) this.consumedPointers.add(held.pointerId);
+  }
+
+  /** Forget a held press that moved, lifted, or became a pinch. */
+  private cancelLongPress(): void {
+    if (this.pendingLongPress) clearTimeout(this.pendingLongPress.timer);
+    this.pendingLongPress = null;
   }
 
   /**

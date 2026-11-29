@@ -128,7 +128,10 @@ function Submenu({ label, items, onClose, parentMenuRef, onShiftChange }: Submen
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
-      <div className="context-menu-item has-submenu">
+      {/* A tap opens it too (DSK-287): a finger has no hover to open it with.
+          It opens rather than toggles, so a tap's emulated hover and its click
+          don't cancel out. */}
+      <div className="context-menu-item has-submenu" onClick={handleMouseEnter}>
         <span className="context-menu-label">{label}</span>
         <span className="context-menu-arrow">▶</span>
       </div>
