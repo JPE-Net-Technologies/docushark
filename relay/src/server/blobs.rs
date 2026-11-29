@@ -26,7 +26,8 @@ use std::time::Instant;
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::blob_backend::BlobBackend;
-use super::protocol::WorkspaceId;
+use super::documents::VersionRingObserver;
+use super::protocol::{DocId, WorkspaceId};
 
 /// Metadata for a stored blob
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +69,22 @@ pub struct DocRefRow {
     pub doc_id: String,
     pub hashes: Vec<String>,
 }
+
+/// One persisted row of the version-reference map (DSK-271): the known blob
+/// hashes one kept version of a document refers to. On disk in
+/// `blob_version_refs.json`. An empty `hashes` records that the version was
+/// read and refers to none, so the startup backfill doesn't read it again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionRefRow {
+    pub workspace: WorkspaceId,
+    pub doc_id: String,
+    pub point_id: String,
+    pub hashes: Vec<String>,
+}
+
+/// The blob hashes a document's kept versions refer to, by version id.
+type VersionRefs = HashMap<String, HashSet<String>>;
 
 /// One persisted row of the per-`(workspace, hash)` provenance set: opaque
 /// caller-supplied source/tag strings recorded at ingest (e.g. an importer
@@ -175,6 +192,13 @@ pub struct BlobStore {
     /// an ACL). Persisted to `blob_refs.json`. Keyed by doc-id `String` to
     /// avoid a `DocId: Hash` dependency.
     doc_refs: RwLock<HashMap<(WorkspaceId, String), HashSet<String>>>,
+    /// The blob hashes each document's kept versions refer to (DSK-271):
+    /// `(workspace, doc_id)` → version id → hashes. A blob stays while a kept
+    /// version refers to it, so restoring the version brings its images and
+    /// files back. Kept current by the document store's version-ring events
+    /// ([`VersionRingObserver`]) and persisted to `blob_version_refs.json`.
+    /// Volume-only, like the versions themselves: neither is in the R2 ledger.
+    version_refs: RwLock<HashMap<(WorkspaceId, String), VersionRefs>>,
     /// JP-127: when a hash's last ACL is released and `gc_grace_secs > 0`, its
     /// bytes aren't reclaimed immediately — the orphan time is recorded here and
     /// the bytes are reclaimed only once aged past the grace, so a transient
@@ -233,6 +257,7 @@ impl BlobStore {
             index: RwLock::new(HashMap::new()),
             acls: RwLock::new(HashSet::new()),
             doc_refs: RwLock::new(HashMap::new()),
+            version_refs: RwLock::new(HashMap::new()),
             orphaned_at: RwLock::new(HashMap::new()),
             gc_grace_secs: AtomicU64::new(0),
             object_delete_tx: None,
@@ -245,6 +270,7 @@ impl BlobStore {
         store.load_index();
         store.load_acls_or_backfill();
         store.load_doc_refs();
+        store.load_version_refs();
         store.load_provenance();
 
         store
@@ -263,6 +289,11 @@ impl BlobStore {
     /// Path to the per-document blob-reference sidecar (JP-120).
     fn refs_path(&self) -> PathBuf {
         self.meta_dir.join("blob_refs.json")
+    }
+
+    /// Path to the version-reference sidecar (DSK-271).
+    fn version_refs_path(&self) -> PathBuf {
+        self.meta_dir.join("blob_version_refs.json")
     }
 
     /// Path to the per-`(workspace, hash)` provenance sidecar.
@@ -510,6 +541,131 @@ impl BlobStore {
         std::fs::write(self.refs_path(), json)
             .map_err(|e| format!("Write error: {}", e))?;
         Ok(())
+    }
+
+    /// Load the version-reference map from disk (DSK-271). Absent sidecar =
+    /// empty map; `ServerState` backfills it from the versions on disk at
+    /// startup, before anything is swept.
+    fn load_version_refs(&self) {
+        let Ok(data) = std::fs::read_to_string(self.version_refs_path()) else {
+            return;
+        };
+        let Ok(rows) = serde_json::from_str::<Vec<VersionRefRow>>(&data) else {
+            log::warn!("blob_version_refs.json unreadable; the startup backfill rebuilds it");
+            return;
+        };
+        if let Ok(mut current) = self.version_refs.write() {
+            current.clear();
+            for row in rows {
+                current
+                    .entry((row.workspace, row.doc_id))
+                    .or_default()
+                    .insert(row.point_id, row.hashes.into_iter().collect());
+            }
+            log::info!("Loaded blob version-refs for {} documents", current.len());
+        }
+    }
+
+    /// Persist the version-reference map to disk (DSK-271).
+    pub(crate) fn save_version_refs(&self) -> Result<(), String> {
+        let snapshot: Vec<VersionRefRow> = {
+            let refs = self.version_refs.read().map_err(|e| e.to_string())?;
+            refs.iter()
+                .flat_map(|((ws, doc_id), points)| {
+                    points.iter().map(move |(point_id, hashes)| VersionRefRow {
+                        workspace: ws.clone(),
+                        doc_id: doc_id.clone(),
+                        point_id: point_id.clone(),
+                        hashes: hashes.iter().cloned().collect(),
+                    })
+                })
+                .collect()
+        };
+        let json = serde_json::to_string(&snapshot).map_err(|e| format!("Serialize error: {}", e))?;
+        std::fs::write(self.version_refs_path(), json).map_err(|e| format!("Write error: {}", e))?;
+        Ok(())
+    }
+
+    /// The known blobs a version's bytes refer to (DSK-271): every run of 64
+    /// lowercase hex characters in them that names a blob in the index. A
+    /// version is a binary Y.Doc, and both reference shapes (a `blobRef` hash
+    /// and a `blob://<hash>` URI inside prose) are stored in it as plain UTF-8,
+    /// so this needs no decoding. Neighbouring bytes can extend a run (a
+    /// following length byte can be a hex digit), so every 64-wide window of a
+    /// longer run is tried. Matching only known blobs means a stray hash-like
+    /// string in the text can at most keep a blob that exists a little longer.
+    pub fn blobs_in_version(&self, bytes: &[u8]) -> HashSet<String> {
+        let Ok(index) = self.index.read() else {
+            return HashSet::new();
+        };
+        let is_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        let mut found = HashSet::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if !is_hex(bytes[i]) {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < bytes.len() && is_hex(bytes[i]) {
+                i += 1;
+            }
+            if i - start >= 64 {
+                for from in start..=(i - 64) {
+                    // ASCII hex, so always valid UTF-8.
+                    if let Ok(candidate) = std::str::from_utf8(&bytes[from..from + 64]) {
+                        if index.contains_key(candidate) {
+                            found.insert(candidate.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether a kept version of this document has been recorded (DSK-271).
+    pub fn has_version_refs(&self, ws: &WorkspaceId, doc_id: &str, point_id: &str) -> bool {
+        self.version_refs
+            .read()
+            .map(|refs| refs.get(&(ws.clone(), doc_id.to_string())).is_some_and(|p| p.contains_key(point_id)))
+            .unwrap_or(false)
+    }
+
+    /// Record a kept version's references without persisting or releasing
+    /// anything: the startup backfill, which saves once at the end.
+    pub fn backfill_version_refs(&self, ws: &WorkspaceId, doc_id: &str, point_id: &str, bytes: &[u8]) {
+        let hashes = self.blobs_in_version(bytes);
+        if let Ok(mut refs) = self.version_refs.write() {
+            refs.entry((ws.clone(), doc_id.to_string()))
+                .or_default()
+                .insert(point_id.to_string(), hashes);
+        }
+    }
+
+    /// Forget recorded versions that are no longer on disk (removed while the
+    /// relay was down, or a volume restored), keeping those `keep` accepts.
+    /// Releases nothing: the startup sweep that follows does.
+    pub fn retain_version_refs(&self, keep: impl Fn(&WorkspaceId, &str, &str) -> bool) {
+        if let Ok(mut refs) = self.version_refs.write() {
+            for ((ws, doc_id), points) in refs.iter_mut() {
+                points.retain(|point_id, _| keep(ws, doc_id, point_id));
+            }
+            refs.retain(|_, points| !points.is_empty());
+        }
+    }
+
+    /// Release each hash no longer referenced by anything in `ws` (DSK-271):
+    /// after a version or all of a document's versions are dropped.
+    fn release_dropped(&self, ws: &WorkspaceId, dropped: HashSet<String>) {
+        if let Err(e) = self.save_version_refs() {
+            log::warn!("blob version-refs save failed: {}", e);
+        }
+        for hash in dropped {
+            if let Err(e) = self.release_acl_if_unreferenced(ws, &hash) {
+                log::warn!("release after a version was dropped {}/{}: {}", ws.as_str(), hash, e);
+            }
+        }
     }
 
     /// True if `ws` is authorized to read `hash`.
@@ -1033,8 +1189,9 @@ impl BlobStore {
             .unwrap_or(false)
     }
 
-    /// Release the `(ws,hash)` ACL iff no document in `ws` still references
-    /// `hash`, then GC the bytes if no workspace holds an ACL. Returns
+    /// Release the `(ws,hash)` ACL iff no document in `ws`, and no kept version
+    /// of one (DSK-271), still references `hash`, then GC the bytes if no
+    /// workspace holds an ACL. Returns
     /// `true` if the ACL was removed.
     ///
     /// JP-430 E3: a blob uploaded within the JP-127 grace window is never
@@ -1065,6 +1222,13 @@ impl BlobStore {
             let refs = self.doc_refs.read().map_err(|e| e.to_string())?;
             refs.iter()
                 .any(|((w, _doc), hs)| w == ws && hs.contains(hash))
+        } || {
+            // A kept version that refers to it keeps it too (DSK-271):
+            // restoring the version must bring the image or file back.
+            let versions = self.version_refs.read().map_err(|e| e.to_string())?;
+            versions
+                .iter()
+                .any(|((w, _doc), points)| w == ws && points.values().any(|hs| hs.contains(hash)))
         };
         if still_referenced {
             return Ok(false);
@@ -1433,6 +1597,70 @@ impl BlobStore {
         self.save_index()?;
         self.save_acls()?;
         self.seed_doc_refs(ws, doc_id, hashes)
+    }
+}
+
+/// The blob store keeps what a document's kept versions refer to (DSK-271):
+/// the document store reports each change to its version rings here.
+impl VersionRingObserver for BlobStore {
+    fn version_added(&self, ws: &WorkspaceId, doc_id: &DocId, point_id: &str, bytes: &[u8]) {
+        let hashes = self.blobs_in_version(bytes);
+        if let Ok(mut refs) = self.version_refs.write() {
+            refs.entry((ws.clone(), doc_id.as_str().to_string()))
+                .or_default()
+                .insert(point_id.to_string(), hashes);
+        }
+        if let Err(e) = self.save_version_refs() {
+            log::warn!("blob version-refs save failed: {}", e);
+        }
+    }
+
+    fn versions_removed(&self, ws: &WorkspaceId, doc_id: &DocId, point_ids: &[String]) {
+        let dropped: HashSet<String> = {
+            let Ok(mut refs) = self.version_refs.write() else {
+                return;
+            };
+            let key = (ws.clone(), doc_id.as_str().to_string());
+            let mut dropped = HashSet::new();
+            if let Some(points) = refs.get_mut(&key) {
+                for id in point_ids {
+                    dropped.extend(points.remove(id).unwrap_or_default());
+                }
+                if points.is_empty() {
+                    refs.remove(&key);
+                }
+            }
+            dropped
+        };
+        self.release_dropped(ws, dropped);
+    }
+
+    fn all_versions_removed(&self, ws: &WorkspaceId, doc_id: &DocId) {
+        let dropped: HashSet<String> = {
+            let Ok(mut refs) = self.version_refs.write() else {
+                return;
+            };
+            match refs.remove(&(ws.clone(), doc_id.as_str().to_string())) {
+                Some(points) => points.into_values().flatten().collect(),
+                None => return,
+            }
+        };
+        self.release_dropped(ws, dropped);
+    }
+
+    fn versions_copied(&self, ws: &WorkspaceId, from: &DocId, to: &DocId) {
+        {
+            let Ok(mut refs) = self.version_refs.write() else {
+                return;
+            };
+            let Some(points) = refs.get(&(ws.clone(), from.as_str().to_string())).cloned() else {
+                return;
+            };
+            refs.entry((ws.clone(), to.as_str().to_string())).or_default().extend(points);
+        }
+        if let Err(e) = self.save_version_refs() {
+            log::warn!("blob version-refs save failed: {}", e);
+        }
     }
 }
 
@@ -2162,6 +2390,153 @@ mod tests {
             let store = BlobStore::new(dir.path().to_path_buf());
             assert_eq!(store.sweep_unreferenced(), 0);
             assert!(store.exists(&ws, &h));
+        }
+    }
+
+    // ---- DSK-271: a kept version keeps the blobs it refers to ----
+
+    /// A version's bytes as a Y.Doc would hold them: an image's bare hash
+    /// (`blobRef`) and a file's `blob://` URI in prose, among binary framing.
+    fn version_bytes(blob_ref: &str, prose_uri: &str) -> Vec<u8> {
+        let mut bytes = vec![0x01, 0x40];
+        bytes.extend_from_slice(blob_ref.as_bytes());
+        // A following length byte that happens to be a hex digit ('c').
+        bytes.extend_from_slice(b"c<img src=\"blob://");
+        bytes.extend_from_slice(prose_uri.as_bytes());
+        bytes.extend_from_slice(b"\"></p>\x00");
+        bytes
+    }
+
+    fn ring_ids(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn blobs_in_version_finds_both_reference_shapes_and_only_known_blobs() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let image = b"an image";
+        let file = b"a file";
+        let hi = BlobStore::compute_hash(image);
+        let hf = BlobStore::compute_hash(file);
+        store.save_blob(&ws, &hi, image, "image/png", "u").unwrap();
+        store.save_blob(&ws, &hf, file, "application/pdf", "u").unwrap();
+        let unknown = "d".repeat(64);
+
+        let found = store.blobs_in_version(&version_bytes(&hi, &hf));
+        assert_eq!(found, refs(&[&hi, &hf]));
+        // A hash-shaped string that names no blob keeps nothing.
+        assert!(store.blobs_in_version(unknown.as_bytes()).is_empty());
+        // Too short to be a hash.
+        assert!(store.blobs_in_version(&hi.as_bytes()[..63]).is_empty());
+    }
+
+    #[test]
+    fn a_kept_version_keeps_an_image_its_document_dropped_until_the_version_goes() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc = DocId::from_http_path("doc1".to_string()).unwrap();
+        let image = b"the image";
+        let h = BlobStore::compute_hash(image);
+        store.save_blob(&ws, &h, image, "image/png", "u").unwrap();
+        store.sync_doc_refs(&ws, "doc1", refs(&[&h])).unwrap();
+        store.version_added(&ws, &doc, "1000-v1", &version_bytes(&h, ""));
+
+        // The image is removed from the document: the version still refers to it.
+        store.sync_doc_refs(&ws, "doc1", HashSet::new()).unwrap();
+        assert!(store.exists(&ws, &h));
+        assert_eq!(store.sweep_unreferenced(), 0);
+        assert!(store.exists(&ws, &h));
+
+        // The version is pruned: nothing refers to the image any more.
+        store.versions_removed(&ws, &doc, &ring_ids(&["1000-v1"]));
+        assert!(!store.exists(&ws, &h));
+    }
+
+    #[test]
+    fn deleting_a_document_lets_go_of_what_its_versions_kept() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc = DocId::from_http_path("doc1".to_string()).unwrap();
+        let image = b"kept by two versions";
+        let h = BlobStore::compute_hash(image);
+        store.save_blob(&ws, &h, image, "image/png", "u").unwrap();
+        store.version_added(&ws, &doc, "1000-v1", &version_bytes(&h, ""));
+        store.version_added(&ws, &doc, "2000-v2", &version_bytes(&h, ""));
+
+        // One of the two versions goes: the other still keeps it.
+        store.versions_removed(&ws, &doc, &ring_ids(&["1000-v1"]));
+        assert!(store.exists(&ws, &h));
+
+        store.all_versions_removed(&ws, &doc);
+        assert!(!store.exists(&ws, &h));
+    }
+
+    #[test]
+    fn a_restore_copies_what_the_versions_keep_to_the_new_document() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let old = DocId::from_http_path("old".to_string()).unwrap();
+        let new = DocId::from_http_path("new".to_string()).unwrap();
+        let image = b"restored image";
+        let h = BlobStore::compute_hash(image);
+        store.save_blob(&ws, &h, image, "image/png", "u").unwrap();
+        store.version_added(&ws, &old, "1000-v1", &version_bytes(&h, ""));
+
+        // The restore copies the ring, then deletes the original.
+        store.versions_copied(&ws, &old, &new);
+        store.all_versions_removed(&ws, &old);
+        assert!(store.exists(&ws, &h));
+        assert!(store.has_version_refs(&ws, "new", "1000-v1"));
+    }
+
+    #[test]
+    fn a_version_kept_in_another_workspace_does_not_keep_this_ones_blob() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        let alpha = WorkspaceId::from_configured("alpha").unwrap();
+        let beta = WorkspaceId::from_configured("beta").unwrap();
+        let doc = DocId::from_http_path("doc1".to_string()).unwrap();
+        let image = b"shared bytes";
+        let h = BlobStore::compute_hash(image);
+        store.save_blob(&alpha, &h, image, "image/png", "u").unwrap();
+        store.save_blob(&beta, &h, image, "image/png", "u").unwrap();
+        store.version_added(&beta, &doc, "1000-v1", &version_bytes(&h, ""));
+
+        // alpha has no document and no version referring to it.
+        assert_eq!(store.sweep_unreferenced(), 1);
+        assert!(!store.exists(&alpha, &h));
+        assert!(store.exists(&beta, &h));
+    }
+
+    #[test]
+    fn version_refs_persist_across_reload_and_forget_versions_gone_from_disk() {
+        let dir = tempdir().unwrap();
+        let ws = WorkspaceId::single_tenant();
+        let doc = DocId::from_http_path("doc1".to_string()).unwrap();
+        let image = b"persisted";
+        let h = BlobStore::compute_hash(image);
+        {
+            let store = BlobStore::new(dir.path().to_path_buf());
+            store.save_blob(&ws, &h, image, "image/png", "u").unwrap();
+            store.version_added(&ws, &doc, "1000-v1", &version_bytes(&h, ""));
+        }
+        {
+            // A restart: the version's record is read back, so the sweep keeps it.
+            let store = BlobStore::new(dir.path().to_path_buf());
+            assert!(store.has_version_refs(&ws, "doc1", "1000-v1"));
+            assert_eq!(store.sweep_unreferenced(), 0);
+            assert!(store.exists(&ws, &h));
+
+            // The version is gone from disk: forgotten, then swept.
+            store.retain_version_refs(|_, _, _| false);
+            assert!(!store.has_version_refs(&ws, "doc1", "1000-v1"));
+            assert_eq!(store.sweep_unreferenced(), 1);
+            assert!(!store.exists(&ws, &h));
         }
     }
 

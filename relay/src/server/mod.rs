@@ -725,6 +725,9 @@ impl ServerState {
             // JP-185: recovery-ring depth, set pre-`Arc` like the mirror sink.
             // The MCP server shares this store, so one call covers both.
             ds.set_recovery_ring(version_ring);
+            // DSK-271: the blob store hears every change to a version ring, so
+            // it keeps the images and files a kept version refers to.
+            ds.set_version_observer(blob_store.clone());
             match &s3 {
                 Some(s3) => {
                     let (tx, rx) = mpsc::unbounded_channel::<MirrorOp>();
@@ -1388,8 +1391,22 @@ impl ServerState {
     /// `BlobStore` decoupled from `DocumentStore` — the cross-store wiring
     /// lives here. Best-effort; logs but never fails startup.
     pub(crate) fn backfill_and_sweep_blob_refs(&self) {
+        // DSK-271: the kept versions on disk, so recorded ones that are gone
+        // are forgotten before the sweep.
+        let mut versions_on_disk: HashSet<(WorkspaceId, String, String)> = HashSet::new();
         for ws in self.doc_store.known_workspaces() {
             for meta in self.doc_store.list_documents(&ws) {
+                // DSK-271: record what each kept version refers to, so the
+                // sweep below keeps it. Read once: a version already recorded
+                // (every one after the first boot with this) is skipped.
+                for point in self.doc_store.list_recovery_points(&ws, &meta.id) {
+                    if !self.blob_store.has_version_refs(&ws, meta.id.as_str(), &point.id) {
+                        if let Some(bytes) = self.doc_store.read_recovery_point(&ws, &meta.id, &point.id) {
+                            self.blob_store.backfill_version_refs(&ws, meta.id.as_str(), &point.id, &bytes);
+                        }
+                    }
+                    versions_on_disk.insert((ws.clone(), meta.id.as_str().to_string(), point.id));
+                }
                 if let Ok(doc) = self.doc_store.get_document(&ws, &meta.id) {
                     // JP-430 E3: seed from the same array ∪ content union the
                     // save path records — array-only seeding under-counted any
@@ -1407,6 +1424,12 @@ impl ServerState {
                     }
                 }
             }
+        }
+        self.blob_store.retain_version_refs(|ws, doc_id, point_id| {
+            versions_on_disk.contains(&(ws.clone(), doc_id.to_string(), point_id.to_string()))
+        });
+        if let Err(e) = self.blob_store.save_version_refs() {
+            log::warn!("blob version-refs save failed: {}", e);
         }
         let reclaimed = self.blob_store.sweep_unreferenced();
         if reclaimed > 0 {
