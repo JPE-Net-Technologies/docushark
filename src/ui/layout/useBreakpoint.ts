@@ -30,6 +30,19 @@ export interface BreakpointState {
   isTouch: boolean;
   /** Running as an installed standalone PWA (vs a browser tab). */
   standalone: boolean;
+  /**
+   * The screen's shorter side in CSS pixels, 0 where unknown (DSK-264). It
+   * doesn't change when the device turns, so it tells a phone from a tablet
+   * whichever way up it is, which the window's width can't.
+   */
+  screenShortSide: number;
+}
+
+/** The screen's shorter side, 0 where unknown. */
+function screenShortSide(): number {
+  if (typeof screen === 'undefined') return 0;
+  const side = Math.min(screen.width || 0, screen.height || 0);
+  return Number.isFinite(side) && side > 0 ? side : 0;
 }
 
 /** Is the app running as an installed standalone PWA? */
@@ -52,11 +65,18 @@ export function readBreakpointState(): BreakpointState {
     short: typeof window !== 'undefined' && window.innerHeight < SHORT_VIEWPORT_PX,
     isTouch: device.isTouch(),
     standalone: isStandalone(),
+    screenShortSide: screenShortSide(),
   };
 }
 
 function sameState(a: BreakpointState, b: BreakpointState): boolean {
-  return a.band === b.band && a.short === b.short && a.isTouch === b.isTouch && a.standalone === b.standalone;
+  return (
+    a.band === b.band &&
+    a.short === b.short &&
+    a.isTouch === b.isTouch &&
+    a.standalone === b.standalone &&
+    a.screenShortSide === b.screenShortSide
+  );
 }
 
 /** Reactive viewport/capability classification. */

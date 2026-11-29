@@ -84,9 +84,9 @@ A few things that feel like settings live where you use them: signing in to a wo
 
 ## On a phone {#phone}
 
-DocuShark has an early, experimental layout for phones and other small touch screens. It's good for quick edits and reading documents on the go, though not yet a full replacement for a computer.
+DocuShark has an early, experimental layout for phones. It's good for quick edits and reading documents on the go, though not yet a full replacement for a computer. A phone keeps it whichever way up you hold it; a tablet keeps the computer's layout, with controls sized for a finger, so turning it never swaps the whole interface.
 
-**Turn it on** from the prompt that appears the first time you open DocuShark on a small touch screen (**Not now** asks again next time), or with **Settings → Appearance → Mobile preview**. Turning it off there keeps the desktop layout, even on a phone, until you turn it back on. Resizing a desktop browser never triggers it.
+**Turn it on** from the prompt that appears the first time you open DocuShark on a phone (**Not now** asks again next time), or with **Settings → Appearance → Mobile preview**. Turning it off there keeps the desktop layout, even on a phone, until you turn it back on. Resizing a desktop browser never triggers it.
 
 - **Your library** fits a narrow screen either way. Each document's **⋯** is always showing, with the actions a mouse finds on the row (**Move to Cloud**, **Move to personal**, **Move to Trash**). To pick several documents, choose **Select** from one document's menu, then tap the others. Your collections, Trash and storage are in the menu at the top left.
 - **The top bar** is icons only: **Documents**, the document's name, **Write** and **Canvas**, **Share** and **Tools**. **Share** offers what it does on a computer, and says why when something isn't available yet. **Tools** also holds the layout, **Settings**, these docs and the command palette. **Settings** shows its sections as a row of tabs.
