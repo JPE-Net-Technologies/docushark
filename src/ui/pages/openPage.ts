@@ -23,6 +23,28 @@ import { useRichTextPagesStore } from '../../store/richTextPagesStore';
 import { useSessionStore } from '../../store/sessionStore';
 import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
 import type { PageKind } from './pageLabel';
+import type { RelaxedFocus } from '../layout/types';
+
+/**
+ * Whether Relaxed's focus shows the canvas. Split shows it beside the text,
+ * except where the panes are laid out narrow (a phone, either way up).
+ */
+function relaxedShowsCanvas(focus: RelaxedFocus): boolean {
+  const onePane = paneBand(readBreakpointState()) === 'narrow';
+  return focus === 'diagram' || (focus === 'split' && !onePane);
+}
+
+/**
+ * Bring the canvas on screen: out of full screen, which covers it, and in
+ * Relaxed to Canvas focus when the focus hides it. The other layouts always
+ * show it. "Show layers" uses it for the Layers panel inside the canvas.
+ */
+export function showCanvas(): void {
+  const session = useSessionStore.getState();
+  if (session.editorFullscreen) session.setEditorFullscreen(false);
+  if (useUIPreferencesStore.getState().layout.defaultMode !== 'relaxed') return;
+  if (!relaxedShowsCanvas(session.relaxedFocus)) session.setRelaxedFocus('diagram');
+}
 
 /** Show a page, bringing its view on screen when it isn't. */
 export function openPage(kind: PageKind, id: string): void {
@@ -43,9 +65,7 @@ export function openPage(kind: PageKind, id: string): void {
   if (mode !== 'relaxed') return;
 
   const focus = session.relaxedFocus;
-  const onePane = paneBand(readBreakpointState()) === 'narrow';
   const textShown = focus === 'write' || focus === 'split';
-  const canvasShown = focus === 'diagram' || (focus === 'split' && !onePane);
   if (kind === 'prose' && !textShown) session.setRelaxedFocus('write');
-  else if (kind === 'canvas' && !canvasShown) session.setRelaxedFocus('diagram');
+  else if (kind === 'canvas' && !relaxedShowsCanvas(focus)) session.setRelaxedFocus('diagram');
 }

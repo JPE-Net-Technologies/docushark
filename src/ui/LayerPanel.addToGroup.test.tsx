@@ -22,6 +22,8 @@ beforeEach(() => {
   useDocumentStore.getState().clear();
   useHistoryStore.getState().clear();
   act(() => useSessionStore.getState().clearSelection());
+  // Open groups outlive the panel (DSK-26): start each test with them folded.
+  useSessionStore.setState({ expandedLayerGroups: new Set() });
   for (const id of ['r1', 'r2', 'r3', 'r4']) useDocumentStore.getState().addShape(rect(id));
   // r1 and r2 into a named group.
   useDocumentStore.getState().groupShapes(['r1', 'r2'], 'grp');

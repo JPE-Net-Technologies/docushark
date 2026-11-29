@@ -327,16 +327,41 @@ window chrome.
 │  Page strip (~36px): writing tabs │ diagram tabs    │
 │                  [+ Page][All pages][Pages sidebar] │
 ├───────┬─────────────┬──────────┬────────────────────┤
-│ Pages │  Document   │  Canvas  │  Properties        │
-│ (side-│  (Docked-   │          │  (docked OR fly-out│
-│  bar, │   Panel,    │          │   overlay; left|   │
-│  opt- │   left|     │  Layers  │   right|hidden per │
-│  in)  │   right|    │  (chip)  │   layout)          │
-│       │   hidden)   │          │                    │
+│ Pages │  Document   │  Canvas  │  Properties|Layers │
+│ (side-│  (Docked-   │          │  (one panel, two   │
+│  bar, │   Panel,    │          │   tabs; docked OR  │
+│  opt- │   left|     │  Layers  │   fly-out; left|   │
+│  in)  │   right|    │ (floats, │   right|hidden per │
+│       │   hidden)   │ Relaxed) │   layout)          │
 ├───────┴─────────────┴──────────┴────────────────────┤
 │  Status Bar (coords, zoom, shape count, tool)       │
 └─────────────────────────────────────────────────────┘
 ```
+
+### Properties and Layers: one panel, two tabs (DSK-26)
+
+Where Layers docks on Properties' side, it's a tab of Properties' panel;
+`layersPlacement` (`src/ui/layout/layersPlacement.ts`) is the one rule, read by
+App, Settings → Layout, the layout previews and **Show layers**:
+
+- `tab`: Properties shows as a side panel on Layers' side. `PropertyPanel`'s
+  frame (width, resize handle) hosts the tab row (`SidePanelTabs`) and, on the
+  Layers tab, `<LayerPanel embedded />`. In a flyout, the tab row is the
+  flyout's header (`headerTitle`) and each tab has a rail button
+  (`railButtons`).
+- `panel`: Properties is hidden or on the other side, so Layers gets its own
+  `DockedPanel`/`FlyoutPanel`, as the Pages sidebar does.
+- `overlay`: Relaxed and the phone shell keep the floating panel in the canvas.
+
+The tab is remembered per device (`uiPreferencesStore.sidePanelTab`); in a
+flyout, a selection or More opens Properties. A new tab joins `SidePanelTabId`
+and `useSharedPanelTabs`. The Layers list keeps its open groups and scroll in
+`sessionStore`, because a flyout unmounts its body on every close.
+
+Two rules keep a visible list cheap during a drag, both measured: the list
+subscribes to `layerListKey` (what its rows draw), never to the whole shape
+map; and `useAutoSave` notifies its callers (App among them) only when the save
+status changes, or every edit re-renders the whole app.
 
 ### Pages: the strip and the sidebar (DSK-263)
 

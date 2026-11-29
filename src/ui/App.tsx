@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback, lazy, Suspense } from 'react';
+import { useEffect, useMemo, useRef, useState, useCallback, lazy, Suspense } from 'react';
 import './App.css';
 import './mobile/mobile.css';
 import { CanvasContainer } from './CanvasContainer';
@@ -26,9 +26,11 @@ import { PageStrip } from './pages/PageStrip';
 import { PagesOverlay } from './pages/PagesOverlay';
 import { pagesPlacement } from './pages/pagesPlacement';
 import { MirrorDialogsHost } from './integrations/MirrorDialogsHost';
-import { Files, Maximize2 } from 'lucide-react';
+import { Files, Layers, Maximize2 } from 'lucide-react';
 import { Icon } from './icons';
-import { FlyoutPanel } from './layout/FlyoutPanel';
+import { FlyoutPanel, type FlyoutRailButton } from './layout/FlyoutPanel';
+import { layersPlacement } from './layout/layersPlacement';
+import { SharedPanelTabs, usePropertiesRequestShowsTab } from './layout/SidePanelTabs';
 import { usePropertiesOnSelection } from './selectionBar/usePropertiesOnSelection';
 import { PanelChromeWrapper } from './layout/PanelChromeWrapper';
 import { DockedPanel } from './layout/DockedPanel';
@@ -162,7 +164,6 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
   // pinned/visible override persisted from before it was un-pinnable here —
   // otherwise it shows docked over the prose, including in `write` focus.
   const isPropertiesVisible = propertiesDockedVisible(activeMode, propertiesPanelState);
-  const isLayersVisible = layersPanelState.visible;
   const isNavigatorVisible = navigatorPanelState.visible;
   const navigatorUsesFlyout =
     isNavigatorVisible && isFlyoutLayout(activeMode) && !navigatorPanelState.pinned;
@@ -197,6 +198,69 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
   // Experimental mobile chrome (JP-332): inert until the user opts in on a small
   // touch screen. Slices hang their mobile overrides off `data-mobile` + this flag.
   const { mobileActive } = useMobileAdaptation();
+
+  // Where Layers shows (DSK-26): a tab beside Properties on the same side, its
+  // own side panel otherwise, and the floating panel in Relaxed and on a phone.
+  const layersAt = layersPlacement({
+    mode: activeMode,
+    properties: propertiesPanelState,
+    layers: layersPanelState,
+    mobileActive,
+  });
+  const layersTab = layersAt === 'tab';
+  const layersUsesFlyout = layersAt === 'panel' && isFlyoutLayout(activeMode) && !layersPanelState.pinned;
+  const sidePanelTab = useUIPreferencesStore((s) => s.sidePanelTab);
+  const setSidePanelTab = useUIPreferencesStore((s) => s.setSidePanelTab);
+  const sidePanelRequest = useSessionStore((s) => s.sidePanelRequest);
+  usePropertiesRequestShowsTab(layersTab);
+  // A flyout opening because of the selection shows the properties too: the
+  // selection asked for them (DSK-225).
+  const showPropertiesTab = useCallback(() => setSidePanelTab('properties'), [setSidePanelTab]);
+  // One rail button per tab, so either is one click away.
+  const sharedRail = useMemo<FlyoutRailButton[]>(
+    () => [
+      {
+        id: 'properties',
+        label: 'Properties',
+        icon: <span style={{ fontSize: 12, fontWeight: 700 }}>P</span>,
+        onActivate: () => setSidePanelTab('properties'),
+      },
+      { id: 'layers', label: 'Layers', icon: <Icon icon={Layers} size={14} />, onActivate: () => setSidePanelTab('layers') },
+    ],
+    [setSidePanelTab],
+  );
+  const sharedChrome = layersTab
+    ? {
+        members: ['properties', 'layers'] as const,
+        active: sidePanelTab,
+        activeLabel: sidePanelTab === 'layers' ? 'Layers' : 'Properties',
+      }
+    : undefined;
+  const layersRequestSeq = sidePanelRequest?.tab === 'layers' ? sidePanelRequest.seq : undefined;
+  // Layers on its own, beside the canvas (DSK-26): Properties is hidden or on
+  // the other side. Framed as the Pages sidebar is, flying out in Designer and
+  // Technician unless pinned.
+  const renderOwnLayersPanel = (side: 'left' | 'right') => (
+    <PanelChromeWrapper panelId="layers">
+      <ErrorBoundary sectionName="Layers">
+        {layersUsesFlyout ? (
+          <FlyoutPanel
+            panelId="layers"
+            label="Layers"
+            icon={<Icon icon={Layers} size={14} />}
+            side={side}
+            openSignal={layersRequestSeq}
+          >
+            <LayerPanel embedded />
+          </FlyoutPanel>
+        ) : (
+          <DockedPanel panelId="layers" side={side} defaultWidth={280} minWidth={200}>
+            <LayerPanel embedded heading />
+          </DockedPanel>
+        )}
+      </ErrorBoundary>
+    </PanelChromeWrapper>
+  );
   const compactWidth = useMediaQuery(COMPACT_WIDTH_QUERY);
   const regions = resolveRegions(activeMode, relaxedFocus, band);
   // A phone (or a small window) in Relaxed: a page bar in place of the tab rows (DSK-261).
@@ -636,26 +700,33 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
           {/* Properties on left (suppressed on mobile — MobilePropertySheet,
               through MobileSelection below, takes over). */}
           {!mobileActive && renderProperties && propertiesPanelState.dock === 'left' && (
-            <PanelChromeWrapper panelId="properties">
+            <PanelChromeWrapper panelId="properties" shared={sharedChrome}>
               <ErrorBoundary sectionName="Properties">
                 {propertiesUsesFlyout || relaxedTransientProps ? (
                   <FlyoutPanel
                     panelId="properties"
-                    label="Properties"
+                    label={layersTab ? 'Properties and Layers' : 'Properties'}
                     icon={<span style={{ fontSize: 12, fontWeight: 700 }}>P</span>}
                     expandOnSelection={propertiesFollowSelection}
                     onDismiss={onDismissProperties}
                     side="left"
                     showRail={!relaxedTransientProps}
+                    headerTitle={layersTab ? <SharedPanelTabs /> : undefined}
+                    railButtons={layersTab ? sharedRail : undefined}
+                    keepOpenWithoutSelection={layersTab && sidePanelTab === 'layers'}
+                    onAutoExpand={layersTab ? showPropertiesTab : undefined}
+                    openSignal={layersTab ? sidePanelRequest?.seq : undefined}
                   >
-                    <PropertyPanel className="property-panel-left-dock" />
+                    <PropertyPanel className="property-panel-left-dock" layersTab={layersTab} tabRowInHeader />
                   </FlyoutPanel>
                 ) : (
-                  <PropertyPanel className="property-panel-left-dock" />
+                  <PropertyPanel className="property-panel-left-dock" layersTab={layersTab} />
                 )}
               </ErrorBoundary>
             </PanelChromeWrapper>
           )}
+
+          {layersAt === 'panel' && layersPanelState.dock === 'left' && renderOwnLayersPanel('left')}
 
           {/* Canvas — always present (one mount across every layout). Sizing
               for the Relaxed secondary/hidden states comes from the class; in
@@ -687,31 +758,39 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
             {!isDocumentVisible && (
               <DocumentToggleRail side={documentPanelState.dock} />
             )}
-            {isLayersVisible && (
+            {/* The floating Layers panel, in Relaxed and on a phone (DSK-26). */}
+            {layersAt === 'overlay' && (
               <ErrorBoundary sectionName="Layers">
                 <LayerPanel />
               </ErrorBoundary>
             )}
           </div>
 
+          {layersAt === 'panel' && layersPanelState.dock === 'right' && renderOwnLayersPanel('right')}
+
           {/* Properties on right (suppressed on mobile — see sheet below). */}
           {!mobileActive && renderProperties && propertiesPanelState.dock === 'right' && (
-            <PanelChromeWrapper panelId="properties">
+            <PanelChromeWrapper panelId="properties" shared={sharedChrome}>
               <ErrorBoundary sectionName="Properties">
                 {propertiesUsesFlyout || relaxedTransientProps ? (
                   <FlyoutPanel
                     panelId="properties"
-                    label="Properties"
+                    label={layersTab ? 'Properties and Layers' : 'Properties'}
                     icon={<span style={{ fontSize: 12, fontWeight: 700 }}>P</span>}
                     expandOnSelection={propertiesFollowSelection}
                     onDismiss={onDismissProperties}
                     side="right"
                     showRail={!relaxedTransientProps}
+                    headerTitle={layersTab ? <SharedPanelTabs /> : undefined}
+                    railButtons={layersTab ? sharedRail : undefined}
+                    keepOpenWithoutSelection={layersTab && sidePanelTab === 'layers'}
+                    onAutoExpand={layersTab ? showPropertiesTab : undefined}
+                    openSignal={layersTab ? sidePanelRequest?.seq : undefined}
                   >
-                    <PropertyPanel />
+                    <PropertyPanel layersTab={layersTab} tabRowInHeader />
                   </FlyoutPanel>
                 ) : (
-                  <PropertyPanel />
+                  <PropertyPanel layersTab={layersTab} />
                 )}
               </ErrorBoundary>
             </PanelChromeWrapper>

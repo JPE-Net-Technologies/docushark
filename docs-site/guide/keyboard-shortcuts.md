@@ -37,6 +37,15 @@ Press `Tab` to reach the page strip; it lands on the page you're on.
 | Rename the page | `F2` |
 | Open the page's menu | `Shift+F10` or the Menu key |
 
+## In the side panel's tabs {#side-panel-tabs}
+
+Where Properties and Layers share a panel, `Tab` reaches the tab that shows.
+
+| Action | Shortcut |
+|---|---|
+| Show the other tab | `←` / `→` |
+| Show the first or last tab | `Home` / `End` |
+
 ## In your library {#library}
 
 | Action | Shortcut |
