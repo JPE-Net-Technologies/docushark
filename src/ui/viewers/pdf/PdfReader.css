@@ -499,3 +499,20 @@
     width: 200px;
   }
 }
+
+/* Touch (DSK-288). In immersive reading the strip's exit is the only way out on
+   a phone, which has no Escape: with no hover to reveal it, the strip shows in
+   full, and its buttons are finger-sized. Last in the file so it outranks the
+   rules it changes. */
+@media (hover: none) {
+  .pdf-reader__immersive-strip {
+    opacity: 1;
+  }
+}
+@media (pointer: coarse) {
+  .pdf-reader__immersive-strip .pdf-reader__btn {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
+}
