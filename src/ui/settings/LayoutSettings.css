@@ -124,7 +124,7 @@
   width: 100%;
   font-size: 13px;
   background: var(--bg-primary);
-  border-color: var(--border-color);
+  --rich-select-border: var(--border-color);
 }
 
 .layout-settings-reset {

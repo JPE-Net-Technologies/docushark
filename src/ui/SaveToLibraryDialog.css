@@ -146,7 +146,7 @@
   flex: 1;
   height: 40px;
   padding: 0 12px;
-  border-color: var(--border-color);
+  --rich-select-border: var(--border-color);
   border-radius: 6px;
   font-size: 14px;
   background: var(--bg-primary);

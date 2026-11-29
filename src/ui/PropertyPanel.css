@@ -1185,7 +1185,7 @@
   font-family: monospace;
   font-size: var(--font-size-sm);
   background-color: var(--bg-secondary);
-  border-color: var(--border-color);
+  --rich-select-border: var(--border-color);
   border-radius: var(--radius-sm);
 }
 

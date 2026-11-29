@@ -91,3 +91,70 @@ describe('RichSelect', () => {
     }
   });
 });
+
+/** What the review of DSK-93 found the app's select did differently from the native one. */
+describe('RichSelect, behaving as the native select it replaced', () => {
+  it('names its open list after the trigger, with or without an id of its own', () => {
+    for (const id of [undefined, 'ref-style']) {
+      render(<RichSelect {...(id ? { id } : {})} label="Citation style" value="tl" items={items} onChange={() => {}} />);
+      if (id) expect(trigger().id).toBe(id);
+      open();
+      const labelledBy = screen.getByRole('menu').getAttribute('aria-labelledby');
+      expect(labelledBy ? document.getElementById(labelledBy) : null).toBe(trigger());
+      cleanup();
+    }
+  });
+
+  it('opens for a finger on the tap, so a scroll that starts on it leaves it shut', () => {
+    render(<RichSelect label="Position" value="tl" items={items} onChange={() => {}} />);
+    fireEvent.pointerDown(trigger(), { pointerType: 'touch', button: 0 });
+    expect(screen.queryByRole('menu')).toBeNull();
+    fireEvent.click(trigger());
+    expect(screen.getByRole('menu')).not.toBeNull();
+  });
+
+  it('opens and closes for a mouse on the press, and the clicks that follow change nothing', () => {
+    render(<RichSelect label="Position" value="tl" items={items} onChange={() => {}} />);
+    fireEvent.pointerDown(trigger(), { pointerType: 'mouse', button: 0 });
+    fireEvent.click(trigger());
+    expect(screen.getByRole('menu')).not.toBeNull();
+    fireEvent.pointerDown(trigger(), { pointerType: 'mouse', button: 0 });
+    fireEvent.click(trigger());
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('hovered open, it leaves focus where the person is typing, and gives it back on closing', async () => {
+    const editor = document.createElement('div');
+    editor.contentEditable = 'true';
+    editor.tabIndex = 0;
+    document.body.appendChild(editor);
+    editor.focus();
+    try {
+      render(<RichSelect hoverOpen ariaLabel="Text style" value="tl" items={items} onChange={() => {}} />);
+      fireEvent.mouseEnter(trigger());
+      await settle();
+      expect(screen.getByRole('menu')).not.toBeNull();
+      expect(document.activeElement).toBe(editor);
+      // The pointer goes into the list, which focuses an option, then away.
+      screen.getByRole('menuitemradio', { name: 'Top Center' }).focus();
+      fireEvent.mouseLeave(trigger());
+      await act(() => new Promise((resolve) => setTimeout(resolve, 260)));
+      await settle();
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(document.activeElement).toBe(editor);
+    } finally {
+      editor.remove();
+    }
+  });
+
+  it('changes nothing when the option already chosen is chosen again', () => {
+    const onChange = vi.fn();
+    render(<RichSelect label="Position" value="tl" items={items} onChange={onChange} />);
+    open();
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Top Left' }));
+    expect(onChange).not.toHaveBeenCalled();
+    open();
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Top Right' }));
+    expect(onChange).toHaveBeenCalledWith('tr');
+  });
+});

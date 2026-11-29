@@ -3,6 +3,7 @@
  */
 
 import { useState, useCallback, useEffect } from 'react';
+import { useBackdropDismiss } from './components/useBackdropDismiss';
 import { exportToPdf, warnUnhandledNodes } from '../utils/pdfExportUtils';
 import type { PDFRichTextPage, PDFCanvasPage } from '../utils/pdfExportUtils';
 import { downloadBlob } from '../utils/downloadUtils';
@@ -411,10 +412,13 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
     setTimeout(() => setSavedFeedback(null), 2000);
   }, [currentDocumentId]);
 
+  // A press that only dismisses an open list keeps the settings (DSK-93).
+  const backdrop = useBackdropDismiss(onClose);
+
   if (!isOpen) return null;
 
   return (
-    <div className="pdf-export-overlay" onClick={onClose}>
+    <div className="pdf-export-overlay" {...backdrop}>
       <div className="pdf-export-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="pdf-export-header">
           <h2>Export to PDF</h2>

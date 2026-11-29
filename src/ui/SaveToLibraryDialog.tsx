@@ -10,6 +10,7 @@
 
 import { useState, useCallback, useEffect, useMemo } from 'react';
 import { isEscapeForMenuAbove } from './components/escapeLayers';
+import { useBackdropDismiss } from './components/useBackdropDismiss';
 import { useCustomShapeLibraryStore, initializeCustomShapeLibrary } from '../store/customShapeLibraryStore';
 import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
@@ -139,14 +140,8 @@ export function SaveToLibraryDialog({ isOpen, onClose }: SaveToLibraryDialogProp
     }
   }, [name, selectedLibraryId, selectedIds, shapes, saveToLibrary, onClose]);
 
-  const handleOverlayClick = useCallback(
-    (e: React.MouseEvent) => {
-      if (e.target === e.currentTarget) {
-        onClose();
-      }
-    },
-    [onClose]
-  );
+  // A press that only dismisses an open list leaves the dialog open (DSK-93).
+  const backdrop = useBackdropDismiss(onClose);
 
   if (!isOpen) return null;
 
@@ -154,7 +149,7 @@ export function SaveToLibraryDialog({ isOpen, onClose }: SaveToLibraryDialogProp
   const isGroup = shapeCount > 1;
 
   return (
-    <div className="save-to-library-overlay" onClick={handleOverlayClick}>
+    <div className="save-to-library-overlay" {...backdrop}>
       <div className="save-to-library-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="save-to-library-header">
           <h2>Save to Library</h2>

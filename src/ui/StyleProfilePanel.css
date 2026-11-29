@@ -840,7 +840,7 @@
   font-size: var(--font-size-xs);
   color: var(--text-secondary);
   background: var(--bg-secondary);
-  border-color: var(--border-color);
+  --rich-select-border: var(--border-color);
   border-radius: var(--radius-sm);
 }
 

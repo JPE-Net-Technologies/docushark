@@ -339,7 +339,7 @@
   min-width: 128px;
   font-size: 12px;
   background: var(--bg-primary);
-  border-color: var(--border-color);
+  --rich-select-border: var(--border-color);
 }
 
 /* Result message */

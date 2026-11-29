@@ -3,6 +3,7 @@
  */
 
 import { useState, useCallback } from 'react';
+import { useBackdropDismiss } from './components/useBackdropDismiss';
 import { exportToPng, exportToSvg, getExportBounds, ExportOptions, ExportData } from '../utils/exportUtils';
 import { downloadBlob, downloadSvg } from '../utils/downloadUtils';
 import { useDocumentStore } from '../store/documentStore';
@@ -85,10 +86,13 @@ export function ExportDialog({ isOpen, onClose, scope, defaultFilename = 'diagra
     }
   }, [shapes, shapeOrder, selectedIds, scope, format, scale, background, useTransparent, autoInk, padding, filename, onClose]);
 
+  // A press that only dismisses an open list keeps the settings (DSK-93).
+  const backdrop = useBackdropDismiss(onClose);
+
   if (!isOpen) return null;
 
   return (
-    <div className="export-dialog-overlay" onClick={onClose}>
+    <div className="export-dialog-overlay" {...backdrop}>
       <div className="export-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="export-dialog-header">
           <h2>Export {scope === 'selection' ? 'Selection' : 'Canvas'}</h2>

@@ -16,3 +16,14 @@ export function isEscapeForMenuAbove(event: KeyboardEvent, root: Element | null)
   if (above(target?.closest('[role="menu"], [role="listbox"]'))) return true;
   return [...document.querySelectorAll('[role="menu"][data-state="open"]')].some(above);
 }
+
+/**
+ * True while one of the app's menus or lists is open (DSK-93). They portal to
+ * the body, so the press that dismisses one also lands on whatever is under it:
+ * a dialog's backdrop, or a panel that closes on a press outside it. A native
+ * <select>'s popup kept that press to itself. Read it at pointerdown, before the
+ * menu's own outside-press handling (on the document) closes it.
+ */
+export function isMenuOpen(): boolean {
+  return document.querySelector('[role="menu"][data-state="open"]') !== null;
+}

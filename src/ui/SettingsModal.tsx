@@ -10,8 +10,9 @@
  * - Style Profile settings
  */
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { isEscapeForMenuAbove } from './components/escapeLayers';
+import { useBackdropDismiss } from './components/useBackdropDismiss';
 import { Settings, Package, Palette, SwatchBook, Info } from 'lucide-react';
 import { GeneralSettings } from './settings/GeneralSettings';
 import { StyleProfileSettings } from './settings/StyleProfileSettings';
@@ -78,19 +79,13 @@ export function SettingsModal({ isOpen, onClose, initialTab = 'general' }: Setti
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  const handleOverlayClick = useCallback(
-    (e: React.MouseEvent) => {
-      if (e.target === e.currentTarget) {
-        onClose();
-      }
-    },
-    [onClose]
-  );
+  // A press that only dismisses an open list leaves the modal open (DSK-93).
+  const backdrop = useBackdropDismiss(onClose);
 
   if (!isOpen) return null;
 
   return (
-    <div className="settings-modal-overlay" onClick={handleOverlayClick}>
+    <div className="settings-modal-overlay" {...backdrop}>
       <div className="settings-modal" onClick={(e) => e.stopPropagation()}>
         {/* Header */}
         <div className="settings-modal-header">

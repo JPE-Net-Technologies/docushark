@@ -8,7 +8,10 @@
   height: 32px;
   padding: 0 var(--space-2);
   min-width: 100px;
-  border: 1px solid var(--border-color-input);
+  /* A host sets the resting border with --rich-select-border, never with
+     border-color: a host rule ties with the hover, focus and open rules below,
+     so stylesheet order decided which won (DSK-93). */
+  border: 1px solid var(--rich-select-border, var(--border-color-input));
   border-radius: var(--radius-sm);
   background: var(--bg-primary);
   color: var(--text-primary);
@@ -49,7 +52,7 @@
   cursor: default;
 }
 .rich-select-trigger:disabled:hover {
-  border-color: var(--border-color-input);
+  border-color: var(--rich-select-border, var(--border-color-input));
 }
 
 /* Compact: fills a form row at the panel's control height, like the native

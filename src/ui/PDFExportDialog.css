@@ -161,7 +161,7 @@
   width: 100%;
   height: 38px;
   padding: 0 12px;
-  border-color: var(--border-color);
+  --rich-select-border: var(--border-color);
   border-radius: 6px;
   font-size: 14px;
   background-color: var(--bg-secondary);
@@ -516,10 +516,14 @@
 }
 
 [data-theme="dark"] .pdf-export-field input,
-[data-theme="dark"] .pdf-export-field .rich-select-trigger,
 [data-theme="dark"] .pdf-export-field textarea {
   background: var(--bg-primary);
   border-color: var(--border-color);
+  color: var(--text-primary);
+}
+[data-theme="dark"] .pdf-export-field .rich-select-trigger {
+  background: var(--bg-primary);
+  --rich-select-border: var(--border-color);
   color: var(--text-primary);
 }
 

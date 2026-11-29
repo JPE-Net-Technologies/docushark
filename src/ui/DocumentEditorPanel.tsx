@@ -49,6 +49,7 @@ import { usePaperLayout, usePaperOptions } from '../paper/usePaperLayout';
 import { paperCssVariables } from '../paper/paperLayout';
 import { CODE_FONT } from '../fonts/catalogue';
 import { pdfFontFor } from '../utils/pdfExport/fonts';
+import { isEscapeForMenuAbove } from './components/escapeLayers';
 import './DocumentEditorPanel.css';
 import '../paper/paper-mode.css';
 
@@ -529,6 +530,9 @@ export function DocumentEditorPanel({
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isFullscreen && onToggleFullscreen) {
+        // An open list (a code block's language, say) closes itself, and full
+        // screen stays (DSK-93).
+        if (isEscapeForMenuAbove(e, null)) return;
         onToggleFullscreen();
       }
     },

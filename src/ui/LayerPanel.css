@@ -547,7 +547,7 @@
 .layer-view-selector .rich-select-trigger {
   font-size: var(--font-size-xs);
   background: var(--bg-primary);
-  border-color: var(--border-color);
+  --rich-select-border: var(--border-color);
 }
 
 .layer-view-manage-btn {
@@ -597,7 +597,7 @@
 
 [data-theme="dark"] .layer-view-selector .rich-select-trigger {
   background: var(--bg-primary);
-  border-color: var(--border-color);
+  --rich-select-border: var(--border-color);
   color: var(--text-primary);
 }
 

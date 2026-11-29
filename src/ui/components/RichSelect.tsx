@@ -78,9 +78,26 @@ export function RichSelect<T extends string>({
   id,
   title,
 }: RichSelectProps<T>) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(false);
+  const openRef = useRef(false);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  // How the list opened (DSK-93). Hovering past the control mustn't take focus
+  // from where the person is typing, and closing gives it back.
+  const hoverOpenedRef = useRef(false);
+  const focusBeforeRef = useRef<HTMLElement | null>(null);
+  // The pointer that pressed the trigger, until its click.
+  const pressRef = useRef<'mouse' | 'other' | null>(null);
+
+  const setOpen = useCallback((next: boolean, byHover = false) => {
+    if (next && !openRef.current) {
+      hoverOpenedRef.current = byHover;
+      const active = document.activeElement;
+      focusBeforeRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    }
+    openRef.current = next;
+    setOpenState(next);
+  }, []);
 
   const clearCloseTimer = () => {
     if (closeTimer.current) {
@@ -90,12 +107,21 @@ export function RichSelect<T extends string>({
   };
   const openNow = useCallback(() => {
     clearCloseTimer();
-    setOpen(true);
-  }, []);
+    setOpen(true, true);
+  }, [setOpen]);
   const scheduleClose = useCallback(() => {
     clearCloseTimer();
     closeTimer.current = setTimeout(() => setOpen(false), HOVER_CLOSE_DELAY_MS);
-  }, []);
+  }, [setOpen]);
+
+  // A list opened by hovering leaves focus where it was (DSK-93). Radix keeps
+  // onOpenAutoFocus off the menu's public props, but its content takes it and
+  // runs it before moving focus in (MenuContentImpl); RichSelect.test guards it.
+  const keepFocusOnHoverOpen: object = {
+    onOpenAutoFocus: (event: Event) => {
+      if (hoverOpenedRef.current) event.preventDefault();
+    },
+  };
 
   const current = items.find((item) => item.value === value);
   const shown = current?.label ?? placeholder ?? '';
@@ -105,11 +131,30 @@ export function RichSelect<T extends string>({
   if (className) classes.push(className);
 
   return (
-    <DropdownMenu.Root open={open && !disabled} onOpenChange={setOpen} modal={false}>
-      <DropdownMenu.Trigger asChild disabled={disabled}>
+    <DropdownMenu.Root open={open && !disabled} onOpenChange={(next) => setOpen(next)} modal={false}>
+      <DropdownMenu.Trigger
+        asChild
+        disabled={disabled}
+        onPointerDown={(event) => {
+          pressRef.current = event.pointerType === 'mouse' ? 'mouse' : 'other';
+          // A finger or a pen opens the list on the tap, as a native select's
+          // does, so a scroll that starts on the control leaves it shut. Radix
+          // opens on pointerdown whatever the pointer; this skips that (DSK-93).
+          if (event.pointerType !== 'mouse') event.preventDefault();
+        }}
+        onClick={() => {
+          const byMouse = pressRef.current === 'mouse';
+          pressRef.current = null;
+          // A mouse opened it on the press. A tap opens it here, and so does a
+          // click with no press at all (assistive technology).
+          if (!byMouse && !disabled && !openRef.current) setOpen(true);
+        }}
+      >
         <button
           type="button"
-          id={id}
+          // Only an id of our own: an undefined one would replace the id Radix
+          // gives the trigger, and the list is labelled by that id.
+          {...(id !== undefined ? { id } : {})}
           title={title}
           disabled={disabled}
           className={classes.join(' ')}
@@ -144,6 +189,8 @@ export function RichSelect<T extends string>({
           sideOffset={4}
           collisionPadding={8}
           ref={contentRef}
+          {...(id !== undefined ? { 'aria-labelledby': id } : {})}
+          {...keepFocusOnHoverOpen}
           onCloseAutoFocus={(e) => {
             // Focus goes back to the trigger, as a native select's does, unless
             // the choice moved it on purpose: the ribbon's selects put it back
@@ -151,6 +198,14 @@ export function RichSelect<T extends string>({
             const active = document.activeElement;
             if (active && active !== document.body && !contentRef.current?.contains(active)) {
               e.preventDefault();
+              return;
+            }
+            // A list opened by hovering gives focus back to where it was, so
+            // brushing past the control doesn't leave it on the trigger, where
+            // the next key would open the list.
+            if (hoverOpenedRef.current) {
+              e.preventDefault();
+              if (focusBeforeRef.current?.isConnected) focusBeforeRef.current.focus({ preventScroll: true });
             }
           }}
           {...hoverProps}
@@ -173,7 +228,14 @@ export function RichSelectItems<T extends string>({
   items,
 }: Pick<RichSelectProps<T>, 'value' | 'onChange' | 'items'>) {
   return (
-    <DropdownMenu.RadioGroup value={value} onValueChange={(v) => onChange(v as T)}>
+    <DropdownMenu.RadioGroup
+      value={value}
+      // Choosing the current option changes nothing, as with a native select,
+      // whose change event doesn't fire for it (DSK-93).
+      onValueChange={(v) => {
+        if (v !== value) onChange(v as T);
+      }}
+    >
       {items.map((item, index) => {
         const heading = item.group !== undefined && item.group !== items[index - 1]?.group;
         return (

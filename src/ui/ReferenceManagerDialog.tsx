@@ -9,6 +9,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { isEscapeForMenuAbove } from './components/escapeLayers';
+import { useBackdropDismiss } from './components/useBackdropDismiss';
 import { createPortal } from 'react-dom';
 import { BookOpen, Plus, Trash2 } from 'lucide-react';
 import { Icon } from './icons';
@@ -98,8 +99,11 @@ export function ReferenceManagerDialog({ onClose }: ReferenceManagerDialogProps)
     }
   }, [text, textLoading, reportIngest]);
 
+  // A press that only dismisses an open list leaves the dialog open (DSK-93).
+  const backdrop = useBackdropDismiss(onClose);
+
   return createPortal(
-    <div className="reference-manager-overlay" onMouseDown={onClose}>
+    <div className="reference-manager-overlay" {...backdrop}>
       <div
         className="reference-manager"
         role="dialog"
