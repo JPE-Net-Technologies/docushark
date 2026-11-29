@@ -46,6 +46,8 @@
 
 /* Resize Handle */
 .property-panel-resize-handle {
+  /* A finger drags it rather than scrolling (DSK-286). */
+  touch-action: none;
   position: absolute;
   left: 0;
   top: 0;

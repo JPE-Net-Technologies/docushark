@@ -13,6 +13,7 @@ import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
 import type { PanelId } from './types';
 import './DockedPanel.css';
 import './resizeHandle.css';
+import { beginPointerDrag, followPointerDrag } from '../pointerDrag';
 
 const DEFAULT_MIN = 200;
 const DEFAULT_MAX = 600;
@@ -51,9 +52,9 @@ export function DockedPanel({
     [minWidth, maxWidth]
   );
 
-  const handleMouseDown = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault();
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent) => {
+      if (!beginPointerDrag(e)) return;
       startXRef.current = e.clientX;
       startWidthRef.current = width;
       setIsDragging(true);
@@ -86,19 +87,17 @@ export function DockedPanel({
 
   useEffect(() => {
     if (!isDragging) return;
-    const handleMove = (e: MouseEvent) => {
+    const handleMove = (e: PointerEvent) => {
       const delta = side === 'right' ? startXRef.current - e.clientX : e.clientX - startXRef.current;
       const next = Math.max(minWidth, Math.min(maxWidth, startWidthRef.current + delta));
       setPanelWidthFor(mode, panelId, next);
     };
     const handleUp = () => setIsDragging(false);
-    document.addEventListener('mousemove', handleMove);
-    document.addEventListener('mouseup', handleUp);
+    const stop = followPointerDrag(handleMove, handleUp);
     document.body.style.cursor = 'ew-resize';
     document.body.style.userSelect = 'none';
     return () => {
-      document.removeEventListener('mousemove', handleMove);
-      document.removeEventListener('mouseup', handleUp);
+      stop();
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
     };
@@ -115,7 +114,7 @@ export function DockedPanel({
         className={`resize-handle resize-handle--edge-${side === 'left' ? 'right' : 'left'} ${
           isDragging ? 'dragging' : ''
         }`}
-        onMouseDown={handleMouseDown}
+        onPointerDown={handlePointerDown}
         onDoubleClick={handleDoubleClick}
         onKeyDown={handleKeyDown}
         role="separator"

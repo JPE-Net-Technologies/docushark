@@ -79,6 +79,7 @@ import {
 import { FontSelect } from './FontSelect';
 import { FOLLOW_DOCUMENT_FONT } from '../fonts/fontFamily';
 import './PropertyPanel.css';
+import { beginPointerDrag, followPointerDrag } from './pointerDrag';
 
 /** Connector "Type" options for the icon'd radio (semantic marker style). */
 const CONNECTOR_TYPE_OPTIONS: ReadonlyArray<SegmentedOption<ConnectorType>> = [
@@ -1627,8 +1628,8 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
 
   // Handle resize start
   const handleResizeStart = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault();
+    (e: React.PointerEvent) => {
+      if (!beginPointerDrag(e)) return;
       setIsResizing(true);
       startXRef.current = e.clientX;
       startWidthRef.current = width;
@@ -1646,7 +1647,7 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
     // (the handle is on the panel's right edge in that case); on the right
     // dock side the handle is on the left edge so dragging leftward grows it.
     const isLeftDock = className?.includes('property-panel-left-dock') ?? false;
-    const handleMouseMove = (e: MouseEvent) => {
+    const handleMouseMove = (e: PointerEvent) => {
       const delta = isLeftDock
         ? e.clientX - startXRef.current
         : startXRef.current - e.clientX;
@@ -1674,12 +1675,10 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
       setIsResizing(false);
     };
 
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
+    const stop = followPointerDrag(handleMouseMove, handleMouseUp);
 
     return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
+      stop();
       if (resizeRafRef.current !== null) {
         cancelAnimationFrame(resizeRafRef.current);
         resizeRafRef.current = null;
@@ -1775,7 +1774,7 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
       <div className={`property-panel ${className ?? ''}`} style={{ width }}>
         <div
           className={`property-panel-resize-handle ${isResizing ? 'resizing' : ''}`}
-          onMouseDown={handleResizeStart}
+          onPointerDown={handleResizeStart}
         />
         <div className="property-panel-header">
           <span className="property-panel-header-title">Properties</span>
@@ -1801,7 +1800,7 @@ function PropertyPanelBody({ className }: PropertyPanelProps) {
     >
       <div
         className={`property-panel-resize-handle ${isResizing ? 'resizing' : ''}`}
-        onMouseDown={handleResizeStart}
+        onPointerDown={handleResizeStart}
       />
       <div className="property-panel-header">
         <span className="property-panel-header-title">

@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
 import { Tooltip } from '../Tooltip';
+import { beginPointerDrag, followPointerDrag } from '../pointerDrag';
 import './resizeHandle.css';
 
 const MIN_CANVAS = 280;
@@ -51,9 +52,9 @@ export function RelaxedSplitHandle() {
   // Effective width as a number, whether explicit (dragged) or responsive.
   const effectiveWidth = width ?? measuredWidth;
 
-  const handleMouseDown = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault();
+  const handlePointerDown = useCallback(
+    (e: React.PointerEvent) => {
+      if (!beginPointerDrag(e)) return;
       startXRef.current = e.clientX;
       startWidthRef.current = effectiveWidth;
       setIsDragging(true);
@@ -63,19 +64,17 @@ export function RelaxedSplitHandle() {
 
   useEffect(() => {
     if (!isDragging) return;
-    const handleMove = (e: MouseEvent) => {
+    const handleMove = (e: PointerEvent) => {
       // Canvas is docked right: dragging left (smaller clientX) widens it.
       const delta = startXRef.current - e.clientX;
       setWidth(clampCanvas(startWidthRef.current + delta));
     };
     const handleUp = () => setIsDragging(false);
-    document.addEventListener('mousemove', handleMove);
-    document.addEventListener('mouseup', handleUp);
+    const stop = followPointerDrag(handleMove, handleUp);
     document.body.style.cursor = 'ew-resize';
     document.body.style.userSelect = 'none';
     return () => {
-      document.removeEventListener('mousemove', handleMove);
-      document.removeEventListener('mouseup', handleUp);
+      stop();
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
     };
@@ -109,7 +108,7 @@ export function RelaxedSplitHandle() {
       <div
         ref={handleRef}
         className={`resize-handle resize-handle--edge-left ${isDragging ? 'dragging' : ''}`}
-        onMouseDown={handleMouseDown}
+        onPointerDown={handlePointerDown}
         onDoubleClick={handleDoubleClick}
         onKeyDown={handleKeyDown}
         role="separator"

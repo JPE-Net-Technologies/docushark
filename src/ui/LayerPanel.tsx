@@ -13,6 +13,7 @@ import { ChevronDown, GripVertical, Eye, EyeOff, Crosshair, Lock, LockOpen, Arro
 import { Icon } from './icons';
 import './LayerPanel.css';
 import { RichSelect } from './components/RichSelect';
+import { beginPointerDrag, followPointerDrag } from './pointerDrag';
 
 /**
  * Drop zone type for layer reordering.
@@ -210,8 +211,8 @@ export function LayerPanel() {
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
 
   // Handle vertical resize (height)
-  const handleVerticalResizeStart = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
+  const handleVerticalResizeStart = useCallback((e: React.PointerEvent) => {
+    if (!beginPointerDrag(e)) return;
     e.stopPropagation();
     setIsResizingVertical(true);
     startYRef.current = e.clientY;
@@ -221,7 +222,7 @@ export function LayerPanel() {
   useEffect(() => {
     if (!isResizingVertical) return;
 
-    const handleMouseMove = (e: MouseEvent) => {
+    const handleMouseMove = (e: PointerEvent) => {
       // Dragging up increases height, dragging down decreases
       const delta = startYRef.current - e.clientY;
       const newHeight = Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, startHeightRef.current + delta));
@@ -232,18 +233,12 @@ export function LayerPanel() {
       setIsResizingVertical(false);
     };
 
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-    };
+    return followPointerDrag(handleMouseMove, handleMouseUp);
   }, [isResizingVertical]);
 
   // Handle horizontal resize (width)
-  const handleHorizontalResizeStart = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
+  const handleHorizontalResizeStart = useCallback((e: React.PointerEvent) => {
+    if (!beginPointerDrag(e)) return;
     e.stopPropagation();
     setIsResizingHorizontal(true);
     startXRef.current = e.clientX;
@@ -253,7 +248,7 @@ export function LayerPanel() {
   useEffect(() => {
     if (!isResizingHorizontal) return;
 
-    const handleMouseMove = (e: MouseEvent) => {
+    const handleMouseMove = (e: PointerEvent) => {
       // Dragging right increases width
       const delta = e.clientX - startXRef.current;
       const newWidth = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidthRef.current + delta));
@@ -264,13 +259,7 @@ export function LayerPanel() {
       setIsResizingHorizontal(false);
     };
 
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-    };
+    return followPointerDrag(handleMouseMove, handleMouseUp);
   }, [isResizingHorizontal]);
 
   const isResizing = isResizingVertical || isResizingHorizontal;
@@ -851,14 +840,14 @@ export function LayerPanel() {
       {!isCollapsed && (
         <div
           className="layer-panel-resize-handle-vertical"
-          onMouseDown={handleVerticalResizeStart}
+          onPointerDown={handleVerticalResizeStart}
         />
       )}
       {/* Horizontal resize handle (right edge) - only show when expanded */}
       {!isCollapsed && (
         <div
           className="layer-panel-resize-handle-horizontal"
-          onMouseDown={handleHorizontalResizeStart}
+          onPointerDown={handleHorizontalResizeStart}
         />
       )}
       <div
