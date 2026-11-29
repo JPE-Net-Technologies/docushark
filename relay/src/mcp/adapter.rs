@@ -223,7 +223,10 @@ pub fn apply_dsl_patch(shape: &mut Value, patch: &DslPatch) -> Vec<String> {
     if let Some(text) = &patch.text {
         let kind = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
         if kind == "text" {
-            obj.insert("content".into(), json!(text));
+            // The editor's TextShape renders `text` (DSK-76). The adapter used
+            // to write `content`, which nothing renders: drop a stale one.
+            obj.insert("text".into(), json!(text));
+            obj.remove("content");
         } else {
             obj.insert("label".into(), json!(text));
         }
@@ -468,11 +471,18 @@ pub fn shape_json_to_dsl(shape: &Value) -> Option<Value> {
     if let Some(h) = h {
         out["h"] = json!(round2(h));
     }
-    if let Some(label) = shape.get("label").and_then(|v| v.as_str()) {
-        out["text"] = json!(label);
-    } else if let Some(content) = shape.get("content").and_then(|v| v.as_str()) {
-        // text shape uses `content` rather than `label`
-        out["text"] = json!(content);
+    // A text shape's string is `text`, as the editor stores it (DSK-76); ones
+    // the adapter wrote before that hold it in `content`. Other kinds use `label`.
+    let text = if dsl_kind == "text" {
+        shape
+            .get("text")
+            .and_then(|v| v.as_str())
+            .or_else(|| shape.get("content").and_then(|v| v.as_str()))
+    } else {
+        shape.get("label").and_then(|v| v.as_str())
+    };
+    if let Some(text) = text {
+        out["text"] = json!(text);
     }
 
     let mut style = json!({});
@@ -699,7 +709,8 @@ fn text(dsl: &DslShape, id: &str) -> Value {
     o.insert("fontFamily".into(), json!("sans-serif"));
     o.insert("textAlign".into(), json!("left"));
     o.insert("verticalAlign".into(), json!("top"));
-    o.insert("content".into(), json!(dsl.text.clone().unwrap_or_default()));
+    // `text`, the field the editor's TextShape renders (DSK-76).
+    o.insert("text".into(), json!(dsl.text.clone().unwrap_or_default()));
     if let Some(c) = label_color {
         o.insert("labelColor".into(), json!(c));
     }
@@ -812,8 +823,46 @@ mod tests {
         assert!(s["fill"].is_null());
         assert!(s["stroke"].is_null());
         assert_eq!(s["strokeWidth"], 0.0);
-        assert_eq!(s["content"], "hello");
+        assert_eq!(s["text"], "hello");
         assert_eq!(s["labelColor"], "auto");
+    }
+
+    /// DSK-76: the stored shape is what the editor renders, so it must carry
+    /// every field of the editor's `TextShape` (`src/shapes/Shape.ts`), under
+    /// those names. The string is `text`; a `content` field is never read
+    /// there, and a text shape written with one rendered blank.
+    #[test]
+    fn text_shape_carries_the_editor_text_shape_fields() {
+        let mut d = make(DslKind::Text, 5.0, 5.0);
+        d.text = Some("hello".into());
+        let s = dsl_to_shape_json(&d, "t1");
+        assert_eq!(s["type"], "text");
+        assert_eq!(s["text"], "hello");
+        for field in ["fontSize", "fontFamily", "textAlign", "verticalAlign", "width", "height"] {
+            assert!(s.get(field).is_some_and(|v| !v.is_null()), "missing {field}");
+        }
+        assert!(s.get("content").is_none(), "no field the editor ignores");
+    }
+
+    #[test]
+    fn text_shape_reads_back_its_text() {
+        let mut d = make(DslKind::Text, 5.0, 5.0);
+        d.text = Some("hello".into());
+        let back = shape_json_to_dsl(&dsl_to_shape_json(&d, "t1")).expect("maps back");
+        assert_eq!(back["kind"], "text");
+        assert_eq!(back["text"], "hello");
+    }
+
+    /// Text shapes the adapter wrote before DSK-76 hold their string in
+    /// `content`: they still read back.
+    #[test]
+    fn text_shape_written_before_dsk76_still_reads_back() {
+        let legacy = json!({
+            "id": "t0", "type": "text", "x": 1.0, "y": 2.0,
+            "width": 200.0, "height": 50.0, "content": "legacy",
+        });
+        let back = shape_json_to_dsl(&legacy).expect("maps back");
+        assert_eq!(back["text"], "legacy");
     }
 
     #[test]
@@ -987,7 +1036,7 @@ mod tests {
     }
 
     #[test]
-    fn patch_text_kind_updates_content_not_label() {
+    fn patch_text_kind_updates_text_not_label() {
         let mut d = make(DslKind::Text, 0.0, 0.0);
         d.text = Some("old".into());
         let mut s = dsl_to_shape_json(&d, "t1");
@@ -996,8 +1045,26 @@ mod tests {
             ..Default::default()
         };
         apply_dsl_patch(&mut s, &patch);
-        assert_eq!(s["content"], "new");
+        assert_eq!(s["text"], "new");
         assert!(s.get("label").map(|v| v.is_null()).unwrap_or(true));
+    }
+
+    /// DSK-76: editing a text shape written before the fix moves its string
+    /// to `text`, where the editor reads it, and drops the old `content`.
+    #[test]
+    fn patch_text_kind_moves_a_pre_dsk76_content_to_text() {
+        let mut s = json!({
+            "id": "t0", "type": "text", "x": 0.0, "y": 0.0,
+            "width": 200.0, "height": 50.0, "content": "legacy",
+        });
+        let patch = DslPatch {
+            text: Some("new".into()),
+            ..Default::default()
+        };
+        apply_dsl_patch(&mut s, &patch);
+        assert_eq!(s["text"], "new");
+        assert!(s.get("content").is_none());
+        assert_eq!(shape_json_to_dsl(&s).expect("maps back")["text"], "new");
     }
 
     #[test]
