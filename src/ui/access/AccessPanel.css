@@ -159,6 +159,12 @@
   white-space: nowrap;
 }
 
+/* A sentence, not an address: it wraps rather than trailing off (DSK-17). */
+.access-person__sub--note {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .access-person__you,
 .access-person__flag {
   font-size: var(--font-size-xs);

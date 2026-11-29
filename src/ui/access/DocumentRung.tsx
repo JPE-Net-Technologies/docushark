@@ -278,7 +278,7 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
               </span>
               {/* Said on the row, not only in a tooltip a touch screen never shows (DSK-17). */}
               {isFormerMember(row.userId) ? (
-                <span className="access-person__sub">Left the workspace, so they can no longer open this document</span>
+                <span className="access-person__sub access-person__sub--note">Left the workspace, so they can no longer open this document</span>
               ) : null}
             </span>
             <span className="access-via access-via--direct">shared directly</span>
