@@ -380,7 +380,7 @@ export function UnifiedToolbar({
             aria-label="Documents"
           >
             <Icon icon={FolderOpen} size={14} />
-            <span>Documents</span>
+            <span className="toolbar-label">Documents</span>
           </button>
         )}
         {/* JP-464: a guest already has the document's identity (name +
@@ -424,7 +424,7 @@ export function UnifiedToolbar({
             }
           >
             <Icon icon={Wrench} size={14} />
-            <span>Tools</span>
+            <span className="toolbar-label">Tools</span>
             <span className="toolbar-tools-chevron" aria-hidden="true">▾</span>
           </button>
           {toolsAnchor &&
@@ -483,7 +483,7 @@ export function UnifiedToolbar({
               title="Settings (Documents, Theme, Storage, Libraries)"
             >
               <Icon icon={Settings} size={14} />
-              <span>Settings</span>
+              <span className="toolbar-label">Settings</span>
             </button>
           )}
         </ToolbarGroup>

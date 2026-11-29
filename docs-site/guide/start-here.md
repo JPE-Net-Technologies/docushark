@@ -41,6 +41,8 @@ Across the top of the window, from left to right:
 | **?** | These docs. |
 | **Settings** | Everything you can adjust. See [Make it yours](./make-it-yours). |
 
+In a narrower window, a tablet held upright for instance, the buttons show only their icons as room runs out: **Share**, **Tools** and **Settings** first, then **Documents**, **Paper** and the layout button, and **Write · Split · Canvas** last. The document's name shortens rather than hiding behind them. Rest the pointer on a button to see its name.
+
 Under the top bar, the **page strip** has a tab for every page: your writing pages, then your diagrams. Above your writing is the **ribbon**: **Home** for formatting and **Insert** for tables, images and other blocks. Above the canvas is its tool row: Select, Pan, Rectangle, Ellipse, Line, Connector, Text, shape libraries, icons and files. Zoom controls and a minimap sit at the canvas's bottom right.
 
 Three panels open from the layout button: **Properties** shows everything about what you've selected, **Layers** lists the shapes in stacking order, and **Pages** lists every page down the side. At the bottom of the window, the status bar counts words while you write (click the count for document statistics) and shapes while you draw.
