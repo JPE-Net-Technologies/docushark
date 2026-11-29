@@ -42,7 +42,7 @@ Treat pages as the sections of one piece of work, ordered from overview to detai
 
 A **mirrored page** shows a live, read-only copy of a Notion page inside a workspace document. It needs the Notion integration, connected from your account's **Integrations** page, and only pages you've shared with DocuShark in Notion can be found.
 
-- **Add one** with **Tools → New page from Notion…** (or from the command palette), then search for the page. To start a whole document from a page, use the arrow beside **New** in Documents and choose **From Notion…**.
+- **Add one** with **Tools → New page from Notion…** (or from the command palette), then search for the page. To start a whole document from a page, use the arrow beside **New** in Documents and choose **From Notion…**: the new document is named after the page, which is its only writing page.
 - **A banner** above the page names the source and when it last synced, with **Refresh**, **Open in Notion** and **Detach**. Detach turns it into an ordinary editable page with the content as last synced; it can't be undone.
 - **Subpages:** open the tab's menu (its **⋯**, or a right-click) and choose **Add subpages…** to mirror the source's subpages too, a few levels deep if you like. They show as a group in the strip, and the Pages sidebar shows them under their parent, with how long ago each synced, **Refresh all**, and a button to put pages back in the source's order. A mirrored page's subpages come from Notion: it takes no subpages of your own, and it stays in its Notion group.
 
