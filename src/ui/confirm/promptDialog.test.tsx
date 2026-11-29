@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
+import { installFakeVisualViewport, removeFakeVisualViewport } from '../../test/fakeVisualViewport';
 import { ConfirmDialogHost } from './ConfirmDialog';
 import { promptDialog, confirmDialog, useConfirmStore } from './confirmStore';
 
@@ -137,5 +138,36 @@ describe('promptDialog', () => {
     // Now the queued prompt surfaces (its title + text input).
     expect(await screen.findByText('Second prompt')).toBeTruthy();
     expect(screen.getByRole('textbox')).toBeTruthy();
+  });
+});
+
+/**
+ * DSK-206: on a phone the prompt is a sheet at the bottom of the screen, and its
+ * field brings up the keyboard, which covered the whole sheet, Save included.
+ * Renaming a page on a phone goes through this prompt.
+ */
+describe('promptDialog with an on-screen keyboard', () => {
+  beforeEach(() => {
+    cleanup();
+    useConfirmStore.setState({ current: null, queue: [] });
+  });
+  afterEach(() => removeFakeVisualViewport());
+
+  it('sits in what the keyboard leaves visible, and fills the screen again after', async () => {
+    const vv = installFakeVisualViewport();
+    render(<ConfirmDialogHost />);
+    const p = promptDialog({ title: 'Rename page', initialValue: 'Overview', confirmLabel: 'Rename' });
+    await screen.findByRole('textbox');
+    const overlay = document.querySelector('.confirm-overlay') as HTMLElement;
+    expect(overlay.style.height).toBe('');
+
+    act(() => vv.update({ height: window.innerHeight - 330 }));
+    expect(overlay.style.top).toBe('0px');
+    expect(overlay.style.height).toBe(`${window.innerHeight - 330}px`);
+
+    act(() => vv.update({ height: window.innerHeight }));
+    expect(overlay.style.height).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await expect(p).resolves.toBeNull();
   });
 });

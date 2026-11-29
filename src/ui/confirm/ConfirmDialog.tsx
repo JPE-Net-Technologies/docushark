@@ -8,6 +8,7 @@ import { createPortal } from 'react-dom';
 import { useConfirmStore, type ConfirmRequest, type PromptRequest } from './confirmStore';
 import { useDialogKeys } from '../components/useDialogKeys';
 import { useReturnFocus } from '../components/useReturnFocus';
+import { useVisualViewportBox } from '../mobile/useVisualViewportBox';
 import './ConfirmDialog.css';
 
 interface ConfirmDialogProps {
@@ -18,6 +19,9 @@ interface ConfirmDialogProps {
 
 function ConfirmDialog({ request, onConfirm, onCancel }: ConfirmDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  // On a phone the dialog is a sheet at the bottom of the screen; while a
+  // keyboard is up, the overlay is pinned above it (DSK-206).
+  const viewportBox = useVisualViewportBox();
   const cancelRef = useRef<HTMLButtonElement>(null);
 
   // Focus goes back to what asked for the confirmation, such as a Restore
@@ -32,6 +36,7 @@ function ConfirmDialog({ request, onConfirm, onCancel }: ConfirmDialogProps) {
   return (
     <div
       className="confirm-overlay"
+      style={viewportBox}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onCancel();
       }}
@@ -85,6 +90,9 @@ interface PromptDialogProps {
 
 function PromptDialog({ request, onSubmit, onCancel }: PromptDialogProps) {
   const dialogRef = useRef<HTMLFormElement>(null);
+  // Its field brings up a phone's keyboard, which covered the whole sheet,
+  // Save included (DSK-206).
+  const viewportBox = useVisualViewportBox();
   const inputRef = useRef<HTMLInputElement>(null);
   const [value, setValue] = useState(request.initialValue ?? '');
   const [choice, setChoice] = useState(request.choice?.initialValue ?? '');
@@ -106,6 +114,7 @@ function PromptDialog({ request, onSubmit, onCancel }: PromptDialogProps) {
   return (
     <div
       className="confirm-overlay"
+      style={viewportBox}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onCancel();
       }}
