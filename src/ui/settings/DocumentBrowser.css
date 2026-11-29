@@ -772,6 +772,23 @@
   padding: 0;
 }
 
+/* The current colour is ringed and checked, as on the phone's sheet (DSK-206). */
+.document-browser__swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+}
+
+.document-browser__swatch--current {
+  box-shadow: 0 0 0 2px var(--bg-primary), 0 0 0 3px var(--color-primary);
+}
+
+.document-browser__swatch:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
 .document-browser__swatch--clear {
   display: inline-flex;
   align-items: center;
