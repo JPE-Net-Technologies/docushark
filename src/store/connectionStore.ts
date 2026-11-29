@@ -361,18 +361,25 @@ export function tokenIsExpiringSoon(): boolean {
 export function startTokenExpirationMonitor(options: {
   onTokenExpiring?: () => void;
   onTokenExpired?: () => void;
+  /**
+   * Whether the monitor should act now. Defaults to a live socket session
+   * (`status === 'authenticated'`). A REST-only session passes its own test
+   * (DSK-289): its socket status is always "disconnected".
+   */
+  isActive?: () => boolean;
 }): void {
   stopTokenExpirationMonitor();
+  const isActive = options.isActive ?? (() => useConnectionStore.getState().status === 'authenticated');
 
   tokenMonitorState.onTokenExpiring = options.onTokenExpiring;
   tokenMonitorState.onTokenExpired = options.onTokenExpired;
   tokenMonitorState.warningShown = false;
 
   const checkToken = (): void => {
-    const { token, tokenExpiresAt, status } = useConnectionStore.getState();
+    const { token, tokenExpiresAt } = useConnectionStore.getState();
 
-    // Only check when authenticated with a token that has expiry
-    if (status !== 'authenticated' || !token || !tokenExpiresAt) return;
+    // Only check while the session is live, with a token that has an expiry
+    if (!isActive() || !token || !tokenExpiresAt) return;
 
     const remaining = tokenExpiresAt - Date.now();
 

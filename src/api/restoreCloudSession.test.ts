@@ -17,6 +17,9 @@ const {
   attemptTokenRefresh,
   relayClientOpts,
   connState,
+  startTokenExpirationMonitor,
+  stopTokenExpirationMonitor,
+  relayState,
 } = vi.hoisted(() => ({
   loadConnection: vi.fn(),
   setToken: vi.fn(),
@@ -29,7 +32,11 @@ const {
   /** Options of every RelayClient constructed, so tests can fire onUnauthorized. */
   relayClientOpts: [] as Array<{ onUnauthorized?: () => void }>,
   /** Mutable connection-store state (token readable by the 401 refresh path). */
-  connState: { user: null as unknown, token: null as string | null },
+  connState: { user: null as unknown, token: null as string | null, status: 'disconnected' },
+  startTokenExpirationMonitor: vi.fn(),
+  stopTokenExpirationMonitor: vi.fn(),
+  /** The relay document store's signed-in flag, read by the REST renewal (DSK-289). */
+  relayState: { authenticated: false },
 }));
 
 vi.mock('./relayConnection', () => ({ loadConnection }));
@@ -44,9 +51,11 @@ vi.mock('./relayClient', () => ({
 }));
 vi.mock('../store/connectionStore', () => ({
   useConnectionStore: { getState: () => ({ ...connState, setToken, setUser, setHost }) },
+  startTokenExpirationMonitor,
+  stopTokenExpirationMonitor,
 }));
 vi.mock('../store/relayDocumentStore', () => ({
-  useRelayDocumentStore: { getState: () => ({ setProvider, setAuthenticated }) },
+  useRelayDocumentStore: { getState: () => ({ ...relayState, setProvider, setAuthenticated }) },
 }));
 vi.mock('../store/notificationStore', () => ({
   useNotificationStore: { getState: () => ({ info }) },
@@ -72,10 +81,14 @@ describe('restoreCloudSession', () => {
       setAuthenticated,
       info,
       attemptTokenRefresh,
+      startTokenExpirationMonitor,
+      stopTokenExpirationMonitor,
     ].forEach((m) => m.mockReset());
     relayClientOpts.length = 0;
     connState.user = null;
     connState.token = null;
+    connState.status = 'disconnected';
+    relayState.authenticated = false;
     clearRememberedWorkspaceId();
   });
 
@@ -203,6 +216,71 @@ describe('restoreCloudSession', () => {
       await vi.waitFor(() => expect(info).toHaveBeenCalled());
       expect(setProvider).toHaveBeenCalledWith(null);
       expect(setAuthenticated).toHaveBeenCalledWith(false);
+    });
+  });
+
+  /**
+   * DSK-289: the token's renewal ran only during a socket session, acting only
+   * while its socket was authenticated. With a local document open (REST only),
+   * the hour-long token lapsed unrenewed, and a lapsed token can't be renewed.
+   */
+  describe('a REST-only session keeps its token renewing (DSK-289)', () => {
+    type MonitorOptions = {
+      isActive: () => boolean;
+      onTokenExpiring: () => void;
+      onTokenExpired: () => void;
+    };
+    const monitor = (): MonitorOptions => {
+      const calls = startTokenExpirationMonitor.mock.calls;
+      return calls[calls.length - 1]![0] as MonitorOptions;
+    };
+
+    it('starts renewal that acts while the REST session is signed in', async () => {
+      loadConnection.mockResolvedValue(future);
+      await restoreCloudSession({ proactiveList: false, now: () => NOW });
+
+      expect(startTokenExpirationMonitor).toHaveBeenCalledTimes(1);
+      relayState.authenticated = true;
+      expect(monitor().isActive()).toBe(true);
+      relayState.authenticated = false;
+      expect(monitor().isActive()).toBe(false);
+    });
+
+    it('renews before expiry and moves the REST provider onto the fresh token', async () => {
+      loadConnection.mockResolvedValue(future);
+      await restoreCloudSession({ proactiveList: false, now: () => NOW });
+      attemptTokenRefresh.mockResolvedValue(true);
+      connState.token = 'fresh-tok';
+      setProvider.mockClear();
+
+      monitor().onTokenExpiring();
+
+      await vi.waitFor(() => expect(setProvider).toHaveBeenCalledTimes(1));
+      expect(attemptTokenRefresh).toHaveBeenCalledTimes(1);
+      expect(relayClientOpts).toHaveLength(2); // a new client, for the fresh token
+      expect(setProvider).not.toHaveBeenCalledWith(null);
+    });
+
+    it('ends the session with the sign-in prompt when the token lapses unrenewed', async () => {
+      loadConnection.mockResolvedValue(future);
+      await restoreCloudSession({ proactiveList: false, now: () => NOW });
+      attemptTokenRefresh.mockResolvedValue(false);
+
+      monitor().onTokenExpired();
+
+      await vi.waitFor(() => expect(info).toHaveBeenCalled());
+      expect(setProvider).toHaveBeenCalledWith(null);
+      expect(setAuthenticated).toHaveBeenCalledWith(false);
+      expect(stopTokenExpirationMonitor).toHaveBeenCalled();
+    });
+
+    it("leaves a live socket session's own renewal alone", async () => {
+      connState.status = 'authenticated';
+      loadConnection.mockResolvedValue(future);
+      await restoreCloudSession({ proactiveList: false, now: () => NOW });
+
+      expect(setProvider).toHaveBeenCalledTimes(1);
+      expect(startTokenExpirationMonitor).not.toHaveBeenCalled();
     });
   });
 });
