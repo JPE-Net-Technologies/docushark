@@ -16,8 +16,8 @@ clearly describe a flow worth drawing.
    **discussion** by topic, and **open questions**.
 
 2. **Create the document.** `create_document` with a descriptive `name`
-   (e.g. `"<topic> — <date> notes"`). Keep the `id`. Get the first prose page id
-   from `get_document(docId).prosePages[0].id`.
+   (e.g. `"<topic> — <date> notes"`). Keep the `id` and the `prosePageId` it
+   returns: that's the page to write.
 
 3. **Write the structured page.** `set_prose(docId, prosePageId, content)` in
    Markdown. Put the high-value parts first:

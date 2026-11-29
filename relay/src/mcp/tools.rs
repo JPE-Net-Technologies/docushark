@@ -586,7 +586,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_create_document",
             hints: ToolHints::WRITE,
             description:
-                "Create a new, empty DocuShark document in the current workspace and return its id. The document starts with one blank canvas page (for diagrams) and one blank prose page (for text) — use add_shapes/connect to draw and the prose tools to write. This is the entry point for an agent authoring a document from scratch.",
+                "Create a new, empty DocuShark document in the current workspace. Returns its id and the ids of the one blank canvas page (canvasPageId, for diagrams) and the one blank prose page (prosePageId, for text) it starts with, so you can write straight away — use add_shapes/connect to draw and the prose tools to write. This is the entry point for an agent authoring a document from scratch.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1383,7 +1383,7 @@ pub fn dispatch(ctx: &ToolContext, name: &str, args: &Value) -> Result<ToolOutco
     // JP-230: MCP and the WS/REST path now share one `DocumentStore`, so reads
     // already see every write through the shared in-memory index — no per-call
     // reload-from-disk needed (it was a band-aid for the old two-store split).
-    match name {
+    let outcome = match name {
         "docushark_list_documents" => list_documents(ctx),
         "docushark_get_document" => get_document(ctx, args),
         "docushark_get_page" => get_page(ctx, args),
@@ -1430,7 +1430,61 @@ pub fn dispatch(ctx: &ToolContext, name: &str, args: &Value) -> Result<ToolOutco
         "docushark_list_icons" => list_icons(args),
         // docushark_resolve_doi is resolved async in the transport layer before
         // dispatch (it needs a network call); it never reaches this match.
-        _ => Err(format!("Unknown tool: {}", name)),
+        _ => Err(format!("ERR_UNKNOWN_TOOL: Unknown tool: {}", name)),
+    };
+    outcome.map_err(|err| explain_wrong_page_kind(ctx, args, err))
+}
+
+/// DSK-68: a page id of the other kind used to read as "not found", which sent
+/// agents looking for a page that was there. When a page lookup fails, say
+/// which kind the page is and which tools take it. Reads the document only on
+/// that error.
+fn explain_wrong_page_kind(ctx: &ToolContext, args: &Value, err: String) -> String {
+    // add_shapes puts the entry between the code and the page ("shape[0]: …").
+    let page_missing = err.starts_with("ERR_PAGE_NOT_FOUND:");
+    let wanted_canvas = page_missing && err.contains("Canvas page '");
+    let wanted_prose = page_missing && err.contains("Prose page '");
+    if !wanted_canvas && !wanted_prose {
+        return err;
+    }
+    let (Some(doc_id), Some(page_id)) = (
+        args.get("docId").and_then(Value::as_str),
+        args.get("pageId").and_then(Value::as_str),
+    ) else {
+        return err;
+    };
+    let Ok(doc_id) = DocId::from_http_path(doc_id.to_string()) else {
+        return err;
+    };
+    let Ok((doc, _)) = fetch_doc(ctx, &doc_id) else {
+        return err;
+    };
+    let is_canvas = doc.get("pages").and_then(|p| p.get(page_id)).is_some();
+    let is_prose = doc
+        .get("richTextPages")
+        .and_then(|r| r.get("pages"))
+        .and_then(|p| p.get(page_id))
+        .is_some();
+    if wanted_canvas && is_prose {
+        format!("ERR_WRONG_PAGE_KIND: page '{page_id}' is a prose page; use get_prose and the prose tools")
+    } else if wanted_prose && is_canvas {
+        format!("ERR_WRONG_PAGE_KIND: page '{page_id}' is a canvas page; use get_page and the shape tools")
+    } else {
+        err
+    }
+}
+
+/// Arguments that don't parse into the tool's input (DSK-68).
+fn invalid_args(e: impl std::fmt::Display) -> String {
+    format!("ERR_INVALID_ARGS: Invalid arguments: {e}")
+}
+
+/// A per-shape refusal from add_shapes, with its code kept first (DSK-68):
+/// `ERR_X: shape[2]: …` rather than `shape[2]: ERR_X: …`.
+fn at_shape(idx: usize, err: String) -> String {
+    match err.split_once(": ") {
+        Some((code, rest)) if code.starts_with("ERR_") => format!("{code}: shape[{idx}]: {rest}"),
+        _ => format!("ERR_INVALID_ARGS: shape[{idx}]: {err}"),
     }
 }
 
@@ -1448,7 +1502,7 @@ fn get_skills(args: &Value) -> Result<ToolOutcome, String> {
     let parsed: GetSkillsArgs = if args.is_null() {
         GetSkillsArgs::default()
     } else {
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?
+        serde_json::from_value(args.clone()).map_err(invalid_args)?
     };
 
     let result = match parsed.skill.as_deref().filter(|s| !s.is_empty()) {
@@ -1485,7 +1539,7 @@ fn list_icons(args: &Value) -> Result<ToolOutcome, String> {
     let parsed: ListIconsArgs = if args.is_null() {
         ListIconsArgs::default()
     } else {
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?
+        serde_json::from_value(args.clone()).map_err(invalid_args)?
     };
 
     let result = super::icons::list(
@@ -1512,7 +1566,7 @@ fn fetch_doc(ctx: &ToolContext, doc_id: &DocId) -> Result<(Value, DocSource), St
         let doc = ctx.local.get(&ctx.workspace_id, doc_id.as_str())?;
         return Ok((doc, DocSource::Local));
     }
-    Err(format!("Document '{}' not found", doc_id.as_str()))
+    Err(format!("ERR_DOC_NOT_FOUND: Document '{}' not found", doc_id.as_str()))
 }
 
 fn list_documents(ctx: &ToolContext) -> Result<ToolOutcome, String> {
@@ -1581,7 +1635,7 @@ struct GetDocumentArgs {
 
 fn get_document(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: GetDocumentArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     let (doc, source) = fetch_doc(ctx, &parsed.doc_id)?;
 
     // JP-251/JP-340: when resident, every page's live shape count can be ahead
@@ -1804,7 +1858,7 @@ fn project_shape(shape: Value, fields: &[String]) -> Value {
 
 fn get_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: GetPageArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     if let Some(bad) = parsed
         .fields
         .iter()
@@ -1812,7 +1866,7 @@ fn get_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         .find(|f| !DSL_FIELDS.contains(&f.as_str()))
     {
         return Err(format!(
-            "Unknown field '{bad}' in fields; a shape read can carry: {}",
+            "ERR_INVALID_ARGS: Unknown field '{bad}' in fields; a shape read can carry: {}",
             DSL_FIELDS.join(", ")
         ));
     }
@@ -1862,7 +1916,7 @@ fn read_page_shapes(ctx: &ToolContext, parsed: &GetPageArgs) -> Result<(Vec<Valu
     let page = doc
         .get("pages")
         .and_then(|p| p.get(&parsed.page_id))
-        .ok_or_else(|| format!("Page '{}' not found", parsed.page_id))?;
+        .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Canvas page '{}' not found", parsed.page_id))?;
 
     let order: Vec<String> = page
         .get("shapeOrder")
@@ -1944,7 +1998,7 @@ fn fetch_doc_resident(ctx: &ToolContext, doc_id: &DocId) -> Result<(Value, DocSo
 
 fn list_files(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: ListFilesArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     let (doc, source) = fetch_doc_resident(ctx, &parsed.doc_id)?;
 
     let mut files: Vec<Value> = Vec::new();
@@ -2027,7 +2081,7 @@ struct GetFileArgs {
 
 fn get_file(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: GetFileArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     if !crate::api::is_valid_blob_hash(&parsed.blob_ref) {
         return Err(
             "ERR_BAD_BLOB_REF: blobRef must be a 64-char lowercase SHA-256 hex digest \
@@ -2415,7 +2469,7 @@ struct GetShapeArgs {
 
 fn get_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: GetShapeArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     // Resident-accurate when the doc is hot (consistent with the live write
     // path) on any page — reads `shapes:<pageId>` — else the JSON snapshot.
     if let Some(handle) = resident_handle(ctx, &parsed.doc_id) {
@@ -2434,7 +2488,7 @@ fn get_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         .and_then(|pg| pg.get("shapes"))
         .and_then(|s| s.get(&parsed.id))
         .ok_or_else(|| {
-            format!("Shape '{}' not found on page '{}'", parsed.id, parsed.page_id)
+            format!("ERR_SHAPE_NOT_FOUND: Shape '{}' not found on page '{}'", parsed.id, parsed.page_id)
         })?;
     Ok(ToolOutcome {
         result: json!({"shape": shape_to_dsl_or_generic(shape), "source": source.wire()}),
@@ -2499,7 +2553,7 @@ fn build_new_document(name: &str) -> Value {
 
 fn create_document(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: CreateDocumentArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     let name = parsed
         .name
         .map(|n| n.trim().to_string())
@@ -2508,8 +2562,11 @@ fn create_document(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Strin
 
     let mut doc = build_new_document(&name);
     let id_str = doc["id"].as_str().expect("factory always sets id").to_string();
+    // DSK-68: the new pages' ids, so the first write needs no get_document.
+    let canvas_page_id = doc["pageOrder"][0].clone();
+    let prose_page_id = doc["richTextPages"]["pageOrder"][0].clone();
     let doc_id = DocId::from_body_id(id_str.clone())
-        .map_err(|e| format!("Generated document id was invalid: {}", e))?;
+        .map_err(|e| format!("ERR_INTERNAL: Generated document id was invalid: {}", e))?;
 
     // JP-457: stamp ownership, exactly as the REST write path does. Without
     // this, every agent-created document lands unowned and leans on the legacy
@@ -2538,12 +2595,17 @@ fn create_document(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Strin
         SaveOutcome::QuotaExceeded { .. } => return Err(err_storage_quota()),
         SaveOutcome::DocTooLarge { size, max } => return Err(err_doc_too_large(size, max)),
         SaveOutcome::VersionConflict { .. } | SaveOutcome::Tombstoned => {
-            return Err("create_document: unexpected save outcome for a fresh id".to_string());
+            return Err("ERR_INTERNAL: create_document: unexpected save outcome for a fresh id".to_string());
         }
     }
 
     Ok(ToolOutcome {
-        result: json!({"id": id_str, "name": name}),
+        result: json!({
+            "id": id_str,
+            "name": name,
+            "canvasPageId": canvas_page_id,
+            "prosePageId": prose_page_id,
+        }),
         changed_doc_id: Some(doc_id),
         change_detail: None,
     })
@@ -2567,11 +2629,11 @@ struct RenameDocumentArgs {
 
 fn rename_document(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: RenameDocumentArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
     let name = parsed.name.trim().to_string();
     if name.is_empty() {
-        return Err("Document name must not be empty".into());
+        return Err("ERR_INVALID_ARGS: Document name must not be empty".into());
     }
 
     // Persist the JSON `name` + bump `modifiedAt` under optimistic concurrency.
@@ -2580,7 +2642,7 @@ fn rename_document(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Strin
     // modifiedAt`) keeps this title rather than reverting it on the next snapshot.
     let now = now_ms();
     mutate_with_retry(ctx, &parsed.doc_id, |doc| {
-        let obj = doc.as_object_mut().ok_or("Document is not an object")?;
+        let obj = doc.as_object_mut().ok_or("ERR_CORRUPT_DOCUMENT: Document is not an object")?;
         obj.insert("name".into(), json!(name.clone()));
         stamp_doc_modified(doc, now);
         Ok(())
@@ -2609,7 +2671,7 @@ struct DeleteDocumentArgs {
 
 fn delete_document(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: DeleteDocumentArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
 
     // Evict the resident Y.Doc FIRST, without snapshotting (raw registry evict),
@@ -2623,7 +2685,7 @@ fn delete_document(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Strin
     let former = ctx.relay.get_metadata(&ctx.workspace_id, &parsed.doc_id);
     let existed = ctx.relay.delete_document(&ctx.workspace_id, &parsed.doc_id)?;
     if !existed {
-        return Err(format!("Document '{}' not found", parsed.doc_id.as_str()));
+        return Err(format!("ERR_DOC_NOT_FOUND: Document '{}' not found", parsed.doc_id.as_str()));
     }
 
     // Same follow-up as the REST delete (JP-350): broadcast a Deleted event so
@@ -3113,7 +3175,7 @@ fn content_to_html(
         "markdown" | "md" => Ok(markdown_to_html_with_fields(content, fields)),
         "html" => Ok(content.to_string()),
         other => Err(format!(
-            "Unknown content format '{}'; expected 'markdown' or 'html'",
+            "ERR_INVALID_ARGS: Unknown content format '{}'; expected 'markdown' or 'html'",
             other
         )),
     }
@@ -3123,12 +3185,12 @@ fn content_to_html(
 /// empty one for documents that predate multi-page prose so writes always
 /// have somewhere to land.
 fn rich_text_pages_mut(doc: &mut Value) -> Result<&mut serde_json::Map<String, Value>, String> {
-    let obj = doc.as_object_mut().ok_or("Document is not an object")?;
+    let obj = doc.as_object_mut().ok_or("ERR_CORRUPT_DOCUMENT: Document is not an object")?;
     let rtp = obj.entry("richTextPages").or_insert_with(|| {
         json!({ "pages": {}, "pageOrder": [], "activePageId": Value::Null })
     });
     rtp.as_object_mut()
-        .ok_or_else(|| "'richTextPages' is not an object".to_string())
+        .ok_or_else(|| "ERR_CORRUPT_DOCUMENT: 'richTextPages' is not an object".to_string())
 }
 
 #[derive(Deserialize)]
@@ -3141,7 +3203,7 @@ struct GetProseArgs {
 
 fn get_prose(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: GetProseArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     let (doc, source) = fetch_doc(ctx, &parsed.doc_id)?;
 
     // Live Y.Doc content overlaid on the JSON page list when the doc is
@@ -3163,7 +3225,7 @@ fn get_prose(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         let page = resolved
             .iter()
             .find(|e| e.0 == page_id)
-            .ok_or_else(|| format!("Prose page '{}' not found", page_id))?;
+            .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Prose page '{}' not found", page_id))?;
         return Ok(ToolOutcome {
             result: json!({"page": render(&page.0, &page.1, &page.2, &page.3), "source": source.wire()}),
             changed_doc_id: None,
@@ -3194,7 +3256,7 @@ struct AddProsePageArgs {
 
 fn add_prose_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: AddProsePageArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
 
     // Render once, outside the retry loop — deterministic and lets a bad
@@ -3237,7 +3299,7 @@ fn add_prose_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String
         rtp.entry("pages")
             .or_insert_with(|| json!({}))
             .as_object_mut()
-            .ok_or("'richTextPages.pages' is not an object")?
+            .ok_or("ERR_CORRUPT_DOCUMENT: 'richTextPages.pages' is not an object")?
             .insert(
                 page_id.clone(),
                 json!({
@@ -3252,7 +3314,7 @@ fn add_prose_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String
         rtp.entry("pageOrder")
             .or_insert_with(|| json!([]))
             .as_array_mut()
-            .ok_or("'richTextPages.pageOrder' is not an array")?
+            .ok_or("ERR_CORRUPT_DOCUMENT: 'richTextPages.pageOrder' is not an array")?
             .push(json!(page_id.clone()));
         if rtp.get("activePageId").map(|v| v.is_null()).unwrap_or(true) {
             rtp.insert("activePageId".into(), json!(page_id.clone()));
@@ -3317,7 +3379,7 @@ struct SetProseArgs {
 
 fn set_prose(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: SetProseArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
     let targeted = parsed.anchor.is_some() || parsed.id.is_some();
     if targeted && parsed.expected_revision.is_some() {
@@ -3423,7 +3485,7 @@ struct InsertBlockArgs {
 /// rewriting the page. Live to the Y.Doc when resident, else the JSON content.
 fn insert_block(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: InsertBlockArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
     check_prose_size(&parsed.content)?;
     let fields = resolve_field_values(ctx, &parsed.doc_id);
@@ -3433,7 +3495,7 @@ fn insert_block(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
     let side = match parsed.side.as_deref() {
         None | Some("after") => crate::sync::InsertSide::After,
         Some("before") => crate::sync::InsertSide::Before,
-        Some(other) => return Err(format!("Invalid side {other:?}: expected \"before\" or \"after\"")),
+        Some(other) => return Err(format!("ERR_INVALID_ARGS: Invalid side {other:?}: expected \"before\" or \"after\"")),
     };
     let target = target_spec(&parsed.id, &parsed.anchor, "anchor")?;
     write_insert_block_live_or_json(ctx, &parsed.doc_id, &parsed.page_id, target, side, &html)?;
@@ -3466,7 +3528,7 @@ struct DeleteBlockArgs {
 /// paragraph, a heading — pruning an emptied list and keeping the page non-empty.
 fn delete_block(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: DeleteBlockArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
     let target = target_spec(&parsed.id, &parsed.anchor, "anchor")?;
     write_delete_block_live_or_json(ctx, &parsed.doc_id, &parsed.page_id, target)?;
@@ -3501,12 +3563,12 @@ struct MoveBlockArgs {
 /// after the target block (same-context reorder; cross-context lift/sink refused).
 fn move_block(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: MoveBlockArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
     let side = match parsed.side.as_deref() {
         None | Some("after") => crate::sync::InsertSide::After,
         Some("before") => crate::sync::InsertSide::Before,
-        Some(other) => return Err(format!("Invalid side {other:?}: expected \"before\" or \"after\"")),
+        Some(other) => return Err(format!("ERR_INVALID_ARGS: Invalid side {other:?}: expected \"before\" or \"after\"")),
     };
     let source = target_spec(&parsed.id, &parsed.anchor, "anchor")?;
     let dest = target_spec(&parsed.target_id, &parsed.target_anchor, "targetAnchor")?;
@@ -3529,11 +3591,11 @@ struct RenameProsePageArgs {
 
 fn rename_prose_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: RenameProsePageArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
     let name = parsed.name.trim().to_string();
     if name.is_empty() {
-        return Err("Page name must not be empty".into());
+        return Err("ERR_INVALID_ARGS: Page name must not be empty".into());
     }
 
     mutate_with_retry(ctx, &parsed.doc_id, |doc| {
@@ -3544,7 +3606,7 @@ fn rename_prose_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Str
             .and_then(|v| v.as_object_mut())
             .and_then(|pages| pages.get_mut(&parsed.page_id))
             .and_then(|p| p.as_object_mut())
-            .ok_or_else(|| format!("Prose page '{}' not found", parsed.page_id))?;
+            .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Prose page '{}' not found", parsed.page_id))?;
         page.insert("name".into(), json!(name.clone()));
         page.insert("modifiedAt".into(), json!(now));
         stamp_doc_modified(doc, now);
@@ -3578,7 +3640,7 @@ struct AddCanvasPageArgs {
 
 fn add_canvas_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: AddCanvasPageArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
 
     let id = mutate_with_retry(ctx, &parsed.doc_id, |doc| {
@@ -3594,11 +3656,11 @@ fn add_canvas_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Strin
                 next_default_page_name(CANVAS_PAGE_BASE, existing.iter().map(String::as_str))
             });
 
-        let obj = doc.as_object_mut().ok_or("Document is not an object")?;
+        let obj = doc.as_object_mut().ok_or("ERR_CORRUPT_DOCUMENT: Document is not an object")?;
         obj.entry("pages")
             .or_insert_with(|| json!({}))
             .as_object_mut()
-            .ok_or("Document 'pages' is not an object")?
+            .ok_or("ERR_CORRUPT_DOCUMENT: Document 'pages' is not an object")?
             .insert(
                 page_id.clone(),
                 json!({
@@ -3613,7 +3675,7 @@ fn add_canvas_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Strin
         obj.entry("pageOrder")
             .or_insert_with(|| json!([]))
             .as_array_mut()
-            .ok_or("Document 'pageOrder' is not an array")?
+            .ok_or("ERR_CORRUPT_DOCUMENT: Document 'pageOrder' is not an array")?
             .push(json!(page_id.clone()));
 
         stamp_doc_modified(doc, now);
@@ -3642,11 +3704,11 @@ struct RenameCanvasPageArgs {
 
 fn rename_canvas_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: RenameCanvasPageArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
     let name = parsed.name.trim().to_string();
     if name.is_empty() {
-        return Err("Page name must not be empty".into());
+        return Err("ERR_INVALID_ARGS: Page name must not be empty".into());
     }
 
     mutate_with_retry(ctx, &parsed.doc_id, |doc| {
@@ -3656,7 +3718,7 @@ fn rename_canvas_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, St
             .and_then(|v| v.as_object_mut())
             .and_then(|pages| pages.get_mut(&parsed.page_id))
             .and_then(|p| p.as_object_mut())
-            .ok_or_else(|| format!("Canvas page '{}' not found", parsed.page_id))?;
+            .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Canvas page '{}' not found", parsed.page_id))?;
         page.insert("name".into(), json!(name.clone()));
         page.insert("modifiedAt".into(), json!(now));
         stamp_doc_modified(doc, now);
@@ -3682,7 +3744,7 @@ struct ReorderCanvasPagesArgs {
 
 fn reorder_canvas_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: ReorderCanvasPagesArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
 
     // Persist the new order to JSON under optimistic concurrency. Canvas pages
@@ -3696,7 +3758,7 @@ fn reorder_canvas_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, S
             .unwrap_or_default();
         validate_order(&current, &parsed.order, "canvas page")?;
         doc.as_object_mut()
-            .ok_or("Document is not an object")?
+            .ok_or("ERR_CORRUPT_DOCUMENT: Document is not an object")?
             .insert("pageOrder".into(), json!(parsed.order));
         stamp_doc_modified(doc, now_ms());
         Ok(())
@@ -3725,21 +3787,21 @@ struct DeleteCanvasPageArgs {
 
 fn delete_canvas_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: DeleteCanvasPageArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
 
     mutate_with_retry(ctx, &parsed.doc_id, |doc| {
-        let obj = doc.as_object_mut().ok_or("Document is not an object")?;
+        let obj = doc.as_object_mut().ok_or("ERR_CORRUPT_DOCUMENT: Document is not an object")?;
         let exists = obj
             .get("pages")
             .and_then(|v| v.as_object())
             .is_some_and(|p| p.contains_key(&parsed.page_id));
         if !exists {
-            return Err(format!("Canvas page '{}' not found", parsed.page_id));
+            return Err(format!("ERR_PAGE_NOT_FOUND: Canvas page '{}' not found", parsed.page_id));
         }
         let order_len = obj.get("pageOrder").and_then(|v| v.as_array()).map_or(0, Vec::len);
         if order_len <= 1 {
-            return Err("Cannot delete the last canvas page; a document keeps at least one".into());
+            return Err("ERR_LAST_PAGE: Cannot delete the last canvas page; a document keeps at least one".into());
         }
         if let Some(pages) = obj.get_mut("pages").and_then(|v| v.as_object_mut()) {
             pages.remove(&parsed.page_id);
@@ -3806,7 +3868,7 @@ fn read_prose_content(doc: &Value, page_id: &str) -> Result<String, String> {
         .get("richTextPages")
         .and_then(|r| r.get("pages"))
         .and_then(|p| p.get(page_id))
-        .ok_or_else(|| format!("Prose page '{}' not found", page_id))?;
+        .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Prose page '{}' not found", page_id))?;
     Ok(page.get("content").and_then(|c| c.as_str()).unwrap_or("").to_string())
 }
 
@@ -3819,7 +3881,7 @@ fn write_prose_content(doc: &mut Value, page_id: &str, html: String, now: u64) -
         .and_then(|v| v.as_object_mut())
         .and_then(|pages| pages.get_mut(page_id))
         .and_then(|p| p.as_object_mut())
-        .ok_or_else(|| format!("Prose page '{}' not found", page_id))?;
+        .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Prose page '{}' not found", page_id))?;
     page.insert("content".into(), json!(html));
     page.insert("modifiedAt".into(), json!(now));
     stamp_doc_modified(doc, now);
@@ -3911,7 +3973,7 @@ struct GetOutlineArgs {
 
 fn get_outline(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: GetOutlineArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     let (doc, source) = fetch_doc(ctx, &parsed.doc_id)?;
     let content = resolve_prose_content(ctx, &parsed.doc_id, &doc, &parsed.page_id)?;
     let outline = Outline::parse(&content);
@@ -3949,7 +4011,7 @@ struct InsertSectionArgs {
 
 fn insert_section(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: InsertSectionArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
 
     let level = clamp_level(parsed.level);
@@ -4066,12 +4128,12 @@ struct RestructureOutlineArgs {
 
 fn restructure_outline(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: RestructureOutlineArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
 
     if !matches!(parsed.op.as_str(), "promote" | "demote" | "move") {
         return Err(format!(
-            "Unknown op '{}'; expected 'promote', 'demote', or 'move'",
+            "ERR_INVALID_ARGS: Unknown op '{}'; expected 'promote', 'demote', or 'move'",
             parsed.op
         ));
     }
@@ -4115,7 +4177,7 @@ fn restructure_outline(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, S
                     } else {
                         parsed
                             .to_index
-                            .ok_or("op 'move' requires 'toId' or 'toIndex'")?
+                            .ok_or("ERR_INVALID_ARGS: op 'move' requires 'toId' or 'toIndex'")?
                             .min(outline.sections.len() - 1)
                     };
                     let section = outline.sections.remove(index);
@@ -4205,7 +4267,7 @@ fn table_sel<'a>(
 ) -> Result<crate::sync::TableSel<'a>, String> {
     match (table_index, id.is_some() || anchor.is_some()) {
         (Some(_), true) => {
-            Err("Pass either tableIndex or an anchor/id inside the table, not both".to_string())
+            Err("ERR_INVALID_ARGS: Pass either tableIndex or an anchor/id inside the table, not both".to_string())
         }
         (Some(i), false) => Ok(crate::sync::TableSel::Index(i)),
         (None, true) => Ok(crate::sync::TableSel::Target(crate::sync::TargetSpec::new(
@@ -4220,7 +4282,7 @@ fn parse_table_side(side: &Option<String>) -> Result<crate::sync::TableSide, Str
     match side.as_deref() {
         None | Some("after") => Ok(crate::sync::TableSide::After),
         Some("before") => Ok(crate::sync::TableSide::Before),
-        Some(other) => Err(format!("Unknown side '{}'; expected 'before' or 'after'", other)),
+        Some(other) => Err(format!("ERR_INVALID_ARGS: Unknown side '{}'; expected 'before' or 'after'", other)),
     }
 }
 
@@ -4229,7 +4291,7 @@ fn parse_table_side(side: &Option<String>) -> Result<crate::sync::TableSide, Str
 fn parse_table_op(args: &EditTableArgs) -> Result<crate::sync::TableOp, String> {
     use crate::sync::TableOp;
     let need = |v: Option<usize>, name: &str| {
-        v.ok_or_else(|| format!("op '{}' requires '{}'", args.op, name))
+        v.ok_or_else(|| format!("ERR_INVALID_ARGS: op '{}' requires '{}'", args.op, name))
     };
     match args.op.as_str() {
         "addRow" => Ok(TableOp::AddRow {
@@ -4252,7 +4314,7 @@ fn parse_table_op(args: &EditTableArgs) -> Result<crate::sync::TableOp, String> 
         "setCellAttrs" => {
             if args.background_color.is_none() && args.align.is_none() && args.scope.is_none() {
                 return Err(
-                    "op 'setCellAttrs' requires at least one of 'backgroundColor', 'align', 'scope'"
+                    "ERR_INVALID_ARGS: op 'setCellAttrs' requires at least one of 'backgroundColor', 'align', 'scope'"
                         .to_string(),
                 );
             }
@@ -4278,7 +4340,7 @@ fn parse_table_op(args: &EditTableArgs) -> Result<crate::sync::TableOp, String> 
             width: args.width.filter(|w| *w > 0),
         }),
         other => Err(format!(
-            "Unknown op '{}'; expected addRow, addColumn, deleteRow, deleteColumn, mergeCells, splitCell, setCellAttrs, moveRow, moveColumn, toggleHeaderRow, toggleHeaderColumn, or setColumnWidth",
+            "ERR_INVALID_ARGS: Unknown op '{}'; expected addRow, addColumn, deleteRow, deleteColumn, mergeCells, splitCell, setCellAttrs, moveRow, moveColumn, toggleHeaderRow, toggleHeaderColumn, or setColumnWidth",
             other
         )),
     }
@@ -4288,7 +4350,7 @@ fn parse_table_op(args: &EditTableArgs) -> Result<crate::sync::TableOp, String> 
 /// coordinate model `edit_table` addresses.
 fn get_table(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: GetTableArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     let (doc_json, _) = fetch_doc(ctx, &parsed.doc_id)?;
     let current = resolve_prose_content(ctx, &parsed.doc_id, &doc_json, &parsed.page_id)?;
     let sel = table_sel(parsed.table_index, &parsed.id, &parsed.anchor)?;
@@ -4311,9 +4373,8 @@ fn get_table(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
 /// mangled table heals visibly on first touch).
 fn edit_table(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: EditTableArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
-    let op = parse_table_op(&parsed)?;
     let sel = table_sel(parsed.table_index, &parsed.id, &parsed.anchor)?;
 
     // Conditioned on the revision read, so nothing written in between is lost
@@ -4324,7 +4385,10 @@ fn edit_table(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         &parsed.page_id,
         parsed.expected_revision.as_deref(),
         |current| {
-            let outcome = crate::sync::edit_table_in_html(current, &sel, &op)?;
+            // The target first (DSK-68): content outside any table is refused
+            // as that, not as a missing op parameter.
+            let outcome =
+                crate::sync::edit_table_in_html_lazy(current, &sel, || parse_table_op(&parsed))?;
             let new_html =
                 fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &outcome.html);
             // Re-grid AFTER the fill so back-filled cell ids reach the caller (the
@@ -4402,17 +4466,17 @@ struct GenerateDiagramArgs {
 
 fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: GenerateDiagramArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
 
     if parsed.nodes.is_empty() {
-        return Err("'nodes' must contain at least one node".into());
+        return Err("ERR_INVALID_ARGS: 'nodes' must contain at least one node".into());
     }
     if parsed.nodes.len() > MAX_DIAGRAM_NODES {
-        return Err(format!("too many nodes ({}); max {}", parsed.nodes.len(), MAX_DIAGRAM_NODES));
+        return Err(format!("ERR_DIAGRAM_TOO_LARGE: too many nodes ({}); max {}", parsed.nodes.len(), MAX_DIAGRAM_NODES));
     }
     if parsed.edges.len() > MAX_DIAGRAM_EDGES {
-        return Err(format!("too many edges ({}); max {}", parsed.edges.len(), MAX_DIAGRAM_EDGES));
+        return Err(format!("ERR_DIAGRAM_TOO_LARGE: too many edges ({}); max {}", parsed.edges.len(), MAX_DIAGRAM_EDGES));
     }
 
     // Validate node ids are unique + non-empty, and that every edge endpoint
@@ -4422,19 +4486,19 @@ fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
     for n in &parsed.nodes {
         let id = n.id.trim();
         if id.is_empty() {
-            return Err("every node needs a non-empty 'id'".into());
+            return Err("ERR_INVALID_ARGS: every node needs a non-empty 'id'".into());
         }
         if !seen.insert(id.to_string()) {
-            return Err(format!("duplicate node id '{}'", id));
+            return Err(format!("ERR_INVALID_ARGS: duplicate node id '{}'", id));
         }
         node_ids.push(id.to_string());
     }
     for (i, e) in parsed.edges.iter().enumerate() {
         if !seen.contains(e.from.trim()) {
-            return Err(format!("edge[{}] 'from' references unknown node '{}'", i, e.from));
+            return Err(format!("ERR_INVALID_ARGS: edge[{}] 'from' references unknown node '{}'", i, e.from));
         }
         if !seen.contains(e.to.trim()) {
-            return Err(format!("edge[{}] 'to' references unknown node '{}'", i, e.to));
+            return Err(format!("ERR_INVALID_ARGS: edge[{}] 'to' references unknown node '{}'", i, e.to));
         }
     }
 
@@ -4442,7 +4506,7 @@ fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
     let mode = match parsed.layout.as_deref() {
         Some("layered") => LayoutMode::Layered,
         Some("grid") => LayoutMode::Grid,
-        Some(other) => return Err(format!("Unknown layout '{}'; expected 'layered' or 'grid'", other)),
+        Some(other) => return Err(format!("ERR_INVALID_ARGS: Unknown layout '{}'; expected 'layered' or 'grid'", other)),
         None if parsed.edges.is_empty() => LayoutMode::Grid,
         None => LayoutMode::Layered,
     };
@@ -4461,7 +4525,7 @@ fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
         Some("orthogonal") | None => true,
         Some("straight") => false,
         Some(other) => {
-            return Err(format!("Unknown routing '{}'; expected 'orthogonal' or 'straight'", other))
+            return Err(format!("ERR_INVALID_ARGS: Unknown routing '{}'; expected 'orthogonal' or 'straight'", other))
         }
     };
     let diagram = if orthogonal {
@@ -4578,7 +4642,7 @@ fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
         |doc| {
             for (idx, (_, dsl)) in shapes.iter().enumerate() {
                 if let Err(e) = append_shape_in_place(doc, &parsed.page_id, dsl) {
-                    return Err(format!("shape[{}]: {}", idx, e));
+                    return Err(at_shape(idx, e));
                 }
             }
             stamp_modified(doc, &parsed.page_id);
@@ -4614,7 +4678,7 @@ fn reject_if_local(ctx: &ToolContext, doc_id: &DocId) -> Result<(), String> {
         && ctx.relay.get_document(&ctx.workspace_id, doc_id).is_err()
     {
         return Err(
-            "This is a local (renderer-owned) document and is read-only via MCP. \
+            "ERR_LOCAL_DOCUMENT: This is a local (renderer-owned) document and is read-only via MCP. \
              Promote it to a relay document to enable writes."
                 .into(),
         );
@@ -4826,7 +4890,7 @@ fn modify_prose_page<T>(
         }
     }
     Err(format!(
-        "{}: the page kept changing while this edit was applied, so nothing was written. Try again.",
+        "ERR_CONTENTION: {}: the page kept changing while this edit was applied, so nothing was written. Try again.",
         crate::sync::ERR_STALE_WRITE
     ))
 }
@@ -4866,7 +4930,7 @@ fn resolve_heading(
             }
         }
         (None, Some(i)) if i >= n => {
-            Err(format!("No section at index {i} — the page has {n} heading(s)"))
+            Err(format!("ERR_SECTION_INDEX: No section at index {i} — the page has {n} heading(s)"))
         }
         (None, Some(i)) => Ok(i),
     }
@@ -4941,7 +5005,7 @@ fn write_prose_block_live_or_json(
                 .and_then(|v| v.as_object_mut())
                 .and_then(|pages| pages.get_mut(page_id))
                 .and_then(|p| p.as_object_mut())
-                .ok_or_else(|| format!("Prose page '{}' not found", page_id))?;
+                .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Prose page '{}' not found", page_id))?;
             page.insert("content".into(), json!(new_html));
             page.insert("modifiedAt".into(), json!(now));
             stamp_doc_modified(doc, now);
@@ -4981,7 +5045,7 @@ fn write_insert_block_live_or_json(
                 .and_then(|v| v.as_object_mut())
                 .and_then(|pages| pages.get_mut(page_id))
                 .and_then(|p| p.as_object_mut())
-                .ok_or_else(|| format!("Prose page '{}' not found", page_id))?;
+                .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Prose page '{}' not found", page_id))?;
             page.insert("content".into(), json!(new_html));
             page.insert("modifiedAt".into(), json!(now));
             stamp_doc_modified(doc, now);
@@ -5014,7 +5078,7 @@ fn write_delete_block_live_or_json(
                 .and_then(|v| v.as_object_mut())
                 .and_then(|pages| pages.get_mut(page_id))
                 .and_then(|p| p.as_object_mut())
-                .ok_or_else(|| format!("Prose page '{}' not found", page_id))?;
+                .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Prose page '{}' not found", page_id))?;
             page.insert("content".into(), json!(new_html));
             page.insert("modifiedAt".into(), json!(now));
             stamp_doc_modified(doc, now);
@@ -5049,7 +5113,7 @@ fn write_move_block_live_or_json(
                 .and_then(|v| v.as_object_mut())
                 .and_then(|pages| pages.get_mut(page_id))
                 .and_then(|p| p.as_object_mut())
-                .ok_or_else(|| format!("Prose page '{}' not found", page_id))?;
+                .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Prose page '{}' not found", page_id))?;
             page.insert("content".into(), json!(new_html));
             page.insert("modifiedAt".into(), json!(now));
             stamp_doc_modified(doc, now);
@@ -5083,19 +5147,19 @@ fn append_shape_json_in_place(
     let pages = doc
         .get_mut("pages")
         .and_then(|v| v.as_object_mut())
-        .ok_or("Document missing 'pages'")?;
+        .ok_or("ERR_CORRUPT_DOCUMENT: Document missing 'pages'")?;
     let page = pages
         .get_mut(page_id)
         .and_then(|v| v.as_object_mut())
-        .ok_or_else(|| format!("Page '{}' not found", page_id))?;
+        .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Canvas page '{}' not found", page_id))?;
 
     let shapes = page
         .entry("shapes")
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or("Page 'shapes' is not an object")?;
+        .ok_or("ERR_CORRUPT_DOCUMENT: Page 'shapes' is not an object")?;
     if shapes.contains_key(id) {
-        return Err(format!("Shape id '{}' already exists on page", id));
+        return Err(format!("ERR_SHAPE_ID_TAKEN: Shape id '{}' already exists on page", id));
     }
     shapes.insert(id.to_string(), shape_json);
 
@@ -5103,7 +5167,7 @@ fn append_shape_json_in_place(
         .entry("shapeOrder")
         .or_insert_with(|| json!([]))
         .as_array_mut()
-        .ok_or("Page 'shapeOrder' is not an array")?;
+        .ok_or("ERR_CORRUPT_DOCUMENT: Page 'shapeOrder' is not an array")?;
     order.push(json!(id));
 
     Ok(())
@@ -5192,7 +5256,7 @@ fn mutate_with_retry<R>(
             // gone — surface it rather than resurrecting it.
             SaveOutcome::Tombstoned => {
                 return Err(format!(
-                    "document '{}' was deleted during the write — re-read and try again",
+                    "ERR_DELETED: document '{}' was deleted during the write — re-read and try again",
                     doc_id.as_str()
                 ));
             }
@@ -5224,7 +5288,7 @@ struct ListReferencesArgs {
 /// peer/agent just added before the next flatten), else the JSON snapshot.
 fn list_references(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: ListReferencesArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
 
     let result = if let Some(handle) = resident_handle(ctx, &parsed.doc_id) {
         let items = handle.references_json();
@@ -5263,13 +5327,13 @@ struct AddReferenceArgs {
 /// live-write path; else writes the JSON snapshot under optimistic concurrency.
 fn add_reference(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: AddReferenceArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
 
     reject_if_local(ctx, &parsed.doc_id)?;
 
     let items = parsed.items.unwrap_or_default();
     if items.is_empty() {
-        return Err("add_reference requires 'doi' or non-empty 'items'".into());
+        return Err("ERR_INVALID_ARGS: add_reference requires 'doi' or non-empty 'items'".into());
     }
 
     // Resident → live Y.Doc per-item write (INVARIANT A) + broadcast; the client's
@@ -5341,7 +5405,7 @@ struct UpdateReferenceArgs {
 /// set and the order list drift apart (JP-337).
 fn update_reference(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: UpdateReferenceArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
 
     reject_if_local(ctx, &parsed.doc_id)?;
 
@@ -5432,7 +5496,7 @@ fn citation_sites(ctx: &ToolContext, doc_id: &DocId, doc: &Value, ref_id: &str) 
 /// count, and `force` is the caller saying they read it.
 fn delete_reference(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: DeleteReferenceArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
 
     reject_if_local(ctx, &parsed.doc_id)?;
 
@@ -5456,7 +5520,7 @@ fn delete_reference(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
             .is_some(),
     };
     if !exists {
-        return Err(format!("No reference '{}' in this document's library", parsed.id));
+        return Err(format!("ERR_REFERENCE_NOT_FOUND: No reference '{}' in this document's library", parsed.id));
     }
 
     let sites = citation_sites(ctx, &parsed.doc_id, &doc, &parsed.id);
@@ -5499,7 +5563,7 @@ fn delete_reference(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
         Ok(existed)
     })?;
     if !existed {
-        return Err(format!("No reference '{}' in this document's library", parsed.id));
+        return Err(format!("ERR_REFERENCE_NOT_FOUND: No reference '{}' in this document's library", parsed.id));
     }
 
     let mut result =
@@ -5531,7 +5595,7 @@ struct ListFieldsArgs {
 /// just set before the next flatten), else the JSON snapshot.
 fn list_fields(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: ListFieldsArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
 
     let result = if let Some(handle) = resident_handle(ctx, &parsed.doc_id) {
         let items = handle.fields_json();
@@ -5572,7 +5636,7 @@ struct FieldInput {
 /// concurrency. Mirrors `add_reference`.
 fn set_fields(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: SetFieldsArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
 
     reject_if_local(ctx, &parsed.doc_id)?;
 
@@ -5581,12 +5645,12 @@ fn set_fields(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     for f in &parsed.fields {
         let name = f.name.trim().to_string();
         if name.is_empty() {
-            return Err("set_fields: every field requires a non-empty 'name'".into());
+            return Err("ERR_INVALID_ARGS: set_fields: every field requires a non-empty 'name'".into());
         }
         sets.push(super::fields::FieldSet { name, value: f.value.clone() });
     }
     if sets.is_empty() {
-        return Err("set_fields requires a non-empty 'fields' array".into());
+        return Err("ERR_INVALID_ARGS: set_fields requires a non-empty 'fields' array".into());
     }
 
     // Resident → live Y.Doc per-item write (INVARIANT A) + broadcast; the client's
@@ -5653,7 +5717,7 @@ fn attach_fixes(result: &mut Value, fixes: &[ShapeFix]) {
 
 fn add_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: AddShapeArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
 
     reject_if_local(ctx, &parsed.doc_id)?;
 
@@ -5736,20 +5800,20 @@ pub(super) fn validate_add_file_target(
     let doc = ctx
         .relay
         .get_document(&ctx.workspace_id, doc_id)
-        .map_err(|e| format!("Document not found: {}", e))?;
+        .map_err(|e| format!("ERR_DOC_NOT_FOUND: Document not found: {}", e))?;
     if doc
         .get("pages")
         .and_then(|p| p.get(page_id))
         .is_none()
     {
-        return Err(format!("Page '{}' not found", page_id));
+        return Err(format!("ERR_PAGE_NOT_FOUND: Canvas page '{}' not found", page_id));
     }
     Ok(())
 }
 
 fn add_file(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: AddFileArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
 
     reject_if_local(ctx, &parsed.doc_id)?;
     let file_name = parsed.file_name.trim();
@@ -5896,9 +5960,9 @@ struct AddShapesArgs {
 
 fn add_shapes(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: AddShapesArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     if parsed.shapes.is_empty() {
-        return Err("'shapes' must contain at least one entry".into());
+        return Err("ERR_INVALID_ARGS: 'shapes' must contain at least one entry".into());
     }
 
     reject_if_local(ctx, &parsed.doc_id)?;
@@ -5940,7 +6004,7 @@ fn add_shapes(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
             for (idx, shape) in parsed.shapes.iter().enumerate() {
                 match append_shape_in_place(doc, &parsed.page_id, shape) {
                     Ok(id) => ids.push(id),
-                    Err(e) => return Err(format!("shape[{}]: {}", idx, e)),
+                    Err(e) => return Err(at_shape(idx, e)),
                 }
             }
             stamp_modified(doc, &parsed.page_id);
@@ -5974,7 +6038,7 @@ struct ConnectArgs {
 
 fn connect(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: ConnectArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
 
     reject_if_local(ctx, &parsed.doc_id)?;
 
@@ -6012,13 +6076,13 @@ fn connect(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
             // Validate both endpoints exist on the live page before inserting.
             if !handle.has_shape(page_id, &parsed.from_id) {
                 return Err(format!(
-                    "fromId '{}' does not exist on page '{}'",
+                    "ERR_SHAPE_NOT_FOUND: fromId '{}' does not exist on page '{}'",
                     parsed.from_id, parsed.page_id
                 ));
             }
             if !handle.has_shape(page_id, &parsed.to_id) {
                 return Err(format!(
-                    "toId '{}' does not exist on page '{}'",
+                    "ERR_SHAPE_NOT_FOUND: toId '{}' does not exist on page '{}'",
                     parsed.to_id, parsed.page_id
                 ));
             }
@@ -6032,17 +6096,17 @@ fn connect(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
             let page = doc
                 .get("pages")
                 .and_then(|p| p.get(&parsed.page_id))
-                .ok_or_else(|| format!("Page '{}' not found", parsed.page_id))?;
-            let shapes = page.get("shapes").ok_or("Page has no shapes")?;
+                .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Canvas page '{}' not found", parsed.page_id))?;
+            let shapes = page.get("shapes").ok_or("ERR_CORRUPT_DOCUMENT: Page has no shapes")?;
             if shapes.get(&parsed.from_id).is_none() {
                 return Err(format!(
-                    "fromId '{}' does not exist on page '{}'",
+                    "ERR_SHAPE_NOT_FOUND: fromId '{}' does not exist on page '{}'",
                     parsed.from_id, parsed.page_id
                 ));
             }
             if shapes.get(&parsed.to_id).is_none() {
                 return Err(format!(
-                    "toId '{}' does not exist on page '{}'",
+                    "ERR_SHAPE_NOT_FOUND: toId '{}' does not exist on page '{}'",
                     parsed.to_id, parsed.page_id
                 ));
             }
@@ -6067,7 +6131,7 @@ struct UpdateShapeArgs {
 
 fn update_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: UpdateShapeArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
 
     reject_if_local(ctx, &parsed.doc_id)?;
 
@@ -6084,11 +6148,11 @@ fn update_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
             // Read-then-write across two short txns; field-level last-write-wins,
             // inherent to a concurrent edit on the same shape.
             let mut shape = handle.get_shape_json(page_id, &parsed.id).ok_or_else(|| {
-                format!("Shape '{}' not found on page '{}'", parsed.id, parsed.page_id)
+                format!("ERR_SHAPE_NOT_FOUND: Shape '{}' not found on page '{}'", parsed.id, parsed.page_id)
             })?;
             let changed = apply_dsl_patch(&mut shape, &parsed.patch);
             if changed.is_empty() {
-                return Err("Patch did not specify any updatable fields".into());
+                return Err("ERR_INVALID_ARGS: Patch did not specify any updatable fields".into());
             }
             stamp_provenance(&mut shape);
             let framed = handle.overwrite_shape(page_id, &parsed.id, shape)?;
@@ -6099,22 +6163,22 @@ fn update_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
             let pages = doc
                 .get_mut("pages")
                 .and_then(|v| v.as_object_mut())
-                .ok_or("Document missing 'pages'")?;
+                .ok_or("ERR_CORRUPT_DOCUMENT: Document missing 'pages'")?;
             let page = pages
                 .get_mut(&parsed.page_id)
                 .and_then(|v| v.as_object_mut())
-                .ok_or_else(|| format!("Page '{}' not found", parsed.page_id))?;
+                .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Canvas page '{}' not found", parsed.page_id))?;
             let shapes = page
                 .get_mut("shapes")
                 .and_then(|v| v.as_object_mut())
-                .ok_or("Page 'shapes' is not an object")?;
+                .ok_or("ERR_CORRUPT_DOCUMENT: Page 'shapes' is not an object")?;
             let shape = shapes.get_mut(&parsed.id).ok_or_else(|| {
-                format!("Shape '{}' not found on page '{}'", parsed.id, parsed.page_id)
+                format!("ERR_SHAPE_NOT_FOUND: Shape '{}' not found on page '{}'", parsed.id, parsed.page_id)
             })?;
 
             let changed = apply_dsl_patch(shape, &parsed.patch);
             if changed.is_empty() {
-                return Err("Patch did not specify any updatable fields".into());
+                return Err("ERR_INVALID_ARGS: Patch did not specify any updatable fields".into());
             }
             stamp_provenance(shape);
 
@@ -6157,7 +6221,7 @@ struct DeleteShapeArgs {
 
 fn delete_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: DeleteShapeArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
 
     write_shape_live_or_json(
@@ -6168,7 +6232,7 @@ fn delete_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
             // Cascade against the live shapes, delete + broadcast.
             if !handle.has_shape(page_id, &parsed.id) {
                 return Err(format!(
-                    "Shape '{}' not found on page '{}'",
+                    "ERR_SHAPE_NOT_FOUND: Shape '{}' not found on page '{}'",
                     parsed.id, parsed.page_id
                 ));
             }
@@ -6182,14 +6246,14 @@ fn delete_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
                 .and_then(|v| v.as_object_mut())
                 .and_then(|pages| pages.get_mut(&parsed.page_id))
                 .and_then(|p| p.as_object_mut())
-                .ok_or_else(|| format!("Page '{}' not found", parsed.page_id))?;
+                .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Canvas page '{}' not found", parsed.page_id))?;
             let shapes = page
                 .get("shapes")
                 .and_then(|v| v.as_object())
-                .ok_or("Page 'shapes' is not an object")?;
+                .ok_or("ERR_CORRUPT_DOCUMENT: Page 'shapes' is not an object")?;
             if !shapes.contains_key(&parsed.id) {
                 return Err(format!(
-                    "Shape '{}' not found on page '{}'",
+                    "ERR_SHAPE_NOT_FOUND: Shape '{}' not found on page '{}'",
                     parsed.id, parsed.page_id
                 ));
             }
@@ -6218,7 +6282,7 @@ struct DeleteProsePageArgs {
 
 fn delete_prose_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: DeleteProsePageArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
 
     // The prose page list is the source of truth (JSON; not CRDT-synced), so the
@@ -6230,7 +6294,7 @@ fn delete_prose_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Str
             .and_then(|v| v.as_object())
             .is_some_and(|p| p.contains_key(&parsed.page_id));
         if !exists {
-            return Err(format!("Prose page '{}' not found", parsed.page_id));
+            return Err(format!("ERR_PAGE_NOT_FOUND: Prose page '{}' not found", parsed.page_id));
         }
         let order_len = rtp
             .get("pageOrder")
@@ -6238,7 +6302,7 @@ fn delete_prose_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Str
             .map_or(0, Vec::len);
         if order_len <= 1 {
             return Err(
-                "Cannot delete the last prose page; a document keeps at least one".into(),
+                "ERR_LAST_PAGE: Cannot delete the last prose page; a document keeps at least one".into(),
             );
         }
         if let Some(pages) = rtp.get_mut("pages").and_then(|v| v.as_object_mut()) {
@@ -6310,7 +6374,7 @@ struct ReorderShapesArgs {
 
 fn reorder_shapes(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: ReorderShapesArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
 
     // Live path: validate against the live z-order for this page, then apply +
@@ -6333,7 +6397,7 @@ fn reorder_shapes(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String
             .and_then(|v| v.as_object_mut())
             .and_then(|pages| pages.get_mut(&parsed.page_id))
             .and_then(|p| p.as_object_mut())
-            .ok_or_else(|| format!("Page '{}' not found", parsed.page_id))?;
+            .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Canvas page '{}' not found", parsed.page_id))?;
         let current: Vec<String> = page
             .get("shapeOrder")
             .and_then(|v| v.as_array())
@@ -6361,7 +6425,7 @@ struct ReorderProsePagesArgs {
 
 fn reorder_prose_pages(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: ReorderProsePagesArgs =
-        serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {}", e))?;
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
 
     // The prose page list is JSON-only (not CRDT-synced, JP-171), so this is
@@ -9133,6 +9197,132 @@ mod tests {
         assert_eq!(page.result["shapes"].as_array().unwrap().len(), 1);
     }
 
+    /// DSK-68: create_document returns its pages' ids, so the first write
+    /// needs no get_document. They are the ids get_document reports.
+    #[test]
+    fn create_document_returns_its_page_ids() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+
+        let created = dispatch(&f.ctx(true), "docushark_create_document", &json!({"name": "Ids"})).unwrap();
+        let doc_id = created.result["id"].as_str().unwrap().to_string();
+        let canvas = created.result["canvasPageId"].as_str().expect("canvasPageId").to_string();
+        let prose = created.result["prosePageId"].as_str().expect("prosePageId").to_string();
+
+        let got = dispatch(&f.ctx(true), "docushark_get_document", &json!({"docId": doc_id})).unwrap();
+        assert_eq!(got.result["pages"][0]["id"], json!(canvas));
+        assert_eq!(got.result["prosePages"][0]["id"], json!(prose));
+
+        dispatch(
+            &f.ctx(true),
+            "docushark_add_shape",
+            &json!({"docId": doc_id, "pageId": canvas, "shape": {"kind": "rectangle", "x": 10, "y": 10}}),
+        )
+        .unwrap();
+    }
+
+    /// DSK-68: every canvas and document refusal starts with an ERR_ code, as
+    /// the prose tools' do, so an agent can branch on the code, not the words.
+    #[test]
+    fn canvas_and_document_refusals_are_coded() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let rect = json!({"id": "s1", "kind": "rectangle", "x": 0, "y": 0});
+        dispatch(&f.ctx(true), "docushark_add_shape", &json!({"docId": "doc1", "pageId": "p1", "shape": rect}))
+            .unwrap();
+
+        let cases: Vec<(&str, Value, &str)> = vec![
+            ("docushark_get_document", json!({"docId": "doc-missing"}), "ERR_DOC_NOT_FOUND"),
+            ("docushark_get_page", json!({"docId": "doc1", "pageId": "nope"}), "ERR_PAGE_NOT_FOUND"),
+            ("docushark_get_shape", json!({"docId": "doc1", "pageId": "p1", "id": "nope"}), "ERR_SHAPE_NOT_FOUND"),
+            ("docushark_add_shape", json!({"docId": "doc1", "pageId": "p1", "shape": rect}), "ERR_SHAPE_ID_TAKEN"),
+            ("docushark_add_shapes", json!({"docId": "doc1", "pageId": "p1", "shapes": [rect]}), "ERR_SHAPE_ID_TAKEN"),
+            (
+                "docushark_update_shape",
+                json!({"docId": "doc1", "pageId": "p1", "id": "nope", "patch": {"x": 1}}),
+                "ERR_SHAPE_NOT_FOUND",
+            ),
+            ("docushark_delete_shape", json!({"docId": "doc1", "pageId": "p1", "id": "nope"}), "ERR_SHAPE_NOT_FOUND"),
+            (
+                "docushark_connect",
+                json!({"docId": "doc1", "pageId": "p1", "fromId": "nope", "toId": "s1"}),
+                "ERR_SHAPE_NOT_FOUND",
+            ),
+            ("docushark_delete_canvas_page", json!({"docId": "doc1", "pageId": "p1"}), "ERR_LAST_PAGE"),
+            ("docushark_rename_document", json!({"docId": "doc1", "name": "  "}), "ERR_INVALID_ARGS"),
+            (
+                "docushark_generate_diagram",
+                json!({"docId": "doc1", "pageId": "p1", "nodes": [], "edges": []}),
+                "ERR_INVALID_ARGS",
+            ),
+            ("docushark_get_page", json!({"pageId": "p1"}), "ERR_INVALID_ARGS"),
+            ("docushark_no_such_tool", json!({}), "ERR_UNKNOWN_TOOL"),
+        ];
+        for (tool, args, code) in cases {
+            let err = dispatch(&f.ctx(true), tool, &args).unwrap_err();
+            assert!(err.starts_with(code), "{tool}: expected {code}, got {err}");
+        }
+    }
+
+    /// DSK-68: a page id of the other kind is named as such, with the tools that
+    /// take it, instead of reading as "not found".
+    #[test]
+    fn a_page_id_of_the_other_kind_is_named() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let added = dispatch(&f.ctx(true), "docushark_add_prose_page", &json!({"docId": "doc1", "name": "Notes"}))
+            .unwrap();
+        let prose = added.result["id"].as_str().unwrap().to_string();
+
+        let err = dispatch(&f.ctx(true), "docushark_get_page", &json!({"docId": "doc1", "pageId": prose}))
+            .unwrap_err();
+        assert!(err.starts_with("ERR_WRONG_PAGE_KIND"), "{err}");
+        assert!(err.contains("get_prose"), "{err}");
+
+        // add_shapes reports the page through its first shape: still named.
+        let shapes = json!([{"kind": "rectangle", "x": 0, "y": 0}]);
+        let err = dispatch(
+            &f.ctx(true),
+            "docushark_add_shapes",
+            &json!({"docId": "doc1", "pageId": prose, "shapes": shapes}),
+        )
+        .unwrap_err();
+        assert!(err.starts_with("ERR_WRONG_PAGE_KIND"), "{err}");
+
+        let err = dispatch(&f.ctx(true), "docushark_get_prose", &json!({"docId": "doc1", "pageId": "p1"}))
+            .unwrap_err();
+        assert!(err.starts_with("ERR_WRONG_PAGE_KIND"), "{err}");
+        assert!(err.contains("get_page"), "{err}");
+
+        let err = dispatch(&f.ctx(true), "docushark_get_page", &json!({"docId": "doc1", "pageId": "nope"}))
+            .unwrap_err();
+        assert!(err.starts_with("ERR_PAGE_NOT_FOUND"), "{err}");
+    }
+
+    /// DSK-68: edit_table finds its target before checking the op's parameters,
+    /// so content outside any table is refused as that.
+    #[test]
+    fn edit_table_refuses_a_target_outside_a_table_before_the_op() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let page_id = seed_table_page(&f);
+        dispatch(
+            &f.ctx(true),
+            "docushark_set_prose",
+            &json!({"docId": "doc1", "pageId": page_id, "format": "html",
+                    "content": "<p>outside</p><table><tr><td><p>a</p></td></tr></table>"}),
+        )
+        .unwrap();
+
+        let err = dispatch(
+            &f.ctx(true),
+            "docushark_edit_table",
+            &json!({"docId": "doc1", "pageId": page_id, "anchor": "outside", "op": "addRow"}),
+        )
+        .unwrap_err();
+        assert!(err.starts_with("ERR_TARGET_NOT_IN_TABLE"), "{err}");
+    }
+
     /// A write that loses the optimistic-concurrency race re-reads and
     /// replays its mutation rather than clobbering the concurrent edit.
     /// Simulates a live collaborator's save landing between our read and
@@ -11076,7 +11266,7 @@ mod tests {
                 assert_eq!(keys, expected, "{shape}");
             }
             let err = page(&f, json!({"fields": ["colour"]})).unwrap_err();
-            assert!(err.starts_with("Unknown field 'colour'"), "{err}");
+            assert!(err.starts_with("ERR_INVALID_ARGS: Unknown field 'colour'"), "{err}");
         }
 
         #[test]

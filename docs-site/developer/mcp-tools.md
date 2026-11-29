@@ -108,7 +108,7 @@ All tools are namespaced `docushark_*`.
 
 | Tool | Purpose |
 | -- | -- |
-| `create_document` | Create a new document (one blank canvas page + one blank prose page). Returns `{ id, name }`. The starting point for authoring from scratch. |
+| `create_document` | Create a new document (one blank canvas page + one blank prose page). Returns `{ id, name, canvasPageId, prosePageId }`, so the first write needs no `get_document`. The starting point for authoring from scratch. |
 | `rename_document` | Rename a document (set its title). Updates the title live for anyone who has the document open. Returns `{ id, name }`. |
 
 ### Prose (write)
@@ -288,6 +288,36 @@ current version, apply, save only if it still matches, retrying on conflict — 
 a concurrent editor's change is never silently clobbered. The relay's snapshot
 flatten later projects live edits back into this JSON, so cold reads stay
 current.
+
+## Refusal codes
+
+A refusal starts with an `ERR_` code, then a sentence meant for a person: branch on
+the code, not the words, which may change.
+
+| Code | Meaning |
+|---|---|
+| `ERR_INVALID_ARGS` | The arguments are malformed or incomplete: a missing or mistyped field, an empty name, or an unknown `op`, `side`, `layout`, `routing`, `format` or field name. |
+| `ERR_DOC_NOT_FOUND` | No document with that id in this workspace. |
+| `ERR_PAGE_NOT_FOUND` | No page with that id in the document. |
+| `ERR_WRONG_PAGE_KIND` | The page exists but is the other kind: a prose page's id given to a canvas tool, or the reverse. The message names the tools that take it. |
+| `ERR_SHAPE_NOT_FOUND` | No shape with that id on the page, including a `connect` endpoint. |
+| `ERR_SHAPE_ID_TAKEN` | `add_shape` or `add_shapes` was given an id already on the page. `add_shapes` names the entry: `ERR_SHAPE_ID_TAKEN: shape[2]: …`. |
+| `ERR_LAST_PAGE` | Deleting a document's last canvas page, or its last prose page. |
+| `ERR_REFERENCE_NOT_FOUND` | No entry with that id in the document's reference library. |
+| `ERR_LOCAL_DOCUMENT` | A local (renderer-owned) document, which MCP reads but doesn't write. |
+| `ERR_DIAGRAM_TOO_LARGE` | `generate_diagram` was given more nodes or edges than one call takes. |
+| `ERR_SECTION_INDEX` | `restructure_outline` was given a heading index past the page's headings. |
+| `ERR_CONTENTION` | The page kept changing while the edit was applied, so nothing was written. Re-read and try again. |
+| `ERR_DELETED` | The document was deleted during the write. |
+| `ERR_CORRUPT_DOCUMENT` | The stored document isn't in the shape the tools expect. Retrying won't help: report it. |
+| `ERR_UNKNOWN_TOOL`, `ERR_INTERNAL` | No tool by that name; a fault in the relay. |
+
+The prose, table, file and size codes are described with their tools above
+(`ERR_STALE_WRITE`, `ERR_ANCHOR_*`, `ERR_ID_*`, `ERR_TARGET_*`, `ERR_TABLE_*`,
+`ERR_CELL_RANGE`, `ERR_FILE_*`, `ERR_BAD_BASE64`, `ERR_STORAGE_QUOTA`,
+`ERR_DOC_TOO_LARGE`, `ERR_PROSE_TOO_LARGE`, `ERR_RATE_LIMIT`). Permission refusals
+are `ERR_ACCESS_DENIED`, `ERR_VIEW_FORBIDDEN`, `ERR_EDIT_FORBIDDEN` and
+`ERR_DELETE_FORBIDDEN`.
 
 ## Limits & current constraints
 
