@@ -29,25 +29,78 @@ export interface VersionSummary {
   totalWords: number;
 }
 
-/** Rough word count of an HTML fragment: strip tags, split on whitespace. */
+/**
+ * Tags that separate words: blocks, line breaks, images and rules. Any other
+ * tag (bold, a link) sits inside a word as often as between words.
+ */
+const WORD_BREAKING_TAGS = new Set([
+  'p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'ul', 'ol', 'blockquote', 'pre', 'br',
+  'hr', 'img', 'tr', 'td', 'th', 'table', 'thead', 'tbody', 'tfoot', 'figure', 'figcaption',
+  'section', 'article', 'header', 'footer', 'aside', 'dl', 'dt', 'dd', 'details', 'summary',
+]);
+
+/**
+ * The inline nodes the editor counts as one gap with no words of its own: a
+ * citation, a field, a file chip and a formula. The first three keep their
+ * label as text in the HTML, for readers that don't know them.
+ */
+const INLINE_LEAF = /\sdata-(?:citation|field|file-ref|math-inline)(?=[\s=/>]|$)/i;
+
+/**
+ * A tag, a comment or a run of text. A tag's quoted attribute values are
+ * passed over whole: some browsers leave a ">" unescaped in one (an inline
+ * formula's source, a bibliography's cached HTML), which must not end the tag.
+ */
+const HTML_TOKEN = /<(\/?)([a-z][a-z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>|<!--[\s\S]*?-->|[^<]+|</gi;
+
+/**
+ * Word count of an HTML fragment, as the editor counts its text (DSK-273):
+ * blocks and line breaks separate words, inline formatting doesn't ("<b>Word</b>s"
+ * is one word, as on screen), and a citation, field, file chip or formula is a
+ * gap, whatever label its HTML carries.
+ */
 export function countWordsInHtml(html: string): number {
-  const text = html
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/&nbsp;|&#160;/g, ' ')
-    .trim();
-  if (text === '') return 0;
-  return text.split(/\s+/).length;
+  let text = '';
+  /** Depth inside an inline leaf's span, whose text isn't words. */
+  let inLeaf = 0;
+  for (const [token, closing, rawName, attributes = ''] of html.matchAll(HTML_TOKEN)) {
+    if (rawName === undefined) {
+      if (inLeaf === 0 && !token.startsWith('<!--')) text += token;
+      continue;
+    }
+    const name = rawName.toLowerCase();
+    if (WORD_BREAKING_TAGS.has(name)) {
+      // An inline node never holds a block, so a span left open ends here.
+      inLeaf = 0;
+      text += ' ';
+    } else if (name === 'span' && inLeaf > 0) {
+      inLeaf += closing ? -1 : 1;
+    } else if (name === 'span' && !closing && INLINE_LEAF.test(attributes.replace(/"[^"]*"|'[^']*'/g, '""'))) {
+      inLeaf = 1;
+      text += ' ';
+    }
+  }
+  const words = text.replace(/&nbsp;|&#160;|&#xa0;/gi, ' ').trim();
+  return words === '' ? 0 : words.split(/\s+/).length;
 }
 
-/** Reduce a document body to per-page counts, in page order. */
-export function summarizeDocument(doc: DiagramDocument): VersionSummary {
+/** What a page is called in a summary. The panel passes the names the tabs show (DSK-273). */
+export type PageNamer = (kind: 'canvas' | 'prose', page: { name: string; content?: string }) => string;
+
+const storedName: PageNamer = (_kind, page) => page.name;
+
+/**
+ * Reduce a document body to per-page counts, in page order. Shapes are the
+ * page's top-level shapes, as the editor counts them (a group is one).
+ */
+export function summarizeDocument(doc: DiagramDocument, nameOf: PageNamer = storedName): VersionSummary {
   const canvasPages: CanvasPageSummary[] = [];
   for (const pageId of doc.pageOrder) {
     const page = doc.pages[pageId];
     if (!page) continue;
     canvasPages.push({
       id: page.id,
-      name: page.name,
+      name: nameOf('canvas', page),
       shapeCount: page.shapeOrder.length,
     });
   }
@@ -60,7 +113,7 @@ export function summarizeDocument(doc: DiagramDocument): VersionSummary {
       if (!page) continue;
       prosePages.push({
         id: page.id,
-        name: page.name,
+        name: nameOf('prose', page),
         wordCount: countWordsInHtml(page.content),
       });
     }
@@ -83,6 +136,11 @@ export interface VersionDelta {
   shapeDelta: number;
   /** version.totalWords − current.totalWords */
   wordDelta: number;
+  /**
+   * The same pages, each with the same count (DSK-273). Equal totals aren't
+   * enough: words moved between pages leave the totals alone.
+   */
+  samePageCounts: boolean;
 }
 
 /**
@@ -110,11 +168,21 @@ export function diffVersionSummaries(
     if (!versionPages.has(id)) pagesOnlyInCurrent.push(name);
   }
 
+  const counts = (s: VersionSummary) =>
+    new Map<string, number>([
+      ...s.canvasPages.map((p) => [`c:${p.id}`, p.shapeCount] as const),
+      ...s.prosePages.map((p) => [`p:${p.id}`, p.wordCount] as const),
+    ]);
+  const now = counts(current);
+  const then = counts(version);
+  const samePageCounts = now.size === then.size && [...then].every(([key, n]) => now.get(key) === n);
+
   return {
     pagesOnlyInVersion,
     pagesOnlyInCurrent,
     shapeDelta: version.totalShapes - current.totalShapes,
     wordDelta: version.totalWords - current.totalWords,
+    samePageCounts,
   };
 }
 
