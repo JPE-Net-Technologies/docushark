@@ -35,6 +35,7 @@ import type {
   PDFMargins,
   PDFDiagramPosition,
 } from '../types/PDFExport';
+import { PDF_QUALITY_DPI } from '../types/PDFExport';
 import { useThemeStore } from '../store/themeStore';
 import { useNotificationStore } from '../store/notificationStore';
 import './PDFExportDialog.css';
@@ -51,10 +52,11 @@ const PAGE_SIZE_ITEMS: RichSelectItem<PDFPageSize>[] = [
   { value: 'tabloid', label: 'Tabloid (11 × 17 in)' },
 ];
 
+// The DPI the export really draws pictures at (DSK-42), from one table.
 const QUALITY_ITEMS: RichSelectItem<PDFQuality>[] = [
-  { value: 'standard', label: 'Standard (72 DPI)' },
-  { value: 'high', label: 'High (150 DPI)' },
-  { value: 'print', label: 'Print (300 DPI)' },
+  { value: 'standard', label: `Standard (${PDF_QUALITY_DPI.standard} DPI)` },
+  { value: 'high', label: `High (${PDF_QUALITY_DPI.high} DPI)` },
+  { value: 'print', label: `Print (${PDF_QUALITY_DPI.print} DPI)` },
 ];
 
 const PAGE_NUMBER_FORMAT_ITEMS: RichSelectItem<PDFPageNumberFormat>[] = [

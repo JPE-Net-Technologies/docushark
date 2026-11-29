@@ -88,6 +88,8 @@ export interface PDFRenderContext {
   pageNumberFormat: 'numeric' | 'x-of-y';
   images: Map<string, string>; // blobId -> dataURL
   imageCompression: ImageCompression;
+  /** Pixels to the inch for what the export draws as pictures (DSK-42): the quality's DPI. */
+  imageDpi: number;
   /** Map from rich-text page ID to PDF page number (for internal link resolution) */
   pageIdToPdfPage: Record<string, number>;
   /** Headings collected during render for ToC + outline */

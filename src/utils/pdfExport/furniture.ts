@@ -8,10 +8,11 @@ import { PDFCoverPage } from '../../types/PDFExport';
 import type { PDFRenderContext } from './context';
 import {
   calculateScaledDimensions,
-  convertSvgToPng,
   getImageDimensions,
   getImageFormat,
   isSvgDataUrl,
+  SVG_BASE_SCALE,
+  svgToPdfImage,
 } from './images';
 import { PDF_STYLE } from './style';
 
@@ -30,14 +31,11 @@ export async function renderCoverPage(
   // Logo at top
   if (logoDataUrl) {
     try {
-      // Convert SVG to PNG if needed
-      let imageDataUrl = logoDataUrl;
-      if (isSvgDataUrl(logoDataUrl)) {
-        imageDataUrl = await convertSvgToPng(logoDataUrl);
-      }
-
-      // Get actual image dimensions
-      const dimensions = await getImageDimensions(imageDataUrl);
+      // Pixel size, which places it; an SVG as its pixels at the base scale.
+      const svgNatural = isSvgDataUrl(logoDataUrl) ? await getImageDimensions(logoDataUrl) : null;
+      const dimensions = svgNatural
+        ? { width: svgNatural.width * SVG_BASE_SCALE, height: svgNatural.height * SVG_BASE_SCALE }
+        : await getImageDimensions(logoDataUrl);
 
       // Calculate scaled dimensions (max width = coverPage.logoMaxWidth, max height = 60mm)
       const scaled = calculateScaledDimensions(
@@ -46,6 +44,11 @@ export async function renderCoverPage(
         coverPage.logoMaxWidth,
         60 // max height in mm
       );
+
+      // An SVG logo gets enough pixels for the export's DPI at that size (DSK-42).
+      const imageDataUrl = svgNatural
+        ? await svgToPdfImage(ctx, logoDataUrl, svgNatural, scaled.width)
+        : logoDataUrl;
 
       const format = getImageFormat(imageDataUrl);
       ctx.doc.addImage({
