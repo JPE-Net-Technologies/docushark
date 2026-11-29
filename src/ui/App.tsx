@@ -96,6 +96,12 @@ import type { ImportContext } from '../services/FileImportService';
 import { isGuestSession } from '../guest/guestSession';
 import { TooltipLayer } from './TooltipLayer';
 
+/**
+ * The docked writing panel can grow as wide as Relaxed's wide reading column
+ * (64rem plus its margins), not only to the 600px other panels stop at (DSK-90).
+ */
+const DOCUMENT_PANEL_MAX = 1100;
+
 // Lazy-load the rich-text editor panel so the tiptap stack (+ katex via
 // LatexExtension, + nspell via SpellcheckService) is split out of the main
 // bundle and only fetched when a document panel is actually shown.
@@ -612,7 +618,7 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
               </div>
             ) : (
               <PanelChromeWrapper panelId="document">
-                <DockedPanel panelId="document" side="left" defaultWidth={320}>
+                <DockedPanel panelId="document" side="left" defaultWidth={320} maxWidth={DOCUMENT_PANEL_MAX}>
                   <ErrorBoundary sectionName="Document Editor">
                     <Suspense fallback={<DocumentEditorLoading />}>
                       <DocumentEditorPanel
@@ -731,7 +737,7 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
           {/* Document on right */}
           {isDocumentVisible && documentPanelState.dock === 'right' && (
             <PanelChromeWrapper panelId="document">
-              <DockedPanel panelId="document" side="right" defaultWidth={320}>
+              <DockedPanel panelId="document" side="right" defaultWidth={320} maxWidth={DOCUMENT_PANEL_MAX}>
                 <ErrorBoundary sectionName="Document Editor">
                   <Suspense fallback={<DocumentEditorLoading />}>
                     <DocumentEditorPanel

@@ -18,6 +18,9 @@ import {
   READING_WIDTHS,
   READING_WIDTH_DESCRIPTIONS,
   READING_WIDTH_LABELS,
+  PROSE_MARGINS,
+  PROSE_MARGIN_DESCRIPTIONS,
+  PROSE_MARGIN_LABELS,
   type DockSide,
   type LayoutMode,
   type PanelId,
@@ -62,6 +65,8 @@ export function LayoutSettings({ embedded = false }: LayoutSettingsProps = {}) {
   const togglePinFor = useUIPreferencesStore((s) => s.togglePinFor);
   const resetLayoutCustomization = useUIPreferencesStore((s) => s.resetLayoutCustomization);
   const setReadingWidth = useUIPreferencesStore((s) => s.setReadingWidth);
+  const setProseMargins = useUIPreferencesStore((s) => s.setProseMargins);
+  const proseMargins = layout.proseMargins ?? 'normal';
 
   const handleReset = () => {
     const ok = window.confirm(
@@ -126,6 +131,36 @@ export function LayoutSettings({ embedded = false }: LayoutSettingsProps = {}) {
                 <div className="layout-settings-default-name">{READING_WIDTH_LABELS[width]}</div>
                 <div className="layout-settings-default-desc">
                   {READING_WIDTH_DESCRIPTIONS[width]}
+                </div>
+              </div>
+            </label>
+          ))}
+        </div>
+      </section>
+
+      <section className="layout-settings-section">
+        <h4>Margins</h4>
+        <p className="layout-settings-section-hint">
+          The space beside the text, wherever you write. Paper Mode keeps the
+          PDF&apos;s own page margins.
+        </p>
+        <div className="layout-settings-reading-row">
+          {PROSE_MARGINS.map((margins) => (
+            <label
+              key={margins}
+              className={`layout-settings-reading-option ${proseMargins === margins ? 'active' : ''}`}
+            >
+              <input
+                type="radio"
+                name="prose-margins"
+                value={margins}
+                checked={proseMargins === margins}
+                onChange={() => setProseMargins(margins)}
+              />
+              <div className="layout-settings-default-text">
+                <div className="layout-settings-default-name">{PROSE_MARGIN_LABELS[margins]}</div>
+                <div className="layout-settings-default-desc">
+                  {PROSE_MARGIN_DESCRIPTIONS[margins]}
                 </div>
               </div>
             </label>

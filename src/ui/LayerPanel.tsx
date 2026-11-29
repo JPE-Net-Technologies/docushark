@@ -31,8 +31,8 @@ const DEFAULT_HEIGHT = 250;
 
 /** Width constraints for horizontal resizing */
 const MIN_WIDTH = 180;
-const MAX_WIDTH = 400;
-const DEFAULT_WIDTH = 240;
+const MAX_WIDTH = 600;
+const DEFAULT_WIDTH = 340;
 
 /**
  * Get a display name for a shape based on its type.

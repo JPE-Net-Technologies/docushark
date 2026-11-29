@@ -84,8 +84,23 @@
   --reading-gutter: clamp(var(--space-4), 4%, var(--space-8));
 }
 
+.document-editor-panel[data-reading-width='narrow'] {
+  --reading-measure: 44rem;
+}
+
 .document-editor-panel[data-reading-width='wide'] {
   --reading-measure: 64rem;
+}
+
+/* The space beside the text (DSK-90), read by `.tiptap-editor .ProseMirror`
+ * (TiptapEditor.css). Normal is the editor's long-standing 1rem; Paper Mode
+ * sets its own page margins over all three. */
+.document-editor-panel[data-prose-margins='compact'] {
+  --prose-margin: 0.5rem;
+}
+
+.document-editor-panel[data-prose-margins='roomy'] {
+  --prose-margin: 2.5rem;
 }
 
 /* Centered reading column — shared by full-screen mode and the `reading`
