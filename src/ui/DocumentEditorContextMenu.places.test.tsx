@@ -93,7 +93,10 @@ describe('prose context menu: where you clicked (DSK-213)', () => {
     editor.commands.setTextSelection(17);
     renderMenu();
     fireEvent.mouseEnter(item('Insert'));
-    for (const command of INSERT_COMMANDS) expect(item(command.title)).toBeTruthy();
+    // A diagram group is the menu's own Insert Group, which lists the groups (DSK-206).
+    for (const command of INSERT_COMMANDS.filter((c) => c.id !== 'group')) expect(item(command.title)).toBeTruthy();
+    expect(screen.queryByText('Diagram group')).toBeNull();
+    expect(item('Insert Group')).toBeTruthy();
     fireEvent.click(item('Divider'));
     expect(editor.getHTML()).toContain('<hr');
   });

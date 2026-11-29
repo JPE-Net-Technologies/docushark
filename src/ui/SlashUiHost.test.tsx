@@ -100,6 +100,7 @@ describe('SlashUiHost, with no ribbon mounted', () => {
   it.each([
     ['citation', 'Insert citation'],
     ['field', 'Manage fields'],
+    ['group', 'Insert a diagram group'],
   ])('opens and closes the dialog for /%s', (id, name) => {
     render(<Panel />);
     expect(dialog(name)).toBeNull();
@@ -128,7 +129,7 @@ describe('SlashUiHost, with no ribbon mounted', () => {
 
 describe('SlashUiHost, where the text cannot be edited', () => {
   const answersNothing = () => {
-    for (const id of ['image', 'file', 'gallery', 'citation', 'field']) slash(id);
+    for (const id of ['image', 'file', 'gallery', 'citation', 'field', 'group']) slash(id);
     act(() => runSlashUi('references'));
     expect(chosen).toHaveLength(0);
     expect(screen.queryByRole('dialog')).toBeNull();

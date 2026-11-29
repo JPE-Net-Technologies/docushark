@@ -21,6 +21,7 @@ import { FileUploadButton } from './FileUploadButton';
 import { GalleryUploadButton } from './GalleryUploadButton';
 import { ImageUploadButton } from './ImageUploadButton';
 import { ReferenceManagerDialog } from './ReferenceManagerDialog';
+import { GroupPickerDialog } from './GroupPickerDialog';
 import { useTiptapEditor } from './TiptapEditorContext';
 
 function SlashPickers() {
@@ -28,10 +29,13 @@ function SlashPickers() {
   const [showCitationPicker, setShowCitationPicker] = useState(false);
   const [showRefManager, setShowRefManager] = useState(false);
   const [showFieldsManager, setShowFieldsManager] = useState(false);
+  const [showGroupPicker, setShowGroupPicker] = useState(false);
 
   useEffect(() => registerSlashUiHandler('citation', () => setShowCitationPicker(true)), []);
   useEffect(() => registerSlashUiHandler('references', () => setShowRefManager(true)), []);
   useEffect(() => registerSlashUiHandler('field', () => setShowFieldsManager(true)), []);
+  // A diagram group: "/" and the ribbon's Insert tab, so a finger can insert one (DSK-206).
+  useEffect(() => registerSlashUiHandler('group', () => setShowGroupPicker(true)), []);
 
   return (
     <>
@@ -55,6 +59,11 @@ function SlashPickers() {
       {/* Document Fields (Phase 3) */}
       {showFieldsManager && editor && (
         <FieldsManagerDialog editor={editor} onClose={() => setShowFieldsManager(false)} />
+      )}
+
+      {/* A diagram group (DSK-206) */}
+      {showGroupPicker && editor && (
+        <GroupPickerDialog editor={editor} onClose={() => setShowGroupPicker(false)} />
       )}
     </>
   );

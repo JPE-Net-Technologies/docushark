@@ -88,7 +88,7 @@ Shape labels on the canvas can be equations too; see [Draw](./draw#text-and-labe
 
 ## Diagrams in your writing {#diagrams}
 
-To show part of a canvas inside your writing, group the shapes on the canvas first ([Draw](./draw#arrange)). Then right-click in your writing, choose **Insert Group**, and pick the group. It appears as a picture of the diagram. After you change the diagram, use the refresh button on the picture to update it. Embedded groups are included in PDF exports.
+To show part of a canvas inside your writing, group the shapes on the canvas first ([Draw](./draw#arrange)). Then choose **Diagram group** on the ribbon's **Insert** tab, or type `/group`, and pick the group; on a computer, right-clicking in your writing and choosing **Insert Group** lists them too. It appears as a picture of the diagram. After you change the diagram, use the refresh button on the picture to update it. Embedded groups are included in PDF exports.
 
 ## Citations {#citations}
 
