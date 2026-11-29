@@ -38,6 +38,9 @@ function createMockContext(): ToolContext {
     clearSnapGuides: vi.fn(),
     requestRender: vi.fn(),
     pushHistory: vi.fn(),
+    markHistory: vi.fn(() => ({ kind: 'none' as const })),
+    rollbackHistory: vi.fn(),
+    replaceShape: vi.fn(),
   };
 }
 

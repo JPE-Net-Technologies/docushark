@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { CanvasUndoMark } from '../collaboration/CanvasUndoController';
 import { useDocumentStore, DocumentSnapshot } from './documentStore';
 import { useNotificationStore } from './notificationStore';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
@@ -557,6 +558,55 @@ export const useHistoryStore = create<HistoryState & HistoryActions>()((set, get
  */
 export function pushHistory(description?: string): void {
   useHistoryStore.getState().push(description);
+}
+
+/**
+ * Where an operation begins, to take it back out of the history if it's
+ * cancelled (DSK-29). Local documents keep the page's whole history record
+ * (it's replaced on every change, so holding it is a snapshot); a shared
+ * document keeps its undo manager's depth.
+ */
+export type HistoryMark =
+  | { kind: 'snapshot'; pageId: string; record: PageHistory | undefined }
+  | { kind: 'crdt'; mark: CanvasUndoMark | null }
+  | { kind: 'none' };
+
+/**
+ * Take a mark before an operation's `pushHistory`. A `crdt` mark with a page
+ * reverts content itself on rollback; any other leaves that to the caller.
+ */
+export function markHistory(): HistoryMark {
+  if (isCollabSessionActive()) {
+    return { kind: 'crdt', mark: useCollaborationStore.getState().getYjsDocument()?.markUndo() ?? null };
+  }
+  const { activePageId, pageHistory } = useHistoryStore.getState();
+  if (!activePageId) return { kind: 'none' };
+  return { kind: 'snapshot', pageId: activePageId, record: pageHistory[activePageId] };
+}
+
+/**
+ * Take a cancelled operation back out of the history (DSK-29).
+ *
+ * In a local document the caller has already put the shapes back, so the
+ * operation's undo step would undo nothing: the page gets its record back
+ * exactly, redo steps included (the operation's step cleared them, and they're
+ * whole snapshots, still valid).
+ *
+ * In a shared document this also reverts the shapes: the undo manager undoes
+ * the operation's steps (this user's changes only) and forgets them.
+ */
+export function rollbackHistory(mark: HistoryMark): void {
+  if (mark.kind === 'crdt') {
+    if (mark.mark) useCollaborationStore.getState().getYjsDocument()?.rollbackUndo(mark.mark);
+    return;
+  }
+  if (mark.kind !== 'snapshot') return;
+  useHistoryStore.setState((state) => {
+    const pageHistory = { ...state.pageHistory };
+    if (mark.record) pageHistory[mark.pageId] = mark.record;
+    else delete pageHistory[mark.pageId];
+    return { pageHistory };
+  });
 }
 
 const EDIT_PAUSE_MS = 500;

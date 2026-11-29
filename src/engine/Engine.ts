@@ -24,7 +24,7 @@ import { calculateConnectorWaypoints } from './OrthogonalRouter';
 import { collectChangedShapes, isConnectorAffected } from './connectorReroute';
 import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore, ToolType } from '../store/sessionStore';
-import { pushHistory } from '../store/historyStore';
+import { markHistory, pushHistory, rollbackHistory } from '../store/historyStore';
 import { dispatchKey } from './CommandRegistry';
 import { useShapeLibraryStore } from '../store/shapeLibraryStore';
 import { useCustomShapeLibraryStore } from '../store/customShapeLibraryStore';
@@ -479,6 +479,7 @@ export class Engine {
       addShape: (shape) => documentStore.getState().addShape(applyDefaultStyleProfile(shape)),
       updateShape: (id, updates) => documentStore.getState().updateShape(id, updates),
       updateShapes: (updates) => documentStore.getState().updateShapes(updates),
+      replaceShape: (shape) => documentStore.getState().replaceShape(shape),
       deleteShape: (id) => documentStore.getState().deleteShape(id),
       deleteShapes: (ids) => documentStore.getState().deleteShapes(ids),
 
@@ -512,6 +513,8 @@ export class Engine {
 
       // History
       pushHistory: (description) => pushHistory(description),
+      markHistory: () => markHistory(),
+      rollbackHistory: (mark) => rollbackHistory(mark),
     };
   }
 

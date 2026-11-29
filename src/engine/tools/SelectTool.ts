@@ -9,6 +9,7 @@ import { snapBounds, snap, SnapResult } from '../Snapping';
 import { shapeRegistry } from '../../shapes/ShapeRegistry';
 import { isIconOnlyMode } from '../../utils/iconRenderer';
 import { getAdaptiveBudget } from '../../platform/adaptiveBudget';
+import type { HistoryMark } from '../../store/historyStore';
 
 /**
  * State machine states for the SelectTool.
@@ -20,6 +21,41 @@ type SelectState =
   | 'marquee' // Dragging a marquee selection box
   | 'resizing' // Dragging a resize handle
   | 'rotating'; // Dragging the rotation handle
+
+/**
+ * The shapes an operation on `roots` can change (DSK-29): the roots, their
+ * descendants, the groups enclosing any of them (a group's bounds follow its
+ * children), and the connectors attached to any of those.
+ */
+export function operationFootprint(roots: string[], shapes: Record<string, Shape>): Set<string> {
+  const ids = new Set<string>();
+  const addWithChildren = (id: string): void => {
+    if (ids.has(id)) return;
+    ids.add(id);
+    const shape = shapes[id];
+    if (shape && isGroup(shape)) shape.childIds.forEach(addWithChildren);
+  };
+  roots.forEach(addWithChildren);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const shape of Object.values(shapes)) {
+      if (isGroup(shape) && !ids.has(shape.id) && shape.childIds.some((child) => ids.has(child))) {
+        ids.add(shape.id);
+        grew = true;
+      }
+    }
+  }
+  for (const shape of Object.values(shapes)) {
+    if (
+      isConnector(shape) &&
+      ((shape.startShapeId && ids.has(shape.startShapeId)) || (shape.endShapeId && ids.has(shape.endShapeId)))
+    ) {
+      ids.add(shape.id);
+    }
+  }
+  return ids;
+}
 
 /**
  * Threshold in pixels before a click becomes a drag.
@@ -155,6 +191,9 @@ export class SelectTool extends BaseTool {
 
   // Connector anchor snapping (when resizing connector endpoints)
   private connectorHoveredAnchor: { shapeId: string; anchor: Anchor } | null = null;
+
+  /** Where the current move, resize or rotate began (DSK-29). */
+  private cancelPoint: { shapes: Record<string, Shape>; history: HistoryMark } | null = null;
 
   /**
    * Build a child→parent map for the current shape set. O(totalChildIds);
@@ -363,6 +402,7 @@ export class SelectTool extends BaseTool {
           this.state = 'rotating';
           ctx.setCursor('grabbing');
           ctx.setIsInteracting(true);
+          this.markCancelPoint(ctx);
           ctx.pushHistory('Rotate shape');
           ctx.requestRender();
           return;
@@ -382,6 +422,7 @@ export class SelectTool extends BaseTool {
         this.state = 'resizing';
         ctx.setCursor(handleResult.handle.cursor as CursorStyle);
         ctx.setIsInteracting(true);
+        this.markCancelPoint(ctx);
         ctx.pushHistory('Resize shape');
         ctx.requestRender();
         return;
@@ -525,8 +566,9 @@ export class SelectTool extends BaseTool {
     // Escape to cancel current operation or clear selection
     if (event.key === 'Escape') {
       if (this.state !== 'idle') {
-        // Cancel current operation
-        // TODO(JP-11): Revert any in-progress changes
+        // Cancel the operation: put back what it changed, and take its step
+        // out of the history, so there's nothing to undo (DSK-29).
+        this.revertOperation(ctx);
         this.resetState();
         ctx.setIsInteracting(false);
         ctx.setCursor('default');
@@ -963,11 +1005,63 @@ export class SelectTool extends BaseTool {
     this.lastRawHitShapeId = null;
   }
 
+  /**
+   * Remember where a move, resize or rotate starts, to put it back if it's
+   * cancelled (DSK-29). The store replaces what it changes, so holding its
+   * shapes record keeps the shapes as they were. Call before the operation's
+   * `pushHistory`, so the history mark comes before its step.
+   */
+  private markCancelPoint(ctx: ToolContext): void {
+    this.cancelPoint = { shapes: ctx.getShapes(), history: ctx.markHistory() };
+  }
+
+  /**
+   * Put back what a cancelled operation changed, and take its step out of the
+   * history (DSK-29). Only the operation's own shapes are restored (those it
+   * moved, resized or rotated, their children and enclosing groups, and the
+   * connectors attached to any of them), so an edit a collaborator made
+   * elsewhere during the drag is kept.
+   */
+  private revertOperation(ctx: ToolContext): void {
+    const point = this.cancelPoint;
+    if (!point) return;
+    const roots =
+      this.state === 'translating'
+        ? [...this.dragStartPositions.keys()]
+        : this.state === 'resizing' && this.resizeShapeId
+          ? [this.resizeShapeId]
+          : this.state === 'rotating' && this.rotateShapeId
+            ? [this.rotateShapeId]
+            : [];
+    // In a shared document the undo manager reverts the operation itself, and
+    // writing the old values back here would only add steps for it to take back.
+    const historyReverts = point.history.kind === 'crdt' && point.history.mark !== null;
+    if (!historyReverts) {
+      const now = ctx.getShapes();
+      for (const id of operationFootprint(roots, point.shapes)) {
+        const original = point.shapes[id];
+        if (original && now[id] && now[id] !== original) {
+          ctx.replaceShape(original);
+          ctx.spatialIndex.update(original);
+        }
+      }
+    }
+    ctx.clearSnapGuides();
+    ctx.rollbackHistory(point.history);
+    if (historyReverts) {
+      const shapes = ctx.getShapes();
+      for (const id of operationFootprint(roots, point.shapes)) {
+        if (shapes[id]) ctx.spatialIndex.update(shapes[id]);
+      }
+    }
+  }
+
   private startTranslate(ctx: ToolContext): void {
     this.state = 'translating';
     ctx.setCursor('move');
 
     // Push history before moving shapes
+    this.markCancelPoint(ctx);
     ctx.pushHistory('Move shapes');
 
     // Store starting positions of all selected shapes
@@ -1071,6 +1165,7 @@ export class SelectTool extends BaseTool {
     this.rotateShapeCenter = null;
     this.currentSnapResult = null;
     this.connectorHoveredAnchor = null;
+    this.cancelPoint = null;
     this.panHandler.reset();
     this.stopDragFollow();
     this.lastTranslateScreenPoint = null;
