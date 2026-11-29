@@ -51,6 +51,10 @@ const onSaveListeners = new Set<() => void>();
 const onErrorListeners = new Set<(err: Error) => void>();
 
 function setStatus(next: AutoSaveStatus): void {
+  // Only a change is news. Every document change schedules a save, so
+  // announcing 'pending' each time re-rendered every `useAutoSave()` caller,
+  // App and the whole tree under it, on every frame of a drag (DSK-26).
+  if (status === next) return;
   status = next;
   statusListeners.forEach((fn) => fn());
 }
