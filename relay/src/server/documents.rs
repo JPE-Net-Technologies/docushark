@@ -94,6 +94,32 @@ pub struct DocumentShare {
     pub shared_at: u64,
 }
 
+/// What [`DocumentStore::retain_workspace_shares`] changed, or in a dry run
+/// would change (DSK-17).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RetainReport {
+    pub documents: Vec<DocId>,
+    pub grants_dropped: usize,
+    pub names_cleared: usize,
+}
+
+/// Whether a name field holds an account id rather than a name (DSK-17). An
+/// editor with no display name wrote the account id it was given: the
+/// document's own owner or last-modifier id, or a UUID, the shape the identity
+/// provider gives account ids.
+fn holds_account_id(name: &str, owner_id: Option<&str>, modified_by: Option<&str>) -> bool {
+    !name.is_empty() && (Some(name) == owner_id || Some(name) == modified_by || is_uuid(name))
+}
+
+/// `8-4-4-4-12` hex digits.
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
 /// A collection **definition** — name/colour/order for one collection in a
 /// workspace. Definitions are client-authoritative (the editor owns them) and
 /// stored per-workspace in `collections.json` so docushark-web can render a
@@ -2921,6 +2947,94 @@ impl DocumentStore {
         Ok(purged)
     }
 
+    /// Keep only `members`' share grants in every document of `ws`, and clear
+    /// `ownerName` / `lastModifiedByName` where they hold an account id rather
+    /// than a name (DSK-17). The whole-workspace form of
+    /// [`Self::purge_user_from_workspace_shares`], for grants a departure left
+    /// behind before that hook existed or out of its reach. A kept grant stays
+    /// verbatim, ids themselves (`ownerId`, `lastModifiedBy`) are never touched,
+    /// and a document with nothing to change isn't rewritten. With `dry_run`
+    /// nothing is written; the report says what would change.
+    pub fn retain_workspace_shares(
+        &self,
+        ws: &WorkspaceId,
+        members: &HashSet<String>,
+        dry_run: bool,
+    ) -> Result<RetainReport, String> {
+        let mut report = RetainReport::default();
+        for meta in self.list_documents(ws) {
+            // Narrow with the index: only a document naming a non-member, or
+            // with a name field that may hold an id, is worth loading.
+            let stale_grant = meta
+                .shared_with
+                .as_ref()
+                .is_some_and(|s| s.iter().any(|e| !members.contains(&e.user_id)));
+            let owner_id = meta.owner_id.as_deref();
+            let modified_by = meta.last_modified_by.as_deref();
+            let id_in_name = [meta.owner_name.as_deref(), meta.last_modified_by_name.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|name| holds_account_id(name, owner_id, modified_by));
+            if !stale_grant && !id_in_name {
+                continue;
+            }
+
+            let mut doc = match self.get_document(ws, &meta.id) {
+                Ok(d) => d,
+                Err(e) => {
+                    log::warn!("retain-members: skip {}/{}: {}", ws.as_str(), meta.id.as_str(), e);
+                    continue;
+                }
+            };
+            // The body is authoritative over the index snapshot.
+            let existing: Vec<DocumentShare> = doc
+                .get("sharedWith")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let before = existing.len();
+            let kept: Vec<DocumentShare> =
+                existing.into_iter().filter(|e| members.contains(&e.user_id)).collect();
+            let dropped = before - kept.len();
+            let owner_id = doc.get("ownerId").and_then(|v| v.as_str()).map(String::from);
+            let modified_by = doc.get("lastModifiedBy").and_then(|v| v.as_str()).map(String::from);
+            let id_names: Vec<&str> = ["ownerName", "lastModifiedByName"]
+                .into_iter()
+                .filter(|field| {
+                    doc.get(*field)
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|name| holds_account_id(name, owner_id.as_deref(), modified_by.as_deref()))
+                })
+                .collect();
+            if dropped == 0 && id_names.is_empty() {
+                continue;
+            }
+
+            if !dry_run {
+                if dropped > 0 {
+                    doc["sharedWith"] = serde_json::to_value(&kept)
+                        .map_err(|e| format!("Failed to serialize shares: {}", e))?;
+                }
+                if let Some(body) = doc.as_object_mut() {
+                    for field in &id_names {
+                        body.remove(*field);
+                    }
+                }
+                self.save_document(ws, doc)?;
+                log::info!(
+                    "retain-members: {}/{} dropped {} grant(s), cleared {} name field(s)",
+                    ws.as_str(),
+                    meta.id.as_str(),
+                    dropped,
+                    id_names.len()
+                );
+            }
+            report.grants_dropped += dropped;
+            report.names_cleared += id_names.len();
+            report.documents.push(meta.id);
+        }
+        Ok(report)
+    }
+
     /// Set (or clear, with `None`) a document's collection membership. A document
     /// belongs to at most one collection; passing a new id reassigns it, `None`
     /// unassigns it. Writes `collectionId` onto the body and saves through the
@@ -4700,5 +4814,48 @@ mod tests {
             n,
             "on-disk index.json retained every concurrent save"
         );
+    }
+
+    // DSK-17: a name field holds an account id when it repeats the document's
+    // own owner or last-modifier id, or is shaped like one; a real name never
+    // is, nor is an empty one.
+    #[test]
+    fn an_account_id_in_a_name_field_is_recognised_and_a_name_is_not() {
+        let uuid = "3f35f5c8-1d2e-4b6a-9c0d-7e8f9a0b1c2d";
+        assert!(holds_account_id(uuid, None, None));
+        assert!(holds_account_id("owner-1", Some("owner-1"), None));
+        assert!(holds_account_id("member-b", Some("owner-1"), Some("member-b")));
+        assert!(!holds_account_id("Justin P.", Some("owner-1"), Some("member-b")));
+        assert!(!holds_account_id("", Some(""), Some("")));
+        // Shaped wrong: a hyphen moved, a non-hex digit, one short.
+        assert!(!holds_account_id("3f35f5c81-d2e-4b6a-9c0d-7e8f9a0b1c2d", None, None));
+        assert!(!holds_account_id("3f35f5c8-1d2e-4b6a-9c0d-7e8f9a0b1c2g", None, None));
+        assert!(!holds_account_id(&uuid[..35], None, None));
+    }
+
+    // DSK-17: the index only narrows the candidates; the body decides. A stale
+    // index naming a grant the body no longer has finds nothing to change, so
+    // the document is neither counted nor rewritten.
+    #[test]
+    fn a_stale_index_entry_alone_never_rewrites_a_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("d".to_string()).unwrap();
+        let grant = serde_json::json!({ "userId": "former", "userName": "Former", "permission": "edit", "sharedAt": 1 });
+        store
+            .save_document(&ws, serde_json::json!({ "id": "d", "name": "d", "ownerId": "o", "sharedWith": [grant] }))
+            .unwrap();
+        // The body loses the grant behind the index's back.
+        let path = store.doc_path(&ws, &doc_id);
+        let mut body: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        body["sharedWith"] = serde_json::json!([]);
+        std::fs::write(&path, serde_json::to_vec(&body).unwrap()).unwrap();
+        let written = std::fs::read(&path).unwrap();
+
+        let members: HashSet<String> = ["o".to_string()].into_iter().collect();
+        let report = store.retain_workspace_shares(&ws, &members, false).unwrap();
+        assert!(report.documents.is_empty(), "nothing to change: {report:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), written, "not rewritten");
     }
 }
