@@ -373,9 +373,8 @@ are `ERR_ACCESS_DENIED`, `ERR_VIEW_FORBIDDEN`, `ERR_EDIT_FORBIDDEN` and
   them to confirm destructive calls and to avoid blindly retrying
   non-idempotent ones such as `generate_diagram`. `initialize` returns short
   `instructions`: call `get_skills` before the first write, shape coordinates
-  are centres, `labelColor: "auto"` keeps labels readable, caller-chosen shape
-  ids make retries safe, and documents that may be open should be edited one
-  block at a time.
+  are centres, caller-chosen shape ids make retries safe, and documents that
+  may be open should be edited one block at a time.
 - **No open-in-editor link yet.** `create_document` returns the document `id`;
   a deep link back into the editor is not yet wired.
 

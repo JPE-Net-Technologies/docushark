@@ -178,6 +178,11 @@ function truncateText(
  * File shape handler implementation.
  */
 export const fileShapeHandler: ShapeHandler<FileShape> = {
+  /** The name sits on the card's bottom bar, over the card's fill (DSK-30). */
+  labelOnFill(): boolean {
+    return true;
+  },
+
   /**
    * Render a file shape as a card with thumbnail/icon area and bottom info bar.
    */

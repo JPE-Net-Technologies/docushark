@@ -10,6 +10,7 @@
 import type { LibraryShapeDefinition } from './ShapeLibraryTypes';
 import { createStandardAnchors } from './ShapeLibraryTypes';
 import { createStandardProperties } from '../ShapeMetadata';
+import { RecordedPath } from '../path/RecordedPath';
 
 /**
  * Actor (stick figure) shape.
@@ -31,7 +32,7 @@ export const actorShape: LibraryShapeDefinition = {
     description: 'A user or external system that interacts with the system',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
 
     // Proportions based on classic stick figure
     const headRadius = width * 0.35;
@@ -93,7 +94,7 @@ export const useCaseShape: LibraryShapeDefinition = {
     description: 'A specific functionality or goal of the system',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const halfWidth = width / 2;
     const halfHeight = height / 2;
 
@@ -134,7 +135,7 @@ export const systemBoundaryShape: LibraryShapeDefinition = {
     description: 'The boundary of the system being modeled',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const halfWidth = width / 2;
     const halfHeight = height / 2;
     const titleBarHeight = 30;
@@ -173,7 +174,7 @@ export const includeRelationShape: LibraryShapeDefinition = {
     description: '<<include>> relationship indicator',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const halfWidth = width / 2;
     const arrowSize = height * 0.4;
 
@@ -214,7 +215,7 @@ export const extendRelationShape: LibraryShapeDefinition = {
     description: '<<extend>> relationship indicator',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const halfWidth = width / 2;
     const arrowSize = height * 0.4;
 

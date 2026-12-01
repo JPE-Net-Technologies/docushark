@@ -37,11 +37,13 @@ function resolveGroupAutoColor(
 }
 
 /**
- * Get all shapes from the document store.
- * Used to resolve child shapes for bounds and hit testing.
+ * The shapes a group's children are found in, for its bounds and hit
+ * testing: while something is drawn, the drawing's own (the screen's, or an
+ * export's, which may be a page that isn't open: a thumbnail, another canvas
+ * page of a PDF); otherwise the document's.
  */
 function getShapes(): Record<string, Shape> {
-  return useDocumentStore.getState().shapes;
+  return getRenderContext()?.shapes ?? useDocumentStore.getState().shapes;
 }
 
 /**

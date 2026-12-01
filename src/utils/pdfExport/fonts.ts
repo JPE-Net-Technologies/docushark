@@ -109,3 +109,44 @@ export async function registerPDFFonts(doc: jsPDF, text: CatalogueFont = DEFAULT
   doc.setFont(text.pdfName, 'normal');
   return text.pdfName;
 }
+
+/**
+ * Register whichever of `font`'s four styles `doc` hasn't yet, without
+ * changing the current font (DSK-44: a diagram's shape fonts, which the
+ * document's own font may not be). The code font comes registered in two
+ * styles only (see `registerPDFFonts`), and a style jsPDF lacks falls back
+ * to its built-in Times, so each style is checked. Returns its jsPDF name.
+ */
+export async function registerCatalogueFont(doc: jsPDF, font: CatalogueFont): Promise<string> {
+  const registered = new Set(doc.getFontList()[font.pdfName] ?? []);
+  const faces = PDF_STYLES.filter(({ style }) => !registered.has(style)).map(({ style, weight, italic }) => ({
+    style,
+    face: faceFor(font, weight, italic),
+  }));
+  if (faces.length === 0) return font.pdfName;
+  const files = new Map<string, string>();
+  await Promise.all(
+    [...new Set(faces.map(({ face }) => faceFiles(face).ttf))].map(async (url) => files.set(url, await fileAsBase64(url))),
+  );
+  for (const { style, face } of faces) {
+    doc.addFileToVFS(face.file, files.get(faceFiles(face).ttf)!);
+    doc.addFont(face.file, font.pdfName, style);
+  }
+  return font.pdfName;
+}
+
+/**
+ * jsPDF's four styles of a registered font, as the CSS faces they stand for,
+ * under `family` (the font's own name unless given another).
+ */
+export function cssFacesOf(
+  font: CatalogueFont,
+  family: string = font.family,
+): Array<{ family: string; weight: string; style: string; ref: { name: string; style: string } }> {
+  return PDF_STYLES.map(({ style, weight, italic }) => ({
+    family,
+    weight: weight === 700 ? 'bold' : 'normal',
+    style: italic ? 'italic' : 'normal',
+    ref: { name: font.pdfName, style },
+  }));
+}

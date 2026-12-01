@@ -16,6 +16,7 @@ import { type ShapeDefinition, createStandardAnchors } from './library/ShapeLibr
 import { createShapeHandler } from './library/LibraryShapeHandler';
 import { localToWorld, worldToLocal } from './utils/localSpace';
 import { ELLIPSE_LABEL_SPEC } from './label/specs';
+import { RecordedPath } from './path/RecordedPath';
 
 const ellipseMetadata: ShapeMetadata = {
   type: 'ellipse',
@@ -37,7 +38,7 @@ export const ellipseDefinition: ShapeDefinition<EllipseShape> = {
   // Bounding box from radii (drives render, label, anchors via the factory).
   getSize: (shape) => ({ width: shape.radiusX * 2, height: shape.radiusY * 2 }),
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     path.ellipse(0, 0, width / 2, height / 2, 0, 0, Math.PI * 2);
     return path;
   },

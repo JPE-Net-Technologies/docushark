@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   resolveAutoColor,
   resolveAutoColorRuns,
@@ -6,6 +6,8 @@ import {
   AUTO_COLOR,
   isAutoColor,
   normalizeAutoColorsForExport,
+  preResolveAutoColors,
+  labelColorOnFill,
 } from './ContrastResolver';
 import type {
   RectangleShape,
@@ -14,10 +16,14 @@ import type {
   EllipseShape,
 } from '../shapes/Shape';
 
+import { shapeRegistry } from '../shapes/ShapeRegistry';
+
 // Importing these modules triggers shape handler registration.
 import '../shapes/Rectangle';
 import '../shapes/Ellipse';
 import '../shapes/Group';
+import '../shapes/FileShape';
+import '../shapes/registerBuiltInShapes';
 
 const baseRect = (overrides: Partial<RectangleShape> = {}): RectangleShape => ({
   id: 'r',
@@ -390,3 +396,95 @@ describe('resolveAutoColorRuns (DSK-215)', () => {
     expect(cache.resolveRuns({ x: -500, y: 0 }, { x: 500, y: 0 }, shapes, ['r'], DARK, 'c', 0)).toHaveLength(2);
   });
 });
+
+describe('an Automatic label on its own fill (DSK-30)', () => {
+  const WHITE = '#ffffff';
+  const DARK = '#111827';
+  /** The label colour the live pass gives `shape` alone on a page of `page`. */
+  const label = (shape: Shape, page = WHITE) =>
+    (preResolveAutoColors({ [shape.id]: shape }, [shape.id], page)[shape.id] as { labelColor?: string }).labelColor;
+  const labelled = (overrides: Partial<RectangleShape> = {}) =>
+    baseRect({ labelColor: AUTO_COLOR, label: 'Name', ...overrides } as Partial<RectangleShape>);
+
+  it('contrasts with a dark fill, not with the page behind (it was black on dark)', () => {
+    expect(label(labelled({ fill: DARK }))).toBe('#ffffff');
+  });
+
+  it('contrasts with a light fill on a dark page', () => {
+    expect(label(labelled({ fill: '#fef3c7' }), '#0e1c30')).toBe('#000000');
+  });
+
+  it('keeps the behind-the-shape rule with no fill, a see-through fill, or a faint shape', () => {
+    expect(label(labelled({ fill: null }))).toBe('#000000');
+    expect(label(labelled({ fill: 'rgba(17, 24, 39, 0.2)' }))).toBe('#000000');
+    expect(label(labelled({ fill: DARK, opacity: 0.3 }))).toBe('#000000');
+  });
+
+  it('reads an rgba() fill', () => {
+    expect(label(labelled({ fill: 'rgba(17, 24, 39, 0.9)' }))).toBe('#ffffff');
+  });
+
+  it('keeps the behind-the-shape rule for a label moved out of the shape', () => {
+    expect(label(labelled({ fill: DARK, labelOffsetY: 80 } as Partial<RectangleShape>))).toBe('#000000');
+  });
+
+  it('resolves an Automatic fill first, then contrasts with it', () => {
+    // On white, an Automatic fill is black; the label on it is white.
+    expect(label(labelled({ fill: AUTO_COLOR }))).toBe('#ffffff');
+  });
+
+  it('applies to ellipses and the file card', () => {
+    const ellipse = { ...baseRect(), type: 'ellipse', radiusX: 50, radiusY: 30, fill: DARK, label: 'E', labelColor: AUTO_COLOR } as unknown as Shape;
+    expect(label(ellipse)).toBe('#ffffff');
+    const file = { ...baseRect(), type: 'file', fill: DARK, labelColor: AUTO_COLOR, fileName: 'a.pdf', fileCategory: 'pdf' } as unknown as Shape;
+    expect(labelColorOnFill(file, DARK)).toBe('#ffffff');
+  });
+
+  it('leaves a shape that draws its own label, or an icon-only shape, to the behind-the-shape rule', () => {
+    const entity = { ...baseRect(), type: 'erd-entity', fill: DARK, label: 'Customer', labelColor: AUTO_COLOR } as unknown as Shape;
+    expect(labelColorOnFill(entity, DARK)).toBeNull();
+    expect(labelColorOnFill(labelled({ fill: DARK, iconDisplayMode: 'icon-only', iconId: 'builtin:star' } as Partial<RectangleShape>), DARK)).toBeNull();
+  });
+
+  it('gives exports the same colour, rather than the fixed ink, on a fill', () => {
+    const shapes = { a: labelled({ id: 'a', fill: DARK }), b: labelled({ id: 'b', fill: null }) };
+    const out = normalizeAutoColorsForExport(shapes, '#000000') as Record<string, { labelColor?: string }>;
+    expect(out['a']!.labelColor).toBe('#ffffff');
+    expect(out['b']!.labelColor).toBe('#000000');
+  });
+});
+
+describe('the pre-pass looks behind a shape only when a colour needs it (DSK-30)', () => {
+  // The look scans every shape below. New shapes start with an Automatic
+  // label on their own fill, which doesn't need it: looking anyway made a
+  // pass grow with the square of the shapes.
+  const probeBounds = vi.fn(() => ({ minX: -500, minY: -500, maxX: 500, maxY: 500 }));
+  shapeRegistry.register('probe-under', {
+    getBounds: probeBounds,
+    hitTest: () => true,
+  } as unknown as Parameters<typeof shapeRegistry.register>[1]);
+  const under = {
+    id: 'u', type: 'probe-under', x: 0, y: 0, rotation: 0, opacity: 1, locked: false, visible: true,
+    fill: '#ffffff', stroke: null, strokeWidth: 0,
+  } as unknown as Shape;
+  const labelOf = (s: Shape) => (s as { labelColor?: string }).labelColor;
+
+  beforeEach(() => probeBounds.mockClear());
+
+  it('skips the look for a label on its own fill', () => {
+    const top = baseRect({ id: 't', fill: '#111827', labelColor: AUTO_COLOR, label: 'Name' } as Partial<RectangleShape>);
+    const out = preResolveAutoColors({ u: under, t: top }, ['u', 't'], '#ffffff');
+    expect(labelOf(out['t']!)).toBe('#ffffff');
+    expect(probeBounds).not.toHaveBeenCalled();
+  });
+
+  it('looks when the fill is Automatic, and the label contrasts with the fill it got', () => {
+    const top = baseRect({ id: 't', fill: AUTO_COLOR, labelColor: AUTO_COLOR, label: 'Name' } as Partial<RectangleShape>);
+    const out = preResolveAutoColors({ u: under, t: top }, ['u', 't'], '#0e1c30');
+    // The white shape under it, not the dark page, makes the fill black.
+    expect(out['t']!.fill).toBe('#000000');
+    expect(labelOf(out['t']!)).toBe('#ffffff');
+    expect(probeBounds).toHaveBeenCalledTimes(1);
+  });
+});
+

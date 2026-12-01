@@ -14,6 +14,7 @@ import { createStandardAnchors } from './ShapeLibraryTypes';
 import { createStandardProperties } from '../ShapeMetadata';
 import type { PropertyDefinition } from '../ShapeMetadata';
 import { canvasFont } from '../../fonts/canvasFont';
+import { RecordedPath } from '../path/RecordedPath';
 
 /**
  * UML class member (attribute or method).
@@ -325,7 +326,7 @@ export const umlClassShape: LibraryShapeDefinition = {
     description: 'UML class with name, attributes, and methods compartments',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const compartmentHeight = height / 3;
@@ -367,7 +368,7 @@ export const umlInterfaceShape: LibraryShapeDefinition = {
     description: 'UML interface with <<interface>> stereotype',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const stereotypeHeight = 20;
@@ -416,7 +417,7 @@ export const umlAbstractClassShape: LibraryShapeDefinition = {
     description: 'UML abstract class with <<abstract>> stereotype',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const stereotypeHeight = 20;
@@ -459,7 +460,7 @@ export const umlEnumShape: LibraryShapeDefinition = {
     description: 'UML enumeration with <<enumeration>> stereotype',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const stereotypeHeight = 20;
@@ -502,7 +503,7 @@ export const umlPackageShape: LibraryShapeDefinition = {
     description: 'UML package for grouping related classes',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const tabWidth = width * 0.35;
@@ -552,7 +553,7 @@ export const umlNoteShape: LibraryShapeDefinition = {
     description: 'Annotation or comment note',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const foldSize = 15;

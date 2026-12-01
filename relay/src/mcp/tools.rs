@@ -1287,7 +1287,7 @@ fn dsl_style_schema_inline() -> Value {
             "fill": {"type": "string", "description": "Fill colour: a CSS colour such as \"#1e3a5f\", or \"auto\"."},
             "stroke": {"type": "string", "description": "Outline colour: a CSS colour, or \"auto\"."},
             "strokeWidth": {"type": "number", "description": "Outline width in canvas units."},
-            "labelColor": {"type": "string", "description": "Text colour: a CSS colour, or \"auto\" to pick a colour that contrasts with the fill. Left unset, labels use a dark default that is hard to read on dark fills."}
+            "labelColor": {"type": "string", "description": "Text colour: a CSS colour, or \"auto\" to pick a colour that contrasts with the fill. Left unset on a new rectangle or ellipse, it is \"auto\"."}
         },
         "additionalProperties": false
     })
@@ -8949,6 +8949,12 @@ mod tests {
         assert_eq!(kinds.iter().filter(|k| **k == "connector").count(), 2);
         assert_eq!(kinds.iter().filter(|k| **k == "ellipse").count(), 1);
         assert_eq!(kinds.iter().filter(|k| **k == "rectangle").count(), 2);
+        // DSK-30: the generated nodes' labels contrast with their fills.
+        for s in page.result["shapes"].as_array().unwrap() {
+            if s["kind"] != "connector" {
+                assert_eq!(s["style"]["labelColor"], "auto", "{s}");
+            }
+        }
 
         // Layered layout assigns flow anchors (JP-245): forward edges leave
         // the bottom of their source and enter the top of their target —

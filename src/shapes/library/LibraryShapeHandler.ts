@@ -21,6 +21,7 @@ import type {
   IconConfig,
 } from '../Shape';
 import { DEFAULT_LIBRARY_SHAPE } from '../Shape';
+import { AUTO_COLOR } from '../../engine/ContrastResolver';
 import type { ShapeDefinition, LibraryShapeDefinition } from './ShapeLibraryTypes';
 import { localToWorld, worldToLocal, getWorldCorners } from '../utils/localSpace';
 import { renderLabel } from '../label/renderLabel';
@@ -78,6 +79,24 @@ export function createShapeHandler<T extends Shape>(
   definition: ShapeDefinition<T>
 ): ShapeHandler<T> {
   const labelSpec: LabelSpec = definition.labelSpec ?? LIBRARY_LABEL_SPEC;
+
+  /** A new shape of this definition, for one that has no `create` of its own. */
+  const defaultShape = (position: Vec2, id: string): T =>
+    ({
+      id,
+      type: definition.type,
+      x: position.x,
+      y: position.y,
+      width: definition.metadata.defaultWidth,
+      height: definition.metadata.defaultHeight,
+      rotation: DEFAULT_LIBRARY_SHAPE.rotation,
+      opacity: DEFAULT_LIBRARY_SHAPE.opacity,
+      locked: DEFAULT_LIBRARY_SHAPE.locked,
+      visible: DEFAULT_LIBRARY_SHAPE.visible,
+      fill: DEFAULT_LIBRARY_SHAPE.fill,
+      stroke: DEFAULT_LIBRARY_SHAPE.stroke,
+      strokeWidth: DEFAULT_LIBRARY_SHAPE.strokeWidth,
+    }) as unknown as T;
 
   /** Resolve a shape's bounding-box size (defaults to width/height fields). */
   const sizeOf = (shape: T): { width: number; height: number } => {
@@ -228,22 +247,12 @@ export function createShapeHandler<T extends Shape>(
     },
 
     create(position: Vec2, id: string): T {
-      if (definition.create) return definition.create(position, id);
-      return {
-        id,
-        type: definition.type,
-        x: position.x,
-        y: position.y,
-        width: definition.metadata.defaultWidth,
-        height: definition.metadata.defaultHeight,
-        rotation: DEFAULT_LIBRARY_SHAPE.rotation,
-        opacity: DEFAULT_LIBRARY_SHAPE.opacity,
-        locked: DEFAULT_LIBRARY_SHAPE.locked,
-        visible: DEFAULT_LIBRARY_SHAPE.visible,
-        fill: DEFAULT_LIBRARY_SHAPE.fill,
-        stroke: DEFAULT_LIBRARY_SHAPE.stroke,
-        strokeWidth: DEFAULT_LIBRARY_SHAPE.strokeWidth,
-      } as unknown as T;
+      const shape = definition.create ? definition.create(position, id) : defaultShape(position, id);
+      // A new shape's label contrasts with its fill (DSK-30): an unset colour
+      // starts as Automatic. A definition that draws its own label reads
+      // `labelColor` itself, and keeps its own default.
+      if (definition.customLabelRendering || (shape as FactoryShape).labelColor !== undefined) return shape;
+      return { ...shape, labelColor: AUTO_COLOR } as T;
     },
 
     getAnchors(shape: T): Anchor[] {
@@ -258,6 +267,17 @@ export function createShapeHandler<T extends Shape>(
         const world = localToWorld(new Vec2(localX, localY), shape);
         return { position: anchorDef.position, x: world.x, y: world.y };
       });
+    },
+
+    labelOnFill(shape: T) {
+      // Centred inside the shape, on its fill: unless the definition draws its
+      // own label, the shape is an icon with no fill, or the label was moved
+      // out of the box.
+      if (definition.customLabelRendering || labelSpec.placement.kind !== 'inside-centered') return false;
+      const f = shape as FactoryShape;
+      if (isIconOnlyMode(f)) return false;
+      const { width, height } = sizeOf(shape);
+      return Math.abs(f.labelOffsetX ?? 0) < width / 2 && Math.abs(f.labelOffsetY ?? 0) < height / 2;
     },
 
     getLabelEditTarget(shape: T) {

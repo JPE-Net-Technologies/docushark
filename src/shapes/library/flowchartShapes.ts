@@ -8,6 +8,7 @@
 import type { LibraryShapeDefinition } from './ShapeLibraryTypes';
 import { createStandardAnchors, createDiamondAnchors } from './ShapeLibraryTypes';
 import { createStandardProperties } from '../ShapeMetadata';
+import { RecordedPath } from '../path/RecordedPath';
 
 /**
  * Diamond (Decision) shape.
@@ -28,7 +29,7 @@ export const diamondShape: LibraryShapeDefinition = {
     description: 'Decision or conditional branch point',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const halfWidth = width / 2;
     const halfHeight = height / 2;
 
@@ -62,7 +63,7 @@ export const terminatorShape: LibraryShapeDefinition = {
     description: 'Start or end point of a process',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const halfWidth = width / 2;
     const halfHeight = height / 2;
     const radius = Math.min(halfHeight, halfWidth);
@@ -99,7 +100,7 @@ export const dataShape: LibraryShapeDefinition = {
     description: 'Input/output data operation',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const halfWidth = width / 2;
     const halfHeight = height / 2;
     const skew = width * 0.15; // 15% skew
@@ -134,7 +135,7 @@ export const documentShape: LibraryShapeDefinition = {
     description: 'Document or report',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const halfWidth = width / 2;
     const halfHeight = height / 2;
     const waveHeight = height * 0.12;
@@ -177,7 +178,7 @@ export const predefinedProcessShape: LibraryShapeDefinition = {
     description: 'Subroutine or predefined process',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const halfWidth = width / 2;
     const halfHeight = height / 2;
     const inset = width * 0.1; // 10% inset for side bars
@@ -217,7 +218,7 @@ export const manualInputShape: LibraryShapeDefinition = {
     description: 'Manual data input operation',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const halfWidth = width / 2;
     const halfHeight = height / 2;
     const topOffset = height * 0.2; // Slanted top
@@ -252,7 +253,7 @@ export const preparationShape: LibraryShapeDefinition = {
     description: 'Initialization or preparation step',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const halfWidth = width / 2;
     const halfHeight = height / 2;
     const inset = width * 0.15; // 15% inset for hexagon points
@@ -290,7 +291,7 @@ export const connectorCircleShape: LibraryShapeDefinition = {
     description: 'On-page connection reference',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const radius = Math.min(width, height) / 2;
     path.arc(0, 0, radius, 0, Math.PI * 2);
     return path;
@@ -317,7 +318,7 @@ export const offPageConnectorShape: LibraryShapeDefinition = {
     description: 'Off-page connection reference',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const halfWidth = width / 2;
     const halfHeight = height / 2;
     const arrowHeight = height * 0.3; // Bottom arrow point

@@ -1,6 +1,7 @@
 import { Shape, isGroup } from '../shapes/Shape';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { getContrastColor } from '../utils/color';
+import { parseColor } from '../utils/patternUtils';
 import { Vec2 } from '../math/Vec2';
 import { segmentBoxOverlap } from '../math/geometry';
 
@@ -288,6 +289,26 @@ function effectiveBackground(shape: Shape): string | null {
 }
 
 /**
+ * The colour an Automatic label takes on its shape's own fill (DSK-30): the
+ * contrast of that fill, where the shape draws its label on it and the fill
+ * hides what's behind (the shape's opacity and the fill's alpha both at
+ * least {@link OPAQUE_THRESHOLD}). Null otherwise, and the label contrasts
+ * with what's behind the shape, as its fill and stroke do.
+ *
+ * `fill` is the fill as drawn: an Automatic fill resolved first. A colour this
+ * can't read (a name, hsl()) is left to the behind-the-shape rule.
+ */
+export function labelColorOnFill(shape: Shape, fill: string | null | undefined): string | null {
+  if (!fill || isAutoColor(fill)) return null;
+  if ((shape.opacity ?? 1) < OPAQUE_THRESHOLD) return null;
+  const rgba = parseColor(fill.trim());
+  if (!rgba || rgba.a < OPAQUE_THRESHOLD) return null;
+  if (!shapeRegistry.hasHandler(shape.type) || !shapeRegistry.getHandler(shape.type).labelOnFill?.(shape)) return null;
+  const luminance = (0.299 * rgba.r + 0.587 * rgba.g + 0.114 * rgba.b) / 255;
+  return luminance > 0.5 ? '#000000' : '#ffffff';
+}
+
+/**
  * Replace AUTO colour sentinels in `fill`, `stroke`, and group `backgroundColor`
  * / `borderColor` / `labelColor` with a concrete `ink` colour (default black).
  * Used by the static export paths (PDF + SVG): the convention is that
@@ -318,7 +339,8 @@ export function normalizeAutoColorsForExport(
     // (and group, handled below). Normalise it generically when present.
     if ('labelColor' in next && isAutoColor((next as { labelColor?: string }).labelColor)) {
       const patched = { ...next } as typeof next & { labelColor?: string };
-      patched.labelColor = ink;
+      // On its own fill, a label contrasts with that fill; otherwise the ink.
+      patched.labelColor = labelColorOnFill(next, next.fill) ?? ink;
       next = patched;
     }
     if (isGroup(next)) {
@@ -368,17 +390,16 @@ export function preResolveAutoColors(
       out[id] = shape;
       continue;
     }
-    const resolved = resolveAutoColor(
-      { x: shape.x, y: shape.y },
-      shapes,
-      shapeOrder,
-      pageBackground,
-      shape.id
-    );
+    // What's behind the shape, looked up only when a colour needs it: the
+    // lookup scans every shape below, and a label on its own fill doesn't
+    // need it (DSK-30), so a pass stays linear in the shapes.
+    let behind: string | undefined;
+    const resolveBehind = (): string =>
+      (behind ??= resolveAutoColor({ x: shape.x, y: shape.y }, shapes, shapeOrder, pageBackground, shape.id));
     const next = { ...shape } as Shape & { labelColor?: string };
-    if (fillIsAuto) (next as { fill: string | null }).fill = resolved;
-    if (strokeIsAuto) (next as { stroke: string | null }).stroke = resolved;
-    if (labelColorIsAuto) next.labelColor = resolved;
+    if (fillIsAuto) (next as { fill: string | null }).fill = resolveBehind();
+    if (strokeIsAuto) (next as { stroke: string | null }).stroke = resolveBehind();
+    if (labelColorIsAuto) next.labelColor = labelColorOnFill(next, next.fill) ?? resolveBehind();
     out[id] = next;
   }
   return out;

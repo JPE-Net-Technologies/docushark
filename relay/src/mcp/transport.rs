@@ -389,7 +389,7 @@ async fn authenticate(
 /// it; the full content contract stays in `docushark_get_skills` (JP-511).
 const SERVER_INSTRUCTIONS: &str = "DocuShark documents have canvas pages (diagrams) and prose pages (rich text). \
 Call docushark_get_skills before your first write: it returns the content contract and step-by-step recipes. \
-Canvas: a shape's x and y are its centre, not its top-left corner; set style.labelColor to \"auto\" so labels stay readable on any fill; \
+Canvas: a shape's x and y are its centre, not its top-left corner; \
 give shapes your own ids when a call might be retried, because an existing id is refused rather than duplicated. \
 docushark_generate_diagram is not idempotent: running it again adds a second copy, so read the page before retrying. \
 For a large canvas page, call docushark_get_page with summary:true first, then filter it (ids, kinds, text, region, fields) rather than reading every shape. \

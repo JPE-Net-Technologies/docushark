@@ -1,3 +1,4 @@
+import { RecordedPath } from '../path/RecordedPath';
 import { describe, it, expect } from 'vitest';
 import { rectangleHandler } from '../Rectangle';
 import { ellipseHandler } from '../Ellipse';
@@ -76,7 +77,7 @@ describe('getLabelEditTarget', () => {
         properties: [], supportsLabel: true, supportsIcon: false,
         defaultWidth: 120, defaultHeight: 60,
       },
-      pathBuilder: () => new Path2D(),
+      pathBuilder: () => new RecordedPath(),
       anchors: createStandardAnchors(),
     };
 
