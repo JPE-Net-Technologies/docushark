@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback, useState } from 'react';
+import { memo, useEffect, useRef, useCallback, useState } from 'react';
 import { Engine } from '../engine/Engine';
 import { Camera } from '../engine/Camera';
 import { TextEditor } from './TextEditor';
@@ -62,7 +62,7 @@ export interface CanvasContainerProps {
  * />
  * ```
  */
-export function CanvasContainer({
+function CanvasContainerView({
   showGrid = true,
   showFps = false,
   className,
@@ -649,5 +649,12 @@ export function CanvasContainer({
     </div>
   );
 }
+
+/**
+ * Memoized (DSK-32): the canvas re-renders on its own store subscriptions,
+ * never just because its parent did. App re-renders for reasons of its own,
+ * and every prop it passes here is stable.
+ */
+export const CanvasContainer = memo(CanvasContainerView);
 
 export default CanvasContainer;
