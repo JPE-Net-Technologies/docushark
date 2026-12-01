@@ -111,6 +111,12 @@ export function drawShapesAsVectors(
     ctx.save();
     ctx.translate(box.x, box.y);
     ctx.scale(k, k);
+    // Only the box, as the picture shows: a label past the shapes' padding
+    // would otherwise land on the margin or the writing around the diagram.
+    ctx.beginPath();
+    ctx.rect(0, 0, extent.width, extent.height);
+    ctx.clip();
+    ctx.beginPath();
     withPathRecording(() =>
       drawExport(ctx, data, { format: 'png', scope, scale: 1, padding, background, filename: 'diagram' }, bounds, extent),
     );

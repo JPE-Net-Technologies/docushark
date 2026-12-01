@@ -17,8 +17,9 @@ import type { PDFCanvasPage } from './context';
 import { drawShapesAsVectors, prepareVectorFonts } from './diagramVectors';
 import { registerCatalogueFont, registerPDFFonts } from './fonts';
 import { fontsReady } from '../../fonts/fontLoader';
-import '../../shapes/Rectangle';
-import '../../shapes/Ellipse';
+import { Vec2 } from '../../math/Vec2';
+import { useDocumentStore } from '../../store/documentStore';
+import '../../shapes/registerBuiltInShapes';
 
 // The browser's fonts: a no-op without a FontFaceSet (jsdom), watched here.
 vi.mock('../../fonts/fontLoader', async (original) => {
@@ -128,6 +129,69 @@ describe('diagrams as vectors (DSK-44)', () => {
     expect(fontOf('Serif label')).toBeDefined();
     expect(fontOf('Serif label')).not.toBe(fontOf('Sans label'));
     expect(raw).toMatch(/\/BaseFont \/SourceSerif4/);
+  }, 30_000);
+});
+
+describe('what the handlers draw (DSK-44)', () => {
+  it('draws a UML class, a labelled dashed connector and a group as vectors, every label as text', async () => {
+    const make = (type: string, id: string, x: number, y: number, extra: Record<string, unknown>) =>
+      ({ ...shapeRegistry.getHandler(type).create(new Vec2(x, y), id), ...extra }) as Shape;
+    const shapes = [
+      make('group', 'g', 0, 0, { childIds: ['a', 'b'], showBackground: true, backgroundColor: 'rgba(59,130,246,0.12)', borderWidth: 2, borderDashArray: [6, 4], label: 'Services' }),
+      make('rectangle', 'a', 0, 0, { parentId: 'g', width: 160, height: 60, label: 'Gateway' }),
+      make('rectangle', 'b', 260, 0, { parentId: 'g', width: 160, height: 60, label: 'Worker' }),
+      make('uml-class', 'u', 0, 200, { label: 'OrderService', width: 160 }),
+      make('connector', 'c', 80, 30, { x2: 80, y2: 200, label: 'calls', lineStyle: 'dashed' }),
+    ];
+    // A group finds its children in the document, as it does in the app.
+    useDocumentStore.setState({ shapes: Object.fromEntries(shapes.map((s) => [s.id, s])) });
+    const order = ['g', 'u', 'c'];
+    const page: PDFCanvasPage = { name: 'Diagram', shapes: Object.fromEntries(shapes.map((s) => [s.id, s])), shapeOrder: order };
+    const warn = vi.spyOn(console, 'warn');
+    const options = {
+      ...DEFAULT_PDF_OPTIONS,
+      coverPage: { ...DEFAULT_PDF_OPTIONS.coverPage, enabled: false },
+      includeTableOfContents: false,
+      showPageNumbers: false,
+      diagramEmbed: { ...DEFAULT_DIAGRAM_EMBED, enabled: true, useThemeBackground: false },
+    };
+    const content = { content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'After.' }] }] }, version: 1 };
+    const { blob } = await exportToPdfWithLayout(options, content, undefined, undefined, [page]);
+    const bytes = new Uint8Array(
+      await new Promise<ArrayBuffer>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as ArrayBuffer);
+        reader.readAsArrayBuffer(blob);
+      }),
+    );
+    const pdf = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+    const strings = ((await (await pdf.getPage(1)).getTextContent()).items as Array<{ str?: string }>).map((i) => i.str);
+    for (const label of ['Services', 'Gateway', 'Worker', 'OrderService', 'calls']) expect(strings).toContain(label);
+    // No fallback to a picture.
+    expect(warn.mock.calls.some((call) => String(call[0]).includes('as vectors'))).toBe(false);
+    useDocumentStore.setState({ shapes: {} });
+  }, 30_000);
+
+  it('clips the drawing to its box, as the picture is', async () => {
+    const doc = new jsPDF({ unit: 'pt' });
+    await registerPDFFonts(doc);
+    const { data, bounds, faces } = await diagramOn(doc, [shape('a', 'rectangle', 100, 'Label')]);
+    drawShapesAsVectors(doc, data, 'all', 20, '#ffffff', bounds, { x: 20, y: 30, width: 100, height: 50 }, faces);
+    const H = doc.internal.pageSize.getHeight();
+    const lines = (doc.internal as unknown as { pages: string[][] }).pages[1]!.map((l) => l.trim());
+    const clipAt = lines.indexOf('W');
+    expect(clipAt).toBeGreaterThan(-1);
+    // The clip's path: the box's corners, before anything is drawn.
+    const points = lines
+      .slice(0, clipAt)
+      .filter((l) => / [ml]$/.test(l))
+      .map((l) => l.split(' ').slice(0, 2).map(Number));
+    const xs = points.map((p) => p[0]!);
+    const ys = points.map((p) => H - p[1]!);
+    expect(Math.min(...xs)).toBeCloseTo(20, 3);
+    expect(Math.max(...xs)).toBeCloseTo(120, 3);
+    expect(Math.min(...ys)).toBeCloseTo(30, 3);
+    expect(lines.slice(0, clipAt).some((l) => / (f|S|B)$/.test(l))).toBe(false);
   }, 30_000);
 });
 

@@ -550,7 +550,7 @@ export function pdfCanvasContext(doc: jsPDF, options: PdfCanvasOptions = {}): Pd
 
   return new Proxy(ctx2d, {
     get(raw, prop) {
-      if (typeof prop === 'string' && prop in overrides) return overrides[prop];
+      if (typeof prop === 'string' && Object.hasOwn(overrides, prop)) return overrides[prop];
       if (prop === 'globalAlpha') return layer.alpha;
       if (prop === 'lineDashOffset') return layer.dashOffset;
       const value = Reflect.get(raw, prop);
