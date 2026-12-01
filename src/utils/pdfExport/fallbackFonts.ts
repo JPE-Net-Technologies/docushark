@@ -24,6 +24,7 @@ import scTtf from '../../assets/fonts/noto-sans-sc/NotoSansSC-Regular.ttf?url';
 import krTtf from '../../assets/fonts/noto-sans-kr/NotoSansKR-Regular.ttf?url';
 import metrics from './fallbackMetrics.json';
 import { loadFontBytes } from '../../fonts/fontLoader';
+import { base64Of } from './fonts';
 
 export interface FallbackFont {
   /** The jsPDF family it's registered under; it has one face, `normal`. */
@@ -182,16 +183,6 @@ export function fallbackFontsNeeded(
   return fonts.filter((font) => needed.has(font));
 }
 
-/** The bytes as base64, which is what jsPDF's virtual file system takes. */
-function asBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
-  }
-  return btoa(binary);
-}
-
 /**
  * Fetch `fonts` and register each with `doc` under its family, `normal` face.
  * Returns the families registered: a font that won't load (offline, say) is
@@ -202,7 +193,7 @@ export async function registerFallbackFonts(doc: jsPDF, fonts: readonly Fallback
   const files = await Promise.all(
     fonts.map(async (font) => {
       try {
-        return { font, base64: asBase64(new Uint8Array(await loadFontBytes(font.url))) };
+        return { font, base64: base64Of(new Uint8Array(await loadFontBytes(font.url))) };
       } catch (err) {
         console.warn(`[pdf] fallback font ${font.family} didn't load; its text is left out`, err);
         return null;

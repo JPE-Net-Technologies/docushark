@@ -59,4 +59,14 @@ describe('layoutLines with CJK text (DSK-247)', () => {
     const fallback = { doc: new FallbackDoc(rawDoc(), info), textFont: 'Plain' } as unknown as PDFRenderContext;
     expect(linesOf(fallback, text, 30)).toEqual(['縦書き', 'と横書', 'き']);
   });
+
+  it('measures afresh behind a MeasureDoc over a FallbackDoc, as a heading’s look-ahead does', () => {
+    const text = '文字組みの規則';
+    const raw = { doc: rawDoc(), textFont: 'Plain' } as unknown as PDFRenderContext;
+    expect(linesOf(raw, text, 30)).toEqual([text]);
+    const ahead = new MeasureDoc(new FallbackDoc(rawDoc(), info));
+    expect(ahead.fallbackFonts).toBe(true);
+    const lookAhead = { doc: ahead, textFont: 'Plain' } as unknown as PDFRenderContext;
+    expect(linesOf(lookAhead, text, 30)).toEqual(['文字組', 'みの規', '則']);
+  });
 });

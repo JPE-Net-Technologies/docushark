@@ -53,7 +53,7 @@ export interface PdfDoc {
 }
 
 /** Where a `MeasureDoc` gets its metrics: a real jsPDF with the fonts registered. */
-export type PdfMetrics = Pick<PdfDoc, 'setFont' | 'setFontSize' | 'getTextWidth' | 'splitTextToSize'>;
+export type PdfMetrics = Pick<PdfDoc, 'setFont' | 'setFontSize' | 'getTextWidth' | 'splitTextToSize' | 'fallbackFonts'>;
 
 /**
  * Measures with a real jsPDF (fonts registered) and draws nothing. It counts
@@ -61,9 +61,13 @@ export type PdfMetrics = Pick<PdfDoc, 'setFont' | 'setFontSize' | 'getTextWidth'
  */
 export class MeasureDoc implements PdfDoc {
   readonly measuring: boolean = true;
+  /** As the metrics source's: a width measured here comes from it (DSK-247). */
+  readonly fallbackFonts: boolean;
   private pageCount = 1;
 
-  constructor(private readonly metrics: PdfMetrics) {}
+  constructor(private readonly metrics: PdfMetrics) {
+    this.fallbackFonts = metrics.fallbackFonts === true;
+  }
 
   setFont(fontName: string, fontStyle?: string): void {
     this.metrics.setFont(fontName, fontStyle);

@@ -124,8 +124,8 @@ export function breakOversizedWord(
 
 /**
  * Wrap one paragraph (no line breaks in it) at `maxWidth`: the lines, with
- * the spaces at each break dropped. A piece wider than a line is broken by
- * characters.
+ * the spaces at each break dropped. Spaces opening the paragraph stay (a code
+ * line's indentation). A piece wider than a line is broken by characters.
  */
 export function wrapTokens(paragraph: string, maxWidth: number, measure: (s: string) => number): string[] {
   const lines: string[] = [];
@@ -133,7 +133,7 @@ export function wrapTokens(paragraph: string, maxWidth: number, measure: (s: str
   let width = 0;
   for (const token of breakTokens(paragraph)) {
     const space = token[0] === ' ';
-    if (space && line === '') continue;
+    if (space && line === '' && lines.length > 0) continue;
     const tokenWidth = measure(token);
     if (width + tokenWidth <= maxWidth) {
       line += token;

@@ -77,6 +77,10 @@ describe('wrapTokens (DSK-247)', () => {
     ]);
   });
 
+  it('keeps the spaces a paragraph opens with, as a code line’s indentation', () => {
+    expect(wrapTokens('    中文排版测试', 6, perChar)).toEqual(['    中文', '排版测试']);
+  });
+
   it('keeps an empty paragraph as an empty line', () => {
     expect(wrapTokens('', 10, perChar)).toEqual(['']);
   });
