@@ -137,9 +137,10 @@ export interface ReplayOptions {
 
 /**
  * Draw `path`'s commands onto `target`. Callers begin the path on the target
- * themselves (`beginPath`) and fill, stroke or clip it after.
+ * themselves (`beginPath`) and fill, stroke or clip it after. Returns where
+ * the path leaves the current point.
  */
-export function replayPath(path: RecordedPath, target: PathTarget, options: ReplayOptions = {}): void {
+export function replayPath(path: RecordedPath, target: PathTarget, options: ReplayOptions = {}): [number, number] {
   if (!path.commands) {
     throw new Error('replayPath: this path was built outside withPathRecording(), so it has nothing to replay');
   }
@@ -214,6 +215,7 @@ export function replayPath(path: RecordedPath, target: PathTarget, options: Repl
     // Every command but a closePath on nothing leaves a subpath to continue.
     if (cmd[0] !== 'closePath') open = true;
   }
+  return [cx, cy];
 }
 
 /** Where `arcTo` leaves the current point: its second tangent point (or the corner, when degenerate). */

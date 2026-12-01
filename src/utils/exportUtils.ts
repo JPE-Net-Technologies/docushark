@@ -287,7 +287,7 @@ export async function exportToPng(
     throw new Error('No shapes to export');
   }
 
-  const { scale, padding, background } = options;
+  const { scale, padding } = options;
 
   // Calculate canvas size
   const { width, height } = exportPixelSize(bounds, padding, scale);
@@ -310,61 +310,7 @@ export async function exportToPng(
 
     // Apply scale
     ctx.scale(scale, scale);
-
-    // Fill background
-    if (background) {
-      ctx.fillStyle = background;
-      ctx.fillRect(0, 0, width / scale, height / scale);
-    }
-
-    // Translate to account for bounds offset and padding
-    ctx.translate(padding - bounds.minX, padding - bounds.minY);
-
-    // Resolve AUTO ("Automatic") colours to concrete ones before rendering.
-    // The canvas handlers set ctx.fillStyle/strokeStyle directly, and an
-    // unresolved `'auto'` is an invalid colour the canvas silently ignores —
-    // which is why AUTO labels (default `labelColor: 'auto'`) rendered blank.
-    const resolvedData: ExportData = { ...data, shapes: resolveAutoColorsForExport(data, options) };
-
-    // Get shapes to render
-    const shapes = getShapesToExport(resolvedData, options.scope);
-
-    // Publish a render context so connectors clip their endpoints and break
-    // their lines at every connector label box — and so the deferred label
-    // overlay runs at all — exactly as the on-canvas renderer does (JP-353).
-    const exportContext = {
-      shapes: resolvedData.shapes,
-      shapeOrder: Object.keys(resolvedData.shapes),
-      pageBackground: background ?? '#ffffff',
-      contrastCache: new ContrastCache(),
-    };
-    setRenderContext(exportContext);
-    try {
-      (exportContext as RenderContext).connectorLabelGapBoxes = collectConnectorLabelGapBoxes(
-        ctx,
-        resolvedData.shapes
-      );
-
-      // Pass 1: render bodies in z-order, collecting deferred overlays
-      // (connector labels) so they can be drawn on top afterwards.
-      const overlays: Shape[] = [];
-      for (const shape of shapes) {
-        renderShapeForExport(ctx, shape, resolvedData.shapes, 1, options.flattenGroups, overlays);
-      }
-
-      // Pass 2: deferred overlays (connector labels) on top of all bodies.
-      // Without this, connector labels are missing from PNG export entirely.
-      for (const shape of overlays) {
-        const handler = shapeRegistry.getHandler(shape.type);
-        if (handler.renderOverlay) {
-          ctx.save();
-          handler.renderOverlay(ctx, shape);
-          ctx.restore();
-        }
-      }
-    } finally {
-      setRenderContext(null);
-    }
+    drawExport(ctx, data, options, bounds, { width: width / scale, height: height / scale });
 
     // Convert to blob and cleanup
     return await new Promise((resolve, reject) => {
@@ -387,6 +333,81 @@ export async function exportToPng(
     // Ensure cleanup on any error during rendering
     cleanupCanvas(canvas);
     throw error;
+  }
+}
+
+/**
+ * Draw an export's shapes onto `ctx` (DSK-44): the background, every shape
+ * through its own handler in z-order, then the deferred overlays (connector
+ * labels). `exportToPng` draws on a canvas, and the PDF on jsPDF's context
+ * through an adapter, so both show what the canvas shows.
+ *
+ * `ctx` is already scaled to the output. The drawing is in export units: the
+ * shapes' `bounds`, `options.padding` on every side, and the background fills
+ * `extent` from the origin.
+ */
+export function drawExport(
+  ctx: CanvasRenderingContext2D,
+  data: ExportData,
+  options: ExportOptions,
+  bounds: Box,
+  extent: { width: number; height: number },
+): void {
+  const { padding, background } = options;
+
+  // Fill background
+  if (background) {
+    ctx.fillStyle = background;
+    ctx.fillRect(0, 0, extent.width, extent.height);
+  }
+
+  // Translate to account for bounds offset and padding
+  ctx.translate(padding - bounds.minX, padding - bounds.minY);
+
+  // Resolve AUTO ("Automatic") colours to concrete ones before rendering.
+  // The canvas handlers set ctx.fillStyle/strokeStyle directly, and an
+  // unresolved `'auto'` is an invalid colour the canvas silently ignores —
+  // which is why AUTO labels (default `labelColor: 'auto'`) rendered blank.
+  const resolvedData: ExportData = { ...data, shapes: resolveAutoColorsForExport(data, options) };
+
+  // Get shapes to render
+  const shapes = getShapesToExport(resolvedData, options.scope);
+
+  // Publish a render context so connectors clip their endpoints and break
+  // their lines at every connector label box — and so the deferred label
+  // overlay runs at all — exactly as the on-canvas renderer does (JP-353).
+  const exportContext = {
+    shapes: resolvedData.shapes,
+    shapeOrder: Object.keys(resolvedData.shapes),
+    pageBackground: background ?? '#ffffff',
+    contrastCache: new ContrastCache(),
+  };
+  setRenderContext(exportContext);
+  try {
+    (exportContext as RenderContext).connectorLabelGapBoxes = collectConnectorLabelGapBoxes(
+      ctx,
+      resolvedData.shapes
+    );
+
+    // Pass 1: render bodies in z-order, collecting deferred overlays
+    // (connector labels) so they can be drawn on top afterwards.
+    const overlays: Shape[] = [];
+    for (const shape of shapes) {
+      renderShapeForExport(ctx, shape, resolvedData.shapes, 1, options.flattenGroups, overlays);
+    }
+
+    // Pass 2: deferred overlays (connector labels) on top of all bodies.
+    // Without this, connector labels are missing from PNG export entirely.
+    for (const shape of overlays) {
+      const handler = shapeRegistry.getHandler(shape.type);
+      if (handler.renderOverlay) {
+        ctx.save();
+        handler.renderOverlay(ctx, shape);
+        ctx.restore();
+      }
+    }
+  } finally {
+    setRenderContext(null);
   }
 }
 
