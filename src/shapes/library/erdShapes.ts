@@ -16,6 +16,7 @@ import { createStandardProperties } from '../ShapeMetadata';
 import type { PropertyDefinition } from '../ShapeMetadata';
 import type { LibraryShape } from '../Shape';
 import { canvasFont } from '../../fonts/canvasFont';
+import { RecordedPath } from '../path/RecordedPath';
 
 /**
  * Create ellipse anchors with 8 points on the ellipse edge.
@@ -393,7 +394,7 @@ export const erdEntityShape: LibraryShapeDefinition = {
     description: 'Database table or domain entity',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const headerHeight = Math.min(30, height * 0.35);
@@ -432,7 +433,7 @@ export const erdWeakEntityShape: LibraryShapeDefinition = {
     description: 'Entity dependent on another for identification',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const gap = 4; // Gap between inner and outer rectangles
@@ -475,7 +476,7 @@ export const erdRelationshipShape: LibraryShapeDefinition = {
     description: 'Relationship between entities',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
 
@@ -509,7 +510,7 @@ export const erdAttributeShape: LibraryShapeDefinition = {
     description: 'Entity attribute or field',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
 
@@ -549,7 +550,7 @@ export const erdKeyAttributeShape: LibraryShapeDefinition = {
     description: 'Primary key attribute (underlined)',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
 

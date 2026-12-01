@@ -11,6 +11,7 @@ import type { ShapeMetadata } from './ShapeMetadata';
 import { type ShapeDefinition, createStandardAnchors } from './library/ShapeLibraryTypes';
 import { createShapeHandler } from './library/LibraryShapeHandler';
 import { RECT_LABEL_SPEC } from './label/specs';
+import { RecordedPath } from './path/RecordedPath';
 
 const rectangleMetadata: ShapeMetadata = {
   type: 'rectangle',
@@ -32,7 +33,7 @@ export const rectangleDefinition: ShapeDefinition<RectangleShape> = {
   labelSpec: RECT_LABEL_SPEC,
   anchors: createStandardAnchors(),
   pathBuilder: (width, height, shape) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const cornerRadius = shape ? shape.cornerRadius : 0;

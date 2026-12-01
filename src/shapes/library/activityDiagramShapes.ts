@@ -17,6 +17,7 @@ import type { PropertyDefinition } from '../ShapeMetadata';
 import type { LibraryShape, Handle } from '../Shape';
 import { Vec2 } from '../../math/Vec2';
 import { canvasFont } from '../../fonts/canvasFont';
+import { RecordedPath } from '../path/RecordedPath';
 
 // ============================================================================
 // Type Definitions
@@ -244,7 +245,7 @@ export const activityActionShape: LibraryShapeDefinition = {
     description: 'Activity action node with rounded corners',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const radius = Math.min(hw, hh) * 0.3;
@@ -304,7 +305,7 @@ export const activityInitialShape: LibraryShapeDefinition = {
     description: 'Initial node (filled circle) - activity start',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const radius = Math.min(width, height) / 2;
     path.arc(0, 0, radius, 0, Math.PI * 2);
     return path;
@@ -359,7 +360,7 @@ export const activityFinalShape: LibraryShapeDefinition = {
     description: 'Final node (double circle) - activity end',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const radius = Math.min(width, height) / 2;
     path.arc(0, 0, radius, 0, Math.PI * 2);
     return path;
@@ -416,7 +417,7 @@ export const activityFlowFinalShape: LibraryShapeDefinition = {
     description: 'Flow final node (circle with X) - flow termination',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const radius = Math.min(width, height) / 2;
     path.arc(0, 0, radius, 0, Math.PI * 2);
     return path;
@@ -548,7 +549,7 @@ export const activityForkJoinShape: LibraryShapeDefinition = {
     description: 'Fork or join bar for concurrent regions',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     path.rect(-hw, -hh, width, height);
@@ -622,7 +623,7 @@ export const activitySendSignalShape: LibraryShapeDefinition = {
     description: 'Send signal action',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const arrowIndent = width * 0.2;
@@ -704,7 +705,7 @@ export const activityReceiveSignalShape: LibraryShapeDefinition = {
     description: 'Receive signal action',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const notchIndent = width * 0.15;
@@ -1221,7 +1222,7 @@ export const activitySwimlaneShape: LibraryShapeDefinition = {
     description: 'Swimlane container for partitioning activity diagrams',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     path.rect(-width / 2, -height / 2, width, height);
     return path;
   },
@@ -1317,7 +1318,7 @@ export const activityDecisionShape: LibraryShapeDefinition = {
     description: 'Decision node for conditional branching',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     path.moveTo(0, -hh);
@@ -1386,7 +1387,7 @@ export const activityMergeShape: LibraryShapeDefinition = {
     description: 'Merge node for combining flows',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     path.moveTo(0, -hh);
@@ -1429,7 +1430,7 @@ export const activityAcceptEventShape: LibraryShapeDefinition = {
     description: 'Accept event action (waits for event)',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const notchIndent = width * 0.15;
@@ -1532,7 +1533,7 @@ export const activityTimeEventShape: LibraryShapeDefinition = {
     description: 'Accept time event action (timer trigger)',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     path.moveTo(-hw, -hh);
@@ -1677,7 +1678,7 @@ export const activityObjectShape: LibraryShapeDefinition = {
     description: 'Object node (data flowing through activity)',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     path.rect(-width / 2, -height / 2, width, height);
     return path;
   },
@@ -1770,7 +1771,7 @@ export const activityDataStoreShape: LibraryShapeDefinition = {
     description: 'Data store (persistent data)',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     path.rect(-width / 2, -height / 2, width, height);
     return path;
   },
@@ -1882,7 +1883,7 @@ export const activityCentralBufferShape: LibraryShapeDefinition = {
     description: 'Central buffer (temporary storage)',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     path.rect(-width / 2, -height / 2, width, height);
     return path;
   },
@@ -2011,7 +2012,7 @@ export const activityPinShape: LibraryShapeDefinition = {
     description: 'Input/Output pin for action data flow',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     path.rect(-width / 2, -height / 2, width, height);
     return path;
   },
@@ -2138,7 +2139,7 @@ export const activityExpansionRegionShape: LibraryShapeDefinition = {
     description: 'Expansion region for iterative/parallel processing',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     path.rect(-width / 2, -height / 2, width, height);
     return path;
   },
@@ -2216,7 +2217,7 @@ export const activityInterruptibleRegionShape: LibraryShapeDefinition = {
     description: 'Interruptible activity region',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     path.rect(-width / 2, -height / 2, width, height);
     return path;
   },
@@ -2335,7 +2336,7 @@ export const activityParameterShape: LibraryShapeDefinition = {
     description: 'Activity parameter node (input/output)',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     path.rect(-width / 2, -height / 2, width, height);
     return path;
   },

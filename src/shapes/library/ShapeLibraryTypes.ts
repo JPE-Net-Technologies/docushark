@@ -10,6 +10,7 @@ import type { AnchorPosition, LibraryShape, Handle, BaseShape } from '../Shape';
 import type { Vec2 } from '../../math/Vec2';
 import type { Box } from '../../math/Box';
 import type { LabelSpec } from '../label/LabelSpec';
+import type { RecordedPath } from '../path/RecordedPath';
 
 /**
  * Path builder function that creates a Path2D from shape dimensions.
@@ -84,7 +85,7 @@ export interface ShapeDefinition<T extends BaseShape = LibraryShape> {
    * size. Receives the shape instance for data-driven geometry (e.g. a
    * rectangle's corner radius); simple shapes can ignore it.
    */
-  pathBuilder: (width: number, height: number, shape?: T) => Path2D;
+  pathBuilder: (width: number, height: number, shape?: T) => RecordedPath;
 
   /** Anchor points for connector attachment, relative to shape center. */
   anchors: AnchorDefinition[];
