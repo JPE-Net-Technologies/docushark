@@ -260,6 +260,17 @@ export function createShapeHandler<T extends Shape>(
       });
     },
 
+    labelOnFill(shape: T) {
+      // Centred inside the shape, on its fill: unless the definition draws its
+      // own label, the shape is an icon with no fill, or the label was moved
+      // out of the box.
+      if (definition.customLabelRendering || labelSpec.placement.kind !== 'inside-centered') return false;
+      const f = shape as FactoryShape;
+      if (isIconOnlyMode(f)) return false;
+      const { width, height } = sizeOf(shape);
+      return Math.abs(f.labelOffsetX ?? 0) < width / 2 && Math.abs(f.labelOffsetY ?? 0) < height / 2;
+    },
+
     getLabelEditTarget(shape: T) {
       if (definition.customLabelRendering) return null;
       const { width, height } = sizeOf(shape);

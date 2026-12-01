@@ -101,6 +101,15 @@ export interface ShapeHandler<T extends Shape = Shape> {
   getLabelEditTarget?(shape: T): LabelEditTarget | null;
 
   /**
+   * Whether the shape draws its label on its own fill (DSK-30), so an
+   * Automatic label colour contrasts with that fill rather than with what's
+   * behind the shape. Absent: the label isn't on the fill.
+   *
+   * @param shape - The shape whose label placement to describe
+   */
+  labelOnFill?(shape: T): boolean;
+
+  /**
    * Optional deferred "overlay" render, drawn after all shapes have rendered in
    * z-order. Used for annotations (e.g. connector labels) that must sit above
    * other shapes' bodies rather than be buried by a later shape's body in the

@@ -10,7 +10,7 @@ import { onThumbnailLoad } from '../shapes/FileShape';
 import { onFontLoad } from '../fonts/fontLoader';
 import { onCurrentDocumentFontChange } from '../fonts/currentDocumentFont';
 import { clearMeasureCache } from '../shapes/label/measureCache';
-import { ContrastCache, isAutoColor } from './ContrastResolver';
+import { ContrastCache, isAutoColor, labelColorOnFill } from './ContrastResolver';
 import { setRenderContext, type RenderContext } from './RenderContext';
 import { getAdaptiveBudget } from '../platform/adaptiveBudget';
 
@@ -678,7 +678,8 @@ export class Renderer {
     const next: T & { labelColor?: string } = { ...shape };
     if (fillIsAuto) next.fill = resolved;
     if (strokeIsAuto) next.stroke = resolved;
-    if (labelColorIsAuto) next.labelColor = resolved;
+    // On its own fill, a label contrasts with that fill (DSK-30).
+    if (labelColorIsAuto) next.labelColor = labelColorOnFill(next, next.fill) ?? resolved;
     return next;
   }
 

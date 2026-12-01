@@ -85,7 +85,7 @@ Select a shape and the **selection bar** appears above it:
 
 Every colour control opens the same picker, here and in your writing:
 
-- A clearing choice comes first: **No fill**, or **Automatic** for text, which turns white on a dark fill and black on a light one so the label stays readable when you recolour the shape. (Automatic text prints black in PDFs.)
+- A clearing choice comes first: **No fill**, or **Automatic** for text, which turns white on a dark fill and black on a light one so the label stays readable when you recolour the shape. (In a PDF, an Automatic label on its shape's fill keeps that contrast; other Automatic text prints black, for paper.)
 - The palette: ten colour families in five shades each.
 - Your recent colours, shared between the canvas and your writing.
 - A field for any colour (`#ff6600`, `#f60`, `rgb(255, 102, 0)` or a name such as `crimson`), and **Custom** for choosing one by eye.
