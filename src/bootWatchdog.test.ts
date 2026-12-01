@@ -1,15 +1,18 @@
 /**
- * The boot watchdog in index.html (DSK-78).
+ * The boot watchdog in index.html (DSK-78, DSK-297).
  *
  * After a deploy, an old service worker can still serve the old index.html,
- * whose hashed entry files the host no longer has. Their requests come back as
- * the SPA's HTML, the module is refused, and the app never starts, so neither
- * the in-app "Reload" prompt nor the lazy-chunk recovery can run. The watchdog
- * recovers that tab once, and never touches a running one.
+ * whose hashed entry files the host no longer has. During a release, the host
+ * can serve the new page for up to about a minute while part of its edge still
+ * answers the new files' URLs with the previous page. Either way the requests
+ * come back as the SPA's HTML, the module is refused, and the app never
+ * starts, so neither the in-app "Reload" prompt nor the lazy-chunk recovery
+ * can run. The watchdog recovers that tab, retries while a release settles,
+ * gives up and says so, and never touches a running one.
  *
  * These run the script itself, with the browser APIs it uses passed in.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -18,8 +21,19 @@ const script = html.match(/<script id="boot-watchdog">([\s\S]*?)<\/script>/)?.[1
 
 
 /** Run the script with these browser APIs; `fail` delivers an `error` event as the capture listener sees it. */
-function boot(options: { online?: boolean; serviceWorker?: boolean; caches?: boolean; blockedStorage?: boolean } = {}) {
-  const { online = true, serviceWorker = true, caches = true, blockedStorage = false } = options;
+function boot(
+  options: {
+    online?: boolean;
+    serviceWorker?: boolean;
+    caches?: boolean;
+    blockedStorage?: boolean;
+    /** How this page load came about: 'reload' when the page was reloaded. */
+    navigation?: 'navigate' | 'reload';
+    /** Session storage as an earlier load of this tab left it. */
+    stored?: Map<string, string>;
+  } = {},
+) {
+  const { online = true, serviceWorker = true, caches = true, blockedStorage = false, navigation = 'navigate' } = options;
   let listener: ((event: { target: object }) => void) | null = null;
   const fakeWindow = {
     __dsBooted: undefined as boolean | undefined,
@@ -30,7 +44,14 @@ function boot(options: { online?: boolean; serviceWorker?: boolean; caches?: boo
   const unregister = vi.fn(async () => true);
   const deleteCache = vi.fn(async () => true);
   const reload = vi.fn();
-  const storage = new Map<string, string>();
+  const storage = options.stored ?? new Map<string, string>();
+  const label = { textContent: 'Loading DocuShark…' };
+  const splash = {
+    className: 'boot-splash',
+    querySelector: (selector: string) => (selector === '.boot-splash__label' ? label : null),
+  };
+  const fakeDocument = { querySelector: (selector: string) => (selector === '.boot-splash' ? splash : null) };
+  const fakePerformance = { getEntriesByType: (type: string) => (type === 'navigation' ? [{ type: navigation }] : []) };
   const fakeNavigator = {
     onLine: online,
     ...(serviceWorker
@@ -51,15 +72,31 @@ function boot(options: { online?: boolean; serviceWorker?: boolean; caches?: boo
         getItem: (key: string) => storage.get(key) ?? null,
         setItem: (key: string, value: string) => void storage.set(key, value),
       };
-  new Function('window', 'navigator', 'caches', 'sessionStorage', 'location', script)(
+  new Function('window', 'navigator', 'caches', 'sessionStorage', 'location', 'document', 'performance', script)(
     fakeWindow,
     fakeNavigator,
     fakeCaches,
     fakeSession,
     { reload },
+    fakeDocument,
+    fakePerformance,
   );
   expect(listener).not.toBeNull();
-  return { fail: (target: object) => listener!({ target }), window: fakeWindow, reload, unregister, deleteCache, storage };
+  return {
+    fail: (target: object) => listener!({ target }),
+    window: fakeWindow,
+    reload,
+    unregister,
+    deleteCache,
+    storage,
+    splash,
+    label,
+  };
+}
+
+/** Session storage holding `n` tries of a recovery, the last reload `ago` ms back. */
+function triedBefore(n: number, ago: number): Map<string, string> {
+  return new Map([['ds:boot-recovery', JSON.stringify({ n, at: Date.now() - ago })]]);
 }
 
 const entryScript = { tagName: 'SCRIPT', src: 'https://app.docushark.app/assets/index-BuSY763e.js' };
@@ -69,9 +106,13 @@ const preload = { tagName: 'LINK', rel: 'modulepreload', href: 'https://app.docu
 /** Let the unregister and cache promises settle. */
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
-describe('the boot watchdog (DSK-78)', () => {
+describe('the boot watchdog (DSK-78, DSK-297)', () => {
   beforeEach(() => {
     expect(script.length).toBeGreaterThan(0);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('drops the service workers and caches, then reloads once, when the entry script fails', async () => {
@@ -111,12 +152,46 @@ describe('the boot watchdog (DSK-78)', () => {
     expect(page.unregister).not.toHaveBeenCalled();
   });
 
-  it('never loops: a second recovery within 30 seconds does nothing', async () => {
-    const page = boot();
-    page.storage.set('ds:boot-recovery', String(Date.now() - 5_000));
+  it('reloads the page after a release still settling: waits, longer each time, and keeps the cache drop for the first try', async () => {
+    vi.useFakeTimers();
+    for (const [tries, wait] of [[1, 4_000], [2, 8_000], [3, 16_000], [4, 32_000]] as const) {
+      const page = boot({ stored: triedBefore(tries, 2_000) });
+      page.fail(entryScript);
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(page.reload).not.toHaveBeenCalled();
+      expect(page.label.textContent).toBe('Updating DocuShark…');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(page.reload).toHaveBeenCalledTimes(1);
+      expect(page.unregister).not.toHaveBeenCalled();
+      expect(page.deleteCache).not.toHaveBeenCalled();
+      expect(JSON.parse(page.storage.get('ds:boot-recovery')!).n).toBe(tries + 1);
+    }
+  });
+
+  it('never loops: after five tries it stops and says the app didn\'t start', async () => {
+    vi.useFakeTimers();
+    const page = boot({ stored: triedBefore(5, 2_000) });
+    page.fail(entryScript);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(page.reload).not.toHaveBeenCalled();
+    expect(page.label.textContent).toBe("DocuShark didn't start. Reload the page to try again.");
+    expect(page.splash.className).toContain('boot-splash--stuck');
+  });
+
+  it('starts a new recovery once the last reload is a minute old', async () => {
+    const page = boot({ stored: triedBefore(5, 61_000) });
     page.fail(entryScript);
     await settle();
-    expect(page.reload).not.toHaveBeenCalled();
+    expect(page.unregister).toHaveBeenCalledTimes(2);
+    expect(page.reload).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(page.storage.get('ds:boot-recovery')!).n).toBe(1);
+  });
+
+  it('reads an older watchdog\'s record (a bare time) as no tries', async () => {
+    const page = boot({ stored: new Map([['ds:boot-recovery', String(Date.now() - 5_000)]]) });
+    page.fail(entryScript);
+    await settle();
+    expect(page.reload).toHaveBeenCalledTimes(1);
   });
 
   it('does nothing offline, where dropping the cache would only make it worse', async () => {
@@ -143,6 +218,14 @@ describe('the boot watchdog (DSK-78)', () => {
     page.fail(entryStyles);
     await settle();
     expect(page.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('without session storage, never reloads a page that was itself reloaded: nothing counts the tries', async () => {
+    const page = boot({ blockedStorage: true, navigation: 'reload' });
+    page.fail(entryScript);
+    await settle();
+    expect(page.reload).not.toHaveBeenCalled();
+    expect(page.splash.className).toContain('boot-splash--stuck');
   });
 
   it('still reloads where the browser has no service worker or cache storage', async () => {

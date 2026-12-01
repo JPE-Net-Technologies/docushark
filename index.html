@@ -35,20 +35,32 @@
         if (meta) meta.setAttribute('content', dark ? '#0e1c30' : '#f9f6ee');
       })();
     </script>
-    <!-- Boot watchdog (DSK-78). After a deploy, an old service worker can still
-         serve the old index.html, whose hashed entry files the host no longer
-         has. Their requests come back as the SPA's HTML, the module is refused,
-         and the app never starts, so neither the in-app "Reload" prompt nor the
-         lazy-chunk recovery (registerPwa.ts) can run. If one of the app's own
-         scripts or stylesheets fails before the app starts, this drops the
-         service workers and caches and reloads once, to the current build.
+    <!-- Boot watchdog (DSK-78, DSK-297). If one of the app's own scripts or
+         stylesheets fails before the app starts, the app can't recover by
+         itself: neither the in-app "Reload" prompt nor the lazy-chunk
+         recovery (registerPwa.ts) runs. Two causes are known:
+         - after a deploy, an old service worker can still serve the old
+           index.html, whose hashed entry files the host no longer has;
+         - during a release, for up to about a minute, the host can serve the
+           new page while part of its edge still answers the new files' URLs
+           with the previous page (DSK-297).
+         Either way the file comes back as the SPA's HTML and is refused. The
+         first recovery drops the service workers and caches and reloads, to
+         the current build. If the app fails again, the release may still be
+         reaching the edge: it waits and reloads again, longer each time, five
+         tries over about a minute, then says it didn't start. Never a loop.
          It stands down once the entry module runs (main.tsx sets __dsBooted),
-         so a running tab, and a live collaboration session, is never reloaded.
-         Offline it does nothing: dropping the cache then would only make it
-         worse. src/bootWatchdog.test.ts runs this script. -->
+         so a running tab, and a live collaboration session, is never
+         reloaded. Offline it does nothing: dropping the cache then would only
+         make it worse. src/bootWatchdog.test.ts runs this script. -->
     <script id="boot-watchdog">
       (function () {
         var KEY = 'ds:boot-recovery';
+        // The wait before each reload of one recovery. A failure once the
+        // last reload is a minute old starts a new recovery.
+        var WAITS = [0, 4000, 8000, 16000, 32000];
+        var FRESH = 60000;
+        var STUCK = "DocuShark didn't start. Reload the page to try again.";
         var recovering = false;
         function isAppFile(el) {
           if (!el || !el.tagName) return false;
@@ -57,36 +69,70 @@
           else if (el.tagName === 'LINK' && /(^|\s)(stylesheet|modulepreload)(\s|$)/.test(el.rel || '')) url = el.href || '';
           return url.indexOf('/assets/') !== -1;
         }
+        function readTries() {
+          try {
+            var record = JSON.parse(sessionStorage.getItem(KEY) || 'null');
+            if (record && typeof record.n === 'number' && typeof record.at === 'number' && Date.now() - record.at < FRESH) {
+              return record.n;
+            }
+          } catch (e) {}
+          return 0;
+        }
+        function writeTries(n, at) {
+          try {
+            sessionStorage.setItem(KEY, JSON.stringify({ n: n, at: at }));
+            return true;
+          } catch (e) {
+            return false;
+          }
+        }
+        function wasReloaded() {
+          try {
+            var entry = performance.getEntriesByType('navigation')[0];
+            return !!entry && entry.type === 'reload';
+          } catch (e) {
+            return false;
+          }
+        }
+        function say(text, stuck) {
+          var splash = document.querySelector('.boot-splash');
+          var label = splash && splash.querySelector('.boot-splash__label');
+          if (label) label.textContent = text;
+          if (splash && stuck) splash.className += ' boot-splash--stuck';
+        }
         function recover() {
           if (window.__dsBooted || recovering || navigator.onLine === false) return;
-          var last = 0;
-          try {
-            last = Number(sessionStorage.getItem(KEY) || '0');
-          } catch (e) {}
-          if (Date.now() - last < 30000) return; // one recovery per 30 s: never a loop
           recovering = true;
-          try {
-            sessionStorage.setItem(KEY, String(Date.now()));
-          } catch (e) {}
+          var tries = readTries();
+          if (tries >= WAITS.length) return say(STUCK, true);
+          var wait = WAITS[tries];
+          // Without session storage nothing counts the tries: reload a page
+          // the user opened, never one a recovery reloaded.
+          if (!writeTries(tries + 1, Date.now() + wait) && wasReloaded()) return say(STUCK, true);
           var tasks = [];
-          if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
-            tasks.push(
-              navigator.serviceWorker.getRegistrations().then(function (registrations) {
-                return Promise.all(registrations.map(function (r) { return r.unregister(); }));
-              }),
-            );
-          }
-          if (typeof caches !== 'undefined' && caches.keys) {
-            tasks.push(
-              caches.keys().then(function (keys) {
-                return Promise.all(keys.map(function (k) { return caches.delete(k); }));
-              }),
-            );
+          if (tries === 0) {
+            if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+              tasks.push(
+                navigator.serviceWorker.getRegistrations().then(function (registrations) {
+                  return Promise.all(registrations.map(function (r) { return r.unregister(); }));
+                }),
+              );
+            }
+            if (typeof caches !== 'undefined' && caches.keys) {
+              tasks.push(
+                caches.keys().then(function (keys) {
+                  return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                }),
+              );
+            }
+          } else {
+            say('Updating DocuShark…', false);
           }
           Promise.all(tasks)
             .catch(function () {})
             .then(function () {
-              location.reload();
+              if (wait) setTimeout(function () { location.reload(); }, wait);
+              else location.reload();
             });
         }
         window.addEventListener(
@@ -145,6 +191,20 @@
         overflow: hidden;
         clip: rect(0 0 0 0);
         white-space: nowrap;
+      }
+      /* The watchdog gave up (DSK-297): say so, and stop the loading bar. */
+      .boot-splash--stuck .boot-splash__bar { display: none; }
+      .boot-splash--stuck .boot-splash__label {
+        position: static;
+        width: auto;
+        height: auto;
+        max-width: 30ch;
+        clip: auto;
+        white-space: normal;
+        text-align: center;
+        font-size: 15px;
+        font-weight: 400;
+        line-height: 1.4;
       }
       @keyframes boot-splash-in { from { opacity: 0; } to { opacity: 1; } }
       @keyframes boot-splash-slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
