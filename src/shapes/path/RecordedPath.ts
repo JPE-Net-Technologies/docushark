@@ -133,6 +133,12 @@ export interface ReplayOptions {
   shimArcTo?: boolean;
   /** Draw `ellipse` as cubics, for a target without it (jsPDF's context2d). */
   shimEllipse?: boolean;
+  /**
+   * Draw `arc` as cubics too, for a target whose `arc` ignores the transform's
+   * rotation and shape (jsPDF's context2d turns neither the angles nor the
+   * radius with it). Cubics are points, which every transform moves exactly.
+   */
+  shimArc?: boolean;
 }
 
 /**
@@ -177,7 +183,8 @@ export function replayPath(path: RecordedPath, target: PathTarget, options: Repl
         break;
       case 'arc': {
         const [, x, y, r, start, end, ccw] = cmd;
-        target.arc(x, y, r, start, end, ccw);
+        if (options.shimArc) ellipseCurves(target, x, y, r, r, 0, start, end, ccw, wasOpen);
+        else target.arc(x, y, r, start, end, ccw);
         [cx, cy] = [x + r * Math.cos(end), y + r * Math.sin(end)];
         break;
       }

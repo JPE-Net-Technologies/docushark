@@ -117,7 +117,8 @@ export async function exportToPdfWithLayout(
   const loaded = await registerFallbackFonts(doc, fallbackFontsNeeded(strings, covered));
   // Emoji, which no font here can draw, become pictures the browser makes (DSK-247).
   const emoji = await rasterizeEmoji(emojiClusters(strings, (cp) => covered(cp) || fallbackFontFor(cp) !== undefined));
-  const pdfDoc = new FallbackDoc(doc, faceInfoOf(doc), loaded, { emoji });
+  // Diagrams draw on the jsPDF itself, as vectors (DSK-44).
+  const pdfDoc = new FallbackDoc(doc, faceInfoOf(doc), loaded, { emoji, vectors: doc });
 
   // The cover, the diagrams and every prose page, drawn.
   const ctx = await layOut(pdfDoc, textFont, { options, richTextContent, themeBackground, richTextPages, canvasPages });

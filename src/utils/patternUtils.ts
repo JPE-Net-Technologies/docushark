@@ -5,6 +5,7 @@
 
 import { Box } from '../math/Box';
 import type { PatternConfig, GradientStop } from '../shapes/GroupStyles';
+import { RecordedPath } from '../shapes/path/RecordedPath';
 
 /**
  * Create a fill style (pattern, gradient, or solid color) from a pattern config.
@@ -209,10 +210,10 @@ function addGradientStops(gradient: CanvasGradient, stops: GradientStop[]): void
 }
 
 /**
- * Create a rounded rectangle Path2D.
+ * Create a rounded rectangle path, replayable off the screen (DSK-44).
  */
-export function createRoundedRectPath(bounds: Box, radius: number): Path2D {
-  const path = new Path2D();
+export function createRoundedRectPath(bounds: Box, radius: number): RecordedPath {
+  const path = new RecordedPath();
   const { minX, minY, maxX, maxY } = bounds;
   const width = maxX - minX;
   const height = maxY - minY;

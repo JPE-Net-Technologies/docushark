@@ -11,7 +11,7 @@
  * added to a finished export, through the real jsPDF (`furniture.ts`).
  */
 
-import type { ImageOptions, TextOptionsLight } from 'jspdf';
+import type { ImageOptions, jsPDF, TextOptionsLight } from 'jspdf';
 
 export interface PdfDoc {
   /**
@@ -27,6 +27,13 @@ export interface PdfDoc {
    * jsPDF's. The layout's width cache keys on it.
    */
   readonly fallbackFonts?: boolean;
+
+  /**
+   * The jsPDF to draw diagrams on as vectors (DSK-44), through the shapes' own
+   * handlers. Only a document that draws has one; without it a diagram is
+   * placed as a picture.
+   */
+  readonly vectors?: jsPDF;
 
   // Metrics. They depend on the font and size set before them.
   setFont(fontName: string, fontStyle?: string): unknown;
