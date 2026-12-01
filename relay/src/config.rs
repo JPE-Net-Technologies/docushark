@@ -152,6 +152,34 @@ pub const DEFAULT_MAX_EDITORS_PER_WORKSPACE: u32 = 0;
 /// immediately (the pre-JP-430 default; set explicitly to restore it).
 pub const DEFAULT_BLOB_GC_GRACE_SECS: u64 = 300;
 
+/// What the startup scan for stranded blob files does (DSK-64). A file is
+/// stranded when no workspace can read it, nothing refers to it and no reclaim
+/// is pending for it: its reclaim was lost at a restart (before pending
+/// reclaims were saved) or its delete failed.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BlobOrphanScan {
+    /// Don't scan.
+    Off,
+    /// Scan, and report what it finds in the log and on `/metrics`. Changes
+    /// nothing.
+    #[default]
+    Log,
+    /// Scan, and release what it finds through the orphan grace, as cleanup
+    /// releases any orphan.
+    Reclaim,
+}
+
+impl BlobOrphanScan {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BlobOrphanScan::Off => "off",
+            BlobOrphanScan::Log => "log",
+            BlobOrphanScan::Reclaim => "reclaim",
+        }
+    }
+}
+
 /// Network exposure for the sync listener.
 ///
 /// `Localhost` binds only to 127.0.0.1; `Lan` binds 0.0.0.0 (the
@@ -519,6 +547,9 @@ pub struct LimitsConfig {
     /// reference-drop (e.g. a bad reconnect save) can be corrected without
     /// irreversible byte loss; the released ACL means it's already unmetered.
     pub blob_gc_grace_secs: u64,
+    /// The startup scan for stranded blob files (DSK-64): `off`, `log` (the
+    /// default: report them) or `reclaim` (release them through the grace).
+    pub blob_orphan_scan: BlobOrphanScan,
     /// Host allowlist for the generic blob ingest-from-URL endpoint
     /// (`POST /api/v1/blobs/ingest-from-url`). Each entry is an exact host
     /// (`api.example.com`) or a `*.`-prefixed suffix wildcard (`*.example.com`,
@@ -563,6 +594,7 @@ impl Default for LimitsConfig {
             publish_max_bytes: DEFAULT_PUBLISH_MAX_BYTES,
             max_config_bytes: DEFAULT_MAX_CONFIG_BYTES,
             blob_gc_grace_secs: DEFAULT_BLOB_GC_GRACE_SECS,
+            blob_orphan_scan: BlobOrphanScan::default(),
             blob_ingest_allowed_hosts: Vec::new(),
         }
     }
@@ -896,6 +928,16 @@ impl RelayConfig {
             self.tenancy.limits.blob_gc_grace_secs = v
                 .parse()
                 .map_err(|_| anyhow::anyhow!("RELAY_BLOB_GC_GRACE_SECS must be a u64 (got {v:?})"))?;
+        }
+        if let Some(v) = get("RELAY_BLOB_ORPHAN_SCAN") {
+            self.tenancy.limits.blob_orphan_scan = match v.to_ascii_lowercase().as_str() {
+                "off" => BlobOrphanScan::Off,
+                "log" => BlobOrphanScan::Log,
+                "reclaim" => BlobOrphanScan::Reclaim,
+                other => anyhow::bail!(
+                    "RELAY_BLOB_ORPHAN_SCAN must be 'off', 'log' or 'reclaim' (got {other:?})"
+                ),
+            };
         }
         if let Some(v) = get("RELAY_BLOB_INGEST_ALLOWED_HOSTS") {
             self.tenancy.limits.blob_ingest_allowed_hosts = v
@@ -1335,6 +1377,25 @@ mod tests {
         assert!(cfg
             .apply_env_overrides(env_getter(&[("RELAY_MAX_EDITORS_PER_WORKSPACE", "-1")]))
             .is_err());
+    }
+
+    #[test]
+    fn the_orphan_scan_reports_by_default_and_takes_its_mode_from_the_env() {
+        assert_eq!(LimitsConfig::default().blob_orphan_scan, BlobOrphanScan::Log);
+        let mut cfg = RelayConfig::default();
+        for (v, mode) in [
+            ("off", BlobOrphanScan::Off),
+            ("Reclaim", BlobOrphanScan::Reclaim),
+            ("log", BlobOrphanScan::Log),
+        ] {
+            cfg.apply_env_overrides(env_getter(&[("RELAY_BLOB_ORPHAN_SCAN", v)])).expect(v);
+            assert_eq!(cfg.tenancy.limits.blob_orphan_scan, mode);
+        }
+        assert!(cfg
+            .apply_env_overrides(env_getter(&[("RELAY_BLOB_ORPHAN_SCAN", "delete")]))
+            .is_err());
+        let parsed: LimitsConfig = toml::from_str("blob_orphan_scan = \"reclaim\"").unwrap();
+        assert_eq!(parsed.blob_orphan_scan, BlobOrphanScan::Reclaim);
     }
 
     #[test]
