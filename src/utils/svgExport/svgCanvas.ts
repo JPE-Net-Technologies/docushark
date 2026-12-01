@@ -77,8 +77,23 @@ export type SvgCanvasContext = CanvasRenderingContext2D & {
 
 const SHIMS: ReplayOptions = { shimArcTo: true, shimEllipse: true, shimArc: true };
 
-/** Each export's element ids, so two SVGs on one page never share one. */
-let exportCount = 0;
+/**
+ * Element ids are written with this mark and given their prefix at the end:
+ * a hash of the drawing. The same drawing always gives the same SVG, and two
+ * different drawings inlined in one web page never share an id (two identical
+ * ones share identical definitions, which is harmless).
+ */
+const ID_MARK = '\u0001';
+
+/** FNV-1a, 32 bits, as 8 hex digits. */
+function hashOf(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
 
 function multiply(m: Matrix, n: Matrix): Matrix {
   return [
@@ -148,9 +163,8 @@ function fontParts(css: string): { size: number; family: string; weight: string 
 }
 
 export function svgCanvasContext(): SvgCanvasContext {
-  const prefix = `dsk${++exportCount}`;
   let ids = 0;
-  const nextId = (kind: string) => `${prefix}-${kind}${++ids}`;
+  const nextId = (kind: string) => `${ID_MARK}-${kind}${++ids}`;
   const defs: string[] = [];
   // Open groups: the root, then one per clip still open.
   const frames: Array<{ header: string; children: string[] }> = [{ header: '', children: [] }];
@@ -317,6 +331,21 @@ export function svgCanvasContext(): SvgCanvasContext {
     if (!parsed) return { color: value, alpha: 1 };
     const hex = (n: number) => Math.round(Math.max(0, Math.min(255, n))).toString(16).padStart(2, '0');
     return { color: `#${hex(parsed.r)}${hex(parsed.g)}${hex(parsed.b)}`, alpha: parsed.a };
+  };
+
+  /**
+   * Whether the canvas would take `value` as a paint. A colour it can't read
+   * is ignored, and the paint before stays. Without a canvas to ask, any
+   * string is taken.
+   */
+  const isPaint = (value: unknown): boolean => {
+    if (typeof value !== 'string') return value !== null && value !== undefined;
+    if (parseColor(value.trim()) || value.trim().toLowerCase() === 'transparent') return true;
+    if (colourCanvas === undefined) colourCanvas = browserCanvas();
+    if (!colourCanvas) return true;
+    colourCanvas.fillStyle = '#010203';
+    colourCanvas.fillStyle = value;
+    return String(colourCanvas.fillStyle) !== '#010203';
   };
 
   /** The attributes that paint with `paint` as `kind` ('fill' or 'stroke'). */
@@ -674,14 +703,26 @@ export function svgCanvasContext(): SvgCanvasContext {
     },
     svg() {
       while (frames.length > 1) closeGroup();
-      return { defs: defs.join(''), body: frames[0]!.children.join('\n') };
+      const drawing = { defs: defs.join(''), body: frames[0]!.children.join('\n') };
+      const prefix = `dsk${hashOf(drawing.defs + drawing.body)}`;
+      return { defs: drawing.defs.split(ID_MARK).join(prefix), body: drawing.body.split(ID_MARK).join(prefix) };
     },
   };
 
   // Properties: the canvas's state, as the handlers set and read it.
   const props: Record<string, { get: () => unknown; set: (value: unknown) => void }> = {
-    fillStyle: { get: () => state.fill, set: (v) => (state.fill = v as Paint) },
-    strokeStyle: { get: () => state.stroke, set: (v) => (state.stroke = v as Paint) },
+    fillStyle: {
+      get: () => state.fill,
+      set: (v) => {
+        if (isPaint(v)) state.fill = v as Paint;
+      },
+    },
+    strokeStyle: {
+      get: () => state.stroke,
+      set: (v) => {
+        if (isPaint(v)) state.stroke = v as Paint;
+      },
+    },
     lineWidth: {
       get: () => state.lineWidth,
       set: (v) => {

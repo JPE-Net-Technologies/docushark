@@ -348,6 +348,17 @@ describe('exportUtils', () => {
       expect(svg).toContain('<path d="M-40 -30L40 -30L40 30L-40 30Z"');
     });
 
+    it("draws a group's frame from the export's own shapes, for a page that isn't open", () => {
+      // The document store is empty: the export's data is the only place the children are.
+      const child = makeRect('c1', 50, 50, 80, 60);
+      const group: GroupShape = { ...makeGroup('g1', ['c1']), showBackground: true, backgroundColor: '#abcdef' };
+      const data = makeExportData([child, group]);
+      data.shapeOrder = ['g1'];
+      const svg = exportToSvg(data, defaultOptions());
+
+      expect(svg).toContain('fill="#abcdef"');
+    });
+
     it('flattens groups when flattenGroups is true', () => {
       const child = makeRect('c1', 50, 50, 80, 60);
       const group = makeGroup('g1', ['c1']);

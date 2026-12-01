@@ -1,9 +1,11 @@
 /**
  * The canvas context that writes SVG (DSK-44): what each canvas call becomes.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { svgCanvasContext, type SvgCanvasContext } from './svgCanvas';
 import { RecordedPath, withPathRecording } from '../../shapes/path/RecordedPath';
+
+afterEach(() => vi.unstubAllGlobals());
 
 function draw(steps: (ctx: SvgCanvasContext) => void): string {
   const ctx = svgCanvasContext();
@@ -61,6 +63,33 @@ describe('svgCanvasContext (DSK-44)', () => {
       ctx.fillRect(0, 0, 10, 10);
     });
     expect(svg).toContain('fill="#ff0000" fill-opacity="0.25"');
+  });
+
+  it('ignores a colour the canvas would ignore, keeping the paint before', () => {
+    // The browser's canvas, which reads hex and "red" only.
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        getContext() {
+          let fill = '#000000';
+          return {
+            get fillStyle() {
+              return fill;
+            },
+            set fillStyle(v: string) {
+              if (/^#[0-9a-f]{6}$/i.test(v)) fill = v.toLowerCase();
+              else if (v === 'red') fill = '#ff0000';
+            },
+          };
+        }
+      },
+    );
+    const svg = draw((ctx) => {
+      ctx.fillStyle = 'red';
+      ctx.fillStyle = 'not-a-colour';
+      ctx.fillRect(0, 0, 10, 10);
+    });
+    expect(svg).toContain('fill="#ff0000"');
   });
 
   it('draws nothing for a transparent paint', () => {
@@ -201,12 +230,14 @@ describe('svgCanvasContext (DSK-44)', () => {
     expect(svg).toContain(`href="data:image/svg+xml;utf8,&lt;svg xmlns=&quot;http://www.w3.org/2000/svg&quot; width=&quot;24&quot; height=&quot;24&quot;/&gt;"`);
   });
 
-  it('gives every export its own element ids, so two SVGs on one page never share one', () => {
-    const clipId = () =>
+  it('names elements after the drawing: the same drawing gives the same SVG, two different ones never share an id', () => {
+    const clipId = (size: number) =>
       draw((ctx) => {
-        ctx.rect(0, 0, 1, 1);
+        ctx.rect(0, 0, size, size);
         ctx.clip();
       }).match(/<clipPath id="([^"]+)"/)?.[1];
-    expect(clipId()).not.toBe(clipId());
+    expect(clipId(1)).toMatch(/^dsk[0-9a-f]{8}-c1$/);
+    expect(clipId(1)).toBe(clipId(1));
+    expect(clipId(1)).not.toBe(clipId(2));
   });
 });
