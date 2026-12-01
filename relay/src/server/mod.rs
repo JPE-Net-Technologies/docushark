@@ -3063,7 +3063,11 @@ async fn version_handler() -> impl IntoResponse {
 /// Prometheus metrics endpoint. Hand-rolled exposition format — no
 /// `prometheus` crate dep until we have more than a handful of
 /// metrics. Phase 21.2.
-async fn metrics_handler(State(state): State<Arc<ServerState>>) -> impl IntoResponse {
+async fn metrics_handler(State(state): State<Arc<ServerState>>, headers: HeaderMap) -> axum::response::Response {
+    // Only the control plane reads the pod's series.
+    if let Err(refused) = crate::api::control_plane_read_gate(&state, &headers) {
+        return refused;
+    }
     let jwks = state.auth().jwks.metrics().await;
     let revocation_set_size = state.auth().revocations.len();
     let cache_age = jwks
@@ -3257,6 +3261,7 @@ async fn metrics_handler(State(state): State<Arc<ServerState>>) -> impl IntoResp
         [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
         body,
     )
+        .into_response()
 }
 
 /// Resident-set size of this process in bytes, parsed from the `VmRSS:` line
@@ -5509,7 +5514,7 @@ mod tests {
         assert!(is_rate_limit_error(&rx.try_recv().expect("an error frame")));
         assert_eq!(state.state_request_rejections.load(Ordering::Relaxed), 1);
         assert_eq!(state.rate_limit_rejections(), 0, "not counted as a write");
-        let metrics = metrics_handler(State(state.clone())).await.into_response();
+        let metrics = metrics_handler(State(state.clone()), HeaderMap::new()).await.into_response();
         let body = axum::body::to_bytes(metrics.into_body(), usize::MAX).await.expect("body");
         let body = String::from_utf8(body.to_vec()).expect("utf-8");
         assert!(body.contains("\nrelay_state_request_rejections_total 1\n"), "{body}");

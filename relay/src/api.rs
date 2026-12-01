@@ -712,26 +712,44 @@ struct PurgeMemberRequest {
 /// the control plane's shared bearer (`revocation_push_bearer`), compared in
 /// constant time. 503 when the transport is off, 401 on a wrong bearer.
 fn control_plane_gate(state: &ServerState, headers: &HeaderMap) -> Result<(), axum::response::Response> {
-    let expected = match state.revocation_push_bearer() {
-        Some(s) => s.to_string(),
-        None => {
-            return Err((
-                StatusCode::SERVICE_UNAVAILABLE,
-                ApiError::body("internal control-plane transport disabled"),
-            )
-                .into_response());
-        }
+    let Some(expected) = state.revocation_push_bearer() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            ApiError::body("internal control-plane transport disabled"),
+        )
+            .into_response());
     };
+    if !bearer_matches(headers, expected) {
+        return Err((StatusCode::UNAUTHORIZED, ApiError::body("unauthorized")).into_response());
+    }
+    Ok(())
+}
+
+/// The gate on what only the control plane reads, such as `/metrics` (its
+/// series include pod-wide usage). With a control-plane bearer configured, a
+/// request must carry it: 401 otherwise. A relay with no control plane (a
+/// self-hosted one) stays open, as Prometheus scrapers expect.
+pub(crate) fn control_plane_read_gate(
+    state: &ServerState,
+    headers: &HeaderMap,
+) -> Result<(), axum::response::Response> {
+    match state.revocation_push_bearer() {
+        Some(expected) if !bearer_matches(headers, expected) => {
+            Err((StatusCode::UNAUTHORIZED, ApiError::body("unauthorized")).into_response())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether the request carries `Bearer <expected>`, compared in constant time.
+fn bearer_matches(headers: &HeaderMap, expected: &str) -> bool {
     let presented = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::trim)
         .unwrap_or("");
-    if !constant_time_eq(presented.as_bytes(), expected.as_bytes()) {
-        return Err((StatusCode::UNAUTHORIZED, ApiError::body("unauthorized")).into_response());
-    }
-    Ok(())
+    constant_time_eq(presented.as_bytes(), expected.as_bytes())
 }
 
 async fn purge_member_handler(
