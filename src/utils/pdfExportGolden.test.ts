@@ -50,6 +50,7 @@ import { MeasureDoc } from './pdfExport/doc';
 import { pdfFontFor, registerPDFFonts } from './pdfExport/fonts';
 import { layOut } from './pdfExport/layout';
 import { positionOfBreak } from '../paper/breakPositions';
+import { breakTokens, isCjkBreakable } from './pdfExport/lineBreaks';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CORPUS = resolve(__dirname, '../../relay/tests/prose-fixtures/cases.json');
@@ -164,6 +165,58 @@ function longBlocks(): string {
     `<h2>Build notes</h2><pre><code class="language-ts">${code.join('\n')}</code></pre>` +
     `<blockquote>${quote}</blockquote><ul data-type="taskList">${tasks.join('')}</ul>`
   );
+}
+
+/** Deterministic CJK filler (DSK-247), in the manner of `sentence`. */
+const CJK_VOCABULARY: Record<'zh' | 'ja' | 'ko', readonly string[]> = {
+  zh: ['文档', '编辑', '画布', '页面', '导出', '表格', '图表', '标题', '段落', '协作', '版本', '字体', '排版', '格式', '链接', '注释'],
+  ja: ['文書を編集します', '「キャンバス」を開きます', '表と図を並べます', 'ページを書き出します', '一緒に作業します', 'フォントを選びます', 'リンクを貼ります', '注釈を付けます'],
+  ko: ['문서를', '편집하고', '캔버스를', '열어', '표와', '그림을', '나란히', '배치합니다', '페이지를', '내보내고', '함께', '작업합니다'],
+};
+
+function cjkSentence(lang: 'zh' | 'ja' | 'ko', seed: number, words: number): string {
+  const vocabulary = CJK_VOCABULARY[lang];
+  const out: string[] = [];
+  for (let i = 0; i < words; i++) out.push(vocabulary[(seed * 7 + i * 3 + (i >> 2)) % vocabulary.length]!);
+  if (lang === 'zh') return `${out.map((w, i) => (i % 6 === 5 ? `${w}，` : w)).join('')}。`;
+  if (lang === 'ja') return `${out.join('、')}。`;
+  return `${out.join(' ')}.`;
+}
+
+/**
+ * Chinese, Japanese and Korean (DSK-247): headings (so the contents page and
+ * the outline), paragraphs long enough to wrap between characters and to
+ * break across pages, a line that mixes them with Latin, a list, a table and
+ * a code block.
+ */
+function cjkDocument(): string {
+  const parts = [
+    '<h1 id="blk-cjk">多语言文档：Chinese, Japanese and Korean</h1>',
+    '<p>The editor 编辑器 handles 日本語のテキスト and 한국어 문장 in one line, with Latin text around them.</p>',
+  ];
+  const sections: Array<['zh' | 'ja' | 'ko', string, number]> = [
+    ['zh', '中文部分', 90],
+    ['ja', '日本語のセクション', 30],
+    ['ko', '한국어 부분', 60],
+  ];
+  sections.forEach(([lang, title, words], s) => {
+    parts.push(`<h2 id="blk-cjk-${lang}">${title}</h2>`);
+    for (let p = 1; p <= 6; p++) parts.push(`<p>${cjkSentence(lang, s * 10 + p, words)}</p>`);
+  });
+  parts.push('<ul><li><p>列表项目一</p></li><li><p>リスト項目二</p></li><li><p>목록 항목 셋</p></li></ul>');
+  parts.push(
+    '<table><tbody><tr><th><p>语言</p></th><th><p>例</p></th></tr>' +
+      '<tr><td><p>中文</p></td><td><p>你好，世界</p></td></tr>' +
+      '<tr><td><p>日本語</p></td><td><p>こんにちは、世界</p></td></tr>' +
+      '<tr><td><p>한국어</p></td><td><p>안녕하세요, 세계</p></td></tr></tbody></table>',
+  );
+  parts.push('<pre><code>// 注释：代码里的中文\nconst greeting = "こんにちは";\nconst 인사 = "안녕하세요";</code></pre>');
+  return parts.join('');
+}
+
+/** Whether `text` has a character CJK text breaks around (a CJK line's first word is its first character). */
+function hasCjk(text: string): boolean {
+  return [...text].some((ch) => isCjkBreakable(ch.codePointAt(0)!));
 }
 
 // ─── Reading a PDF back ─────────────────────────────────────────────────────
@@ -313,7 +366,10 @@ function firstWordAt(pages: PDFRichTextPage[], pageId: string | undefined, at: B
     text = textOf(children[at.inline.child]).slice(at.inline.offset)
       + children.slice(at.inline.child + 1).map(textOf).join('');
   }
-  return text.trim().split(/\s+/)[0] || undefined;
+  const word = text.trim().split(/\s+/)[0];
+  // A CJK line breaks between characters (DSK-247): its page opens with the
+  // first piece of the word, not all of it.
+  return word && hasCjk(word) ? breakTokens(word)[0] : word || undefined;
 }
 
 /**
@@ -332,16 +388,20 @@ function checkLayout(name: string, pages: PDFRichTextPage[], exported: PdfLayout
     const firstLine = got.text[brk.page + exported.contentsPages - 1]?.[0] ?? '';
     // An ordered list's number is printed right against its first word ("3.c").
     const words = firstLine.replace(/^\d+\.\s*/, '').split(/\s+/);
-    expect(words, `${name}: page ${brk.page} opens with "${word}"`).toContain(word);
+    if (hasCjk(word)) {
+      expect(words.some((w) => w.startsWith(word)), `${name}: page ${brk.page} opens with "${word}"`).toBe(true);
+    } else {
+      expect(words, `${name}: page ${brk.page} opens with "${word}"`).toContain(word);
+    }
     opened++;
   }
   return opened;
 }
 
 /** Export `pages` with the default options, then check what a reader gets out. */
-async function check(name: string, pages: PDFRichTextPage[]): Promise<void> {
+async function check(name: string, pages: PDFRichTextPage[]): Promise<{ got: GoldenDoc; leftOut: string[] }> {
   const options = { ...DEFAULT_PDF_OPTIONS, coverPage: { ...DEFAULT_PDF_OPTIONS.coverPage, enabled: false } };
-  const { blob, layout } = await exportToPdfWithLayout(options, pages[0]!.content, undefined, pages);
+  const { blob, layout, leftOut } = await exportToPdfWithLayout(options, pages[0]!.content, undefined, pages);
   const bytes = new Uint8Array(await blobBytes(blob));
   if (DUMP_DIR) {
     mkdirSync(DUMP_DIR, { recursive: true });
@@ -350,9 +410,10 @@ async function check(name: string, pages: PDFRichTextPage[]): Promise<void> {
   const got = await readBack(bytes);
   produced[name] = got;
   openedPages += checkLayout(name, pages, layout, await paginate(options, pages[0]!.content, undefined, pages), got);
-  if (UPDATE) return;
+  if (UPDATE) return { got, leftOut };
   expect(golden[name], `no golden output for "${name}": run with UPDATE_PDF_GOLDEN=1`).toBeDefined();
   expect(got).toEqual(golden[name]);
+  return { got, leftOut };
 }
 
 // ─── The tests ──────────────────────────────────────────────────────────────
@@ -387,6 +448,18 @@ describe('PDF export golden output (DSK-242)', () => {
   it('long: a code block, a quote and a task list past a page each', async () => {
     await check('long/blocks', [{ id: 'blocks', name: 'Blocks', content: content(longBlocks()) }]);
   }, 30_000);
+
+  it('scripts: Chinese, Japanese and Korean, with every character kept (DSK-247)', async () => {
+    const html = cjkDocument();
+    const { got, leftOut } = await check('scripts/cjk', [{ id: 'cjk', name: 'CJK', content: content(html) }]);
+    expect(leftOut, 'nothing left out').toEqual([]);
+    // Every CJK character of the document comes back out of the PDF.
+    const printed = new Set([...got.text.flat().join('')]);
+    const source = new Set([...parse(html).textContent].filter((ch) => hasCjk(ch)));
+    const missing = [...source].filter((ch) => !printed.has(ch));
+    expect(missing, 'characters missing from the PDF').toEqual([]);
+    expect(source.size).toBeGreaterThan(80);
+  }, 60_000);
 
   it('keeps every line of a code block taller than a page (DSK-251)', async () => {
     // Drawn in one piece, a block this long ran off the page and lost its end.
@@ -446,6 +519,7 @@ describe('PDF export golden output (DSK-242)', () => {
       'long/blocks',
       'long/report',
       'long/table',
+      'scripts/cjk',
     ].sort();
     expect(Object.keys(golden).sort()).toEqual(expected);
   });

@@ -23,13 +23,18 @@
  *   numbers.
  * - `canvas.ts`: canvas pages and groups embedded as images.
  * - `images.ts`: loading and sizing images; `fonts.ts`: the embedded fonts.
+ * - `fallbackFonts.ts` and `fallbackDoc.ts`: fonts for the text the document's
+ *   font can't draw (Chinese, Japanese, Korean), and drawing a string in more
+ *   than one font; `lineBreaks.ts`: where a line may break (DSK-247).
  *
  * `pdfExportGolden.test.ts` pins what a reader gets out of an export.
  */
 
 import { jsPDF } from 'jspdf';
 import type { RichTextContent } from '../types/RichText';
-import { pdfFontFor, registerPDFFonts } from './pdfExport/fonts';
+import { PDF_FONT_MONO, pdfFontFor, registerPDFFonts } from './pdfExport/fonts';
+import { FallbackDoc, faceInfoOf, coveredByFaces } from './pdfExport/fallbackDoc';
+import { collectStrings, fallbackFontsNeeded, registerFallbackFonts } from './pdfExport/fallbackFonts';
 import type { PDFExportOptions } from '../types/PDFExport';
 import type { PDFCanvasPage, PDFRichTextPage } from './pdfExport/context';
 import {
@@ -44,6 +49,7 @@ export { extractBibliographyEntries } from './pdfExport/blocks';
 export { warnUnhandledNodes } from './pdfExport/nodes';
 export { distributeColumnWidths } from './pdfExport/tables';
 export { breakOversizedWord, extractSegments, parseColor } from './pdfExport/text';
+export { leftOutNotice } from './pdfExport/fallbackFonts';
 export type { PDFCanvasPage, PDFRichTextPage } from './pdfExport/context';
 
 /**
@@ -81,7 +87,7 @@ export async function exportToPdfWithLayout(
   themeBackground?: string,
   richTextPages?: PDFRichTextPage[],
   canvasPages?: PDFCanvasPage[]
-): Promise<{ blob: Blob; layout: PdfLayout }> {
+): Promise<{ blob: Blob; layout: PdfLayout; leftOut: string[] }> {
   // Create PDF document. Compressed: jsPDF otherwise writes every content
   // stream and embedded font raw, about four times the size (DSK-250).
   const doc = new jsPDF({
@@ -95,8 +101,22 @@ export async function exportToPdfWithLayout(
   // to replace jsPDF's built-in helvetica/courier which cause þÿ artifacts
   const textFont = await registerPDFFonts(doc, pdfFontFor(options.fontFamily));
 
+  // Text the document's font can't draw (Chinese, Japanese, Korean) falls back
+  // to fonts fetched only when the document has such text (DSK-247).
+  const prose = richTextPages && richTextPages.length > 0 ? richTextPages : richTextContent;
+  const strings = collectStrings([options.coverPage.enabled ? options.coverPage : null, prose]);
+  const faces: Array<[string, string]> = [
+    [textFont, 'normal'],
+    [textFont, 'bold'],
+    [textFont, 'italic'],
+    [textFont, 'bolditalic'],
+    [PDF_FONT_MONO, 'normal'],
+  ];
+  const loaded = await registerFallbackFonts(doc, fallbackFontsNeeded(strings, coveredByFaces(doc, faces)));
+  const pdfDoc = new FallbackDoc(doc, faceInfoOf(doc), loaded);
+
   // The cover, the diagrams and every prose page, drawn.
-  const ctx = await layOut(doc, textFont, { options, richTextContent, themeBackground, richTextPages, canvasPages });
+  const ctx = await layOut(pdfDoc, textFont, { options, richTextContent, themeBackground, richTextPages, canvasPages });
   const layout = layoutOf(options, ctx);
 
   // Insert ToC pages after the cover (or at the very front if no cover) and shift heading pages
@@ -129,6 +149,6 @@ export async function exportToPdfWithLayout(
     addPageNumbers(ctx, options.coverPage.enabled);
   }
 
-  // Return as blob
-  return { blob: doc.output('blob'), layout };
+  // Return as blob, with what the fonts couldn't draw (DSK-247)
+  return { blob: doc.output('blob'), layout, leftOut: pdfDoc.leftOut() };
 }
