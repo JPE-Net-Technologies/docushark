@@ -4,7 +4,8 @@
 //! isn't for anyone who finds the URL. A relay with no control plane (a
 //! self-hosted one) keeps `/metrics` open, as Prometheus scrapers expect.
 //! `/health` and `/version` stay open either way: deploys and the platform's
-//! health check read them.
+//! health check read them. A bearer set but empty counts as none: it would
+//! otherwise match a request carrying no bearer at all.
 
 use std::sync::Arc;
 
@@ -68,4 +69,20 @@ async fn without_a_control_plane_metrics_stay_open() {
     let (status, body) = get(format!("{http}/metrics"), None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("relay_build_info"), "{body}");
+}
+
+#[tokio::test]
+async fn an_empty_bearer_is_no_bearer() {
+    // `RELAY_REVOCATION_BEARER=` (set, but empty) must not let a request with
+    // no bearer through the control plane's hooks.
+    let (_server, http, _tmp) = start_relay(Some("")).await;
+    let resp = reqwest::Client::new()
+        .post(format!("{http}/api/v1/internal/workspace/ws-test/retain-members"))
+        .json(&serde_json::json!({ "member_ids": [], "dry_run": true }))
+        .send()
+        .await
+        .expect("request");
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "the hooks are off, as with no bearer");
+    // And `/metrics` is open, as on a relay without a control plane.
+    assert_eq!(get(format!("{http}/metrics"), None).await.0, StatusCode::OK);
 }
