@@ -42,7 +42,7 @@
 
 use std::borrow::Cow;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::build_info;
 
@@ -303,6 +303,38 @@ struct DurabilityState {
     consecutive_failures: u64,
     /// When the current outage was last announced. `None` = currently healthy.
     announced_at: Option<Instant>,
+    /// Unix seconds of the last durable write that succeeded, if any yet.
+    last_success_unix: Option<u64>,
+}
+
+/// The monitor's state, as `/metrics` shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DurabilitySnapshot {
+    /// Durable writes that have failed in a row; 0 while they succeed.
+    pub consecutive_failures: u64,
+    /// Unix seconds of the last durable write that succeeded, if any yet.
+    pub last_success_unix: Option<u64>,
+}
+
+/// The `/metrics` series for a snapshot. A scraper alerts on
+/// `relay_durable_writes_failing`, or on the last success growing old while
+/// writes are expected; the relay's own alert is the Sentry event the monitor
+/// sends when an outage starts.
+pub fn durability_metrics(s: &DurabilitySnapshot) -> String {
+    format!(
+        "# HELP relay_durable_writes_failing Whether durable writes to the object store are failing now (1) or not (0).\n\
+         # TYPE relay_durable_writes_failing gauge\n\
+         relay_durable_writes_failing {failing}\n\
+         # HELP relay_durable_write_consecutive_failures Durable writes that have failed in a row since the last success.\n\
+         # TYPE relay_durable_write_consecutive_failures gauge\n\
+         relay_durable_write_consecutive_failures {failures}\n\
+         # HELP relay_durable_write_last_success_timestamp_seconds Unix time of the last durable write that succeeded; 0 before the first.\n\
+         # TYPE relay_durable_write_last_success_timestamp_seconds gauge\n\
+         relay_durable_write_last_success_timestamp_seconds {last}\n",
+        failing = u8::from(s.consecutive_failures > 0),
+        failures = s.consecutive_failures,
+        last = s.last_success_unix.unwrap_or(0),
+    )
 }
 
 /// What the monitor decided to do about one outcome — returned so the decision
@@ -356,7 +388,15 @@ impl DurabilityMonitor {
 
     /// Record a successful durable write.
     pub fn record_success(&self) -> DurabilityReport {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        self.record_success_at_unix(now)
+    }
+
+    /// Record a successful durable write at `now` (Unix seconds), so the
+    /// snapshot is testable without the clock.
+    pub fn record_success_at_unix(&self, now: u64) -> DurabilityReport {
         let mut st = self.lock();
+        st.last_success_unix = Some(now);
         let count = st.consecutive_failures;
         let was_announced = st.announced_at.is_some();
         st.consecutive_failures = 0;
@@ -366,6 +406,12 @@ impl DurabilityMonitor {
         } else {
             DurabilityReport::Quiet
         }
+    }
+
+    /// The state `/metrics` shows.
+    pub fn snapshot(&self) -> DurabilitySnapshot {
+        let st = self.lock();
+        DurabilitySnapshot { consecutive_failures: st.consecutive_failures, last_success_unix: st.last_success_unix }
     }
 
     /// Record a failure and log it at the level the decision calls for.
@@ -441,6 +487,44 @@ mod durability_tests {
 
     fn monitor() -> DurabilityMonitor {
         DurabilityMonitor::new(Duration::from_secs(300))
+    }
+
+    #[test]
+    fn a_fresh_monitor_shows_no_outage_and_no_success_yet() {
+        assert_eq!(
+            monitor().snapshot(),
+            DurabilitySnapshot { consecutive_failures: 0, last_success_unix: None }
+        );
+    }
+
+    #[test]
+    fn the_snapshot_counts_failures_and_keeps_the_last_success() {
+        let m = monitor();
+        m.record_success_at_unix(1_800_000_000);
+        let t0 = Instant::now();
+        m.record_failure_at(t0);
+        m.record_failure_at(t0);
+        assert_eq!(
+            m.snapshot(),
+            DurabilitySnapshot { consecutive_failures: 2, last_success_unix: Some(1_800_000_000) }
+        );
+        m.record_success_at_unix(1_800_000_060);
+        assert_eq!(
+            m.snapshot(),
+            DurabilitySnapshot { consecutive_failures: 0, last_success_unix: Some(1_800_000_060) }
+        );
+    }
+
+    #[test]
+    fn the_metrics_say_whether_writes_are_failing_and_since_when() {
+        let healthy = durability_metrics(&DurabilitySnapshot { consecutive_failures: 0, last_success_unix: Some(42) });
+        assert!(healthy.contains("\nrelay_durable_writes_failing 0\n"), "{healthy}");
+        assert!(healthy.contains("\nrelay_durable_write_consecutive_failures 0\n"), "{healthy}");
+        assert!(healthy.contains("\nrelay_durable_write_last_success_timestamp_seconds 42\n"), "{healthy}");
+        let failing = durability_metrics(&DurabilitySnapshot { consecutive_failures: 7, last_success_unix: None });
+        assert!(failing.contains("\nrelay_durable_writes_failing 1\n"), "{failing}");
+        assert!(failing.contains("\nrelay_durable_write_consecutive_failures 7\n"), "{failing}");
+        assert!(failing.contains("\nrelay_durable_write_last_success_timestamp_seconds 0\n"), "{failing}");
     }
 
     #[test]
