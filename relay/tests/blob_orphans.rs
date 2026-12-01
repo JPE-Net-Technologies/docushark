@@ -740,3 +740,20 @@ async fn the_scan_finds_a_blob_a_lost_reclaim_left_on_disk() {
     h.upload(b"another upload runs the reclaim").await;
     assert!(!h.bytes_on_disk(&lost), "reclaimed");
 }
+
+/// Durable-write health is on `/metrics` where there is an object store to
+/// write to, and absent where there isn't.
+#[tokio::test]
+async fn metrics_show_durable_write_health_only_with_an_object_store() {
+    let (_fake, endpoint) = FakeS3::serve().await;
+    let h = Harness::start(Storage::S3(endpoint), limits()).await;
+    h.upload(b"a durable write that succeeds").await;
+    let m = reqwest::get(format!("{}/metrics", h.base)).await.expect("metrics").text().await.expect("text");
+    assert_eq!(metric(&m, "relay_durable_writes_failing"), 0.0);
+    assert_eq!(metric(&m, "relay_durable_write_consecutive_failures"), 0.0);
+    assert!(metric(&m, "relay_durable_write_last_success_timestamp_seconds") > 1.7e9, "a success was recorded");
+
+    let fs = Harness::start(Storage::Filesystem, limits()).await;
+    let m = reqwest::get(format!("{}/metrics", fs.base)).await.expect("metrics").text().await.expect("text");
+    assert!(!m.contains("relay_durable_write"), "{m}");
+}

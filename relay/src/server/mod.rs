@@ -3218,6 +3218,14 @@ async fn metrics_handler(State(state): State<Arc<ServerState>>, headers: HeaderM
         failed_workspaces = scan.failed_workspaces,
     ));
 
+    // Durable-write health, where there is an object store to write to: the
+    // same state that sends the outage events (`observability::DurabilityMonitor`).
+    if state.s3_backend().is_some() {
+        body.push_str(&crate::observability::durability_metrics(
+            &crate::observability::durability().snapshot(),
+        ));
+    }
+
     // Surge-visibility signals (JP-404). Resident hydrated Y.Docs are the
     // pod's dominant memory driver, so scrapers need the count alongside the
     // process RSS to see memory pressure building before the kernel does.
