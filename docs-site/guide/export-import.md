@@ -27,13 +27,22 @@ Chinese, Japanese and Korean text prints in Noto Sans. The first export that nee
 
 Some text can't go into a PDF yet: emoji, and scripts that join or reorder their letters, such as Arabic, Hebrew and the Indic scripts. When a PDF leaves something out, the export says what.
 
+Pick a **preset** to start from:
+
+- **Report**, the default: a table of contents, "Page X of Y" numbers, bookmarks and high-quality images.
+- **Paper**: wide margins, plain page numbers and print-quality images, with no cover or contents.
+- **Handout**: narrow margins and nothing extra, for the smallest file.
+
+A preset sets the margins, the cover, contents, page numbers and bookmarks, and the image quality. It leaves the page size and orientation as they are. Change any of them under **Advanced options**, and the preset shows as Custom. **See these pages in Paper Mode** shows the document as these pages in the editor before you export, when the writing is on screen in the Relaxed layout.
+
 The dialog sets:
 
 - **Page size** (A4, Letter, A3 or Tabloid) and **orientation**. These and the margins are the document's page setup, also in **Aa** on the ribbon, where [Paper Mode](./write#paper-mode) shows the pages they make.
 - **Image quality:** Standard (150 DPI), High (200 DPI) or Print (300 DPI). It sets how sharp diagrams, embedded groups and SVG images are; photos and other pictures keep all their pixels whichever you choose.
-- **Margins**, **page numbers**, a **table of contents**, and a **PDF outline**, the bookmarks a PDF reader shows beside the pages.
-- A **cover page** with a title, version, author, date, description and your logo.
-- How diagrams appear, including whether they keep the canvas's dark background in the dark theme.
+- Under **Advanced options**:
+  - **Margins**, **page numbers**, a **table of contents**, and a **PDF outline**, the bookmarks a PDF reader shows beside the pages.
+  - A **cover page** with a title, version, author, date, description and your logo.
+  - How diagrams appear, including whether they keep the canvas's dark background in the dark theme.
 
 ## Pictures: PNG and SVG {#images}
 
