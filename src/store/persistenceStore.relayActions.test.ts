@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { usePersistenceStore, saveDocumentToStorage, UNTITLED_DOCUMENT_NAME } from './persistenceStore';
+import { usePersistenceStore, saveDocumentToStorage, loadDocumentFromStorage, UNTITLED_DOCUMENT_NAME } from './persistenceStore';
 import { useRelayDocumentStore } from './relayDocumentStore';
 import type { DocumentProvider } from './relayDocumentStore';
 import { useConnectionStore } from './connectionStore';
@@ -125,6 +125,47 @@ describe('createRelayDocumentAs (JP-13)', () => {
     // relay document before it noticed there was no connection.
     expect(Object.keys(usePersistenceStore.getState().documents)).toHaveLength(docsBefore);
     expect(usePersistenceStore.getState().currentDocumentName).toBe('Fresh');
+  });
+});
+
+describe('an account id is never recorded as a name', () => {
+  beforeEach(() => resetWorld());
+
+  // Signed in without a display name, a user's displayName is their account id
+  // (the relay reports the id as the username). Recorded as ownerName or
+  // lastModifiedByName it showed as a name everywhere; none is recorded instead.
+  function signInWithoutAName(): void {
+    useUserStore.setState({
+      currentUser: { id: 'user-1', username: 'user-1', displayName: 'user-1', role: 'member' },
+    });
+  }
+
+  it('when a document is created in the workspace', async () => {
+    const provider = installProvider();
+    signInWithoutAName();
+
+    const result = await usePersistenceStore.getState().createRelayDocumentAs('Unnamed author');
+
+    expect(result.ok).toBe(true);
+    const savedArg = provider.saveDocument.mock.calls[0]?.[0] as DiagramDocument;
+    expect(savedArg.ownerId).toBe('user-1');
+    expect(savedArg.lastModifiedBy).toBe('user-1');
+    expect(savedArg.ownerName).toBeUndefined();
+    expect(savedArg.lastModifiedByName).toBeUndefined();
+  });
+
+  it('when a local document moves to the workspace', () => {
+    usePersistenceStore.getState().saveDocument();
+    const docId = usePersistenceStore.getState().currentDocumentId!;
+    installProvider();
+    signInWithoutAName();
+
+    expect(usePersistenceStore.getState().transferToRelay(docId)).toBe(true);
+
+    const moved = loadDocumentFromStorage(docId)!;
+    expect(moved.ownerId).toBe('user-1');
+    expect(moved.ownerName).toBeUndefined();
+    expect(moved.lastModifiedByName).toBeUndefined();
   });
 });
 

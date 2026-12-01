@@ -16,6 +16,7 @@
  */
 
 import type { DiagramDocument, DocumentMetadata } from '../types/Document';
+import { recordableName } from '../utils/recordableName';
 import { getDocumentMetadata } from '../types/Document';
 
 // ============ Types ============
@@ -381,6 +382,7 @@ export class DocumentTransferService {
   ): Promise<TransferResult> {
     // Get current user for ownership
     const currentUser = this.deps.getCurrentUser();
+    const recordedName = recordableName(currentUser);
 
     // Update relay fields
     const updatedDoc: DiagramDocument = {
@@ -397,12 +399,7 @@ export class DocumentTransferService {
       // UUID into `ownerName` and every surface dutifully displayed it. Names
       // are resolved from the workspace directory at display time; storing a
       // wrong one is worse than storing none.
-      ...(currentUser?.displayName && currentUser.displayName !== currentUser.id
-        ? {
-            ownerName: currentUser.displayName,
-            lastModifiedByName: currentUser.displayName,
-          }
-        : {}),
+      ...(recordedName ? { ownerName: recordedName, lastModifiedByName: recordedName } : {}),
     };
     // Promoting to a workspace clears local collection membership (JP-366) — never
     // carry a local `collectionId` onto the relay body, where it would dangle
