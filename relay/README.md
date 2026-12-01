@@ -207,7 +207,7 @@ This table is the canonical inventory — a drift test
 | `RELAY_JWT_JWKS_URL` | `[auth].jwks_url` |
 | `RELAY_JWT_AUDIENCE` | `[auth].audience` |
 | `RELAY_JWT_RESOURCE` | `[auth].resource` (RFC 8707 resource indicator advertised by MCP OAuth discovery) |
-| `RELAY_REVOCATION_BEARER` | `[auth].revocation_push_bearer` (the control plane's shared bearer: the revocation push, the internal workspace hooks, and `/metrics`, which then answers only a request carrying it; unset, `/metrics` stays open) |
+| `RELAY_REVOCATION_BEARER` | `[auth].revocation_push_bearer` (the control plane's shared bearer: the revocation push, the internal workspace hooks, and `/metrics`, which then answers only a request carrying it; unset or empty, the hooks are off and `/metrics` stays open) |
 | `RELAY_REVOCATION_POLLING_URL` | `[auth].revocation_polling_url` |
 | `RELAY_REVOCATION_POLLING_BEARER` | `[auth].revocation_polling_bearer` |
 | `RELAY_MCP_ENABLED` | `[mcp].enabled` |

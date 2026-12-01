@@ -2583,8 +2583,10 @@ impl WebSocketServer {
 
     /// Configure the shared secret authenticating the revocation push
     /// endpoint. Pass `None` to disable the push transport.
+    /// A bearer set but empty (`RELAY_REVOCATION_BEARER=`) counts as none: it
+    /// would otherwise match a request carrying no bearer at all.
     pub async fn set_revocation_push_bearer(&self, bearer: Option<String>) {
-        *self.revocation_push_bearer.write().await = bearer;
+        *self.revocation_push_bearer.write().await = bearer.filter(|b| !b.trim().is_empty());
     }
 
     /// Set the region this relay pod runs in (e.g. `yyz`). Defaults to
