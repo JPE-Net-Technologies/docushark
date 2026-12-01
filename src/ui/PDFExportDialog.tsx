@@ -425,7 +425,6 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
     setTimeout(() => setSavedFeedback(null), 2000);
   }, [currentDocumentId]);
 
-  // A press that only dismisses an open list keeps the settings (DSK-93).
   // Presets (DSK-245): the one the settings match, and applying one.
   const currentPreset = matchingPreset({
     margins,
@@ -449,6 +448,7 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
   // Paper Mode shows these pages before exporting them, where it can show.
   const paperModeAvailable = usePaperModeAvailable();
 
+  // A press that only dismisses an open list keeps the settings (DSK-93).
   const backdrop = useBackdropDismiss(onClose);
 
   if (!isOpen) return null;
