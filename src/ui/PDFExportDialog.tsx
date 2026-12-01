@@ -42,6 +42,10 @@ import './PDFExportDialog.css';
 import { documentFont } from '../fonts/documentFont';
 import { collectPdfPages } from '../paper/collectPdfPages';
 import { PAGE_SETTING, resolvePageSetup, setPageSetup } from '../paper/pageSetup';
+import { openInPaperMode } from '../paper/openInPaperMode';
+import { usePaperModeAvailable } from '../paper/usePaperMode';
+import { PdfPresetPicker } from './PdfPresetPicker';
+import { matchingPreset, type PdfPreset } from './pdfExportPresets';
 import { useDocumentSettingsStore } from '../store/documentSettingsStore';
 import { RichSelect, type RichSelectItem } from './components/RichSelect';
 
@@ -421,6 +425,29 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
     setTimeout(() => setSavedFeedback(null), 2000);
   }, [currentDocumentId]);
 
+  // Presets (DSK-245): the one the settings match, and applying one.
+  const currentPreset = matchingPreset({
+    margins,
+    quality,
+    showPageNumbers,
+    pageNumberFormat,
+    includeTableOfContents,
+    includePdfOutline,
+    coverPageEnabled,
+  });
+  const applyPreset = useCallback((preset: PdfPreset) => {
+    const v = preset.values;
+    setMargins(v.margins);
+    setQuality(v.quality);
+    setShowPageNumbers(v.showPageNumbers);
+    setPageNumberFormat(v.pageNumberFormat);
+    setIncludeTableOfContents(v.includeTableOfContents);
+    setIncludePdfOutline(v.includePdfOutline);
+    setCoverPageEnabled(v.coverPageEnabled);
+  }, []);
+  // Paper Mode shows these pages before exporting them, where it can show.
+  const paperModeAvailable = usePaperModeAvailable();
+
   // A press that only dismisses an open list keeps the settings (DSK-93).
   const backdrop = useBackdropDismiss(onClose);
 
@@ -455,6 +482,24 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
               </div>
             </div>
 
+            {/* Presets (DSK-245) */}
+            <div className="pdf-export-field">
+              <label>Preset</label>
+              <PdfPresetPicker current={currentPreset} onApply={applyPreset} />
+              {paperModeAvailable && (
+                <button
+                  type="button"
+                  className="pdf-export-paper-link"
+                  onClick={() => {
+                    openInPaperMode({ size: pageSize, orientation, margins });
+                    onClose();
+                  }}
+                >
+                  See these pages in Paper Mode
+                </button>
+              )}
+            </div>
+
             {/* Page Size */}
             <div className="pdf-export-field">
               <label>Page Size</label>
@@ -486,6 +531,10 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
               <RichSelect label="Image Quality" value={quality} items={QUALITY_ITEMS} onChange={setQuality} />
             </div>
           </div>
+
+          {/* The rest is folded away (DSK-245): the presets set most of it. */}
+          <details className="pdf-export-advanced">
+            <summary className="pdf-export-advanced-summary">Advanced options</summary>
 
           {/* Layout Settings */}
           <div className="pdf-export-section">
@@ -779,6 +828,8 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
               </div>
             )}
           </div>
+
+          </details>
 
           {/* Error message */}
           {error && <div className="pdf-export-error">{error}</div>}

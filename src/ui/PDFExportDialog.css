@@ -610,3 +610,76 @@
 [data-theme="dark"] .pdf-export-btn-tertiary:hover {
   color: var(--text-primary);
 }
+
+/* Presets (DSK-245): three cards in a row, the matching one marked. */
+.pdf-export-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.pdf-export-preset {
+  flex: 1 1 140px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 12px;
+  background: var(--bg-hover);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.pdf-export-preset.active {
+  background: var(--color-cta);
+  border-color: var(--color-primary);
+  color: var(--color-cta-text);
+}
+
+.pdf-export-preset-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pdf-export-preset-description {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.pdf-export-preset-custom {
+  align-self: center;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* Advanced options (DSK-245): folded away by default. */
+.pdf-export-advanced {
+  margin-top: 4px;
+  border-top: 1px solid var(--border-color);
+  padding-top: 12px;
+}
+
+.pdf-export-advanced-summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 12px;
+}
+
+/* "See these pages in Paper Mode" (DSK-245): a link under the presets. */
+.pdf-export-paper-link {
+  margin-top: 8px;
+  padding: 0;
+  background: none;
+  border: none;
+  color: var(--color-primary);
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
