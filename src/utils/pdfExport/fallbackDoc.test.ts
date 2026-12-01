@@ -23,6 +23,9 @@ class RecordingDoc extends MeasureDoc {
   override text(text: string | string[], x: number, y: number, options?: object): void {
     this.calls.push(['text', text, x, y, options]);
   }
+  override addImage(options: object): void {
+    this.calls.push(['addImage', options]);
+  }
 }
 
 /** A face with Latin, Greek and Cyrillic (everything below Hebrew), at size 10, 1 pt per unit. */
@@ -100,9 +103,62 @@ describe('FallbackDoc (DSK-247)', () => {
   it('reports what no font has, most first, and draws it as before', () => {
     const inner = new RecordingDoc();
     const doc = new FallbackDoc(inner, info, new Set(['NotoSansSC']));
-    doc.text('ok 😀😀 عربي 😀', 0, 0);
-    expect(inner.calls).toEqual([['text', 'ok 😀😀 عربي 😀', 0, 0, undefined]]);
-    expect(doc.leftOut()).toEqual(['Arabic text', 'emoji']);
+    doc.text('ok عربي עב', 0, 0);
+    expect(inner.calls).toEqual([['text', 'ok عربي עב', 0, 0, undefined]]);
+    expect(doc.leftOut()).toEqual(['Arabic text', 'Hebrew text']);
+  });
+
+  describe('emoji, as pictures', () => {
+    const em = 10; // size 10, 1 pt per unit
+    const advance = em * 1.2;
+
+    it('draws each emoji, joiners and all, as its picture on the baseline', () => {
+      const inner = new RecordingDoc();
+      const emoji = new Map([
+        ['😀', 'data:image/png;base64,AAA'],
+        ['👨‍👩‍👧', 'data:image/png;base64,BBB'],
+      ]);
+      const doc = new FallbackDoc(inner, info, new Set(), { emoji });
+      doc.text('Hi 😀👨‍👩‍👧!', 0, 20);
+      expect(inner.calls).toEqual([
+        ['text', 'Hi ', 0, 20, {}],
+        ['addImage', { imageData: 'data:image/png;base64,AAA', format: 'PNG', x: 3 + (advance - em) / 2, y: 20 - em * 0.8, width: em, height: em, alias: 'emoji:😀' }],
+        ['addImage', { imageData: 'data:image/png;base64,BBB', format: 'PNG', x: 3 + advance + (advance - em) / 2, y: 20 - em * 0.8, width: em, height: em, alias: 'emoji:👨‍👩‍👧' }],
+        ['text', '!', 3 + 2 * advance, 20, {}],
+      ]);
+      expect(doc.leftOut()).toEqual([]);
+    });
+
+    it('measures every emoji at the same width, whatever it is', () => {
+      const doc = new FallbackDoc(new RecordingDoc(), info);
+      expect(doc.getTextWidth('😀🇨🇦1️⃣')).toBeCloseTo(3 * advance, 9);
+      expect(doc.getTextWidth('a😀')).toBeCloseTo(1 + advance, 9);
+    });
+
+    it('keeps the space of an emoji without a picture, and reports it', () => {
+      const inner = new RecordingDoc();
+      const doc = new FallbackDoc(inner, info);
+      doc.text('a😀b', 0, 0);
+      expect(inner.calls).toEqual([
+        ['text', 'a', 0, 0, {}],
+        ['text', 'b', 1 + advance, 0, {}],
+      ]);
+      expect(doc.leftOut()).toEqual(['emoji']);
+    });
+
+    it('leaves a symbol the font has, such as ©, as text', () => {
+      const inner = new RecordingDoc();
+      const doc = new FallbackDoc(inner, info, new Set(), { emoji: new Map([['©', 'data:x']]) });
+      doc.text('© 2026', 0, 0);
+      expect(inner.calls).toEqual([['text', '© 2026', 0, 0, undefined]]);
+    });
+
+    it('draws nothing while only measuring', () => {
+      const inner = new RecordingDoc(true);
+      const doc = new FallbackDoc(inner, info, new Set(), { emoji: new Map([['😀', 'data:x']]) });
+      doc.text('😀', 0, 0);
+      expect(doc.leftOut()).toEqual([]);
+    });
   });
 
   it('reports nothing while only measuring', () => {

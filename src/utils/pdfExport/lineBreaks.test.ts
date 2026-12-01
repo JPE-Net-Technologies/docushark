@@ -43,6 +43,11 @@ describe('breakOversizedWord', () => {
     expect(pieces).toEqual(['😀', '😀', '😀']);
   });
 
+  it('never splits an emoji with its joiners', () => {
+    // A family is 8 UTF-16 units: at 10 a line, each piece is one whole family.
+    expect(breakOversizedWord('👨‍👩‍👧👨‍👩‍👧', 10, (s) => s.length)).toEqual(['👨‍👩‍👧', '👨‍👩‍👧']);
+  });
+
   it('breaks as before where every character is one UTF-16 unit', () => {
     expect(breakOversizedWord('abcdefghij', 4, (s) => s.length)).toEqual(['abcd', 'efgh', 'ij']);
   });
