@@ -224,6 +224,7 @@ This table is the canonical inventory — a drift test
 | `RELAY_MAX_CONFIG_BYTES` | `[tenancy.limits].max_config_bytes` (ceiling on a workspace's style-profile registry, `PUT /api/v1/style-profiles` — 507; the registry also counts toward `storage_quota_bytes`, so this is only the structural guard against the sidecar being used as unaccounted storage; `0` = no ceiling; default 2 MiB) |
 | `RELAY_MAX_CONCURRENT_BLOB_UPLOADS` | `[tenancy.limits].max_concurrent_blob_uploads` (bounds worst-case upload RAM: permits × max blob bytes) |
 | `RELAY_BLOB_GC_GRACE_SECS` | `[tenancy.limits].blob_gc_grace_secs` (orphaned-blob reclaim delay; default 300, also shields the upload→save window; `0` = reclaim immediately) |
+| `RELAY_BLOB_ORPHAN_SCAN` | `[tenancy.limits].blob_orphan_scan` (startup scan for stranded blob files: none readable, nothing refers to them, no reclaim pending, older than an hour. `log` (default) reports them in the log and on `/metrics`; `reclaim` also releases them through the grace; `off` skips the scan. With object storage it lists only the workspaces whose bookkeeping is on this machine) |
 | `RELAY_BLOB_INGEST_ALLOWED_HOSTS` | `[tenancy.limits].blob_ingest_allowed_hosts` (comma-separated URL-ingest allowlist) |
 | `RELAY_SNAPSHOT_INTERVAL_SECS` | `[sync].snapshot_interval_secs` (Y.Doc → JSON flush cadence; `0` disables the timer) |
 | `RELAY_BINARY_PERSISTENCE` | `[sync].binary_persistence` (binary Y.Doc sidecar on snapshot; default on) |

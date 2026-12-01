@@ -52,7 +52,7 @@ use std::num::NonZeroU32;
 use protocol::*;
 use crate::auth::{AuthError, OidcAuthState, OidcClaims, WorkspaceRole};
 use crate::server::permissions::Principal;
-use crate::config::{StorageConfig, SyncConfig, TenancyConfig, TenancyMode};
+use crate::config::{BlobOrphanScan, StorageConfig, SyncConfig, TenancyConfig, TenancyMode};
 use crate::sync::{
     prose_count_in_binary, suspicious_prose_zeroing, suspicious_zeroing, total_shape_count,
     version_point_due,
@@ -104,6 +104,46 @@ fn build_s3_backend(storage: &StorageConfig) -> Option<Arc<S3Backend>> {
             );
             None
         }
+    }
+}
+
+/// What the startup scan for stranded blob files found (DSK-64): logged, and
+/// read by `/metrics`.
+#[derive(Debug, Clone, Default)]
+struct OrphanScanReport {
+    /// Workspaces whose objects were listed (object-storage mode).
+    workspaces: usize,
+    /// Workspaces whose listing failed; their objects weren't judged.
+    failed_workspaces: usize,
+    stranded_files: usize,
+    stranded_bytes: u64,
+    /// Stranded files released through the grace (`reclaim` mode only).
+    released_files: usize,
+}
+
+/// The youngest a file can be for the stranded-file scan to count it (DSK-64):
+/// an hour, or the grace when that's longer. A presigned upload's bytes land
+/// before its finalize grants them, so a younger file may still be on its way
+/// in.
+const STRANDED_MIN_AGE_SECS: u64 = 3600;
+
+/// The stranded-file scan's cutoff (Unix ms): it counts only files older.
+fn stranded_cutoff_ms(grace_secs: u64) -> u64 {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    now_ms.saturating_sub(grace_secs.max(STRANDED_MIN_AGE_SECS).saturating_mul(1000))
+}
+
+/// A few hashes from `files` for a log line, so an operator can look one up.
+fn sample_hashes(files: &[(String, u64)]) -> String {
+    let shown: Vec<&str> = files.iter().take(3).map(|(h, _)| h.as_str()).collect();
+    let more = files.len().saturating_sub(shown.len());
+    if more > 0 {
+        format!("{} and {} more", shown.join(", "), more)
+    } else {
+        shown.join(", ")
     }
 }
 
@@ -606,6 +646,9 @@ pub struct ServerState {
     /// the observability for docs that grew over the cap mid-session. Read by
     /// `/metrics` as `relay_doc_over_cap_snapshots_total`.
     doc_over_cap_snapshots: AtomicU64,
+    /// What this process's startup scan for stranded blob files found
+    /// (DSK-64); `None` until it finishes. Read by `/metrics`.
+    orphan_scan: std::sync::Mutex<Option<OrphanScanReport>>,
     /// Snapshot of `config.permissions.enforce_private_docs` (JP-370). When
     /// true, the document listing and the WS join are gated by the document's
     /// owner/share set; when false (default) access is workspace-scoped only.
@@ -797,6 +840,7 @@ impl ServerState {
             restores_in_flight: std::sync::Mutex::new(HashSet::new()),
             recent_restores: std::sync::Mutex::new(HashMap::new()),
             doc_over_cap_snapshots: AtomicU64::new(0),
+            orphan_scan: std::sync::Mutex::new(None),
             enforce_private_docs,
             #[cfg(debug_assertions)]
             panic_tenant_trigger,
@@ -1438,6 +1482,142 @@ impl ServerState {
                 "JP-120 startup sweep reclaimed {} unreferenced blob ACL(s)",
                 reclaimed
             );
+        }
+        // DSK-64: the stored blobs a lost reclaim left behind. In object
+        // storage the scan lists R2, so `start` runs it in the background.
+        if self.s3.is_none() {
+            self.scan_stranded_blobs();
+        }
+    }
+
+    /// DSK-64 startup step, filesystem mode, after the sweep: find the stored
+    /// blobs a lost reclaim left behind, report them and, in `reclaim` mode,
+    /// release them through the grace. It reads memory only, so it runs before
+    /// the relay serves.
+    fn scan_stranded_blobs(&self) {
+        let mode = self.tenancy.limits.blob_orphan_scan;
+        if mode == BlobOrphanScan::Off {
+            return;
+        }
+        let stranded = self
+            .blob_store
+            .stranded_blobs(stranded_cutoff_ms(self.blob_store.gc_grace_secs()));
+        let mut report = OrphanScanReport {
+            stranded_files: stranded.len(),
+            stranded_bytes: stranded.iter().map(|(_, size)| size).sum(),
+            ..Default::default()
+        };
+        if !stranded.is_empty() {
+            log::info!(
+                "DSK-64 stranded-file scan: {} blob(s), {} byte(s) nothing holds: {}",
+                report.stranded_files,
+                report.stranded_bytes,
+                sample_hashes(&stranded)
+            );
+        }
+        if mode == BlobOrphanScan::Reclaim {
+            for (hash, _) in &stranded {
+                match self.blob_store.release_stranded_blob(hash) {
+                    Ok(true) => report.released_files += 1,
+                    Ok(false) => {}
+                    Err(e) => log::warn!("DSK-64 stranded-file scan: releasing {} failed: {}", hash, e),
+                }
+            }
+        }
+        self.finish_orphan_scan(mode, report);
+    }
+
+    /// DSK-64 startup step, object-storage mode: list the blob objects of each
+    /// workspace whose bookkeeping this machine holds, find the ones a lost
+    /// delete left behind, report them and, in `reclaim` mode, release them
+    /// through the grace. A workspace with no bookkeeping here is never judged
+    /// (see [`BlobStore::bookkept_workspaces`]). It lists R2, so `start` runs
+    /// it in the background; a workspace whose listing fails is skipped.
+    async fn scan_stranded_objects(&self, s3: Arc<S3Backend>) {
+        let mode = self.tenancy.limits.blob_orphan_scan;
+        if mode == BlobOrphanScan::Off {
+            return;
+        }
+        let cutoff = stranded_cutoff_ms(self.blob_store.gc_grace_secs());
+        let mut report = OrphanScanReport::default();
+        for ws in self.blob_store.bookkept_workspaces() {
+            let listed = match s3.list_objects(&s3.workspace_blob_prefix(&ws)).await {
+                Ok(listed) => listed,
+                Err(e) => {
+                    log::warn!("DSK-64 stranded-file scan: listing {} failed: {}", ws.as_str(), e);
+                    report.failed_workspaces += 1;
+                    continue;
+                }
+            };
+            report.workspaces += 1;
+            let listed: Vec<(String, u64, Option<u64>)> = listed
+                .into_iter()
+                .filter_map(|o| {
+                    s3.hash_of_object_key(&ws, &o.key)
+                        .map(|hash| (hash, o.size, o.last_modified_ms))
+                })
+                .collect();
+            let stranded = self.blob_store.stranded_objects(&ws, &listed, cutoff);
+            if stranded.is_empty() {
+                continue;
+            }
+            let bytes: u64 = stranded.iter().map(|(_, size)| size).sum();
+            log::info!(
+                "DSK-64 stranded-file scan: {} object(s), {} byte(s) nothing holds in {}: {}",
+                stranded.len(),
+                bytes,
+                ws.as_str(),
+                sample_hashes(&stranded)
+            );
+            report.stranded_files += stranded.len();
+            report.stranded_bytes += bytes;
+            if mode == BlobOrphanScan::Reclaim {
+                for (hash, _) in &stranded {
+                    match self.blob_store.release_stranded_object(&ws, hash) {
+                        Ok(true) => report.released_files += 1,
+                        Ok(false) => {}
+                        Err(e) => log::warn!(
+                            "DSK-64 stranded-file scan: releasing {}/{} failed: {}",
+                            ws.as_str(),
+                            hash,
+                            e
+                        ),
+                    }
+                }
+            }
+        }
+        self.finish_orphan_scan(mode, report);
+    }
+
+    /// Log the stranded-file scan's totals and keep them for `/metrics`.
+    fn finish_orphan_scan(&self, mode: BlobOrphanScan, report: OrphanScanReport) {
+        let mut failed = String::new();
+        if report.workspaces > 0 {
+            failed.push_str(&format!("; {} workspace(s) listed", report.workspaces));
+        }
+        if report.failed_workspaces > 0 {
+            failed.push_str(&format!("; {} workspace listing(s) failed", report.failed_workspaces));
+        }
+        if report.stranded_files == 0 {
+            log::info!("DSK-64 stranded-file scan ({}): nothing stranded{}", mode.as_str(), failed);
+        } else if mode == BlobOrphanScan::Reclaim {
+            log::info!(
+                "DSK-64 stranded-file scan (reclaim): {} file(s), {} byte(s) nothing holds; {} released through the grace{}",
+                report.stranded_files,
+                report.stranded_bytes,
+                report.released_files,
+                failed
+            );
+        } else {
+            log::info!(
+                "DSK-64 stranded-file scan (log): {} file(s), {} byte(s) nothing holds; none released (RELAY_BLOB_ORPHAN_SCAN=reclaim releases them through the grace){}",
+                report.stranded_files,
+                report.stranded_bytes,
+                failed
+            );
+        }
+        if let Ok(mut slot) = self.orphan_scan.lock() {
+            *slot = Some(report);
         }
     }
 
@@ -2566,6 +2746,15 @@ impl WebSocketServer {
 
         *self.state.write().await = Some(server_state.clone());
 
+        // DSK-64: in object storage the stranded-file scan lists R2, so it runs
+        // in the background rather than holding up start-up.
+        if let Some(s3) = server_state.s3.clone() {
+            if server_state.tenancy.limits.blob_orphan_scan != BlobOrphanScan::Off {
+                let scan_state = server_state.clone();
+                tokio::spawn(async move { scan_state.scan_stranded_objects(s3).await });
+            }
+        }
+
         // JP-36: spawn the snapshot sweeper that periodically flattens dirty
         // Y.Docs back to their JSON snapshots. `0` disables the timer (eviction
         // + shutdown flushes still run). Aborted on `stop()` after a final flush.
@@ -2989,6 +3178,38 @@ async fn metrics_handler(State(state): State<Arc<ServerState>>) -> impl IntoResp
         "# HELP relay_unowned_documents Documents with no recorded owner, reachable via the legacy access carve-out.\n\
          # TYPE relay_unowned_documents gauge\n\
          relay_unowned_documents {unowned_docs}\n"
+    ));
+
+    // DSK-64: the reclaims the orphan grace is holding back, and what the
+    // startup scan for stranded blob files found (zeros until it finishes).
+    let pending_reclaims = state.blob_store.pending_reclaim_count();
+    let scan_mode = state.tenancy.limits.blob_orphan_scan.as_str();
+    let scan = state.orphan_scan.lock().ok().and_then(|s| s.clone());
+    let scan_completed = u8::from(scan.is_some());
+    let scan = scan.unwrap_or_default();
+    body.push_str(&format!(
+        "# HELP relay_blob_pending_reclaims Blob reclaims the orphan grace is holding back.\n\
+         # TYPE relay_blob_pending_reclaims gauge\n\
+         relay_blob_pending_reclaims {pending_reclaims}\n\
+         # HELP relay_blob_orphan_scan_completed Whether this process's startup scan for stranded blob files has finished, by mode.\n\
+         # TYPE relay_blob_orphan_scan_completed gauge\n\
+         relay_blob_orphan_scan_completed{{mode=\"{scan_mode}\"}} {scan_completed}\n\
+         # HELP relay_blob_orphan_scan_stranded_files Blob files the startup scan found that no workspace can read and nothing refers to.\n\
+         # TYPE relay_blob_orphan_scan_stranded_files gauge\n\
+         relay_blob_orphan_scan_stranded_files {stranded_files}\n\
+         # HELP relay_blob_orphan_scan_stranded_bytes Bytes in the stranded blob files the startup scan found.\n\
+         # TYPE relay_blob_orphan_scan_stranded_bytes gauge\n\
+         relay_blob_orphan_scan_stranded_bytes {stranded_bytes}\n\
+         # HELP relay_blob_orphan_scan_released_files Stranded blob files the startup scan released through the grace (reclaim mode).\n\
+         # TYPE relay_blob_orphan_scan_released_files gauge\n\
+         relay_blob_orphan_scan_released_files {released_files}\n\
+         # HELP relay_blob_orphan_scan_failed_workspaces Workspaces whose object listing failed during the startup scan.\n\
+         # TYPE relay_blob_orphan_scan_failed_workspaces gauge\n\
+         relay_blob_orphan_scan_failed_workspaces {failed_workspaces}\n",
+        stranded_files = scan.stranded_files,
+        stranded_bytes = scan.stranded_bytes,
+        released_files = scan.released_files,
+        failed_workspaces = scan.failed_workspaces,
     ));
 
     // Surge-visibility signals (JP-404). Resident hydrated Y.Docs are the
