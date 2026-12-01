@@ -122,6 +122,35 @@ pub struct WorkspaceBlobLedger {
     /// reads as none; an older relay ignores the field.
     #[serde(default)]
     pub published_refs: Vec<DocRefRow>,
+    /// The workspace's objects whose delete the orphan grace is holding back
+    /// (DSK-64), so a recycled machine still deletes them. Absent in a ledger
+    /// written before DSK-64, which reads as none; an older relay ignores it.
+    #[serde(default)]
+    pub pending_deletes: Vec<String>,
+}
+
+/// The reclaims the orphan grace is holding back (JP-127), saved so a restart
+/// doesn't forget them (DSK-64). On disk in `blob_pending_reclaims.json`. It
+/// saves which reclaims are pending, not since when: a restored one waits a
+/// full grace from the restart, because the grace is there so a client can
+/// correct a dropped reference, and none could while the relay was down.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingReclaims {
+    /// Shared bytes (filesystem mode) that no workspace holds an ACL for.
+    #[serde(default)]
+    hashes: Vec<String>,
+    /// Workspace objects (object-storage mode) whose ACL is gone.
+    #[serde(default)]
+    objects: Vec<PendingObject>,
+}
+
+/// One workspace object in [`PendingReclaims`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingObject {
+    workspace: WorkspaceId,
+    hash: String,
 }
 
 /// One blob's index metadata as carried in a [`WorkspaceBlobLedger`] — enough to
@@ -217,6 +246,8 @@ pub struct BlobStore {
     /// the bytes are reclaimed only once aged past the grace, so a transient
     /// reference-drop (e.g. a bad reconnect save) followed by a correction
     /// loses nothing. A re-grant removes the entry (cancels the reclaim).
+    /// Saved to `blob_pending_reclaims.json` with `orphaned_objects_at`
+    /// (DSK-64), so a restart keeps it.
     orphaned_at: RwLock<HashMap<String, Instant>>,
     /// Grace (seconds) before reclaiming an orphaned blob's bytes. `0` =
     /// immediate (default; preserves self-host behavior).
@@ -232,7 +263,8 @@ pub struct BlobStore {
     /// JP-127 grace deferral for per-workspace objects (s3 mode): when a
     /// `(workspace, hash)` ACL is released and `gc_grace_secs > 0`, the object
     /// delete is deferred and recorded here, mirroring `orphaned_at` but keyed
-    /// per workspace since each workspace owns a distinct object.
+    /// per workspace since each workspace owns a distinct object. Saved with
+    /// `orphaned_at`, and carried in the workspace's R2 ledger (DSK-64).
     orphaned_objects_at: RwLock<HashMap<(WorkspaceId, String), Instant>>,
     /// Opaque per-`(workspace, hash)` provenance tags (caller-supplied source
     /// labels), recorded at ingest for audit + cleanup. Additive; advisory
@@ -287,6 +319,7 @@ impl BlobStore {
         store.load_version_refs();
         store.load_published_refs();
         store.load_provenance();
+        store.load_pending_reclaims();
 
         store
     }
@@ -312,6 +345,11 @@ impl BlobStore {
     }
 
     /// Path to the published-copy reference sidecar (DSK-296).
+    /// The reclaims the orphan grace is holding back (DSK-64).
+    fn pending_reclaims_path(&self) -> PathBuf {
+        self.meta_dir.join("blob_pending_reclaims.json")
+    }
+
     fn published_refs_path(&self) -> PathBuf {
         self.meta_dir.join("blob_published_refs.json")
     }
@@ -643,6 +681,211 @@ impl BlobStore {
         Ok(())
     }
 
+    /// Restore the reclaims that were pending when the relay stopped (DSK-64).
+    /// Each waits a full grace from now (see [`PendingReclaims`]), and its
+    /// reclaim still re-checks that no ACL has come back, as every reclaim does.
+    fn load_pending_reclaims(&self) {
+        let Ok(data) = std::fs::read_to_string(self.pending_reclaims_path()) else {
+            return;
+        };
+        let Ok(saved) = serde_json::from_str::<PendingReclaims>(&data) else {
+            log::warn!("blob_pending_reclaims.json unreadable; the startup scan finds what it held");
+            return;
+        };
+        let now = Instant::now();
+        if let Ok(mut pending) = self.orphaned_at.write() {
+            for hash in &saved.hashes {
+                pending.entry(hash.clone()).or_insert(now);
+            }
+        }
+        if let Ok(mut pending) = self.orphaned_objects_at.write() {
+            for o in &saved.objects {
+                pending.entry((o.workspace.clone(), o.hash.clone())).or_insert(now);
+            }
+        }
+        let restored = saved.hashes.len() + saved.objects.len();
+        if restored > 0 {
+            log::info!(
+                "Restored {} pending blob reclaim(s); each waits a full grace from now",
+                restored
+            );
+        }
+    }
+
+    /// Persist the pending reclaims (DSK-64). Best-effort, like the reclaim it
+    /// records: a failed write is logged, and the startup scan finds whatever a
+    /// lost record leaves behind.
+    fn save_pending_reclaims(&self) {
+        let snapshot = {
+            let (Ok(hashes), Ok(objects)) = (self.orphaned_at.read(), self.orphaned_objects_at.read())
+            else {
+                return;
+            };
+            PendingReclaims {
+                hashes: hashes.keys().cloned().collect(),
+                objects: objects
+                    .keys()
+                    .map(|(workspace, hash)| PendingObject {
+                        workspace: workspace.clone(),
+                        hash: hash.clone(),
+                    })
+                    .collect(),
+            }
+        };
+        let written = serde_json::to_string(&snapshot)
+            .map_err(|e| e.to_string())
+            .and_then(|json| {
+                std::fs::write(self.pending_reclaims_path(), json).map_err(|e| e.to_string())
+            });
+        if let Err(e) = written {
+            log::warn!("blob pending-reclaims save failed: {}", e);
+        }
+    }
+
+    /// How many reclaims the orphan grace is holding back (DSK-64).
+    pub fn pending_reclaim_count(&self) -> usize {
+        self.orphaned_at.read().map(|o| o.len()).unwrap_or(0)
+            + self.orphaned_objects_at.read().map(|o| o.len()).unwrap_or(0)
+    }
+
+    // ---- DSK-64: files a lost reclaim left behind ----
+    //
+    // A blob file is stranded when no workspace can read it, nothing refers to
+    // it and no reclaim is pending for it: its reclaim was lost at a restart
+    // (pending reclaims weren't saved before DSK-64) or its delete failed. The
+    // startup scan finds them; these are its checks. Each errs towards
+    // keeping: a lock it can't read counts as holding the file.
+
+    /// Whether anything keeps `hash`, in `ws`, or in any workspace when `ws` is
+    /// `None` (filesystem bytes are shared): a document that refers to it
+    /// (JP-120); a kept version, since restoring it must bring the image or
+    /// file back (DSK-271); or a published copy that lists it, since the copy
+    /// reads the workspace's own blob, not a copy (DSK-296). The one definition
+    /// of what holds a blob: release ([`Self::release_acl_if_unreferenced`])
+    /// and the stranded-file scan both ask it, so a new holder joins here.
+    fn is_referenced(&self, ws: Option<&WorkspaceId>, hash: &str) -> bool {
+        let in_scope = |w: &WorkspaceId| ws.map_or(true, |ws| w == ws);
+        // A poisoned lock keeps the blob, and says so: cleanup has stopped.
+        let unreadable = |which: &str| {
+            log::warn!("blob {} unreadable (poisoned lock); keeping {}", which, hash);
+            true
+        };
+        let by_doc = self
+            .doc_refs
+            .read()
+            .map(|r| r.iter().any(|((w, _), hs)| in_scope(w) && hs.contains(hash)))
+            .unwrap_or_else(|_| unreadable("doc-refs"));
+        let by_version = || {
+            self.version_refs
+                .read()
+                .map(|r| {
+                    r.iter()
+                        .any(|((w, _), points)| in_scope(w) && points.values().any(|hs| hs.contains(hash)))
+                })
+                .unwrap_or_else(|_| unreadable("version-refs"))
+        };
+        let by_copy = || {
+            self.published_refs
+                .read()
+                .map(|r| r.iter().any(|((w, _), hs)| in_scope(w) && hs.contains(hash)))
+                .unwrap_or_else(|_| unreadable("published-refs"))
+        };
+        by_doc || by_version() || by_copy()
+    }
+
+    /// Filesystem mode: whether the stored blob `hash` is stranded.
+    fn is_stranded_blob(&self, hash: &str) -> bool {
+        let granted = self
+            .acls
+            .read()
+            .map(|a| a.iter().any(|(_, h)| h == hash))
+            .unwrap_or(true);
+        let pending = self.orphaned_at.read().map(|o| o.contains_key(hash)).unwrap_or(true);
+        !granted && !pending && !self.is_referenced(None, hash)
+    }
+
+    /// Object-storage mode: whether `ws`'s object of `hash` is stranded.
+    fn is_stranded_object(&self, ws: &WorkspaceId, hash: &str) -> bool {
+        let key = (ws.clone(), hash.to_string());
+        let granted = self.acls.read().map(|a| a.contains(&key)).unwrap_or(true);
+        let pending = self
+            .orphaned_objects_at
+            .read()
+            .map(|o| o.contains_key(&key))
+            .unwrap_or(true);
+        !granted && !pending && !self.is_referenced(Some(ws), hash)
+    }
+
+    /// Filesystem mode: the stored blobs that are stranded and were recorded
+    /// before `older_than_ms` (Unix ms), as `(hash, size)`.
+    pub fn stranded_blobs(&self, older_than_ms: u64) -> Vec<(String, u64)> {
+        let recorded: Vec<(String, u64, u64)> = match self.index.read() {
+            Ok(index) => index.values().map(|m| (m.hash.clone(), m.size, m.created_at)).collect(),
+            Err(_) => return Vec::new(),
+        };
+        recorded
+            .into_iter()
+            .filter(|(hash, _, created)| *created < older_than_ms && self.is_stranded_blob(hash))
+            .map(|(hash, size, _)| (hash, size))
+            .collect()
+    }
+
+    /// Object-storage mode: of the objects listed under `ws`'s prefix, as
+    /// `(hash, size, last-modified ms)`, those that are stranded and were last
+    /// modified before `older_than_ms`, as `(hash, size)`. An object whose age
+    /// is unknown is never counted.
+    pub fn stranded_objects(
+        &self,
+        ws: &WorkspaceId,
+        listed: &[(String, u64, Option<u64>)],
+        older_than_ms: u64,
+    ) -> Vec<(String, u64)> {
+        listed
+            .iter()
+            .filter(|(hash, _, modified)| {
+                modified.is_some_and(|m| m < older_than_ms) && self.is_stranded_object(ws, hash)
+            })
+            .map(|(hash, size, _)| (hash.clone(), *size))
+            .collect()
+    }
+
+    /// Release a stranded blob the way cleanup releases an orphan: through the
+    /// grace when one is set. Checks again first, since the scan's findings
+    /// can be stale by now; `true` if it was released.
+    pub fn release_stranded_blob(&self, hash: &str) -> Result<bool, String> {
+        if !self.is_stranded_blob(hash) {
+            return Ok(false);
+        }
+        self.gc_blob_if_orphaned(hash)?;
+        Ok(true)
+    }
+
+    /// [`Self::release_stranded_blob`] for a workspace's object.
+    pub fn release_stranded_object(&self, ws: &WorkspaceId, hash: &str) -> Result<bool, String> {
+        if !self.is_stranded_object(ws, hash) {
+            return Ok(false);
+        }
+        self.gc_workspace_object(ws, hash)?;
+        Ok(true)
+    }
+
+    /// The workspaces whose bookkeeping this store holds (see
+    /// [`Self::has_workspace_bookkeeping`]), the only ones whose objects the
+    /// scan may judge: in a workspace with nothing loaded, every object would
+    /// look stranded.
+    pub fn bookkept_workspaces(&self) -> Vec<WorkspaceId> {
+        let mut found: HashSet<WorkspaceId> = HashSet::new();
+        if let Ok(acls) = self.acls.read() {
+            found.extend(acls.iter().map(|(w, _)| w.clone()));
+        }
+        if let Ok(refs) = self.doc_refs.read() {
+            found.extend(refs.keys().map(|(w, _)| w.clone()));
+        }
+        let mut out: Vec<WorkspaceId> = found.into_iter().collect();
+        out.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        out
+    }
+
     /// Record the blobs a document's published copy lists (DSK-296), at
     /// publish and when a restore carries the copy to a new document. Each one
     /// is held as a document's reference is: its ACL stays, and it stays
@@ -709,6 +952,7 @@ impl BlobStore {
             }
         }
         self.save_acls()?;
+        self.save_pending_reclaims();
         self.mark_ledger_dirty(ws);
         for h in &pending {
             log::info!("published copy holds {}/{}: its pending delete is cancelled", ws.as_str(), h);
@@ -1012,8 +1256,13 @@ impl BlobStore {
             acl_changed = acls.insert((ws.clone(), actual_hash.clone()));
         }
         // JP-127: the blob is referenced again — cancel any pending deferred GC.
-        if let Ok(mut orphaned) = self.orphaned_at.write() {
-            orphaned.remove(&actual_hash);
+        let cancelled = self
+            .orphaned_at
+            .write()
+            .map(|mut orphaned| orphaned.remove(&actual_hash).is_some())
+            .unwrap_or(false);
+        if cancelled {
+            self.save_pending_reclaims();
         }
 
         if metadata_changed {
@@ -1086,11 +1335,22 @@ impl BlobStore {
         // Cancel any deferred GC — both the shared-byte (hash) and the
         // per-workspace ((ws, hash)) deferral — now that the blob is referenced
         // again.
-        if let Ok(mut orphaned) = self.orphaned_at.write() {
-            orphaned.remove(hash);
+        let cancelled_bytes = self
+            .orphaned_at
+            .write()
+            .map(|mut orphaned| orphaned.remove(hash).is_some())
+            .unwrap_or(false);
+        let cancelled_object = self
+            .orphaned_objects_at
+            .write()
+            .map(|mut orphaned| orphaned.remove(&(ws.clone(), hash.to_string())).is_some())
+            .unwrap_or(false);
+        if cancelled_bytes || cancelled_object {
+            self.save_pending_reclaims();
         }
-        if let Ok(mut orphaned) = self.orphaned_objects_at.write() {
-            orphaned.remove(&(ws.clone(), hash.to_string()));
+        if cancelled_object {
+            // The ledger carries pending deletes (DSK-64).
+            self.mark_ledger_dirty(ws);
         }
 
         if metadata_changed {
@@ -1406,24 +1666,7 @@ impl BlobStore {
                 return Ok(false);
             }
         }
-        let still_referenced = {
-            let refs = self.doc_refs.read().map_err(|e| e.to_string())?;
-            refs.iter()
-                .any(|((w, _doc), hs)| w == ws && hs.contains(hash))
-        } || {
-            // A kept version that refers to it keeps it too (DSK-271):
-            // restoring the version must bring the image or file back.
-            let versions = self.version_refs.read().map_err(|e| e.to_string())?;
-            versions
-                .iter()
-                .any(|((w, _doc), points)| w == ws && points.values().any(|hs| hs.contains(hash)))
-        } || {
-            // So does a published copy that lists it (DSK-296): the copy
-            // reads this workspace's own blob, not a copy of it.
-            let published = self.published_refs.read().map_err(|e| e.to_string())?;
-            published.iter().any(|((w, _doc), hs)| w == ws && hs.contains(hash))
-        };
-        if still_referenced {
+        if self.is_referenced(Some(ws), hash) {
             return Ok(false);
         }
         let removed = {
@@ -1532,10 +1775,21 @@ impl BlobStore {
             self.drop_index_if_no_acl(hash)?;
             log::info!("GC'd workspace object {}/{}", ws.as_str(), hash);
         } else {
-            if let Ok(mut orphaned) = self.orphaned_objects_at.write() {
-                orphaned
-                    .entry((ws.clone(), hash.to_string()))
-                    .or_insert_with(Instant::now);
+            let deferred = self
+                .orphaned_objects_at
+                .write()
+                .map(|mut orphaned| {
+                    let key = (ws.clone(), hash.to_string());
+                    let new = !orphaned.contains_key(&key);
+                    orphaned.entry(key).or_insert_with(Instant::now);
+                    new
+                })
+                .unwrap_or(false);
+            if deferred {
+                // Saved, and carried in the ledger, so a restart or a
+                // recycled machine still deletes it (DSK-64).
+                self.save_pending_reclaims();
+                self.mark_ledger_dirty(ws);
             }
             log::info!(
                 "workspace object {}/{} orphaned; deferring delete by {}s",
@@ -1566,6 +1820,8 @@ impl BlobStore {
             Err(_) => return 0,
         };
         let mut reclaimed = 0usize;
+        // Whether a pending reclaim was settled, so the record is saved once.
+        let mut settled = !expired.is_empty();
         for hash in expired {
             // Re-check under the live ACL set — a re-grant may have rescued it.
             let still_orphaned = match self.acls.read() {
@@ -1591,6 +1847,7 @@ impl BlobStore {
             Err(_) => Vec::new(),
         };
         for (ws, hash) in expired_objs {
+            settled = true;
             // A re-grant of this exact (workspace, hash) rescues its object.
             let still_orphaned = match self.acls.read() {
                 Ok(acls) => !acls.contains(&(ws.clone(), hash.clone())),
@@ -1609,6 +1866,11 @@ impl BlobStore {
             if let Ok(mut o) = self.orphaned_objects_at.write() {
                 o.remove(&(ws.clone(), hash));
             }
+            // The ledger no longer carries it as pending (DSK-64).
+            self.mark_ledger_dirty(&ws);
+        }
+        if settled {
+            self.save_pending_reclaims();
         }
         reclaimed
     }
@@ -1633,8 +1895,18 @@ impl BlobStore {
             self.delete_blob(hash)?;
             log::info!("GC'd orphaned blob {}", hash);
         } else {
-            if let Ok(mut orphaned) = self.orphaned_at.write() {
-                orphaned.entry(hash.to_string()).or_insert_with(Instant::now);
+            let deferred = self
+                .orphaned_at
+                .write()
+                .map(|mut orphaned| {
+                    let new = !orphaned.contains_key(hash);
+                    orphaned.entry(hash.to_string()).or_insert_with(Instant::now);
+                    new
+                })
+                .unwrap_or(false);
+            if deferred {
+                // Saved, so a restart still reclaims it (DSK-64).
+                self.save_pending_reclaims();
             }
             log::info!("blob {} orphaned; deferring GC by {}s", hash, grace);
         }
@@ -1700,11 +1972,22 @@ impl BlobStore {
                     .collect()
             })
             .unwrap_or_default();
+        let pending_deletes: Vec<String> = self
+            .orphaned_objects_at
+            .read()
+            .map(|o| o.keys().filter(|(w, _)| w == ws).map(|(_, h)| h.clone()).collect())
+            .unwrap_or_default();
         let blobs: Vec<LedgerBlob> = {
             let index = match self.index.read() {
                 Ok(g) => g,
                 Err(_) => {
-                    return WorkspaceBlobLedger { acls, doc_refs, blobs: Vec::new(), published_refs }
+                    return WorkspaceBlobLedger {
+                        acls,
+                        doc_refs,
+                        blobs: Vec::new(),
+                        published_refs,
+                        pending_deletes,
+                    }
                 }
             };
             acls.iter()
@@ -1719,15 +2002,18 @@ impl BlobStore {
                 })
                 .collect()
         };
-        WorkspaceBlobLedger { acls, doc_refs, blobs, published_refs }
+        WorkspaceBlobLedger { acls, doc_refs, blobs, published_refs, pending_deletes }
     }
 
     /// Merge a restored [`WorkspaceBlobLedger`] into the live maps and persist
     /// the on-volume sidecars (JP-232 cold recovery). **Additive** — never
     /// removes another workspace's state, and never overwrites an existing index
-    /// entry (a live blob's metadata wins over the ledger's). The orphan-grace
-    /// maps are intentionally untouched: recovery starts with no pending
-    /// deferrals. Does **not** signal a ledger re-write (we just loaded it).
+    /// entry (a live blob's metadata wins over the ledger's). The ledger's
+    /// pending deletes (DSK-64) are pending again, each a full grace from now,
+    /// except one the same ledger also grants: a ledger is read from live state
+    /// a map at a time, so it can catch a release between the two, and a
+    /// granted object is never deleted. Does **not** signal a ledger re-write
+    /// (we just loaded it).
     pub fn install_ledger(&self, ws: &WorkspaceId, ledger: WorkspaceBlobLedger) -> Result<(), String> {
         {
             let mut index = self.index.write().map_err(|e| e.to_string())?;
@@ -1765,16 +2051,30 @@ impl BlobStore {
                 );
             }
         }
+        let pending: Vec<&String> = {
+            let granted: HashSet<&String> = ledger.acls.iter().collect();
+            ledger.pending_deletes.iter().filter(|h| !granted.contains(h)).collect()
+        };
+        if !pending.is_empty() {
+            let now = Instant::now();
+            if let Ok(mut orphaned) = self.orphaned_objects_at.write() {
+                for hash in &pending {
+                    orphaned.entry((ws.clone(), (*hash).clone())).or_insert(now);
+                }
+            }
+            self.save_pending_reclaims();
+        }
         self.save_index()?;
         self.save_acls()?;
         self.save_doc_refs()?;
         self.save_published_refs()?;
         log::info!(
-            "JP-232 restored blob ledger for {}: {} acl(s), {} doc-ref row(s), {} published copy row(s)",
+            "JP-232 restored blob ledger for {}: {} acl(s), {} doc-ref row(s), {} published copy row(s), {} pending delete(s)",
             ws.as_str(),
             ledger.acls.len(),
             ledger.doc_refs.len(),
-            ledger.published_refs.len()
+            ledger.published_refs.len(),
+            pending.len()
         );
         Ok(())
     }
@@ -3048,5 +3348,356 @@ mod tests {
         assert_eq!(store.get_metadata(&ws, &h1).unwrap().mime_type, "image/png");
         // Release-free: the freshly-seeded refs keep both blobs through a sweep.
         assert_eq!(store.sweep_unreferenced(), 0);
+    }
+
+    // ---- DSK-64: pending reclaims are saved ----
+
+    /// Backdate every pending reclaim past a 1 s grace. (A CI machine may have
+    /// been up for less than a long grace, so tests keep it short.)
+    fn age_pending(store: &BlobStore) {
+        let past = Instant::now()
+            .checked_sub(std::time::Duration::from_secs(2))
+            .expect("the clock reaches back 2 s");
+        for t in store.orphaned_at.write().unwrap().values_mut() {
+            *t = past;
+        }
+        for t in store.orphaned_objects_at.write().unwrap().values_mut() {
+            *t = past;
+        }
+    }
+
+    /// A filesystem store with a 1 s grace, holding one released blob whose
+    /// reclaim is pending. Returns its hash.
+    fn store_with_a_pending_reclaim(dir: &std::path::Path) -> (BlobStore, String) {
+        let store = BlobStore::new(dir.to_path_buf());
+        store.set_gc_grace_secs(1);
+        let ws = WorkspaceId::single_tenant();
+        let data = b"pending reclaim";
+        let hash = BlobStore::compute_hash(data);
+        store.save_blob(&ws, &hash, data, "image/png", "u").unwrap();
+        store.sync_doc_refs(&ws, "doc", refs(&[&hash])).unwrap();
+        age_past_grace(&store, &hash, 1);
+        store.sync_doc_refs(&ws, "doc", HashSet::new()).unwrap();
+        assert_eq!(store.pending_reclaim_count(), 1, "its reclaim waits out the grace");
+        (store, hash)
+    }
+
+    #[test]
+    fn a_pending_reclaim_is_restored_and_waits_a_full_grace() {
+        let dir = tempdir().unwrap();
+        let (store, hash) = store_with_a_pending_reclaim(dir.path());
+        age_pending(&store);
+        drop(store);
+
+        let store = BlobStore::new(dir.path().to_path_buf());
+        store.set_gc_grace_secs(1);
+        assert_eq!(store.pending_reclaim_count(), 1, "restored");
+        assert_eq!(store.reclaim_expired_orphans(), 0, "a restored reclaim waits a full grace");
+        assert_eq!(store.get_blob_count(), 1);
+        age_pending(&store);
+        assert_eq!(store.reclaim_expired_orphans(), 1);
+        assert!(store.get_metadata_unchecked(&hash).is_none(), "reclaimed");
+
+        let store = BlobStore::new(dir.path().to_path_buf());
+        assert_eq!(store.pending_reclaim_count(), 0, "a reclaim that happened is no longer saved");
+    }
+
+    #[test]
+    fn a_regrant_cancels_a_saved_reclaim() {
+        let dir = tempdir().unwrap();
+        let (store, hash) = store_with_a_pending_reclaim(dir.path());
+        store
+            .save_blob(&WorkspaceId::single_tenant(), &hash, b"pending reclaim", "image/png", "u")
+            .unwrap();
+        drop(store);
+
+        let store = BlobStore::new(dir.path().to_path_buf());
+        assert_eq!(store.pending_reclaim_count(), 0, "the cancelled reclaim isn't restored");
+    }
+
+    #[test]
+    fn a_restored_reclaim_still_yields_to_a_grant() {
+        let dir = tempdir().unwrap();
+        let (store, hash) = store_with_a_pending_reclaim(dir.path());
+        // Granted again behind the reclaim's back: the ACL sidecar alone.
+        store.acls.write().unwrap().insert((WorkspaceId::single_tenant(), hash.clone()));
+        store.save_acls().unwrap();
+        drop(store);
+
+        let store = BlobStore::new(dir.path().to_path_buf());
+        store.set_gc_grace_secs(1);
+        age_pending(&store);
+        assert_eq!(store.reclaim_expired_orphans(), 0, "the reclaim re-checks the ACL");
+        assert!(store.exists(&WorkspaceId::single_tenant(), &hash));
+    }
+
+    /// An object-mode store with a 1 s grace, holding one released workspace
+    /// object whose delete is pending. Returns its workspace and hash.
+    fn s3_store_with_a_pending_delete(dir: &std::path::Path) -> (BlobStore, DeleteRx, WorkspaceId, String) {
+        let (store, rx) = s3_mode_store(dir);
+        store.set_gc_grace_secs(1);
+        let ws = WorkspaceId::from_configured("alpha").unwrap();
+        let hash = "d".repeat(64);
+        store.record_finalized_blob(&ws, &hash, 10, "image/png", "u").unwrap();
+        store.sync_doc_refs(&ws, "doc", refs(&[&hash])).unwrap();
+        age_past_grace(&store, &hash, 1);
+        store.sync_doc_refs(&ws, "doc", HashSet::new()).unwrap();
+        assert_eq!(store.pending_reclaim_count(), 1, "its delete waits out the grace");
+        (store, rx, ws, hash)
+    }
+
+    #[test]
+    fn s3_a_pending_delete_is_restored_and_waits_a_full_grace() {
+        let dir = tempdir().unwrap();
+        let (store, _rx, ws, hash) = s3_store_with_a_pending_delete(dir.path());
+        drop(store);
+
+        let (store, mut rx) = s3_mode_store(dir.path());
+        store.set_gc_grace_secs(1);
+        assert_eq!(store.reclaim_expired_orphans(), 0, "a restored delete waits a full grace");
+        assert!(drain(&mut rx).is_empty());
+        age_pending(&store);
+        assert_eq!(store.reclaim_expired_orphans(), 1);
+        assert_eq!(drain(&mut rx), vec![(ws, hash)], "the delete pending at the restart happens");
+    }
+
+    #[test]
+    fn s3_a_refinalize_cancels_a_saved_delete() {
+        let dir = tempdir().unwrap();
+        let (store, _rx, ws, hash) = s3_store_with_a_pending_delete(dir.path());
+        store.record_finalized_blob(&ws, &hash, 10, "image/png", "u").unwrap();
+        drop(store);
+
+        let (store, _rx) = s3_mode_store(dir.path());
+        assert_eq!(store.pending_reclaim_count(), 0, "the cancelled delete isn't restored");
+    }
+
+    #[test]
+    fn the_ledger_carries_pending_deletes_and_reads_one_from_before_them() {
+        let dir = tempdir().unwrap();
+        let (store, _rx, ws, hash) = s3_store_with_a_pending_delete(dir.path());
+        let ledger = store.ledger_for_workspace(&ws);
+        assert_eq!(ledger.pending_deletes, vec![hash.clone()]);
+        assert!(
+            store.ledger_for_workspace(&WorkspaceId::from_configured("beta").unwrap()).pending_deletes.is_empty(),
+            "only the workspace's own"
+        );
+        let json = serde_json::to_value(&ledger).unwrap();
+        assert_eq!(json["pendingDeletes"], serde_json::json!([hash]));
+
+        // A recycled machine restores the delete, a full grace from now.
+        let fresh = tempdir().unwrap();
+        let (restored, mut rx) = s3_mode_store(fresh.path());
+        restored.set_gc_grace_secs(1);
+        restored.install_ledger(&ws, serde_json::from_value(json.clone()).unwrap()).unwrap();
+        assert_eq!(restored.reclaim_expired_orphans(), 0);
+        age_pending(&restored);
+        assert_eq!(restored.reclaim_expired_orphans(), 1);
+        assert_eq!(drain(&mut rx), vec![(ws.clone(), hash.clone())]);
+
+        // One the same ledger also grants was released mid-read: never deleted.
+        let mut torn = json.clone();
+        torn["acls"] = serde_json::json!([hash]);
+        let fresh = tempdir().unwrap();
+        let (restored, _rx) = s3_mode_store(fresh.path());
+        restored.install_ledger(&ws, serde_json::from_value(torn).unwrap()).unwrap();
+        assert_eq!(restored.pending_reclaim_count(), 0);
+
+        // A ledger from before DSK-64 has none.
+        let mut older = json;
+        older.as_object_mut().unwrap().remove("pendingDeletes");
+        let older: WorkspaceBlobLedger = serde_json::from_value(older).unwrap();
+        assert!(older.pending_deletes.is_empty());
+    }
+
+    // ---- DSK-64: the scan for stranded files ----
+
+    /// Two hours, in ms: older than the scan's cutoff.
+    const OLD_MS: u64 = 2 * 3600 * 1000;
+
+    fn now_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    }
+
+    /// The scan's cutoff: an hour ago.
+    fn cutoff() -> u64 {
+        now_ms() - 3600 * 1000
+    }
+
+    /// Store `data` in `ws`, then lose its ACL behind cleanup's back, as a
+    /// reclaim lost at a restart did, recorded `age_ms` ago. Returns its hash.
+    fn stranded_blob(store: &BlobStore, ws: &WorkspaceId, data: &[u8], age_ms: u64) -> String {
+        let hash = BlobStore::compute_hash(data);
+        store.save_blob(ws, &hash, data, "image/png", "u").unwrap();
+        store.acls.write().unwrap().remove(&(ws.clone(), hash.clone()));
+        store.index.write().unwrap().get_mut(&hash).unwrap().created_at -= age_ms;
+        hash
+    }
+
+    #[test]
+    fn the_scan_counts_a_stored_blob_only_when_nothing_holds_it() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let other = WorkspaceId::from_configured("other").unwrap();
+
+        let granted = BlobStore::compute_hash(b"granted");
+        store.save_blob(&ws, &granted, b"granted", "image/png", "u").unwrap();
+        store.index.write().unwrap().get_mut(&granted).unwrap().created_at -= OLD_MS;
+        let stranded = stranded_blob(&store, &ws, b"stranded", OLD_MS);
+        let _fresh = stranded_blob(&store, &ws, b"fresh", 0);
+        let in_a_doc = stranded_blob(&store, &ws, b"in a doc", OLD_MS);
+        store.seed_doc_refs(&ws, "doc", refs(&[&in_a_doc])).unwrap();
+        // Filesystem bytes are shared: any workspace's reference holds them.
+        let in_another_ws = stranded_blob(&store, &ws, b"in another workspace", OLD_MS);
+        store.seed_doc_refs(&other, "doc", refs(&[&in_another_ws])).unwrap();
+        let in_a_version = stranded_blob(&store, &ws, b"in a version", OLD_MS);
+        store
+            .version_refs
+            .write()
+            .unwrap()
+            .insert((ws.clone(), "doc".into()), HashMap::from([("v1".to_string(), refs(&[&in_a_version]))]));
+        let in_a_copy = stranded_blob(&store, &ws, b"in a published copy", OLD_MS);
+        store.published_refs.write().unwrap().insert((ws.clone(), "doc".into()), refs(&[&in_a_copy]));
+        let pending = stranded_blob(&store, &ws, b"pending", OLD_MS);
+        store.orphaned_at.write().unwrap().insert(pending, Instant::now());
+
+        assert_eq!(store.stranded_blobs(cutoff()), vec![(stranded, 8)]);
+    }
+
+    #[test]
+    fn the_scan_releases_a_stranded_blob_through_the_grace() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        store.set_gc_grace_secs(1);
+        let ws = WorkspaceId::single_tenant();
+        let hash = stranded_blob(&store, &ws, b"stranded", OLD_MS);
+        assert!(store.release_stranded_blob(&hash).unwrap());
+        assert!(store.get_metadata_unchecked(&hash).is_some(), "kept through the grace");
+        assert!(!store.release_stranded_blob(&hash).unwrap(), "pending now, so not stranded");
+        age_pending(&store);
+        assert_eq!(store.reclaim_expired_orphans(), 1);
+        assert!(store.get_metadata_unchecked(&hash).is_none(), "reclaimed");
+
+        // A blob granted since the scan looked is left alone.
+        let granted = BlobStore::compute_hash(b"granted");
+        store.save_blob(&ws, &granted, b"granted", "image/png", "u").unwrap();
+        assert!(!store.release_stranded_blob(&granted).unwrap());
+
+        // With no grace configured, released at once, as cleanup would.
+        store.set_gc_grace_secs(0);
+        let at_once = stranded_blob(&store, &ws, b"no grace", OLD_MS);
+        assert!(store.release_stranded_blob(&at_once).unwrap());
+        assert!(store.get_metadata_unchecked(&at_once).is_none());
+    }
+
+    #[test]
+    fn s3_the_scan_judges_a_workspaces_objects_by_that_workspace_alone() {
+        let dir = tempdir().unwrap();
+        let (store, mut rx) = s3_mode_store(dir.path());
+        store.set_gc_grace_secs(1);
+        let alpha = WorkspaceId::from_configured("alpha").unwrap();
+        let beta = WorkspaceId::from_configured("beta").unwrap();
+        let h = |c: char| c.to_string().repeat(64);
+        let [granted, stranded, fresh, unknown_age, in_a_doc, in_betas_doc, betas_grant, pending, in_a_copy, in_a_version] =
+            ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'a'].map(h);
+        store.record_finalized_blob(&alpha, &granted, 1, "x", "u").unwrap();
+        store.seed_doc_refs(&alpha, "doc", refs(&[&in_a_doc])).unwrap();
+        store.seed_doc_refs(&beta, "doc", refs(&[&in_betas_doc])).unwrap();
+        store.record_finalized_blob(&beta, &betas_grant, 1, "x", "u").unwrap();
+        store
+            .orphaned_objects_at
+            .write()
+            .unwrap()
+            .insert((alpha.clone(), pending.clone()), Instant::now());
+        store.published_refs.write().unwrap().insert((alpha.clone(), "doc".into()), refs(&[&in_a_copy]));
+        store
+            .version_refs
+            .write()
+            .unwrap()
+            .insert((alpha.clone(), "doc".into()), HashMap::from([("v1".to_string(), refs(&[&in_a_version]))]));
+
+        let now = now_ms();
+        let old = Some(now - OLD_MS);
+        let listed = vec![
+            (granted.clone(), 1, old),
+            (stranded.clone(), 2, old),
+            (fresh, 3, Some(now)),
+            (unknown_age, 4, None),
+            (in_a_doc, 5, old),
+            // Each workspace owns its object: another's reference or grant
+            // doesn't hold this one.
+            (in_betas_doc.clone(), 6, old),
+            (betas_grant.clone(), 7, old),
+            (pending, 8, old),
+            (in_a_copy, 9, old),
+            (in_a_version, 10, old),
+        ];
+        assert_eq!(
+            store.stranded_objects(&alpha, &listed, cutoff()),
+            vec![(stranded.clone(), 2), (in_betas_doc, 6), (betas_grant, 7)]
+        );
+
+        assert!(store.release_stranded_object(&alpha, &stranded).unwrap());
+        assert!(drain(&mut rx).is_empty(), "deferred by the grace");
+        assert!(
+            store.ledger_for_workspace(&alpha).pending_deletes.contains(&stranded),
+            "and carried in the ledger"
+        );
+        assert!(!store.release_stranded_object(&alpha, &granted).unwrap(), "granted: left alone");
+        age_pending(&store);
+        store.reclaim_expired_orphans();
+        let deleted = drain(&mut rx);
+        assert!(deleted.contains(&(alpha.clone(), stranded)));
+        assert!(!deleted.contains(&(alpha, granted)));
+    }
+
+    /// A pending delete changes what the workspace's ledger carries, so each
+    /// change asks the mirror to rewrite it: when the scan defers a delete
+    /// (nothing else signals then) and when the grace settles one.
+    #[test]
+    fn s3_a_pending_delete_asks_for_the_ledger_to_be_rewritten() {
+        let dir = tempdir().unwrap();
+        let (mut store, mut rx) = s3_mode_store(dir.path());
+        let (led_tx, mut led_rx) = tokio::sync::mpsc::unbounded_channel();
+        store.set_ledger_mirror_sink(led_tx);
+        store.set_gc_grace_secs(1);
+        let ws = WorkspaceId::from_configured("alpha").unwrap();
+        let hash = "e".repeat(64);
+        let signalled = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<WorkspaceId>| {
+            let mut got = Vec::new();
+            while let Ok(w) = rx.try_recv() {
+                got.push(w);
+            }
+            got
+        };
+
+        assert!(store.release_stranded_object(&ws, &hash).unwrap());
+        assert_eq!(signalled(&mut led_rx), vec![ws.clone()], "the scan's deferral");
+        age_pending(&store);
+        assert_eq!(store.reclaim_expired_orphans(), 1);
+        assert_eq!(drain(&mut rx), vec![(ws.clone(), hash)]);
+        assert_eq!(signalled(&mut led_rx), vec![ws], "the settled delete");
+    }
+
+    #[test]
+    fn only_workspaces_with_bookkeeping_here_are_judged() {
+        let dir = tempdir().unwrap();
+        let (store, _rx) = s3_mode_store(dir.path());
+        let alpha = WorkspaceId::from_configured("alpha").unwrap();
+        let beta = WorkspaceId::from_configured("beta").unwrap();
+        let gamma = WorkspaceId::from_configured("gamma").unwrap();
+        store.record_finalized_blob(&alpha, &"a".repeat(64), 1, "x", "u").unwrap();
+        store.seed_doc_refs(&beta, "doc", HashSet::new()).unwrap();
+        // A pending delete alone isn't bookkeeping: gamma is cold here.
+        store
+            .orphaned_objects_at
+            .write()
+            .unwrap()
+            .insert((gamma, "b".repeat(64)), Instant::now());
+        assert_eq!(store.bookkept_workspaces(), vec![alpha, beta]);
     }
 }

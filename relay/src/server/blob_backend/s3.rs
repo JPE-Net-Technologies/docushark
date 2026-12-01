@@ -177,6 +177,23 @@ impl S3Backend {
         )
     }
 
+    /// The listing prefix for a workspace's blob objects, `{prefix}ws/{workspace}/`:
+    /// the part of [`Self::object_key`] before the shard.
+    pub fn workspace_blob_prefix(&self, ws: &WorkspaceId) -> String {
+        format!("{}ws/{}/", self.config.key_prefix, ws.as_str())
+    }
+
+    /// The hash a listed key holds, if it is exactly the key [`Self::object_key`]
+    /// gives `ws`'s blob of that hash: a 64-hex SHA-256 under its own shard.
+    /// Anything else under the prefix is not a blob this relay stored, so the
+    /// stranded-file scan (DSK-64) never counts it.
+    pub fn hash_of_object_key(&self, ws: &WorkspaceId, key: &str) -> Option<String> {
+        let rest = key.strip_prefix(&self.workspace_blob_prefix(ws))?;
+        let (shard, hash) = rest.rsplit_once('/')?;
+        let is_hash = hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        (is_hash && shard == format!("{}/{}", &hash[0..2], &hash[2..4])).then(|| hash.to_string())
+    }
+
     /// Object key for a workspace **document** object (JP-200), mirroring the
     /// local volume layout (`workspaces/<ws>/docs/<id>.<ext>`):
     /// `{prefix}docs/{ws}/docs/{doc_id}.{ext}`. Distinct from the
@@ -495,6 +512,44 @@ impl S3Backend {
         self.get_object_at(&self.object_key(ws, hash)).await
     }
 
+    /// List every object whose key starts with `prefix` (ListObjectsV2,
+    /// following continuation tokens). The stranded-file scan (DSK-64) is the
+    /// only caller: it lists one workspace's blob objects.
+    pub async fn list_objects(&self, prefix: &str) -> Result<Vec<ListedObject>, String> {
+        let bucket_uri = format!("/{}", uri_encode(&self.config.bucket, false));
+        let mut objects = Vec::new();
+        let mut token: Option<String> = None;
+        for _ in 0..LIST_MAX_PAGES {
+            let mut query = vec![
+                ("list-type".to_string(), "2".to_string()),
+                ("prefix".to_string(), prefix.to_string()),
+            ];
+            if let Some(t) = &token {
+                query.push(("continuation-token".to_string(), t.clone()));
+            }
+            let resp = self
+                .send_signed_to("GET", prefix, &bucket_uri, &query, Bytes::new(), EMPTY_SHA256, &[])
+                .await?;
+            if !resp.status().is_success() {
+                return Err(format!("R2 LIST {} -> {}", prefix, resp.status()));
+            }
+            let body = resp
+                .text()
+                .await
+                .map_err(|e| format!("R2 LIST {} body: {}", prefix, e))?;
+            let page = parse_list_objects_v2(&body).map_err(|e| format!("R2 LIST {}: {}", prefix, e))?;
+            objects.extend(page.objects);
+            match page.next_token {
+                None => return Ok(objects),
+                Some(next) if token.as_ref() == Some(&next) => {
+                    return Err(format!("R2 LIST {}: the continuation token repeated", prefix))
+                }
+                Some(next) => token = Some(next),
+            }
+        }
+        Err(format!("R2 LIST {}: more than {} pages", prefix, LIST_MAX_PAGES))
+    }
+
     /// Issue a SigV4 header-authenticated request to R2, retrying transient
     /// failures. `extra_headers` are signed alongside
     /// `host`/`x-amz-date`/`x-amz-content-sha256`.
@@ -526,23 +581,64 @@ impl S3Backend {
         extra_headers: &[(String, String)],
     ) -> Result<reqwest::Response, String> {
         let canonical_uri = self.canonical_uri(key);
-        let url = format!("{}://{}{}", self.scheme(), self.host_header(), canonical_uri);
+        self.send_signed_to(method, key, &canonical_uri, &[], body, payload_hash, extra_headers)
+            .await
+    }
+
+    /// One attempt's URL and signed headers. The query is canonicalized once
+    /// and that string is both sent and signed, so R2 can't see a query other
+    /// than the one the signature covers.
+    fn signed_parts(
+        &self,
+        method: &str,
+        canonical_uri: &str,
+        query: &[(String, String)],
+        payload_hash: &str,
+        extra_headers: &[(String, String)],
+        now: DateTime<Utc>,
+    ) -> (String, Vec<(String, String)>) {
+        let canonical_query = canonical_query(query);
+        let url = if canonical_query.is_empty() {
+            format!("{}://{}{}", self.scheme(), self.host_header(), canonical_uri)
+        } else {
+            format!("{}://{}{}?{}", self.scheme(), self.host_header(), canonical_uri, canonical_query)
+        };
+        let signed = sign_headers_at(
+            &self.host_header(),
+            canonical_uri,
+            &canonical_query,
+            &self.config.region,
+            &self.config.access_key_id,
+            &self.config.secret_access_key,
+            method,
+            payload_hash,
+            extra_headers,
+            now,
+        );
+        (url, signed)
+    }
+
+    /// [`Self::send_signed`] to an explicit canonical URI, with a query: the
+    /// bucket-level listing addresses the bucket, not an object. `key` names
+    /// the request in errors and logs.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_signed_to(
+        &self,
+        method: &str,
+        key: &str,
+        canonical_uri: &str,
+        query: &[(String, String)],
+        body: Bytes,
+        payload_hash: &str,
+        extra_headers: &[(String, String)],
+    ) -> Result<reqwest::Response, String> {
         let m = reqwest::Method::from_bytes(method.as_bytes())
             .map_err(|e| format!("bad method {}: {}", method, e))?;
 
         let mut attempt = 1;
         loop {
-            let signed = sign_headers_at(
-                &self.host_header(),
-                &canonical_uri,
-                &self.config.region,
-                &self.config.access_key_id,
-                &self.config.secret_access_key,
-                method,
-                payload_hash,
-                extra_headers,
-                Utc::now(),
-            );
+            let (url, signed) =
+                self.signed_parts(method, canonical_uri, query, payload_hash, extra_headers, Utc::now());
             // `Bytes::clone` is a refcount bump, not a copy of the payload.
             let mut req = self
                 .http
@@ -669,6 +765,81 @@ impl DocObjectStore for S3Backend {
     }
 }
 
+/// A bound on one listing's pages (1,000 keys each): it ends a listing that
+/// never stops rather than looping for ever.
+const LIST_MAX_PAGES: usize = 10_000;
+
+/// One object a listing returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedObject {
+    pub key: String,
+    pub size: u64,
+    /// Last-modified time (Unix ms); `None` when absent or unreadable.
+    pub last_modified_ms: Option<u64>,
+}
+
+/// One page of a ListObjectsV2 response.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ListPage {
+    objects: Vec<ListedObject>,
+    /// The token for the next page; `None` on the last.
+    next_token: Option<String>,
+}
+
+/// Read what the stranded-file scan needs from a ListObjectsV2 response: each
+/// object's key, size and last-modified time, and the next page's token. The
+/// response has a flat, documented shape, so a few tag reads replace an XML
+/// dependency.
+fn parse_list_objects_v2(xml: &str) -> Result<ListPage, String> {
+    if !xml.contains("<ListBucketResult") {
+        return Err("not a ListObjectsV2 response".to_string());
+    }
+    let mut objects = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<Contents>") {
+        let after = &rest[start + "<Contents>".len()..];
+        let end = after.find("</Contents>").ok_or("an unterminated <Contents>")?;
+        let entry = &after[..end];
+        let key = tag_text(entry, "Key").ok_or("a listed object without a <Key>")?;
+        objects.push(ListedObject {
+            key: xml_unescape(key),
+            size: tag_text(entry, "Size")
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(0),
+            last_modified_ms: tag_text(entry, "LastModified")
+                .and_then(|t| DateTime::parse_from_rfc3339(t.trim()).ok())
+                .and_then(|t| u64::try_from(t.timestamp_millis()).ok()),
+        });
+        rest = &after[end + "</Contents>".len()..];
+    }
+    let next_token = if tag_text(xml, "IsTruncated").is_some_and(|t| t.trim() == "true") {
+        let token = tag_text(xml, "NextContinuationToken")
+            .ok_or("a truncated listing without a continuation token")?;
+        Some(xml_unescape(token))
+    } else {
+        None
+    };
+    Ok(ListPage { objects, next_token })
+}
+
+/// The text of the first `<tag>…</tag>` in `xml`.
+fn tag_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{}>", tag);
+    let start = xml.find(&open)? + open.len();
+    let len = xml[start..].find(&format!("</{}>", tag))?;
+    Some(&xml[start..start + len])
+}
+
+/// Undo XML's five predefined entities (`&amp;` last, so `&amp;lt;` reads
+/// `&lt;`).
+fn xml_unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
 /// RFC3986 URI-encode per AWS SigV4. Unreserved chars pass through; `/` is kept
 /// only when `encode_slash` is false (path segments preserve their slashes).
 fn uri_encode(input: &str, encode_slash: bool) -> String {
@@ -778,12 +949,31 @@ fn presign_url_at(
     )
 }
 
+/// The SigV4 canonical query string for `pairs`: sorted by name (then value),
+/// each name and value URI-encoded with `/` encoded too, joined by `&`. The
+/// same string is sent as the request's query, so the two can't disagree.
+fn canonical_query(pairs: &[(String, String)]) -> String {
+    let mut encoded: Vec<(String, String)> = pairs
+        .iter()
+        .map(|(k, v)| (uri_encode(k, true), uri_encode(v, true)))
+        .collect();
+    encoded.sort();
+    encoded
+        .iter()
+        .map(|(k, v)| format!("{}={}", k, v))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
 /// SigV4 header-authentication. Returns the headers to attach to the request
 /// (`Authorization`, `x-amz-date`, `x-amz-content-sha256`, plus any extras).
+/// `canonical_query` is the request's query, from [`canonical_query`] (empty
+/// for none).
 #[allow(clippy::too_many_arguments)]
 fn sign_headers_at(
     host: &str,
     canonical_uri: &str,
+    canonical_query: &str,
     region: &str,
     access_key: &str,
     secret: &str,
@@ -806,7 +996,7 @@ fn sign_headers_at(
 
     let canonical_request = format!(
         "{}\n{}\n{}\n{}\n{}\n{}",
-        method, canonical_uri, "", canonical_header_block, signed_headers, payload_hash
+        method, canonical_uri, canonical_query, canonical_header_block, signed_headers, payload_hash
     );
     let string_to_sign = format!(
         "{}\n{}\n{}\n{}",
@@ -870,6 +1060,166 @@ mod tests {
             "X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request"
         ));
         assert!(url.contains("X-Amz-SignedHeaders=host"));
+    }
+
+    // AWS's documented worked example for a header-signed "GET Bucket (List
+    // Objects)" request (Signature Version 4, "Examples: Signature
+    // Calculations"). It pins the canonical query: sorted, encoded, signed.
+    #[test]
+    fn a_signed_listing_matches_aws_documented_vector() {
+        let now = Utc.with_ymd_and_hms(2013, 5, 24, 0, 0, 0).unwrap();
+        let query = canonical_query(&[
+            ("prefix".to_string(), "J".to_string()),
+            ("max-keys".to_string(), "2".to_string()),
+        ]);
+        assert_eq!(query, "max-keys=2&prefix=J");
+        let headers = sign_headers_at(
+            "examplebucket.s3.amazonaws.com",
+            "/",
+            &query,
+            "us-east-1",
+            "AKIAIOSFODNN7EXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "GET",
+            EMPTY_SHA256,
+            &[],
+            now,
+        );
+        let auth = &headers.iter().find(|(k, _)| k == "authorization").expect("authorization").1;
+        assert!(
+            auth.ends_with(
+                "Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
+            ),
+            "listing signed wrong: {auth}"
+        );
+    }
+
+    /// The test object store accepts any signature, so this pins what R2
+    /// checks: a listing sends exactly the query it signs.
+    #[test]
+    fn a_listing_sends_the_query_it_signs() {
+        let backend = S3Backend::new(S3Config {
+            endpoint: "https://acct.r2.cloudflarestorage.com".to_string(),
+            bucket: "blobs".to_string(),
+            region: "auto".to_string(),
+            access_key_id: "k".to_string(),
+            secret_access_key: "s".to_string(),
+            key_prefix: "p".to_string(),
+            put_ttl_secs: 3600,
+            get_ttl_secs: 3600,
+        });
+        let now = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        let query = [
+            ("list-type".to_string(), "2".to_string()),
+            ("prefix".to_string(), "p/ws/alpha/".to_string()),
+            ("continuation-token".to_string(), "a/b+c".to_string()),
+        ];
+        let (url, headers) = backend.signed_parts("GET", "/blobs", &query, EMPTY_SHA256, &[], now);
+        let sent = "continuation-token=a%2Fb%2Bc&list-type=2&prefix=p%2Fws%2Falpha%2F";
+        assert_eq!(url, format!("https://acct.r2.cloudflarestorage.com/blobs?{sent}"));
+        let signed = sign_headers_at(
+            "acct.r2.cloudflarestorage.com",
+            "/blobs",
+            sent,
+            "auto",
+            "k",
+            "s",
+            "GET",
+            EMPTY_SHA256,
+            &[],
+            now,
+        );
+        assert_eq!(headers, signed);
+
+        // An object request carries no query.
+        let (url, _) = backend.signed_parts("HEAD", "/blobs/p/x", &[], EMPTY_SHA256, &[], now);
+        assert_eq!(url, "https://acct.r2.cloudflarestorage.com/blobs/p/x");
+    }
+
+    #[test]
+    fn the_canonical_query_encodes_what_a_continuation_token_carries() {
+        let q = canonical_query(&[
+            ("prefix".to_string(), "p/ws/a b/".to_string()),
+            ("list-type".to_string(), "2".to_string()),
+            ("continuation-token".to_string(), "1+x/y=".to_string()),
+        ]);
+        assert_eq!(q, "continuation-token=1%2Bx%2Fy%3D&list-type=2&prefix=p%2Fws%2Fa%20b%2F");
+        assert_eq!(canonical_query(&[]), "");
+    }
+
+    #[test]
+    fn a_listing_reads_keys_sizes_dates_and_the_next_token() {
+        let page = parse_list_objects_v2(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+             <Name>b</Name><Prefix>ws/a/</Prefix><KeyCount>2</KeyCount><MaxKeys>2</MaxKeys>\
+             <IsTruncated>true</IsTruncated><NextContinuationToken>t&amp;1</NextContinuationToken>\
+             <Contents><Key>ws/a/x&amp;y</Key><LastModified>2026-11-29T17:55:53.000Z</LastModified>\
+             <ETag>&quot;e&quot;</ETag><Size>42</Size><StorageClass>STANDARD</StorageClass></Contents>\
+             <Contents><Key>ws/a/z</Key><LastModified>yesterday</LastModified><Size>7</Size></Contents>\
+             </ListBucketResult>",
+        )
+        .unwrap();
+        assert_eq!(page.next_token.as_deref(), Some("t&1"));
+        assert_eq!(
+            page.objects,
+            vec![
+                ListedObject {
+                    key: "ws/a/x&y".to_string(),
+                    size: 42,
+                    // 2026-11-29T17:55:53Z
+                    last_modified_ms: Some(1_795_974_953_000),
+                },
+                // An unreadable date reads as unknown, never as old.
+                ListedObject { key: "ws/a/z".to_string(), size: 7, last_modified_ms: None },
+            ]
+        );
+
+        let last = parse_list_objects_v2(
+            "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>",
+        )
+        .unwrap();
+        assert_eq!(last, ListPage::default(), "the last page, empty");
+
+        for broken in [
+            "<Error><Code>AccessDenied</Code></Error>",
+            "<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>",
+            "<ListBucketResult><Contents><Size>1</Size></Contents></ListBucketResult>",
+            "<ListBucketResult><Contents><Key>k</Key>",
+        ] {
+            assert!(parse_list_objects_v2(broken).is_err(), "{broken}");
+        }
+    }
+
+    #[test]
+    fn only_a_blob_key_of_the_workspace_reads_back_as_its_hash() {
+        let backend = S3Backend::new(S3Config {
+            endpoint: "https://acct.r2.cloudflarestorage.com".to_string(),
+            bucket: "blobs".to_string(),
+            region: "auto".to_string(),
+            access_key_id: "k".to_string(),
+            secret_access_key: "s".to_string(),
+            key_prefix: "p".to_string(),
+            put_ttl_secs: 3600,
+            get_ttl_secs: 3600,
+        });
+        let ws = WorkspaceId::from_configured("alpha").unwrap();
+        let other = WorkspaceId::from_configured("alpha2").unwrap();
+        let hash = format!("abcd{}", "0".repeat(60));
+        assert_eq!(backend.workspace_blob_prefix(&ws), "p/ws/alpha/");
+        let key = backend.object_key(&ws, &hash);
+        assert_eq!(backend.hash_of_object_key(&ws, &key), Some(hash.clone()));
+        for foreign in [
+            backend.object_key(&other, &hash),
+            format!("p/ws/alpha/ab/ce/{hash}"),
+            format!("p/ws/alpha/{hash}"),
+            format!("p/ws/alpha/ab/cd/{}", hash.to_uppercase()),
+            format!("p/ws/alpha/ab/cd/{}", &hash[..63]),
+            format!("p/ws/alpha/ab/cd/{hash}.tmp"),
+            "p/docs/alpha/blob_ledger.json".to_string(),
+        ] {
+            assert_eq!(backend.hash_of_object_key(&ws, &foreign), None, "{foreign}");
+        }
     }
 
     #[test]
