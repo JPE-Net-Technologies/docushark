@@ -1431,11 +1431,53 @@ impl ServerState {
         if let Err(e) = self.blob_store.save_version_refs() {
             log::warn!("blob version-refs save failed: {}", e);
         }
+        self.backfill_published_refs();
         let reclaimed = self.blob_store.sweep_unreferenced();
         if reclaimed > 0 {
             log::info!(
                 "JP-120 startup sweep reclaimed {} unreferenced blob ACL(s)",
                 reclaimed
+            );
+        }
+    }
+
+    /// DSK-296 startup step, before the sweep: record what each published copy
+    /// lists, from its manifest on the volume, so the sweep keeps those files.
+    /// Copies published before DSK-296 have no record until this reads them.
+    /// A manifest that isn't on the volume (a registry restored from the object
+    /// store brings none back) keeps what was recorded. A recorded copy whose
+    /// publication ended while the relay was down is forgotten, but only in a
+    /// workspace whose registry is loaded: an unloaded one is unknown, not
+    /// empty. Changed workspaces get their ledger rewritten, so a recycled
+    /// machine keeps holding the files too.
+    fn backfill_published_refs(&self) {
+        let mut loaded: HashSet<WorkspaceId> = HashSet::new();
+        let mut published: HashSet<(WorkspaceId, String)> = HashSet::new();
+        let mut changed: HashSet<WorkspaceId> = HashSet::new();
+        for (ws, docs) in self.doc_store.published_docs() {
+            for doc_id in docs {
+                published.insert((ws.clone(), doc_id.as_str().to_string()));
+                if let Some(hashes) = self.doc_store.published_manifest_hashes(&ws, &doc_id) {
+                    if self.blob_store.seed_published_refs(&ws, doc_id.as_str(), hashes) {
+                        changed.insert(ws.clone());
+                    }
+                }
+            }
+            loaded.insert(ws);
+        }
+        changed.extend(self.blob_store.retain_published_refs(|ws, doc_id| {
+            !loaded.contains(ws) || published.contains(&(ws.clone(), doc_id.to_string()))
+        }));
+        if let Err(e) = self.blob_store.save_published_refs() {
+            log::warn!("blob published-refs save failed: {}", e);
+        }
+        for ws in &changed {
+            self.blob_store.mark_ledger_dirty(ws);
+        }
+        if !changed.is_empty() {
+            log::info!(
+                "DSK-296 startup: published-copy holds updated in {} workspace(s)",
+                changed.len()
             );
         }
     }
@@ -1979,6 +2021,9 @@ impl ServerState {
         doc_id: &DocId,
     ) -> Result<Option<crate::server::publish::PublishedEntry>, String> {
         self.ensure_workspace_published_local(ws).await;
+        // DSK-296: a cold workspace's ledger first, so restoring it later
+        // can't bring back the hold of the copy this ends.
+        self.ensure_blob_bookkeeping(ws).await;
         let removed = self.doc_store.remove_published(ws, doc_id);
         // Registry-write failure can land AFTER the in-memory removal, so on
         // `Err` the object-store state is unknown — and every teardown caller
@@ -1995,6 +2040,16 @@ impl ServerState {
                     }
                 }
             }
+        }
+        // DSK-296: the copy is ending (an `Err` above still ends it), so it no
+        // longer holds the files it listed; what only it listed is released.
+        if let Err(e) = self.blob_store.release_published_refs(ws, doc_id.as_str()) {
+            log::warn!(
+                "publish teardown: releasing {}/{}'s published files failed: {}",
+                ws.as_str(),
+                doc_id.as_str(),
+                e
+            );
         }
         let removed = removed?;
         if removed.is_none() {

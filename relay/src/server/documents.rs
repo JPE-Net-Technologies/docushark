@@ -1960,6 +1960,37 @@ impl DocumentStore {
             .and_then(|p| p.get(ws).and_then(|r| r.entries.get(doc_id.as_str()).cloned()))
     }
 
+    /// The workspaces whose published registry is loaded, with the documents
+    /// each has published (DSK-296: the startup backfill reads what their
+    /// copies list). A workspace absent here is unknown, not empty.
+    pub fn published_docs(&self) -> Vec<(WorkspaceId, Vec<DocId>)> {
+        self.published
+            .read()
+            .map(|p| {
+                p.iter()
+                    .map(|(ws, registry)| {
+                        let docs = registry
+                            .entries
+                            .keys()
+                            .filter_map(|id| DocId::from_http_path(id.clone()).ok())
+                            .collect();
+                        (ws.clone(), docs)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The blob hashes a published copy lists, read from its manifest on the
+    /// volume (DSK-296). `None` when the manifest isn't here (a registry
+    /// restored from the object store brings no manifests back) or can't be
+    /// read: the caller keeps what it recorded.
+    pub fn published_manifest_hashes(&self, ws: &WorkspaceId, doc_id: &DocId) -> Option<HashSet<String>> {
+        let data = std::fs::read_to_string(self.public_manifest_path(ws, doc_id)).ok()?;
+        let manifest: serde_json::Value = serde_json::from_str(&data).ok()?;
+        crate::server::publish::manifest_blob_hashes(&manifest)
+    }
+
     /// Total artifact bytes a workspace has published — these count toward the
     /// storage meter beside blob bytes and live doc bytes. `exclude` omits one
     /// doc's current entry, for the check that *replaces* that entry.

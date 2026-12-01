@@ -54,6 +54,7 @@ The panel reads top to bottom in the order access works: the **workspace** (its 
 
 - **Publish to the web** makes the link. **Copy** puts it on your clipboard, and the panel shows how many times it's been viewed and when you published.
 - Readers see the version you published, not your live edits. When the document changes, the panel says so, and **Republish** updates the copy.
+- The copy keeps the images and files it was published with, even ones you've since removed from the document. They count towards your workspace's storage until you republish without them or turn off the link.
 - **Turn off link** takes the copy down: within a minute, anyone opening the link sees that the document is unavailable. Publishing again turns the same address back on, so links you've already shared start working again.
 
 ## Invite people {#invite}

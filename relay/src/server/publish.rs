@@ -142,6 +142,16 @@ pub fn projected_blob_hashes(projected: &Value) -> HashSet<String> {
     crate::api::collect_blob_references(projected).into_iter().collect()
 }
 
+/// The blob hashes a public manifest lists: the keys of its `blobs` map, the
+/// files the published copy reads (DSK-296). `None` when the manifest has no
+/// such map, so a caller keeps what it had rather than reading "lists none".
+pub fn manifest_blob_hashes(manifest: &Value) -> Option<HashSet<String>> {
+    manifest
+        .get("blobs")?
+        .as_object()
+        .map(|blobs| blobs.keys().cloned().collect())
+}
+
 /// Counts surfaced by the manifest (preview cards want "N pages · N shapes ·
 /// N files" without parsing the artifact).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -378,6 +388,29 @@ mod tests {
         assert_eq!(
             blobs[&"b".repeat(64)],
             format!("ws/ws-1/bb/bb/{}", "b".repeat(64))
+        );
+    }
+
+    // DSK-296: the blob store holds what a published copy lists, read back
+    // from its manifest at startup and when a restore carries it.
+    #[test]
+    fn manifest_blob_hashes_reads_back_what_the_manifest_lists() {
+        let projected = project_public(&people_laden_doc());
+        let mut keys = BTreeMap::new();
+        keys.insert("b".repeat(64), sharded_blob_key("ws-1", &"b".repeat(64)));
+        keys.insert("c".repeat(64), sharded_blob_key("ws-1", &"c".repeat(64)));
+        let manifest = build_public_manifest(&projected, &keys, 1000, 900);
+        assert_eq!(
+            manifest_blob_hashes(&manifest),
+            Some(HashSet::from(["b".repeat(64), "c".repeat(64)]))
+        );
+
+        let none = build_public_manifest(&projected, &BTreeMap::new(), 1000, 900);
+        assert_eq!(manifest_blob_hashes(&none), Some(HashSet::new()), "lists no files");
+        assert_eq!(
+            manifest_blob_hashes(&serde_json::json!({ "title": "no blobs map" })),
+            None,
+            "a manifest without a blobs map says nothing about what it lists"
         );
     }
 
