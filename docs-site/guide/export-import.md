@@ -25,7 +25,9 @@ Pages break where they would in a printed book:
 
 Chinese, Japanese and Korean text prints in Noto Sans. The first export that needs it downloads the font, about 10 MB for Chinese and Japanese and 6 MB for Korean, and keeps it, so later exports work offline. Lines in these languages break between characters, as they do on screen. Bold and italic text in them prints in the regular weight.
 
-Some text can't go into a PDF yet: emoji, and scripts that join or reorder their letters, such as Arabic, Hebrew and the Indic scripts. When a PDF leaves something out, the export says what.
+Emoji print as small pictures, in colour as on screen. They can't be selected or searched in the PDF.
+
+Some text can't go into a PDF yet: scripts that join or reorder their letters, such as Arabic, Hebrew and the Indic scripts. When a PDF leaves something out, the export says what.
 
 The dialog sets:
 

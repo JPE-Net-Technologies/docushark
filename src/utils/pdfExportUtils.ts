@@ -34,7 +34,8 @@ import { jsPDF } from 'jspdf';
 import type { RichTextContent } from '../types/RichText';
 import { PDF_FONT_MONO, pdfFontFor, registerPDFFonts } from './pdfExport/fonts';
 import { FallbackDoc, faceInfoOf, coveredByFaces } from './pdfExport/fallbackDoc';
-import { collectStrings, fallbackFontsNeeded, registerFallbackFonts } from './pdfExport/fallbackFonts';
+import { collectStrings, fallbackFontFor, fallbackFontsNeeded, registerFallbackFonts } from './pdfExport/fallbackFonts';
+import { emojiClusters, rasterizeEmoji } from './pdfExport/emoji';
 import type { PDFExportOptions } from '../types/PDFExport';
 import type { PDFCanvasPage, PDFRichTextPage } from './pdfExport/context';
 import {
@@ -112,8 +113,11 @@ export async function exportToPdfWithLayout(
     [textFont, 'bolditalic'],
     [PDF_FONT_MONO, 'normal'],
   ];
-  const loaded = await registerFallbackFonts(doc, fallbackFontsNeeded(strings, coveredByFaces(doc, faces)));
-  const pdfDoc = new FallbackDoc(doc, faceInfoOf(doc), loaded);
+  const covered = coveredByFaces(doc, faces);
+  const loaded = await registerFallbackFonts(doc, fallbackFontsNeeded(strings, covered));
+  // Emoji, which no font here can draw, become pictures the browser makes (DSK-247).
+  const emoji = await rasterizeEmoji(emojiClusters(strings, (cp) => covered(cp) || fallbackFontFor(cp) !== undefined));
+  const pdfDoc = new FallbackDoc(doc, faceInfoOf(doc), loaded, { emoji });
 
   // The cover, the diagrams and every prose page, drawn.
   const ctx = await layOut(pdfDoc, textFont, { options, richTextContent, themeBackground, richTextPages, canvasPages });
