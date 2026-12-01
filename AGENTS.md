@@ -460,6 +460,13 @@ is drawn as a picture of that label. If a diagram fails part-way,
 `drawShapesAsVectors` takes back what it drew and the diagram is placed as a
 picture instead.
 
+Every export draws through the shapes' handlers, so a shape looks the same on
+screen, in a PNG, a PDF and an SVG: `drawExport` (`src/utils/exportUtils.ts`)
+is the one drawing; PNG runs it on a canvas, the PDF on `pdfCanvasContext`, and
+SVG on `svgCanvasContext` (`src/utils/svgExport/svgCanvas.ts`), a canvas
+context that writes SVG. There is no per-shape export code: a new shape needs
+only its handler.
+
 ### Persistence model
 
 Layout is an **app-level** concern — a single active mode for the whole editor,
