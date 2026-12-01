@@ -275,10 +275,9 @@ describe('exportUtils', () => {
       const svg = exportToSvg(data, defaultOptions());
 
       expect(svg).toContain('<?xml version="1.0"');
-      expect(svg).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
-      expect(svg).toContain('<rect');
-      expect(svg).toContain('width="100"');
-      expect(svg).toContain('height="80"');
+      expect(svg).toContain('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"');
+      // Drawn by the rectangle's own handler: its outline, filled, around its centre.
+      expect(svg).toMatch(/<path d="M-50 -40L50 -40L50 40L-50 40Z" fill="#ffffff" transform="matrix\(1 0 0 1 50 40\)"\/>/);
     });
 
     it('includes background when specified', () => {
@@ -294,9 +293,8 @@ describe('exportUtils', () => {
       const data = makeExportData([rect]);
       const svg = exportToSvg(data, defaultOptions({ background: null }));
 
-      // Should not have a background rect (no fill on a viewport rect)
-      const rectMatches = svg.match(/<rect/g) ?? [];
-      expect(rectMatches.length).toBe(1); // Only the shape rect
+      // Only the shape: no background path over the whole picture.
+      expect(svg.match(/<path /g) ?? []).toHaveLength(1);
     });
 
     it('applies padding', () => {
@@ -314,9 +312,10 @@ describe('exportUtils', () => {
       const data = makeExportData([ellipse]);
       const svg = exportToSvg(data, defaultOptions());
 
-      expect(svg).toContain('<ellipse');
-      expect(svg).toContain('rx="50"');
-      expect(svg).toContain('ry="30"');
+      // Four curves through the ellipse's ends, around its centre.
+      const d = svg.match(/<path d="(M50 0C[^"]+)"/)?.[1] ?? '';
+      expect(d.match(/C/g)).toHaveLength(4);
+      for (const end of ['0 30', '-50 0', '0 -30', '50 0']) expect(d).toContain(end);
     });
 
     it('exports text', () => {
@@ -338,7 +337,7 @@ describe('exportUtils', () => {
       expect(svg).not.toContain('<script>');
     });
 
-    it('wraps groups in <g> elements', () => {
+    it("draws a group's children", () => {
       const child = makeRect('c1', 50, 50, 80, 60);
       const group = makeGroup('g1', ['c1']);
       const data = makeExportData([child, group]);
@@ -346,9 +345,18 @@ describe('exportUtils', () => {
       data.shapeOrder = ['g1'];
       const svg = exportToSvg(data, defaultOptions());
 
-      expect(svg).toContain('<g>');
-      expect(svg).toContain('</g>');
-      expect(svg).toContain('<rect');
+      expect(svg).toContain('<path d="M-40 -30L40 -30L40 30L-40 30Z"');
+    });
+
+    it("draws a group's frame from the export's own shapes, for a page that isn't open", () => {
+      // The document store is empty: the export's data is the only place the children are.
+      const child = makeRect('c1', 50, 50, 80, 60);
+      const group: GroupShape = { ...makeGroup('g1', ['c1']), showBackground: true, backgroundColor: '#abcdef' };
+      const data = makeExportData([child, group]);
+      data.shapeOrder = ['g1'];
+      const svg = exportToSvg(data, defaultOptions());
+
+      expect(svg).toContain('fill="#abcdef"');
     });
 
     it('flattens groups when flattenGroups is true', () => {
@@ -358,8 +366,7 @@ describe('exportUtils', () => {
       data.shapeOrder = ['g1'];
       const svg = exportToSvg(data, defaultOptions({ flattenGroups: true }));
 
-      expect(svg).not.toContain('<g>');
-      expect(svg).toContain('<rect');
+      expect(svg).toContain('<path d="M-40 -30L40 -30L40 30L-40 30Z"');
     });
 
     it('throws for empty shapes', () => {
@@ -394,7 +401,7 @@ describe('exportUtils', () => {
       const svg = exportToSvg(svgData, defaultOptions({ scope: 'selection' }));
 
       // The rect should be present
-      expect(svg).toContain('<rect');
+      expect(svg).toContain('<path d="M-100 -100L100 -100L100 100L-100 100Z"');
     });
 
     it('respects opacity', () => {
@@ -415,11 +422,8 @@ describe('exportUtils', () => {
       data.shapeOrder = ['g1'];
 
       const svg = exportToSvg(data, defaultOptions({ scope: 'selection' }));
-      expect(svg).toContain('<g>');
       // Both children should be rendered
-      const rectCount = (svg.match(/<rect /g) ?? []).length;
-      // Background rect + 2 shape rects
-      expect(rectCount).toBeGreaterThanOrEqual(2);
+      expect(svg.match(/<path d="M-25 -25L25 -25L25 25L-25 25Z"/g) ?? []).toHaveLength(2);
     });
 
     it('exports individual children for partial group selection', () => {
@@ -456,10 +460,9 @@ describe('exportUtils', () => {
       const conn = makeConnector('c1', 0, 0, 100, 40, { stroke: 'auto' });
       const svg = exportToSvg(makeExportData([conn]), defaultOptions());
 
-      expect(svg).toContain('<line');
+      expect(svg).toMatch(/<path d="[^"]+" fill="none" stroke="#000000"/);
       expect(svg).not.toContain('stroke="auto"');
       expect(svg).not.toContain('fill="auto"');
-      expect(svg).toContain('stroke="#000000"');
     });
 
     it('renders the connector label as text at the midpoint', () => {
@@ -469,13 +472,12 @@ describe('exportUtils', () => {
       expect(svg).toContain('>imports</text>');
     });
 
-    it('splits multi-line labels into tspans', () => {
+    it('sets a multi-line label one line under another', () => {
       const rect: RectangleShape = { ...makeRect('r1', 0, 0, 140, 80), label: 'Top\nBottom' };
       const svg = exportToSvg(makeExportData([rect]), defaultOptions());
 
-      expect(svg).toContain('<tspan');
-      expect(svg).toContain('>Top</tspan>');
-      expect(svg).toContain('>Bottom</tspan>');
+      const y = (line: string) => Number(svg.match(new RegExp(`<text x="[^"]*" y="([^"]*)"[^>]*>${line}</text>`))?.[1]);
+      expect(y('Bottom')).toBeGreaterThan(y('Top'));
     });
 
     it('uses light ink for AUTO colours on a dark background', () => {
@@ -497,10 +499,13 @@ describe('exportUtils', () => {
       });
       const svg = exportToSvg(makeExportData([conn]), defaultOptions());
 
-      expect(svg).toContain('<polyline');
-      // start + 2 waypoints + end = 4 coordinate pairs
-      const points = svg.match(/<polyline points="([^"]*)"/)?.[1] ?? '';
-      expect(points.trim().split(/\s+/)).toHaveLength(4);
+      // Start, both waypoints and the end, one leg at a time.
+      const legs = [...svg.matchAll(/<path d="M(\S+ \S+)L(\S+ \S+)" fill="none" stroke="#333333"/g)].map((m) => [m[1], m[2]]);
+      expect(legs).toEqual([
+        ['0 0', '0 50'],
+        ['0 50', '100 50'],
+        ['100 50', '100 100'],
+      ]);
     });
 
     it('draws a legibility halo around a connector label when labelStrokeColor is set', () => {
@@ -511,7 +516,11 @@ describe('exportUtils', () => {
       });
       const svg = exportToSvg(makeExportData([conn]), defaultOptions());
 
-      expect(svg).toContain('paint-order="stroke"');
+      // The halo is the label stroked in its colour, under the label itself.
+      const halo = svg.search(/<text[^>]*fill="none" stroke="#ffffff"[^>]*>getHTML<\/text>/);
+      const label = svg.search(/<text[^>]*fill="#[0-9a-f]{6}"[^>]*>getHTML<\/text>/);
+      expect(halo).toBeGreaterThan(-1);
+      expect(label).toBeGreaterThan(halo);
     });
 
     it('renders a dashed connector with stroke-dasharray', () => {

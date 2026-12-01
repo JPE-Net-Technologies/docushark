@@ -57,7 +57,7 @@ The dialog sets:
 Select the shapes you want (`Ctrl+A` selects the whole page), right-click one, and choose **Export Selection…**. Then pick:
 
 - **PNG**, a picture for an email, a slide or a document. **Scale** sets the resolution; 2× suits most screens, 3× suits print.
-- **SVG**, which keeps shapes sharp at any size and text as real text. Use it for websites, or to edit the diagram further in a tool such as Inkscape or Illustrator.
+- **SVG**, which keeps shapes sharp at any size and text as real text. Every shape is drawn as the canvas draws it, icons and library shapes included. Text names its font rather than embedding it, so a computer without that font shows the text in one of its own, and shadows are left out. Use it for websites, or to edit the diagram further in a tool such as Inkscape or Illustrator.
 
 Both let you choose a background, or none, and how much space to leave around the shapes. Only canvas shapes are exported; for your writing, use the PDF.
 
