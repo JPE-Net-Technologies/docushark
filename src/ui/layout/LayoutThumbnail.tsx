@@ -8,7 +8,7 @@
  * keep the four thumbnails comparable at a glance.
  */
 
-import { LAYOUT_PRESETS } from './modes';
+import { LAYOUT_PRESETS, rendersDocked } from './modes';
 import { layersPlacement } from './layersPlacement';
 import type { LayoutMode, PanelId } from './types';
 
@@ -32,7 +32,6 @@ export function LayoutThumbnail({
   active = false,
 }: LayoutThumbnailProps) {
   const preset = LAYOUT_PRESETS[mode];
-  const flyoutMode = mode === 'designer' || mode === 'technician';
 
   // Slot widths: document on the left, properties on the right. Layers is a
   // tab of the properties slot where they share a side (DSK-26), so it draws
@@ -43,7 +42,7 @@ export function LayoutThumbnail({
     layersPlacement({ mode, properties: preset.properties, layers: preset.layers, mobileActive: false }) === 'overlay';
 
   const docW = docVisible ? Math.round(width * 0.28) : 0;
-  const propsW = propsVisible ? (flyoutMode && !preset.properties.pinned ? 4 : Math.round(width * 0.22)) : 0;
+  const propsW = propsVisible ? (rendersDocked(mode, preset.properties) ? Math.round(width * 0.22) : 4) : 0;
   const canvasX = docW;
   const canvasW = width - docW - propsW;
 
@@ -79,7 +78,7 @@ export function LayoutThumbnail({
           y={3}
           width={propsW}
           height={height - 3}
-          fill={flyoutMode && !preset.properties.pinned ? FILL_FLYOUT_RAIL : FILL_PANEL}
+          fill={rendersDocked(mode, preset.properties) ? FILL_PANEL : FILL_FLYOUT_RAIL}
         />
       )}
 

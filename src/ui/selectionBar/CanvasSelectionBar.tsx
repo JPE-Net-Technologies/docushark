@@ -20,7 +20,7 @@ import { useStyleProfileStore, type StyleProfile } from '../../store/styleProfil
 import { CompactColorInput } from '../CompactColorInput';
 import { Popover } from '../components/Popover';
 import { focusCanvas } from '../layout/focusRegions';
-import { isCanvasHidden, isFlyoutLayout, paneBand } from '../layout/modes';
+import { isCanvasHidden, paneBand, rendersDocked } from '../layout/modes';
 import { useBreakpoint } from '../layout/useBreakpoint';
 import { useActiveLayoutMode, useActivePanelState } from '../layout/useLayout';
 import { useMobileAdaptation } from '../layout/useMobileAdaptation';
@@ -108,7 +108,7 @@ function Bar({ selected, canvasWidth, canvasHeight }: CanvasSize & { selected: S
   const updateShape = useDocumentStore((state) => state.updateShape);
   const mode = useActiveLayoutMode();
   const panel = useActivePanelState('properties');
-  const docked = panel.visible && (!isFlyoutLayout(mode) || panel.pinned);
+  const docked = panel.visible && rendersDocked(mode, panel);
 
   const actions = useProfileActions(selected);
   const offered = useOfferedProfiles();

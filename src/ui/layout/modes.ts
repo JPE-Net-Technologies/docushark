@@ -23,6 +23,15 @@ export function isFlyoutLayout(mode: LayoutMode): boolean {
 }
 
 /**
+ * Does this panel render docked rather than as a fly-out (DSK-50)? Only the
+ * fly-out layouts have fly-outs, and there a panel docks once it's pinned.
+ * Every other layout docks its panels, and `pinned` means nothing there.
+ */
+export function rendersDocked(mode: LayoutMode, state: PanelState): boolean {
+  return !isFlyoutLayout(mode) || state.pinned === true;
+}
+
+/**
  * Whether Properties renders as a persistent *docked* panel for this mode+state.
  * In Relaxed it NEVER does — Properties is a selection-only overlay there, so a
  * stale `visible`/`pinned` override (e.g. left behind from before it became
@@ -35,9 +44,9 @@ export function propertiesDockedVisible(mode: LayoutMode, state: PanelState): bo
 }
 
 /**
- * Hard-coded panel arrangement for each layout. `pinned` is set on Power so
- * panels render docked even though Power happens not to use the fly-out model
- * — keeping the flag truthful makes downstream logic uniform.
+ * Hard-coded panel arrangement for each layout. None sets `pinned`: it only
+ * means something in a fly-out layout, where the user pins a panel open
+ * (see {@link rendersDocked}).
  */
 export const LAYOUT_PRESETS: Record<LayoutMode, LayoutPanelMap> = {
   relaxed: {
@@ -67,10 +76,10 @@ export const LAYOUT_PRESETS: Record<LayoutMode, LayoutPanelMap> = {
   },
   power: {
     document: { dock: 'left', visible: true, order: 0, width: 320 },
-    properties: { dock: 'right', visible: true, order: 0, width: 240, pinned: true },
-    layers: { dock: 'right', visible: true, order: 1, pinned: true },
+    properties: { dock: 'right', visible: true, order: 0, width: 240 },
+    layers: { dock: 'right', visible: true, order: 1 },
     // Opt-in everywhere (AGENTS.md: new panels default hidden), Power included.
-    navigator: { dock: 'left', visible: false, order: 2, width: 300, pinned: true },
+    navigator: { dock: 'left', visible: false, order: 2, width: 300 },
   },
 };
 

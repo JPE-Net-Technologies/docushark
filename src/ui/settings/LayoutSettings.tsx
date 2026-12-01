@@ -7,6 +7,8 @@
 
 import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
 import {
+  FLYOUT_LAYOUTS,
+  isFlyoutLayout,
   LAYOUT_DESCRIPTIONS,
   LAYOUT_LABELS,
   LAYOUT_PRESETS,
@@ -200,7 +202,11 @@ interface LayoutEditorProps {
   onTogglePin: (panel: PanelId) => void;
 }
 
+/** Where pinning means something: the layouts whose panels fly out (DSK-50). */
+const PIN_LAYOUTS = FLYOUT_LAYOUTS.map((mode) => LAYOUT_LABELS[mode]).join(' and ');
+
 function LayoutEditor({ mode, overrides, onSetDock, onSetVisible, onTogglePin }: LayoutEditorProps) {
+  const flyouts = isFlyoutLayout(mode);
   return (
     <section className="layout-settings-section">
       <div className="layout-settings-mode-header">
@@ -265,11 +271,13 @@ function LayoutEditor({ mode, overrides, onSetDock, onSetVisible, onTogglePin }:
                 <td>
                   <input
                     type="checkbox"
-                    checked={state.pinned ?? false}
+                    checked={flyouts && (state.pinned ?? false)}
                     onChange={() => onTogglePin(panel)}
-                    disabled={!state.visible || layersTab}
+                    disabled={!flyouts || !state.visible || layersTab}
                     title={
-                      !state.visible
+                      !flyouts
+                        ? `Only ${PIN_LAYOUTS} have fly-out panels to pin`
+                        : !state.visible
                         ? 'Pin only applies when the panel is visible'
                         : layersTab
                           ? 'Pinned with Properties, whose panel it shares'
