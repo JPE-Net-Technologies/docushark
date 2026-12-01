@@ -12,14 +12,14 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 const cacheMock = vi.hoisted(() => ({
-  put: vi.fn<[unknown, string, string], Promise<void>>(async () => {}),
-  getMeta: vi.fn<[string, string], { relayId: string; cachedAt: number } | null>(() => null),
+  put: vi.fn<(a0: unknown, a1: string, a2: string) => Promise<void>>(async () => {}),
+  getMeta: vi.fn<(a0: string, a1: string) => { relayId: string; cachedAt: number } | null>(() => null),
 }));
 vi.mock('../storage/RelayDocumentCache', () => ({ RelayDocumentCache: cacheMock }));
 
 const syncManagerMock = vi.hoisted(() => ({
-  queueSave: vi.fn<[unknown, string], { id: string }>(() => ({ id: 'op-1' })),
-  hasPendingChanges: vi.fn<[string], boolean>(() => false),
+  queueSave: vi.fn<(a0: unknown, a1: string) => { id: string }>(() => ({ id: 'op-1' })),
+  hasPendingChanges: vi.fn<(a0: string) => boolean>(() => false),
   processQueueForHost: vi.fn(async () => []),
 }));
 vi.mock('../collaboration/SyncStateManager', () => ({

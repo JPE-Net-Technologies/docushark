@@ -8,7 +8,12 @@
  *    with the selection bar on means once More has asked for it; DSK-225)
  *
  * Collapses 500ms after focus leaves the panel, or immediately on Escape /
- * outside-click. A pin button promotes the panel to docked for the active
+ * outside-click.
+ *
+ * A panel with tabs (the side panel Properties and Layers share, DSK-26) can
+ * draw its tab row in the header (`headerTitle`), give each tab its own rail
+ * button (`railButtons`), and stay open when the selection ends while it's in
+ * use (`keepOpenWithoutSelection`). A pin button promotes the panel to docked for the active
  * layout, after which FlyoutPanel renders nothing and the parent is expected
  * to render the wrapped panel itself.
  *
@@ -48,8 +53,37 @@ export interface FlyoutPanelProps {
    * also offers a close button.
    */
   onDismiss?: (() => void) | undefined;
+  /**
+   * Drawn in the header in place of the label, as a tab row (DSK-26). The label
+   * still names the panel for assistive technology.
+   */
+  headerTitle?: ReactNode | undefined;
+  /**
+   * One rail button per entry, in place of the single rail button: each opens
+   * the panel and runs its `onActivate` first, as a tab's button picks its tab
+   * (DSK-26).
+   */
+  railButtons?: readonly FlyoutRailButton[] | undefined;
+  /**
+   * The selection ending doesn't close the panel while the pointer or focus is
+   * in it, as when a shape is deleted from the Layers tab (DSK-26). Clicking
+   * away, Escape and leaving it still close it.
+   */
+  keepOpenWithoutSelection?: boolean | undefined;
+  /** Runs as the panel opens because of the selection (`expandOnSelection`). */
+  onAutoExpand?: (() => void) | undefined;
+  /** Opens the panel whenever it changes, after the first render (DSK-26). */
+  openSignal?: number | undefined;
   /** Panel body — only mounted/visible when expanded. */
   children: ReactNode;
+}
+
+export interface FlyoutRailButton {
+  id: string;
+  label: string;
+  icon: ReactNode;
+  /** Runs before the panel opens, as from a click or a hover. */
+  onActivate?: () => void;
 }
 
 export function FlyoutPanel({
@@ -60,6 +94,11 @@ export function FlyoutPanel({
   side = 'right',
   showRail = true,
   onDismiss,
+  headerTitle,
+  railButtons,
+  keepOpenWithoutSelection = false,
+  onAutoExpand,
+  openSignal,
   children,
 }: FlyoutPanelProps) {
   const { togglePin } = useLayoutActions();
@@ -73,9 +112,20 @@ export function FlyoutPanel({
   expandedRef.current = isExpanded;
 
   const collapseTimerRef = useRef<number | null>(null);
-  const railRef = useRef<HTMLButtonElement>(null);
+  // The rail: its one button, or the group of `railButtons`.
+  const railRef = useRef<HTMLElement | null>(null);
+  // The rail button that last opened the panel: Escape returns focus to it.
+  const openerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const labelId = useId();
+  // Read by the selection effect without re-running it: switching tabs isn't a
+  // selection change, and re-running would close an open panel.
+  const keepOpenRef = useRef(keepOpenWithoutSelection);
+  keepOpenRef.current = keepOpenWithoutSelection;
+  const onAutoExpandRef = useRef(onAutoExpand);
+  onAutoExpandRef.current = onAutoExpand;
+  // Whether the pointer is over the open body, for `keepOpenWithoutSelection`.
+  const pointerInsideRef = useRef(false);
 
   const cancelCollapseTimer = useCallback(() => {
     if (collapseTimerRef.current !== null) {
@@ -114,6 +164,15 @@ export function FlyoutPanel({
     setIsExpanded(false);
   }, [cancelCollapseTimer]);
 
+  // Focus back on the rail button that opened the panel, or the first one.
+  const focusRail = useCallback(() => {
+    const rail = railRef.current;
+    const opener = openerRef.current;
+    if (opener && rail?.contains(opener)) opener.focus();
+    else if (rail instanceof HTMLButtonElement) rail.focus();
+    else rail?.querySelector('button')?.focus();
+  }, []);
+
   // Auto-expand on selection — only Properties opts in. Subscribe to the
   // selectedIds reference (not just .size) so every selection change re-fires
   // the effect, even click-to-click transitions that keep the count at 1
@@ -129,8 +188,17 @@ export function FlyoutPanel({
       // the 0 → 1 race where a previous schedule was queued during a brief
       // empty state.
       cancelCollapseTimer();
-      if (!expandedRef.current) expand();
+      if (!expandedRef.current) {
+        onAutoExpandRef.current?.();
+        expand();
+      }
     } else if (expandedRef.current) {
+      // In use, a panel that's still useful without a selection stays open: the
+      // shape just deleted from the Layers tab was the selection (DSK-26).
+      const inUse =
+        pointerInsideRef.current ||
+        (document.activeElement !== null && (panelRef.current?.contains(document.activeElement) ?? false));
+      if (keepOpenRef.current && inUse) return;
       scheduleCollapse();
     }
   }, [selectedIds, hasSelection, expandOnSelection, expand, scheduleCollapse, cancelCollapseTimer]);
@@ -142,6 +210,15 @@ export function FlyoutPanel({
     if (followedSelection.current && !expandOnSelection) collapseNow();
     followedSelection.current = expandOnSelection;
   }, [expandOnSelection, collapseNow]);
+
+  // Opened on request ("Show layers", "Browse layers"; DSK-26). The value at
+  // mount is old news: a panel remounting after a layout switch stays shut.
+  const seenSignal = useRef(openSignal);
+  useEffect(() => {
+    if (openSignal === undefined || openSignal === seenSignal.current) return;
+    seenSignal.current = openSignal;
+    expand();
+  }, [openSignal, expand]);
 
   // Collapsing with something still selected is a choice. Collapsing because the
   // selection ended isn't, and the next selection brings it back (DSK-225).
@@ -163,7 +240,7 @@ export function FlyoutPanel({
         // meant the panel.
         onDismiss?.();
         collapseNow();
-        railRef.current?.focus();
+        focusRail();
       } else if (e.key === 'Tab' && panelRef.current) {
         const focusables = panelRef.current.querySelectorAll<HTMLElement>(
           'a, button, input, textarea, select, [tabindex]:not([tabindex="-1"])'
@@ -206,7 +283,7 @@ export function FlyoutPanel({
       window.removeEventListener('keydown', handleKey);
       window.removeEventListener('pointerdown', handlePointerDown);
     };
-  }, [isExpanded, collapseNow, expandOnSelection, onDismiss]);
+  }, [isExpanded, collapseNow, expandOnSelection, onDismiss, focusRail]);
 
   // Auto-collapse 500ms after focus leaves the panel body.
   const handleFocusIn = useCallback(() => {
@@ -225,6 +302,10 @@ export function FlyoutPanel({
       // is null or outside our subtree).
       const next = e.relatedTarget as Node | null;
       if (next && panelRef.current?.contains(next)) return;
+      // Focus going nowhere while the pointer is in the panel is a click on
+      // something unfocusable inside it, as a Layers row (DSK-26): the panel is
+      // in use. Leaving it with the pointer still closes it.
+      if (next === null && pointerInsideRef.current) return;
       // Focus moving into a panel-owned portaled popover (color palette, etc.)
       // is still "inside" the panel — don't collapse.
       if (next instanceof Element && next.closest('[data-flyout-keep-open]')) return;
@@ -235,6 +316,12 @@ export function FlyoutPanel({
 
   // Cleanup pending timer on unmount.
   useEffect(() => cancelCollapseTimer, [cancelCollapseTimer]);
+
+  // The body is gone once closed, so no mouseleave will come: the pointer isn't
+  // in it, whatever it was over when it closed.
+  useEffect(() => {
+    if (!isExpanded) pointerInsideRef.current = false;
+  }, [isExpanded]);
 
   const handlePin = useCallback(() => {
     togglePin(panelId);
@@ -249,9 +336,11 @@ export function FlyoutPanel({
 
   return (
     <div className={`flyout-panel ${sideClass} ${railHiddenClass} ${isExpanded ? 'flyout-panel-expanded' : 'flyout-panel-collapsed'}`}>
-      {showRail && (
+      {showRail && !railButtons && (
         <button
-          ref={railRef}
+          ref={(el) => {
+            railRef.current = el;
+          }}
           type="button"
           className="flyout-panel-rail"
           aria-label={`Open ${label}`}
@@ -269,6 +358,45 @@ export function FlyoutPanel({
           <span className="flyout-panel-rail-chevron" aria-hidden="true">›</span>
         </button>
       )}
+      {showRail && railButtons && (
+        <div
+          ref={(el) => {
+            railRef.current = el;
+          }}
+          className="flyout-panel-rail-group"
+        >
+          {railButtons.map((button) => {
+            const open = (e: React.MouseEvent<HTMLButtonElement>) => {
+              openerRef.current = e.currentTarget;
+              button.onActivate?.();
+              expand();
+            };
+            return (
+              <button
+                key={button.id}
+                type="button"
+                className="flyout-panel-rail"
+                aria-label={`Open ${button.label}`}
+                title={button.label}
+                aria-expanded={isExpanded}
+                aria-controls={labelId}
+                onClick={open}
+                // Hovering opens a closed panel on this button's tab. An open one
+                // only stays open: the pointer overshooting the body's scrollbar
+                // onto the rail mustn't switch tabs.
+                onMouseEnter={(e) => {
+                  if (expandedRef.current) cancelCollapseTimer();
+                  else open(e);
+                }}
+                tabIndex={isExpanded ? -1 : 0}
+              >
+                <span className="flyout-panel-rail-icon" aria-hidden="true">{button.icon}</span>
+                <span className="flyout-panel-rail-label" aria-hidden="true">{button.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {isExpanded && (
         <div
@@ -280,8 +408,12 @@ export function FlyoutPanel({
           style={{ width: bodyWidth }}
           onFocus={handleFocusIn}
           onBlur={handleFocusOut}
-          onMouseEnter={handleFocusIn}
+          onMouseEnter={() => {
+            pointerInsideRef.current = true;
+            handleFocusIn();
+          }}
           onMouseLeave={(e) => {
+            pointerInsideRef.current = false;
             // Don't auto-collapse a railless selection overlay (Relaxed) on
             // mouse-leave — the selection owns its visibility. And don't start
             // the timer mid-drag: a resize-handle pull can briefly leave the
@@ -290,7 +422,7 @@ export function FlyoutPanel({
           }}
         >
           <div className="flyout-panel-header">
-            <span className="flyout-panel-header-title">{label}</span>
+            {headerTitle ?? <span className="flyout-panel-header-title">{label}</span>}
             {/* Pin promotes a fly-out to docked. Hidden on the railless Relaxed
                 overlay, which has no docked target — pinning there only made
                 Properties stick visible (or dismissed it on click). */}

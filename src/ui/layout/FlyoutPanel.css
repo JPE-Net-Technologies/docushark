@@ -215,3 +215,25 @@
   width: 100% !important;
   border-left: none;
 }
+
+/* One rail button per tab (DSK-26): the rail splits into equal halves, each a
+ * full-width target with its own label. */
+.flyout-panel-rail-group {
+  flex: 0 0 var(--flyout-rail-width);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.flyout-panel-rail-group .flyout-panel-rail {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.flyout-panel-rail-group .flyout-panel-rail + .flyout-panel-rail {
+  border-top: 1px solid var(--border-color);
+}
+
+.flyout-panel-side-left .flyout-panel-rail-group {
+  order: 2;
+}

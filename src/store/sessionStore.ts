@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { useDocumentStore } from './documentStore';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import type { Shape } from '../shapes/Shape';
-import type { EditingSurface, RelaxedFocus } from '../ui/layout/types';
+import type { EditingSurface, RelaxedFocus, SidePanelTabId } from '../ui/layout/types';
 import type { FileDescriptor } from '../ui/fileDescriptor';
 
 /** What the file viewer is currently showing. */
@@ -204,6 +204,20 @@ export interface SessionState {
    * prefers the sidebar to the strip is the layout's `navigator` visibility.
    */
   pagesOverlayOpen: boolean;
+  /**
+   * The last request to show a tab of the side panel (DSK-26), from "Show
+   * layers" or "Browse layers". A collapsed flyout, or Relaxed's floating Layers
+   * panel, opens when `seq` changes. Ephemeral.
+   */
+  sidePanelRequest: { tab: SidePanelTabId; seq: number } | null;
+  /**
+   * The Layers list's open groups (DSK-26). Held here rather than in the list:
+   * a flyout unmounts its body on every close, and a tab switch unmounts the
+   * list, so local state would fold the tree back up each time. Ephemeral.
+   */
+  expandedLayerGroups: Set<string>;
+  /** Where the Layers list was scrolled to, per canvas page (DSK-26). Ephemeral. */
+  layerListScroll: Record<string, number>;
 }
 
 /**
@@ -289,6 +303,14 @@ export interface SessionActions {
   setEditorFullscreen: (on: boolean) => void;
   /** Open or close the Pages sidebar over the page (narrow windows). */
   setPagesOverlayOpen: (open: boolean) => void;
+  /** Ask for a tab of the side panel, opening it if it's collapsed (DSK-26). */
+  requestSidePanel: (tab: SidePanelTabId) => void;
+  /** Open or fold these groups in the Layers list. */
+  setLayerGroupsExpanded: (ids: readonly string[], expanded: boolean) => void;
+  /** Open a folded group in the Layers list, or fold an open one. */
+  toggleLayerGroup: (id: string) => void;
+  /** Remember where the Layers list is scrolled to on this page. */
+  saveLayerListScroll: (pageId: string, scrollTop: number) => void;
 
   // Page Camera
   /** Save current camera state for a page */
@@ -328,6 +350,9 @@ const DEFAULT_SNAP_SETTINGS: SnapSettings = {
   gridSpacing: 50,
 };
 
+/** Numbers side-panel requests; never reused, even after one is cleared. */
+let sidePanelRequestSeq = 0;
+
 /**
  * Initial session state.
  */
@@ -355,6 +380,9 @@ const initialState: SessionState = {
   lastSurface: null,
   editorFullscreen: false,
   pagesOverlayOpen: false,
+  sidePanelRequest: null,
+  expandedLayerGroups: new Set(),
+  layerListScroll: {},
 };
 
 /**
@@ -605,6 +633,43 @@ export const useSessionStore = create<SessionState & SessionActions>()((set, get
     if (get().pagesOverlayOpen !== open) set({ pagesOverlayOpen: open });
   },
 
+  requestSidePanel: (tab: SidePanelTabId) => {
+    // A sequence number, not a time: two requests in one millisecond both count.
+    const seq = ++sidePanelRequestSeq;
+    set({ sidePanelRequest: { tab, seq } });
+    // Delivered once the panels mounted now have seen it, then gone: a panel
+    // that starts listening later (Layers joining Properties' panel) must not
+    // take an old request for a new one.
+    setTimeout(() => {
+      if (get().sidePanelRequest?.seq === seq) set({ sidePanelRequest: null });
+    }, 0);
+  },
+
+  setLayerGroupsExpanded: (ids: readonly string[], expanded: boolean) => {
+    const current = get().expandedLayerGroups;
+    const changed = ids.filter((id) => current.has(id) !== expanded);
+    // Nothing to change: no new Set, so the list doesn't re-render for it.
+    if (changed.length === 0) return;
+    const next = new Set(current);
+    for (const id of changed) {
+      if (expanded) next.add(id);
+      else next.delete(id);
+    }
+    set({ expandedLayerGroups: next });
+  },
+
+  toggleLayerGroup: (id: string) => {
+    const next = new Set(get().expandedLayerGroups);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    set({ expandedLayerGroups: next });
+  },
+
+  saveLayerListScroll: (pageId: string, scrollTop: number) => {
+    if (get().layerListScroll[pageId] === scrollTop) return;
+    set((state) => ({ layerListScroll: { ...state.layerListScroll, [pageId]: scrollTop } }));
+  },
+
 
   // Page Camera
   savePageCamera: (pageId: string) => {
@@ -663,6 +728,8 @@ export const useSessionStore = create<SessionState & SessionActions>()((set, get
       snapGuides: {},
       cursorWorldPosition: null,
       editingGroupId: null,
+      expandedLayerGroups: new Set(),
+      layerListScroll: {},
     });
   },
 }));

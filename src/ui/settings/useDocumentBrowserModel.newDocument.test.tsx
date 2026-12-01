@@ -34,16 +34,16 @@ function toastMessages(): string[] {
 }
 
 describe('New in the document browser (DSK-195)', () => {
-  let newDocument: Mock<[name?: string], void>;
-  let newWorkspaceDocument: Mock<[], Promise<NewWorkspaceResult>>;
+  let newDocument: Mock<(name?: string) => void>;
+  let newWorkspaceDocument: Mock<() => Promise<NewWorkspaceResult>>;
 
   beforeEach(() => {
     cleanup();
     h.signedIn = true;
     h.usable = true;
     useNotificationStore.getState().dismissAll();
-    newDocument = vi.fn<[name?: string], void>();
-    newWorkspaceDocument = vi.fn<[], Promise<NewWorkspaceResult>>().mockResolvedValue({ ok: true, docId: 'doc-new' });
+    newDocument = vi.fn<(name?: string) => void>();
+    newWorkspaceDocument = vi.fn<() => Promise<NewWorkspaceResult>>().mockResolvedValue({ ok: true, docId: 'doc-new' });
     usePersistenceStore.setState({ newDocument, newWorkspaceDocument });
     return () => {
       usePersistenceStore.setState({ newDocument: realNewDocument, newWorkspaceDocument: realNewWorkspaceDocument });

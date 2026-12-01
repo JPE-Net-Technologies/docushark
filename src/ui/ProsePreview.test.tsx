@@ -22,7 +22,7 @@ function pngBlob(): Blob {
 }
 
 describe('ProsePreview blob image resolution (JP-363)', () => {
-  let loadBlobSpy: MockInstance<[id: string], Promise<Blob | null>>;
+  let loadBlobSpy: MockInstance<(id: string) => Promise<Blob | null>>;
   let urlCounter: number;
 
   beforeEach(() => {

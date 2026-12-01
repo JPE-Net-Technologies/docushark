@@ -59,6 +59,23 @@ if (typeof (globalThis as { Path2D?: unknown }).Path2D === 'undefined') {
   (globalThis as { Path2D?: unknown }).Path2D = Path2DStub;
 }
 
+// jsdom has no layout: an element reports no client rects and an all-zero
+// bounding box, but a Range has neither method. ProseMirror measures a text
+// Range to scroll the selection into view, and Tiptap's `focus()` does that one
+// animation frame later, so every command run through `chain().focus()` does
+// it too. When that frame landed before a test destroyed its editor, it threw
+// "target.getClientRects is not a function" as an unhandled error, and the run
+// failed although every test passed. A Range now answers as an element does.
+// `src/test/setup.test.ts` checks this.
+if (typeof Range !== 'undefined') {
+  if (typeof Range.prototype.getClientRects !== 'function') {
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  }
+  if (typeof Range.prototype.getBoundingClientRect !== 'function') {
+    Range.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+  }
+}
+
 // The PDF exporter fetches its font files (DSK-246). Tests have no server, and
 // a `?url` asset import is a path from the project root, so read it from disk.
 setFontBytesSource(async (url) => {

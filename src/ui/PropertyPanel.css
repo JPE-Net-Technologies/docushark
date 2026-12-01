@@ -148,6 +148,41 @@
   max-width: 220px;
 }
 
+/* "Browse layers" (DSK-26): the empty Properties tab's way to the Layers tab. */
+.property-panel-empty-action {
+  margin-top: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-primary);
+  color: var(--color-primary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.property-panel-empty-action:hover {
+  background: var(--bg-tertiary);
+  border-color: var(--color-primary);
+}
+
+.property-panel-empty-action:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-primary-alpha);
+}
+
+/* The shared panel's tab content (DSK-26): a column that the properties'
+ * scrolling content, or the Layers list, fills. */
+.property-panel-tabpanel {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 /* Collapsed-section summary swatches */
 .summary-swatch {
   display: inline-block;

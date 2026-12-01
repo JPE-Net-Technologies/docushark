@@ -23,7 +23,7 @@ function subtreeWithBlobImage(): { dom: HTMLElement; img: HTMLImageElement } {
 }
 
 describe('resolveBlobImagesIn', () => {
-  let loadBlobSpy: MockInstance<[id: string], Promise<Blob | null>>;
+  let loadBlobSpy: MockInstance<(id: string) => Promise<Blob | null>>;
   let urlCounter: number;
 
   beforeEach(() => {

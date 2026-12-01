@@ -2,6 +2,8 @@ import { useCallback, useRef, useState, useEffect, useMemo, useLayoutEffect } fr
 import { commandShortcut } from '../engine/CommandRegistry';
 import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
+import { usePageStore } from '../store/pageStore';
+import { useActiveDocReadOnly } from '../store/documentRegistry';
 import { useHistoryStore } from '../store/historyStore';
 import { useLayerViewStore, getMatchingShapeIds } from '../store/layerViewStore';
 import { useSettingsStore } from '../store/settingsStore';
@@ -14,14 +16,15 @@ import { Icon } from './icons';
 import './LayerPanel.css';
 import { RichSelect } from './components/RichSelect';
 import { beginPointerDrag, followPointerDrag } from './pointerDrag';
-import { groupsToJoin, planLayerDrop, shapesToMove } from './layerGroups';
+import { groupsHolding, groupsToJoin, layerListKey, planLayerDrop, shapesToMove } from './layerGroups';
 import { findParentGroup } from '../shapes/GroupHierarchy';
 
 /**
  * Drop zone type for layer reordering.
  */
 interface DropZone {
-  type: 'before' | 'after' | 'into-group';
+  /** Above or below the row, as the list shows it (DSK-295), or into a group. */
+  type: 'above' | 'below' | 'into-group';
   targetId: string;
   groupId: string | null; // null for top-level, groupId for within a group
 }
@@ -147,6 +150,25 @@ function getEffectiveGroupColor(
   return [null, false];
 }
 
+export interface LayerPanelProps {
+  /**
+   * Inside a side panel (DSK-26): a tab beside Properties, or a panel of its
+   * own. No collapse header or resize handles; it fills its container, and the
+   * list scrolls. Without it, the floating panel in the canvas.
+   */
+  embedded?: boolean;
+  /**
+   * Embedded with no tab or flyout header to name it (docked on its own): a
+   * plain "Layers" heading with the count.
+   */
+  heading?: boolean;
+  /**
+   * Shows the Properties tab. Given when Layers is a tab beside Properties, it
+   * adds "Show properties" to a row's menu.
+   */
+  onShowProperties?: (() => void) | undefined;
+}
+
 /**
  * Layer panel for viewing and managing shape z-order.
  * Displays all shapes with controls to:
@@ -155,8 +177,13 @@ function getEffectiveGroupColor(
  * - Show/hide shapes
  * - Select shapes
  */
-export function LayerPanel() {
-  const shapes = useDocumentStore((state) => state.shapes);
+export function LayerPanel({ embedded = false, heading = false, onShowProperties }: LayerPanelProps = {}) {
+  // The list re-renders when something it draws changes, not when a shape moves
+  // (DSK-26): a drag changes geometry on every frame, and re-rendering a few
+  // hundred rows each time made it stutter. `shapes` is the store's map as of
+  // the last such change, current in everything the list reads.
+  const listKey = useDocumentStore((state) => layerListKey(state.shapes, state.shapeOrder));
+  const shapes = useMemo(() => useDocumentStore.getState().shapes, [listKey]);
   const shapeOrder = useDocumentStore((state) => state.shapeOrder);
   const reorderShapes = useDocumentStore((state) => state.reorderShapes);
   const updateShape = useDocumentStore((state) => state.updateShape);
@@ -170,6 +197,15 @@ export function LayerPanel() {
   const addToSelection = useSessionStore((state) => state.addToSelection);
   const clearSelection = useSessionStore((state) => state.clearSelection);
   const focusOnShape = useSessionStore((state) => state.focusOnShape);
+  // Open groups live in the session (DSK-26): a flyout unmounts its body on
+  // every close, and a tab switch unmounts the list.
+  const expandedGroups = useSessionStore((state) => state.expandedLayerGroups);
+  const toggleLayerGroup = useSessionStore((state) => state.toggleLayerGroup);
+  const setLayerGroupsExpanded = useSessionStore((state) => state.setLayerGroupsExpanded);
+  const activePageId = usePageStore((state) => state.activePageId);
+  // A view-only document: the list still selects and finds shapes, but changes
+  // nothing, as the canvas doesn't.
+  const readOnly = useActiveDocReadOnly();
   const push = useHistoryStore((state) => state.push);
   const layerClickFocusShape = useSettingsStore((state) => state.layerClickFocusShape);
 
@@ -218,8 +254,13 @@ export function LayerPanel() {
   const listRef = useRef<HTMLDivElement>(null);
   const autoScrollSpeed = useRef(0);
 
-  // Expanded groups state (tracks which groups are expanded)
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
+  // Where the list is scrolled to, kept as it scrolls: by the time an unmount's
+  // cleanup runs, the list element is gone.
+  const lastScrollRef = useRef(0);
+  // The selection the list last revealed, and a reveal waiting for its rows:
+  // the groups it opens render on the next commit.
+  const revealedRef = useRef<Set<string>>(new Set());
+  const pendingRevealRef = useRef<{ ids: Set<string>; tries: number } | null>(null);
 
   // Handle vertical resize (height)
   const handleVerticalResizeStart = useCallback((e: React.PointerEvent) => {
@@ -274,6 +315,18 @@ export function LayerPanel() {
   }, [isResizingHorizontal]);
 
   const isResizing = isResizingVertical || isResizingHorizontal;
+  // Embedded, the list always shows: the side panel's tab or frame is its header.
+  const collapsed = embedded ? false : isCollapsed;
+
+  // "Show layers" opens the floating panel (DSK-26). A request from before this
+  // mounted is old news.
+  const sidePanelRequest = useSessionStore((state) => state.sidePanelRequest);
+  const seenRequestRef = useRef(sidePanelRequest?.seq);
+  useEffect(() => {
+    if (!sidePanelRequest || sidePanelRequest.seq === seenRequestRef.current) return;
+    seenRequestRef.current = sidePanelRequest.seq;
+    if (!embedded && sidePanelRequest.tab === 'layers') setIsCollapsed(false);
+  }, [sidePanelRequest, embedded]);
 
   // Toggle collapse
   const handleToggleCollapse = useCallback(() => {
@@ -300,6 +353,68 @@ export function LayerPanel() {
     const matchingIds = new Set(getMatchingShapeIds(activeView, shapes, shapeOrder));
     return displayOrder.filter((id) => matchingIds.has(id));
   }, [displayOrder, activeViewId, views, shapes, shapeOrder]);
+
+  const showList = !collapsed && displayOrder.length > 0;
+
+  // The list comes back where it was on this page (DSK-26): a flyout closing, a
+  // tab switch or a page switch unmounts it or swaps its rows.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!showList || !list || !activePageId) return;
+    const saved = useSessionStore.getState().layerListScroll[activePageId] ?? 0;
+    list.scrollTop = saved;
+    lastScrollRef.current = saved;
+    return () => {
+      useSessionStore.getState().saveLayerListScroll(activePageId, lastScrollRef.current);
+    };
+  }, [showList, activePageId]);
+
+  // Mounting reveals the selection afresh. StrictMode's rehearsal unmounts and
+  // remounts with the refs kept, so this can't rely on a fresh ref.
+  useLayoutEffect(() => () => {
+    revealedRef.current = new Set();
+  }, []);
+
+  // Reveal the selection (DSK-26): what's newly selected, on the canvas or here,
+  // or all of it when the list opens. The groups holding it open, and if none
+  // of it is in view, the first of it scrolls into view.
+  useLayoutEffect(() => {
+    if (!showList) {
+      // Hidden: the next showing reveals the whole selection.
+      revealedRef.current = new Set();
+      return;
+    }
+    const before = revealedRef.current;
+    revealedRef.current = selectedIds;
+    const added = [...selectedIds].filter((id) => !before.has(id));
+    if (added.length === 0) return;
+    setLayerGroupsExpanded(groupsHolding(useDocumentStore.getState().shapes, added), true);
+    pendingRevealRef.current = { ids: new Set(added), tries: 0 };
+  }, [selectedIds, showList, setLayerGroupsExpanded]);
+
+  // Runs after every commit: rows in groups opened above appear one commit later.
+  useLayoutEffect(() => {
+    const pending = pendingRevealRef.current;
+    const list = listRef.current;
+    if (!pending || !list) return;
+    const rows = Array.from(list.querySelectorAll<HTMLElement>('[data-layer-id]')).filter((row) =>
+      pending.ids.has(row.dataset['layerId'] ?? ''),
+    );
+    if (rows.length === 0) {
+      // Not drawn yet (a group still opening), or hidden by the active view.
+      pending.tries += 1;
+      if (pending.tries > 2) pendingRevealRef.current = null;
+      return;
+    }
+    pendingRevealRef.current = null;
+    const view = list.getBoundingClientRect();
+    const inView = rows.some((row) => {
+      const box = row.getBoundingClientRect();
+      return box.bottom > view.top && box.top < view.bottom;
+    });
+    // jsdom has no scrollIntoView.
+    if (!inView) rows[0]!.scrollIntoView?.({ block: 'nearest' });
+  });
 
   // Handle drag start for any layer item
   const handleDragStart = useCallback((e: React.DragEvent, id: string) => {
@@ -330,14 +445,14 @@ export function LayerPanel() {
     const mouseY = e.clientY - rect.top;
     const threshold = rect.height / 3;
 
-    let dropType: 'before' | 'after' | 'into-group';
+    let dropType: DropZone['type'];
     if (isGroupItem && mouseY > threshold && mouseY < rect.height - threshold) {
       // Drop into group (middle third of the element)
       dropType = 'into-group';
     } else if (mouseY < rect.height / 2) {
-      dropType = 'before';
+      dropType = 'above';
     } else {
-      dropType = 'after';
+      dropType = 'below';
     }
 
     const zone = { type: dropType, targetId, groupId: targetGroupId };
@@ -381,12 +496,12 @@ export function LayerPanel() {
       }
       if (plan.containerId) reorderChildrenInGroup(plan.containerId, plan.order);
       else reorderShapes(plan.order);
-      if (dropZone.type === 'into-group') setExpandedGroups((prev) => new Set([...prev, dropZone.targetId]));
+      if (dropZone.type === 'into-group') setLayerGroupsExpanded([dropZone.targetId], true);
     }
 
     setDraggedId(null);
     setDropZone(null);
-  }, [draggedId, dropZone, shapes, shapeOrder, push, moveShapeInHierarchy, reorderChildrenInGroup, reorderShapes]);
+  }, [draggedId, dropZone, shapes, shapeOrder, push, moveShapeInHierarchy, reorderChildrenInGroup, reorderShapes, setLayerGroupsExpanded]);
 
   const handleDragEnd = useCallback((e: React.DragEvent) => {
     // Reset opacity
@@ -458,39 +573,30 @@ export function LayerPanel() {
     focusOnShape(id);
   }, [focusOnShape]);
 
-  const handleMoveToFront = useCallback((id: string) => {
-    push('Bring to front');
-    const index = shapeOrder.indexOf(id);
-    if (index !== -1 && index !== shapeOrder.length - 1) {
-      const newOrder = [...shapeOrder];
-      newOrder.splice(index, 1);
-      newOrder.push(id);
-      reorderShapes(newOrder);
-    }
-  }, [push, shapeOrder, reorderShapes]);
+  // Bring to front or send to back within the shape's own container: the
+  // page's top level, or its group, which only the top level used to be
+  // (DSK-295). One undo step, and none when it's already there.
+  const moveToEnd = useCallback((id: string, end: 'front' | 'back', label: string) => {
+    const current = useDocumentStore.getState();
+    const parent = findParentGroup(id, current.shapes);
+    const order = parent ? parent.childIds : current.shapeOrder;
+    const index = order.indexOf(id);
+    if (index === -1 || index === (end === 'front' ? order.length - 1 : 0)) return;
+    const next = order.filter((other) => other !== id);
+    if (end === 'front') next.push(id);
+    else next.unshift(id);
+    push(label);
+    if (parent) reorderChildrenInGroup(parent.id, next);
+    else reorderShapes(next);
+  }, [push, reorderChildrenInGroup, reorderShapes]);
 
-  const handleMoveToBack = useCallback((id: string) => {
-    push('Send to back');
-    const index = shapeOrder.indexOf(id);
-    if (index !== -1 && index !== 0) {
-      const newOrder = [...shapeOrder];
-      newOrder.splice(index, 1);
-      newOrder.unshift(id);
-      reorderShapes(newOrder);
-    }
-  }, [push, shapeOrder, reorderShapes]);
+  const handleMoveToFront = useCallback((id: string) => moveToEnd(id, 'front', 'Bring to front'), [moveToEnd]);
+
+  const handleMoveToBack = useCallback((id: string) => moveToEnd(id, 'back', 'Send to back'), [moveToEnd]);
 
   const handleToggleExpand = useCallback((id: string) => {
-    setExpandedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-  }, []);
+    toggleLayerGroup(id);
+  }, [toggleLayerGroup]);
 
   // Group selected shapes
   const handleGroupSelected = useCallback(() => {
@@ -509,9 +615,9 @@ export function LayerPanel() {
   const handleAddToGroup = useCallback((groupId: string, ids: readonly string[]) => {
     push('Add to group');
     for (const id of ids) moveShapeInHierarchy(id, groupId);
-    setExpandedGroups((prev) => new Set([...prev, groupId]));
+    setLayerGroupsExpanded([groupId], true);
     setContextMenu(null);
-  }, [push, moveShapeInHierarchy]);
+  }, [push, moveShapeInHierarchy, setLayerGroupsExpanded]);
 
   // Ungroup a specific group
   const handleUngroup = useCallback((groupId: string) => {
@@ -581,8 +687,18 @@ export function LayerPanel() {
   const handleContextMenu = useCallback((e: React.MouseEvent, shapeId: string) => {
     e.preventDefault();
     e.stopPropagation();
+    // A view-only document offers only Show properties and Add to View.
+    if (readOnly && !onShowProperties && views.length === 0) return;
     setContextMenu({ x: e.clientX, y: e.clientY, shapeId });
-  }, []);
+  }, [readOnly, onShowProperties, views.length]);
+
+  // The row's shape in Properties (DSK-26): selected, unless it's already part
+  // of the selection, which then stays whole.
+  const handleShowProperties = useCallback((id: string) => {
+    if (!useSessionStore.getState().selectedIds.has(id)) select([id]);
+    onShowProperties?.();
+    setContextMenu(null);
+  }, [select, onShowProperties]);
 
   // Close context menu on click outside
   useEffect(() => {
@@ -593,7 +709,11 @@ export function LayerPanel() {
 
     const handleClick = () => setContextMenu(null);
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setContextMenu(null);
+      if (e.key !== 'Escape') return;
+      // The menu's Escape: a flyout holding the list (DSK-26) listens on the
+      // window, after the document, and would close too.
+      e.stopPropagation();
+      setContextMenu(null);
     };
 
     const timeoutId = setTimeout(() => {
@@ -635,8 +755,8 @@ export function LayerPanel() {
     const isChild = parentGroupId !== null;
 
     // Calculate drop indicator styles
-    const isDropBefore = dropZone?.targetId === id && dropZone?.type === 'before';
-    const isDropAfter = dropZone?.targetId === id && dropZone?.type === 'after';
+    const isDropAbove = dropZone?.targetId === id && dropZone?.type === 'above';
+    const isDropBelow = dropZone?.targetId === id && dropZone?.type === 'below';
     const isDropInto = dropZone?.targetId === id && dropZone?.type === 'into-group';
 
     const classNames = [
@@ -644,8 +764,8 @@ export function LayerPanel() {
       isSelected && 'selected',
       isDragging && 'dragging',
       isChild && 'child',
-      isDropBefore && 'drop-before',
-      isDropAfter && 'drop-after',
+      isDropAbove && 'drop-above',
+      isDropBelow && 'drop-below',
       isDropInto && 'drop-into',
     ].filter(Boolean).join(' ');
 
@@ -653,7 +773,8 @@ export function LayerPanel() {
       <div key={id}>
         <div
           className={classNames}
-          draggable
+          data-layer-id={id}
+          draggable={!readOnly}
           onDragStart={(e) => handleDragStart(e, id)}
           onDragOver={(e) => handleDragOver(e, id, parentGroupId, isGroupShape)}
           onDragLeave={handleDragLeave}
@@ -738,6 +859,7 @@ export function LayerPanel() {
                 e.stopPropagation();
                 handleToggleVisibility(id, shape.visible);
               }}
+              disabled={readOnly}
               title={shape.visible ? 'Hide' : 'Show'}
             >
               {shape.visible ? <Icon icon={Eye} size={14} /> : <Icon icon={EyeOff} size={14} />}
@@ -748,37 +870,45 @@ export function LayerPanel() {
                 e.stopPropagation();
                 handleToggleLock(id, shape.locked);
               }}
+              disabled={readOnly}
               title={shape.locked ? 'Unlock' : 'Lock'}
             >
               {shape.locked ? <Icon icon={Lock} size={14} /> : <Icon icon={LockOpen} size={14} />}
             </button>
-            <button
-              className="layer-action-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleMoveToFront(id);
-              }}
-              title="Bring to front"
-            >
-              <Icon icon={ArrowUp} size={14} />
-            </button>
-            <button
-              className="layer-action-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleMoveToBack(id);
-              }}
-              title="Send to back"
-            >
-              <Icon icon={ArrowDown} size={14} />
-            </button>
+            {/* Embedded, the side panel is narrower: these two stay in the
+                row's menu, and dragging, so the name keeps its room. */}
+            {!readOnly && !embedded && (
+              <>
+                <button
+                  className="layer-action-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleMoveToFront(id);
+                  }}
+                  title="Bring to front"
+                >
+                  <Icon icon={ArrowUp} size={14} />
+                </button>
+                <button
+                  className="layer-action-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleMoveToBack(id);
+                  }}
+                  title="Send to back"
+                >
+                  <Icon icon={ArrowDown} size={14} />
+                </button>
+              </>
+            )}
           </div>
         </div>
 
-        {/* Render children if this is an expanded group */}
+        {/* Render children if this is an expanded group: front first, as the
+            top level is (DSK-295); childIds are bottom first. */}
         {isGroupShape && isExpanded && (
           <div className="layer-group-children">
-            {(shape as GroupShape).childIds.map((childId) => {
+            {[...(shape as GroupShape).childIds].reverse().map((childId) => {
               const childShape = shapes[childId];
               if (!childShape) return null;
               return renderLayerItem(childShape, id);
@@ -792,10 +922,18 @@ export function LayerPanel() {
     handleDragStart, handleDragOver, handleDragLeave, handleDrop, handleDragEnd,
     handleSelectShape, handleFocusShape, handleToggleExpand, handleToggleVisibility, handleToggleLock,
     handleMoveToFront, handleMoveToBack, handleContextMenu, renamingGroupId, renameValue,
-    handleFinishRename, handleCancelRename
+    handleFinishRename, handleCancelRename, readOnly, embedded
   ]);
 
   if (displayOrder.length === 0) {
+    if (embedded) {
+      return (
+        <div className="layer-panel layer-panel--embedded">
+          {heading && <div className="layer-panel-header layer-panel-header--static">Layers</div>}
+          <div className="layer-panel-empty">No shapes on this page</div>
+        </div>
+      );
+    }
     return (
       <div className={`layer-panel ${isCollapsed ? 'collapsed' : ''}`}>
         <div
@@ -815,32 +953,44 @@ export function LayerPanel() {
 
   return (
     <div
-      className={`layer-panel ${isCollapsed ? 'collapsed' : ''} ${isResizing ? 'resizing' : ''}`}
-      style={isCollapsed ? undefined : { height, width }}
+      className={
+        embedded
+          ? 'layer-panel layer-panel--embedded'
+          : `layer-panel ${isCollapsed ? 'collapsed' : ''} ${isResizing ? 'resizing' : ''}`
+      }
+      style={collapsed || embedded ? undefined : { height, width }}
     >
-      {/* Vertical resize handle (top edge) - only show when expanded */}
-      {!isCollapsed && (
+      {/* Floating only: the side panel's frame sizes an embedded list. */}
+      {!embedded && !collapsed && (
         <div
           className="layer-panel-resize-handle-vertical"
           onPointerDown={handleVerticalResizeStart}
         />
       )}
-      {/* Horizontal resize handle (right edge) - only show when expanded */}
-      {!isCollapsed && (
+      {!embedded && !collapsed && (
         <div
           className="layer-panel-resize-handle-horizontal"
           onPointerDown={handleHorizontalResizeStart}
         />
       )}
-      <div
-        className="layer-panel-header"
-        onClick={handleToggleCollapse}
-        title={isCollapsed ? 'Expand' : 'Collapse'}
-      >
-        <ChevronIcon collapsed={isCollapsed} />
-        <span>Layers ({displayOrder.length})</span>
-      </div>
-      {!isCollapsed && (
+      {/* Embedded, the tab ("Layers 24") or the flyout's title names the list;
+          docked on its own, a plain heading does. */}
+      {embedded && heading && (
+        <div className="layer-panel-header layer-panel-header--static">
+          <span>Layers ({displayOrder.length})</span>
+        </div>
+      )}
+      {!embedded && (
+        <div
+          className="layer-panel-header"
+          onClick={handleToggleCollapse}
+          title={isCollapsed ? 'Expand' : 'Collapse'}
+        >
+          <ChevronIcon collapsed={isCollapsed} />
+          <span>Layers ({displayOrder.length})</span>
+        </div>
+      )}
+      {!collapsed && (
         <>
           {/* View selector */}
           {views.length > 0 && (
@@ -883,7 +1033,7 @@ export function LayerPanel() {
             </div>
           )}
           {/* Group button when 2+ shapes selected */}
-          {selectedIds.size >= 2 && (
+          {!readOnly && selectedIds.size >= 2 && (
             <div className="layer-panel-actions">
               <button
                 className="layer-panel-action-btn"
@@ -897,6 +1047,9 @@ export function LayerPanel() {
           <div
             className="layer-panel-list"
             ref={listRef}
+            onScroll={(e) => {
+              lastScrollRef.current = e.currentTarget.scrollTop;
+            }}
             onDragOverCapture={handleListDragOver}
             onDragLeave={handleListDragLeave}
           >
@@ -919,6 +1072,21 @@ export function LayerPanel() {
           style={{ left: menuPos.x, top: menuPos.y }}
           onClick={(e) => e.stopPropagation()}
         >
+          {/* Beside Properties (DSK-26): this shape's properties, one click away. */}
+          {onShowProperties && (
+            <>
+              <button
+                className="layer-context-menu-item"
+                onClick={() => handleShowProperties(contextMenu.shapeId)}
+              >
+                Show properties
+              </button>
+              {!readOnly && <div className="layer-context-menu-separator" />}
+            </>
+          )}
+          {/* A view-only document changes nothing from here. */}
+          {!readOnly && (
+          <>
           {shapes[contextMenu.shapeId] && isGroup(shapes[contextMenu.shapeId]!) && (
             <>
               <button
@@ -1007,10 +1175,12 @@ export function LayerPanel() {
           >
             Send to Back
           </button>
+          </>
+          )}
           {/* Add to View submenu */}
           {views.length > 0 && (
             <>
-              <div className="layer-context-menu-separator" />
+              {(!readOnly || onShowProperties) && <div className="layer-context-menu-separator" />}
               <div className="layer-context-menu-submenu">
                 <button className="layer-context-menu-item layer-context-menu-submenu-trigger">
                   Add to View
@@ -1034,22 +1204,26 @@ export function LayerPanel() {
               </div>
             </>
           )}
-          <div className="layer-context-menu-separator" />
-          <button
-            className="layer-context-menu-item danger"
-            onClick={() => handleDelete(contextMenu.shapeId)}
-          >
-            Delete
-          </button>
+          {!readOnly && (
+            <>
+              <div className="layer-context-menu-separator" />
+              <button
+                className="layer-context-menu-item danger"
+                onClick={() => handleDelete(contextMenu.shapeId)}
+              >
+                Delete
+              </button>
+            </>
+          )}
         </div>
         );
       })()}
 
-      {/* Layer View Manager Modal */}
-      <LayerViewManager
-        isOpen={isViewManagerOpen}
-        onClose={() => setIsViewManagerOpen(false)}
-      />
+      {/* Layer View Manager Modal. Mounted only while open: it follows every
+          shape change, which would re-render it on each frame of a drag. */}
+      {isViewManagerOpen && (
+        <LayerViewManager isOpen onClose={() => setIsViewManagerOpen(false)} />
+      )}
     </div>
   );
 }

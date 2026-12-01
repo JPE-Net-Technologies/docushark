@@ -9,6 +9,7 @@
  */
 
 import { LAYOUT_PRESETS } from './modes';
+import { layersPlacement } from './layersPlacement';
 import type { LayoutMode, PanelId } from './types';
 
 interface LayoutThumbnailProps {
@@ -33,11 +34,13 @@ export function LayoutThumbnail({
   const preset = LAYOUT_PRESETS[mode];
   const flyoutMode = mode === 'designer' || mode === 'technician';
 
-  // Slot widths: document on the left, properties on the right, layers as a
-  // tiny chip in the bottom-right of canvas. Hidden panels collapse to 0.
+  // Slot widths: document on the left, properties on the right. Layers is a
+  // tab of the properties slot where they share a side (DSK-26), so it draws
+  // nothing of its own; only the floating panel shows, as a chip in the canvas.
   const docVisible = preset.document.visible;
   const propsVisible = preset.properties.visible;
-  const layersVisible = preset.layers.visible;
+  const layersChip =
+    layersPlacement({ mode, properties: preset.properties, layers: preset.layers, mobileActive: false }) === 'overlay';
 
   const docW = docVisible ? Math.round(width * 0.28) : 0;
   const propsW = propsVisible ? (flyoutMode && !preset.properties.pinned ? 4 : Math.round(width * 0.22)) : 0;
@@ -81,7 +84,7 @@ export function LayoutThumbnail({
       )}
 
       {/* Layers chip in bottom-left of canvas */}
-      {layersVisible && (
+      {layersChip && (
         <rect
           x={canvasX + 3}
           y={height - 7}

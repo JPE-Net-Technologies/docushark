@@ -15,16 +15,16 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 const cacheMock = vi.hoisted(() => ({
-  put: vi.fn<[unknown, string], Promise<void>>(async () => {}),
+  put: vi.fn<(a0: unknown, a1: string) => Promise<void>>(async () => {}),
   // JP-117: save routing now resolves a doc's home relay, consulting the
   // persistent cache as a fallback origin source. Default to no cached origin.
-  getMeta: vi.fn<[string], { relayId: string; cachedAt: number } | null>(() => null),
+  getMeta: vi.fn<(a0: string) => { relayId: string; cachedAt: number } | null>(() => null),
 }));
 vi.mock('../storage/RelayDocumentCache', () => ({ RelayDocumentCache: cacheMock }));
 
 const syncManagerMock = vi.hoisted(() => ({
   queueSave: vi.fn(() => ({ id: 'op-1' })),
-  hasPendingChanges: vi.fn<[string], boolean>(() => false),
+  hasPendingChanges: vi.fn<(a0: string) => boolean>(() => false),
   processQueueForHost: vi.fn(async () => []),
 }));
 vi.mock('../collaboration/SyncStateManager', () => ({
@@ -452,7 +452,7 @@ describe('syncCurrentDocToRelayOnConnect — fire a versioned save on connect (J
     const stored = makeRelayDoc(id);
     stored.serverVersion = serverVersion;
     saveDocumentToStorage(stored);
-    const saveToHost = vi.fn<[DiagramDocument, number?], Promise<{ newVersion: number }>>(
+    const saveToHost = vi.fn<(a0: DiagramDocument, a1?: number) => Promise<{ newVersion: number }>>(
       async () => ({ newVersion: serverVersion + 1 }),
     );
     useRelayDocumentStore.setState({ authenticated: true, saveToHost } as never);

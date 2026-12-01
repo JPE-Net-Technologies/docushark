@@ -60,6 +60,7 @@ import {
   ZoomIn,
   ZoomOut,
   SlidersHorizontal,
+  Layers,
 } from 'lucide-react';
 
 import { useSessionStore, deleteSelected, getSelectedShapes } from '../store/sessionStore';
@@ -91,6 +92,7 @@ import { LAYOUT_MODES, type LayoutMode } from '../ui/layout/types';
 import { parseCombo, eventMatchesAny, formatCombo, type KeyScope } from './keybindings';
 import { canRenameCurrentPage, navigateActivePage, renameCurrentPage } from './pageNavigation';
 import { cycleFocusRegion, focusRegion, isRegionShown } from '../ui/layout/focusRegions';
+import { showLayers } from '../ui/layout/showLayers';
 
 /**
  * A place a command can be offered to the user.
@@ -473,6 +475,12 @@ function buildCommands(): Command[] {
       id: 'view.properties', icon: SlidersHorizontal, label: 'Show properties', category: 'Navigation', surfaces: ['palette'],
       canExecute: () => useSettingsStore.getState().showSelectionBar && useSessionStore.getState().selectedIds.size > 0,
       execute: () => useSessionStore.getState().setPropertiesRequested(true),
+    },
+    // The Layers tab, or Layers' own panel, or the floating panel (DSK-26):
+    // turned on in this layout if it's off. No shortcut, to avoid a clash.
+    {
+      id: 'view.layers', icon: Layers, label: 'Show layers', category: 'Navigation', surfaces: ['palette'],
+      execute: showLayers,
     },
 
     // Moving focus between the regions (DSK-214). F6 reaches the page in the

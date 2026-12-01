@@ -24,22 +24,22 @@ type SaveDocFn = (doc: DiagramDocument, expectedVersion?: number) => Promise<{ n
 type DeleteDocFn = (docId: string) => Promise<void>;
 
 interface ProviderRecorder {
-  listDocuments: ReturnType<typeof vi.fn<Parameters<ListDocsFn>, ReturnType<ListDocsFn>>>;
-  getDocument: ReturnType<typeof vi.fn<Parameters<GetDocFn>, ReturnType<GetDocFn>>>;
-  saveDocument: ReturnType<typeof vi.fn<Parameters<SaveDocFn>, ReturnType<SaveDocFn>>>;
-  deleteDocument: ReturnType<typeof vi.fn<Parameters<DeleteDocFn>, ReturnType<DeleteDocFn>>>;
+  listDocuments: ReturnType<typeof vi.fn<ListDocsFn>>;
+  getDocument: ReturnType<typeof vi.fn<GetDocFn>>;
+  saveDocument: ReturnType<typeof vi.fn<SaveDocFn>>;
+  deleteDocument: ReturnType<typeof vi.fn<DeleteDocFn>>;
 }
 
 function installProvider(saveImpl?: SaveDocFn): ProviderRecorder {
   const provider: ProviderRecorder = {
-    listDocuments: vi.fn<Parameters<ListDocsFn>, ReturnType<ListDocsFn>>(async () => []),
-    getDocument: vi.fn<Parameters<GetDocFn>, ReturnType<GetDocFn>>(async () => {
+    listDocuments: vi.fn<ListDocsFn>(async () => []),
+    getDocument: vi.fn<GetDocFn>(async () => {
       throw new Error('not used');
     }),
-    saveDocument: vi.fn<Parameters<SaveDocFn>, ReturnType<SaveDocFn>>(
+    saveDocument: vi.fn<SaveDocFn>(
       saveImpl ?? (async () => ({ newVersion: 1 })),
     ),
-    deleteDocument: vi.fn<Parameters<DeleteDocFn>, ReturnType<DeleteDocFn>>(async () => {}),
+    deleteDocument: vi.fn<DeleteDocFn>(async () => {}),
   };
   // Cast at the boundary; the mocks satisfy DocumentProvider structurally.
   useRelayDocumentStore.getState().setProvider(provider as unknown as DocumentProvider);
@@ -108,10 +108,10 @@ describe('createRelayDocumentAs (JP-13)', () => {
   it('returns ok:false without pushing when not authenticated', async () => {
     // No provider, no auth — local-only mode.
     const provider: ProviderRecorder = {
-      listDocuments: vi.fn<Parameters<ListDocsFn>, ReturnType<ListDocsFn>>(),
-      getDocument: vi.fn<Parameters<GetDocFn>, ReturnType<GetDocFn>>(),
-      saveDocument: vi.fn<Parameters<SaveDocFn>, ReturnType<SaveDocFn>>(),
-      deleteDocument: vi.fn<Parameters<DeleteDocFn>, ReturnType<DeleteDocFn>>(),
+      listDocuments: vi.fn<ListDocsFn>(),
+      getDocument: vi.fn<GetDocFn>(),
+      saveDocument: vi.fn<SaveDocFn>(),
+      deleteDocument: vi.fn<DeleteDocFn>(),
     };
     useRelayDocumentStore.getState().setProvider(provider as unknown as DocumentProvider);
     useRelayDocumentStore.setState({ authenticated: false });

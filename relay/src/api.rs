@@ -1508,6 +1508,23 @@ async fn carry_publish_forward(
         );
         return None;
     }
+    // DSK-296: the carried copy lists the same files, so the new document
+    // holds them before the retirement that follows lets the old one go. Its
+    // manifest says what it lists; the old record covers an unreadable one.
+    let listed = serde_json::from_str::<serde_json::Value>(&manifest)
+        .ok()
+        .and_then(|m| crate::server::publish::manifest_blob_hashes(&m))
+        .or_else(|| state.blob_store().published_refs_of(ws, old_id.as_str()));
+    if let Some(hashes) = listed {
+        if let Err(e) = state.blob_store().set_published_refs(ws, new_id.as_str(), hashes) {
+            log::warn!(
+                "restore: holding {}/{}'s carried published files failed: {}",
+                ws.as_str(),
+                new_id.as_str(),
+                e
+            );
+        }
+    }
     log::info!(
         "restore: publication carried {}/{} -> {}",
         ws.as_str(),
@@ -2360,6 +2377,22 @@ async fn publish_doc_handler(
             .set_published(&ws, &doc_id, entry, &artifact_json, &manifest_json)
     {
         return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response();
+    }
+
+    // DSK-296: the copy reads these files from the workspace's own storage,
+    // so they're held for as long as it lists them; a file the previous copy
+    // listed and this one doesn't is released if nothing else refers to it.
+    if let Err(e) = state.blob_store().set_published_refs(
+        &ws,
+        doc_id.as_str(),
+        blob_keys.keys().cloned().collect(),
+    ) {
+        log::warn!(
+            "publish: holding {}/{}'s published files failed: {}",
+            ws.as_str(),
+            doc_id.as_str(),
+            e
+        );
     }
 
     // Mirror the registry itself (meter + status survive a cold machine).

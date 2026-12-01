@@ -75,52 +75,91 @@ function getMockContext(canvas: HTMLCanvasElement) {
   };
 }
 
-describe('Renderer', () => {
-  let originalRaf: typeof globalThis.requestAnimationFrame;
-  let originalCaf: typeof globalThis.cancelAnimationFrame;
-  let rafCallbacks: Map<number, FrameRequestCallback>;
-  let rafId: number;
+/**
+ * Every Renderer a test makes, destroyed in the afterEach below.
+ *
+ * A Renderer subscribes to process-wide notifications (a font arriving, the
+ * document font changing, icon and thumbnail loads) and drops them only in
+ * `destroy()`. One left alive answers a later test's notification by asking for
+ * a frame. That frame ran on jsdom's real timer, and could fire after Vitest
+ * had reset the file's mocks, when the JP-353 canvas's `measureText` returns
+ * undefined: CI's intermittent "reading 'width'" uncaught exception.
+ */
+const liveRenderers: Renderer[] = [];
 
-  beforeEach(() => {
-    // Mock requestAnimationFrame and cancelAnimationFrame
-    rafCallbacks = new Map();
-    rafId = 0;
-    originalRaf = globalThis.requestAnimationFrame;
-    originalCaf = globalThis.cancelAnimationFrame;
+/** Make a Renderer that is destroyed when the test ends. Every Renderer here comes from this. */
+function createRenderer(
+  canvas: HTMLCanvasElement,
+  camera: Camera,
+  options?: RendererOptions
+): Renderer {
+  const renderer = new Renderer(canvas, camera, options);
+  liveRenderers.push(renderer);
+  return renderer;
+}
 
-    globalThis.requestAnimationFrame = vi.fn((callback) => {
-      const id = ++rafId;
-      rafCallbacks.set(id, callback);
-      return id;
-    });
+// Animation frames run only when a test flushes them (`flushRaf`), never from
+// jsdom's 60 Hz timer, which keeps running after the test that asked for one.
+let originalRaf: typeof globalThis.requestAnimationFrame;
+let originalCaf: typeof globalThis.cancelAnimationFrame;
+let rafCallbacks: Map<number, FrameRequestCallback>;
+let rafId: number;
 
-    globalThis.cancelAnimationFrame = vi.fn((id) => {
-      rafCallbacks.delete(id);
-    });
+beforeEach(() => {
+  rafCallbacks = new Map();
+  rafId = 0;
+  originalRaf = globalThis.requestAnimationFrame;
+  originalCaf = globalThis.cancelAnimationFrame;
+
+  globalThis.requestAnimationFrame = vi.fn((callback) => {
+    const id = ++rafId;
+    rafCallbacks.set(id, callback);
+    return id;
   });
 
-  afterEach(() => {
+  globalThis.cancelAnimationFrame = vi.fn((id) => {
+    rafCallbacks.delete(id);
+  });
+});
+
+afterEach(() => {
+  try {
+    // Destroy while the mock is still installed, so a pending frame is
+    // cancelled where it was requested.
+    for (const renderer of liveRenderers.splice(0)) renderer.destroy();
+
+    // A Renderer made without createRenderer is still subscribed: if it asks
+    // for a frame here, fail its own test rather than leak that frame.
+    const requested = vi.mocked(globalThis.requestAnimationFrame).mock.calls.length;
+    notifyFontLoad();
+    expect(
+      vi.mocked(globalThis.requestAnimationFrame).mock.calls.length,
+      'a Renderer outlived its test: make it with createRenderer'
+    ).toBe(requested);
+  } finally {
     globalThis.requestAnimationFrame = originalRaf;
     globalThis.cancelAnimationFrame = originalCaf;
-  });
-
-  /**
-   * Execute all pending animation frame callbacks.
-   */
-  function flushRaf(timestamp = 16.67): void {
-    const callbacks = Array.from(rafCallbacks.values());
-    rafCallbacks.clear();
-    for (const cb of callbacks) {
-      cb(timestamp);
-    }
   }
+});
 
+/**
+ * Execute all pending animation frame callbacks.
+ */
+function flushRaf(timestamp = 16.67): void {
+  const callbacks = Array.from(rafCallbacks.values());
+  rafCallbacks.clear();
+  for (const cb of callbacks) {
+    cb(timestamp);
+  }
+}
+
+describe('Renderer', () => {
   describe('constructor', () => {
     it('creates renderer with canvas and camera', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
 
-      const renderer = new Renderer(canvas, camera);
+      const renderer = createRenderer(canvas, camera);
 
       expect(renderer).toBeInstanceOf(Renderer);
       expect(renderer.isDestroyed).toBe(false);
@@ -133,7 +172,7 @@ describe('Renderer', () => {
       } as unknown as HTMLCanvasElement;
       const camera = new Camera();
 
-      expect(() => new Renderer(canvas, camera)).toThrow(
+      expect(() => createRenderer(canvas, camera)).toThrow(
         'Failed to get 2D rendering context'
       );
     });
@@ -148,7 +187,7 @@ describe('Renderer', () => {
         showFps: true,
       };
 
-      const renderer = new Renderer(canvas, camera, options);
+      const renderer = createRenderer(canvas, camera, options);
 
       expect(renderer).toBeInstanceOf(Renderer);
     });
@@ -173,7 +212,7 @@ describe('Renderer', () => {
     it('defaults the drawn handle to the touch-scaled size on a coarse pointer', () => {
       vi.spyOn(device, 'isTouch').mockReturnValue(true);
       refreshAdaptiveBudget();
-      const renderer = new Renderer(createMockCanvas(), new Camera());
+      const renderer = createRenderer(createMockCanvas(), new Camera());
       const opts = (renderer as unknown as { options: Required<RendererOptions> }).options;
       expect(opts.handleSize).toBe(13);
     });
@@ -181,7 +220,7 @@ describe('Renderer', () => {
     it('keeps the 8px handle on a fine pointer', () => {
       vi.spyOn(device, 'isTouch').mockReturnValue(false);
       refreshAdaptiveBudget();
-      const renderer = new Renderer(createMockCanvas(), new Camera());
+      const renderer = createRenderer(createMockCanvas(), new Camera());
       const opts = (renderer as unknown as { options: Required<RendererOptions> }).options;
       expect(opts.handleSize).toBe(8);
     });
@@ -189,7 +228,7 @@ describe('Renderer', () => {
     it('still honors an explicit handleSize override on touch', () => {
       vi.spyOn(device, 'isTouch').mockReturnValue(true);
       refreshAdaptiveBudget();
-      const renderer = new Renderer(createMockCanvas(), new Camera(), { handleSize: 6 });
+      const renderer = createRenderer(createMockCanvas(), new Camera(), { handleSize: 6 });
       const opts = (renderer as unknown as { options: Required<RendererOptions> }).options;
       expect(opts.handleSize).toBe(6);
     });
@@ -199,7 +238,7 @@ describe('Renderer', () => {
     it('schedules a render on next animation frame', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
-      const renderer = new Renderer(canvas, camera);
+      const renderer = createRenderer(canvas, camera);
 
       renderer.requestRender();
 
@@ -210,7 +249,7 @@ describe('Renderer', () => {
     it('coalesces multiple render requests', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
-      const renderer = new Renderer(canvas, camera);
+      const renderer = createRenderer(canvas, camera);
 
       renderer.requestRender();
       renderer.requestRender();
@@ -222,7 +261,7 @@ describe('Renderer', () => {
     it('does not request render if destroyed', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
-      const renderer = new Renderer(canvas, camera);
+      const renderer = createRenderer(canvas, camera);
 
       renderer.destroy();
       renderer.requestRender();
@@ -234,7 +273,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera);
+      const renderer = createRenderer(canvas, camera);
 
       renderer.requestRender();
       expect(renderer.isPending).toBe(true);
@@ -250,7 +289,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera);
+      const renderer = createRenderer(canvas, camera);
       const ctx = getMockContext(canvas);
 
       renderer.renderNow();
@@ -262,7 +301,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera);
+      const renderer = createRenderer(canvas, camera);
 
       renderer.requestRender();
       expect(renderer.isPending).toBe(true);
@@ -276,7 +315,7 @@ describe('Renderer', () => {
     it('does not render if destroyed', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
-      const renderer = new Renderer(canvas, camera);
+      const renderer = createRenderer(canvas, camera);
       const ctx = getMockContext(canvas);
 
       renderer.destroy();
@@ -291,7 +330,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas(800, 600);
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, {
+      const renderer = createRenderer(canvas, camera, {
         backgroundColor: '#ff0000',
         showGrid: false,
       });
@@ -306,7 +345,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
       const ctx = getMockContext(canvas);
 
       renderer.renderNow();
@@ -318,7 +357,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
       const ctx = getMockContext(canvas);
 
       renderer.renderNow();
@@ -331,7 +370,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas(0, 0);
       const camera = new Camera();
       camera.setViewport(0, 0);
-      const renderer = new Renderer(canvas, camera);
+      const renderer = createRenderer(canvas, camera);
       const ctx = getMockContext(canvas);
 
       renderer.renderNow();
@@ -345,7 +384,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: true });
+      const renderer = createRenderer(canvas, camera, { showGrid: true });
       const ctx = getMockContext(canvas);
 
       renderer.renderNow();
@@ -361,7 +400,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
       const ctx = getMockContext(canvas);
 
       renderer.renderNow();
@@ -376,7 +415,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
       const cache = (
         renderer as unknown as { contrastCache: { clear: () => void } }
       ).contrastCache;
@@ -494,7 +533,7 @@ describe('Renderer', () => {
       const { canvas, ctx } = createRecordingCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
 
       // Two crossing connectors through the origin, each with a label — without
       // the deferred pass, the second connector's line would paint over the
@@ -523,7 +562,7 @@ describe('Renderer', () => {
       const { canvas, ctx } = createRecordingCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
 
       // Sanity: connectorHandler exposes the deferred hook.
       expect(typeof connectorHandler.renderOverlay).toBe('function');
@@ -542,7 +581,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
       const overlayCallback = vi.fn();
 
       renderer.setToolOverlayCallback(overlayCallback);
@@ -550,14 +589,14 @@ describe('Renderer', () => {
 
       expect(overlayCallback).toHaveBeenCalled();
       // Callback receives the 2D context
-      expect(overlayCallback.mock.calls[0][0]).toBeDefined();
+      expect(overlayCallback.mock.calls[0]?.[0]).toBeDefined();
     });
 
     it('saves and restores context around tool overlay', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
       const ctx = getMockContext(canvas);
 
       renderer.setToolOverlayCallback(() => {});
@@ -572,7 +611,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
       const overlayCallback = vi.fn();
 
       renderer.setToolOverlayCallback(overlayCallback);
@@ -588,7 +627,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, {
+      const renderer = createRenderer(canvas, camera, {
         showGrid: false,
         showFps: true,
       });
@@ -603,7 +642,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, {
+      const renderer = createRenderer(canvas, camera, {
         showGrid: false,
         showFps: false,
       });
@@ -619,7 +658,7 @@ describe('Renderer', () => {
     it('returns initial metrics', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
-      const renderer = new Renderer(canvas, camera);
+      const renderer = createRenderer(canvas, camera);
 
       const metrics = renderer.getMetrics();
 
@@ -632,7 +671,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
 
       renderer.renderNow();
       renderer.renderNow();
@@ -646,7 +685,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
 
       // First render establishes baseline
       renderer.requestRender();
@@ -664,7 +703,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
 
       renderer.renderNow();
       renderer.renderNow();
@@ -681,7 +720,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
       const ctx = getMockContext(canvas);
 
       renderer.setOptions({ showGrid: true });
@@ -700,7 +739,7 @@ describe('Renderer', () => {
       camera1.setViewport(800, 600);
       camera2.setViewport(800, 600);
 
-      const renderer = new Renderer(canvas, camera1);
+      const renderer = createRenderer(canvas, camera1);
       renderer.setCamera(camera2);
       renderer.renderNow();
 
@@ -713,7 +752,7 @@ describe('Renderer', () => {
     it('marks renderer as destroyed', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
-      const renderer = new Renderer(canvas, camera);
+      const renderer = createRenderer(canvas, camera);
 
       renderer.destroy();
 
@@ -723,7 +762,7 @@ describe('Renderer', () => {
     it('cancels pending animation frame on destroy', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
-      const renderer = new Renderer(canvas, camera);
+      const renderer = createRenderer(canvas, camera);
 
       renderer.requestRender();
       renderer.destroy();
@@ -735,7 +774,7 @@ describe('Renderer', () => {
     it('is idempotent', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
-      const renderer = new Renderer(canvas, camera);
+      const renderer = createRenderer(canvas, camera);
 
       renderer.destroy();
       renderer.destroy();
@@ -748,7 +787,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera();
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
       const overlayCallback = vi.fn();
 
       renderer.setToolOverlayCallback(overlayCallback);
@@ -766,7 +805,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera({ zoom: 2 });
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
       const ctx = getMockContext(canvas);
 
       renderer.renderNow();
@@ -785,7 +824,7 @@ describe('Renderer', () => {
       const canvas = createMockCanvas();
       const camera = new Camera({ x: 100, y: 50 });
       camera.setViewport(800, 600);
-      const renderer = new Renderer(canvas, camera, { showGrid: false });
+      const renderer = createRenderer(canvas, camera, { showGrid: false });
       const ctx = getMockContext(canvas);
 
       renderer.renderNow();
@@ -805,7 +844,7 @@ describe('Renderer', () => {
 describe('Renderer fonts (DSK-246)', () => {
   it('redraws, measuring afresh, when a font arrives or the document font changes', () => {
     setCurrentDocumentFont(DEFAULT_DOCUMENT_FONT.css);
-    const renderer = new Renderer(createMockCanvas(), new Camera());
+    const renderer = createRenderer(createMockCanvas(), new Camera());
     const requestRender = vi.spyOn(renderer, 'requestRender').mockImplementation(() => {});
     let measured = 0;
     const ctx = { font: '', measureText: () => { measured++; return { width: 1 } as TextMetrics; } } as unknown as CanvasRenderingContext2D;

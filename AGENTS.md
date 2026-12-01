@@ -38,7 +38,7 @@ Once a stable (non-`-beta`) release ships:
 - **Never lose data**: if a field is removed or renamed, migrate it to the new structure.
 - **Version tracking**: documents have a `version` field — bump it and add a migration in `/src/migrations/`.
 - **Test migrations**: every document format change needs tests with old-document fixtures.
-- **Blob references**: never orphan blobs. There are exactly **two** reference shapes — a raw hash under a key literally named `blobRef`, or the `blob://<hash>` grammar **anywhere inside a string** (prose stores HTML, so its refs are substrings). Anything storing a blob must use one of them or the GC will sweep it. `deriveBlobReferences` / `collectBlobReferences` (`src/storage/AssetBundler.ts`) is the **only** client walker — don't write a second one; its relay twin is `collect_blob_references` (`relay/src/api.rs`), and both are pinned by `relay/tests/blob-ref-fixtures/`. Add a fixture case when reference patterns change (JP-494).
+- **Blob references**: never orphan blobs. There are exactly **two** reference shapes — a raw hash under a key literally named `blobRef`, or the `blob://<hash>` grammar **anywhere inside a string** (prose stores HTML, so its refs are substrings). Anything storing a blob must use one of them or the GC will sweep it. `deriveBlobReferences` / `collectBlobReferences` (`src/storage/AssetBundler.ts`) is the **only** client walker — don't write a second one; its relay twin is `collect_blob_references` (`relay/src/api.rs`), and both are pinned by `relay/tests/blob-ref-fixtures/`. Add a fixture case when reference patterns change (JP-494). On the relay a blob is kept while a document, a kept version (DSK-271) or a published copy (DSK-296) in its workspace refers to it: all three are checked in `release_acl_if_unreferenced` (`relay/src/server/blobs.rs`), and anything new that reads a workspace's blobs must join that check, or the GC deletes what it shows.
 - **Settings**: new settings have defaults that preserve existing behavior.
 - **Store changes**: new fields are optional with sensible defaults so partial in-memory state can be hydrated from older snapshots without crashing.
 - **Readers before writers** (DSK-235): older builds stay in use for a while: a cached PWA, a second tab, the production editor while staging moves ahead. So a new stored shape type, node attribute or field ships the code that *reads* it at least one production release before the code that *writes* it, and that older build must keep it intact.
@@ -327,16 +327,41 @@ window chrome.
 │  Page strip (~36px): writing tabs │ diagram tabs    │
 │                  [+ Page][All pages][Pages sidebar] │
 ├───────┬─────────────┬──────────┬────────────────────┤
-│ Pages │  Document   │  Canvas  │  Properties        │
-│ (side-│  (Docked-   │          │  (docked OR fly-out│
-│  bar, │   Panel,    │          │   overlay; left|   │
-│  opt- │   left|     │  Layers  │   right|hidden per │
-│  in)  │   right|    │  (chip)  │   layout)          │
-│       │   hidden)   │          │                    │
+│ Pages │  Document   │  Canvas  │  Properties|Layers │
+│ (side-│  (Docked-   │          │  (one panel, two   │
+│  bar, │   Panel,    │          │   tabs; docked OR  │
+│  opt- │   left|     │  Layers  │   fly-out; left|   │
+│  in)  │   right|    │ (floats, │   right|hidden per │
+│       │   hidden)   │ Relaxed) │   layout)          │
 ├───────┴─────────────┴──────────┴────────────────────┤
 │  Status Bar (coords, zoom, shape count, tool)       │
 └─────────────────────────────────────────────────────┘
 ```
+
+### Properties and Layers: one panel, two tabs (DSK-26)
+
+Where Layers docks on Properties' side, it's a tab of Properties' panel;
+`layersPlacement` (`src/ui/layout/layersPlacement.ts`) is the one rule, read by
+App, Settings → Layout, the layout previews and **Show layers**:
+
+- `tab`: Properties shows as a side panel on Layers' side. `PropertyPanel`'s
+  frame (width, resize handle) hosts the tab row (`SidePanelTabs`) and, on the
+  Layers tab, `<LayerPanel embedded />`. In a flyout, the tab row is the
+  flyout's header (`headerTitle`) and each tab has a rail button
+  (`railButtons`).
+- `panel`: Properties is hidden or on the other side, so Layers gets its own
+  `DockedPanel`/`FlyoutPanel`, as the Pages sidebar does.
+- `overlay`: Relaxed and the phone shell keep the floating panel in the canvas.
+
+The tab is remembered per device (`uiPreferencesStore.sidePanelTab`); in a
+flyout, a selection or More opens Properties. A new tab joins `SidePanelTabId`
+and `useSharedPanelTabs`. The Layers list keeps its open groups and scroll in
+`sessionStore`, because a flyout unmounts its body on every close.
+
+Two rules keep a visible list cheap during a drag, both measured: the list
+subscribes to `layerListKey` (what its rows draw), never to the whole shape
+map; and `useAutoSave` notifies its callers (App among them) only when the save
+status changes, or every edit re-renders the whole app.
 
 ### Pages: the strip and the sidebar (DSK-263)
 
