@@ -11,6 +11,7 @@ import type { RichTextContent } from '../../types/RichText';
 import type { PDFExportOptions } from '../../types/PDFExport';
 import type { PDFCanvasPage, PDFRichTextPage } from './context';
 import { MeasureDoc } from './doc';
+import { FallbackDoc, faceInfoOf } from './fallbackDoc';
 import { pdfFontFor, registerPDFFonts } from './fonts';
 import { layOut, layoutOf, type PdfLayout, type ResumeFrom } from './layout';
 
@@ -109,7 +110,9 @@ function measure(
 ): Promise<PdfLayout> {
   const run = async (): Promise<PdfLayout> => {
     const { pdf, textFont } = await metricsFor(options.fontFamily);
-    const ctx = await layOut(new MeasureDoc(pdf), textFont, {
+    // Measured as the export measures it, fallback fonts included, from their
+    // metrics: Paper Mode never fetches a fallback font (DSK-247).
+    const ctx = await layOut(new FallbackDoc(new MeasureDoc(pdf), faceInfoOf(pdf)), textFont, {
       options,
       richTextContent,
       themeBackground,

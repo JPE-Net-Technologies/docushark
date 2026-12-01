@@ -4,7 +4,7 @@
 
 import { useState, useCallback, useEffect } from 'react';
 import { useBackdropDismiss } from './components/useBackdropDismiss';
-import { exportToPdf, warnUnhandledNodes } from '../utils/pdfExportUtils';
+import { exportToPdfWithLayout, leftOutNotice, warnUnhandledNodes } from '../utils/pdfExportUtils';
 import type { PDFRichTextPage, PDFCanvasPage } from '../utils/pdfExportUtils';
 import { downloadBlob } from '../utils/downloadUtils';
 import {
@@ -285,7 +285,7 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
 
       // Pass theme background for diagram rendering
       // The document's font reaches the PDF too (DSK-246).
-      const pdfBlob = await exportToPdf(
+      const { blob: pdfBlob, leftOut } = await exportToPdfWithLayout(
         { ...options, fontFamily: documentFont() },
         richTextContent,
         themeColors.exportBackgroundColor,
@@ -299,6 +299,13 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
       useNotificationStore.getState().success(
         `PDF exported: ${filename}.pdf (${fileSizeMB} MB)`
       );
+      // Text the PDF's fonts couldn't draw, such as emoji (DSK-247)
+      const notice = leftOutNotice(leftOut);
+      if (notice) {
+        useNotificationStore.getState().warning(notice.message, {
+          category: notice.temporary ? 'transient' : 'permanent',
+        });
+      }
 
       onClose();
     } catch (err) {

@@ -21,6 +21,13 @@ export interface PdfDoc {
    */
   readonly measuring?: boolean;
 
+  /**
+   * True on a `FallbackDoc` (DSK-247), which measures text its font lacks in
+   * the fallback fonts, so a width measured through one differs from a raw
+   * jsPDF's. The layout's width cache keys on it.
+   */
+  readonly fallbackFonts?: boolean;
+
   // Metrics. They depend on the font and size set before them.
   setFont(fontName: string, fontStyle?: string): unknown;
   setFontSize(size: number): unknown;
