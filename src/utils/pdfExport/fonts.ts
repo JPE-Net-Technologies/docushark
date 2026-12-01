@@ -68,7 +68,11 @@ function faceFor(font: CatalogueFont, weight: 400 | 700, italic: boolean): Catal
  * byte-identical.
  */
 async function fileAsBase64(url: string): Promise<string> {
-  const bytes = new Uint8Array(await loadFontBytes(url));
+  return base64Of(new Uint8Array(await loadFontBytes(url)));
+}
+
+/** Bytes as base64, in chunks small enough to spread into `fromCharCode`. */
+export function base64Of(bytes: Uint8Array): string {
   let binary = '';
   const CHUNK = 0x8000;
   for (let i = 0; i < bytes.length; i += CHUNK) {

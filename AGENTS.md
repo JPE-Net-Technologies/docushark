@@ -438,6 +438,15 @@ document's `page` setting, shared with the PDF export. A change to the PDF's
 layout or text metrics changes Paper Mode too: keep `paper-mode.css` in step
 with `PDF_STYLE`.
 
+Text the document's font can't draw (Chinese, Japanese, Korean) falls back to
+Noto Sans SC or KR (`src/utils/pdfExport/fallbackFonts.ts`; `FallbackDoc`
+splits a string into runs by font). The layout measures those fonts from
+`fallbackMetrics.json`, never from the files, so Paper Mode never downloads
+them and only an export that needs one fetches it. After changing a fallback
+font, run `bun run scripts/gen-pdf-fallback-metrics.ts`; its test fails
+until the table matches. jsPDF can't draw anything outside the BMP (most
+emoji): the export reports what it left out instead.
+
 ### Persistence model
 
 Layout is an **app-level** concern — a single active mode for the whole editor,

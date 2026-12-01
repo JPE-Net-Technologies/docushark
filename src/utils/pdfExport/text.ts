@@ -11,6 +11,9 @@ import { NAMED_COLORS } from '../color';
 import { checkPageBreak, type PDFRenderContext, type TextSegment } from './context';
 import { type BreakAt, type InlinePosition, withBlockId } from './pager';
 import { PDF_STYLE } from './style';
+import { breakOversizedWord, breakTokens } from './lineBreaks';
+
+export { breakOversizedWord } from './lineBreaks';
 
 /**
  * Extract styled text segments from a node's content.
@@ -166,7 +169,9 @@ export function parseColor(color: string): [number, number, number] | null {
  */
 function measureTextWidth(ctx: PDFRenderContext, seg: TextSegment, text: string, fontSize: number, defaultStyle: string): number {
   const { name, style } = segmentFont(ctx, seg, defaultStyle);
-  const key = `${name}\u0000${style}\u0000${fontSize * seg.fontSizeScale}\u0000${text}`;
+  // Text in a fallback font measures differently behind a FallbackDoc (DSK-247).
+  const fallback = ctx.doc.fallbackFonts ? 'f' : '';
+  const key = `${name}\u0000${style}\u0000${fontSize * seg.fontSizeScale}\u0000${fallback}\u0000${text}`;
   const cached = widthCache.get(key);
   if (cached !== undefined) return cached;
   applySegmentFont(ctx, seg, fontSize, defaultStyle);
@@ -183,41 +188,6 @@ function measureTextWidth(ctx: PDFRenderContext, seg: TextSegment, text: string,
  */
 const widthCache = new Map<string, number>();
 const WIDTH_CACHE_LIMIT = 50_000;
-
-/**
- * Split a string into character-bounded pieces that each fit within
- * `availableWidth`, using `measure(prefix)` to get the width of a candidate
- * prefix. Used as a fallback when a single token is wider than the line.
- *
- * Exported for unit testing — the measure callback lets tests run without jsPDF.
- */
-export function breakOversizedWord(
-  text: string,
-  availableWidth: number,
-  measure: (s: string) => number,
-): string[] {
-  if (text.length === 0) return [];
-  const pieces: string[] = [];
-  let start = 0;
-  while (start < text.length) {
-    let lo = 1;
-    let hi = text.length - start;
-    let best = 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      const slice = text.slice(start, start + mid);
-      if (measure(slice) <= availableWidth) {
-        best = mid;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    pieces.push(text.slice(start, start + best));
-    start += best;
-  }
-  return pieces;
-}
 
 /** The font a segment is set in: its family name and style. */
 function segmentFont(ctx: PDFRenderContext, seg: TextSegment, defaultStyle: string): { name: string; style: string } {
@@ -303,8 +273,9 @@ export function layoutLines(
       words.push({ text: '\n', seg, offset: 0 });
       continue;
     }
-    // Split on word boundaries but keep leading/trailing spaces with the word
-    const parts = seg.text.split(/( +)/);
+    // Split on word boundaries but keep leading/trailing spaces with the word,
+    // and between CJK characters (DSK-247)
+    const parts = breakTokens(seg.text);
     let offset = 0;
     for (const part of parts) {
       if (part.length > 0) {
@@ -361,6 +332,10 @@ export function layoutLines(
       lines.push({ chunks: currentLine, width: currentLineWidth });
       currentLine = [];
       currentLineWidth = 0;
+      // A space that doesn't fit ends the line instead of opening the next.
+      // CJK text, filling lines a character at a time, meets this all the time
+      // (DSK-247).
+      if (/^ +$/.test(word.text)) continue;
     }
 
     currentLine.push(word);

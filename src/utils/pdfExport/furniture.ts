@@ -216,11 +216,13 @@ export function insertTableOfContents(ctx: PDFRenderContext, pdf: jsPDF, hasCove
 
       // Truncate label so leader dots have at least a little room
       const maxLabelWidth = pageNumX - labelX - 8;
-      let label = h.text;
-      while (ctx.doc.getTextWidth(label) > maxLabelWidth && label.length > 4) {
-        label = label.slice(0, -2);
+      // Shortened by characters, so an emoji is never cut in half.
+      let chars = [...h.text];
+      while (ctx.doc.getTextWidth(chars.join('')) > maxLabelWidth && chars.length > 4) {
+        chars = chars.slice(0, -2);
       }
-      if (label !== h.text) label = label.slice(0, -1) + '…';
+      let label = chars.join('');
+      if (label !== h.text) label = chars.slice(0, -1).join('') + '…';
 
       ctx.doc.text(label, labelX, y);
       ctx.doc.text(pageNumStr, pageNumX, y);
