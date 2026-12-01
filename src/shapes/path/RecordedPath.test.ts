@@ -226,6 +226,58 @@ describe('the ellipse shim', () => {
   });
 });
 
+describe('the arc shim', () => {
+  function onCircle(points: number[][], curves: number[][], cx: number, cy: number, r: number): void {
+    let from = points[0]!;
+    for (const curve of curves) {
+      for (const t of [0.25, 0.5, 0.75]) {
+        const [x, y] = cubicAt(from, curve, t);
+        expect(Math.abs(Math.hypot(x - cx, y - cy) - r) / r).toBeLessThan(0.002);
+      }
+      from = curve.slice(4);
+    }
+  }
+
+  it('draws a quarter arc as one curve on the true circle, from its start', () => {
+    const path = withPathRecording(() => new RecordedPath());
+    path.arc(20, 20, 10, 0, Math.PI / 2);
+    const target = new Target();
+    replayPath(path, target, { shimArc: true });
+    expect(target.calls.map((c) => c[0])).toEqual(['moveTo', 'bezierCurveTo']);
+    expect(target.calls[0]).toEqual(['moveTo', 30, 20]);
+    onCircle([[30, 20]], [target.calls[1]!.slice(1) as number[]], 20, 20, 10);
+  });
+
+  it('draws counterclockwise the long way round, as the canvas does', () => {
+    const path = withPathRecording(() => new RecordedPath());
+    path.arc(0, 0, 10, 0, Math.PI / 2, true);
+    const target = new Target();
+    replayPath(path, target, { shimArc: true });
+    // Three quarters: three curves, through the top of the circle (y < 0).
+    const curves = target.calls.slice(1).map((c) => c.slice(1) as number[]);
+    expect(curves).toHaveLength(3);
+    onCircle([[10, 0]], curves, 0, 0, 10);
+    expect(curves[0]![5]).toBeLessThan(0);
+  });
+
+  it('continues an open subpath with a line to where the arc starts', () => {
+    const path = withPathRecording(() => new RecordedPath());
+    path.moveTo(0, 0);
+    path.arc(10, 0, 5, Math.PI, 0);
+    const target = new Target();
+    replayPath(path, target, { shimArc: true });
+    expect(target.calls[1]).toEqual(['lineTo', 5, expect.closeTo(0, 9)]);
+  });
+
+  it('leaves arcs to the target without it', () => {
+    const path = withPathRecording(() => new RecordedPath());
+    path.arc(0, 0, 10, 0, Math.PI);
+    const target = new Target();
+    replayPath(path, target);
+    expect(target.calls).toEqual([['arc', 0, 0, 10, 0, Math.PI, false]]);
+  });
+});
+
 describe('every shape builds a RecordedPath with geometry (DSK-44)', () => {
   const modules = { rectangle, ellipse, flowchart, activity, sequence, umlClass, umlUseCase, erd };
   const definitions = Object.entries(modules).flatMap(([module, exports]) =>

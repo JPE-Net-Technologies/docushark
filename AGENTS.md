@@ -444,8 +444,21 @@ splits a string into runs by font). The layout measures those fonts from
 `fallbackMetrics.json`, never from the files, so Paper Mode never downloads
 them and only an export that needs one fetches it. After changing a fallback
 font, run `bun run scripts/gen-pdf-fallback-metrics.ts`; its test fails
-until the table matches. jsPDF can't draw anything outside the BMP (most
-emoji): the export reports what it left out instead.
+until the table matches. jsPDF can't draw anything outside the BMP, so emoji
+become small pictures the browser draws (`emoji.ts`); scripts that need
+shaping (Arabic, Hebrew, the Indic scripts) are left out, and the export
+reports what it left out.
+
+Diagrams go into the PDF as vectors (`src/utils/pdfExport/diagramVectors.ts`):
+the shapes' own handlers draw through `pdfCanvasContext` (`pdfCanvas.ts`), an
+adapter over jsPDF's `context2d` that fills its gaps (paths, arcs,
+transparency, dashes, text metrics and alignment, images). Shapes build their
+paths with `new RecordedPath()` (`src/shapes/path/RecordedPath.ts`), never
+`new Path2D()`: a native path can't be replayed onto jsPDF, and
+`noNativePath2D.test.ts` fails on one. A label with characters no PDF font has
+is drawn as a picture of that label. If a diagram fails part-way,
+`drawShapesAsVectors` takes back what it drew and the diagram is placed as a
+picture instead.
 
 ### Persistence model
 

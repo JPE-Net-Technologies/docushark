@@ -96,6 +96,8 @@ export interface FallbackDocOptions {
   fonts?: readonly FallbackFont[];
   /** Each emoji cluster's picture, as a PNG data URL (`rasterizeEmoji`); drawing only. */
   emoji?: ReadonlyMap<string, string>;
+  /** The jsPDF diagrams are drawn on as vectors (DSK-44); drawing only. */
+  vectors?: jsPDF;
 }
 
 export class FallbackDoc implements PdfDoc {
@@ -110,6 +112,7 @@ export class FallbackDoc implements PdfDoc {
    */
   private readonly fonts: readonly FallbackFont[];
   private readonly emoji: ReadonlyMap<string, string>;
+  readonly vectors?: jsPDF;
 
   constructor(
     private readonly inner: PdfDoc,
@@ -119,6 +122,7 @@ export class FallbackDoc implements PdfDoc {
   ) {
     this.fonts = options.fonts ?? FALLBACK_FONTS;
     this.emoji = options.emoji ?? new Map();
+    if (options.vectors) this.vectors = options.vectors;
   }
 
   get measuring(): boolean {

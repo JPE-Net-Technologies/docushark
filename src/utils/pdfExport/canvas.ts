@@ -13,6 +13,7 @@ import { checkPageBreak, newPage, type PDFCanvasPage, type PDFRenderContext } fr
 import type { BreakAt } from './pager';
 import { blobToDataUrl, calculateScaledDimensions, rasterScale } from './images';
 import { PDF_STYLE } from './style';
+import { drawShapesAsVectors, prepareVectorFonts } from './diagramVectors';
 
 /** Room around a diagram's shapes in its picture. */
 const DIAGRAM_PADDING = 20;
@@ -22,41 +23,81 @@ const GROUP_PADDING = 40;
 const GROUP_BASE_SCALE = 2;
 
 /**
- * Shapes as one picture for the PDF (DSK-42). It's placed where its pixels at
- * `baseScale` have always put it (96 to the inch, shrunk to fit `maxWidth` by
- * `maxHeight`), and drawn with enough pixels for the export's DPI at that
- * size, never fewer than `baseScale` gives. While only measuring it's placed
- * but not drawn (`dataUrl` is null). Null when there's nothing to draw.
+ * Shapes placed in the PDF (DSK-42, DSK-44): the box they fill, as their
+ * pixels at `baseScale` have always placed them (96 to the inch, shrunk to
+ * fit `maxWidth` by `maxHeight`), and how to draw them there.
+ *
+ * Drawing is vectors where the document has a jsPDF to draw on: the shapes'
+ * own handlers, so their text stays text. Otherwise, or if that fails, a
+ * picture with enough pixels for the export's DPI, never fewer than
+ * `baseScale` gives. While only measuring nothing is drawn. Null when there's
+ * nothing to place.
  */
-async function placeShapesPicture(
+async function placeShapes(
   ctx: PDFRenderContext,
   exportData: ExportData,
   scope: 'all' | 'selection',
   picture: { baseScale: number; padding: number; background: string; filename: string },
   maxWidth: number,
   maxHeight: number,
-): Promise<{ dataUrl: string | null; width: number; height: number } | null> {
+): Promise<{ width: number; height: number; draw: (x: number, y: number) => Promise<void> } | null> {
   const bounds = getExportBounds(exportData, scope);
   if (!bounds) return null;
   const laid = exportPixelSize(bounds, picture.padding, picture.baseScale);
   const size = calculateScaledDimensions(laid.width, laid.height, maxWidth, maxHeight);
-  if (ctx.doc.measuring) return { dataUrl: null, ...size };
-  const scale = rasterScale(
-    bounds.width + picture.padding * 2,
-    bounds.height + picture.padding * 2,
-    size.width,
-    ctx.imageDpi,
-    picture.baseScale,
-  );
-  const blob = await exportToPng(exportData, {
-    format: 'png',
-    scope,
-    scale,
-    background: picture.background,
-    padding: picture.padding,
-    filename: picture.filename,
-  });
-  return { dataUrl: await blobToDataUrl(blob), ...size };
+
+  const asPicture = async (x: number, y: number): Promise<void> => {
+    if (ctx.doc.measuring) return;
+    const scale = rasterScale(
+      bounds.width + picture.padding * 2,
+      bounds.height + picture.padding * 2,
+      size.width,
+      ctx.imageDpi,
+      picture.baseScale,
+    );
+    const blob = await exportToPng(exportData, {
+      format: 'png',
+      scope,
+      scale,
+      background: picture.background,
+      padding: picture.padding,
+      filename: picture.filename,
+    });
+    ctx.doc.addImage({
+      imageData: await blobToDataUrl(blob),
+      format: 'PNG',
+      x,
+      y,
+      width: size.width,
+      height: size.height,
+      compression: ctx.imageCompression,
+    });
+  };
+
+  const vectors = ctx.doc.vectors;
+  if (!vectors || ctx.doc.measuring) return { ...size, draw: asPicture };
+  return {
+    ...size,
+    draw: async (x, y) => {
+      try {
+        const fontFaces = await prepareVectorFonts(vectors, Object.values(exportData.shapes));
+        drawShapesAsVectors(
+          vectors,
+          exportData,
+          scope,
+          picture.padding,
+          picture.background,
+          bounds,
+          { x, y, ...size },
+          fontFaces,
+          ctx.imageDpi,
+        );
+      } catch (error) {
+        console.warn('[PDF Export] Diagram could not be drawn as vectors; placing it as a picture', error);
+        await asPicture(x, y);
+      }
+    },
+  };
 }
 
 /** A diagram, centred, below what's already on the page. */
@@ -70,7 +111,7 @@ async function placeDiagram(
   const background = embedOptions.useThemeBackground && themeBackground ? themeBackground : '#ffffff';
   const footerSpace = ctx.showPageNumbers ? PDF_STYLE.pageNumberFooterHeight : 0;
   const maxHeight = ctx.pageHeight - ctx.marginTop - ctx.marginBottom - footerSpace - 20;
-  const picture = await placeShapesPicture(
+  const picture = await placeShapes(
     ctx,
     exportData,
     'all',
@@ -83,17 +124,7 @@ async function placeDiagram(
   checkPageBreak(ctx, picture.height + 10, at);
 
   const x = ctx.marginLeft + (ctx.contentWidth - picture.width) / 2;
-  if (picture.dataUrl) {
-    ctx.doc.addImage({
-      imageData: picture.dataUrl,
-      format: 'PNG',
-      x,
-      y: ctx.y,
-      width: picture.width,
-      height: picture.height,
-      compression: ctx.imageCompression,
-    });
-  }
+  await picture.draw(x, ctx.y);
   ctx.y += picture.height + 10;
 }
 
@@ -284,7 +315,7 @@ export async function renderEmbeddedGroup(ctx: PDFRenderContext, node: JSONConte
     // Placed at its pixels at 2x, as always; drawn for the export's DPI (DSK-42).
     const footerSpace = ctx.showPageNumbers ? PDF_STYLE.pageNumberFooterHeight : 0;
     const maxHeight = ctx.pageHeight - ctx.marginTop - ctx.marginBottom - footerSpace - 20;
-    const picture = await placeShapesPicture(
+    const picture = await placeShapes(
       ctx,
       exportData,
       'selection',
@@ -298,19 +329,9 @@ export async function renderEmbeddedGroup(ctx: PDFRenderContext, node: JSONConte
     // Check if we need a page break
     checkPageBreak(ctx, picture.height + 10);
 
-    // Center the image
+    // Centre it
     const x = ctx.marginLeft + (ctx.contentWidth - picture.width) / 2;
-    if (picture.dataUrl) {
-      ctx.doc.addImage({
-        imageData: picture.dataUrl,
-        format: 'PNG',
-        x,
-        y: ctx.y,
-        width: picture.width,
-        height: picture.height,
-        compression: ctx.imageCompression,
-      });
-    }
+    await picture.draw(x, ctx.y);
     ctx.y += picture.height + 8;
   } catch (error) {
     console.error('[PDF Export] Failed to render embedded group:', error);

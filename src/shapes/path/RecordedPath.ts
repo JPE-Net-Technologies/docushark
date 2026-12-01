@@ -133,13 +133,20 @@ export interface ReplayOptions {
   shimArcTo?: boolean;
   /** Draw `ellipse` as cubics, for a target without it (jsPDF's context2d). */
   shimEllipse?: boolean;
+  /**
+   * Draw `arc` as cubics too, for a target whose `arc` ignores the transform's
+   * rotation and shape (jsPDF's context2d turns neither the angles nor the
+   * radius with it). Cubics are points, which every transform moves exactly.
+   */
+  shimArc?: boolean;
 }
 
 /**
  * Draw `path`'s commands onto `target`. Callers begin the path on the target
- * themselves (`beginPath`) and fill, stroke or clip it after.
+ * themselves (`beginPath`) and fill, stroke or clip it after. Returns where
+ * the path leaves the current point.
  */
-export function replayPath(path: RecordedPath, target: PathTarget, options: ReplayOptions = {}): void {
+export function replayPath(path: RecordedPath, target: PathTarget, options: ReplayOptions = {}): [number, number] {
   if (!path.commands) {
     throw new Error('replayPath: this path was built outside withPathRecording(), so it has nothing to replay');
   }
@@ -176,7 +183,8 @@ export function replayPath(path: RecordedPath, target: PathTarget, options: Repl
         break;
       case 'arc': {
         const [, x, y, r, start, end, ccw] = cmd;
-        target.arc(x, y, r, start, end, ccw);
+        if (options.shimArc) ellipseCurves(target, x, y, r, r, 0, start, end, ccw, wasOpen);
+        else target.arc(x, y, r, start, end, ccw);
         [cx, cy] = [x + r * Math.cos(end), y + r * Math.sin(end)];
         break;
       }
@@ -214,6 +222,7 @@ export function replayPath(path: RecordedPath, target: PathTarget, options: Repl
     // Every command but a closePath on nothing leaves a subpath to continue.
     if (cmd[0] !== 'closePath') open = true;
   }
+  return [cx, cy];
 }
 
 /** Where `arcTo` leaves the current point: its second tangent point (or the corner, when degenerate). */
