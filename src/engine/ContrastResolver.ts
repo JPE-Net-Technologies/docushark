@@ -390,17 +390,16 @@ export function preResolveAutoColors(
       out[id] = shape;
       continue;
     }
-    const resolved = resolveAutoColor(
-      { x: shape.x, y: shape.y },
-      shapes,
-      shapeOrder,
-      pageBackground,
-      shape.id
-    );
+    // What's behind the shape, looked up only when a colour needs it: the
+    // lookup scans every shape below, and a label on its own fill doesn't
+    // need it (DSK-30), so a pass stays linear in the shapes.
+    let behind: string | undefined;
+    const resolveBehind = (): string =>
+      (behind ??= resolveAutoColor({ x: shape.x, y: shape.y }, shapes, shapeOrder, pageBackground, shape.id));
     const next = { ...shape } as Shape & { labelColor?: string };
-    if (fillIsAuto) (next as { fill: string | null }).fill = resolved;
-    if (strokeIsAuto) (next as { stroke: string | null }).stroke = resolved;
-    if (labelColorIsAuto) next.labelColor = labelColorOnFill(next, next.fill) ?? resolved;
+    if (fillIsAuto) (next as { fill: string | null }).fill = resolveBehind();
+    if (strokeIsAuto) (next as { stroke: string | null }).stroke = resolveBehind();
+    if (labelColorIsAuto) next.labelColor = labelColorOnFill(next, next.fill) ?? resolveBehind();
     out[id] = next;
   }
   return out;

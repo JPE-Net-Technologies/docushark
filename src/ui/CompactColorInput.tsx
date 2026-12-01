@@ -159,7 +159,7 @@ export function CompactColorInput({
           onChange('auto');
           setIsOpen(false);
         },
-        hint: 'Adapts to the canvas background — white text on dark shapes, black on light shapes. Always renders as black in exported PDFs.',
+        hint: "Contrasts with what's behind it: a label with its shape's own fill, any other colour with the canvas or the shape underneath. In a PDF, a label on its fill keeps that contrast; other Automatic colours print black.",
       });
     }
     if (showNoFill) {

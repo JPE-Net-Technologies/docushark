@@ -576,7 +576,8 @@ fn rectangle(dsl: &DslShape, id: &str) -> Value {
         Some("#4a90d9"),
         Some("#2c5282"),
         2.0,
-        None,
+        // The label contrasts with the fill unless the caller sets a colour (DSK-30).
+        Some("auto"),
     );
     o.insert("fill".into(), value_or_null(fill));
     o.insert("stroke".into(), value_or_null(stroke));
@@ -606,7 +607,8 @@ fn ellipse(dsl: &DslShape, id: &str) -> Value {
         Some("#4a90d9"),
         Some("#2c5282"),
         2.0,
-        None,
+        // The label contrasts with the fill unless the caller sets a colour (DSK-30).
+        Some("auto"),
     );
     o.insert("fill".into(), value_or_null(fill));
     o.insert("stroke".into(), value_or_null(stroke));
@@ -831,6 +833,25 @@ mod tests {
         let s = dsl_to_shape_json(&d, "e1");
         assert_eq!(s["radiusX"], 100.0);
         assert_eq!(s["radiusY"], 40.0);
+    }
+
+    /// DSK-30: a new rectangle's or ellipse's label contrasts with its fill
+    /// unless the caller sets a colour, as the editor's new shapes do. A
+    /// connector's label keeps following its line.
+    #[test]
+    fn rectangle_and_ellipse_labels_default_to_auto() {
+        for kind in [DslKind::Rectangle, DslKind::Ellipse] {
+            let mut d = make(kind, 0.0, 0.0);
+            assert_eq!(dsl_to_shape_json(&d, "a")["labelColor"], "auto");
+            // A style block without a label colour still gets the default.
+            d.style = Some(DslStyle { fill: Some("#111827".into()), ..Default::default() });
+            assert_eq!(dsl_to_shape_json(&d, "b")["labelColor"], "auto");
+            // The caller's own colour wins.
+            d.style = Some(DslStyle { label_color: Some("#ff0000".into()), ..Default::default() });
+            assert_eq!(dsl_to_shape_json(&d, "c")["labelColor"], "#ff0000");
+        }
+        let connector = dsl_to_shape_json(&make(DslKind::Connector, 0.0, 0.0), "k");
+        assert!(connector.get("labelColor").is_none());
     }
 
     /// A text shape draws its words in `fill` (the editor's TextShape), so it

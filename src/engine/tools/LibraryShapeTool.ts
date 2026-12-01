@@ -10,7 +10,8 @@ import { ToolContext } from './Tool';
 import { DragToCreateTool, DragRect } from './DragToCreateTool';
 import { Vec2 } from '../../math/Vec2';
 import { ToolType } from '../../store/sessionStore';
-import { LibraryShape, Shape, DEFAULT_LIBRARY_SHAPE } from '../../shapes/Shape';
+import type { Shape } from '../../shapes/Shape';
+import { shapeRegistry } from '../../shapes/ShapeRegistry';
 import type { LibraryShapeDefinition } from '../../shapes/library/ShapeLibraryTypes';
 
 /**
@@ -39,25 +40,15 @@ export class LibraryShapeTool extends DragToCreateTool {
   }
 
   /**
-   * Create a LibraryShape from the drag rectangle.
+   * Create a LibraryShape from the drag rectangle: its handler's new shape
+   * (the one place a new shape's defaults live, DSK-30), at the dragged size.
+   * The library registers each handler before its tool exists.
    */
   protected createShape(rect: DragRect, id: string): Shape {
-    const shape: LibraryShape = {
-      id,
-      type: this.definition.type,
-      x: rect.centerX,
-      y: rect.centerY,
-      width: rect.width,
-      height: rect.height,
-      rotation: DEFAULT_LIBRARY_SHAPE.rotation,
-      opacity: DEFAULT_LIBRARY_SHAPE.opacity,
-      locked: DEFAULT_LIBRARY_SHAPE.locked,
-      visible: DEFAULT_LIBRARY_SHAPE.visible,
-      fill: DEFAULT_LIBRARY_SHAPE.fill,
-      stroke: DEFAULT_LIBRARY_SHAPE.stroke,
-      strokeWidth: DEFAULT_LIBRARY_SHAPE.strokeWidth,
-    };
-    return shape;
+    const shape = shapeRegistry
+      .getHandler(this.definition.type)
+      .create(new Vec2(rect.centerX, rect.centerY), id);
+    return { ...shape, width: rect.width, height: rect.height } as Shape;
   }
 
   /**

@@ -16,6 +16,7 @@ import { Shape, isGroup, GroupShape, isConnector, ConnectorShape } from '../shap
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { getConnectorStartPoint, getConnectorEndPoint } from '../shapes/Connector';
 import { calculateConnectorWaypoints } from '../engine/OrthogonalRouter';
+import { normalizeAutoColorsForExport, preResolveAutoColors } from '../engine/ContrastResolver';
 import type { SerializedShapeData } from '../storage/ShapeLibraryTypes';
 
 /**
@@ -347,13 +348,28 @@ export function generateThumbnail(
   ctx.scale(scale, scale);
   ctx.translate(-bounds.minX, -bounds.minY);
 
+  // Automatic colours resolve first, as on the canvas and in exports: a
+  // handler draws the colour it's given, and a canvas ignores "auto" and keeps
+  // its last colour, so a new shape's label came out in its own fill (DSK-30).
+  // A thumbnail is transparent, so, as for a transparent export, the page
+  // counts as white and the ink is black.
+  const resolved = normalizeAutoColorsForExport(
+    preResolveAutoColors(
+      Object.fromEntries(allShapesToRender.map((s) => [s.id, s])),
+      allShapesToRender.map((s) => s.id),
+      '#ffffff',
+    ),
+    '#000000',
+  );
+
   // Render shapes (simplified - just fills and strokes)
   for (const shape of allShapesToRender) {
     if (isGroup(shape)) continue; // Groups don't render themselves
 
     try {
-      const handler = shapeRegistry.getHandler(shape.type);
-      handler.render(ctx, shape);
+      const drawn = resolved[shape.id] ?? shape;
+      const handler = shapeRegistry.getHandler(drawn.type);
+      handler.render(ctx, drawn);
     } catch {
       // Skip shapes without handlers
     }
