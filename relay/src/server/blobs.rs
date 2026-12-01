@@ -117,6 +117,11 @@ pub struct WorkspaceBlobLedger {
     pub doc_refs: Vec<DocRefRow>,
     /// Index metadata for every hash the workspace references.
     pub blobs: Vec<LedgerBlob>,
+    /// The blobs each published copy lists (DSK-296), so a recycled machine
+    /// keeps holding them. Absent in a ledger written before DSK-296, which
+    /// reads as none; an older relay ignores the field.
+    #[serde(default)]
+    pub published_refs: Vec<DocRefRow>,
 }
 
 /// One blob's index metadata as carried in a [`WorkspaceBlobLedger`] — enough to
@@ -199,6 +204,14 @@ pub struct BlobStore {
     /// ([`VersionRingObserver`]) and persisted to `blob_version_refs.json`.
     /// Volume-only, like the versions themselves: neither is in the R2 ledger.
     version_refs: RwLock<HashMap<(WorkspaceId, String), VersionRefs>>,
+    /// The blob hashes each document's published copy lists (DSK-296):
+    /// `(workspace, doc_id)` → hashes. A published copy reads this workspace's
+    /// own blobs (its manifest lists their keys; nothing is copied), so a blob
+    /// stays while a published copy lists it, as it does for a kept version.
+    /// Set at publish and by a restore's carry, dropped when the publication
+    /// ends; persisted to `blob_published_refs.json` and carried in the R2
+    /// ledger.
+    published_refs: RwLock<HashMap<(WorkspaceId, String), HashSet<String>>>,
     /// JP-127: when a hash's last ACL is released and `gc_grace_secs > 0`, its
     /// bytes aren't reclaimed immediately — the orphan time is recorded here and
     /// the bytes are reclaimed only once aged past the grace, so a transient
@@ -258,6 +271,7 @@ impl BlobStore {
             acls: RwLock::new(HashSet::new()),
             doc_refs: RwLock::new(HashMap::new()),
             version_refs: RwLock::new(HashMap::new()),
+            published_refs: RwLock::new(HashMap::new()),
             orphaned_at: RwLock::new(HashMap::new()),
             gc_grace_secs: AtomicU64::new(0),
             object_delete_tx: None,
@@ -271,6 +285,7 @@ impl BlobStore {
         store.load_acls_or_backfill();
         store.load_doc_refs();
         store.load_version_refs();
+        store.load_published_refs();
         store.load_provenance();
 
         store
@@ -294,6 +309,11 @@ impl BlobStore {
     /// Path to the version-reference sidecar (DSK-271).
     fn version_refs_path(&self) -> PathBuf {
         self.meta_dir.join("blob_version_refs.json")
+    }
+
+    /// Path to the published-copy reference sidecar (DSK-296).
+    fn published_refs_path(&self) -> PathBuf {
+        self.meta_dir.join("blob_published_refs.json")
     }
 
     /// Path to the per-`(workspace, hash)` provenance sidecar.
@@ -584,6 +604,174 @@ impl BlobStore {
         let json = serde_json::to_string(&snapshot).map_err(|e| format!("Serialize error: {}", e))?;
         std::fs::write(self.version_refs_path(), json).map_err(|e| format!("Write error: {}", e))?;
         Ok(())
+    }
+
+    /// Load the published-copy reference map from disk (DSK-296). Absent
+    /// sidecar = empty map; `ServerState` seeds it from the published copies'
+    /// manifests at startup, before anything is swept.
+    fn load_published_refs(&self) {
+        let Ok(data) = std::fs::read_to_string(self.published_refs_path()) else {
+            return;
+        };
+        let Ok(rows) = serde_json::from_str::<Vec<DocRefRow>>(&data) else {
+            log::warn!("blob_published_refs.json unreadable; the startup backfill rebuilds it");
+            return;
+        };
+        if let Ok(mut current) = self.published_refs.write() {
+            current.clear();
+            for row in rows {
+                current.insert((row.workspace, row.doc_id), row.hashes.into_iter().collect());
+            }
+            log::info!("Loaded blob published-refs for {} documents", current.len());
+        }
+    }
+
+    /// Persist the published-copy reference map to disk (DSK-296).
+    pub(crate) fn save_published_refs(&self) -> Result<(), String> {
+        let snapshot: Vec<DocRefRow> = {
+            let refs = self.published_refs.read().map_err(|e| e.to_string())?;
+            refs.iter()
+                .map(|((ws, doc_id), hashes)| DocRefRow {
+                    workspace: ws.clone(),
+                    doc_id: doc_id.clone(),
+                    hashes: hashes.iter().cloned().collect(),
+                })
+                .collect()
+        };
+        let json = serde_json::to_string(&snapshot).map_err(|e| format!("Serialize error: {}", e))?;
+        std::fs::write(self.published_refs_path(), json).map_err(|e| format!("Write error: {}", e))?;
+        Ok(())
+    }
+
+    /// Record the blobs a document's published copy lists (DSK-296), at
+    /// publish and when a restore carries the copy to a new document. Each one
+    /// is held as a document's reference is: its ACL stays, and it stays
+    /// metered, until no document, kept version or published copy in the
+    /// workspace refers to it. A blob this copy no longer lists (a republish
+    /// without it) is released if nothing else refers to it.
+    ///
+    /// In object mode, a listed blob whose ACL was released a moment before
+    /// (a save dropped it while the publish read the document) gets its ACL
+    /// back while its object's delete is still pending, so the copy never lists
+    /// a deleted object. Only a pending delete of *this* workspace's object
+    /// counts: the filesystem mode's pending reclaims are keyed by hash alone,
+    /// and a hash is public in a manifest, so granting on it would let another
+    /// workspace read the blob.
+    pub fn set_published_refs(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &str,
+        hashes: HashSet<String>,
+    ) -> Result<(), String> {
+        self.take_back_pending_objects(ws, &hashes)?;
+        let (dropped, changed): (Vec<String>, bool) = {
+            let mut refs = self.published_refs.write().map_err(|e| e.to_string())?;
+            let key = (ws.clone(), doc_id.to_string());
+            let old = if hashes.is_empty() {
+                refs.remove(&key)
+            } else {
+                refs.insert(key, hashes.clone())
+            }
+            .unwrap_or_default();
+            (old.difference(&hashes).cloned().collect(), old != hashes)
+        };
+        if changed {
+            self.save_published_refs()?;
+            self.mark_ledger_dirty(ws);
+        }
+        for h in dropped {
+            self.release_acl_if_unreferenced(ws, &h)?;
+        }
+        Ok(())
+    }
+
+    /// Give `ws` back the ACL of each listed blob whose object delete is still
+    /// pending (object mode only; see [`Self::set_published_refs`]).
+    fn take_back_pending_objects(&self, ws: &WorkspaceId, hashes: &HashSet<String>) -> Result<(), String> {
+        if !self.per_workspace_objects() {
+            return Ok(());
+        }
+        let pending: Vec<String> = {
+            let mut orphaned = self.orphaned_objects_at.write().map_err(|e| e.to_string())?;
+            hashes
+                .iter()
+                .filter(|h| orphaned.remove(&(ws.clone(), (*h).clone())).is_some())
+                .cloned()
+                .collect()
+        };
+        if pending.is_empty() {
+            return Ok(());
+        }
+        {
+            let mut acls = self.acls.write().map_err(|e| e.to_string())?;
+            for h in &pending {
+                acls.insert((ws.clone(), h.clone()));
+            }
+        }
+        self.save_acls()?;
+        self.mark_ledger_dirty(ws);
+        for h in &pending {
+            log::info!("published copy holds {}/{}: its pending delete is cancelled", ws.as_str(), h);
+        }
+        Ok(())
+    }
+
+    /// The publication ended (DSK-296): unpublished, its document deleted or
+    /// retired by a restore. What only its copy listed is released.
+    pub fn release_published_refs(&self, ws: &WorkspaceId, doc_id: &str) -> Result<(), String> {
+        let dropped: Vec<String> = {
+            let mut refs = self.published_refs.write().map_err(|e| e.to_string())?;
+            match refs.remove(&(ws.clone(), doc_id.to_string())) {
+                Some(hashes) => hashes.into_iter().collect(),
+                None => return Ok(()),
+            }
+        };
+        self.save_published_refs()?;
+        self.mark_ledger_dirty(ws);
+        for h in dropped {
+            self.release_acl_if_unreferenced(ws, &h)?;
+        }
+        Ok(())
+    }
+
+    /// The blobs a document's published copy is recorded as listing (DSK-296).
+    pub fn published_refs_of(&self, ws: &WorkspaceId, doc_id: &str) -> Option<HashSet<String>> {
+        self.published_refs
+            .read()
+            .ok()
+            .and_then(|refs| refs.get(&(ws.clone(), doc_id.to_string())).cloned())
+    }
+
+    /// Record what a published copy lists without persisting or releasing
+    /// anything: the startup backfill, which saves once at the end. Returns
+    /// whether the record changed.
+    pub fn seed_published_refs(&self, ws: &WorkspaceId, doc_id: &str, hashes: HashSet<String>) -> bool {
+        let Ok(mut refs) = self.published_refs.write() else {
+            return false;
+        };
+        let key = (ws.clone(), doc_id.to_string());
+        if hashes.is_empty() {
+            return refs.remove(&key).is_some();
+        }
+        refs.insert(key, hashes.clone()).as_ref() != Some(&hashes)
+    }
+
+    /// Forget recorded publications that no longer exist (ended while the
+    /// relay was down), keeping those `keep` accepts. Releases nothing: the
+    /// startup sweep that follows does. Returns the workspaces whose record
+    /// changed.
+    pub fn retain_published_refs(&self, keep: impl Fn(&WorkspaceId, &str) -> bool) -> HashSet<WorkspaceId> {
+        let mut changed = HashSet::new();
+        if let Ok(mut refs) = self.published_refs.write() {
+            refs.retain(|(ws, doc_id), _| {
+                let kept = keep(ws, doc_id);
+                if !kept {
+                    changed.insert(ws.clone());
+                }
+                kept
+            });
+        }
+        changed
     }
 
     /// The known blobs a version's bytes refer to (DSK-271): every run of 64
@@ -1189,10 +1377,10 @@ impl BlobStore {
             .unwrap_or(false)
     }
 
-    /// Release the `(ws,hash)` ACL iff no document in `ws`, and no kept version
-    /// of one (DSK-271), still references `hash`, then GC the bytes if no
-    /// workspace holds an ACL. Returns
-    /// `true` if the ACL was removed.
+    /// Release the `(ws,hash)` ACL iff no document in `ws`, no kept version of
+    /// one (DSK-271) and no published copy (DSK-296) still references `hash`,
+    /// then GC the bytes if no workspace holds an ACL. Returns `true` if the
+    /// ACL was removed.
     ///
     /// JP-430 E3: a blob uploaded within the JP-127 grace window is never
     /// released here either — previously only the sweep honored the grace,
@@ -1229,6 +1417,11 @@ impl BlobStore {
             versions
                 .iter()
                 .any(|((w, _doc), points)| w == ws && points.values().any(|hs| hs.contains(hash)))
+        } || {
+            // So does a published copy that lists it (DSK-296): the copy
+            // reads this workspace's own blob, not a copy of it.
+            let published = self.published_refs.read().map_err(|e| e.to_string())?;
+            published.iter().any(|((w, _doc), hs)| w == ws && hs.contains(hash))
         };
         if still_referenced {
             return Ok(false);
@@ -1493,10 +1686,26 @@ impl BlobStore {
                     .collect()
             })
             .unwrap_or_default();
+        let published_refs: Vec<DocRefRow> = self
+            .published_refs
+            .read()
+            .map(|r| {
+                r.iter()
+                    .filter(|((w, _), _)| w == ws)
+                    .map(|((w, doc_id), hashes)| DocRefRow {
+                        workspace: w.clone(),
+                        doc_id: doc_id.clone(),
+                        hashes: hashes.iter().cloned().collect(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let blobs: Vec<LedgerBlob> = {
             let index = match self.index.read() {
                 Ok(g) => g,
-                Err(_) => return WorkspaceBlobLedger { acls, doc_refs, blobs: Vec::new() },
+                Err(_) => {
+                    return WorkspaceBlobLedger { acls, doc_refs, blobs: Vec::new(), published_refs }
+                }
             };
             acls.iter()
                 .filter_map(|hash| {
@@ -1510,7 +1719,7 @@ impl BlobStore {
                 })
                 .collect()
         };
-        WorkspaceBlobLedger { acls, doc_refs, blobs }
+        WorkspaceBlobLedger { acls, doc_refs, blobs, published_refs }
     }
 
     /// Merge a restored [`WorkspaceBlobLedger`] into the live maps and persist
@@ -1547,14 +1756,25 @@ impl BlobStore {
                 );
             }
         }
+        {
+            let mut refs = self.published_refs.write().map_err(|e| e.to_string())?;
+            for row in &ledger.published_refs {
+                refs.insert(
+                    (ws.clone(), row.doc_id.clone()),
+                    row.hashes.iter().cloned().collect(),
+                );
+            }
+        }
         self.save_index()?;
         self.save_acls()?;
         self.save_doc_refs()?;
+        self.save_published_refs()?;
         log::info!(
-            "JP-232 restored blob ledger for {}: {} acl(s), {} doc-ref row(s)",
+            "JP-232 restored blob ledger for {}: {} acl(s), {} doc-ref row(s), {} published copy row(s)",
             ws.as_str(),
             ledger.acls.len(),
-            ledger.doc_refs.len()
+            ledger.doc_refs.len(),
+            ledger.published_refs.len()
         );
         Ok(())
     }
@@ -2538,6 +2758,217 @@ mod tests {
             assert_eq!(store.sweep_unreferenced(), 1);
             assert!(!store.exists(&ws, &h));
         }
+    }
+
+    // ---- DSK-296: a published copy holds the files its manifest lists ----
+
+    /// Backdate a blob's upload past the grace window, so a release isn't
+    /// skipped as an upload whose save is still in flight.
+    fn age_past_grace(store: &BlobStore, hash: &str, grace_secs: u64) {
+        let mut index = store.index.write().unwrap();
+        index.get_mut(hash).unwrap().created_at -= 2 * grace_secs * 1000;
+    }
+
+    #[test]
+    fn a_published_copy_keeps_an_image_its_document_dropped_until_it_ends() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let image = b"the published image";
+        let h = BlobStore::compute_hash(image);
+        store.save_blob(&ws, &h, image, "image/png", "u").unwrap();
+        store.sync_doc_refs(&ws, "doc1", refs(&[&h])).unwrap();
+        store.set_published_refs(&ws, "doc1", refs(&[&h])).unwrap();
+
+        // The image is removed from the document: the published copy still lists it.
+        store.sync_doc_refs(&ws, "doc1", HashSet::new()).unwrap();
+        assert!(store.exists(&ws, &h));
+        assert_eq!(store.sweep_unreferenced(), 0);
+        assert!(store.exists(&ws, &h), "the sweep keeps it too");
+        assert_eq!(store.get_workspace_size(&ws), image.len() as u64, "and it's still metered");
+
+        // The publication ends: nothing refers to the image any more.
+        store.release_published_refs(&ws, "doc1").unwrap();
+        assert!(!store.exists(&ws, &h));
+        assert_eq!(store.get_blob_count(), 0, "reclaimed (grace 0)");
+    }
+
+    #[test]
+    fn a_republish_without_a_file_lets_it_go() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let (dropped, kept) = (b"the dropped image".as_slice(), b"the kept image".as_slice());
+        let (hd, hk) = (BlobStore::compute_hash(dropped), BlobStore::compute_hash(kept));
+        store.save_blob(&ws, &hd, dropped, "image/png", "u").unwrap();
+        store.save_blob(&ws, &hk, kept, "image/png", "u").unwrap();
+        store.sync_doc_refs(&ws, "doc1", refs(&[&hd, &hk])).unwrap();
+        store.set_published_refs(&ws, "doc1", refs(&[&hd, &hk])).unwrap();
+        store.sync_doc_refs(&ws, "doc1", refs(&[&hk])).unwrap();
+        assert!(store.exists(&ws, &hd), "the first copy lists it");
+
+        store.set_published_refs(&ws, "doc1", refs(&[&hk])).unwrap();
+        assert!(!store.exists(&ws, &hd), "the new copy doesn't");
+        assert!(store.exists(&ws, &hk));
+
+        // A copy that lists nothing holds nothing.
+        store.sync_doc_refs(&ws, "doc1", HashSet::new()).unwrap();
+        store.set_published_refs(&ws, "doc1", HashSet::new()).unwrap();
+        assert!(!store.exists(&ws, &hk));
+        assert!(store.published_refs_of(&ws, "doc1").is_none());
+    }
+
+    #[test]
+    fn a_published_copy_in_another_workspace_does_not_keep_this_ones_blob() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        let alpha = WorkspaceId::from_configured("alpha").unwrap();
+        let beta = WorkspaceId::from_configured("beta").unwrap();
+        let image = b"an image in both workspaces";
+        let h = BlobStore::compute_hash(image);
+        store.save_blob(&alpha, &h, image, "image/png", "u").unwrap();
+        store.save_blob(&beta, &h, image, "image/png", "u").unwrap();
+        store.sync_doc_refs(&alpha, "a1", refs(&[&h])).unwrap();
+        store.sync_doc_refs(&beta, "b1", refs(&[&h])).unwrap();
+        store.set_published_refs(&beta, "b1", refs(&[&h])).unwrap();
+
+        store.sync_doc_refs(&alpha, "a1", HashSet::new()).unwrap();
+        assert!(!store.exists(&alpha, &h), "beta's copy doesn't hold alpha's grant");
+        assert!(store.exists(&beta, &h));
+    }
+
+    // A hash is public in a manifest, so listing one must never grant it: in
+    // the filesystem mode a pending reclaim is keyed by hash alone, and this
+    // workspace never held the blob.
+    #[test]
+    fn a_publish_never_grants_a_blob_by_its_hash_alone() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        store.set_gc_grace_secs(3600);
+        let alpha = WorkspaceId::from_configured("alpha").unwrap();
+        let other = WorkspaceId::from_configured("other").unwrap();
+        let private = b"alpha's private image";
+        let h = BlobStore::compute_hash(private);
+        store.save_blob(&alpha, &h, private, "image/png", "u").unwrap();
+        store.sync_doc_refs(&alpha, "a1", refs(&[&h])).unwrap();
+        age_past_grace(&store, &h, 3600);
+        store.sync_doc_refs(&alpha, "a1", HashSet::new()).unwrap();
+        assert!(!store.exists(&alpha, &h), "released; its bytes await the grace");
+
+        store.set_published_refs(&other, "o1", refs(&[&h])).unwrap();
+        assert!(!store.exists(&other, &h), "no grant from a listed hash");
+    }
+
+    #[test]
+    fn s3_a_published_copy_keeps_its_workspace_object() {
+        let dir = tempdir().unwrap();
+        let (store, mut rx) = s3_mode_store(dir.path());
+        let ws = WorkspaceId::single_tenant();
+        let h = "a".repeat(64);
+        store.record_finalized_blob(&ws, &h, 100, "image/png", "u").unwrap();
+        store.sync_doc_refs(&ws, "doc1", refs(&[&h])).unwrap();
+        store.set_published_refs(&ws, "doc1", refs(&[&h])).unwrap();
+
+        store.sync_doc_refs(&ws, "doc1", HashSet::new()).unwrap();
+        assert!(drain(&mut rx).is_empty(), "no delete while the copy lists it");
+        assert!(store.exists(&ws, &h));
+
+        store.release_published_refs(&ws, "doc1").unwrap();
+        assert_eq!(drain(&mut rx), vec![(ws.clone(), h.clone())]);
+    }
+
+    // The race: a save drops a file while the publish reads the document, so
+    // the copy lists a file whose object delete is pending. The publish takes
+    // this workspace's object back, never another's.
+    #[test]
+    fn s3_a_publish_takes_back_its_own_object_whose_delete_is_pending() {
+        let dir = tempdir().unwrap();
+        let (store, mut rx) = s3_mode_store(dir.path());
+        store.set_gc_grace_secs(3600);
+        let ws = WorkspaceId::from_configured("alpha").unwrap();
+        let other = WorkspaceId::from_configured("other").unwrap();
+        let h = "b".repeat(64);
+        store.record_finalized_blob(&ws, &h, 100, "image/png", "u").unwrap();
+        store.sync_doc_refs(&ws, "doc1", refs(&[&h])).unwrap();
+        age_past_grace(&store, &h, 3600);
+        store.sync_doc_refs(&ws, "doc1", HashSet::new()).unwrap();
+        assert!(!store.exists(&ws, &h), "released, its delete pending");
+
+        store.set_published_refs(&other, "o1", refs(&[&h])).unwrap();
+        assert!(!store.exists(&other, &h), "another workspace gets nothing");
+
+        store.set_published_refs(&ws, "doc1", refs(&[&h])).unwrap();
+        assert!(store.exists(&ws, &h), "the copy's file is held again");
+        assert!(store.orphaned_objects_at.read().unwrap().is_empty(), "its delete is cancelled");
+        assert_eq!(store.reclaim_expired_orphans(), 0);
+        assert!(drain(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn published_refs_persist_across_reload() {
+        let dir = tempdir().unwrap();
+        let ws = WorkspaceId::single_tenant();
+        let image = b"published before a restart";
+        let h = BlobStore::compute_hash(image);
+        {
+            let store = BlobStore::new(dir.path().to_path_buf());
+            store.save_blob(&ws, &h, image, "image/png", "u").unwrap();
+            store.sync_doc_refs(&ws, "doc1", refs(&[&h])).unwrap();
+            store.set_published_refs(&ws, "doc1", refs(&[&h])).unwrap();
+        }
+        let reloaded = BlobStore::new(dir.path().to_path_buf());
+        reloaded.sync_doc_refs(&ws, "doc1", HashSet::new()).unwrap();
+        assert!(reloaded.exists(&ws, &h), "the reloaded store still holds the copy's file");
+    }
+
+    #[test]
+    fn startup_forgets_ended_copies_only_in_workspaces_it_knows() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        let known = WorkspaceId::from_configured("known").unwrap();
+        let unknown = WorkspaceId::from_configured("unknown").unwrap();
+        let h = "c".repeat(64);
+        assert!(store.seed_published_refs(&known, "ended", refs(&[&h])));
+        assert!(store.seed_published_refs(&known, "live", refs(&[&h])));
+        assert!(store.seed_published_refs(&unknown, "maybe", refs(&[&h])));
+        assert!(!store.seed_published_refs(&known, "live", refs(&[&h])), "unchanged");
+
+        // As the startup backfill keeps: a workspace it doesn't know, or a
+        // publication its registry still has.
+        let changed = store.retain_published_refs(|ws, doc| ws != &known || doc == "live");
+        assert_eq!(changed, HashSet::from([known.clone()]));
+        assert!(store.published_refs_of(&known, "ended").is_none());
+        assert!(store.published_refs_of(&known, "live").is_some());
+        assert!(store.published_refs_of(&unknown, "maybe").is_some());
+    }
+
+    #[test]
+    fn the_ledger_carries_published_copies_and_reads_one_from_before_them() {
+        let ws = WorkspaceId::from_configured("alpha").unwrap();
+        let image = b"published, then dropped from its document";
+        let h = BlobStore::compute_hash(image);
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        store.save_blob(&ws, &h, image, "image/png", "u").unwrap();
+        store.sync_doc_refs(&ws, "doc1", refs(&[&h])).unwrap();
+        store.set_published_refs(&ws, "doc1", refs(&[&h])).unwrap();
+        store.sync_doc_refs(&ws, "doc1", HashSet::new()).unwrap();
+
+        let ledger = store.ledger_for_workspace(&ws);
+        assert_eq!(ledger.published_refs.len(), 1);
+
+        // A recycled machine restores the ledger: the copy still holds its file.
+        let dir2 = tempdir().unwrap();
+        let restored = BlobStore::new(dir2.path().to_path_buf());
+        restored.install_ledger(&ws, ledger.clone()).unwrap();
+        assert_eq!(restored.sweep_unreferenced(), 0);
+        assert!(restored.exists(&ws, &h), "held after recovery");
+
+        // A ledger written before DSK-296 has no such field: it reads as none.
+        let mut older = serde_json::to_value(&ledger).unwrap();
+        older.as_object_mut().unwrap().remove("publishedRefs");
+        let older: WorkspaceBlobLedger = serde_json::from_value(older).unwrap();
+        assert!(older.published_refs.is_empty());
     }
 
     // ---- JP-232: per-workspace ledger round-trip + reconstruct fallback ----
