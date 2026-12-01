@@ -19,6 +19,7 @@ import type { PropertyDefinition } from '../ShapeMetadata';
 import type { LibraryShape, Handle } from '../Shape';
 import { Vec2 } from '../../math/Vec2';
 import { canvasFont } from '../../fonts/canvasFont';
+import { RecordedPath } from '../path/RecordedPath';
 
 // ============================================================================
 // Type Definitions
@@ -440,7 +441,7 @@ export const seqLifelineShape: LibraryShapeDefinition = {
   },
   pathBuilder: (width, height) => {
     // Path is just the header box - lifeline is drawn in customRender
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const headerHeight = Math.min(50, height);
@@ -545,7 +546,7 @@ export const seqActivationShape: LibraryShapeDefinition = {
     description: 'Activation box showing method execution period',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     path.rect(-hw, -hh, width, height);
@@ -747,7 +748,7 @@ export const seqFragmentShape: LibraryShapeDefinition = {
     description: 'Interaction frame for loop, alt, opt, par, etc.',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     path.rect(-hw, -hh, width, height);
@@ -891,7 +892,7 @@ export const seqActorShape: LibraryShapeDefinition = {
   },
   pathBuilder: (width, height) => {
     // Path defines bounding area for hit testing
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     path.rect(-hw, -hh, width, height);
@@ -952,7 +953,7 @@ export const seqDestructionShape: LibraryShapeDefinition = {
     description: 'Destruction marker (X) for object termination',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     path.rect(-hw, -hh, width, height);
@@ -1052,7 +1053,7 @@ export const seqStateInvariantShape: LibraryShapeDefinition = {
     description: 'State invariant constraint on a lifeline',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const radius = Math.min(hh, 8);
@@ -1216,7 +1217,7 @@ export const seqTimeConstraintShape: LibraryShapeDefinition = {
     description: 'Time/duration constraint annotation',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const radius = Math.min(hh * 0.5, 4);
@@ -1374,7 +1375,7 @@ export const seqCoregionShape: LibraryShapeDefinition = {
     description: 'Coregion for concurrent/unordered messages',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     path.rect(-hw, -hh, width, height);
@@ -1472,7 +1473,7 @@ export const seqContinuationShape: LibraryShapeDefinition = {
     description: 'Cross-diagram continuation reference',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
     const radius = hh;

@@ -1,3 +1,4 @@
+import { RecordedPath } from '../path/RecordedPath';
 import { describe, it, expect } from 'vitest';
 import { Vec2 } from '../../math/Vec2';
 import { Box } from '../../math/Box';
@@ -28,7 +29,7 @@ const baseDef: ShapeDefinition<LibraryShape> = {
     properties: [], supportsLabel: true, supportsIcon: false,
     defaultWidth: 10, defaultHeight: 10,
   },
-  pathBuilder: () => new Path2D(),
+  pathBuilder: () => new RecordedPath(),
   anchors: createStandardAnchors(),
 };
 
