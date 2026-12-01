@@ -427,6 +427,36 @@ describe('Renderer', () => {
         .resolveAutoFillStroke.bind(renderer);
       expect(resolve(shape).labelColor).toBe('#ffffff');
     });
+
+    it("doesn't look behind the shape for a label on its own fill", () => {
+      // The look scans the shapes below, and any edit clears the cache, so a
+      // look for every new shape's label made each frame of a drag grow with
+      // the square of the shapes on screen.
+      const canvas = createMockCanvas();
+      const camera = new Camera();
+      camera.setViewport(800, 600);
+      const renderer = createRenderer(canvas, camera, { showGrid: false, backgroundColor: '#ffffff' });
+      const cache = (renderer as unknown as { contrastCache: { resolve: (...args: unknown[]) => string } }).contrastCache;
+      const looks = vi.spyOn(cache, 'resolve');
+      const resolve = (renderer as unknown as { resolveAutoFillStroke(s: Shape): Shape & { labelColor?: string } })
+        .resolveAutoFillStroke.bind(renderer);
+      const shape = {
+        id: 'a', type: 'rectangle', x: 0, y: 0, width: 100, height: 60, rotation: 0, opacity: 1,
+        locked: false, visible: true, fill: '#111827', stroke: null, strokeWidth: 0, cornerRadius: 0,
+        label: 'Name', labelColor: 'auto',
+      } as unknown as Shape;
+      renderer.setShapes({ a: shape }, ['a']);
+      expect(resolve(shape).labelColor).toBe('#ffffff');
+      expect(looks).not.toHaveBeenCalled();
+
+      // An Automatic fill needs the look; the label then contrasts with it.
+      const autoFill = { ...shape, fill: 'auto' } as unknown as Shape;
+      renderer.setShapes({ a: autoFill }, ['a']);
+      const out = resolve(autoFill);
+      expect(out.fill).toBe('#000000');
+      expect(out.labelColor).toBe('#ffffff');
+      expect(looks).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('contrast cache lifecycle', () => {

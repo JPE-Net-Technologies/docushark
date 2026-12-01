@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   resolveAutoColor,
   resolveAutoColorRuns,
@@ -15,6 +15,8 @@ import type {
   Shape,
   EllipseShape,
 } from '../shapes/Shape';
+
+import { shapeRegistry } from '../shapes/ShapeRegistry';
 
 // Importing these modules triggers shape handler registration.
 import '../shapes/Rectangle';
@@ -449,6 +451,40 @@ describe('an Automatic label on its own fill (DSK-30)', () => {
     const out = normalizeAutoColorsForExport(shapes, '#000000') as Record<string, { labelColor?: string }>;
     expect(out['a']!.labelColor).toBe('#ffffff');
     expect(out['b']!.labelColor).toBe('#000000');
+  });
+});
+
+describe('the pre-pass looks behind a shape only when a colour needs it (DSK-30)', () => {
+  // The look scans every shape below. New shapes start with an Automatic
+  // label on their own fill, which doesn't need it: looking anyway made a
+  // pass grow with the square of the shapes.
+  const probeBounds = vi.fn(() => ({ minX: -500, minY: -500, maxX: 500, maxY: 500 }));
+  shapeRegistry.register('probe-under', {
+    getBounds: probeBounds,
+    hitTest: () => true,
+  } as unknown as Parameters<typeof shapeRegistry.register>[1]);
+  const under = {
+    id: 'u', type: 'probe-under', x: 0, y: 0, rotation: 0, opacity: 1, locked: false, visible: true,
+    fill: '#ffffff', stroke: null, strokeWidth: 0,
+  } as unknown as Shape;
+  const labelOf = (s: Shape) => (s as { labelColor?: string }).labelColor;
+
+  beforeEach(() => probeBounds.mockClear());
+
+  it('skips the look for a label on its own fill', () => {
+    const top = baseRect({ id: 't', fill: '#111827', labelColor: AUTO_COLOR, label: 'Name' } as Partial<RectangleShape>);
+    const out = preResolveAutoColors({ u: under, t: top }, ['u', 't'], '#ffffff');
+    expect(labelOf(out['t']!)).toBe('#ffffff');
+    expect(probeBounds).not.toHaveBeenCalled();
+  });
+
+  it('looks when the fill is Automatic, and the label contrasts with the fill it got', () => {
+    const top = baseRect({ id: 't', fill: AUTO_COLOR, labelColor: AUTO_COLOR, label: 'Name' } as Partial<RectangleShape>);
+    const out = preResolveAutoColors({ u: under, t: top }, ['u', 't'], '#0e1c30');
+    // The white shape under it, not the dark page, makes the fill black.
+    expect(out['t']!.fill).toBe('#000000');
+    expect(labelOf(out['t']!)).toBe('#ffffff');
+    expect(probeBounds).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -667,19 +667,24 @@ export class Renderer {
       'labelColor' in shape && isAutoColor((shape as { labelColor?: string }).labelColor);
     if (!fillIsAuto && !strokeIsAuto && !labelColorIsAuto) return shape;
 
-    const point = { x: shape.x, y: shape.y };
-    const resolved = this.contrastCache.resolve(
-      point,
-      this.shapes,
-      this.shapeOrder,
-      this.options.backgroundColor,
-      shape.id
-    );
+    // What's behind the shape, looked up only when a colour needs it. The
+    // lookup scans the shapes below, and a label on its own fill doesn't
+    // need it (DSK-30); new shapes start with such a label, so this keeps a
+    // frame linear in the shapes drawn.
+    let behind: string | undefined;
+    const resolveBehind = (): string =>
+      (behind ??= this.contrastCache.resolve(
+        { x: shape.x, y: shape.y },
+        this.shapes,
+        this.shapeOrder,
+        this.options.backgroundColor,
+        shape.id
+      ));
     const next: T & { labelColor?: string } = { ...shape };
-    if (fillIsAuto) next.fill = resolved;
-    if (strokeIsAuto) next.stroke = resolved;
+    if (fillIsAuto) next.fill = resolveBehind();
+    if (strokeIsAuto) next.stroke = resolveBehind();
     // On its own fill, a label contrasts with that fill (DSK-30).
-    if (labelColorIsAuto) next.labelColor = labelColorOnFill(next, next.fill) ?? resolved;
+    if (labelColorIsAuto) next.labelColor = labelColorOnFill(next, next.fill) ?? resolveBehind();
     return next;
   }
 

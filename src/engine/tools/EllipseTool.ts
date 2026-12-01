@@ -2,7 +2,8 @@ import { BaseTool, ToolContext } from './Tool';
 import { NormalizedPointerEvent } from '../InputHandler';
 import { Vec2 } from '../../math/Vec2';
 import { ToolType } from '../../store/sessionStore';
-import { EllipseShape, DEFAULT_ELLIPSE } from '../../shapes/Shape';
+import type { EllipseShape } from '../../shapes/Shape';
+import { ellipseHandler } from '../../shapes/Ellipse';
 import { nanoid } from 'nanoid';
 
 /**
@@ -81,22 +82,13 @@ export class EllipseTool extends BaseTool {
       // Push history before creating shape
       ctx.pushHistory('Create ellipse');
 
-      // Create the shape
+      // Create the shape: the handler's new ellipse (the one place a new
+      // shape's defaults live, DSK-30), at the dragged size.
       const id = nanoid();
       const shape: EllipseShape = {
-        id,
-        type: 'ellipse',
-        x: ellipse.centerX,
-        y: ellipse.centerY,
+        ...ellipseHandler.create(new Vec2(ellipse.centerX, ellipse.centerY), id),
         radiusX: ellipse.radiusX,
         radiusY: ellipse.radiusY,
-        rotation: DEFAULT_ELLIPSE.rotation,
-        opacity: DEFAULT_ELLIPSE.opacity,
-        locked: DEFAULT_ELLIPSE.locked,
-        visible: DEFAULT_ELLIPSE.visible,
-        fill: DEFAULT_ELLIPSE.fill,
-        stroke: DEFAULT_ELLIPSE.stroke,
-        strokeWidth: DEFAULT_ELLIPSE.strokeWidth,
       };
 
       // Add to document

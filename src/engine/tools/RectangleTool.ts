@@ -2,7 +2,8 @@ import { BaseTool, ToolContext } from './Tool';
 import { NormalizedPointerEvent } from '../InputHandler';
 import { Vec2 } from '../../math/Vec2';
 import { ToolType } from '../../store/sessionStore';
-import { RectangleShape, DEFAULT_RECTANGLE } from '../../shapes/Shape';
+import type { RectangleShape } from '../../shapes/Shape';
+import { rectangleHandler } from '../../shapes/Rectangle';
 import { nanoid } from 'nanoid';
 
 /**
@@ -81,23 +82,13 @@ export class RectangleTool extends BaseTool {
       // Push history before creating shape
       ctx.pushHistory('Create rectangle');
 
-      // Create the shape
+      // Create the shape: the handler's new rectangle (the one place a new
+      // shape's defaults live, DSK-30), at the dragged size.
       const id = nanoid();
       const shape: RectangleShape = {
-        id,
-        type: 'rectangle',
-        x: rect.centerX,
-        y: rect.centerY,
+        ...rectangleHandler.create(new Vec2(rect.centerX, rect.centerY), id),
         width: rect.width,
         height: rect.height,
-        rotation: DEFAULT_RECTANGLE.rotation,
-        opacity: DEFAULT_RECTANGLE.opacity,
-        locked: DEFAULT_RECTANGLE.locked,
-        visible: DEFAULT_RECTANGLE.visible,
-        fill: DEFAULT_RECTANGLE.fill,
-        stroke: DEFAULT_RECTANGLE.stroke,
-        strokeWidth: DEFAULT_RECTANGLE.strokeWidth,
-        cornerRadius: DEFAULT_RECTANGLE.cornerRadius,
       };
 
       // Add to document
