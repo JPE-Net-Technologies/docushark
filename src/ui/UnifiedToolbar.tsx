@@ -56,14 +56,6 @@ import './UnifiedToolbar.css';
 export function DocumentInfo() {
   const currentDocumentName = usePersistenceStore((state) => state.currentDocumentName);
   const renameDocument = usePersistenceStore((state) => state.renameDocument);
-  const { isDirty, status, saveNow } = useAutoSave();
-  const saveKeys = commandShortcut('file.save') ?? '';
-  const saveStatusLabel =
-    status === 'saving'
-      ? 'Saving…'
-      : isDirty
-        ? `Unsaved changes. Save now (${saveKeys})`
-        : `All changes saved. Save now (${saveKeys})`;
 
   const [isEditing, setIsEditing] = useState(false);
   const [editValue, setEditValue] = useState('');
@@ -143,24 +135,36 @@ export function DocumentInfo() {
           {untitled && <Icon icon={Pencil} size={12} aria-hidden="true" />}
         </button>
       )}
-      {/* A button, so the keyboard reaches it too (DSK-203); it saves at once,
-          as Mod+S does. */}
-      <button
-        type="button"
-        className={`document-status ${status === 'saving' ? 'saving' : isDirty ? 'dirty' : 'saved'}`}
-        onClick={saveNow}
-        aria-label={saveStatusLabel}
-        title={saveStatusLabel}
-      >
-        {status === 'saving' ? (
-          <SavingIcon />
-        ) : isDirty ? (
-          <DirtyIcon />
-        ) : (
-          <SavedIcon />
-        )}
-      </button>
+      <SaveStatusButton />
     </div>
+  );
+}
+
+/**
+ * The save status beside the document's name. A button, so the keyboard
+ * reaches it too (DSK-203); it saves at once, as Mod+S does. It alone listens
+ * to the save, so a save's status changes re-render it and not the name
+ * editor beside it (DSK-32).
+ */
+function SaveStatusButton() {
+  const { isDirty, status, saveNow } = useAutoSave();
+  const saveKeys = commandShortcut('file.save') ?? '';
+  const saveStatusLabel =
+    status === 'saving'
+      ? 'Saving…'
+      : isDirty
+        ? `Unsaved changes. Save now (${saveKeys})`
+        : `All changes saved. Save now (${saveKeys})`;
+  return (
+    <button
+      type="button"
+      className={`document-status ${status === 'saving' ? 'saving' : isDirty ? 'dirty' : 'saved'}`}
+      onClick={saveNow}
+      aria-label={saveStatusLabel}
+      title={saveStatusLabel}
+    >
+      {status === 'saving' ? <SavingIcon /> : isDirty ? <DirtyIcon /> : <SavedIcon />}
+    </button>
   );
 }
 

@@ -91,7 +91,7 @@ import {
   saveDocumentToStorage,
 } from '../store/persistenceStore';
 import { getDocumentMetadata } from '../types/Document';
-import { useAutoSave } from '../hooks/useAutoSave';
+import { useAutoSaveInstall } from '../hooks/useAutoSave';
 import { useCollaborationSync } from '../collaboration';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import type { ImportContext } from '../services/FileImportService';
@@ -315,8 +315,10 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
     return getImportContextRef.current?.() ?? null;
   }, []);
 
-  // Auto-save hook
-  useAutoSave();
+  // Autosave, installed without listening to it: the status is read where
+  // it's shown, so a save doesn't re-render App and everything under it
+  // (DSK-32).
+  useAutoSaveInstall();
 
   // Sync the native window decorations to the customChrome preference. Hiding
   // decorations switches to our in-app TitleBar; restoring them swaps back to
