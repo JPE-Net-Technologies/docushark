@@ -395,6 +395,10 @@ pub fn routes(max_doc_bytes: u64) -> Router<Arc<ServerState>> {
             "/api/v1/internal/workspace/:ws/purge-member",
             post(purge_member_handler),
         )
+        .route(
+            "/api/v1/internal/workspace/:ws/retain-members",
+            post(retain_members_handler),
+        )
         .route("/api/v1/usage", get(usage_handler))
         .route("/api/v1/blobs/:hash/upload-url", post(blob_upload_url_handler))
         .route("/api/v1/blobs/:hash/finalize", post(blob_finalize_handler))
@@ -704,20 +708,18 @@ struct PurgeMemberRequest {
 /// nothing about *why* the grants are being dropped. Gated by the same shared
 /// bearer as the revocation push (`revocation_push_bearer`), constant-time
 /// compared. Idempotent — re-running for the same user is a no-op.
-async fn purge_member_handler(
-    State(state): State<Arc<ServerState>>,
-    headers: HeaderMap,
-    Path(ws): Path<String>,
-    Json(body): Json<PurgeMemberRequest>,
-) -> impl IntoResponse {
+/// The gate on the internal workspace hooks (`purge-member`, `retain-members`):
+/// the control plane's shared bearer (`revocation_push_bearer`), compared in
+/// constant time. 503 when the transport is off, 401 on a wrong bearer.
+fn control_plane_gate(state: &ServerState, headers: &HeaderMap) -> Result<(), axum::response::Response> {
     let expected = match state.revocation_push_bearer() {
         Some(s) => s.to_string(),
         None => {
-            return (
+            return Err((
                 StatusCode::SERVICE_UNAVAILABLE,
                 ApiError::body("internal control-plane transport disabled"),
             )
-                .into_response();
+                .into_response());
         }
     };
     let presented = headers
@@ -727,7 +729,19 @@ async fn purge_member_handler(
         .map(str::trim)
         .unwrap_or("");
     if !constant_time_eq(presented.as_bytes(), expected.as_bytes()) {
-        return (StatusCode::UNAUTHORIZED, ApiError::body("unauthorized")).into_response();
+        return Err((StatusCode::UNAUTHORIZED, ApiError::body("unauthorized")).into_response());
+    }
+    Ok(())
+}
+
+async fn purge_member_handler(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Path(ws): Path<String>,
+    Json(body): Json<PurgeMemberRequest>,
+) -> impl IntoResponse {
+    if let Err(resp) = control_plane_gate(&state, &headers) {
+        return resp;
     }
 
     // Same path-traversal validation the OIDC workspace claim goes through —
@@ -766,6 +780,80 @@ async fn purge_member_handler(
     );
 
     (StatusCode::OK, Json(json!({ "purged": purged.len() }))).into_response()
+}
+
+/// Body for `POST /api/v1/internal/workspace/:ws/retain-members`.
+#[derive(Deserialize)]
+struct RetainMembersRequest {
+    /// Every current member of the workspace.
+    member_ids: Vec<String>,
+    /// Report what would change, and change nothing.
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// `POST /api/v1/internal/workspace/:ws/retain-members` — keep only the listed
+/// members' share grants in every document of the workspace, and clear name
+/// fields that hold an account id (DSK-17). The whole-workspace form of
+/// `purge-member`, for grants a departure left behind before that hook existed
+/// or out of its reach. A generic control-plane hook, gated the same way: the
+/// relay is handed the member ids and knows nothing about how membership is
+/// kept. Idempotent; `dry_run` reports the same counts and writes nothing. An
+/// empty list is refused, since it would drop every grant and a workspace
+/// always has a member.
+async fn retain_members_handler(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Path(ws): Path<String>,
+    Json(body): Json<RetainMembersRequest>,
+) -> impl IntoResponse {
+    if let Err(resp) = control_plane_gate(&state, &headers) {
+        return resp;
+    }
+    let ws = match WorkspaceId::from_configured(&ws) {
+        Some(w) => w,
+        None => {
+            return (StatusCode::BAD_REQUEST, ApiError::body("invalid workspace id")).into_response();
+        }
+    };
+    let members: HashSet<String> = body.member_ids.into_iter().filter(|id| !id.is_empty()).collect();
+    if members.is_empty() {
+        return (StatusCode::BAD_REQUEST, ApiError::body("member_ids must name at least one member"))
+            .into_response();
+    }
+
+    // Cold-pod safety, as in purge-member: see the workspace's documents first.
+    state.ensure_workspace_index_local(&ws).await;
+
+    let report = match state.doc_store().retain_workspace_shares(&ws, &members, body.dry_run) {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response(),
+    };
+    if !body.dry_run {
+        // Connected clients see the change without a refresh.
+        for doc_id in &report.documents {
+            state.emit_doc_event(&ws, doc_id, DocEventType::Updated, None);
+        }
+    }
+    log::info!(
+        "retain-members{}: workspace {}: {} document(s), {} grant(s) dropped, {} name field(s) cleared",
+        if body.dry_run { " (dry run)" } else { "" },
+        ws.as_str(),
+        report.documents.len(),
+        report.grants_dropped,
+        report.names_cleared
+    );
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "dry_run": body.dry_run,
+            "documents": report.documents.len(),
+            "grants_dropped": report.grants_dropped,
+            "names_cleared": report.names_cleared,
+        })),
+    )
+        .into_response()
 }
 
 // ============ Document CRUD handlers ============

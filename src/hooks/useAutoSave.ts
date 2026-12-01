@@ -219,9 +219,16 @@ export function saveNow(): void {
   flushNow();
 }
 
-// ============ React hook ============
+// ============ React hooks ============
 
-export function useAutoSave(options: UseAutoSaveOptions = {}): UseAutoSaveResult {
+/**
+ * Install autosave without listening to it: for the app root (DSK-32). A save
+ * cycle turns the status pending, saving, saved and idle, and flips the
+ * document's unsaved flag and saved time; a root listening to any of that
+ * re-renders, with everything under it, several times a save. Read the status
+ * where it's shown, through {@link useAutoSave}.
+ */
+export function useAutoSaveInstall(options: UseAutoSaveOptions = {}): void {
   const { enabled = true, debounceMs = AUTO_SAVE_DEBOUNCE, onSave, onError } = options;
 
   // Install on first mount (idempotent across all call sites).
@@ -245,6 +252,14 @@ export function useAutoSave(options: UseAutoSaveOptions = {}): UseAutoSaveResult
       onErrorListeners.delete(onError);
     };
   }, [onError]);
+}
+
+/**
+ * Autosave's status, for the component that shows it: it re-renders as a save
+ * goes pending, saving, saved and idle. Installs autosave too, idempotently.
+ */
+export function useAutoSave(options: UseAutoSaveOptions = {}): UseAutoSaveResult {
+  useAutoSaveInstall(options);
 
   // Force a re-render when status changes so consumers see it.
   const [, force] = useState(0);
