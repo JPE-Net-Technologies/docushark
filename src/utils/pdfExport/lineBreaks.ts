@@ -9,6 +9,8 @@
  * exactly as it did before (`text.split(/( +)/)`).
  */
 
+import { graphemes } from './emoji';
+
 /** Whether CJK text may break before and after `cp`. */
 export function isCjkBreakable(cp: number): boolean {
   return (
@@ -88,8 +90,9 @@ export function breakTokens(text: string): string[] {
  * Split a string into character-bounded pieces that each fit within
  * `availableWidth`, using `measure(prefix)` to get the width of a candidate
  * prefix. Used as a fallback when a single token is wider than the line. A
- * piece never ends inside a character, so a character outside the Basic
- * Multilingual Plane (two UTF-16 units) stays whole.
+ * piece never ends inside what a reader sees as one character: a character
+ * outside the Basic Multilingual Plane (two UTF-16 units), an emoji with its
+ * joiners and modifiers, or a letter with its accents stays whole.
  *
  * Exported for unit testing: the measure callback lets tests run without jsPDF.
  */
@@ -98,7 +101,7 @@ export function breakOversizedWord(
   availableWidth: number,
   measure: (s: string) => number,
 ): string[] {
-  const chars = [...text];
+  const chars = graphemes(text);
   if (chars.length === 0) return [];
   const pieces: string[] = [];
   let start = 0;

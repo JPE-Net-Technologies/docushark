@@ -18,6 +18,7 @@ import type { jsPDF, ImageOptions, TextOptionsLight } from 'jspdf';
 import type { PdfDoc } from './doc';
 import { FALLBACK_FONTS, isIgnorable, leftOutLabel, type FallbackFont } from './fallbackFonts';
 import { wrapTokens } from './lineBreaks';
+import { EMOJI_ADVANCE_EM, graphemes, isPictureEmoji, mayHaveEmoji } from './emoji';
 
 /**
  * What a `FallbackDoc` needs to know about the face and size in use: those of
@@ -77,10 +78,24 @@ export function coveredByFaces(pdf: jsPDF, faces: ReadonlyArray<readonly [string
   return (cp) => maps.every((map) => map === null || (map[cp] ?? 0) !== 0);
 }
 
-/** A stretch of text in one font: the current face (`font` undefined) or a fallback. */
+/**
+ * A stretch of text drawn one way: in the current face (no `font`), in a
+ * fallback font, or as emoji pictures (`emoji`).
+ */
 interface Run {
   text: string;
   font?: FallbackFont;
+  emoji?: true;
+}
+
+/** How a character or cluster is drawn: the current face (undefined), a fallback font, or a picture. */
+type Kind = FallbackFont | 'emoji' | undefined;
+
+export interface FallbackDocOptions {
+  /** The fallback fonts, in order (default `FALLBACK_FONTS`). */
+  fonts?: readonly FallbackFont[];
+  /** Each emoji cluster's picture, as a PNG data URL (`rasterizeEmoji`); drawing only. */
+  emoji?: ReadonlyMap<string, string>;
 }
 
 export class FallbackDoc implements PdfDoc {
@@ -93,12 +108,18 @@ export class FallbackDoc implements PdfDoc {
    * @param loaded the fallback families registered with `inner` (only drawing
    *   needs them; a `MeasureDoc` has none).
    */
+  private readonly fonts: readonly FallbackFont[];
+  private readonly emoji: ReadonlyMap<string, string>;
+
   constructor(
     private readonly inner: PdfDoc,
     private readonly info: FaceInfo,
     private readonly loaded: ReadonlySet<string> = new Set(),
-    private readonly fonts: readonly FallbackFont[] = FALLBACK_FONTS,
-  ) {}
+    options: FallbackDocOptions = {},
+  ) {
+    this.fonts = options.fonts ?? FALLBACK_FONTS;
+    this.emoji = options.emoji ?? new Map();
+  }
 
   get measuring(): boolean {
     return this.inner.measuring === true;
@@ -137,6 +158,7 @@ export class FallbackDoc implements PdfDoc {
    * no fallback font has any of what it can't.
    */
   private runs(text: string): Run[] | null {
+    if (mayHaveEmoji(text)) return this.clusterRuns(text);
     let runs: Run[] | null = null;
     let start = 0;
     let current: FallbackFont | undefined;
@@ -156,6 +178,35 @@ export class FallbackDoc implements PdfDoc {
     return runs;
   }
 
+  /**
+   * `runs` for text that may hold emoji: split by what a reader sees as one
+   * character, so an emoji with its joiners and modifiers stays whole.
+   */
+  private clusterRuns(text: string): Run[] | null {
+    const covered = (cp: number): boolean =>
+      this.info.covers(cp) || this.fonts.some((font) => font.widthOf(cp) !== undefined);
+    const runs: Run[] = [];
+    let special = false;
+    let current: Kind = undefined;
+    let buffer = '';
+    const flush = (): void => {
+      if (buffer === '') return;
+      runs.push({ text: buffer, ...(current === 'emoji' ? { emoji: true as const } : current ? { font: current } : {}) });
+      buffer = '';
+    };
+    for (const cluster of graphemes(text)) {
+      const kind: Kind = isPictureEmoji(cluster, covered) ? 'emoji' : this.fontFor(cluster.codePointAt(0)!);
+      if (kind !== undefined) special = true;
+      if (kind !== current) {
+        flush();
+        current = kind;
+      }
+      buffer += cluster;
+    }
+    flush();
+    return special ? runs : null;
+  }
+
   /** The fallback font for `cp`, or undefined to draw it in the current face. */
   private fontFor(cp: number): FallbackFont | undefined {
     if (cp < 0x0370 || isIgnorable(cp) || this.info.covers(cp)) return undefined;
@@ -163,6 +214,9 @@ export class FallbackDoc implements PdfDoc {
   }
 
   private widthOf(run: Run): number {
+    if (run.emoji) {
+      return (graphemes(run.text).length * EMOJI_ADVANCE_EM * this.info.fontSize()) / this.info.scaleFactor();
+    }
     const font = run.font;
     if (!font) return this.inner.getTextWidth(run.text);
     let thousandths = 0;
@@ -197,7 +251,9 @@ export class FallbackDoc implements PdfDoc {
     let cursor = align === 'center' ? x - total / 2 : align === 'right' ? x - total : x;
     runs.forEach((run, i) => {
       const font = run.font;
-      if (!font) {
+      if (run.emoji) {
+        this.drawEmoji(run.text, cursor, y);
+      } else if (!font) {
         this.noteMissing(run.text);
         this.inner.text(run.text, cursor, y, rest);
       } else if (this.loaded.has(font.family)) {
@@ -211,6 +267,33 @@ export class FallbackDoc implements PdfDoc {
       cursor += widths[i]!;
     });
     return this;
+  }
+
+  /**
+   * Draw each emoji of `text` as its picture, one em square, centred in its
+   * advance and sitting on the baseline as a glyph would. One without a
+   * picture (no canvas to make it) keeps its space and is reported.
+   */
+  private drawEmoji(text: string, x: number, baseline: number): void {
+    const em = this.info.fontSize() / this.info.scaleFactor();
+    const advance = em * EMOJI_ADVANCE_EM;
+    graphemes(text).forEach((cluster, i) => {
+      const picture = this.emoji.get(cluster);
+      if (!picture) {
+        this.count('emoji', 1);
+        return;
+      }
+      this.inner.addImage({
+        imageData: picture,
+        format: 'PNG',
+        x: x + i * advance + (advance - em) / 2,
+        y: baseline - em * 0.8,
+        width: em,
+        height: em,
+        // One copy of each emoji's picture in the file, however often it's used.
+        alias: `emoji:${cluster}`,
+      });
+    });
   }
 
   /** Record the characters of `text` the current face can't draw and no fallback font has. */
