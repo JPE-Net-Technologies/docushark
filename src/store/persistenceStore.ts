@@ -6,6 +6,7 @@
  */
 
 import { create } from 'zustand';
+import { recordableName } from '../utils/recordableName';
 import { persist } from 'zustand/middleware';
 import { nanoid } from 'nanoid';
 import {
@@ -1509,9 +1510,11 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           doc.ownerId = currentUser.id;
           doc.lastModifiedBy = currentUser.id;
         }
-        if (currentUser?.displayName) {
-          doc.ownerName = currentUser.displayName;
-          doc.lastModifiedByName = currentUser.displayName;
+        // A name only, never the account id a nameless user has instead.
+        const recordedName = recordableName(currentUser);
+        if (recordedName) {
+          doc.ownerName = recordedName;
+          doc.lastModifiedByName = recordedName;
         }
         doc.modifiedAt = Date.now();
 
@@ -1628,9 +1631,11 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           doc.ownerId = currentUser.id;
           doc.lastModifiedBy = currentUser.id;
         }
-        if (currentUser?.displayName) {
-          doc.ownerName = currentUser.displayName;
-          doc.lastModifiedByName = currentUser.displayName;
+        // A name only, never the account id a nameless user has instead.
+        const recordedName = recordableName(currentUser);
+        if (recordedName) {
+          doc.ownerName = recordedName;
+          doc.lastModifiedByName = recordedName;
         }
         doc.modifiedAt = Date.now();
 
