@@ -52,6 +52,15 @@ const DEFAULT_MAX_MESSAGE_SIZE = 1024 * 1024; // 1 MiB (matches relay default)
 /** Payload bytes per MESSAGE_SYNC_CHUNK fragment — well under the 1 MiB cap. */
 const CHUNK_PAYLOAD_BYTES = 256 * 1024;
 
+/**
+ * How long outbound document updates wait to be merged into one SYNC frame
+ * (DSK-35). The relay's per-workspace write bucket counts frames, and one frame
+ * per update threw a long drag (an update per pointer move) over it within
+ * seconds. 50 ms caps a client at 20 frames a second, and is shorter than
+ * anything a collaborator can see.
+ */
+export const SYNC_COALESCE_MS = 50;
+
 // ============ Types ============
 
 /** Awareness user state */
@@ -147,6 +156,9 @@ export class UnifiedSyncProvider {
    * fragments. Defaults to the pre-advertisement value until auth completes.
    */
   private maxMessageSize = DEFAULT_MAX_MESSAGE_SIZE;
+  /** Local updates waiting to be merged into one SYNC frame (DSK-35). */
+  private pendingUpdates: Uint8Array[] = [];
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempts = 0;
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
 
@@ -206,6 +218,12 @@ export class UnifiedSyncProvider {
 
     // Set up awareness update handler
     this.awareness.on('update', this.handleAwarenessUpdate);
+
+    // A hidden page may never come back: send what is waiting (DSK-35).
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', this.flushUpdates);
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
   }
 
   // ============ Connection ============
@@ -261,6 +279,8 @@ export class UnifiedSyncProvider {
 
   /** Disconnect from the WebSocket server */
   disconnect(): void {
+    // What is waiting goes out before the socket closes (DSK-35).
+    this.flushUpdates();
     this.clearReconnectTimeout();
     this.stopHeartbeat();
     this.cancelResync();
@@ -307,6 +327,10 @@ export class UnifiedSyncProvider {
     this.doc.off('update', this.handleDocumentUpdate);
     this.awareness.off('update', this.handleAwarenessUpdate);
     this.awareness.destroy();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', this.flushUpdates);
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
   }
 
   // ============ Awareness/Presence ============
@@ -368,6 +392,8 @@ export class UnifiedSyncProvider {
 
   /** Join a document for CRDT routing. Returns whether a JOIN_DOC was sent. */
   joinDocument(docId: string): boolean {
+    // Updates waiting belong to the document joined until now (DSK-35).
+    this.flushUpdates();
     this.currentDocId = docId;
 
     // Don't fire a JOIN_DOC the relay is guaranteed to reject (e.g. a
@@ -394,6 +420,7 @@ export class UnifiedSyncProvider {
 
   /** Leave current document */
   leaveDocument(): void {
+    this.flushUpdates();
     this.currentDocId = null;
   }
 
@@ -483,6 +510,9 @@ export class UnifiedSyncProvider {
   };
 
   private handleClose = (_event: CloseEvent): void => {
+    // Nothing can be sent now; the reconnect's sync exchange carries these
+    // changes, as it carries any made while the socket is closed (DSK-35).
+    this.dropPendingUpdates();
     this.ws = null;
     this.synced = false;
     this.authenticated = false;
@@ -537,12 +567,37 @@ export class UnifiedSyncProvider {
     // Don't send updates that originated from the server
     if (origin === this) return;
 
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      const encoder = encoding.createEncoder();
-      encoding.writeVarUint(encoder, MESSAGE_SYNC);
-      syncProtocol.writeUpdate(encoder, update);
-      this.sendSyncFrame(encoding.toUint8Array(encoder));
+    // A closed socket sends nothing: the reconnect's sync exchange carries it.
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    // Merged with the others in the window, then sent as one frame (DSK-35).
+    this.pendingUpdates.push(update);
+    if (this.flushTimer === null) {
+      this.flushTimer = setTimeout(this.flushUpdates, SYNC_COALESCE_MS);
     }
+  };
+
+  /** Send the waiting updates, merged, as one SYNC frame (DSK-35). */
+  private flushUpdates = (): void => {
+    const updates = this.pendingUpdates;
+    this.dropPendingUpdates();
+    if (updates.length === 0 || this.ws?.readyState !== WebSocket.OPEN) return;
+    const merged = updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates);
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, MESSAGE_SYNC);
+    syncProtocol.writeUpdate(encoder, merged);
+    this.sendSyncFrame(encoding.toUint8Array(encoder));
+  };
+
+  private dropPendingUpdates(): void {
+    if (this.flushTimer !== null) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    this.pendingUpdates = [];
+  }
+
+  private handleVisibilityChange = (): void => {
+    if (document.visibilityState === 'hidden') this.flushUpdates();
   };
 
   private handleAwarenessUpdate = ({ added, updated, removed }: {
