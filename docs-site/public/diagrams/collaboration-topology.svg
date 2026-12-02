@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1082" height="535.5" viewBox="0 0 1082 535.5">
+<path d="M0 0L1082 0L1082 509.5L0 509.5Z" fill="#f7f4ec"/>
+<path d="M-215 -109L503 -109L503 -109C508.523 -109 513 -104.523 513 -99L513 99L513 99C513 104.523 508.523 109 503 109L-215 109L-215 109C-220.523 109 -225 104.523 -225 99L-225 -99L-225 -99C-225 -104.523 -220.523 -109 -215 -109Z" fill="#2b466e" fill-opacity="0.06" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-215 -109L503 -109L503 -109C508.523 -109 513 -104.523 513 -99L513 99L513 99C513 104.523 508.523 109 503 109L-215 109L-215 109C-220.523 109 -225 104.523 -225 99L-225 -99L-225 -99C-225 -104.523 -220.523 -109 -215 -109Z" fill="none" stroke="#0e1c30" stroke-width="1.5" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-64 -34L64 -34L64 -34C68.418 -34 72 -30.418 72 -26L72 26L72 26C72 30.418 68.418 34 64 34L-64 34L-64 34C-68.418 34 -72 30.418 -72 26L-72 -26L-72 -26C-72 -30.418 -68.418 -34 -64 -34Z" fill="#1f3354" transform="matrix(1 0 0 1 405 268.5)"/>
+<path d="M-64 -34L64 -34L64 -34C68.418 -34 72 -30.418 72 -26L72 26L72 26C72 30.418 68.418 34 64 34L-64 34L-64 34C-68.418 34 -72 30.418 -72 26L-72 -26L-72 -26C-72 -30.418 -68.418 -34 -64 -34Z" fill="none" stroke="#0e1c30" stroke-width="2" stroke-miterlimit="10" transform="matrix(1 0 0 1 405 268.5)"/>
+<text x="0" y="-3.9" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#f6f4ec" xml:space="preserve" transform="matrix(1 0 0 1 405 268.5)">WebSocket /ws</text>
+<text x="0" y="11.7" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#f6f4ec" xml:space="preserve" transform="matrix(1 0 0 1 405 268.5)">(Axum + Tokio)</text>
+<path d="M-92 -34L92 -34L92 -34C96.418 -34 100 -30.418 100 -26L100 26L100 26C100 30.418 96.418 34 92 34L-92 34L-92 34C-96.418 34 -100 30.418 -100 26L-100 -26L-100 -26C-100 -30.418 -96.418 -34 -92 -34Z" fill="#1f3354" transform="matrix(1 0 0 1 649 210.5)"/>
+<path d="M-92 -34L92 -34L92 -34C96.418 -34 100 -30.418 100 -26L100 26L100 26C100 30.418 96.418 34 92 34L-92 34L-92 34C-96.418 34 -100 30.418 -100 26L-100 -26L-100 -26C-100 -30.418 -96.418 -34 -92 -34Z" fill="none" stroke="#0e1c30" stroke-width="2" stroke-miterlimit="10" transform="matrix(1 0 0 1 649 210.5)"/>
+<text x="0" y="-3.9" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#f6f4ec" xml:space="preserve" transform="matrix(1 0 0 1 649 210.5)">Authoritative Y.Doc</text>
+<text x="0" y="11.7" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#f6f4ec" xml:space="preserve" transform="matrix(1 0 0 1 649 210.5)">(per active document)</text>
+<path d="M-92 -34L92 -34L92 -34C96.418 -34 100 -30.418 100 -26L100 26L100 26C100 30.418 96.418 34 92 34L-92 34L-92 34C-96.418 34 -100 30.418 -100 26L-100 -26L-100 -26C-100 -30.418 -96.418 -34 -92 -34Z" fill="#1f3354" transform="matrix(1 0 0 1 649 326.5)"/>
+<path d="M-92 -34L92 -34L92 -34C96.418 -34 100 -30.418 100 -26L100 26L100 26C100 30.418 96.418 34 92 34L-92 34L-92 34C-96.418 34 -100 30.418 -100 26L-100 -26L-100 -26C-100 -30.418 -96.418 -34 -92 -34Z" fill="none" stroke="#0e1c30" stroke-width="2" stroke-miterlimit="10" transform="matrix(1 0 0 1 649 326.5)"/>
+<text x="0" y="-3.9" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#f6f4ec" xml:space="preserve" transform="matrix(1 0 0 1 649 326.5)">OIDC token validation</text>
+<text x="0" y="11.7" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#f6f4ec" xml:space="preserve" transform="matrix(1 0 0 1 649 326.5)">(JWKS)</text>
+<path d="M-100 -24L100 -24L100 -24C104.418 -24 108 -20.418 108 -16L108 16L108 16C108 20.418 104.418 24 100 24L-100 24L-100 24C-104.418 24 -108 20.418 -108 16L-108 -16L-108 -16C-108 -20.418 -104.418 -24 -100 -24Z" fill="#1f3354" transform="matrix(1 0 0 1 929 210.5)"/>
+<path d="M-100 -24L100 -24L100 -24C104.418 -24 108 -20.418 108 -16L108 16L108 16C108 20.418 104.418 24 100 24L-100 24L-100 24C-104.418 24 -108 20.418 -108 16L-108 -16L-108 -16C-108 -20.418 -104.418 -24 -100 -24Z" fill="none" stroke="#0e1c30" stroke-width="2" stroke-miterlimit="10" transform="matrix(1 0 0 1 929 210.5)"/>
+<text x="0" y="3.9" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#f6f4ec" xml:space="preserve" transform="matrix(1 0 0 1 929 210.5)">Document + blob storage</text>
+<text x="0" y="-2.6" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#2b466e" xml:space="preserve" transform="matrix(1 0 0 1 685 155.5)">Relay (docushark-relay)</text>
+<path d="M-503 -213L-305 -213L-305 -213C-299.477 -213 -295 -208.523 -295 -203L-295 -45L-295 -45C-295 -39.477 -299.477 -35 -305 -35L-503 -35L-503 -35C-508.523 -35 -513 -39.477 -513 -45L-513 -203L-513 -203C-513 -208.523 -508.523 -213 -503 -213Z" fill="#2b466e" fill-opacity="0.06" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-503 -213L-305 -213L-305 -213C-299.477 -213 -295 -208.523 -295 -203L-295 -45L-295 -45C-295 -39.477 -299.477 -35 -305 -35L-503 -35L-503 -35C-508.523 -35 -513 -39.477 -513 -45L-513 -203L-513 -203C-513 -208.523 -508.523 -213 -503 -213Z" fill="none" stroke="#0e1c30" stroke-width="1.5" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-84 -24L84 -24L84 -24C88.418 -24 92 -20.418 92 -16L92 16L92 16C92 20.418 88.418 24 84 24L-84 24L-84 24C-88.418 24 -92 20.418 -92 16L-92 -16L-92 -16C-92 -20.418 -88.418 -24 -84 -24Z" fill="#1f3354" transform="matrix(1 0 0 1 137 96.5)"/>
+<path d="M-84 -24L84 -24L84 -24C88.418 -24 92 -20.418 92 -16L92 16L92 16C92 20.418 88.418 24 84 24L-84 24L-84 24C-88.418 24 -92 20.418 -92 16L-92 -16L-92 -16C-92 -20.418 -88.418 -24 -84 -24Z" fill="none" stroke="#0e1c30" stroke-width="2" stroke-miterlimit="10" transform="matrix(1 0 0 1 137 96.5)"/>
+<text x="0" y="3.9" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#f6f4ec" xml:space="preserve" transform="matrix(1 0 0 1 137 96.5)">UnifiedSyncProvider</text>
+<path d="M-40 -24L40 -24L40 -24C44.418 -24 48 -20.418 48 -16L48 16L48 16C48 20.418 44.418 24 40 24L-40 24L-40 24C-44.418 24 -48 20.418 -48 16L-48 -16L-48 -16C-48 -20.418 -44.418 -24 -40 -24Z" fill="#1f3354" transform="matrix(1 0 0 1 137 192.5)"/>
+<path d="M-40 -24L40 -24L40 -24C44.418 -24 48 -20.418 48 -16L48 16L48 16C48 20.418 44.418 24 40 24L-40 24L-40 24C-44.418 24 -48 20.418 -48 16L-48 -16L-48 -16C-48 -20.418 -44.418 -24 -40 -24Z" fill="none" stroke="#0e1c30" stroke-width="2" stroke-miterlimit="10" transform="matrix(1 0 0 1 137 192.5)"/>
+<text x="0" y="3.9" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#f6f4ec" xml:space="preserve" transform="matrix(1 0 0 1 137 192.5)">Yjs Doc</text>
+<text x="0" y="-2.6" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#2b466e" xml:space="preserve" transform="matrix(1 0 0 1 137 51.5)">Client A</text>
+<path d="M-503 35L-305 35L-305 35C-299.477 35 -295 39.477 -295 45L-295 203L-295 203C-295 208.523 -299.477 213 -305 213L-503 213L-503 213C-508.523 213 -513 208.523 -513 203L-513 45L-513 45C-513 39.477 -508.523 35 -503 35Z" fill="#2b466e" fill-opacity="0.06" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-503 35L-305 35L-305 35C-299.477 35 -295 39.477 -295 45L-295 203L-295 203C-295 208.523 -299.477 213 -305 213L-503 213L-503 213C-508.523 213 -513 208.523 -513 203L-513 45L-513 45C-513 39.477 -508.523 35 -503 35Z" fill="none" stroke="#0e1c30" stroke-width="1.5" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-84 -24L84 -24L84 -24C88.418 -24 92 -20.418 92 -16L92 16L92 16C92 20.418 88.418 24 84 24L-84 24L-84 24C-88.418 24 -92 20.418 -92 16L-92 -16L-92 -16C-92 -20.418 -88.418 -24 -84 -24Z" fill="#1f3354" transform="matrix(1 0 0 1 137 344.5)"/>
+<path d="M-84 -24L84 -24L84 -24C88.418 -24 92 -20.418 92 -16L92 16L92 16C92 20.418 88.418 24 84 24L-84 24L-84 24C-88.418 24 -92 20.418 -92 16L-92 -16L-92 -16C-92 -20.418 -88.418 -24 -84 -24Z" fill="none" stroke="#0e1c30" stroke-width="2" stroke-miterlimit="10" transform="matrix(1 0 0 1 137 344.5)"/>
+<text x="0" y="3.9" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#f6f4ec" xml:space="preserve" transform="matrix(1 0 0 1 137 344.5)">UnifiedSyncProvider</text>
+<path d="M-40 -24L40 -24L40 -24C44.418 -24 48 -20.418 48 -16L48 16L48 16C48 20.418 44.418 24 40 24L-40 24L-40 24C-44.418 24 -48 20.418 -48 16L-48 -16L-48 -16C-48 -20.418 -44.418 -24 -40 -24Z" fill="#1f3354" transform="matrix(1 0 0 1 137 440.5)"/>
+<path d="M-40 -24L40 -24L40 -24C44.418 -24 48 -20.418 48 -16L48 16L48 16C48 20.418 44.418 24 40 24L-40 24L-40 24C-44.418 24 -48 20.418 -48 16L-48 -16L-48 -16C-48 -20.418 -44.418 -24 -40 -24Z" fill="none" stroke="#0e1c30" stroke-width="2" stroke-miterlimit="10" transform="matrix(1 0 0 1 137 440.5)"/>
+<text x="0" y="3.9" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#f6f4ec" xml:space="preserve" transform="matrix(1 0 0 1 137 440.5)">Yjs Doc</text>
+<text x="0" y="-2.6" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#2b466e" xml:space="preserve" transform="matrix(1 0 0 1 137 299.5)">Client B</text>
+<path d="M-355 -76L-336 -76" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-336 -76L-282 -76" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-282 -76L-282 -60" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-282 -40L-282 0" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-282 0L-228 0" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-228 0L-209 0" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-355 -76L-348.072 -80L-348.072 -72Z" fill="#2b466e" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-209 0L-215.928 4L-215.928 -4Z" fill="#2b466e" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-311 76L-292 76" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-292 76L-260 76" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-260 76L-260 36" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-260 16L-260 0" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-260 0L-228 0" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-228 0L-209 0" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-311 76L-304.072 72L-304.072 80Z" fill="#2b466e" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-209 0L-215.928 4L-215.928 -4Z" fill="#2b466e" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-63 0L-44 0" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-44 0L-28 0" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-28 0L-28 -58" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-28 -58L-12 -58" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-12 -58L7 -58" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M7 -58L0.072 -54L0.072 -62Z" fill="#2b466e" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-63 0L-44 0" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-44 0L-28 0" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-28 0L-28 58" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-28 58L-12 58" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M-12 58L7 58" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M7 58L0.072 62L0.072 54Z" fill="#2b466e" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M209 -58L228 -58" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M228 -58L260 -58" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M260 -58L279 -58" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 541 268.5)"/>
+<path d="M279 -58L272.072 -54L272.072 -62Z" fill="#2b466e" transform="matrix(1 0 0 1 541 268.5)"/>
+<text x="0" y="3.6" font-family="Inter, sans-serif" font-size="12" text-anchor="middle" fill="none" stroke="#f7f4ec" stroke-width="2" stroke-linejoin="round" stroke-miterlimit="2" xml:space="preserve" transform="matrix(1 0 0 1 259 218.5)">WebSocket</text>
+<text x="0" y="3.6" font-family="Inter, sans-serif" font-size="12" text-anchor="middle" fill="#2b466e" xml:space="preserve" transform="matrix(1 0 0 1 259 218.5)">WebSocket</text>
+<text x="0" y="3.6" font-family="Inter, sans-serif" font-size="12" text-anchor="middle" fill="none" stroke="#f7f4ec" stroke-width="2" stroke-linejoin="round" stroke-miterlimit="2" xml:space="preserve" transform="matrix(1 0 0 1 281 294.5)">WebSocket</text>
+<text x="0" y="3.6" font-family="Inter, sans-serif" font-size="12" text-anchor="middle" fill="#2b466e" xml:space="preserve" transform="matrix(1 0 0 1 281 294.5)">WebSocket</text>
+  <text x="1072" y="525.5" font-family="sans-serif" font-size="11" text-anchor="end" fill="#8d9bb1">Generated by DocuShark</text>
+</svg>

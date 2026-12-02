@@ -36,33 +36,7 @@ path. Extend at the edges; build on the public API.
 
 ## The Layers
 
-```mermaid
-flowchart TB
-    subgraph ui["React UI Layer"]
-        ui_desc["Toolbar, PropertyPanel, LayerPanel, Modals"]
-    end
-    subgraph bridge["Bridge Layer"]
-        bridge_desc["CanvasContainer - mounts canvas, forwards events"]
-    end
-    subgraph engine["Engine Core"]
-        engine_desc["Camera, Renderer, InputHandler, ToolManager,<br/>SpatialIndex, HitTester (+ ShapeRegistry)"]
-    end
-    subgraph store["Store Layer (Zustand)"]
-        store_desc["documentStore, sessionStore, historyStore,<br/>pageStore, persistenceStore"]
-    end
-    subgraph storage["Storage Layer"]
-        storage_desc["localStorage, IndexedDB via BlobStorage"]
-    end
-    subgraph tauri["Tauri Backend (Rust)"]
-        tauri_desc["Desktop shell: native file system, windowing"]
-    end
-    subgraph relay["Relay (Rust: Axum + Tokio)"]
-        relay_desc["Standalone server: WebSocket sync,<br/>authoritative Y.Doc, REST, MCP,<br/>OIDC token validation, blob storage"]
-    end
-
-    ui --> bridge --> engine --> store --> storage --> tauri
-    store <-->|"WebSocket + REST (collaboration)"| relay
-```
+![Architecture layers](/diagrams/architecture-layers.svg)
 
 - **React UI** renders only the chrome (toolbar, panels, modals) — never the
   canvas. `App.tsx`, `Toolbar.tsx`, `PropertyPanel.tsx`, `LayerPanel.tsx`, and the

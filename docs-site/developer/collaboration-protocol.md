@@ -19,31 +19,7 @@ own `UnifiedSyncProvider`.
 
 ## Architecture Overview
 
-```mermaid
-flowchart LR
-  subgraph relay["Relay (docushark-relay)"]
-    WS["WebSocket /ws\n(Axum + Tokio)"]
-    YDOC["Authoritative Y.Doc\n(per active document)"]
-    AUTH["OIDC token validation\n(JWKS)"]
-    STORE["Document + blob storage"]
-  end
-
-  subgraph client1["Client A"]
-    USP1["UnifiedSyncProvider"]
-    YJS1["Yjs Doc"]
-  end
-
-  subgraph client2["Client B"]
-    USP2["UnifiedSyncProvider"]
-    YJS2["Yjs Doc"]
-  end
-
-  client1 <-->|WebSocket| WS
-  client2 <-->|WebSocket| WS
-  WS --> YDOC
-  WS --> AUTH
-  YDOC --> STORE
-```
+![Collaboration topology: two clients and the relay](/diagrams/collaboration-topology.svg)
 
 ### UnifiedSyncProvider
 

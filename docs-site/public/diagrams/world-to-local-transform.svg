@@ -1,20 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="178" height="392" viewBox="0 0 178 392">
-  <rect x="0" y="0" width="178" height="392" fill="#f7f4ec"/>
-  <rect x="29" y="29" width="120" height="68" rx="8" ry="8" fill="#1f3354" stroke="#0e1c30" stroke-width="2"/>
-  <text x="89" y="55.2" font-family="sans-serif" font-size="13" text-anchor="middle" dominant-baseline="central" fill="#f6f4ec">
-    <tspan x="89" dy="0">World Point</tspan>
-    <tspan x="89" dy="15.6">(x, y)</tspan>
-  </text>
-  <rect x="33" y="169" width="112" height="48" rx="8" ry="8" fill="#1f3354" stroke="#0e1c30" stroke-width="2"/>
-  <text x="89" y="193" font-family="sans-serif" font-size="13" text-anchor="middle" dominant-baseline="central" fill="#f6f4ec">Translated</text>
-  <rect x="29" y="289" width="120" height="48" rx="8" ry="8" fill="#1f3354" stroke="#0e1c30" stroke-width="2"/>
-  <text x="89" y="313" font-family="sans-serif" font-size="13" text-anchor="middle" dominant-baseline="central" fill="#f6f4ec">Local Point</text>
-  <polyline points="89,97 89,117 89,149 89,169" fill="none" stroke="#2b466e" stroke-width="2"/>
-  <polygon points="89,169 85,161 93,161" fill="#2b466e"/>
-  <text x="89" y="121" font-family="sans-serif" font-size="12" text-anchor="middle" dominant-baseline="central" fill="#2b466e" stroke="#f7f4ec" stroke-width="3" stroke-linejoin="round" paint-order="stroke">subtract (shape.x, shape.y)</text>
-  <polyline points="89,217 89,237 89,269 89,289" fill="none" stroke="#2b466e" stroke-width="2"/>
-  <polygon points="89,289 85,281 93,281" fill="#2b466e"/>
-  <text x="89" y="241" font-family="sans-serif" font-size="12" text-anchor="middle" dominant-baseline="central" fill="#2b466e" stroke="#f7f4ec" stroke-width="3" stroke-linejoin="round" paint-order="stroke">rotate by -shape.rotation</text>
+<path d="M0 0L178 0L178 366L0 366Z" fill="#f7f4ec"/>
+<path d="M-52 -34L52 -34L52 -34C56.418 -34 60 -30.418 60 -26L60 26L60 26C60 30.418 56.418 34 52 34L-52 34L-52 34C-56.418 34 -60 30.418 -60 26L-60 -26L-60 -26C-60 -30.418 -56.418 -34 -52 -34Z" fill="#1f3354" transform="matrix(1 0 0 1 89 63)"/>
+<path d="M-52 -34L52 -34L52 -34C56.418 -34 60 -30.418 60 -26L60 26L60 26C60 30.418 56.418 34 52 34L-52 34L-52 34C-56.418 34 -60 30.418 -60 26L-60 -26L-60 -26C-60 -30.418 -56.418 -34 -52 -34Z" fill="none" stroke="#0e1c30" stroke-width="2" stroke-miterlimit="10" transform="matrix(1 0 0 1 89 63)"/>
+<text x="0" y="-3.9" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#f6f4ec" xml:space="preserve" transform="matrix(1 0 0 1 89 63)">World Point</text>
+<text x="0" y="11.7" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#f6f4ec" xml:space="preserve" transform="matrix(1 0 0 1 89 63)">(x, y)</text>
+<path d="M-48 -24L48 -24L48 -24C52.418 -24 56 -20.418 56 -16L56 16L56 16C56 20.418 52.418 24 48 24L-48 24L-48 24C-52.418 24 -56 20.418 -56 16L-56 -16L-56 -16C-56 -20.418 -52.418 -24 -48 -24Z" fill="#1f3354" transform="matrix(1 0 0 1 89 193)"/>
+<path d="M-48 -24L48 -24L48 -24C52.418 -24 56 -20.418 56 -16L56 16L56 16C56 20.418 52.418 24 48 24L-48 24L-48 24C-52.418 24 -56 20.418 -56 16L-56 -16L-56 -16C-56 -20.418 -52.418 -24 -48 -24Z" fill="none" stroke="#0e1c30" stroke-width="2" stroke-miterlimit="10" transform="matrix(1 0 0 1 89 193)"/>
+<text x="0" y="3.9" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#f6f4ec" xml:space="preserve" transform="matrix(1 0 0 1 89 193)">Translated</text>
+<path d="M-52 -24L52 -24L52 -24C56.418 -24 60 -20.418 60 -16L60 16L60 16C60 20.418 56.418 24 52 24L-52 24L-52 24C-56.418 24 -60 20.418 -60 16L-60 -16L-60 -16C-60 -20.418 -56.418 -24 -52 -24Z" fill="#1f3354" transform="matrix(1 0 0 1 89 313)"/>
+<path d="M-52 -24L52 -24L52 -24C56.418 -24 60 -20.418 60 -16L60 16L60 16C60 20.418 56.418 24 52 24L-52 24L-52 24C-56.418 24 -60 20.418 -60 16L-60 -16L-60 -16C-60 -20.418 -56.418 -24 -52 -24Z" fill="none" stroke="#0e1c30" stroke-width="2" stroke-miterlimit="10" transform="matrix(1 0 0 1 89 313)"/>
+<text x="0" y="3.9" font-family="Inter, sans-serif" font-size="13" text-anchor="middle" fill="#f6f4ec" xml:space="preserve" transform="matrix(1 0 0 1 89 313)">Local Point</text>
+<path d="M0 -85L0 -72" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 89 183)"/>
+<path d="M0 -52L0 -34" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 89 183)"/>
+<path d="M0 -34L0 -15" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 89 183)"/>
+<path d="M0 -15L-4 -21.928L4 -21.928Z" fill="#2b466e" transform="matrix(1 0 0 1 89 183)"/>
+<path d="M0 35L0 48" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 89 183)"/>
+<path d="M0 68L0 86" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 89 183)"/>
+<path d="M0 86L0 105" fill="none" stroke="#2b466e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-miterlimit="10" transform="matrix(1 0 0 1 89 183)"/>
+<path d="M0 105L-4 98.072L4 98.072Z" fill="#2b466e" transform="matrix(1 0 0 1 89 183)"/>
+<text x="0" y="3.6" font-family="Inter, sans-serif" font-size="12" text-anchor="middle" fill="none" stroke="#f7f4ec" stroke-width="2" stroke-linejoin="round" stroke-miterlimit="2" xml:space="preserve" transform="matrix(1 0 0 1 89 121)">subtract (shape.x, shape.y)</text>
+<text x="0" y="3.6" font-family="Inter, sans-serif" font-size="12" text-anchor="middle" fill="#2b466e" xml:space="preserve" transform="matrix(1 0 0 1 89 121)">subtract (shape.x, shape.y)</text>
+<text x="0" y="3.6" font-family="Inter, sans-serif" font-size="12" text-anchor="middle" fill="none" stroke="#f7f4ec" stroke-width="2" stroke-linejoin="round" stroke-miterlimit="2" xml:space="preserve" transform="matrix(1 0 0 1 89 241)">rotate by -shape.rotation</text>
+<text x="0" y="3.6" font-family="Inter, sans-serif" font-size="12" text-anchor="middle" fill="#2b466e" xml:space="preserve" transform="matrix(1 0 0 1 89 241)">rotate by -shape.rotation</text>
   <text x="168" y="382" font-family="sans-serif" font-size="11" text-anchor="end" fill="#8d9bb1">Generated by DocuShark</text>
 </svg>
