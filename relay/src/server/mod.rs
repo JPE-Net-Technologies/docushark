@@ -25,7 +25,7 @@ pub mod style_profiles;
 use axum::{
     body::Body,
     extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
         Path, Query, State,
     },
     http::{header, HeaderMap, StatusCode},
@@ -615,6 +615,11 @@ pub struct ServerState {
     /// DSK-232: how long a connection may stay unauthenticated, and how long a
     /// frame may take to reach a client.
     client_deadlines: ClientDeadlines,
+    /// DSK-73: how long a stopping relay gives its connections and its flush.
+    shutdown_timing: ShutdownTiming,
+    /// DSK-73: set once the relay starts stopping. Every connection watches it,
+    /// asks its client to close, and new ones are turned away.
+    draining: tokio::sync::watch::Sender<bool>,
     /// Snapshot of `config.observability.metering_debug_log`. When true,
     /// `/metrics` also logs the per-workspace metering breakdown.
     metering_debug_log: bool,
@@ -832,6 +837,8 @@ impl ServerState {
             state_request_limiter,
             state_request_rejections: AtomicU64::new(0),
             client_deadlines: ClientDeadlines::default(),
+            shutdown_timing: ShutdownTiming::default(),
+            draining: tokio::sync::watch::channel(false).0,
             metering_debug_log,
             binary_persistence,
             poison_guard,
@@ -1353,6 +1360,18 @@ impl ServerState {
     fn with_client_deadlines(mut self, deadlines: ClientDeadlines) -> Self {
         self.client_deadlines = deadlines;
         self
+    }
+
+    /// DSK-73: replace the shutdown timing (tests shorten it).
+    fn with_shutdown_timing(mut self, timing: ShutdownTiming) -> Self {
+        self.shutdown_timing = timing;
+        self
+    }
+
+    /// DSK-73: start stopping. Every connection asks its client to close, and
+    /// one that arrives from now on is turned away.
+    fn begin_drain(&self) {
+        self.draining.send_replace(true);
     }
 
     /// Increment the pod-wide write-limiter rejection counter.
@@ -2330,6 +2349,8 @@ pub struct WebSocketServer {
     write_limiter: RwLock<Option<Arc<WorkspaceWriteLimiter>>>,
     /// DSK-232: connection deadlines handed to `ServerState` in `start()`.
     client_deadlines: RwLock<ClientDeadlines>,
+    /// DSK-73: shutdown timing handed to `ServerState` in `start()`.
+    shutdown_timing: RwLock<ShutdownTiming>,
     /// Shared panic counter handed out to subsystems (MCP) and read
     /// by `/metrics`. Constructed once per `WebSocketServer` instance
     /// so the relay binary's `WebSocketServer` and `McpServer` see
@@ -2386,6 +2407,7 @@ impl WebSocketServer {
             snapshot_task: RwLock::new(None),
             write_limiter: RwLock::new(None),
             client_deadlines: RwLock::new(ClientDeadlines::default()),
+            shutdown_timing: RwLock::new(ShutdownTiming::default()),
             panic_count: Arc::new(AtomicU64::new(0)),
             rate_limit_rejections: Arc::new(AtomicU64::new(0)),
             metering_debug_log: AtomicBool::new(false),
@@ -2428,6 +2450,13 @@ impl WebSocketServer {
     #[doc(hidden)]
     pub async fn set_client_deadlines(&self, deadlines: ClientDeadlines) {
         *self.client_deadlines.write().await = deadlines;
+    }
+
+    /// DSK-73: replace the shutdown timing. Must precede `start()`. The
+    /// defaults suit production; tests shorten them.
+    #[doc(hidden)]
+    pub async fn set_shutdown_timing(&self, timing: ShutdownTiming) {
+        *self.shutdown_timing.write().await = timing;
     }
 
     /// Replace the persistence config (JP-36). Must precede `start()`.
@@ -2720,6 +2749,7 @@ impl WebSocketServer {
         let panic_tenant_trigger = self.panic_tenant_trigger.read().await.clone();
 
         let client_deadlines = *self.client_deadlines.read().await;
+        let shutdown_timing = *self.shutdown_timing.read().await;
 
         // Create server state with document store
         let server_state = Arc::new(ServerState::new(
@@ -2740,7 +2770,7 @@ impl WebSocketServer {
             enforce_private_docs,
             #[cfg(debug_assertions)]
             panic_tenant_trigger,
-        ).with_client_deadlines(client_deadlines));
+        ).with_client_deadlines(client_deadlines).with_shutdown_timing(shutdown_timing));
 
         // JP-120: seed the blob refcount from the documents already on disk,
         // then sweep orphaned blobs. Done once at startup before serving.
@@ -2958,6 +2988,18 @@ impl WebSocketServer {
         // the sweeper. Runs on graceful shutdown (SIGINT/SIGTERM via main.rs)
         // so a redeploy doesn't lose edits between snapshot ticks.
         if let Some(state) = self.state.read().await.as_ref() {
+            // DSK-73: first let the connections go. Each asks its client to
+            // close (1012) and keeps merging what the client sent until it does;
+            // a document is saved as its last client leaves. Only then is the
+            // final snapshot taken, so no edit can land after it.
+            state.begin_drain();
+            let until = tokio::time::Instant::now() + state.shutdown_timing.drain + DRAIN_GRACE;
+            while state.client_count() > 0 && tokio::time::Instant::now() < until {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            if state.client_count() > 0 {
+                log::warn!("{} connection(s) still open after the shutdown drain", state.client_count());
+            }
             state.snapshot_all();
             // JP-200: drain the R2 doc-mirror queue so a graceful shutdown flushes
             // pending uploads. The Flush sentinel acks only after every prior op
@@ -2966,8 +3008,7 @@ impl WebSocketServer {
             if let Some(tx) = state.doc_mirror_sender() {
                 let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
                 if tx.send(MirrorOp::Flush(ack_tx)).is_ok() {
-                    let _ =
-                        tokio::time::timeout(std::time::Duration::from_secs(3), ack_rx).await;
+                    let _ = tokio::time::timeout(state.shutdown_timing.flush, ack_rx).await;
                 }
             }
         }
@@ -3681,6 +3722,38 @@ const MAX_OVER_CAP_FRAMES: u32 = 3;
 /// most three frames for its own client, which leaves room for peers' traffic.
 const STATE_REQUEST_MAX_BACKLOG: usize = 8;
 
+/// DSK-73: how a stopping relay lets its connections go. The defaults fit in
+/// the 5 s some hosts give a stopping machine before killing it: about 1.5 s
+/// for clients to close, then up to 3 s for the cloud-mirror flush.
+#[derive(Debug, Clone, Copy)]
+pub struct ShutdownTiming {
+    /// How long connected clients get to close once asked. What a client sent
+    /// before it closed is merged and saved; one that never answers is dropped
+    /// when this runs out.
+    pub drain: std::time::Duration,
+    /// The most the final cloud-mirror flush may take.
+    pub flush: std::time::Duration,
+}
+
+impl Default for ShutdownTiming {
+    fn default() -> Self {
+        Self {
+            drain: std::time::Duration::from_millis(1500),
+            flush: std::time::Duration::from_secs(3),
+        }
+    }
+}
+
+/// DSK-73: `stop()` waits this much past the drain, so the connections' own
+/// drain deadlines expire, and they clean up, before the final snapshot.
+const DRAIN_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// DSK-73: the close a stopping relay sends: 1012, "service restart" in the
+/// WebSocket close-code registry. A client reconnects as after any drop.
+fn restart_close_frame() -> CloseFrame<'static> {
+    CloseFrame { code: 1012, reason: "relay restarting".into() }
+}
+
 /// DSK-232: the timers that stop one connection holding resources for good.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
@@ -3753,6 +3826,14 @@ async fn session_revoked_or_expired(client_id: u64, state: &Arc<ServerState>) ->
 
 async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
     let (mut ws_sender, mut ws_receiver) = socket.split();
+
+    // DSK-73: a connection that slipped in as the relay began stopping is
+    // turned away at once, before it counts as a client.
+    let mut draining = state.draining.subscribe();
+    if *draining.borrow() {
+        let _ = ws_sender.send(Message::Close(Some(restart_close_frame()))).await;
+        return;
+    }
 
     // Create channel for sending messages to this client
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(100);
@@ -3849,19 +3930,38 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
     // can't be written in time means the client stopped reading, so the task
     // ends and the loop below drops the connection.
     let deadlines = state.client_deadlines;
+    // DSK-73: told to close, the task sends the restart close frame and ends.
+    let (close_tx, mut close_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut close_tx = Some(close_tx);
     let mut send_task = tokio::spawn(async move {
-        while let Some(data) = rx.recv().await {
-            let deadline = deadlines.write_deadline(data.len());
-            match tokio::time::timeout(deadline, ws_sender.send(Message::Binary(data))).await {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => break,
-                Err(_) => {
-                    log::warn!(
-                        "Client {} stopped reading: a frame went unwritten for {:?}",
-                        client_id,
-                        deadline
-                    );
+        loop {
+            tokio::select! {
+                biased;
+                asked = &mut close_rx => {
+                    if asked.is_ok() {
+                        let _ = tokio::time::timeout(
+                            deadlines.write_floor,
+                            ws_sender.send(Message::Close(Some(restart_close_frame()))),
+                        )
+                        .await;
+                    }
                     break;
+                }
+                data = rx.recv() => {
+                    let Some(data) = data else { break };
+                    let deadline = deadlines.write_deadline(data.len());
+                    match tokio::time::timeout(deadline, ws_sender.send(Message::Binary(data))).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => break,
+                        Err(_) => {
+                            log::warn!(
+                                "Client {} stopped reading: a frame went unwritten for {:?}",
+                                client_id,
+                                deadline
+                            );
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -3884,6 +3984,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
     let mut authenticated = false;
     let auth_deadline = tokio::time::sleep(deadlines.auth);
     tokio::pin!(auth_deadline);
+
+    // DSK-73: once the relay starts stopping, the client is asked to close and
+    // gets the drain window to do it. Until then it is read as usual, so what it
+    // sent before it saw the request is merged.
+    let mut closing = false;
+    let mut send_done = false;
+    let drain_deadline = tokio::time::sleep(state.shutdown_timing.drain);
+    tokio::pin!(drain_deadline);
 
     // Handle incoming messages from this client
     loop {
@@ -3964,9 +4072,26 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
                 break;
             }
             // DSK-232: the send task ends when the client stops taking delivery
-            // (or has gone), and nothing more can reach it.
-            _ = &mut send_task => {
-                log::debug!("Client {} disconnected: its frames can no longer be delivered", client_id);
+            // (or has gone), and nothing more can reach it. While closing it ends
+            // by design, after the close frame; the client's reply ends the loop.
+            _ = &mut send_task, if !send_done => {
+                send_done = true;
+                if !closing {
+                    log::debug!("Client {} disconnected: its frames can no longer be delivered", client_id);
+                    break;
+                }
+            }
+            _ = draining.changed(), if !closing => {
+                closing = true;
+                if let Some(tx) = close_tx.take() {
+                    let _ = tx.send(());
+                }
+                drain_deadline
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + state.shutdown_timing.drain);
+            }
+            _ = &mut drain_deadline, if closing => {
+                log::info!("Client {} dropped: it did not close within the shutdown drain", client_id);
                 break;
             }
             _ = recheck.tick() => {
