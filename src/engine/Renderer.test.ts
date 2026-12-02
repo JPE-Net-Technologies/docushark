@@ -8,6 +8,7 @@ import { measureWith } from '../shapes/label/measureCache';
 import { device } from '../platform/device';
 import { refreshAdaptiveBudget } from '../platform/adaptiveBudget';
 import { Vec2 } from '../math/Vec2';
+import { automaticLabelBehind } from './ContrastResolver';
 import type { ConnectorShape, Shape } from '../shapes/Shape';
 // Register the connector handler (self-registers on import) for the JP-353 test.
 import { connectorHandler } from '../shapes/Connector';
@@ -456,6 +457,38 @@ describe('Renderer', () => {
       expect(out.fill).toBe('#000000');
       expect(out.labelColor).toBe('#ffffff');
       expect(looks).toHaveBeenCalledTimes(1);
+    });
+
+    it('marks an Automatic label for text off the fill, and looks behind only when that text asks', () => {
+      // A time event's expression below it, a pin's name: text a shape draws
+      // beside itself reads on what's behind the shape, not on its fill.
+      const canvas = createMockCanvas();
+      const camera = new Camera();
+      camera.setViewport(800, 600);
+      const renderer = createRenderer(canvas, camera, { showGrid: false, backgroundColor: '#ffffff' });
+      const cache = (renderer as unknown as { contrastCache: { resolve: (...args: unknown[]) => string } }).contrastCache;
+      const looks = vi.spyOn(cache, 'resolve');
+      const resolve = (renderer as unknown as { resolveAutoFillStroke(s: Shape): Shape & { labelColor?: string } })
+        .resolveAutoFillStroke.bind(renderer);
+      const shape = {
+        id: 'a', type: 'rectangle', x: 0, y: 0, width: 100, height: 60, rotation: 0, opacity: 1,
+        locked: false, visible: true, fill: '#111827', stroke: null, strokeWidth: 0, cornerRadius: 0,
+        label: 'Name', labelColor: 'auto',
+      } as unknown as Shape;
+      renderer.setShapes({ a: shape }, ['a']);
+      const out = resolve(shape);
+      expect(out.labelColor).toBe('#ffffff');
+      const behind = automaticLabelBehind(out);
+      expect(behind).toBeDefined();
+      expect(looks).not.toHaveBeenCalled();
+      expect(behind!()).toBe('#000000');
+      expect(behind!()).toBe('#000000');
+      expect(looks).toHaveBeenCalledTimes(1);
+
+      // A label colour of its own isn't marked.
+      const own = { ...shape, labelColor: '#ff6600' } as unknown as Shape;
+      renderer.setShapes({ a: own }, ['a']);
+      expect(automaticLabelBehind(resolve(own))).toBeUndefined();
     });
   });
 

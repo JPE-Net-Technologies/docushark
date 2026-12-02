@@ -320,6 +320,37 @@ export function contrastOnFill(fill: string | null | undefined): string | null {
 }
 
 /**
+ * Resolved copies whose label colour was Automatic, each with the colour that
+ * reads on what's behind its shape, looked up only when asked.
+ *
+ * A resolver turns an Automatic label colour into one colour, for the label on
+ * the shape's own fill (DSK-30). A shape that also draws text somewhere else
+ * (on a header band, or beside itself: a time event's expression, a pin's
+ * name) asks here, so that text reads where it sits (`textColorOn`,
+ * `textColorBeside`). Keyed by the resolved copy, which renderers receive as
+ * it is, so nothing is added to the shape and nothing can be saved with it.
+ */
+const automaticLabels = new WeakMap<object, () => string>();
+
+/**
+ * Record that `resolved` had an Automatic label colour. `behind` gives the
+ * colour that reads on what's behind the shape; it isn't called here, so the
+ * look behind stays lazy.
+ */
+export function markAutomaticLabel(resolved: object, behind: () => string): void {
+  automaticLabels.set(resolved, behind);
+}
+
+/**
+ * For a resolved copy whose label colour was Automatic, the colour that reads
+ * on what's behind its shape (looked up on the first call). Undefined for any
+ * other shape: one with a label colour of its own, with none, or not resolved.
+ */
+export function automaticLabelBehind(shape: object): (() => string) | undefined {
+  return automaticLabels.get(shape);
+}
+
+/**
  * Replace AUTO colour sentinels in `fill`, `stroke`, and group `backgroundColor`
  * / `borderColor` / `labelColor` with a concrete `ink` colour (default black).
  * Used by the static export paths (PDF + SVG): the convention is that
@@ -352,6 +383,7 @@ export function normalizeAutoColorsForExport(
       const patched = { ...next } as typeof next & { labelColor?: string };
       // On its own fill, a label contrasts with that fill; otherwise the ink.
       patched.labelColor = labelColorOnFill(next, next.fill) ?? ink;
+      markAutomaticLabel(patched, () => ink);
       next = patched;
     }
     if (isGroup(next)) {
@@ -410,7 +442,10 @@ export function preResolveAutoColors(
     const next = { ...shape } as Shape & { labelColor?: string };
     if (fillIsAuto) (next as { fill: string | null }).fill = resolveBehind();
     if (strokeIsAuto) (next as { stroke: string | null }).stroke = resolveBehind();
-    if (labelColorIsAuto) next.labelColor = labelColorOnFill(next, next.fill) ?? resolveBehind();
+    if (labelColorIsAuto) {
+      next.labelColor = labelColorOnFill(next, next.fill) ?? resolveBehind();
+      markAutomaticLabel(next, resolveBehind);
+    }
     out[id] = next;
   }
   return out;

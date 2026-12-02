@@ -10,7 +10,7 @@ import { onThumbnailLoad } from '../shapes/FileShape';
 import { onFontLoad } from '../fonts/fontLoader';
 import { onCurrentDocumentFontChange } from '../fonts/currentDocumentFont';
 import { clearMeasureCache } from '../shapes/label/measureCache';
-import { ContrastCache, isAutoColor, labelColorOnFill } from './ContrastResolver';
+import { ContrastCache, isAutoColor, labelColorOnFill, markAutomaticLabel } from './ContrastResolver';
 import { setRenderContext, type RenderContext } from './RenderContext';
 import { getAdaptiveBudget } from '../platform/adaptiveBudget';
 
@@ -683,8 +683,12 @@ export class Renderer {
     const next: T & { labelColor?: string } = { ...shape };
     if (fillIsAuto) next.fill = resolveBehind();
     if (strokeIsAuto) next.stroke = resolveBehind();
-    // On its own fill, a label contrasts with that fill (DSK-30).
-    if (labelColorIsAuto) next.labelColor = labelColorOnFill(next, next.fill) ?? resolveBehind();
+    // On its own fill, a label contrasts with that fill (DSK-30). Text the
+    // shape draws anywhere else resolves where it sits, through the mark.
+    if (labelColorIsAuto) {
+      next.labelColor = labelColorOnFill(next, next.fill) ?? resolveBehind();
+      markAutomaticLabel(next, resolveBehind);
+    }
     return next;
   }
 
