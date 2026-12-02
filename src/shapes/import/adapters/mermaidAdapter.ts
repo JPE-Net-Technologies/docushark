@@ -200,14 +200,29 @@ function parseClassStyle(styleStr: string): ClassStyle {
 }
 
 const FENCE = /^```(?:mermaid)?\s*|\s*```$/g;
+/**
+ * Front matter: a `---` block of settings (a title, a config) before the
+ * diagram, which newer Mermaid writes. It isn't part of the diagram.
+ */
+const FRONT_MATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
 /** A subgraph's group: a faint wash and a thin border, readable in either theme. */
 const SUBGRAPH_FILL = 'rgba(148, 163, 184, 0.12)';
 const SUBGRAPH_BORDER = '#94a3b8';
 
 function importMermaid(raw: string): ImportResult {
+  const fenced = raw.replace(FENCE, '').trim();
+  // Read past front matter; its title has nowhere to go, so the report says so.
+  const front = FRONT_MATTER.exec(fenced);
+  const title = front ? /^title:\s*(.+?)\s*$/m.exec(front[1]!)?.[1]?.replace(/^["']|["']$/g, '') : undefined;
+  const result = importDiagram(front ? fenced.slice(front[0].length).trim() : fenced);
+  if (!title) return result;
+  return { ...result, warnings: [...(result.warnings ?? []), { kind: 'front-matter', detail: `the title "${title}" isn't drawn` }] };
+}
+
+/** A diagram's text, fence and front matter removed. */
+function importDiagram(text: string): ImportResult {
   const warnings: ImportWarning[] = [];
-  const text = raw.replace(FENCE, '').trim();
   const rawLines = text.split('\n');
 
   // Strip comments + blanks; keep the rest in order.
@@ -585,7 +600,7 @@ function importMermaid(raw: string): ImportResult {
 }
 
 const MERMAID_HEADER =
-  /^\s*(?:```(?:mermaid)?\s*)?(?:%%\{.*?\}%%\s*)?(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|pie|journey|mindmap|gitGraph)\b/i;
+  /^\s*(?:```(?:mermaid)?\s*)?(?:---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n\s*)?(?:%%\{.*?\}%%\s*)?(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|pie|journey|mindmap|gitGraph)\b/i;
 
 export const mermaidAdapter: ImportAdapter = {
   id: 'mermaid',
