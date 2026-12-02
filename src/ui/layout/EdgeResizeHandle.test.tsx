@@ -184,3 +184,22 @@ describe('the handle’s look (resizeHandle.css)', () => {
     expect(css).toMatch(/\.edge-handle:focus-visible/);
   });
 });
+
+describe('what holds the handles doesn’t clip them', () => {
+  const read = (path: string) => readFileSync(resolve(process.cwd(), path), 'utf8');
+
+  it('the floating Layers panel lets its handles past its edges, and rounds its own regions instead', () => {
+    const css = read('src/ui/LayerPanel.css');
+    expect(css.match(/^\.layer-panel \{([^}]*)\}/m)?.[1]).toMatch(/overflow:\s*visible/);
+    expect(css).toMatch(/\.layer-panel:not\(\.layer-panel--embedded\) > \.layer-panel-list \{[^}]*border-radius/);
+    // The embedded list has no handles and still clips.
+    expect(css.match(/^\.layer-panel\.layer-panel--embedded \{([^}]*)\}/m)?.[1]).toMatch(/overflow:\s*hidden/);
+  });
+
+  it('the Split divider’s gutter hides with the canvas pane in a narrow window', () => {
+    const narrow = read('src/ui/App.css').match(/@media \(max-width: 640px\) \{([\s\S]*?)\n\}/)?.[1] ?? '';
+    expect(narrow).toContain('.canvas-area-wrapper--secondary');
+    expect(narrow).toContain('.relaxed-split-gutter');
+  });
+});
+

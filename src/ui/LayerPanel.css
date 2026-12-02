@@ -12,9 +12,25 @@
   box-shadow: var(--shadow-md);
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  /* Not hidden: the resize handles' targets are centred on the top and right
+     edges, and clipping here cut off the halves outside (DSK-294). The header
+     and the list round their own corners instead (a scrolling list clips its
+     rows to its radius), so nothing pokes out of the frame. */
+  overflow: visible;
   z-index: 100;
   transition: height 0.2s ease, width 0.2s ease;
+}
+
+.layer-panel:not(.layer-panel--embedded) > .layer-panel-header {
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+
+.layer-panel.collapsed:not(.layer-panel--embedded) > .layer-panel-header {
+  border-radius: var(--radius-lg);
+}
+
+.layer-panel:not(.layer-panel--embedded) > .layer-panel-list {
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 
 .layer-panel.collapsed {
@@ -37,6 +53,8 @@
   box-shadow: none;
   transition: none;
   z-index: auto;
+  /* No handles of its own: it clips, as before. */
+  overflow: hidden;
 }
 
 .layer-panel.resizing {
