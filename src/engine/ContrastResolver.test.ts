@@ -440,9 +440,14 @@ describe('an Automatic label on its own fill (DSK-30)', () => {
     expect(labelColorOnFill(file, DARK)).toBe('#ffffff');
   });
 
-  it('leaves a shape that draws its own label, or an icon-only shape, to the behind-the-shape rule', () => {
+  it('applies to a shape that draws its own text on its fill, such as an ERD entity', () => {
     const entity = { ...baseRect(), type: 'erd-entity', fill: DARK, label: 'Customer', labelColor: AUTO_COLOR } as unknown as Shape;
-    expect(labelColorOnFill(entity, DARK)).toBeNull();
+    expect(labelColorOnFill(entity, DARK)).toBe('#ffffff');
+  });
+
+  it('leaves a shape that draws its text beside itself, or an icon-only shape, to the behind-the-shape rule', () => {
+    const actor = { ...baseRect(), type: 'seq-actor', fill: DARK, label: 'User', labelColor: AUTO_COLOR } as unknown as Shape;
+    expect(labelColorOnFill(actor, DARK)).toBeNull();
     expect(labelColorOnFill(labelled({ fill: DARK, iconDisplayMode: 'icon-only', iconId: 'builtin:star' } as Partial<RectangleShape>), DARK)).toBeNull();
   });
 

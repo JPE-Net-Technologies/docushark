@@ -127,6 +127,12 @@ export interface ShapeDefinition<T extends BaseShape = LibraryShape> {
   customLabelRendering?: boolean;
 
   /**
+   * With `customLabelRendering`: the renderer draws its text on the shape's
+   * own fill, so an Automatic label colour contrasts with that fill.
+   */
+  textOnFill?: boolean;
+
+  /**
    * Dynamic anchor calculator. Use when anchors depend on instance data (e.g.
    * member count in ERD entities); called instead of the static `anchors`.
    */

@@ -275,7 +275,8 @@ export function createShapeHandler<T extends Shape>(
       // Centred inside the shape, on its fill: unless the definition draws its
       // own label, the shape is an icon with no fill, or the label was moved
       // out of the box.
-      if (definition.customLabelRendering || labelSpec.placement.kind !== 'inside-centered') return false;
+      if (definition.customLabelRendering) return definition.textOnFill === true;
+      if (labelSpec.placement.kind !== 'inside-centered') return false;
       const f = shape as FactoryShape;
       if (isIconOnlyMode(f)) return false;
       const { width, height } = sizeOf(shape);

@@ -18,6 +18,7 @@ import type { LibraryShape, Handle } from '../Shape';
 import { Vec2 } from '../../math/Vec2';
 import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
+import { textColorBeside, textColorOn } from '../label/textColor';
 import { getContrastColor } from '../../utils/color';
 
 // ============================================================================
@@ -139,7 +140,7 @@ const renderAction: CustomRenderFunction = (ctx, shape) => {
 
   // Draw label
   const fontSize = shape.labelFontSize || 14;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -155,6 +156,9 @@ const renderAction: CustomRenderFunction = (ctx, shape) => {
   // Draw precondition and postcondition as small annotations
   const constraintFontSize = Math.min(10, fontSize * 0.7);
   ctx.font = `${constraintFontSize}px ${canvasFont()}`;
+  // Above and below the action, off its fill: they read on what's behind it.
+  // Asked only when drawn, so the look behind stays lazy.
+  if (precondition || postcondition) ctx.fillStyle = textColorBeside(shape, stroke);
 
   if (precondition) {
     ctx.textAlign = 'left';
@@ -266,6 +270,7 @@ export const activityActionShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderAction,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
@@ -452,7 +457,7 @@ const renderForkJoinBar: CustomRenderFunction = (ctx, shape) => {
   if (joinSpec) {
     const isHorizontal = width > height;
     const fontSize = 10;
-    ctx.fillStyle = shape.labelColor || '#000000';
+    ctx.fillStyle = textColorBeside(shape, '#000000');
     ctx.font = `${fontSize}px ${canvasFont()}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = isHorizontal ? 'top' : 'middle';
@@ -598,7 +603,7 @@ const renderSendSignal: CustomRenderFunction = (ctx, shape) => {
   const label = shape.label || '';
   if (label) {
     const fontSize = shape.labelFontSize || 12;
-    ctx.fillStyle = shape.labelColor || stroke || '#000000';
+    ctx.fillStyle = textColorOn(shape, shape.fill);
     ctx.font = `${fontSize}px ${canvasFont()}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -640,6 +645,7 @@ export const activitySendSignalShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderSendSignal,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
@@ -680,7 +686,7 @@ const renderReceiveSignal: CustomRenderFunction = (ctx, shape) => {
   const label = shape.label || '';
   if (label) {
     const fontSize = shape.labelFontSize || 12;
-    ctx.fillStyle = shape.labelColor || stroke || '#000000';
+    ctx.fillStyle = textColorOn(shape, shape.fill);
     ctx.font = `${fontSize}px ${canvasFont()}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -722,6 +728,7 @@ export const activityReceiveSignalShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderReceiveSignal,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
@@ -862,16 +869,6 @@ const renderSwimlane: CustomRenderFunction = (ctx, shape) => {
   ctx.lineWidth = shape.strokeWidth || 1;
   ctx.stroke();
 
-  // Draw partition type indicator for external partitions
-  if (props.partitionType === 'external') {
-    const fontSize = 10;
-    ctx.fillStyle = shape.labelColor || stroke || '#000000';
-    ctx.font = `italic ${fontSize}px ${canvasFont()}`;
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'top';
-    ctx.fillText('«external»', hw - 4, -hh + 2, width - 8);
-  }
-
   if (props.orientation === 'horizontal') {
     // Vertical lanes (columns) with header row at top
     const headerHeight = props.headerSize;
@@ -913,7 +910,7 @@ const renderSwimlane: CustomRenderFunction = (ctx, shape) => {
 
       // Draw header text with ellipsis if needed
       const header = props.laneHeaders[i] || `Lane ${i + 1}`;
-      ctx.fillStyle = shape.labelColor || stroke || '#000000';
+      ctx.fillStyle = textColorOn(shape, props.headerBackground);
       ctx.font = `${shape.labelFontSize || 12}px ${canvasFont()}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -975,7 +972,7 @@ const renderSwimlane: CustomRenderFunction = (ctx, shape) => {
 
       // Draw header text with ellipsis if needed
       const header = props.laneHeaders[i] || `Lane ${i + 1}`;
-      ctx.fillStyle = shape.labelColor || stroke || '#000000';
+      ctx.fillStyle = textColorOn(shape, props.headerBackground);
       ctx.font = `${shape.labelFontSize || 12}px ${canvasFont()}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -996,6 +993,19 @@ const renderSwimlane: CustomRenderFunction = (ctx, shape) => {
       ctx.stroke();
       ctx.setLineDash([]);
     }
+  }
+
+  // An external partition says so in its top-right corner: drawn last, so the
+  // header band doesn't cover it. That corner is on the header row, or on the
+  // first lane when the header is a column.
+  if (props.partitionType === 'external') {
+    const fontSize = 10;
+    const under = props.orientation === 'horizontal' ? props.headerBackground : props.laneColors[0] || fill;
+    ctx.fillStyle = textColorOn(shape, under);
+    ctx.font = `italic ${fontSize}px ${canvasFont()}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.fillText('«external»', hw - 4, -hh + 2, width - 8);
   }
 };
 
@@ -1277,7 +1287,7 @@ const renderDecisionNode: CustomRenderFunction = (ctx, shape) => {
   // Draw decision input if present (as small label above)
   if (decisionInput) {
     const fontSize = 10;
-    ctx.fillStyle = shape.labelColor || stroke || '#000000';
+    ctx.fillStyle = textColorBeside(shape, stroke);
     ctx.font = `${fontSize}px ${canvasFont()}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
@@ -1493,7 +1503,7 @@ const renderTimeEvent: CustomRenderFunction = (ctx, shape) => {
   // Draw time expression below if present
   if (timeExpression) {
     const fontSize = 10;
-    ctx.fillStyle = shape.labelColor || stroke || '#000000';
+    ctx.fillStyle = textColorBeside(shape, stroke);
     ctx.font = `${fontSize}px ${canvasFont()}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
@@ -1602,7 +1612,7 @@ const renderObjectNode: CustomRenderFunction = (ctx, shape) => {
 
   // Draw label
   const fontSize = shape.labelFontSize || 12;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1685,6 +1695,7 @@ export const activityObjectShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderObjectNode,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
@@ -1727,7 +1738,7 @@ const renderDataStore: CustomRenderFunction = (ctx, shape) => {
 
   // Draw stereotype
   const fontSize = 10;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
@@ -1778,6 +1789,7 @@ export const activityDataStoreShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderDataStore,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
@@ -1816,7 +1828,7 @@ const renderCentralBuffer: CustomRenderFunction = (ctx, shape) => {
 
   // Draw stereotype
   const fontSize = 10;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
@@ -1890,6 +1902,7 @@ export const activityCentralBufferShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderCentralBuffer,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
@@ -1952,7 +1965,7 @@ const renderPin: CustomRenderFunction = (ctx, shape) => {
   // Draw pin name and type below if present
   if (pinName || dataType) {
     const fontSize = 9;
-    ctx.fillStyle = shape.labelColor || stroke || '#000000';
+    ctx.fillStyle = textColorBeside(shape, stroke);
     ctx.font = `${fontSize}px ${canvasFont()}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
@@ -2099,7 +2112,7 @@ const renderExpansionRegion: CustomRenderFunction = (ctx, shape) => {
 
   // Draw mode keyword
   const fontSize = 10;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'right';
   ctx.textBaseline = 'top';
@@ -2288,7 +2301,7 @@ const renderActivityParameter: CustomRenderFunction = (ctx, shape) => {
 
   // Draw label
   const fontSize = shape.labelFontSize || 11;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -2352,6 +2365,7 @@ export const activityParameterShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderActivityParameter,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
