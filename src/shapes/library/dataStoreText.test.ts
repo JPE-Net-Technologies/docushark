@@ -24,23 +24,29 @@ function draw(height: number): { texts: Drawn[]; lines: number[] } {
   const texts: Drawn[] = [];
   const lines: number[] = [];
   let from: number | null = null;
+  // Follow translations (the name is drawn in a box the label engine moves to).
+  let ty = 0;
+  const stack: number[] = [];
   const state: Record<string, unknown> = {};
   const ctx = new Proxy(state, {
     get(target, prop: string) {
       if (prop in target) return target[prop];
       if (prop === 'measureText') return (text: string) => ({ width: text.length * 6 });
       if (prop === 'getLineDash') return () => [];
-      if (prop === 'moveTo') return (_x: number, y: number) => void (from = y);
+      if (prop === 'save') return () => void stack.push(ty);
+      if (prop === 'restore') return () => void (ty = stack.pop() ?? 0);
+      if (prop === 'translate') return (_dx: number, dy: number) => void (ty += dy);
+      if (prop === 'moveTo') return (_x: number, y: number) => void (from = y + ty);
       if (prop === 'lineTo') {
         return (_x: number, y: number) => {
-          if (from === y) lines.push(y);
-          from = y;
+          if (from === y + ty) lines.push(y + ty);
+          from = y + ty;
         };
       }
       if (prop === 'fillText') {
         return (text: string, _x: number, y: number) => {
           const size = Number(/(\d+(?:\.\d+)?)px/.exec(String(target['font']))?.[1]);
-          const top = target['textBaseline'] === 'top' ? y : y - size / 2;
+          const top = (target['textBaseline'] === 'top' ? y : y - size / 2) + ty;
           texts.push({ text, top, bottom: top + size });
         };
       }

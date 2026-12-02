@@ -21,6 +21,9 @@ import { RecordedPath } from '../path/RecordedPath';
 import { textColorBeside, textColorOn } from '../label/textColor';
 import { getContrastColor } from '../../utils/color';
 import { UML_BODY, UML_GLYPH } from './umlLook';
+import { renderLabel } from '../label/renderLabel';
+import { LIBRARY_LABEL_SPEC } from '../label/specs';
+import { mergeLabelSpec } from '../label/LabelSpec';
 
 /** A keyword such as «datastore» matches the member text of class shapes (finding F). */
 const STEREOTYPE_FONT_SIZE = 11;
@@ -56,6 +59,37 @@ function drawNotes(ctx: CanvasRenderingContext2D, notes: Note[]): void {
     ctx.textBaseline = note.baseline;
     ctx.fillText(note.text, note.x, note.y);
   }
+}
+
+/**
+ * A name drawn on a shape's fill (an action's, a signal's, an object's)
+ * wraps onto lines, and shrinks only if it still doesn't fit, as a standard
+ * label does. These shapes drew it with one `fillText` and a maximum width,
+ * which the canvas meets by squeezing the glyphs sideways: "Validate the
+ * customer order" came out condensed on one line in a default action with
+ * room for two.
+ */
+const NAME_SPEC = mergeLabelSpec(LIBRARY_LABEL_SPEC, { insetRatio: { w: 1, h: 1 }, overflow: 'squeeze-into' });
+
+/** Draw a shape's name centred in `box` (the shape's own coordinates), wrapped to fit. */
+function drawName(
+  ctx: CanvasRenderingContext2D,
+  shape: LibraryShape,
+  text: string,
+  box: { cx: number; cy: number; width: number; height: number },
+  fontSize: number,
+): void {
+  renderLabel(ctx, {
+    text,
+    spec: NAME_SPEC,
+    boxWidth: box.width,
+    boxHeight: box.height,
+    fontSize,
+    fontFamily: shape.labelFontFamily,
+    color: textColorOn(shape, shape.fill),
+    offsetX: box.cx,
+    offsetY: box.cy,
+  });
 }
 
 /** The box the notes take, in the shape's own coordinates; null without notes. */
@@ -205,7 +239,7 @@ const renderAction: CustomRenderFunction = (ctx, shape) => {
     const hasConstraints = precondition || postcondition;
     const labelY = hasConstraints ? -height * 0.1 : 0;
     const labelMaxWidth = showRake ? width - 40 : width - 20;
-    ctx.fillText(labelText, 0, labelY, labelMaxWidth);
+    drawName(ctx, shape, labelText, { cx: 0, cy: labelY, width: labelMaxWidth, height: height - 8 - 2 * Math.abs(labelY) }, fontSize);
   }
 
   // Pre- and postconditions above and below the action, off its fill: they
@@ -669,7 +703,7 @@ const renderSendSignal: CustomRenderFunction = (ctx, shape) => {
     ctx.font = `${fontSize}px ${canvasFont()}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(label, -arrowIndent / 2, 0, width - arrowIndent - 10);
+    drawName(ctx, shape, label, { cx: -arrowIndent / 2, cy: 0, width: width - arrowIndent - 10, height: height - 8 }, fontSize);
   }
 };
 
@@ -753,7 +787,7 @@ const renderReceiveSignal: CustomRenderFunction = (ctx, shape) => {
     ctx.font = `${fontSize}px ${canvasFont()}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(label, notchIndent / 2, 0, width - notchIndent - 10);
+    drawName(ctx, shape, label, { cx: notchIndent / 2, cy: 0, width: width - notchIndent - 10, height: height - 8 }, fontSize);
   }
 };
 
@@ -1688,7 +1722,7 @@ const renderObjectNode: CustomRenderFunction = (ctx, shape) => {
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(labelText, 0, 0, width - 8);
+  drawName(ctx, shape, labelText, { cx: 0, cy: 0, width: width - 8, height: height - 8 }, fontSize);
 
   // Draw ordering annotation if present
   if (ordering) {
@@ -1823,11 +1857,11 @@ const renderDataStore: CustomRenderFunction = (ctx, shape) => {
   ctx.textBaseline = 'top';
   ctx.fillText('«datastore»', 0, keywordTop, width - 8);
 
-  // Draw the store name in the middle of the space under the stereotype
+  // Draw the store name in the space under the stereotype
   const nameFontSize = shape.labelFontSize || 12;
-  ctx.font = `${nameFontSize}px ${canvasFont()}`;
-  ctx.textBaseline = 'middle';
-  ctx.fillText(storeName, 0, (keywordTop + fontSize + hh) / 2, width - 8);
+  const nameTop = keywordTop + fontSize;
+  const nameBottom = hh - 2;
+  drawName(ctx, shape, storeName, { cx: 0, cy: (nameTop + nameBottom) / 2, width: width - 8, height: nameBottom - nameTop }, nameFontSize);
 };
 
 /**
@@ -1914,11 +1948,11 @@ const renderCentralBuffer: CustomRenderFunction = (ctx, shape) => {
   ctx.textBaseline = 'top';
   ctx.fillText('«centralBuffer»', 0, -hh + 2, width - 8);
 
-  // Draw buffer name
+  // Draw the buffer name in the space under the stereotype
   const nameFontSize = shape.labelFontSize || 12;
-  ctx.font = `${nameFontSize}px ${canvasFont()}`;
-  ctx.textBaseline = 'middle';
-  ctx.fillText(bufferName, 0, 5, width - 8);
+  const nameTop = -hh + 2 + fontSize;
+  const nameBottom = hh - 2;
+  drawName(ctx, shape, bufferName, { cx: 0, cy: (nameTop + nameBottom) / 2, width: width - 8, height: nameBottom - nameTop }, nameFontSize);
 
   // Draw ordering annotation if present
   if (ordering) {
@@ -2393,7 +2427,7 @@ const renderActivityParameter: CustomRenderFunction = (ctx, shape) => {
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(dirIndicator + labelText, 0, 0, width - 8);
+  drawName(ctx, shape, dirIndicator + labelText, { cx: 0, cy: 0, width: width - 8, height: height - 8 }, fontSize);
 };
 
 /**
