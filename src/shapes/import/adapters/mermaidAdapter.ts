@@ -12,8 +12,9 @@
  * applied. A `subgraph` becomes a group holding its nodes and the subgraphs
  * inside it (DSK-98), laid out as a unit (`layoutClusters`); an edge to a
  * subgraph attaches to its node nearest the other end, and says so.
- * ER diagrams import as ERD entities and relationships (`mermaidEr`).
- * Sequence/class/state diagrams are recognised but reported as
+ * ER diagrams import as ERD entities and relationships (`mermaidEr`), and
+ * class diagrams as UML classes and relationships (`mermaidClass`).
+ * Sequence/state diagrams are recognised but reported as
  * not-yet-supported rather than failing. Never silent loss.
  */
 
@@ -31,6 +32,7 @@ import type { GraphDirection, Point } from '../layoutGraph';
 import { layoutClusters, type Cluster, type ClusterBox } from '../layoutClusters';
 import { nearestEdgeAnchor, type AnchorBox } from '../connectorBinding';
 import { importMermaidEr } from './mermaidEr';
+import { importMermaidClass } from './mermaidClass';
 
 /** Node shape kinds we map from Mermaid bracket syntax. */
 type MerShape =
@@ -219,9 +221,10 @@ function importMermaid(raw: string): ImportResult {
   const fc = /^(?:flowchart|graph)\s+(TB|TD|BT|LR|RL)?/i.exec(header);
   if (!fc) {
     if (/^erDiagram\b/i.test(header)) return importMermaidEr(lines);
-    const other = /^(sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|gantt|pie|journey|mindmap|gitGraph)/i.exec(header);
+    if (/^classDiagram\b/i.test(header)) return importMermaidClass(lines);
+    const other = /^(sequenceDiagram|stateDiagram(?:-v2)?|gantt|pie|journey|mindmap|gitGraph)/i.exec(header);
     const detail = other
-      ? `Mermaid ${other[1]} is not supported yet (flowcharts and ER diagrams for now)`
+      ? `Mermaid ${other[1]} is not supported yet (flowcharts, class and ER diagrams for now)`
       : 'not a recognised Mermaid flowchart';
     return { shapes: [], warnings: [{ kind: other ? 'unsupported-diagram' : 'parse', detail }] };
   }
