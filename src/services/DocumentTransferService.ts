@@ -16,6 +16,7 @@
  */
 
 import type { DiagramDocument, DocumentMetadata } from '../types/Document';
+import { TransferTimeoutError, transferErrorCode, type TransferErrorCode } from './transferErrors';
 import { recordableName } from '../utils/recordableName';
 import { getDocumentMetadata } from '../types/Document';
 
@@ -54,6 +55,8 @@ export interface TransferRecord {
   completedAt?: number;
   /** Error message if failed */
   error?: string;
+  /** Why it failed, carried into the rollback's result (DSK-33). */
+  code?: TransferErrorCode;
 }
 
 /** Transfer result */
@@ -63,6 +66,11 @@ export interface TransferResult {
   document?: DiagramDocument;
   /** Error message if failed */
   error?: string;
+  /**
+   * Why it failed, when the cause is known (DSK-33): read from the relay's
+   * status and error code, or the kind of error, never from the message text.
+   */
+  code?: TransferErrorCode;
   /** Whether rollback was performed */
   rolledBack?: boolean;
   /**
@@ -282,6 +290,7 @@ export class DocumentTransferService {
         // Carry the reason into the record so rollback surfaces *why* (e.g. blobs
         // couldn't be secured) instead of a generic failure.
         if (executeResult.error !== undefined) record.error = executeResult.error;
+        if (executeResult.code !== undefined) record.code = executeResult.code;
         onProgress?.('rolling-back');
         const rolled = await this.rollback(record);
         // JP-375: preserve the tombstoned signal through rollback so the caller
@@ -304,6 +313,8 @@ export class DocumentTransferService {
       return commitResult;
     } catch (error) {
       console.error('[TransferService] Transfer failed:', error);
+      record.error = error instanceof Error ? error.message : 'Transfer failed';
+      record.code = transferErrorCode(error);
       onProgress?.('rolling-back');
       return this.rollback(record);
     }
@@ -425,12 +436,13 @@ export class DocumentTransferService {
           return {
             success: false,
             tombstoned: true,
+            code: 'deleted',
             error:
               'This document was deleted on the relay. Restore the original, or upload it as a new copy.',
           };
         }
         const message = error instanceof Error ? error.message : 'Server sync failed';
-        return { success: false, error: message };
+        return { success: false, error: message, code: transferErrorCode(error) };
       }
     }
 
@@ -456,7 +468,11 @@ export class DocumentTransferService {
         blobsSecured = await this.deps.ensureBlobsAvailableLocally(doc);
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Failed to download files';
-        return { success: false, error: `Could not download all files locally: ${message}` };
+        return {
+          success: false,
+          error: `Could not download all files locally: ${message}`,
+          code: transferErrorCode(error),
+        };
       }
       if (!blobsSecured) {
         return {
@@ -565,6 +581,7 @@ export class DocumentTransferService {
       return {
         success: false,
         error: `${record.error ?? 'Transfer failed'} (rolled back)`,
+        ...(record.code !== undefined ? { code: record.code } : {}),
         document: record.originalDocument,
         rolledBack: true,
       };
@@ -622,7 +639,7 @@ export class DocumentTransferService {
 
   private timeoutPromise(ms: number, message: string): Promise<never> {
     return new Promise((_, reject) => {
-      setTimeout(() => reject(new Error(message)), ms);
+      setTimeout(() => reject(new TransferTimeoutError(message)), ms);
     });
   }
 }

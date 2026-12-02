@@ -16,6 +16,7 @@ import {
 import type { DiagramDocument } from '../types/Document';
 import { getDocumentMetadata } from '../types/Document';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { RelayError } from '../api/relayClient';
 
 // Mock localStorage
 const localStorageMock = (() => {
@@ -97,6 +98,25 @@ describe('DocumentTransferService', () => {
   });
 
   describe('transferToRelay', () => {
+    // DSK-33: the result says why it failed, read from the error, not its words.
+    it('carries why the relay refused, through the rollback', async () => {
+      deps.saveToHost = vi.fn().mockRejectedValue(new RelayError(409, '/api/docs/doc-123', 'reworded by the relay'));
+      const result = await service.transferToRelay(testDoc.id);
+      expect(result).toMatchObject({ success: false, rolledBack: true, code: 'version_conflict' });
+    });
+
+    it('classifies the relay not answering in time as a timeout', async () => {
+      deps.saveToHost = vi.fn(() => new Promise<void>(() => {}));
+      const result = await service.transferToRelay(testDoc.id, { timeout: 10 });
+      expect(result).toMatchObject({ success: false, code: 'timeout' });
+    });
+
+    it('classifies a relay it could not reach as a network failure', async () => {
+      deps.saveToHost = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+      const result = await service.transferToRelay(testDoc.id);
+      expect(result).toMatchObject({ success: false, code: 'network' });
+    });
+
     it('successfully transfers a personal document to relay', async () => {
       const result = await service.transferToRelay(testDoc.id);
 
