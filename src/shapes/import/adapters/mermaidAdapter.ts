@@ -8,9 +8,11 @@
  * helper, and hitches edge connectors to the boundary anchor facing the other
  * node via the shared `connectorBinding` helper (JP-196).
  *
- * Phase 1 scope: flowcharts (the dominant Mermaid use). `classDef`/`class`
- * styling is applied; `subgraph`s are flattened (grouping not preserved) and
- * reported; sequence/class/state/ER diagrams are recognised but reported as
+ * Scope: flowcharts (the dominant Mermaid use). `classDef`/`class` styling is
+ * applied. A `subgraph` becomes a group holding its nodes and the subgraphs
+ * inside it (DSK-98), laid out as a unit (`layoutClusters`); an edge to a
+ * subgraph attaches to its node nearest the other end, and says so.
+ * Sequence/class/state/ER diagrams are recognised but reported as
  * not-yet-supported rather than failing. Never silent loss.
  */
 
@@ -22,8 +24,10 @@ import {
   DEFAULT_ELLIPSE,
   DEFAULT_CONNECTOR,
   DEFAULT_LIBRARY_SHAPE,
+  DEFAULT_GROUP,
 } from '../../Shape';
-import { layoutGraph, type GraphDirection } from '../layoutGraph';
+import type { GraphDirection, Point } from '../layoutGraph';
+import { layoutClusters, type Cluster, type ClusterBox } from '../layoutClusters';
 import { nearestEdgeAnchor, type AnchorBox } from '../connectorBinding';
 
 /** Node shape kinds we map from Mermaid bracket syntax. */
@@ -42,6 +46,37 @@ interface MerNode {
   shape: MerShape;
   className?: string;
   defined: boolean; // got an explicit shape/label vs. auto-created from an edge
+}
+
+/** A subgraph as parsed: what was mentioned inside it, and the subgraphs inside it. */
+interface MerSubgraph {
+  id: string;
+  label: string;
+  direction?: GraphDirection;
+  /** Node ids mentioned directly inside it, in order. */
+  mentions: string[];
+  /**
+   * The nodes it holds, settled when it closes: the ones mentioned in it that
+   * no subgraph closed before it claimed. So, as in Mermaid, a node mentioned
+   * in an inner subgraph and an outer one is the inner one's, and a node
+   * defined outside every subgraph but mentioned in one is that subgraph's.
+   */
+  nodes: string[];
+  children: MerSubgraph[];
+}
+
+/** `subgraph id["Label"]`, `subgraph id[Label]`, `subgraph id`, or `subgraph Some title`. */
+function parseSubgraphHeader(rest: string, fallbackId: string): { id: string; label: string } {
+  const bracket = /^([A-Za-z0-9_]+)\s*\[(.*)\]$/.exec(rest);
+  if (bracket) return { id: bracket[1]!, label: cleanLabel(bracket[2]!) || bracket[1]! };
+  if (/^[A-Za-z0-9_]+$/.test(rest)) return { id: rest, label: rest };
+  return { id: fallbackId, label: cleanLabel(rest) || fallbackId };
+}
+
+/** A flow direction token (`TD` is `TB`). */
+function toDirection(token: string): GraphDirection {
+  const t = token.toUpperCase();
+  return t === 'TD' ? 'TB' : (t as GraphDirection);
 }
 
 interface MerEdge {
@@ -160,6 +195,10 @@ function parseClassStyle(styleStr: string): ClassStyle {
 
 const FENCE = /^```(?:mermaid)?\s*|\s*```$/g;
 
+/** A subgraph's group: a faint wash and a thin border, readable in either theme. */
+const SUBGRAPH_FILL = 'rgba(148, 163, 184, 0.12)';
+const SUBGRAPH_BORDER = '#94a3b8';
+
 function importMermaid(raw: string): ImportResult {
   const warnings: ImportWarning[] = [];
   const text = raw.replace(FENCE, '').trim();
@@ -180,14 +219,24 @@ function importMermaid(raw: string): ImportResult {
     return { shapes: [], warnings: [{ kind: other ? 'unsupported-diagram' : 'parse', detail }] };
   }
 
-  const dirToken = (fc[1] ?? 'TB').toUpperCase();
-  const direction: GraphDirection = dirToken === 'TD' ? 'TB' : (dirToken as GraphDirection);
+  const direction = toDirection(fc[1] ?? 'TB');
 
   const nodes = new Map<string, MerNode>();
   const edges: MerEdge[] = [];
   const classStyles = new Map<string, ClassStyle>();
-  let subgraphDepth = 0;
-  let subgraphCount = 0;
+  const root: MerSubgraph = { id: '', label: '', mentions: [], nodes: [], children: [] };
+  const subgraphs: MerSubgraph[] = [];
+  const open: MerSubgraph[] = [root];
+  const claimed = new Set<string>();
+  const closeSubgraph = () => {
+    const sg = open.pop()!;
+    for (const id of sg.mentions) {
+      if (claimed.has(id)) continue;
+      claimed.add(id);
+      sg.nodes.push(id);
+    }
+    open[open.length - 1]!.children.push(sg);
+  };
 
   const ensureNode = (id: string, shape?: MerShape, label?: string): MerNode => {
     let node = nodes.get(id);
@@ -204,15 +253,21 @@ function importMermaid(raw: string): ImportResult {
 
   for (const line of lines.slice(1)) {
     if (/^subgraph\b/i.test(line)) {
-      subgraphDepth++;
-      subgraphCount++;
+      const header = parseSubgraphHeader(line.replace(/^subgraph\s*/i, '').trim(), `subgraph-${subgraphs.length + 1}`);
+      const sg: MerSubgraph = { ...header, mentions: [], nodes: [], children: [] };
+      subgraphs.push(sg);
+      open.push(sg);
       continue;
     }
     if (/^end$/i.test(line)) {
-      if (subgraphDepth > 0) subgraphDepth--;
+      if (open.length > 1) closeSubgraph();
       continue;
     }
-    if (/^direction\b/i.test(line)) continue; // per-subgraph direction (flattened)
+    if (/^direction\b/i.test(line)) {
+      const d = /^direction\s+(TB|TD|BT|LR|RL)\b/i.exec(line);
+      if (d && open.length > 1) open[open.length - 1]!.direction = toDirection(d[1]!);
+      continue;
+    }
 
     const classDef = /^classDef\s+(\w+)\s+(.+)$/i.exec(line);
     if (classDef) {
@@ -240,6 +295,8 @@ function importMermaid(raw: string): ImportResult {
       const nodeM = matchNode(line, i);
       if (nodeM) {
         const node = ensureNode(nodeM.id, nodeM.shape, nodeM.label);
+        const inside = open[open.length - 1]!;
+        if (inside !== root && !inside.mentions.includes(node.id)) inside.mentions.push(node.id);
         if (pending && prevId) {
           edges.push({
             from: prevId,
@@ -266,13 +323,30 @@ function importMermaid(raw: string): ImportResult {
     }
   }
 
-  if (subgraphCount > 0) {
-    warnings.push({
-      kind: 'subgraph',
-      detail: `${subgraphCount} subgraph(s) flattened (grouping not preserved yet)`,
-      count: subgraphCount,
-    });
-  }
+  while (open.length > 1) closeSubgraph(); // a subgraph left open at the end
+
+  // An id that names a subgraph, used in an edge, is the subgraph, not a node
+  // (unless a node of that id was defined). A subgraph holding nothing makes
+  // no group, and an edge to it keeps the plain node it always made.
+  const subgraphById = new Map(subgraphs.map((sg) => [sg.id, sg]));
+  const namesSubgraph = (id: string) => subgraphById.has(id) && !nodes.get(id)?.defined;
+  for (const sg of subgraphs) sg.nodes = sg.nodes.filter((id) => !namesSubgraph(id));
+  const holdsAnything = (sg: MerSubgraph): boolean => sg.nodes.length > 0 || sg.children.some(holdsAnything);
+  const prune = (sg: MerSubgraph) => {
+    sg.children = sg.children.filter(holdsAnything);
+    sg.children.forEach(prune);
+  };
+  prune(root);
+  const kept = subgraphs.filter(holdsAnything);
+  const clusterKey = new Map(kept.map((sg, i) => [sg, `\u0000subgraph-${i}`]));
+  const endpointSubgraph = (id: string): MerSubgraph | undefined => {
+    const sg = namesSubgraph(id) ? subgraphById.get(id) : undefined;
+    return sg && clusterKey.has(sg) ? sg : undefined;
+  };
+  for (const [id, sg] of subgraphById) if (clusterKey.has(sg) && namesSubgraph(id)) nodes.delete(id);
+  const inSubgraph = new Set(kept.flatMap((sg) => sg.nodes));
+  root.nodes = Array.from(nodes.keys()).filter((id) => !inSubgraph.has(id));
+
   if (nodes.size === 0) {
     return { shapes: [], warnings: [...warnings, { kind: 'parse', detail: 'no flowchart nodes found' }] };
   }
@@ -291,11 +365,48 @@ function importMermaid(raw: string): ImportResult {
   const sizes = new Map<string, { width: number; height: number }>();
   for (const node of nodes.values()) sizes.set(node.id, sizeOf(node));
 
-  const positions = layoutGraph(
+  // Edges in layout terms: an end naming a subgraph is that subgraph's cluster.
+  const endKey = (id: string) => {
+    const sg = endpointSubgraph(id);
+    return sg ? clusterKey.get(sg)! : id;
+  };
+  const layoutEdges = edges.map((e) => ({ from: endKey(e.from), to: endKey(e.to) }));
+
+  // Everything a subgraph holds, for Mermaid's direction rule: a subgraph keeps
+  // its own direction only while no edge crosses its border (an edge to the
+  // subgraph itself doesn't); otherwise it follows the one around it.
+  const holds = new Map<MerSubgraph, Set<string>>();
+  const collect = (sg: MerSubgraph): Set<string> => {
+    const set = new Set<string>(sg.nodes);
+    for (const child of sg.children) {
+      set.add(clusterKey.get(child)!);
+      for (const id of collect(child)) set.add(id);
+    }
+    holds.set(sg, set);
+    return set;
+  };
+  collect(root);
+  const toCluster = (sg: MerSubgraph): Cluster => {
+    const key = clusterKey.get(sg)!;
+    const inside = holds.get(sg)!;
+    const crosses = layoutEdges.some(
+      (e) => e.from !== key && e.to !== key && inside.has(e.from) !== inside.has(e.to),
+    );
+    return {
+      id: key,
+      ...(sg.direction && !crosses ? { direction: sg.direction } : {}),
+      labelWidth: Math.max(...sg.label.split('\n').map((l) => l.length)) * 8 + 16,
+      nodes: sg.nodes,
+      clusters: sg.children.map(toCluster),
+    };
+  };
+  const layout = layoutClusters(
+    { id: '\u0000root', nodes: root.nodes, clusters: root.children.map(toCluster) },
     Array.from(nodes.values()).map((n) => ({ id: n.id, ...sizes.get(n.id)! })),
-    edges.map((e) => ({ from: e.from, to: e.to })),
-    { direction }
+    layoutEdges,
+    direction,
   );
+  const positions = layout.positions;
 
   const shapes: Shape[] = [];
   const idMap = new Map<string, string>(); // mermaid id → DocuShark shape id
@@ -334,16 +445,88 @@ function importMermaid(raw: string): ImportResult {
     }
   }
 
+  // Subgraphs → groups, inner ones first: each holds its own nodes and the
+  // groups of the subgraphs inside it.
+  const groupIds = new Map<MerSubgraph, string>();
+  const addGroup = (sg: MerSubgraph) => {
+    sg.children.forEach(addGroup);
+    const box: ClusterBox = layout.boxes.get(clusterKey.get(sg)!)!;
+    const id = nanoid();
+    groupIds.set(sg, id);
+    shapes.push({
+      ...DEFAULT_GROUP,
+      id,
+      type: 'group',
+      x: box.cx,
+      y: box.cy,
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      visible: true,
+      childIds: [...sg.nodes.map((n) => idMap.get(n)!), ...sg.children.map((child) => groupIds.get(child)!)],
+      name: sg.label,
+      label: sg.label,
+      labelColor: 'auto',
+      labelPosition: 'top',
+      showBackground: true,
+      backgroundColor: SUBGRAPH_FILL,
+      backgroundPadding: box.padding,
+      borderColor: SUBGRAPH_BORDER,
+      borderWidth: 1,
+      cornerRadius: 8,
+    } as Shape);
+  };
+  root.children.forEach(addGroup);
+
+  // An edge's end: a node, or for a subgraph, the node it holds nearest the
+  // edge's other end (a group has no anchors of its own).
+  const centreOf = (id: string): Point | undefined => {
+    const sg = endpointSubgraph(id);
+    if (!sg) return positions.get(id);
+    const box = layout.boxes.get(clusterKey.get(sg)!);
+    return box ? { x: box.cx, y: box.cy } : undefined;
+  };
+  const nodeAt = (id: string, toward: Point): string | undefined => {
+    const sg = endpointSubgraph(id);
+    if (!sg) return positions.has(id) ? id : undefined;
+    let nearest: string | undefined;
+    let best = Infinity;
+    for (const held of holds.get(sg)!) {
+      const p = positions.get(held);
+      if (!p) continue; // a subgraph inside
+      const d = (p.x - toward.x) ** 2 + (p.y - toward.y) ** 2;
+      if (d < best) {
+        best = d;
+        nearest = held;
+      }
+    }
+    return nearest;
+  };
+  let toSubgraph = 0;
+  let intoOwnSubgraph = 0;
+
   // Edges → connectors, hitched to the boundary anchor facing the other node.
   for (const edge of edges) {
-    const startId = idMap.get(edge.from);
-    const endId = idMap.get(edge.to);
-    const startPos = positions.get(edge.from);
-    const endPos = positions.get(edge.to);
+    const fromCentre = centreOf(edge.from);
+    const toCentre = centreOf(edge.to);
+    if (!fromCentre || !toCentre) continue;
+    const from = nodeAt(edge.from, toCentre);
+    const to = nodeAt(edge.to, fromCentre);
+    if (!from || !to) continue;
+    if (from !== edge.from || to !== edge.to) toSubgraph++;
+    if (from === to && edge.from !== edge.to) {
+      intoOwnSubgraph++; // a node joined to the subgraph it's in: nothing to draw
+      continue;
+    }
+
+    const startId = idMap.get(from);
+    const endId = idMap.get(to);
+    const startPos = positions.get(from);
+    const endPos = positions.get(to);
     if (!startId || !endId || !startPos || !endPos) continue;
 
-    const startBox: AnchorBox = { cx: startPos.x, cy: startPos.y, ...sizes.get(edge.from)! };
-    const endBox: AnchorBox = { cx: endPos.x, cy: endPos.y, ...sizes.get(edge.to)! };
+    const startBox: AnchorBox = { cx: startPos.x, cy: startPos.y, ...sizes.get(from)! };
+    const endBox: AnchorBox = { cx: endPos.x, cy: endPos.y, ...sizes.get(to)! };
 
     shapes.push({
       ...DEFAULT_CONNECTOR,
@@ -366,6 +549,22 @@ function importMermaid(raw: string): ImportResult {
       routingMode: 'orthogonal',
       ...(edge.label ? { label: edge.label } : {}),
     } as Shape);
+  }
+
+  if (toSubgraph > intoOwnSubgraph) {
+    warnings.push({
+      kind: 'subgraph-edge',
+      detail: `${toSubgraph - intoOwnSubgraph} edge(s) to a subgraph attach to its node nearest the other end`,
+      count: toSubgraph - intoOwnSubgraph,
+      note: true,
+    });
+  }
+  if (intoOwnSubgraph > 0) {
+    warnings.push({
+      kind: 'subgraph-edge-inside',
+      detail: `${intoOwnSubgraph} edge(s) joining a node to the subgraph it's in left out`,
+      count: intoOwnSubgraph,
+    });
   }
 
   return { shapes, warnings };
