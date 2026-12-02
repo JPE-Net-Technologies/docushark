@@ -23,6 +23,17 @@ export const LIBRARY_LABEL_SPEC: LabelSpec = mergeLabelSpec(DEFAULT_LABEL_SPEC, 
   insetRatio: { w: 0.85, h: 0.85 },
 });
 
+/**
+ * Diamonds (the flowchart and activity decisions, the ERD relationship): each
+ * line follows the diamond's edges, and a word that still doesn't fit shrinks
+ * the font. The box is the shape's bounds.
+ */
+export const DIAMOND_LABEL_SPEC: LabelSpec = mergeLabelSpec(LIBRARY_LABEL_SPEC, {
+  fit: 'diamond',
+  overflow: 'squeeze-into',
+  insetRatio: { w: 1, h: 1 },
+});
+
 /** Line: a single-line label centered at the midpoint. */
 export const LINE_LABEL_SPEC: LabelSpec = mergeLabelSpec(DEFAULT_LABEL_SPEC, {
   placement: { kind: 'along-path', t: 0.5 },

@@ -145,6 +145,7 @@ export function renderLabel(ctx: CanvasRenderingContext2D, input: LabelRenderInp
       fontFamily,
       minFontSize: spec.minFontSize ?? 6,
       singleLine: spec.singleLine ?? false,
+      fit: spec.fit ?? 'box',
     },
     getMeasurer(ctx)
   );
