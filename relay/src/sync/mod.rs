@@ -43,7 +43,8 @@ mod restore_contract_tests;
 /// (the MCP cold path for a non-resident document). See [`prose_block`].
 pub use prose_block::replace_block_in_html;
 pub use prose_block::{
-    delete_block_in_html, insert_block_in_html, move_block_in_html, InsertSide, TargetSpec,
+    delete_block_in_html, insert_block_in_html, insert_block_in_html_with_ids, move_block_in_html,
+    replace_block_in_html_with_ids, InsertSide, TargetSpec,
 };
 pub use prose_ids::{collect_block_ids, collect_citations, fill_block_ids};
 pub use prose_table::{
@@ -96,6 +97,22 @@ pub fn validate_prose_write(html: &str, written: &str) -> Vec<ProseFix> {
         });
     }
     all
+}
+
+/// Name each fix's block by the id an anchored write gave it (DSK-67). The
+/// fixes come from validating the written fragment as given (its top-level
+/// blocks, by index); `ids` are the ids the write left on the blocks it wrote,
+/// one per block. The write sanitizes the fragment, which can merge or split
+/// blocks; when the counts differ the indexes no longer line up, so no fix is
+/// named rather than a wrong one.
+pub fn name_fix_blocks(fixes: &mut [ProseFix], fragment_html: &str, ids: &[Option<String>]) {
+    if fixes.is_empty() || prose_parse::html_to_blocks(fragment_html).len() != ids.len() {
+        return;
+    }
+    for fix in fixes.iter_mut() {
+        let index = fix.path.split('/').next().and_then(|i| i.parse::<usize>().ok());
+        fix.block_id = index.and_then(|i| ids.get(i).cloned().flatten());
+    }
 }
 
 /// Error code for a whole-page prose write refused because the page changed
@@ -1800,15 +1817,28 @@ impl DocHandle {
         html: &str,
         mint: Option<&mut dyn FnMut() -> String>,
     ) -> Result<Vec<u8>, String> {
+        self.replace_prose_block_with_ids(page_id, target, until, html, mint).map(|(framed, _)| framed)
+    }
+
+    /// [`Self::replace_prose_block`], also returning the durable id each written
+    /// top-level block carries, for the MCP tool layer's `fixes` (DSK-67).
+    pub fn replace_prose_block_with_ids(
+        &self,
+        page_id: &str,
+        target: prose_block::TargetSpec<'_>,
+        until: Option<prose_block::TargetSpec<'_>>,
+        html: &str,
+        mint: Option<&mut dyn FnMut() -> String>,
+    ) -> Result<(Vec<u8>, Vec<Option<String>>), String> {
         let name = format!("prose:{page_id}");
         let frag = self.doc.get_or_insert_xml_fragment(name.as_str());
         let mut txn = self.doc.transact_mut();
         let before = txn.before_state().clone();
-        prose_block::replace_block_in_fragment(&frag, &mut txn, target, until, html, mint)?;
+        let ids = prose_block::replace_block_in_fragment_with_ids(&frag, &mut txn, target, until, html, mint)?;
         let update = txn.encode_state_as_update_v1(&before);
         drop(txn);
         self.dirty.store(true, Ordering::Relaxed);
-        Ok(protocol::frame_update(update))
+        Ok((protocol::frame_update(update), ids))
     }
 
     /// Anchored, **additive** prose write (JP-435): insert `html` as a structural
@@ -1824,15 +1854,28 @@ impl DocHandle {
         html: &str,
         mint: Option<&mut dyn FnMut() -> String>,
     ) -> Result<Vec<u8>, String> {
+        self.insert_prose_block_with_ids(page_id, target, side, html, mint).map(|(framed, _)| framed)
+    }
+
+    /// [`Self::insert_prose_block`], also returning the durable id each inserted
+    /// block carries, for the MCP tool layer's `fixes` (DSK-67).
+    pub fn insert_prose_block_with_ids(
+        &self,
+        page_id: &str,
+        target: prose_block::TargetSpec<'_>,
+        side: prose_block::InsertSide,
+        html: &str,
+        mint: Option<&mut dyn FnMut() -> String>,
+    ) -> Result<(Vec<u8>, Vec<Option<String>>), String> {
         let name = format!("prose:{page_id}");
         let frag = self.doc.get_or_insert_xml_fragment(name.as_str());
         let mut txn = self.doc.transact_mut();
         let before = txn.before_state().clone();
-        prose_block::insert_block_in_fragment(&frag, &mut txn, target, side, html, mint)?;
+        let ids = prose_block::insert_block_in_fragment_with_ids(&frag, &mut txn, target, side, html, mint)?;
         let update = txn.encode_state_as_update_v1(&before);
         drop(txn);
         self.dirty.store(true, Ordering::Relaxed);
-        Ok(protocol::frame_update(update))
+        Ok((protocol::frame_update(update), ids))
     }
 
     /// Anchored, structural delete (JP-435 / B4): remove the whole block the
@@ -2845,6 +2888,19 @@ mod tests {
         );
         handle.replace_prose("p1", html).unwrap();
         assert_eq!(handle.prose_html("p1").as_deref(), Some(html));
+    }
+
+    #[test]
+    fn dsk67_fixes_are_named_by_the_written_ids_only_when_the_blocks_line_up() {
+        let html = "<p>Press <kbd>K</kbd></p><p>ok</p>";
+        let ids = vec![Some("blk-a".to_string()), Some("blk-b".to_string())];
+        let mut fixes = super::validate_prose_html(html);
+        super::name_fix_blocks(&mut fixes, html, &ids);
+        assert_eq!(fixes[0].block_id.as_deref(), Some("blk-a"));
+        // The write merged or split blocks: the indexes no longer line up.
+        let mut fixes = super::validate_prose_html(html);
+        super::name_fix_blocks(&mut fixes, html, &ids[..1]);
+        assert_eq!(fixes[0].block_id, None);
     }
 
     #[test]

@@ -237,9 +237,11 @@ human `reason`:
   field, citation, file or math atom, which keeps its value in an attribute).
   `nodeType` names the element or atom, `count` says how many times it
   happened, and `path` is the top-level block of the first one. `blockId` is
-  that block's durable id, for addressing it next: after a whole-page
-  `set_prose` or an `add_prose_page`, a paragraph, heading or code block has
-  one; a list or table has none, and an anchored write's fixes carry none yet.
+  that block's durable id, for addressing it next. A paragraph, heading or
+  code block a write left on the page has one, whether `set_prose` wrote the
+  whole page or one block (a replacement that names no id keeps the replaced
+  block's), `insert_block` inserted it, or `add_prose_page` created it. A list
+  or table has none, and neither does a block the write merged or split.
 
 `add_shapes` tags each fix with the offending `shape` index. Read the array,
 correct the source, and re-send — nothing is silently lost. (Prefer authoring

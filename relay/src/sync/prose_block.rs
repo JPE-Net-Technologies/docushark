@@ -111,6 +111,20 @@ pub fn replace_block_in_fragment(
     new_html: &str,
     mint: Option<&mut dyn FnMut() -> String>,
 ) -> Result<(), String> {
+    replace_block_in_fragment_with_ids(frag, txn, target, until, new_html, mint).map(|_| ())
+}
+
+/// [`replace_block_in_fragment`], also returning the durable id each written
+/// top-level block carries ([`written_block_ids`]): inherited, kept or filled.
+/// The MCP tool layer maps the write's `fixes` onto them (DSK-67).
+pub fn replace_block_in_fragment_with_ids(
+    frag: &XmlFragmentRef,
+    txn: &mut TransactionMut,
+    target: TargetSpec<'_>,
+    until: Option<TargetSpec<'_>>,
+    new_html: &str,
+    mint: Option<&mut dyn FnMut() -> String>,
+) -> Result<Vec<Option<String>>, String> {
     // Snapshot the addressable leaves up front (owned, so the read-borrow is
     // released before we mutate).
     let targets = collect_targets(frag, &*txn);
@@ -181,9 +195,28 @@ pub fn replace_block_in_fragment(
         super::prose_ids::fill_blocks(&mut new_blocks, &taken, mint);
     }
 
+    let ids = written_block_ids(&new_blocks);
     splice(frag, txn, &parent_path, start_idx, count, &new_blocks);
     reseed_if_empty(frag, txn, &parent_path);
-    Ok(())
+    Ok(ids)
+}
+
+/// The durable id of each written top-level block: its own, or for a list item
+/// the inserted content was wrapped in, its content's. None for a block that
+/// carries none (a list, a table). One entry per block, in order (DSK-67).
+pub fn written_block_ids(blocks: &[PmNode]) -> Vec<Option<String>> {
+    fn own_id(node: &PmNode) -> Option<String> {
+        node.attrs.iter().find(|(k, v)| k == "id" && !v.is_empty()).map(|(_, v)| v.clone())
+    }
+    blocks
+        .iter()
+        .map(|block| {
+            own_id(block).or_else(|| match (block.node_type.as_str(), block.children.first()) {
+                ("listItem" | "taskItem", Some(PmChild::Node(content))) => own_id(content),
+                _ => None,
+            })
+        })
+        .collect()
 }
 
 /// Where to place inserted blocks relative to the anchored unit (JP-435 / B3).
@@ -210,6 +243,20 @@ pub fn insert_block_in_fragment(
     new_html: &str,
     mint: Option<&mut dyn FnMut() -> String>,
 ) -> Result<(), String> {
+    insert_block_in_fragment_with_ids(frag, txn, target, side, new_html, mint).map(|_| ())
+}
+
+/// [`insert_block_in_fragment`], also returning the durable id each inserted
+/// block carries ([`written_block_ids`]; for content wrapped into a list item,
+/// the content's), for the MCP tool layer's `fixes` (DSK-67).
+pub fn insert_block_in_fragment_with_ids(
+    frag: &XmlFragmentRef,
+    txn: &mut TransactionMut,
+    target: TargetSpec<'_>,
+    side: InsertSide,
+    new_html: &str,
+    mint: Option<&mut dyn FnMut() -> String>,
+) -> Result<Vec<Option<String>>, String> {
     // Owned (releases the read-borrow before we mutate), mirroring the replace path.
     let targets = collect_targets(frag, &*txn);
     let leaf_path = resolve_spec(&targets, target, "anchor")?.path.clone();
@@ -241,9 +288,10 @@ pub fn insert_block_in_fragment(
         InsertSide::Before => unit.index,
         InsertSide::After => unit.index + 1,
     };
+    let ids = written_block_ids(&blocks);
     // count = 0 → pure insertion (remove nothing), reusing the splice machinery.
     splice(frag, txn, &unit.parent_path, idx, 0, &blocks);
-    Ok(())
+    Ok(ids)
 }
 
 /// The structural unit a leaf belongs to, as a `(parent, index)` splice slot plus
@@ -760,17 +808,29 @@ pub fn replace_block_in_html(
     new_html: &str,
     mint: Option<&mut dyn FnMut() -> String>,
 ) -> Result<String, String> {
+    replace_block_in_html_with_ids(current_html, target, until, new_html, mint).map(|(html, _)| html)
+}
+
+/// [`replace_block_in_html`], also returning the written blocks' ids
+/// ([`replace_block_in_fragment_with_ids`]).
+pub fn replace_block_in_html_with_ids(
+    current_html: &str,
+    target: TargetSpec<'_>,
+    until: Option<TargetSpec<'_>>,
+    new_html: &str,
+    mint: Option<&mut dyn FnMut() -> String>,
+) -> Result<(String, Vec<Option<String>>), String> {
     let doc = Doc::new();
     let frag = doc.get_or_insert_xml_fragment("prose:scratch");
-    {
+    let ids = {
         let mut txn = doc.transact_mut();
         for node in &prose_parse::html_to_blocks(current_html) {
             build_prose_node(&frag, &mut txn, node);
         }
-        replace_block_in_fragment(&frag, &mut txn, target, until, new_html, mint)?;
-    }
+        replace_block_in_fragment_with_ids(&frag, &mut txn, target, until, new_html, mint)?
+    };
     let txn = doc.transact();
-    Ok(prose_html::fragment_to_html(&frag, &txn))
+    Ok((prose_html::fragment_to_html(&frag, &txn), ids))
 }
 
 /// [`insert_block_in_fragment`] on a page's HTML without a live `Doc` — the MCP
@@ -783,17 +843,29 @@ pub fn insert_block_in_html(
     new_html: &str,
     mint: Option<&mut dyn FnMut() -> String>,
 ) -> Result<String, String> {
+    insert_block_in_html_with_ids(current_html, target, side, new_html, mint).map(|(html, _)| html)
+}
+
+/// [`insert_block_in_html`], also returning the inserted blocks' ids
+/// ([`insert_block_in_fragment_with_ids`]).
+pub fn insert_block_in_html_with_ids(
+    current_html: &str,
+    target: TargetSpec<'_>,
+    side: InsertSide,
+    new_html: &str,
+    mint: Option<&mut dyn FnMut() -> String>,
+) -> Result<(String, Vec<Option<String>>), String> {
     let doc = Doc::new();
     let frag = doc.get_or_insert_xml_fragment("prose:scratch");
-    {
+    let ids = {
         let mut txn = doc.transact_mut();
         for node in &prose_parse::html_to_blocks(current_html) {
             build_prose_node(&frag, &mut txn, node);
         }
-        insert_block_in_fragment(&frag, &mut txn, target, side, new_html, mint)?;
-    }
+        insert_block_in_fragment_with_ids(&frag, &mut txn, target, side, new_html, mint)?
+    };
     let txn = doc.transact();
-    Ok(prose_html::fragment_to_html(&frag, &txn))
+    Ok((prose_html::fragment_to_html(&frag, &txn), ids))
 }
 
 /// Insert one PM node (and subtree) at `index` among `parent`'s children. The
@@ -1915,5 +1987,27 @@ mod tests {
         }
         let txn = doc2.transact();
         assert_eq!(prose_html::fragment_to_html(&frag2, &txn), expected, "re-integrated order");
+    }
+}
+
+#[cfg(test)]
+mod dsk67_written_ids {
+    use super::*;
+
+    #[test]
+    fn a_replacement_reports_the_id_it_inherited_and_an_insert_the_ids_it_minted() {
+        let page = r#"<p id="blk-1">one</p><ul><li><p id="blk-2">two</p></li></ul>"#;
+        let mut n = 0;
+        let mut mint = || {
+            n += 1;
+            format!("blk-new{n}")
+        };
+        let (_, ids) = replace_block_in_html_with_ids(page, TargetSpec::by_id("blk-1"), None, "<p>uno</p>", Some(&mut mint)).unwrap();
+        assert_eq!(ids, vec![Some("blk-1".to_string())]);
+        // Inserted beside a bullet, content is wrapped as a new item: its id is the content's.
+        let (html, ids) = insert_block_in_html_with_ids(page, TargetSpec::by_id("blk-2"), InsertSide::After, "<p>three</p>", Some(&mut mint)).unwrap();
+        let id = ids[0].clone().expect("a minted id");
+        assert!(id.starts_with("blk-new"), "{id}");
+        assert!(html.contains(&format!(r#"id="{id}""#)), "{html}");
     }
 }
