@@ -9,6 +9,7 @@ import type { LibraryShapeDefinition } from './ShapeLibraryTypes';
 import { createStandardAnchors, createDiamondAnchors } from './ShapeLibraryTypes';
 import { createStandardProperties } from '../ShapeMetadata';
 import { RecordedPath } from '../path/RecordedPath';
+import { DIAMOND_LABEL_SPEC } from '../label/specs';
 
 /**
  * Diamond (Decision) shape.
@@ -16,6 +17,8 @@ import { RecordedPath } from '../path/RecordedPath';
  */
 export const diamondShape: LibraryShapeDefinition = {
   type: 'diamond',
+  // The label follows the diamond's edges, and shrinks when a word won't fit.
+  labelSpec: DIAMOND_LABEL_SPEC,
   metadata: {
     type: 'diamond',
     name: 'Decision',

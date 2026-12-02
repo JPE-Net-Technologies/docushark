@@ -65,6 +65,15 @@ export interface LabelSpec {
    * attribute). Box-anchored labels only.
    */
   underline?: boolean;
+  /**
+   * The shape the text fits in. `box` (the default) wraps every line to the
+   * box's width. `diamond` gives each line the diamond's width at its height,
+   * so text fills a decision or relationship shape instead of running past its
+   * slanted edges; with `squeeze-into`, a word that still doesn't fit shrinks
+   * the font (finding E of the 2026-12 shape review). The box is the diamond's
+   * bounds: use an inset of 1.
+   */
+  fit?: 'box' | 'diamond';
 }
 
 /**

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { renderLabel } from './renderLabel';
-import { RECT_LABEL_SPEC, CONNECTOR_LABEL_SPEC, GROUP_LABEL_SPEC } from './specs';
+import { RECT_LABEL_SPEC, CONNECTOR_LABEL_SPEC, GROUP_LABEL_SPEC, DIAMOND_LABEL_SPEC } from './specs';
 import { clearMeasureCache } from './measureCache';
 import { setCurrentDocumentFont } from '../../fonts/currentDocumentFont';
 import { DEFAULT_DOCUMENT_FONT } from '../../fonts/catalogue';
@@ -62,6 +62,16 @@ describe('renderLabel', () => {
 
     const drawn = ctx.fillText.mock.calls.map((c) => c[0]);
     expect(drawn).toEqual(['hello world', 'foo']);
+  });
+
+  it('fits a diamond spec’s label to the diamond, shrinking a word that runs past its edges', () => {
+    const ctx = makeCtx();
+    const fonts: string[] = [];
+    ctx.fillText.mockImplementation(() => fonts.push(ctx.font));
+    renderLabel(ctx, { ...baseInput, spec: DIAMOND_LABEL_SPEC, boxWidth: 100, boxHeight: 60, fontSize: 14, text: 'Relationship' });
+    expect(ctx.fillText.mock.calls.map((c) => c[0])).toEqual(['Relationship']);
+    // The same fit as layoutLabel's: 11px is the largest size whose line holds it.
+    expect(parseInt(fonts[0]!.match(/(\d+)px/)![1]!, 10)).toBe(11);
   });
 
   it('is a no-op for empty text', () => {

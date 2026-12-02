@@ -17,7 +17,7 @@ import type { PropertyDefinition } from '../ShapeMetadata';
 import type { LibraryShape } from '../Shape';
 import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
-import { LIBRARY_LABEL_SPEC } from '../label/specs';
+import { DIAMOND_LABEL_SPEC, LIBRARY_LABEL_SPEC } from '../label/specs';
 import { mergeLabelSpec } from '../label/LabelSpec';
 import { textColorOn } from '../label/textColor';
 import { UML_BODY } from './umlLook';
@@ -472,6 +472,8 @@ export const erdWeakEntityShape: LibraryShapeDefinition = {
 export const erdRelationshipShape: LibraryShapeDefinition = {
   ...UML_BODY,
   type: 'erd-relationship',
+  // The name follows the diamond's edges, and shrinks when a word won't fit.
+  labelSpec: DIAMOND_LABEL_SPEC,
   metadata: {
     type: 'erd-relationship',
     name: 'Relationship',

@@ -71,7 +71,7 @@ Right-click a shape, or press and hold it on a touch screen, for everything else
 - **Inter**, **Source Serif 4** or **JetBrains Mono**;
 - **Caveat**, a handwriting font for notes and sketches.
 
-The **Label** section also sets the size, colour and background of the text, can shrink text to fit its shape, and can nudge the label off centre.
+The **Label** section also sets the size, colour and background of the text, can shrink text to fit its shape, and can nudge the label off centre. In a diamond (a flowchart decision, an ERD relationship), each line of the label takes the diamond's width at its height, and a word too wide for its line shrinks the text.
 
 ## Style shapes {#style}
 
