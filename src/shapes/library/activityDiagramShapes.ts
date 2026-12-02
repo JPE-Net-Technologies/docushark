@@ -18,6 +18,7 @@ import type { LibraryShape, Handle } from '../Shape';
 import { Vec2 } from '../../math/Vec2';
 import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
+import { textColorOn } from '../label/textColor';
 import { getContrastColor } from '../../utils/color';
 
 // ============================================================================
@@ -139,7 +140,7 @@ const renderAction: CustomRenderFunction = (ctx, shape) => {
 
   // Draw label
   const fontSize = shape.labelFontSize || 14;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -266,6 +267,7 @@ export const activityActionShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderAction,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
@@ -598,7 +600,7 @@ const renderSendSignal: CustomRenderFunction = (ctx, shape) => {
   const label = shape.label || '';
   if (label) {
     const fontSize = shape.labelFontSize || 12;
-    ctx.fillStyle = shape.labelColor || stroke || '#000000';
+    ctx.fillStyle = textColorOn(shape, shape.fill);
     ctx.font = `${fontSize}px ${canvasFont()}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -640,6 +642,7 @@ export const activitySendSignalShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderSendSignal,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
@@ -680,7 +683,7 @@ const renderReceiveSignal: CustomRenderFunction = (ctx, shape) => {
   const label = shape.label || '';
   if (label) {
     const fontSize = shape.labelFontSize || 12;
-    ctx.fillStyle = shape.labelColor || stroke || '#000000';
+    ctx.fillStyle = textColorOn(shape, shape.fill);
     ctx.font = `${fontSize}px ${canvasFont()}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -722,6 +725,7 @@ export const activityReceiveSignalShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderReceiveSignal,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
@@ -1602,7 +1606,7 @@ const renderObjectNode: CustomRenderFunction = (ctx, shape) => {
 
   // Draw label
   const fontSize = shape.labelFontSize || 12;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1685,6 +1689,7 @@ export const activityObjectShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderObjectNode,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
@@ -1727,7 +1732,7 @@ const renderDataStore: CustomRenderFunction = (ctx, shape) => {
 
   // Draw stereotype
   const fontSize = 10;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
@@ -1778,6 +1783,7 @@ export const activityDataStoreShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderDataStore,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
@@ -1816,7 +1822,7 @@ const renderCentralBuffer: CustomRenderFunction = (ctx, shape) => {
 
   // Draw stereotype
   const fontSize = 10;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
@@ -1890,6 +1896,7 @@ export const activityCentralBufferShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderCentralBuffer,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
@@ -2099,7 +2106,7 @@ const renderExpansionRegion: CustomRenderFunction = (ctx, shape) => {
 
   // Draw mode keyword
   const fontSize = 10;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'right';
   ctx.textBaseline = 'top';
@@ -2288,7 +2295,7 @@ const renderActivityParameter: CustomRenderFunction = (ctx, shape) => {
 
   // Draw label
   const fontSize = shape.labelFontSize || 11;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -2352,6 +2359,7 @@ export const activityParameterShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderActivityParameter,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
