@@ -15,13 +15,17 @@
  * `AbortController` timeout (JP-127) need no change.
  */
 
+import { isTauri } from './runtime';
+
 let cached: Promise<typeof fetch> | null = null;
 
 function resolveRelayFetch(): Promise<typeof fetch> {
   if (!cached) {
-    // `__IS_TAURI__` is a build-time literal — the false branch (and its
-    // `@tauri-apps` import) is dead-code-eliminated from the PWA bundle.
-    cached = __IS_TAURI__
+    // A desktop build (`__IS_TAURI__`, a build-time literal, so the PWA bundle
+    // drops this branch and its `@tauri-apps` import) running inside the Tauri
+    // shell. A desktop dev build opened in a plain browser has the flag but no
+    // shell, and gets the web implementation (DSK-101).
+    cached = __IS_TAURI__ && isTauri()
       ? import('./relayFetch.tauri').then((m) => m.createTauriRelayFetch())
       : import('./relayFetch.web').then((m) => m.createWebRelayFetch());
   }
