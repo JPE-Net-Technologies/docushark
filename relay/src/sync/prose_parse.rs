@@ -61,6 +61,9 @@ pub enum LossKind {
     Removed,
     /// Text inside an atom that the atom does not keep.
     StrippedAtomText,
+    /// An `<a>` with no address, or one the editor refuses (`javascript:`),
+    /// kept as plain text (DSK-67).
+    RefusedLink,
 }
 
 /// One loss: its kind, the element (`<kbd>`) or atom (`fieldRef`), and where:
@@ -104,6 +107,19 @@ fn note_element_loss(tag: &str, children: &[HtmlNode]) {
             LossKind::Unwrapped
         };
         note_loss(kind, format!("<{tag}>"));
+    }
+}
+
+/// Record an `<a>` the editor makes no link of (DSK-67): no address, or one
+/// it refuses. Its text is kept; an empty one is simply gone.
+fn note_refused_link(children: &[HtmlNode]) {
+    if collecting_losses() {
+        let kind = if text_content(children).trim().is_empty() {
+            LossKind::Removed
+        } else {
+            LossKind::RefusedLink
+        };
+        note_loss(kind, "<a>".to_string());
     }
 }
 
@@ -154,18 +170,140 @@ pub fn html_to_blocks_with_losses(html: &str) -> (Vec<PmNode>, Vec<ParseLoss>) {
 /// lowercased and without `!important`.
 fn style_value(attrs: &[(String, String)], prop: &str) -> Option<String> {
     let style = get_attr(attrs, "style")?;
+    // DSK-67: the `font` shorthand sets `font-style` and `font-weight` too, as
+    // a browser expands it for the editor; the later declaration wins.
+    let from_shorthand = matches!(prop, "font-style" | "font-weight");
     style
         .split(';')
         .filter_map(|decl| {
             let (key, value) = decl.split_once(':')?;
-            if !key.trim().eq_ignore_ascii_case(prop) {
-                return None;
-            }
+            let key = key.trim();
             let value = value.trim().to_ascii_lowercase();
             let value = value.trim_end_matches("!important").trim().to_string();
-            (!value.is_empty()).then_some(value)
+            if key.eq_ignore_ascii_case(prop) {
+                return (!value.is_empty()).then_some(value);
+            }
+            if from_shorthand && key.eq_ignore_ascii_case("font") {
+                let font = parse_font_shorthand(&value)?;
+                return Some(if prop == "font-style" { font.style } else { font.weight });
+            }
+            None
         })
         .last()
+}
+
+/// The `font-style` and `font-weight` a `font` shorthand sets.
+#[derive(Debug, PartialEq, Eq)]
+struct FontShorthand {
+    style: String,
+    weight: String,
+}
+
+/// Read a `font` shorthand as a browser does (CSS Fonts 4 §2.8): optional
+/// style, variant, weight and stretch, then a size (with an optional
+/// `/line-height`) and a family, which are required; or a system font
+/// keyword. Whatever the shorthand leaves out is reset to `normal`, so
+/// `font: 12px Arial` clears an inherited bold. An invalid shorthand sets
+/// nothing (None), as a browser ignores it (DSK-67).
+fn parse_font_shorthand(value: &str) -> Option<FontShorthand> {
+    const SYSTEM_FONTS: &[&str] = &["caption", "icon", "menu", "message-box", "small-caption", "status-bar"];
+    const STRETCHES: &[&str] = &[
+        "ultra-condensed",
+        "extra-condensed",
+        "condensed",
+        "semi-condensed",
+        "semi-expanded",
+        "expanded",
+        "extra-expanded",
+        "ultra-expanded",
+    ];
+    const SIZE_KEYWORDS: &[&str] = &[
+        "xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "larger", "smaller",
+    ];
+    let normal = || FontShorthand { style: "normal".to_string(), weight: "normal".to_string() };
+    let value = value.trim();
+    if SYSTEM_FONTS.contains(&value) {
+        return Some(normal());
+    }
+    let tokens: Vec<&str> = value.split_whitespace().collect();
+    let (mut style, mut weight) = (None::<String>, None::<String>);
+    let (mut variant, mut stretch) = (false, false);
+    let mut i = 0;
+    // The optional prefix: at most four values, each property at most once;
+    // `normal` stands for any of them.
+    while i < tokens.len() && i < 4 {
+        let t = tokens[i];
+        if t == "normal" {
+            i += 1;
+        } else if style.is_none() && (t == "italic" || t == "oblique") {
+            style = Some(t.to_string());
+            i += 1;
+            // `oblique 10deg`.
+            if t == "oblique" && tokens.get(i).is_some_and(|a| is_css_angle(a)) {
+                i += 1;
+            }
+        } else if !variant && t == "small-caps" {
+            variant = true;
+            i += 1;
+        } else if weight.is_none() && is_font_weight_token(t) {
+            weight = Some(t.to_string());
+            i += 1;
+        } else if !stretch && STRETCHES.contains(&t) {
+            stretch = true;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    // The size, required, with an optional line height: `12px/1.5`, or
+    // `12px / 1.5` and `12px /1.5` across tokens.
+    let size_token = *tokens.get(i)?;
+    let size = size_token.split('/').next().unwrap_or_default();
+    if !(SIZE_KEYWORDS.contains(&size) || is_css_length(size)) {
+        return None;
+    }
+    i += 1;
+    if !size_token.contains('/') {
+        if tokens.get(i) == Some(&"/") {
+            i += 2;
+        } else if tokens.get(i).is_some_and(|t| t.starts_with('/')) {
+            i += 1;
+        }
+    }
+    // A family, required.
+    if i >= tokens.len() {
+        return None;
+    }
+    Some(FontShorthand {
+        style: style.unwrap_or_else(|| "normal".to_string()),
+        weight: weight.unwrap_or_else(|| "normal".to_string()),
+    })
+}
+
+/// A `font-weight` value: a keyword, or a number from 1 to 1000.
+fn is_font_weight_token(t: &str) -> bool {
+    matches!(t, "bold" | "bolder" | "lighter")
+        || t.parse::<f64>().is_ok_and(|n| (1.0..=1000.0).contains(&n) && t.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+}
+
+/// A CSS length or percentage: a number with a unit, `%`, or a bare 0.
+fn is_css_length(t: &str) -> bool {
+    if t == "0" {
+        return true;
+    }
+    let digits = t.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
+    let (number, unit) = t.split_at(digits);
+    !number.is_empty()
+        && number.parse::<f64>().is_ok()
+        && (unit == "%" || (!unit.is_empty() && unit.bytes().all(|b| b.is_ascii_alphabetic())))
+}
+
+/// A CSS angle, as `oblique` may take: `10deg`, `0.2turn`.
+fn is_css_angle(t: &str) -> bool {
+    ["deg", "grad", "rad", "turn"].iter().any(|unit| {
+        t.strip_suffix(unit)
+            .is_some_and(|n| !n.is_empty() && n.trim_start_matches(['-', '+']).parse::<f64>().is_ok())
+    })
 }
 
 /// Tiptap Bold's weight rule: `bold`, `bolder`, or a number from 500 up.
@@ -238,8 +376,11 @@ fn mark_applies(tag: &str, attrs: &[(String, String)]) -> bool {
 /// `textStyle` for a `<span>` only when it carries a recognized attribute.
 fn tag_mark(tag: &str, attrs: &[(String, String)]) -> Option<PmMark> {
     if tag == "a" {
-        let href = get_attr(attrs, "href").map(str::to_string);
-        return Some(PmMark { name: "link".to_string(), href, attrs: vec![] });
+        // The editor's Link mark parses only `a[href]` whose address Tiptap's
+        // `isAllowedUri` accepts (DSK-67): no link from an `<a>` without one,
+        // nor from `javascript:` or `data:`.
+        let href = get_attr(attrs, "href").filter(|h| is_allowed_link_href(h))?;
+        return Some(PmMark { name: "link".to_string(), href: Some(href.to_string()), attrs: vec![] });
     }
     let mark = prose_schema::mark_pm(tag)?;
     if !mark_applies(tag, attrs) {
@@ -252,6 +393,57 @@ fn tag_mark(tag: &str, attrs: &[(String, String)]) -> Option<PmMark> {
         return None;
     }
     Some(PmMark { name: mark.to_string(), href: None, attrs: mark_attrs })
+}
+
+/// The protocols a link may use: Tiptap Link's own list (`isAllowedUri` in
+/// `@tiptap/extension-link` 2.27) and the `protocols` the editor's
+/// `Link.configure` adds (`src/ui/TiptapEditor.tsx`).
+const LINK_PROTOCOLS: &[&str] = &[
+    "http", "https", "ftp", "ftps", "mailto", "tel", "callto", "sms", "cid", "xmpp", "docushark",
+];
+
+/// The whitespace Tiptap removes from an address before checking it.
+fn is_link_whitespace(c: char) -> bool {
+    matches!(c, '\u{0}'..='\u{20}' | '\u{A0}' | '\u{1680}' | '\u{180E}' | '\u{2000}'..='\u{2029}' | '\u{205F}' | '\u{3000}')
+}
+
+/// Tiptap Link's `isAllowedUri`, as the editor's Link mark runs it when it
+/// parses `<a href>` (DSK-67). Its pattern, once whitespace is removed and
+/// letters are folded:
+///
+/// `^(?:(?:protocols):|[^a-z]|[a-z0-9+.-]+(?:[^a-z+.-:]|$))`
+///
+/// so an address is allowed when it starts with an allowed protocol and a
+/// colon, or with anything but a letter (`/`, `#`, a digit), or with a run of
+/// `[a-z0-9+.-]` that reaches the end or is followed by a character outside
+/// `[a-z+]` and the range `.`–`:` (which holds `/`, the digits and `:`). Tiptap
+/// writes that class `[^a-z+.\-:]` inside a template string, where `\-` loses
+/// its backslash and the class becomes that range; this mirrors what runs.
+/// So `javascript:` and `data:` are refused, and so is `example.com/path`.
+fn is_allowed_link_href(href: &str) -> bool {
+    if href.is_empty() {
+        return false;
+    }
+    let uri: Vec<char> = href
+        .chars()
+        .filter(|c| !is_link_whitespace(*c))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let Some(&first) = uri.first() else { return false };
+    let text: String = uri.iter().collect();
+    if LINK_PROTOCOLS
+        .iter()
+        .any(|p| text.strip_prefix(p).is_some_and(|rest| rest.starts_with(':')))
+    {
+        return true;
+    }
+    if !first.is_ascii_lowercase() {
+        return true;
+    }
+    let in_run = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '.' | '-');
+    let ends_run = |c: char| !(c.is_ascii_lowercase() || c == '+' || ('.'..=':').contains(&c));
+    let run = uri.iter().take_while(|c| in_run(**c)).count();
+    (1..=run).any(|k| k == uri.len() || ends_run(uri[k]))
 }
 
 /// The marks an element's content inherits, in ProseMirror's order: the
@@ -1415,6 +1607,9 @@ fn collect_inline(nodes: &[HtmlNode], marks: &[PmMark]) -> Vec<PmChild> {
                 } else if is_ignored(tag) {
                     note_ignored(tag);
                 } else if tag == "a" {
+                    if tag_mark(tag, attrs).is_none() {
+                        note_refused_link(children);
+                    }
                     out.extend(collect_inline(children, &element_marks(tag, attrs, marks).0));
                 } else if prose_schema::custom_node_pm(tag, |m| has_attr(attrs, m))
                     == Some("citationInline")
@@ -2284,6 +2479,118 @@ mod tests {
             lost,
             vec![ParseLoss { kind: LossKind::Removed, what: "<input>".into(), path: "0/bulletList".into() }]
         );
+    }
+
+    // ---- DSK-67: the link rule and the font shorthand ------------------------
+
+    #[test]
+    fn dsk67_link_addresses_follow_tiptaps_is_allowed_uri() {
+        // Each address with what `isAllowedUri` in @tiptap/extension-link 2.27
+        // returned for it, with the editor's protocols (run with node). The
+        // cross-language fixture holds the editor to the same answers.
+        for (href, allowed) in [
+            ("https://example.com", true),
+            ("HTTPS://example.com", true),
+            ("FTP://h", true),
+            ("ftps:x", true),
+            ("mailto:a@b", true),
+            ("mailto:", true),
+            ("tel:123", true),
+            ("sms:1", true),
+            ("callto:x", true),
+            ("cid:x", true),
+            ("xmpp:a", true),
+            ("docushark://doc/abc", true),
+            ("Docushark://x", true),
+            ("/docs/page", true),
+            ("#section", true),
+            ("1abc:x", true),
+            ("+a:x", true),
+            ("www.example.com", true),
+            ("a.b-c", true),
+            ("http", true),
+            ("a", true),
+            ("x1y", true),
+            ("a?b", true),
+            ("a#b", true),
+            ("a b", true),
+            ("café", true),
+            ("éa:x", true),
+            ("x-y:evil", true),
+            ("a-:x", true),
+            ("", false),
+            ("  ", false),
+            ("javascript:alert(1)", false),
+            (" javascript:alert(1)", false),
+            ("java\tscript:alert(1)", false),
+            ("vbscript:x", false),
+            ("data:text/html,hi", false),
+            ("foo:bar", false),
+            ("a:b", false),
+            ("ab1c:evil", false),
+            ("a1:x", false),
+            ("ab1:x", false),
+            ("example.com/path", false),
+            ("docs/page", false),
+            ("a/", false),
+        ] {
+            assert_eq!(is_allowed_link_href(href), allowed, "{href:?}");
+        }
+    }
+
+    #[test]
+    fn dsk67_a_refused_link_is_reported_and_its_text_kept() {
+        let html = r#"<p><a href="javascript:alert(1)">click</a> and <a>here</a><a href="data:x"></a></p>"#;
+        assert_eq!(
+            losses(html),
+            vec![
+                (LossKind::RefusedLink, "<a>".to_string(), "0/paragraph".to_string()),
+                (LossKind::RefusedLink, "<a>".to_string(), "0/paragraph".to_string()),
+                // Nothing of it was kept.
+                (LossKind::Removed, "<a>".to_string(), "0/paragraph".to_string()),
+            ]
+        );
+        let blocks = html_to_blocks(html);
+        assert_eq!(runs(&blocks[0]), vec![run("click", &[]), run(" and ", &[]), run("here", &[])]);
+        // An allowed link is no loss, and keeps its address.
+        assert!(losses(r#"<p><a href="https://example.com">x</a></p>"#).is_empty());
+    }
+
+    #[test]
+    fn dsk67_font_shorthand_sets_style_and_weight_as_a_browser_reads_it() {
+        let font = |v: &str| parse_font_shorthand(v).map(|f| (f.style, f.weight));
+        let set = |style: &str, weight: &str| Some((style.to_string(), weight.to_string()));
+        assert_eq!(font("italic bold 12px Georgia"), set("italic", "bold"));
+        assert_eq!(font("700 12px Arial"), set("normal", "700"));
+        assert_eq!(font("italic 12px/1.5 Georgia, serif"), set("italic", "normal"));
+        assert_eq!(font("italic 12px / 1.5 Georgia"), set("italic", "normal"));
+        assert_eq!(font("italic 12px /1.5 Georgia"), set("italic", "normal"));
+        assert_eq!(font("normal normal 400 12px Arial"), set("normal", "400"));
+        assert_eq!(font("bolder large serif"), set("normal", "bolder"));
+        // What a browser reads and jsdom's style parser drops, so these aren't
+        // shared fixtures: small caps, a stretch, and oblique with an angle.
+        assert_eq!(font("small-caps bold 12px Arial"), set("normal", "bold"));
+        assert_eq!(font("condensed bold 12px Arial"), set("normal", "bold"));
+        assert_eq!(font("oblique 10deg 12px Arial"), set("oblique", "normal"));
+        // What the shorthand leaves out is reset; a system font resets both.
+        assert_eq!(font("12px Arial"), set("normal", "normal"));
+        assert_eq!(font("caption"), set("normal", "normal"));
+        // Invalid, so it sets nothing: no family, no size, a weight twice.
+        assert_eq!(font("italic bold"), None);
+        assert_eq!(font("12px"), None);
+        assert_eq!(font("bold bold 12px Arial"), None);
+        assert_eq!(font("bold huge Arial"), None);
+    }
+
+    #[test]
+    fn dsk67_a_later_declaration_wins_between_the_shorthand_and_a_longhand() {
+        let marks = |html: &str| runs(&html_to_blocks(html)[0]);
+        assert_eq!(marks(r#"<p><span style="font-weight: bold; font: 12px Arial">X</span></p>"#), vec![run("X", &[])]);
+        // A browser makes this bold; jsdom's style parser doesn't, so it isn't a
+        // shared fixture.
+        assert_eq!(marks(r#"<p><span style="font: 12px Arial; font-weight: bold">X</span></p>"#), vec![run("X", &["bold"])]);
+        // The shorthand reset clears an inherited italic, as `font-style: normal` does.
+        assert_eq!(marks(r#"<p><em><span style="font: 12px Arial">X</span></em></p>"#), vec![run("X", &[])]);
     }
 
     #[test]

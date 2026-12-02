@@ -3299,7 +3299,7 @@ fn add_prose_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String
     // Render once, outside the retry loop — deterministic and lets a bad
     // format fail fast before we touch the store.
     let fields = resolve_field_values(ctx, &parsed.doc_id);
-    let html = match &parsed.content {
+    let given = match &parsed.content {
         Some(c) => {
             check_prose_size(c)?;
             content_to_html(c, parsed.format.as_deref(), &fields)?
@@ -3311,7 +3311,7 @@ fn add_prose_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String
     // input IS the stored HTML-with-ids (JP-338-safe by construction).
     let html = {
         let mut mint = mint_block_id;
-        crate::sync::fill_block_ids(&html, &std::collections::HashSet::new(), &mut mint)
+        crate::sync::fill_block_ids(&given, &std::collections::HashSet::new(), &mut mint)
     };
 
     let id = mutate_with_retry(ctx, &parsed.doc_id, |doc| {
@@ -3371,7 +3371,9 @@ fn add_prose_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String
     broadcast_prose_page_meta(ctx, &parsed.doc_id, &id);
 
     // JP-328: surface what the structural gate healed in the new page's content.
-    let fixes = crate::sync::validate_prose_html(&html);
+    // DSK-67: from the content as given (the fill re-serializes, so what the
+    // parse dropped is gone from `html`), naming each block's id in `html`.
+    let fixes = crate::sync::validate_prose_write(&given, &html);
     let mut result = json!({"id": id});
     if !fixes.is_empty() {
         result["fixes"] = serde_json::to_value(&fixes).unwrap_or(Value::Null);
@@ -3431,7 +3433,7 @@ fn set_prose(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let fields = resolve_field_values(ctx, &parsed.doc_id);
     let html = content_to_html(&parsed.content, parsed.format.as_deref(), &fields)?;
     // JP-328: report what the structural gate healed, so the author sees it.
-    let fixes = crate::sync::validate_prose_html(&html);
+    let mut fixes = crate::sync::validate_prose_html(&html);
 
     let mut revision = None;
     if targeted {
@@ -3451,7 +3453,10 @@ fn set_prose(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         // (connected editors see it immediately), else JSON. Ids are filled
         // unless this write would become the deterministic first seed (JP-338;
         // see fill_ids_for_page_write).
-        let html = fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &html);
+        let written = fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &html);
+        // DSK-67: each fix names its block's id in the HTML written.
+        fixes = crate::sync::validate_prose_write(&html, &written);
+        let html = written;
         // JP-513: with expectedRevision, the write lands only if the page is
         // still at that revision.
         let fallback;
@@ -9246,6 +9251,51 @@ mod tests {
         )
         .unwrap();
         out.result["id"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn dsk67_a_whole_page_write_names_each_fix_by_its_block_id() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let page_id = seed_prose(&f, "first");
+        let html = r#"<p>ok</p><p>Press <kbd>K</kbd></p><ul><li><p><a href="javascript:x">l</a></p></li></ul>"#;
+        let out = dispatch(
+            &f.ctx(true),
+            "docushark_set_prose",
+            &json!({"docId": "doc1", "pageId": page_id, "content": html, "format": "html"}),
+        )
+        .unwrap();
+        let fixes = out.result["fixes"].as_array().expect("fixes present");
+        let kbd = fixes.iter().find(|x| x["nodeType"] == "<kbd>").expect("the <kbd> fix");
+        assert_eq!(kbd["path"], "1/paragraph");
+        let id = kbd["blockId"].as_str().expect("the paragraph's id").to_string();
+        // It is the id the stored paragraph carries.
+        let read = dispatch(&f.ctx(true), "docushark_get_prose", &json!({"docId": "doc1", "pageId": page_id}))
+            .unwrap()
+            .result;
+        let stored = read["page"]["content"].as_str().unwrap();
+        assert!(stored.contains(&format!(r#"id="{id}""#)), "{stored}");
+        // A list carries no id of its own, so its fix names none.
+        let link = fixes.iter().find(|x| x["action"] == "refused_link").expect("the refused link");
+        assert_eq!(link["path"], "2/bulletList");
+        assert!(link.get("blockId").is_none(), "{link}");
+    }
+
+    #[test]
+    fn dsk67_a_new_page_reports_what_its_content_lost_by_block_id() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        // Before, the fill re-serialized the content first, so the loss was
+        // gone by the time it was checked and no fix came back.
+        let out = dispatch(
+            &f.ctx(true),
+            "docushark_add_prose_page",
+            &json!({"docId": "doc1", "content": "<p>Press <kbd>K</kbd></p>", "format": "html"}),
+        )
+        .unwrap();
+        let fixes = out.result["fixes"].as_array().expect("fixes present");
+        assert_eq!(fixes[0]["nodeType"], "<kbd>");
+        assert!(fixes[0]["blockId"].as_str().is_some_and(|id| !id.is_empty()), "{fixes:?}");
     }
 
     #[test]

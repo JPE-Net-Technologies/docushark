@@ -42,6 +42,9 @@ pub enum FixAction {
     /// JP-514: text written inside an atom that the atom does not keep (an atom
     /// stores its value in an attribute).
     StrippedAtomText,
+    /// DSK-67: a link with no address, or an address the editor refuses
+    /// (`javascript:`, `data:`), kept as plain text.
+    RefusedLink,
 }
 
 /// One healed structural defect, surfaced to the writer + logged on self-heal.
@@ -56,6 +59,11 @@ pub struct ProseFix {
     /// How many times this happened, for fixes aggregated by element (JP-514).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<usize>,
+    /// The durable id of the top-level block `path` starts at, when the
+    /// validated HTML carries one (DSK-67): a paragraph, heading or code
+    /// block whose id a write filled. A list or table carries none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_id: Option<String>,
 }
 
 /// Turn what the HTML parse could not represent (JP-514) into fixes, one per
@@ -76,6 +84,12 @@ pub fn loss_fixes(losses: &[super::prose_parse::ParseLoss]) -> Vec<ProseFix> {
                 "the editor has no node or mark for this element and keeps none of its content, so \
                  it was removed",
             ),
+            LossKind::RefusedLink => (
+                FixAction::RefusedLink,
+                "the editor makes a link only of an address it allows (http, https, mailto, tel \
+                 and the like, or a relative one); this one had none or was refused, so its text \
+                 was kept without the link",
+            ),
             LossKind::StrippedAtomText => (
                 FixAction::StrippedAtomText,
                 "this atom keeps its value in an attribute; text written inside the element was \
@@ -85,6 +99,7 @@ pub fn loss_fixes(losses: &[super::prose_parse::ParseLoss]) -> Vec<ProseFix> {
         match fixes.iter_mut().find(|f| f.action == action && f.node_type == loss.what) {
             Some(fix) => fix.count = fix.count.map(|n| n + 1),
             None => fixes.push(ProseFix {
+                block_id: None,
                 path: loss.path.clone(),
                 node_type: loss.what.clone(),
                 action,
@@ -211,6 +226,7 @@ fn sanitize_node(
     // Depth bound (defense in depth alongside the parser's): drop the deep tail.
     if depth > prose_schema::MAX_PROSE_DEPTH {
         fixes.push(ProseFix {
+            block_id: None,
             count: None,
             path: path.to_string(),
             node_type: node.node_type.clone(),
@@ -223,6 +239,7 @@ fn sanitize_node(
     // Unknown type → unwrap to children (keep text by wrapping it in a paragraph).
     if !is_known_type(&node.node_type) {
         fixes.push(ProseFix {
+            block_id: None,
             count: None,
             path: path.to_string(),
             node_type: node.node_type.clone(),
@@ -237,6 +254,7 @@ fn sanitize_node(
         match attr(&node, "src").filter(|s| !s.is_empty()) {
             None => {
                 fixes.push(ProseFix {
+                    block_id: None,
                     count: None,
                     path: path.to_string(),
                     node_type: "image".to_string(),
@@ -276,6 +294,7 @@ fn sanitize_node(
     // demote to a paragraph carrying its inline content.
     if node.node_type == "figcaption" {
         fixes.push(ProseFix {
+            block_id: None,
             count: None,
             path: path.to_string(),
             node_type: "figcaption".to_string(),
@@ -298,6 +317,7 @@ fn sanitize_node(
 fn strip_children_if_any(mut node: PmNode, path: &str, fixes: &mut Vec<ProseFix>) -> PmNode {
     if has_node_children(&node) {
         fixes.push(ProseFix {
+            block_id: None,
             count: None,
             path: path.to_string(),
             node_type: node.node_type.clone(),
@@ -394,6 +414,7 @@ fn normalize_gallery(
     }
     if images.is_empty() {
         fixes.push(ProseFix {
+            block_id: None,
             count: None,
             path: path.to_string(),
             node_type: "gallery".to_string(),
@@ -404,6 +425,7 @@ fn normalize_gallery(
     }
     if had_foreign {
         fixes.push(ProseFix {
+            block_id: None,
             count: None,
             path: path.to_string(),
             node_type: "gallery".to_string(),
@@ -463,6 +485,7 @@ fn normalize_figure(
     }
     let Some(image) = image else {
         fixes.push(ProseFix {
+            block_id: None,
             count: None,
             path: path.to_string(),
             node_type: "figure".to_string(),
@@ -479,6 +502,7 @@ fn normalize_figure(
     };
     if had_foreign {
         fixes.push(ProseFix {
+            block_id: None,
             count: None,
             path: path.to_string(),
             node_type: "figure".to_string(),
@@ -519,6 +543,7 @@ fn normalize_table(node: PmNode, path: &str, depth: usize, fixes: &mut Vec<Prose
 
     if rows.is_empty() {
         fixes.push(ProseFix {
+            block_id: None,
             count: None,
             path: path.to_string(),
             node_type: "table".to_string(),
@@ -538,6 +563,7 @@ fn normalize_table(node: PmNode, path: &str, depth: usize, fixes: &mut Vec<Prose
 
     if changed {
         fixes.push(ProseFix {
+            block_id: None,
             count: None,
             path: path.to_string(),
             node_type: "table".to_string(),
@@ -639,6 +665,19 @@ mod tests {
     }
     fn node(p: PmNode) -> PmChild {
         PmChild::Node(p)
+    }
+
+    #[test]
+    fn dsk67_a_refused_link_is_its_own_fix() {
+        let (_, losses) = super::super::prose_parse::html_to_blocks_with_losses(
+            r#"<p><a href="javascript:alert(1)">a</a> <a href="javascript:void(0)">b</a></p>"#,
+        );
+        let fixes = loss_fixes(&losses);
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].action, FixAction::RefusedLink);
+        assert_eq!(fixes[0].node_type, "<a>");
+        assert_eq!(fixes[0].count, Some(2));
+        assert_eq!(serde_json::to_value(fixes[0].action).unwrap(), "refused_link");
     }
 
     #[test]
