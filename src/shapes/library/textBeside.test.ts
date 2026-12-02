@@ -43,6 +43,8 @@ interface Op {
   op: 'fillText' | 'fillRect';
   text?: string;
   colour: string;
+  /** fillText's maxWidth: a canvas squeezes the text to fit it. */
+  maxWidth?: number | undefined;
 }
 
 /** Draw `shape`, recording each text and filled rectangle with its colour. */
@@ -56,7 +58,10 @@ function draw(shape: Shape): Op[] {
         return (text: string) => ({ width: text.length * 6, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 });
       }
       if (prop === 'getLineDash') return () => [];
-      if (prop === 'fillText') return (text: string) => void ops.push({ op: 'fillText', text, colour: String(target['fillStyle']) });
+      if (prop === 'fillText') {
+        return (text: string, _x: number, _y: number, maxWidth?: number) =>
+          void ops.push({ op: 'fillText', text, colour: String(target['fillStyle']), maxWidth });
+      }
       if (prop === 'fillRect') return () => void ops.push({ op: 'fillRect', colour: String(target['fillStyle']) });
       return () => {};
     },
@@ -156,6 +161,26 @@ describe("an action's conditions read against what's behind it", () => {
     });
     draw(resolved);
     expect(looks).toBe(0);
+  });
+});
+
+describe('text beside a shape keeps its natural width', () => {
+  // A canvas squeezes text to fit fillText's maxWidth. Beside a shape there's
+  // no box to fit, so a long note came out with condensed glyphs.
+  const long = 'a fairly long note for this shape';
+  it.each([
+    { name: 'time event', type: 'activity-time-event', props: { timeExpression: long }, extra: {} },
+    { name: 'pin', type: 'activity-pin', props: { pinName: long }, extra: {} },
+    { name: 'decision', type: 'activity-decision', props: { decisionInput: long }, extra: {} },
+    { name: 'fork, horizontal', type: 'activity-fork-join', props: { joinSpec: long }, extra: {} },
+    { name: 'fork, vertical', type: 'activity-fork-join', props: { joinSpec: long }, extra: { width: 10, height: 120 } },
+    { name: 'action', type: 'activity-action', props: { precondition: long, postcondition: long }, extra: {} },
+  ])('$name: drawn without a width limit', ({ type, props, extra }) => {
+    const notes = draw(make(type, { customProperties: props, ...extra })).filter(
+      (o) => o.op === 'fillText' && o.text?.includes(long),
+    );
+    expect(notes.length).toBeGreaterThan(0);
+    for (const note of notes) expect(note.maxWidth).toBeUndefined();
   });
 });
 

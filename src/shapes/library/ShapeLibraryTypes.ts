@@ -73,6 +73,17 @@ export type DynamicAnchorsFunction = (
  * - Path builder for rendering the shape geometry
  * - Anchor definitions for connector attachment
  */
+/** A box in a shape's own coordinates: centre at (0, 0), unrotated. */
+export interface LocalBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+/** The width of `text` set in the CSS `font`. */
+export type TextMeasure = (text: string, font: string) => number;
+
 export interface ShapeDefinition<T extends BaseShape = LibraryShape> {
   /** Shape type identifier (e.g., 'rectangle', 'diamond', 'terminator'). */
   type: string;
@@ -102,6 +113,14 @@ export interface ShapeDefinition<T extends BaseShape = LibraryShape> {
    * but before icons/labels (compartments, member lists, etc.).
    */
   customRender?: (ctx: CanvasRenderingContext2D, shape: T, path: Path2D) => void;
+
+  /**
+   * Text the shape draws outside its box (a time event's expression below it,
+   * a pin's name): the box that holds it, in the shape's own coordinates, or
+   * null when there's none. Exports widen their frame to include it, so a note
+   * on a shape at a diagram's edge isn't cut off.
+   */
+  outsideTextBox?: (shape: T, measure: TextMeasure) => LocalBox | null;
 
   /**
    * The path is only the shape's hit area: the handler doesn't paint it, and

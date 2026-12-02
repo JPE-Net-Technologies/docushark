@@ -68,6 +68,21 @@ function getHitTestContext(): CanvasRenderingContext2D {
 }
 
 /**
+ * The width of text in a CSS font, for the bounds of text drawn outside a
+ * shape. Where there's no canvas (tests), an estimate: 0.6 of the size per
+ * character.
+ */
+function measureOutsideText(text: string, font: string): number {
+  const ctx = getHitTestContext() as CanvasRenderingContext2D | null;
+  if (ctx && typeof ctx.measureText === 'function') {
+    ctx.font = font;
+    return ctx.measureText(text).width;
+  }
+  const size = Number(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? 10);
+  return text.length * size * 0.6;
+}
+
+/**
  * Create a ShapeHandler from a ShapeDefinition.
  *
  * The generated handler provides rendering (fill/stroke/icon/label),
@@ -194,6 +209,24 @@ export function createShapeHandler<T extends Shape>(
         if (ctx.isPointInStroke(path, local.x, local.y)) return true;
       }
       return false;
+    },
+
+    getOutsideTextBounds(shape: T): Box | null {
+      const local = definition.outsideTextBox?.(shape, measureOutsideText);
+      if (!local) return null;
+      // The box's corners in world coordinates (the shape may be rotated), then their bounds.
+      const corners = [
+        new Vec2(local.minX, local.minY),
+        new Vec2(local.maxX, local.minY),
+        new Vec2(local.maxX, local.maxY),
+        new Vec2(local.minX, local.maxY),
+      ].map((p) => localToWorld(p, shape));
+      return new Box(
+        Math.min(...corners.map((p) => p.x)),
+        Math.min(...corners.map((p) => p.y)),
+        Math.max(...corners.map((p) => p.x)),
+        Math.max(...corners.map((p) => p.y)),
+      );
     },
 
     getBounds(shape: T): Box {

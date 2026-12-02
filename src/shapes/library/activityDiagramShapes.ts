@@ -10,7 +10,7 @@
  * - Decision/Merge (reuse diamond from flowchart)
  */
 
-import type { LibraryShapeDefinition, CustomRenderFunction, AnchorDefinition } from './ShapeLibraryTypes';
+import type { LibraryShapeDefinition, CustomRenderFunction, AnchorDefinition, LocalBox, TextMeasure } from './ShapeLibraryTypes';
 import { createStandardAnchors } from './ShapeLibraryTypes';
 import { createStandardProperties } from '../ShapeMetadata';
 import type { PropertyDefinition } from '../ShapeMetadata';
@@ -24,6 +24,57 @@ import { UML_BODY, UML_GLYPH } from './umlLook';
 
 /** A keyword such as «datastore» matches the member text of class shapes (finding F). */
 const STEREOTYPE_FONT_SIZE = 11;
+
+// ============================================================================
+// Notes beside shapes
+// ============================================================================
+
+/**
+ * Text a shape draws beside itself, outside its box: an action's conditions, a
+ * decision's input, a fork's join specification, a time event's expression, a
+ * pin's name. One function per shape places its notes, and both its renderer
+ * and its export bounds (`outsideTextBox`) use it, so they can't drift apart.
+ */
+interface Note {
+  text: string;
+  /** Font size in px; the family is the canvas font. */
+  size: number;
+  x: number;
+  y: number;
+  align: 'left' | 'center';
+  baseline: 'top' | 'middle' | 'bottom';
+}
+
+/**
+ * Draw notes at their natural width. Beside a shape there's no box to fit, and
+ * fillText's maxWidth squeezed a longer note into condensed glyphs.
+ */
+function drawNotes(ctx: CanvasRenderingContext2D, notes: Note[]): void {
+  for (const note of notes) {
+    ctx.font = `${note.size}px ${canvasFont()}`;
+    ctx.textAlign = note.align;
+    ctx.textBaseline = note.baseline;
+    ctx.fillText(note.text, note.x, note.y);
+  }
+}
+
+/** The box the notes take, in the shape's own coordinates; null without notes. */
+function notesBox(notes: Note[], measure: TextMeasure): LocalBox | null {
+  if (notes.length === 0) return null;
+  const boxes = notes.map((note) => {
+    const width = measure(note.text, `${note.size}px ${canvasFont()}`);
+    const height = note.size * 1.25;
+    const minX = note.align === 'center' ? note.x - width / 2 : note.x;
+    const minY = note.baseline === 'top' ? note.y : note.baseline === 'bottom' ? note.y - height : note.y - height / 2;
+    return { minX, minY, maxX: minX + width, maxY: minY + height };
+  });
+  return {
+    minX: Math.min(...boxes.map((b) => b.minX)),
+    minY: Math.min(...boxes.map((b) => b.minY)),
+    maxX: Math.max(...boxes.map((b) => b.maxX)),
+    maxY: Math.max(...boxes.map((b) => b.maxY)),
+  };
+}
 
 // ============================================================================
 // Type Definitions
@@ -157,25 +208,30 @@ const renderAction: CustomRenderFunction = (ctx, shape) => {
     ctx.fillText(labelText, 0, labelY, labelMaxWidth);
   }
 
-  // Draw precondition and postcondition as small annotations
-  const constraintFontSize = Math.min(10, fontSize * 0.7);
-  ctx.font = `${constraintFontSize}px ${canvasFont()}`;
-  // Above and below the action, off its fill: they read on what's behind it.
-  // Asked only when drawn, so the look behind stays lazy.
-  if (precondition || postcondition) ctx.fillStyle = textColorBeside(shape, stroke);
-
-  if (precondition) {
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillText(`«precondition» ${precondition}`, -hw + 8, -hh - constraintFontSize - 4, width - 16);
-  }
-
-  if (postcondition) {
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(`«postcondition» ${postcondition}`, -hw + 8, hh + constraintFontSize + 4, width - 16);
+  // Pre- and postconditions above and below the action, off its fill: they
+  // read on what's behind it, and ask for that only when drawn (lazy look).
+  const notes = actionNotes(shape);
+  if (notes.length > 0) {
+    ctx.fillStyle = textColorBeside(shape, stroke);
+    drawNotes(ctx, notes);
   }
 };
+
+/** An action's «precondition» above it and «postcondition» below it. */
+function actionNotes(shape: LibraryShape): Note[] {
+  const props = shape.customProperties as ActionProperties | undefined;
+  const size = Math.min(10, (shape.labelFontSize || 14) * 0.7);
+  const hw = shape.width / 2;
+  const hh = shape.height / 2;
+  const notes: Note[] = [];
+  if (props?.precondition) {
+    notes.push({ text: `«precondition» ${props.precondition}`, size, x: -hw + 8, y: -hh - size - 4, align: 'left', baseline: 'top' });
+  }
+  if (props?.postcondition) {
+    notes.push({ text: `«postcondition» ${props.postcondition}`, size, x: -hw + 8, y: hh + size + 4, align: 'left', baseline: 'bottom' });
+  }
+  return notes;
+}
 
 /**
  * Action shape properties with call behavior/operation support.
@@ -275,6 +331,7 @@ export const activityActionShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderAction,
+  outsideTextBox: (shape, measure) => notesBox(actionNotes(shape), measure),
   textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
@@ -454,31 +511,26 @@ const renderForkJoinBar: CustomRenderFunction = (ctx, shape) => {
   const hw = width / 2;
   const hh = height / 2;
 
-  // Get custom properties
-  const customProps = shape.customProperties as ForkJoinProperties | undefined;
-  const joinSpec = customProps?.joinSpec || '';
-
   ctx.fillStyle = stroke || '#000000';
   ctx.fillRect(-hw, -hh, width, height);
 
-  // Draw join specification if present
-  if (joinSpec) {
-    const isHorizontal = width > height;
-    const fontSize = 10;
+  // The join specification, below a horizontal bar or right of a vertical one.
+  const notes = forkJoinNotes(shape);
+  if (notes.length > 0) {
     ctx.fillStyle = textColorBeside(shape, '#000000');
-    ctx.font = `${fontSize}px ${canvasFont()}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = isHorizontal ? 'top' : 'middle';
-
-    // Position text below horizontal bar or to the right of vertical bar
-    if (isHorizontal) {
-      ctx.fillText(`{joinSpec = ${joinSpec}}`, 0, hh + 4, width);
-    } else {
-      ctx.textAlign = 'left';
-      ctx.fillText(`{joinSpec = ${joinSpec}}`, hw + 4, 0, 100);
-    }
+    drawNotes(ctx, notes);
   }
 };
+
+/** A fork's `{joinSpec = …}`: below a horizontal bar, to the right of a vertical one. */
+function forkJoinNotes(shape: LibraryShape): Note[] {
+  const joinSpec = (shape.customProperties as ForkJoinProperties | undefined)?.joinSpec || '';
+  if (!joinSpec) return [];
+  const text = `{joinSpec = ${joinSpec}}`;
+  return shape.width > shape.height
+    ? [{ text, size: 10, x: 0, y: shape.height / 2 + 4, align: 'center', baseline: 'top' }]
+    : [{ text, size: 10, x: shape.width / 2 + 4, y: 0, align: 'left', baseline: 'middle' }];
+}
 
 /**
  * Dynamic anchors for fork/join bar - multiple anchors along the bar.
@@ -573,6 +625,7 @@ export const activityForkJoinShape: LibraryShapeDefinition = {
   anchors: createStandardAnchors(),
   dynamicAnchors: createForkJoinAnchors,
   customRender: renderForkJoinBar,
+  outsideTextBox: (shape, measure) => notesBox(forkJoinNotes(shape), measure),
   hitTestMode: 'bounds',
 };
 
@@ -1276,10 +1329,6 @@ const renderDecisionNode: CustomRenderFunction = (ctx, shape) => {
   const hw = width / 2;
   const hh = height / 2;
 
-  // Get custom properties
-  const customProps = shape.customProperties as DecisionProperties | undefined;
-  const decisionInput = customProps?.decisionInput || '';
-
   // Draw diamond
   ctx.beginPath();
   ctx.moveTo(0, -hh);
@@ -1296,16 +1345,20 @@ const renderDecisionNode: CustomRenderFunction = (ctx, shape) => {
   ctx.lineWidth = shape.strokeWidth || 1;
   ctx.stroke();
 
-  // Draw decision input if present (as small label above)
-  if (decisionInput) {
-    const fontSize = 10;
+  // The decision input, above the diamond.
+  const notes = decisionNotes(shape);
+  if (notes.length > 0) {
     ctx.fillStyle = textColorBeside(shape, stroke);
-    ctx.font = `${fontSize}px ${canvasFont()}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(`«decisionInput» ${decisionInput}`, 0, -hh - 4, width + 20);
+    drawNotes(ctx, notes);
   }
 };
+
+/** A decision's «decisionInput», above the diamond. */
+function decisionNotes(shape: LibraryShape): Note[] {
+  const input = (shape.customProperties as DecisionProperties | undefined)?.decisionInput || '';
+  if (!input) return [];
+  return [{ text: `«decisionInput» ${input}`, size: 10, x: 0, y: -shape.height / 2 - 4, align: 'center', baseline: 'bottom' }];
+}
 
 /**
  * Decision node properties.
@@ -1360,6 +1413,7 @@ export const activityDecisionShape: LibraryShapeDefinition = {
     { position: 'right', x: (w) => w / 2, y: () => 0 },
   ],
   customRender: renderDecisionNode,
+  outsideTextBox: (shape, measure) => notesBox(decisionNotes(shape), measure),
   hitTestMode: 'path',
 };
 
@@ -1493,10 +1547,6 @@ const renderTimeEvent: CustomRenderFunction = (ctx, shape) => {
   const hw = width / 2;
   const hh = height / 2;
 
-  // Get custom properties
-  const customProps = shape.customProperties as TimeEventProperties | undefined;
-  const timeExpression = customProps?.timeExpression || '';
-
   // Draw hourglass shape
   ctx.beginPath();
   ctx.moveTo(-hw, -hh);
@@ -1515,16 +1565,20 @@ const renderTimeEvent: CustomRenderFunction = (ctx, shape) => {
   ctx.lineWidth = shape.strokeWidth || 1;
   ctx.stroke();
 
-  // Draw time expression below if present
-  if (timeExpression) {
-    const fontSize = 10;
+  // The time expression, below the hourglass.
+  const notes = timeEventNotes(shape);
+  if (notes.length > 0) {
     ctx.fillStyle = textColorBeside(shape, stroke);
-    ctx.font = `${fontSize}px ${canvasFont()}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.fillText(timeExpression, 0, hh + 4, width + 20);
+    drawNotes(ctx, notes);
   }
 };
+
+/** A time event's expression, below the hourglass. */
+function timeEventNotes(shape: LibraryShape): Note[] {
+  const expression = (shape.customProperties as TimeEventProperties | undefined)?.timeExpression || '';
+  if (!expression) return [];
+  return [{ text: expression, size: 10, x: 0, y: shape.height / 2 + 4, align: 'center', baseline: 'top' }];
+}
 
 /**
  * Time event properties.
@@ -1578,6 +1632,7 @@ export const activityTimeEventShape: LibraryShapeDefinition = {
     { position: 'bottom', x: () => 0, y: (_, h) => h / 2 },
   ],
   customRender: renderTimeEvent,
+  outsideTextBox: (shape, measure) => notesBox(timeEventNotes(shape), measure),
   hitTestMode: 'path',
 };
 
@@ -1950,8 +2005,6 @@ const renderPin: CustomRenderFunction = (ctx, shape) => {
   // Get custom properties
   const customProps = shape.customProperties as PinProperties | undefined;
   const pinType = customProps?.pinType || 'input';
-  const pinName = customProps?.pinName || '';
-  const dataType = customProps?.dataType || '';
 
   // Draw small square
   ctx.fillStyle = fill || '#ffffff';
@@ -1981,18 +2034,23 @@ const renderPin: CustomRenderFunction = (ctx, shape) => {
     ctx.fill();
   }
 
-  // Draw pin name and type below if present
-  if (pinName || dataType) {
-    const fontSize = 9;
+  // The pin's name and type, below it.
+  const notes = pinNotes(shape);
+  if (notes.length > 0) {
     ctx.fillStyle = textColorBeside(shape, stroke);
-    ctx.font = `${fontSize}px ${canvasFont()}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    // Format as "name : Type" if both present, otherwise just the one that exists
-    const labelText = pinName && dataType ? `${pinName} : ${dataType}` : (pinName || dataType);
-    ctx.fillText(labelText, 0, hh + 2, 80);
+    drawNotes(ctx, notes);
   }
 };
+
+/** A pin's "name : Type" (or whichever it has), below it. */
+function pinNotes(shape: LibraryShape): Note[] {
+  const props = shape.customProperties as PinProperties | undefined;
+  const pinName = props?.pinName || '';
+  const dataType = props?.dataType || '';
+  if (!pinName && !dataType) return [];
+  const text = pinName && dataType ? `${pinName} : ${dataType}` : pinName || dataType;
+  return [{ text, size: 9, x: 0, y: shape.height / 2 + 2, align: 'center', baseline: 'top' }];
+}
 
 /**
  * Pin properties.
@@ -2056,6 +2114,7 @@ export const activityPinShape: LibraryShapeDefinition = {
     { position: 'right', x: (w) => w / 2, y: () => 0 },
   ],
   customRender: renderPin,
+  outsideTextBox: (shape, measure) => notesBox(pinNotes(shape), measure),
   hitTestMode: 'path',
 };
 
