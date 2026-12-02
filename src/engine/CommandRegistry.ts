@@ -14,6 +14,7 @@ import {
   AlignEndVertical,
   AlignHorizontalJustifyCenter,
   Orbit,
+  LayoutDashboard,
   AlignHorizontalSpaceAround,
   AlignStartHorizontal,
   AlignStartVertical,
@@ -87,6 +88,8 @@ import {
   canAutoLayoutSelection,
   radialLayoutSelection,
   canRadialLayoutSelection,
+  autoLayoutCanvas,
+  canAutoLayoutCanvas,
 } from './selectionLayout';
 import type { ShortcutCategory } from './KeyboardShortcuts';
 import { zoomTo100, zoomToFit } from './canvasZoom';
@@ -471,6 +474,23 @@ function buildCommands(): Command[] {
       category: 'Editing',
       execute: () => radialLayoutSelection(),
       canExecute: canRadialLayoutSelection,
+    },
+    // The whole page (DSK-298): also on the empty canvas's right-click menu.
+    {
+      id: 'arrange.autoLayoutCanvasTB', icon: LayoutDashboard,
+      label: 'Auto-layout canvas (top to bottom)',
+      category: 'Editing',
+      surfaces: ['palette', 'canvasMenu'],
+      execute: () => autoLayoutCanvas('TB'),
+      canExecute: canAutoLayoutCanvas,
+    },
+    {
+      id: 'arrange.autoLayoutCanvasLR', icon: LayoutDashboard,
+      label: 'Auto-layout canvas (left to right)',
+      category: 'Editing',
+      surfaces: ['palette', 'canvasMenu'],
+      execute: () => autoLayoutCanvas('LR'),
+      canExecute: canAutoLayoutCanvas,
     },
 
     // --- View ---

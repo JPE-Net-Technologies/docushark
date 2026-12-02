@@ -747,6 +747,7 @@ const fragmentProperties: PropertyDefinition[] = [
  */
 export const seqFragmentShape: LibraryShapeDefinition = {
   type: 'seq-fragment',
+  frame: true,
   metadata: {
     type: 'seq-fragment',
     name: 'Fragment',

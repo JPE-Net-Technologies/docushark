@@ -70,6 +70,12 @@ export interface ShapeHandler<T extends Shape = Shape> {
   getOutsideTextBounds?(shape: T): Box | null;
 
   /**
+   * True for a shape that holds others (a swimlane, a package): the canvas
+   * auto-layout leaves it, and what's drawn on it, where they are.
+   */
+  isFrame?(shape: T): boolean;
+
+  /**
    * Get the resize/rotate handles for the shape.
    * Returns handle positions in world coordinates.
    *

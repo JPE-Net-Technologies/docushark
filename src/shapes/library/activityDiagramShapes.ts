@@ -1285,6 +1285,7 @@ function createSwimlaneCustomHandles(shape: LibraryShape): Handle[] {
 export const activitySwimlaneShape: LibraryShapeDefinition = {
   ...UML_BODY,
   type: 'activity-swimlane',
+  frame: true,
   metadata: {
     type: 'activity-swimlane',
     name: 'Swimlane',
@@ -2222,6 +2223,7 @@ const expansionRegionProperties: PropertyDefinition[] = [
  */
 export const activityExpansionRegionShape: LibraryShapeDefinition = {
   type: 'activity-expansion',
+  frame: true,
   metadata: {
     type: 'activity-expansion',
     name: 'Expansion Region',
@@ -2303,6 +2305,7 @@ const renderInterruptibleRegion: CustomRenderFunction = (ctx, shape) => {
  */
 export const activityInterruptibleRegionShape: LibraryShapeDefinition = {
   type: 'activity-interruptible',
+  frame: true,
   metadata: {
     type: 'activity-interruptible',
     name: 'Interruptible Region',

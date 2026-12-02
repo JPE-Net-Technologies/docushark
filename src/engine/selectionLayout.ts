@@ -12,6 +12,8 @@
  * - `radialLayoutSelection` arranges shapes on rings around a root (DSK-298):
  *   one selected shape is the root, with its whole connected group around it;
  *   with several selected, they go around the most-connected one.
+ * - `autoLayoutCanvas` tidies every connected group on the page and keeps the
+ *   groups apart (DSK-298); one history entry. Page-wide, like the next one.
  * - `rebuildConnectorRoutes` re-seats every connector on the page; one history
  *   entry, the same pattern. (Page-wide rather than selection-scoped, but the
  *   same kind of layout command.)
@@ -88,6 +90,25 @@ export function radialLayoutSelection(): void {
   pushHistory('Radial layout');
   const { ids, root } = target;
   useDocumentStore.getState().radialLayoutShapes(ids, root !== undefined ? { root } : {});
+}
+
+/** True when the page has connected shapes for the canvas auto-layout to tidy. */
+export function canAutoLayoutCanvas(): boolean {
+  const shapes = useDocumentStore.getState().shapes;
+  return Object.values(shapes).some(
+    (s) => isConnector(s) && !!s.startShapeId && !!s.endShapeId && s.startShapeId !== s.endShapeId,
+  );
+}
+
+/**
+ * Tidy every connected group on the page in `direction` and keep the groups
+ * apart (DSK-298): lone shapes, frames and what's on them, groups and locked
+ * shapes stay where they are. One undo step.
+ */
+export function autoLayoutCanvas(direction: GraphDirection = 'TB'): void {
+  if (!canAutoLayoutCanvas()) return;
+  pushHistory('Auto-layout canvas');
+  useDocumentStore.getState().layoutCanvasShapes({ direction });
 }
 
 /**
