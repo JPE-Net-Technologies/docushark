@@ -12,6 +12,7 @@ import { Vec2 } from '../../math/Vec2';
 import { shapeRegistry } from '../ShapeRegistry';
 import { createLibraryShapeHandler } from './LibraryShapeHandler';
 import { activityDiagramShapes } from './activityDiagramShapes';
+import { sequenceDiagramShapes } from './sequenceDiagramShapes';
 import {
   automaticLabelBehind,
   markAutomaticLabel,
@@ -126,6 +127,38 @@ describe("text beside a shape reads against what's behind it (finding G)", () =>
   });
 });
 
+describe("an action's conditions read against what's behind it", () => {
+  // «precondition» above the action and «postcondition» below it, off its fill.
+  const conditions = { precondition: 'paid', postcondition: 'shipped' };
+
+  it('white on the dark canvas for an Automatic label colour; the name stays on its fill', () => {
+    const ops = drawOn(DARK, make('activity-action', { label: 'Ship', fill: '#4a90d9', labelColor: 'auto', customProperties: conditions }));
+    expect(colourOf(ops, '«precondition»')).toBe('#ffffff');
+    expect(colourOf(ops, '«postcondition»')).toBe('#ffffff');
+    expect(colourOf(ops, 'Ship')).toBe('#000000');
+  });
+
+  it('with no label colour, the outline as before; a label colour of its own is kept', () => {
+    const none = drawOn(DARK, make('activity-action', { label: 'Ship', fill: '#4a90d9', customProperties: conditions }));
+    expect(colourOf(none, '«precondition»')).toBe('#2c5282');
+    expect(colourOf(none, '«postcondition»')).toBe('#2c5282');
+    expect(colourOf(none, 'Ship')).toBe('#000000');
+    const own = drawOn(DARK, make('activity-action', { label: 'Ship', fill: '#4a90d9', labelColor: '#ff6600', customProperties: conditions }));
+    expect(colourOf(own, '«postcondition»')).toBe('#ff6600');
+  });
+
+  it("without conditions, doesn't look behind the shape", () => {
+    let looks = 0;
+    const resolved = { ...make('activity-action', { label: 'Ship' }), labelColor: '#000000' };
+    markAutomaticLabel(resolved, () => {
+      looks++;
+      return '#ffffff';
+    });
+    draw(resolved);
+    expect(looks).toBe(0);
+  });
+});
+
 describe("a swimlane's text reads on the band it sits on", () => {
   const swimlane = (overrides: Record<string, unknown> = {}) => drawOn(DARK, make('activity-swimlane', overrides));
 
@@ -151,6 +184,33 @@ describe("a swimlane's text reads on the band it sits on", () => {
     expect(ops.slice(at + 1).some((o) => o.op === 'fillRect')).toBe(false);
     // On the grey header row; on the first lane (dark here) when the header is a column.
     expect(ops[at]!.colour).toBe(orientation === 'horizontal' ? '#000000' : '#ffffff');
+  });
+});
+
+describe("a sequence fragment's operator reads on its tab", () => {
+  it('an Automatic text colour contrasts with the tab, not with what is behind the open frame', () => {
+    const fragment = sequenceDiagramShapes.find((d) => d.type === 'seq-fragment')!;
+    const handler = createLibraryShapeHandler(fragment);
+    const shape = { ...handler.create(new Vec2(0, 0), 'f'), fill: null, labelColor: '#ffffff' } as LibraryShape;
+    // Resolved on the dark canvas: the colour behind the frame is white, the tab is light grey.
+    markAutomaticLabel(shape, () => '#ffffff');
+    const ops: string[] = [];
+    const state: Record<string, unknown> = {};
+    const ctx = new Proxy(state, {
+      get(target, prop: string) {
+        if (prop in target) return target[prop];
+        if (prop === 'measureText') return (text: string) => ({ width: text.length * 6 });
+        if (prop === 'getLineDash') return () => [];
+        if (prop === 'fillText') return (text: string) => void ops.push(`${text}=${String(target['fillStyle'])}`);
+        return () => {};
+      },
+      set(target, prop: string, value) {
+        target[prop] = value;
+        return true;
+      },
+    }) as unknown as CanvasRenderingContext2D;
+    handler.render(ctx, shape);
+    expect(ops.find((o) => /^[A-Z]+=/.test(o))).toMatch(/=#000000$/);
   });
 });
 

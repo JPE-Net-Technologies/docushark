@@ -156,6 +156,9 @@ const renderAction: CustomRenderFunction = (ctx, shape) => {
   // Draw precondition and postcondition as small annotations
   const constraintFontSize = Math.min(10, fontSize * 0.7);
   ctx.font = `${constraintFontSize}px ${canvasFont()}`;
+  // Above and below the action, off its fill: they read on what's behind it.
+  // Asked only when drawn, so the look behind stays lazy.
+  if (precondition || postcondition) ctx.fillStyle = textColorBeside(shape, stroke);
 
   if (precondition) {
     ctx.textAlign = 'left';
