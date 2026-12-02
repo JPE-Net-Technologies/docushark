@@ -162,7 +162,7 @@ It also has {{ data.iconCount }} icons: official cloud-provider service icons an
 
 ## Software diagrams {#uml-and-erd}
 
-The UML and ERD libraries cover the notations engineers use. Each answers a different question about a system.
+The UML and ERD libraries cover the notations engineers use. Each answers a different question about a system. New UML and ERD shapes start light, a near-white body with a slate outline as UML tools draw them, where flowchart shapes are blue; markers and frames (the activity's **Initial** and **Final** dots, a **System Boundary**) have no fill and an outline that reads on either theme.
 
 - **Class diagrams** (*what are the pieces?*): **Class** boxes with name, attribute and method compartments you edit in place, plus **Interface**, **Abstract Class**, **Enumeration**, **Package** and **Note**. Connect them and set the connector's UML relationship.
 - **Use case diagrams** (*who does what?*): an **Actor** for each user or outside system, a **Use Case** for each goal, a **System Boundary** around what's in scope, and **Include** and **Extend** between use cases.

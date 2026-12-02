@@ -12,6 +12,7 @@ import { Vec2 } from '../../math/Vec2';
 import { createShapeHandler } from './LibraryShapeHandler';
 import { sequenceDiagramShapes } from './sequenceDiagramShapes';
 import { activityDiagramShapes } from './activityDiagramShapes';
+import { UML_BODY } from './umlLook';
 import type { LibraryShape } from '../Shape';
 import type { LibraryShapeDefinition } from './ShapeLibraryTypes';
 
@@ -83,13 +84,12 @@ describe('a new frame starts open, and glyphs and frames with an Automatic outli
     expect(shape.stroke).toBe('auto');
   });
 
-  it('other shapes keep the library fill and outline', () => {
-    for (const type of [...GLYPHS, 'activity-fork-join']) {
-      const shape = createShapeHandler(definition(type)).create(new Vec2(0, 0), 'x') as LibraryShape;
-      expect(shape.fill).toBe('#4a90d9');
-    }
-    const bar = createShapeHandler(definition('activity-fork-join')).create(new Vec2(0, 0), 'x') as LibraryShape;
-    expect(bar.stroke).toBe('#2c5282');
+  it('glyph fills follow the UML look (umlLook.test.ts): the actor box is light, the others have none', () => {
+    const create = (type: string) => createShapeHandler(definition(type)).create(new Vec2(0, 0), 'x') as LibraryShape;
+    expect(create('seq-actor').fill).toBe(UML_BODY.defaultFill);
+    for (const type of ['seq-destruction', 'seq-coregion', 'activity-fork-join']) expect(create(type).fill).toBeNull();
+    // The fork/join bar is painted in its outline: Automatic, so it reads on either theme.
+    expect(create('activity-fork-join').stroke).toBe('auto');
   });
 
   it("an unfilled fragment's operator text contrasts with its light tab, whatever the outline resolved to", () => {
