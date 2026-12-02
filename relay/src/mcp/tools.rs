@@ -1820,8 +1820,11 @@ fn shape_to_dsl_on_page(page: &serde_json::Map<String, Value>, shape: &Value) ->
     if let Some(seat) = connector_geometry::seat_for_read(page, id, shape) {
         dsl["x"] = json!(round2(seat.start.x));
         dsl["y"] = json!(round2(seat.start.y));
-        dsl["x2"] = json!(round2(seat.end.x));
-        dsl["y2"] = json!(round2(seat.end.y));
+        // An end the read didn't place, and that has no stored point, stays out.
+        if seat.end_placed || shape.get("x2").is_some() {
+            dsl["x2"] = json!(round2(seat.end.x));
+            dsl["y2"] = json!(round2(seat.end.y));
+        }
         if let Some(points) = seat.waypoints {
             let points: Vec<Value> =
                 points.iter().map(|p| json!({"x": round2(p.x), "y": round2(p.y)})).collect();

@@ -45,6 +45,9 @@ pub struct Seat {
     pub end: Pos,
     /// The orthogonal route between the ends, when one was computed.
     pub waypoints: Option<Vec<Pos>>,
+    /// Whether `end` was placed on a shape rather than taken from the stored
+    /// point (which may be missing, and then reads as 0,0).
+    pub end_placed: bool,
 }
 
 /// A shape's centre, size and turn, as stored.
@@ -190,13 +193,20 @@ fn exact_anchors(shape: &Value) -> bool {
 /// end at its anchor, any other end at its stored point. With `exact_only`,
 /// only shapes with [`exact_anchors`] place an end. `None` when neither end is
 /// placed from a shape, so the stored geometry is all there is.
-fn ends(page: &Map<String, Value>, connector: &Value, exact_only: bool) -> Option<(Pos, Pos)> {
+fn ends(page: &Map<String, Value>, connector: &Value, exact_only: bool) -> Option<(Pos, Pos, bool)> {
     let place = |id_key: &str, anchor_key: &str| -> Option<Pos> {
         let shape = page.get(str_field(connector, id_key)?)?;
         if exact_only && !exact_anchors(shape) {
             return None;
         }
-        anchor_point(shape, str_field(connector, anchor_key).unwrap_or("center"))
+        // A write names "center" by default. A stored connector with no anchor
+        // keeps its stored point, as in the editor, which finds no such anchor.
+        let anchor = match str_field(connector, anchor_key) {
+            Some(a) => a,
+            None if exact_only => return None,
+            None => "center",
+        };
+        anchor_point(shape, anchor)
     };
     let start = place("startShapeId", "startAnchor");
     let end = place("endShapeId", "endAnchor");
@@ -206,6 +216,7 @@ fn ends(page: &Map<String, Value>, connector: &Value, exact_only: bool) -> Optio
     Some((
         start.unwrap_or_else(|| stored_point(connector, "x", "y")),
         end.unwrap_or_else(|| stored_point(connector, "x2", "y2")),
+        end.is_some(),
     ))
 }
 
@@ -248,10 +259,10 @@ fn is_orthogonal(connector: &Value) -> bool {
 /// waypoints, the editor's route. `page` holds every shape the connector can
 /// meet, including any written with it. `None` when it joins no shape.
 pub fn seat_for_write(page: &Map<String, Value>, id: &str, connector: &Value) -> Option<Seat> {
-    let (start, end) = ends(page, connector, false)?;
+    let (start, end, end_placed) = ends(page, connector, false)?;
     let waypoints = (is_orthogonal(connector) && connector.get("waypoints").is_none())
         .then(|| route(page, id, connector, start, end));
-    Some(Seat { start, end, waypoints })
+    Some(Seat { start, end, waypoints, end_placed })
 }
 
 /// What a read reports for a stored connector: its ends where the editor
@@ -260,7 +271,7 @@ pub fn seat_for_write(page: &Map<String, Value>, id: &str, connector: &Value) ->
 /// shape with [`exact_anchors`] is placed; any other keeps what the editor
 /// stored. `None` when nothing differs from what is stored.
 pub fn seat_for_read(page: &Map<String, Value>, id: &str, connector: &Value) -> Option<Seat> {
-    let (start, end) = ends(page, connector, true)?;
+    let (start, end, end_placed) = ends(page, connector, true)?;
     let moved = |p: Pos, kx: &str, ky: &str| match (num(connector, kx), num(connector, ky)) {
         (Some(x), Some(y)) => (p.x - x).abs() > SAME_POINT || (p.y - y).abs() > SAME_POINT,
         _ => true,
@@ -271,7 +282,7 @@ pub fn seat_for_read(page: &Map<String, Value>, id: &str, connector: &Value) -> 
         return None;
     }
     let waypoints = is_orthogonal(connector).then(|| route(page, id, connector, start, end));
-    Some(Seat { start, end, waypoints })
+    Some(Seat { start, end, waypoints, end_placed })
 }
 
 /// Write `seat` into a stored connector's fields.
@@ -448,6 +459,14 @@ mod tests {
         let drawn = json!({"id": "c", "type": "connector", "startShapeId": "actor", "endShapeId": "b",
             "startAnchor": "right", "endAnchor": "left", "x": 20, "y": -12, "x2": 250, "y2": 0});
         assert_eq!(seat_for_read(&p, "c", &drawn), None, "the stored ends stand");
+        let no_anchor = json!({"id": "d", "type": "connector", "startShapeId": "b", "x": 7, "y": 8});
+        assert_eq!(seat_for_read(&p, "d", &no_anchor), None, "an end with no anchor keeps its stored point");
+        // From a rectangle to the actor, written before ends were stored: the
+        // start is placed, the end is neither placed nor stored.
+        let legacy = json!({"id": "e", "type": "connector", "startShapeId": "b", "endShapeId": "actor",
+            "startAnchor": "left", "endAnchor": "right", "x": 0, "y": 0});
+        let read = seat_for_read(&p, "e", &legacy).unwrap();
+        assert_eq!((read.start, read.end_placed), (Pos { x: 250.0, y: 0.0 }, false));
         let seat = seat_for_write(&p, "c", &drawn).unwrap();
         assert_eq!(seat.start, Pos { x: 20.0, y: 0.0 }, "a write seats it at the box's anchor");
     }

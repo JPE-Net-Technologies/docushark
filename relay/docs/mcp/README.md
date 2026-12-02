@@ -376,7 +376,9 @@ are `ERR_ACCESS_DENIED`, `ERR_VIEW_FORBIDDEN`, `ERR_EDIT_FORBIDDEN` and
   and leaves an end at a shape's own anchor (a class attribute's, say) where it
   was stored; the editor places both exactly when it opens the page. Moving a
   shape through MCP doesn't re-store its connectors' routes, but reads give the
-  route the editor draws.
+  route the editor draws for connectors between rectangles, ellipses and files
+  (on other shapes, a read keeps the ends the editor stored). Such a connector
+  is routed again on every read until the page is next saved from the editor.
   Connectors route around nodes, not around each other — heavily parallel
   edges can still overlap. Node caps: 500 nodes / 1000 edges per call.
 - **Tool results.** Every result is returned twice: as `structuredContent` and as a
