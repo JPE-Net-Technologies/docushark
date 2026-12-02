@@ -3447,7 +3447,9 @@ fn set_prose(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
                 parsed.anchor_until.as_deref(),
             )
         });
-        write_prose_block_live_or_json(ctx, &parsed.doc_id, &parsed.page_id, target, until, &html)?
+        let ids = write_prose_block_live_or_json(ctx, &parsed.doc_id, &parsed.page_id, target, until, &html)?;
+        // DSK-67: name each fix's block by the id the write left on it.
+        crate::sync::name_fix_blocks(&mut fixes, &html, &ids);
     } else {
         // JP-238: whole-page replace — live to the Y.Doc fragment when resident
         // (connected editors see it immediately), else JSON. Ids are filled
@@ -3533,14 +3535,16 @@ fn insert_block(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
     let fields = resolve_field_values(ctx, &parsed.doc_id);
     let html = content_to_html(&parsed.content, parsed.format.as_deref(), &fields)?;
     // JP-328: same structural gate as set_prose, so the author sees what healed.
-    let fixes = crate::sync::validate_prose_html(&html);
+    let mut fixes = crate::sync::validate_prose_html(&html);
     let side = match parsed.side.as_deref() {
         None | Some("after") => crate::sync::InsertSide::After,
         Some("before") => crate::sync::InsertSide::Before,
         Some(other) => return Err(format!("ERR_INVALID_ARGS: Invalid side {other:?}: expected \"before\" or \"after\"")),
     };
     let target = target_spec(&parsed.id, &parsed.anchor, "anchor")?;
-    write_insert_block_live_or_json(ctx, &parsed.doc_id, &parsed.page_id, target, side, &html)?;
+    let ids = write_insert_block_live_or_json(ctx, &parsed.doc_id, &parsed.page_id, target, side, &html)?;
+    // DSK-67: name each fix's block by the id the insert gave it.
+    crate::sync::name_fix_blocks(&mut fixes, &html, &ids);
 
     let mut result = json!({"pageId": parsed.page_id, "ok": true});
     if !fixes.is_empty() {
@@ -5085,24 +5089,27 @@ fn write_prose_block_live_or_json(
     target: crate::sync::TargetSpec<'_>,
     until: Option<crate::sync::TargetSpec<'_>>,
     html: &str,
-) -> Result<(), String> {
+) -> Result<Vec<Option<String>>, String> {
     if let Some(handle) = resident_handle(ctx, doc_id) {
         let mut mint = mint_block_id;
-        let framed = handle.replace_prose_block(page_id, target, until, html, Some(&mut mint))?;
+        let (framed, ids) = handle.replace_prose_block_with_ids(page_id, target, until, html, Some(&mut mint))?;
         ctx.broadcast_update(doc_id, framed);
-        Ok(())
+        Ok(ids)
     } else {
+        // DSK-67: the ids of the attempt that landed (a retry re-runs the write).
+        let mut written = Vec::new();
         mutate_with_retry(ctx, doc_id, |doc| {
             let now = now_ms();
             let current = read_prose_content(doc, page_id)?;
             let mut mint = mint_block_id;
-            let new_html = crate::sync::replace_block_in_html(
+            let (new_html, ids) = crate::sync::replace_block_in_html_with_ids(
                 &current,
                 target,
                 until,
                 html,
                 Some(&mut mint),
             )?;
+            written = ids;
             let rtp = rich_text_pages_mut(doc)?;
             let page = rtp
                 .get_mut("pages")
@@ -5115,7 +5122,7 @@ fn write_prose_block_live_or_json(
             stamp_doc_modified(doc, now);
             Ok(())
         })
-        .map(|_| ())
+        .map(|_| written)
     }
 }
 
@@ -5130,19 +5137,22 @@ fn write_insert_block_live_or_json(
     target: crate::sync::TargetSpec<'_>,
     side: crate::sync::InsertSide,
     html: &str,
-) -> Result<(), String> {
+) -> Result<Vec<Option<String>>, String> {
     if let Some(handle) = resident_handle(ctx, doc_id) {
         let mut mint = mint_block_id;
-        let framed = handle.insert_prose_block(page_id, target, side, html, Some(&mut mint))?;
+        let (framed, ids) = handle.insert_prose_block_with_ids(page_id, target, side, html, Some(&mut mint))?;
         ctx.broadcast_update(doc_id, framed);
-        Ok(())
+        Ok(ids)
     } else {
+        // DSK-67: the ids of the attempt that landed (a retry re-runs the write).
+        let mut written = Vec::new();
         mutate_with_retry(ctx, doc_id, |doc| {
             let now = now_ms();
             let current = read_prose_content(doc, page_id)?;
             let mut mint = mint_block_id;
-            let new_html =
-                crate::sync::insert_block_in_html(&current, target, side, html, Some(&mut mint))?;
+            let (new_html, ids) =
+                crate::sync::insert_block_in_html_with_ids(&current, target, side, html, Some(&mut mint))?;
+            written = ids;
             let rtp = rich_text_pages_mut(doc)?;
             let page = rtp
                 .get_mut("pages")
@@ -5155,7 +5165,7 @@ fn write_insert_block_live_or_json(
             stamp_doc_modified(doc, now);
             Ok(())
         })
-        .map(|_| ())
+        .map(|_| written)
     }
 }
 
@@ -9279,6 +9289,73 @@ mod tests {
         let link = fixes.iter().find(|x| x["action"] == "refused_link").expect("the refused link");
         assert_eq!(link["path"], "2/bulletList");
         assert!(link.get("blockId").is_none(), "{link}");
+    }
+
+    /// The first block id in a stored page, and the page's content.
+    fn first_block_id(f: &Fixture, page_id: &str) -> (String, String) {
+        let read = dispatch(&f.ctx(true), "docushark_get_prose", &json!({"docId": "doc1", "pageId": page_id}))
+            .unwrap()
+            .result;
+        let stored = read["page"]["content"].as_str().unwrap().to_string();
+        let id = stored.split(r#"id=""#).nth(1).and_then(|rest| rest.split('"').next()).expect("a block id").to_string();
+        (id, stored)
+    }
+
+    #[test]
+    fn dsk67_an_anchored_write_names_each_fix_by_the_block_it_wrote() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let page_id = seed_prose(&f, "first\n\nsecond");
+        let (id, _) = first_block_id(&f, &page_id);
+        // A replacement with no id of its own inherits the replaced block's.
+        let out = dispatch(
+            &f.ctx(true),
+            "docushark_set_prose",
+            &json!({"docId": "doc1", "pageId": page_id, "id": id, "content": "<p>Press <kbd>K</kbd></p>", "format": "html"}),
+        )
+        .unwrap();
+        let fixes = out.result["fixes"].as_array().expect("fixes present");
+        assert_eq!(fixes[0]["nodeType"], "<kbd>");
+        assert_eq!(fixes[0]["blockId"], json!(id), "{fixes:?}");
+    }
+
+    #[test]
+    fn dsk67_an_anchored_write_to_an_open_document_names_each_fix_too() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let page_id = seed_prose(&f, "first\n\nsecond");
+        let (id, _) = first_block_id(&f, &page_id);
+        // Resident: the write goes to the live fragment.
+        let handle = f.make_resident("doc1");
+        assert!(handle.prose_html(&page_id).is_some_and(|h| h.contains(&id)), "the live fragment holds the page");
+        let out = dispatch(
+            &f.ctx(true),
+            "docushark_set_prose",
+            &json!({"docId": "doc1", "pageId": page_id, "id": id, "content": "<p>Press <kbd>K</kbd></p>", "format": "html"}),
+        )
+        .unwrap();
+        let fixes = out.result["fixes"].as_array().expect("fixes present");
+        assert_eq!(fixes[0]["blockId"], json!(id), "{fixes:?}");
+        assert!(handle.prose_html(&page_id).unwrap().contains("Press K"));
+    }
+
+    #[test]
+    fn dsk67_an_insert_names_each_fix_by_the_id_it_minted() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let page_id = seed_prose(&f, "first");
+        let (first, _) = first_block_id(&f, &page_id);
+        let out = dispatch(
+            &f.ctx(true),
+            "docushark_insert_block",
+            &json!({"docId": "doc1", "pageId": page_id, "anchor": "first", "content": "<p>Press <kbd>K</kbd></p>", "format": "html"}),
+        )
+        .unwrap();
+        let fixes = out.result["fixes"].as_array().expect("fixes present");
+        let minted = fixes[0]["blockId"].as_str().expect("the new block's id").to_string();
+        assert_ne!(minted, first);
+        let (_, stored) = first_block_id(&f, &page_id);
+        assert!(stored.contains(&format!(r#"id="{minted}""#)), "{stored}");
     }
 
     #[test]
