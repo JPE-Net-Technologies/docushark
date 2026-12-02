@@ -64,6 +64,18 @@ impl Rect {
     }
 }
 
+/// The box a shape occupies for routing, measured as the editor measures it
+/// (`getBounds`): the shape grown by half its outline, which is drawn centred
+/// on the edge. Without the outline, routes the relay drew for a diagram
+/// differed from the editor's rebuild of the same diagram by up to half the
+/// outline wherever a route ran along a padded box (DSK-15's parity probe:
+/// 44 of 200 layouts, by 0.5px at a 1px outline; all 200 the same with it).
+pub fn routing_box(center: Pos, w: f64, h: f64, stroke_width: f64) -> Rect {
+    let half_w = w / 2.0 + stroke_width / 2.0;
+    let half_h = h / 2.0 + stroke_width / 2.0;
+    Rect { min_x: center.x - half_w, min_y: center.y - half_h, max_x: center.x + half_w, max_y: center.y + half_h }
+}
+
 /// Bounding box of two points.
 pub fn bbox(a: Pos, b: Pos) -> Rect {
     Rect {
@@ -890,5 +902,85 @@ mod tests {
             )
         };
         assert_eq!(route(), route());
+    }
+}
+
+/// Connector routing parity with the editor (DSK-15): the relay's half of
+/// `relay/tests/route-fixtures/orthogonal.json`. The editor's half is
+/// `src/engine/routeParity.test.ts`; both must draw each case's route.
+#[cfg(test)]
+mod parity_fixture {
+    use super::*;
+
+    fn rect(r: &serde_json::Value) -> (Pos, f64, f64) {
+        let f = |k: &str| r[k].as_f64().expect("a number");
+        (Pos { x: f("x"), y: f("y") }, f("w"), f("h"))
+    }
+
+    /// Where an edge anchor sits on a rectangle, and the way a route leaves it.
+    fn anchor(center: Pos, w: f64, h: f64, side: &str) -> (Pos, (f64, f64)) {
+        match side {
+            "right" => (Pos { x: center.x + w / 2.0, y: center.y }, (1.0, 0.0)),
+            "left" => (Pos { x: center.x - w / 2.0, y: center.y }, (-1.0, 0.0)),
+            "top" => (Pos { x: center.x, y: center.y - h / 2.0 }, (0.0, -1.0)),
+            _ => (Pos { x: center.x, y: center.y + h / 2.0 }, (0.0, 1.0)),
+        }
+    }
+
+    #[test]
+    fn every_case_routes_as_in_the_editor() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/route-fixtures/orthogonal.json");
+        let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let stroke = fixture["strokeWidth"].as_f64().unwrap();
+        let cases = fixture["cases"].as_array().unwrap();
+        assert!(cases.len() >= 30);
+        for c in cases {
+            let rects: Vec<(Pos, f64, f64)> = c["rects"].as_array().unwrap().iter().map(rect).collect();
+            let (from, to) = (c["from"].as_u64().unwrap() as usize, c["to"].as_u64().unwrap() as usize);
+            // As generate_diagram measures its nodes (layout::layout_diagram).
+            let boxed = |i: usize| routing_box(rects[i].0, rects[i].1, rects[i].2, stroke);
+            let obstacles: Vec<Rect> =
+                (0..rects.len()).filter(|&i| i != from && i != to).map(|i| boxed(i).expand(OBSTACLE_PADDING)).collect();
+            let connected = [boxed(from).expand(CONNECTED_SHAPE_PADDING), boxed(to).expand(CONNECTED_SHAPE_PADDING)];
+            let (start, start_dir) = anchor(rects[from].0, rects[from].1, rects[from].2, c["fromAnchor"].as_str().unwrap());
+            let (end, end_dir) = anchor(rects[to].0, rects[to].1, rects[to].2, c["toAnchor"].as_str().unwrap());
+            let route = route_orthogonal(start, end, start_dir, end_dir, &obstacles, &connected);
+            let expected: Vec<(f64, f64)> = c["waypoints"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (p[0].as_f64().unwrap(), p[1].as_f64().unwrap()))
+                .collect();
+            let got: Vec<(f64, f64)> = route.iter().map(|p| (p.x, p.y)).collect();
+            assert_eq!(got, expected, "{}", c["name"]);
+        }
+    }
+
+    #[test]
+    fn every_core_case_routes_as_in_the_editor() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/route-fixtures/orthogonal.json");
+        let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let cases = fixture["core"].as_array().unwrap();
+        assert!(cases.len() >= 20);
+        let pos = |v: &serde_json::Value| Pos { x: v[0].as_f64().unwrap(), y: v[1].as_f64().unwrap() };
+        for c in cases {
+            let obstacles: Vec<Rect> = c["obstacles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|o| Rect {
+                    min_x: o["minX"].as_f64().unwrap(),
+                    min_y: o["minY"].as_f64().unwrap(),
+                    max_x: o["maxX"].as_f64().unwrap(),
+                    max_y: o["maxY"].as_f64().unwrap(),
+                })
+                .collect();
+            let dir = (c["dir"][0].as_f64().unwrap(), c["dir"][1].as_f64().unwrap());
+            let route = route_avoiding(pos(&c["start"]), pos(&c["end"]), dir, &obstacles).expect("a route");
+            let got: Vec<(f64, f64)> = route.iter().map(|p| (p.x, p.y)).collect();
+            let expected: Vec<(f64, f64)> =
+                c["waypoints"].as_array().unwrap().iter().map(|p| (p[0].as_f64().unwrap(), p[1].as_f64().unwrap())).collect();
+            assert_eq!(got, expected, "{}", c["name"]);
+        }
     }
 }

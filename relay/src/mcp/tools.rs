@@ -4569,7 +4569,13 @@ fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
         .collect();
     let node_specs: Vec<NodeSpec> = node_ids
         .iter()
-        .map(|id| NodeSpec { id: id.clone(), w: NODE_W, h: NODE_H })
+        .map(|id| NodeSpec {
+            id: id.clone(),
+            w: NODE_W,
+            h: NODE_H,
+            // The nodes are written with no style, so they get the default outline.
+            stroke_width: crate::mcp::adapter::DEFAULT_STROKE_WIDTH,
+        })
         .collect();
     // Routing: orthogonal obstacle-avoiding waypoints by default; "straight"
     // keeps plain anchor-to-anchor connectors (no routed-path fields).
