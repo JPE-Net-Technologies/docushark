@@ -185,6 +185,15 @@ export interface ShapeDefinition<T extends BaseShape = LibraryShape> {
 
   /** Label spec override (default: the library label spec). */
   labelSpec?: LabelSpec;
+
+  /**
+   * Where the standard label sits, in the shape's own coordinates, when not in
+   * the middle of its box: a system boundary's name in its title bar, an
+   * actor's name below the figure. The label wraps and aligns within it (with
+   * the label spec's inset), in-place editing opens on it, and a box outside
+   * the shape counts as text outside it for exports. Default: the shape's box.
+   */
+  labelBox?: (width: number, height: number, shape: T) => LocalBox;
 }
 
 /**
