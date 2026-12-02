@@ -8,13 +8,17 @@
  * That width is `null` by default — a responsive ~50/50 CSS clamp owns the
  * split until the user drags (or arrow-keys) the divider, which captures a
  * concrete px width. Double-click resets back to the responsive default.
+ *
+ * The handle (EdgeResizeHandle, DSK-294) sits in a zero-width gutter that App
+ * renders just before the canvas pane, not inside the pane: the pane clips its
+ * content, which cut off the half of the target that lies over the prose.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
 import { Tooltip } from '../Tooltip';
-import { beginPointerDrag, followPointerDrag } from '../pointerDrag';
-import './resizeHandle.css';
+import { EdgeResizeHandle } from './EdgeResizeHandle';
+import './RelaxedSplitHandle.css';
 
 const MIN_CANVAS = 280;
 const MAX_CANVAS = 960;
@@ -23,23 +27,18 @@ const FALLBACK_CANVAS = 480;
 /** Keyboard nudge step for arrow-key resizing (px). */
 const KEY_STEP = 16;
 
-const clampCanvas = (w: number) => Math.max(MIN_CANVAS, Math.min(MAX_CANVAS, w));
-
 export function RelaxedSplitHandle() {
   const width = useUIPreferencesStore((s) => s.relaxedSplitCanvasWidth);
   const setWidth = useUIPreferencesStore((s) => s.setRelaxedSplitCanvasWidth);
-  const [isDragging, setIsDragging] = useState(false);
-  // Live width of the secondary canvas pane (the handle's parent). Tracked so a
+  // Live width of the secondary canvas pane (the gutter's next sibling). Tracked so a
   // drag/nudge starting from the responsive (`null`) default seeds from the
   // actual rendered width, and so aria-valuenow stays accurate while responsive.
   const [measuredWidth, setMeasuredWidth] = useState(FALLBACK_CANVAS);
-  const handleRef = useRef<HTMLDivElement>(null);
-  const startXRef = useRef(0);
-  const startWidthRef = useRef(FALLBACK_CANVAS);
+  const gutterRef = useRef<HTMLDivElement>(null);
 
   // Keep `measuredWidth` in sync with the pane's rendered width.
   useLayoutEffect(() => {
-    const el = handleRef.current?.parentElement;
+    const el = gutterRef.current?.nextElementSibling as HTMLElement | null | undefined;
     if (!el) return;
     const update = () => setMeasuredWidth(el.offsetWidth || FALLBACK_CANVAS);
     update();
@@ -52,75 +51,28 @@ export function RelaxedSplitHandle() {
   // Effective width as a number, whether explicit (dragged) or responsive.
   const effectiveWidth = width ?? measuredWidth;
 
-  const handlePointerDown = useCallback(
-    (e: React.PointerEvent) => {
-      if (!beginPointerDrag(e)) return;
-      startXRef.current = e.clientX;
-      startWidthRef.current = effectiveWidth;
-      setIsDragging(true);
-    },
-    [effectiveWidth]
-  );
-
-  useEffect(() => {
-    if (!isDragging) return;
-    const handleMove = (e: PointerEvent) => {
-      // Canvas is docked right: dragging left (smaller clientX) widens it.
-      const delta = startXRef.current - e.clientX;
-      setWidth(clampCanvas(startWidthRef.current + delta));
-    };
-    const handleUp = () => setIsDragging(false);
-    const stop = followPointerDrag(handleMove, handleUp);
-    document.body.style.cursor = 'ew-resize';
-    document.body.style.userSelect = 'none';
-    return () => {
-      stop();
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    };
-  }, [isDragging, setWidth]);
-
   // Double-click resets the split to the responsive ~50/50 default.
   const handleDoubleClick = useCallback(() => {
     setWidth(null);
   }, [setWidth]);
 
-  // Keyboard resize (a11y). Canvas is docked right, so ArrowLeft widens it
-  // (and narrows the prose), matching the leftward drag. Nudges from the
-  // current effective width, so the first keypress off the responsive default
-  // captures a sensible px value.
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      let next: number | null = null;
-      if (e.key === 'ArrowLeft') next = effectiveWidth + KEY_STEP;
-      else if (e.key === 'ArrowRight') next = effectiveWidth - KEY_STEP;
-      else if (e.key === 'Home') next = MIN_CANVAS;
-      else if (e.key === 'End') next = MAX_CANVAS;
-      if (next === null) return;
-      e.preventDefault();
-      setWidth(clampCanvas(next));
-    },
-    [effectiveWidth, setWidth]
-  );
-
+  // The canvas is docked right, so the handle is on its left edge: dragging
+  // left (and ArrowLeft) widens it and narrows the prose. A drag or key from
+  // the responsive default starts from the measured width.
   return (
-    <Tooltip content="Drag to resize · Double-click to reset" placement="left">
-      <div
-        ref={handleRef}
-        className={`resize-handle resize-handle--edge-left ${isDragging ? 'dragging' : ''}`}
-        onPointerDown={handlePointerDown}
-        onDoubleClick={handleDoubleClick}
-        onKeyDown={handleKeyDown}
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize prose editor"
-        aria-valuenow={Math.round(effectiveWidth)}
-        aria-valuemin={MIN_CANVAS}
-        aria-valuemax={MAX_CANVAS}
-        tabIndex={0}
-      >
-        <span className="resize-handle-grip" aria-hidden="true" />
-      </div>
-    </Tooltip>
+    <div ref={gutterRef} className="relaxed-split-gutter">
+      <Tooltip content="Drag to resize · Double-click to reset" placement="left">
+        <EdgeResizeHandle
+          edge="left"
+          size={effectiveWidth}
+          min={MIN_CANVAS}
+          max={MAX_CANVAS}
+          step={KEY_STEP}
+          onResize={setWidth}
+          onReset={handleDoubleClick}
+          label="Resize prose editor"
+        />
+      </Tooltip>
+    </div>
   );
 }

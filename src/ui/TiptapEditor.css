@@ -735,15 +735,13 @@
   margin: 0;
 }
 
-/* Resize handles.
-   NOTE: `.resize-handle` is a SHARED class name — the docked-panel / split
-   divider rule in `layout/resizeHandle.css` also matches it and sets
-   `top: 0; bottom: 0`. Reset all four offsets to `auto` here (this selector's
-   specificity outranks that global rule) so the per-direction rules below own
-   positioning; otherwise the leaked `top: 0` pins the bottom handles
-   (sw/s/se) to the top of the image. */
+/* Resize handles. The panels' edge handles have their own class
+   (`edge-handle`, DSK-294), so nothing else styles these: the offsets below
+   are reset to `auto` so the per-direction rules own positioning. */
 .tiptap-editor .ProseMirror .resize-handle {
   position: absolute;
+  /* A finger drags it rather than scrolling (DSK-286). */
+  touch-action: none;
   top: auto;
   bottom: auto;
   left: auto;

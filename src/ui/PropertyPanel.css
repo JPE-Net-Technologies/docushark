@@ -9,7 +9,11 @@
   border-left: 1px solid var(--border-color);
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  /* Not hidden: the resize handle's target is centred on the panel's edge, and
+     clipping here cut off the half over the canvas (DSK-294). The panel's
+     content scrolls and clips in its own regions (the tab panel, the content
+     scroller), so nothing else reaches past the edge. */
+  overflow: visible;
 }
 
 /* Full-screen mobile sheet variant (JP-332): fill the sheet body. The docked
@@ -39,30 +43,8 @@
   border-right: 1px solid var(--border-color);
 }
 
-.property-panel.property-panel-left-dock .property-panel-resize-handle {
-  left: auto;
-  right: 0;
-}
-
-/* Resize Handle */
-.property-panel-resize-handle {
-  /* A finger drags it rather than scrolling (DSK-286). */
-  touch-action: none;
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 4px;
-  cursor: ew-resize;
-  background: transparent;
-  transition: background-color 0.15s ease;
-  z-index: 10;
-}
-
-.property-panel-resize-handle:hover,
-.property-panel-resize-handle.resizing {
-  background-color: var(--color-primary, var(--color-primary));
-}
+/* The resize handle is EdgeResizeHandle (layout/resizeHandle.css); it takes
+ * the panel's right edge when docked left. */
 
 /* Header */
 .property-panel-header {
@@ -1396,30 +1378,7 @@
 }
 
 /* Drag Handle for Member Reordering */
-.member-drag-handle {
-  flex-shrink: 0;
-  width: 16px;
-  font-size: var(--font-size-sm);
-  color: var(--text-muted, var(--text-secondary));
-  cursor: grab;
-  user-select: none;
-  opacity: 0.5;
-  transition: opacity 0.15s ease, color 0.15s ease;
-}
-
-.member-drag-handle:hover {
-  opacity: 1;
-  color: var(--color-primary);
-}
-
-.member-drag-handle:active {
-  cursor: grabbing;
-}
-
-.erd-member-row.dragging .member-drag-handle,
-.uml-member-row.dragging .member-drag-handle {
-  opacity: 0.3;
-}
+/* A member row's grip is RowGrip (components/rowGrip.css). */
 
 /* FileShape Properties */
 .file-info-card {

@@ -1,4 +1,5 @@
 import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { ROW_GRIP_HOST } from '../components/RowGrip';
 import './ReorderableList.css';
 
 /**
@@ -156,7 +157,7 @@ export function ReorderableList<T>({
             data-reorder-index={index}
             style={rowStyle}
             className={
-              `${rowClassName ?? ''} reorderable-row` +
+              `${rowClassName ?? ''} reorderable-row ${ROW_GRIP_HOST}` +
               (isDragging ? ' dragging' : '') +
               (isTarget ? ' drag-over' : '')
             }

@@ -1,0 +1,71 @@
+/* RowGrip (DSK-294). See RowGrip.tsx. */
+.row-grip {
+  --row-grip-hit: 24px;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--text-muted);
+  cursor: grab;
+  /* A finger drags it rather than scrolling (DSK-286). */
+  touch-action: none;
+  user-select: none;
+  border-radius: var(--radius-sm);
+  outline: none;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+@media (pointer: coarse) {
+  .row-grip {
+    --row-grip-hit: 44px;
+  }
+}
+
+/* The target: a square at least --row-grip-hit across, its right side on the
+   mark's, so it reaches left (and up and down), away from the row's content. */
+.row-grip::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 0;
+  width: var(--row-grip-hit);
+  height: var(--row-grip-hit);
+  transform: translateY(-50%);
+}
+
+.row-grip:active {
+  cursor: grabbing;
+}
+
+/* A desktop: shown with its row, on hover or keyboard focus. */
+@media (hover: hover) and (pointer: fine) {
+  .row-grip {
+    opacity: 0;
+  }
+  .row-grip-host:hover .row-grip,
+  .row-grip:hover {
+    opacity: 1;
+  }
+  .row-grip:hover {
+    color: var(--color-primary);
+  }
+}
+
+.row-grip-host:focus-within .row-grip,
+.row-grip:focus-visible {
+  opacity: 1;
+}
+
+.row-grip:focus-visible {
+  box-shadow: 0 0 0 2px var(--color-primary);
+}
+
+/* A finger: always there, quietly, never left lit by a tap. */
+@media (hover: none), (pointer: coarse) {
+  .row-grip {
+    opacity: 0.55;
+  }
+}

@@ -80,14 +80,36 @@ describe('dragging with a finger', () => {
     expect(useUIPreferencesStore.getState().relaxedSplitCanvasWidth).toBe(530);
   });
 
+  it('keeps Split’s divider in its gutter, measuring the canvas pane beside it (DSK-294)', () => {
+    useUIPreferencesStore.getState().setRelaxedSplitCanvasWidth(null);
+    // Only the pane has a width: the gutter is zero wide.
+    const offsetWidth = vi
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.dataset['testid'] === 'pane' ? 600 : 0;
+      });
+    render(
+      <div>
+        <RelaxedSplitHandle />
+        <div data-testid="pane" />
+      </div>,
+    );
+    const handle = screen.getByRole('separator', { name: 'Resize prose editor' });
+    expect(handle.parentElement?.classList.contains('relaxed-split-gutter')).toBe(true);
+    expect(handle.getAttribute('aria-valuenow')).toBe('600');
+    offsetWidth.mockRestore();
+  });
+
   it('resizes a docked panel', () => {
     const { container } = render(
       <DockedPanel panelId="properties" side="left" defaultWidth={320}>
         <div />
       </DockedPanel>,
     );
-    const panel = () => container.querySelector('.docked-panel') as HTMLElement;
+    const panel = () => container.querySelector('.docked-panel-frame') as HTMLElement;
     const before = parseInt(panel().style.width, 10);
+    // A real width, or the comparison below would pass on NaN.
+    expect(Number.isFinite(before)).toBe(true);
     // Docked left, the handle is on its right edge: rightward grows it.
     fingerDrag(screen.getByRole('separator', { name: 'Resize panel' }), [320, 200], [350, 200]);
     expect(parseInt(panel().style.width, 10)).toBe(before + 30);
