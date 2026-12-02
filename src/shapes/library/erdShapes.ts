@@ -162,6 +162,31 @@ const createERDWeakEntityAnchors: DynamicAnchorsFunction = (shape: LibraryShape,
   return anchors;
 };
 
+/** The smallest member font before an entity leaves rows out. */
+const MIN_MEMBER_FONT = 6;
+
+/**
+ * How an entity's members fit its body: the font, the row height, and how many
+ * rows are drawn. A row is the font's line (×1.4) plus the vertical padding.
+ * The font used to be sized from the line alone (`bodyHeight / count × 0.8`),
+ * so with the padding the rows outgrew the body: at the default size a fourth
+ * member wasn't drawn, and on a squeezed entity the separators ran below the
+ * box. Now the font is sized for whole rows, down to MIN_MEMBER_FONT; past
+ * that, only the rows that fit are drawn.
+ */
+export function entityMemberRows(
+  bodyHeight: number,
+  count: number,
+  paddingV: number,
+): { fontSize: number; lineHeight: number; shown: number } {
+  const fitted = (bodyHeight / count - paddingV * 2) / 1.4;
+  const fontSize = Math.max(MIN_MEMBER_FONT, Math.min(12, fitted));
+  const lineHeight = fontSize * 1.4 + paddingV * 2;
+  // A hair of slack: rows that fit exactly mustn't lose one to rounding.
+  const shown = Math.max(0, Math.min(count, Math.floor(bodyHeight / lineHeight + 1e-6)));
+  return { fontSize, lineHeight, shown };
+}
+
 /**
  * Custom render function for ERD entities.
  * Renders title in header, members in body, with optional table styling.
@@ -200,14 +225,12 @@ const renderERDEntity: CustomRenderFunction = (ctx, shape) => {
   if (members.length > 0) {
     const bodyTop = -hh + headerHeight + 5;
     const bodyHeight = height - headerHeight - 10;
-    const memberFontSize = Math.min(12, bodyHeight / members.length * 0.8);
-    // Add vertical padding to line height for spacing between rows
-    const baseLineHeight = memberFontSize * 1.4;
-    const lineHeight = baseLineHeight + paddingV * 2;
+    const { fontSize: memberFontSize, lineHeight, shown } = entityMemberRows(bodyHeight, members.length, paddingV);
+    const rows = members.slice(0, shown);
 
     // Draw row backgrounds (if configured)
     if (rowBgColor || rowAltColor) {
-      members.forEach((_, index) => {
+      rows.forEach((_, index) => {
         const rowTop = bodyTop + index * lineHeight;
         const bgColor = (index % 2 === 0) ? rowBgColor : (rowAltColor || rowBgColor);
         if (bgColor) {
@@ -217,11 +240,11 @@ const renderERDEntity: CustomRenderFunction = (ctx, shape) => {
       });
     }
 
-    // Draw row separator lines (if enabled)
-    if (rowSeparatorEnabled && members.length > 1) {
+    // Draw row separator lines (if enabled), between the rows drawn
+    if (rowSeparatorEnabled && rows.length > 1) {
       ctx.strokeStyle = rowSeparatorColor;
       ctx.lineWidth = 0.5;
-      for (let i = 1; i < members.length; i++) {
+      for (let i = 1; i < rows.length; i++) {
         const y = bodyTop + i * lineHeight;
         ctx.beginPath();
         ctx.moveTo(-hw + paddingH / 2, y);
@@ -234,10 +257,9 @@ const renderERDEntity: CustomRenderFunction = (ctx, shape) => {
     ctx.font = `${memberFontSize}px ${canvasFont()}`;
     ctx.textAlign = 'left';
 
-    members.forEach((member, index) => {
+    rows.forEach((member, index) => {
       // Position text in center of row
       const y = bodyTop + index * lineHeight + lineHeight / 2 + memberFontSize * 0.1;
-      if (y > hh - 5) return; // Don't overflow
 
       const text = member.type ? `${member.name}: ${member.type}` : member.name;
       const x = -hw + paddingH;
@@ -299,15 +321,14 @@ const renderERDWeakEntity: CustomRenderFunction = (ctx, shape) => {
   // Draw members in body
   if (members.length > 0) {
     const bodyTop = -hh + headerHeight + 5;
-    const bodyHeight = height - headerHeight - 10;
-    const memberFontSize = Math.min(12, bodyHeight / members.length * 0.8);
-    // Add vertical padding to line height for spacing between rows
-    const baseLineHeight = memberFontSize * 1.4;
-    const lineHeight = baseLineHeight + paddingV * 2;
+    // The body ends inside the inner border.
+    const bodyHeight = height - headerHeight - 10 - gap;
+    const { fontSize: memberFontSize, lineHeight, shown } = entityMemberRows(bodyHeight, members.length, paddingV);
+    const rows = members.slice(0, shown);
 
     // Draw row backgrounds (if configured)
     if (rowBgColor || rowAltColor) {
-      members.forEach((_, index) => {
+      rows.forEach((_, index) => {
         const rowTop = bodyTop + index * lineHeight;
         const bgColor = (index % 2 === 0) ? rowBgColor : (rowAltColor || rowBgColor);
         if (bgColor) {
@@ -317,11 +338,11 @@ const renderERDWeakEntity: CustomRenderFunction = (ctx, shape) => {
       });
     }
 
-    // Draw row separator lines (if enabled)
-    if (rowSeparatorEnabled && members.length > 1) {
+    // Draw row separator lines (if enabled), between the rows drawn
+    if (rowSeparatorEnabled && rows.length > 1) {
       ctx.strokeStyle = rowSeparatorColor;
       ctx.lineWidth = 0.5;
-      for (let i = 1; i < members.length; i++) {
+      for (let i = 1; i < rows.length; i++) {
         const y = bodyTop + i * lineHeight;
         ctx.beginPath();
         ctx.moveTo(-hw + gap + paddingH / 2, y);
@@ -334,10 +355,9 @@ const renderERDWeakEntity: CustomRenderFunction = (ctx, shape) => {
     ctx.font = `${memberFontSize}px ${canvasFont()}`;
     ctx.textAlign = 'left';
 
-    members.forEach((member, index) => {
+    rows.forEach((member, index) => {
       // Position text in center of row
       const y = bodyTop + index * lineHeight + lineHeight / 2 + memberFontSize * 0.1;
-      if (y > hh - gap - 5) return; // Don't overflow
 
       const text = member.type ? `${member.name}: ${member.type}` : member.name;
       const x = -hw + gap + paddingH;
