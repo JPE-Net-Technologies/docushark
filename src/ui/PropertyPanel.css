@@ -331,6 +331,10 @@
 
 .compact-slider {
   flex: 1;
+  /* A range input's automatic minimum is its intrinsic width (about 129px),
+   * so the slider couldn't shrink: in the 240px default panel the Opacity row
+   * ran past the edge and its value was cut off. */
+  min-width: 0;
   height: 4px;
   cursor: pointer;
   accent-color: var(--color-primary);
@@ -1558,6 +1562,33 @@
   min-width: 56px;
 }
 
+/* A member row wraps rather than overflowing. With these widths a UML row
+ * (grip, visibility, name, type, static, remove) needs about 236px and an ERD
+ * row about 196px, more than the 169px its list gets in the 240px default
+ * panel, so the row ran past the panel's edge. Its section, which hides
+ * overflow, then scrolled sideways under a focused field: the grip and the
+ * visibility control slid out of sight, and an ERD row's remove button was
+ * never in view. Now, when a row doesn't fit, the type and what follows it
+ * move to a second line; in a wider panel the row stays on one. */
+.uml-member-row,
+.erd-member-row {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
+
+.uml-member-name {
+  flex: 2 1 64px;
+}
+
+.erd-member-name {
+  flex: 1 1 64px;
+}
+
+.uml-member-type,
+.erd-member-type {
+  flex: 1 1 56px;
+}
+
 .uml-member-visibility {
   height: var(--control-height-md);
 }
@@ -1830,6 +1861,23 @@
  * the gap after the label is all the separation it needs. */
 .property-section-body .compact-number-row {
   justify-content: flex-start;
+}
+
+/* A captioned text field joins the grid too: its caption in the label column,
+ * the field running to the right edge. The row used to stack the caption over
+ * the field (`flex-direction: column`), so the label column's flex basis above
+ * set the caption's height, not its width: a 56px gap under "Name" in the
+ * class and entity editors. */
+.property-section-body .compact-string-row {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.property-section-body .compact-string-row .property-text-input {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
 }
 
 /* Narrow panel: give the controls the room instead. The query targets the

@@ -22,7 +22,7 @@ import type {
 } from '../Shape';
 import { DEFAULT_LIBRARY_SHAPE } from '../Shape';
 import { AUTO_COLOR } from '../../engine/ContrastResolver';
-import type { ShapeDefinition, LibraryShapeDefinition } from './ShapeLibraryTypes';
+import type { ShapeDefinition, LibraryShapeDefinition, LocalBox } from './ShapeLibraryTypes';
 import { localToWorld, worldToLocal, getWorldCorners } from '../utils/localSpace';
 import { renderLabel } from '../label/renderLabel';
 import { LIBRARY_LABEL_SPEC } from '../label/specs';
@@ -113,6 +113,33 @@ export function createShapeHandler<T extends Shape>(
       strokeWidth: DEFAULT_LIBRARY_SHAPE.strokeWidth,
     }) as unknown as T;
 
+  /**
+   * The standard label's box in the shape's own coordinates: the definition's
+   * `labelBox`, or the shape's box.
+   */
+  const labelBoxOf = (
+    width: number,
+    height: number,
+    shape: T,
+  ): { cx: number; cy: number; width: number; height: number } => {
+    const b = definition.labelBox?.(width, height, shape);
+    if (!b) return { cx: 0, cy: 0, width, height };
+    return { cx: (b.minX + b.maxX) / 2, cy: (b.minY + b.maxY) / 2, width: b.maxX - b.minX, height: b.maxY - b.minY };
+  };
+
+  /**
+   * The standard label's box when the definition puts it outside the shape
+   * (an actor's name below the figure), so exports include it; else null.
+   */
+  const labelOutside = (shape: T): LocalBox | null => {
+    const b = definition.labelBox;
+    if (!b || definition.customLabelRendering || !(shape as FactoryShape).label) return null;
+    const { width, height } = sizeOf(shape);
+    const box = b(width, height, shape);
+    const inside = box.minX >= -width / 2 && box.maxX <= width / 2 && box.minY >= -height / 2 && box.maxY <= height / 2;
+    return inside ? null : box;
+  };
+
   /** Resolve a shape's bounding-box size (defaults to width/height fields). */
   const sizeOf = (shape: T): { width: number; height: number } => {
     if (definition.getSize) return definition.getSize(shape);
@@ -168,18 +195,19 @@ export function createShapeHandler<T extends Shape>(
         const centeredIconSize = centeredIconRenderSize(f, width, height);
         const defaultOffsetY =
           centeredIconSize !== null ? iconOnlyLabelOffsetY(centeredIconSize, labelFontSize) : 0;
+        const box = labelBoxOf(width, height, shape);
         renderLabel(ctx, {
           text: f.label,
           spec: labelSpec,
           overflow: f.labelOverflow,
-          boxWidth: width,
-          boxHeight: height,
+          boxWidth: box.width,
+          boxHeight: box.height,
           fontSize: labelFontSize,
           fontFamily: f.labelFontFamily,
           color: f.labelColor || stroke || '#000000',
           background: f.labelBackground,
-          offsetX: f.labelOffsetX || 0,
-          offsetY: f.labelOffsetY ?? defaultOffsetY,
+          offsetX: box.cx + (f.labelOffsetX || 0),
+          offsetY: box.cy + (f.labelOffsetY ?? defaultOffsetY),
         });
       }
 
@@ -216,7 +244,7 @@ export function createShapeHandler<T extends Shape>(
     },
 
     getOutsideTextBounds(shape: T): Box | null {
-      const local = definition.outsideTextBox?.(shape, measureOutsideText);
+      const local = definition.outsideTextBox?.(shape, measureOutsideText) ?? labelOutside(shape);
       if (!local) return null;
       // The box's corners in world coordinates (the shape may be rotated), then their bounds.
       const corners = [
@@ -317,16 +345,26 @@ export function createShapeHandler<T extends Shape>(
       const f = shape as FactoryShape;
       if (isIconOnlyMode(f)) return false;
       const { width, height } = sizeOf(shape);
-      return Math.abs(f.labelOffsetX ?? 0) < width / 2 && Math.abs(f.labelOffsetY ?? 0) < height / 2;
+      const box = labelBoxOf(width, height, shape);
+      return (
+        Math.abs(box.cx + (f.labelOffsetX ?? 0)) < width / 2 && Math.abs(box.cy + (f.labelOffsetY ?? 0)) < height / 2
+      );
     },
 
     getLabelEditTarget(shape: T) {
       if (definition.customLabelRendering) return null;
+      // A shape that takes no label (an initial node, a fork bar) offers no
+      // editor, so a double-click doesn't put a name across the glyph. A label
+      // already stored is still drawn.
+      if (definition.metadata.supportsLabel === false) return null;
       const { width, height } = sizeOf(shape);
       const f = shape as FactoryShape;
+      // On the label's own box: the title bar, or below the figure.
+      const box = labelBoxOf(width, height, shape);
+      const centre = localToWorld(new Vec2(box.cx, box.cy), shape);
       return {
         field: 'label' as const,
-        worldRect: { cx: shape.x, cy: shape.y, width, height },
+        worldRect: { cx: centre.x, cy: centre.y, width: box.width, height: box.height },
         fontSize: f.labelFontSize || DEFAULT_LIBRARY_SHAPE.labelFontSize,
         align: 'center' as const,
         rotation: shape.rotation,

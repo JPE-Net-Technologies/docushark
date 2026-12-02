@@ -103,6 +103,15 @@ pub fn corridor(start: Pos, end: Pos, connected: &[Rect]) -> Rect {
     connected.iter().fold(bbox(start, end), |acc, b| acc.union(b)).expand(CORRIDOR_PADDING)
 }
 
+/// Whether the shape measured `b` (unpadded) holds an end of the route: it is
+/// what that end sits on (a swimlane, a backdrop), not something in the way,
+/// so it is no obstacle. As one, it held the A*'s start and failed every
+/// simple route, and the route fell back to the nudge and ran through the
+/// shapes on it. Mirrors `getObstacles` in src/engine/OrthogonalRouter.ts.
+pub fn is_backdrop(b: &Rect, start: Pos, end: Pos) -> bool {
+    holds(b, start) || holds(b, end)
+}
+
 /// Bounding box of two points.
 pub fn bbox(a: Pos, b: Pos) -> Rect {
     Rect {
@@ -160,7 +169,7 @@ pub fn route_orthogonal(
     // Tier 1: the canonical anchor-directed route whenever it is clear.
     let canonical = simplify_path(&candidates[0]);
     if is_route_valid(start, &canonical, end, obstacles, connected) {
-        return canonical;
+        return trim_spikes(start, canonical, end);
     }
 
     // Shortest clear simple candidate.
@@ -194,7 +203,36 @@ pub fn route_orthogonal(
             .unwrap_or_else(|| avoid_obstacles(start, end, simplify_path(&candidates[0]), obstacles));
     }
 
-    best_path
+    trim_spikes(start, best_path, end)
+}
+
+/// Drop a first or last waypoint the route turns straight back from: a stub
+/// that runs past where the route turns (or past the end anchor) and comes
+/// back draws a spike beyond the anchor. Only when the point after it lies on
+/// the same side of the anchor, so the route still leaves (and enters) along
+/// the stub's line, and never back through its own shape. The shortened route
+/// runs along part of the one it replaces, so it stays clear. Mirrors
+/// `trimSpikes` in src/engine/OrthogonalRouter.ts.
+fn trim_spikes(start: Pos, waypoints: Vec<Pos>, end: Pos) -> Vec<Pos> {
+    let turns_back = |a: Pos, b: Pos, c: Pos| -> bool {
+        let (ux, uy, vx, vy) = (b.x - a.x, b.y - a.y, c.x - b.x, c.y - b.y);
+        // Collinear (orthogonal: one axis shared) and opposite.
+        let collinear = (ux == 0.0 && vx == 0.0) || (uy == 0.0 && vy == 0.0);
+        collinear && ux * vx + uy * vy < 0.0 && (c.x - a.x) * ux + (c.y - a.y) * uy > 0.0
+    };
+    let mut path = waypoints;
+    while !path.is_empty() && turns_back(start, path[0], path.get(1).copied().unwrap_or(end)) {
+        path.remove(0);
+    }
+    while !path.is_empty() {
+        let n = path.len();
+        let before = if n >= 2 { path[n - 2] } else { start };
+        if !turns_back(end, path[n - 1], before) {
+            break;
+        }
+        path.pop();
+    }
+    path
 }
 
 /// Tier 2 between the stubs: the A* runs from a point just out of the start
@@ -237,16 +275,8 @@ fn route_between_stubs(
     path.extend(middle);
     path.push(end_stub);
     // With no room to turn at a stub's end, the A* goes back along the stub to
-    // turn (or overshoots the end stub and comes back): a spike. The stub then
-    // ends where the route turns. The turn lies between the anchor and the
-    // stub's end, since the route can't pass through the anchor's own shape.
-    if path.len() > 1 && (path[1].x - path[0].x) * start_dir.0 + (path[1].y - path[0].y) * start_dir.1 < 0.0 {
-        path.remove(0);
-    }
-    let n = path.len();
-    if n > 1 && (path[n - 1].x - path[n - 2].x) * end_dir.0 + (path[n - 1].y - path[n - 2].y) * end_dir.1 > 0.0 {
-        path.pop();
-    }
+    // turn (or overshoots the end stub and comes back); `trim_spikes` then ends
+    // the stub where the route turns.
     Some(simplify_path(&path))
 }
 
@@ -1138,11 +1168,15 @@ mod parity_fixture {
             let (from, to) = (c["from"].as_u64().unwrap() as usize, c["to"].as_u64().unwrap() as usize);
             // As generate_diagram measures its nodes (layout::layout_diagram).
             let boxed = |i: usize| routing_box(rects[i].0, rects[i].1, rects[i].2, stroke);
-            let obstacles: Vec<Rect> =
-                (0..rects.len()).filter(|&i| i != from && i != to).map(|i| boxed(i).expand(OBSTACLE_PADDING)).collect();
-            let connected = [boxed(from).expand(CONNECTED_SHAPE_PADDING), boxed(to).expand(CONNECTED_SHAPE_PADDING)];
             let (start, start_dir) = anchor(rects[from].0, rects[from].1, rects[from].2, c["fromAnchor"].as_str().unwrap());
             let (end, end_dir) = anchor(rects[to].0, rects[to].1, rects[to].2, c["toAnchor"].as_str().unwrap());
+            let obstacles: Vec<Rect> = (0..rects.len())
+                .filter(|&i| i != from && i != to)
+                .map(boxed)
+                .filter(|b| !is_backdrop(b, start, end))
+                .map(|b| b.expand(OBSTACLE_PADDING))
+                .collect();
+            let connected = [boxed(from).expand(CONNECTED_SHAPE_PADDING), boxed(to).expand(CONNECTED_SHAPE_PADDING)];
             let route = route_orthogonal(start, end, start_dir, end_dir, &obstacles, &connected);
             let expected: Vec<(f64, f64)> = c["waypoints"]
                 .as_array()

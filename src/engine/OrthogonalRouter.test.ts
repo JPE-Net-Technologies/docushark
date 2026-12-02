@@ -158,6 +158,24 @@ describe('calculateConnectorWaypoints — spatial-index obstacle query', () => {
   });
 });
 
+describe('calculateConnectorWaypoints — spikes at the anchors', () => {
+  it('keeps a stub that turns back past its own anchor (no route clears the start shape)', () => {
+    // The relay's connected_shapes_invalidate_middle_segments: exit right with
+    // the target on the left and nothing else on the page, so every simple
+    // candidate cuts back through the start shape and the raw canonical route
+    // is drawn. Its stub turns straight back, but the point after it lies
+    // behind the anchor: trimming the stub would leave the route running back
+    // through its own shape, so it stays.
+    const shapes = [
+      rect({ id: 'from', x: 0, y: 0, width: 36, height: 76 }),
+      orthoConnector({ x: 18, y: 0, x2: -60, y2: 0, startShapeId: 'from', startAnchor: 'right', endAnchor: 'left' }),
+    ];
+    const record = toRecord(shapes);
+    const route = calculateConnectorWaypoints(record['conn'] as ConnectorShape, record);
+    expect(route?.[0]).toEqual({ x: 38, y: 0 });
+  });
+});
+
 describe('calculateConnectorWaypoints — canonical orthogonal route (JP-167 Tier 1)', () => {
   // Fixed anchors (right → left) so the route direction is deterministic, not
   // inferred from relative position.
