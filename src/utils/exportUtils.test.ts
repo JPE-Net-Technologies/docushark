@@ -255,6 +255,59 @@ describe('exportUtils', () => {
       expect(bounds).not.toBeNull();
     });
 
+    // The frame holds each group as it draws: its children, its padding, and
+    // its label above. Each labelled group used to grow the whole frame by its
+    // padding and label room, so a diagram of seven groups (an imported Mermaid
+    // diagram) exported with seven layers of empty margin.
+    describe('groups', () => {
+      const lane = (id: string, child: RectangleShape, extra: Partial<GroupShape> = {}): GroupShape => ({
+        ...makeGroup(id, [child.id]),
+        backgroundPadding: 10,
+        ...extra,
+      });
+      const frame = (shapes: Shape[], topLevel: string[]) =>
+        getExportBounds({ ...makeExportData(shapes), shapeOrder: topLevel }, 'all')!;
+      const LABEL_TOP = 14 * 1.5 + 8; // estimateLabelExpansion for a 14px label on top
+
+      it('frames side-by-side labelled groups by their own boxes, not once per group', () => {
+        const a = makeRect('a', 0, 0, 100, 100); // -50..50
+        const b = makeRect('b', 300, 0, 100, 100); // 250..350
+        const ga = lane('ga', a, { label: 'A' });
+        const gb = lane('gb', b, { label: 'B' });
+        const bounds = frame([a, b, ga, gb], ['ga', 'gb']);
+        expect([bounds.minX, bounds.minY, bounds.maxX, bounds.maxY]).toEqual([-60, -60 - LABEL_TOP, 360, 60]);
+      });
+
+      it('keeps the padding of a group with a background and no label', () => {
+        const a = makeRect('a', 0, 0, 100, 100);
+        const ga = lane('ga', a, { showBackground: true });
+        const bounds = frame([a, ga], ['ga']);
+        expect([bounds.minX, bounds.minY, bounds.maxX, bounds.maxY]).toEqual([-60, -60, 60, 60]);
+      });
+
+      it('takes nothing for a plain group (no background, no label)', () => {
+        const a = makeRect('a', 0, 0, 100, 100);
+        const bounds = frame([a, lane('ga', a)], ['ga']);
+        expect([bounds.minX, bounds.minY, bounds.maxX, bounds.maxY]).toEqual([-50, -50, 50, 50]);
+      });
+
+      it("leaves out a group's hidden children", () => {
+        const a = makeRect('a', 0, 0, 100, 100);
+        const hidden = { ...makeRect('h', 1000, 1000, 100, 100), visible: false };
+        const ga: GroupShape = { ...makeGroup('ga', ['a', 'h']), backgroundPadding: 10, showBackground: true };
+        const bounds = frame([a, hidden, ga], ['ga']);
+        expect([bounds.minX, bounds.minY, bounds.maxX, bounds.maxY]).toEqual([-60, -60, 60, 60]);
+      });
+
+      it('frames a nested group inside its outer one', () => {
+        const a = makeRect('a', 0, 0, 100, 100);
+        const inner = lane('inner', a, { label: 'Inner' });
+        const outer: GroupShape = { ...makeGroup('outer', ['inner']), backgroundPadding: 40, label: 'Outer' };
+        const bounds = frame([a, inner, outer], ['outer']);
+        expect([bounds.minX, bounds.minY, bounds.maxX, bounds.maxY]).toEqual([-90, -90 - LABEL_TOP, 90, 90]);
+      });
+    });
+
     it('includes group children in bounds', () => {
       const child1 = makeRect('c1', 0, 0, 50, 50);
       const child2 = makeRect('c2', 100, 100, 50, 50);

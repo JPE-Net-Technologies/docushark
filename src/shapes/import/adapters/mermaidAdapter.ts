@@ -87,7 +87,9 @@ interface MerEdge {
   label?: string;
   dashed: boolean;
   thick: boolean;
-  arrow: boolean;
+  /** An arrowhead at the start (`<--`) and at the end (`-->`); `<-->` has both. */
+  startArrow: boolean;
+  endArrow: boolean;
 }
 
 /** Mermaid bracket pairs → shape kind, longest opener first so `([` beats `(`. */
@@ -148,7 +150,8 @@ interface EdgeMatch {
   label?: string;
   dashed: boolean;
   thick: boolean;
-  arrow: boolean;
+  startArrow: boolean;
+  endArrow: boolean;
   end: number;
 }
 
@@ -171,7 +174,8 @@ function matchEdge(line: string, i: number): EdgeMatch | null {
     ...(label !== undefined ? { label } : {}),
     dashed: token.includes('.'),
     thick: token.includes('='),
-    arrow: token.endsWith('>') || token.startsWith('<'),
+    startArrow: token.startsWith('<'),
+    endArrow: token.endsWith('>'),
     end,
   };
 }
@@ -307,7 +311,8 @@ function importMermaid(raw: string): ImportResult {
             ...(pending.label !== undefined ? { label: pending.label } : {}),
             dashed: pending.dashed,
             thick: pending.thick,
-            arrow: pending.arrow,
+            startArrow: pending.startArrow,
+            endArrow: pending.endArrow,
           });
           pending = null;
         }
@@ -359,7 +364,10 @@ function importMermaid(raw: string): ImportResult {
     const labelLines = node.label.split('\n');
     const longest = Math.max(1, ...labelLines.map((l) => l.length));
     let width = Math.min(260, Math.max(96, longest * 8 + 32));
-    let height = Math.max(48, labelLines.length * 22 + 24);
+    // The width is capped, so a long line wraps: count the lines it wraps into,
+    // or the label is cut off at the bottom of its box.
+    const wrapped = labelLines.reduce((n, l) => n + Math.max(1, Math.ceil((l.length * 8) / (width - 32))), 0);
+    let height = Math.max(48, wrapped * 22 + 24);
     if (node.shape === 'diamond') { width += 28; height += 16; }
     if (node.shape === 'ellipse' || node.shape === 'terminator') width += 12;
     return { width, height };
@@ -539,8 +547,11 @@ function importMermaid(raw: string): ImportResult {
       rotation: 0, opacity: 1, locked: false, visible: true,
       strokeWidth: edge.thick ? 3 : DEFAULT_CONNECTOR.strokeWidth,
       lineStyle: edge.dashed ? 'dashed' : 'solid',
-      startArrow: false,
-      endArrow: edge.arrow,
+      // The styles are what's drawn (they win over the flags), so both follow the edge.
+      startArrow: edge.startArrow,
+      endArrow: edge.endArrow,
+      startArrowStyle: edge.startArrow ? 'triangle' : 'none',
+      endArrowStyle: edge.endArrow ? 'triangle' : 'none',
       startShapeId: startId,
       startAnchor: nearestEdgeAnchor(startBox, endPos),
       endShapeId: endId,
