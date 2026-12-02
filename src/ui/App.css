@@ -121,7 +121,9 @@
 /* Narrow viewports never show a side-by-side split — collapse the secondary
  * canvas to single-pane (defense-in-depth alongside resolveRegions). */
 @media (max-width: 640px) {
-  .canvas-area-wrapper--secondary {
+  .canvas-area-wrapper--secondary,
+  /* The Split divider's gutter goes with the pane it resizes (DSK-294). */
+  .relaxed-split-gutter {
     display: none;
   }
 }

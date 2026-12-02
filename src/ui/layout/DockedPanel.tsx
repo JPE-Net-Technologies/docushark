@@ -7,13 +7,12 @@
  * writes drag-induced width changes back via the layout actions hook.
  */
 
-import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { ReactNode, useCallback, useRef } from 'react';
 import { useActivePanelState, useActiveLayoutMode } from './useLayout';
 import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
 import type { PanelId } from './types';
+import { EdgeResizeHandle } from './EdgeResizeHandle';
 import './DockedPanel.css';
-import './resizeHandle.css';
-import { beginPointerDrag, followPointerDrag } from '../pointerDrag';
 
 const DEFAULT_MIN = 200;
 const DEFAULT_MAX = 600;
@@ -48,9 +47,6 @@ export function roomInRow(panel: HTMLElement): number {
   }
   return rowWidth - fixed - NEIGHBOUR_ROOM;
 }
-/** Keyboard nudge step for arrow-key resizing (px). */
-const KEY_STEP = 16;
-
 interface DockedPanelProps {
   panelId: PanelId;
   side: 'left' | 'right';
@@ -73,98 +69,46 @@ export function DockedPanel({
   const setPanelWidthFor = useUIPreferencesStore((s) => s.setPanelWidthFor);
 
   const width = state.width ?? defaultWidth;
-  const [isDragging, setIsDragging] = useState(false);
-  const startXRef = useRef(0);
-  const startWidthRef = useRef(width);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
 
   // The widest the panel may be now: its maximum, or what its row can spare
   // beside NEIGHBOUR_ROOM, whichever is less.
   const widest = useCallback(() => {
-    const room = containerRef.current ? roomInRow(containerRef.current) : Infinity;
+    const room = frameRef.current ? roomInRow(frameRef.current) : Infinity;
     return Math.max(minWidth, Math.min(maxWidth, room));
   }, [minWidth, maxWidth]);
 
-  const clampWidth = useCallback(
-    (w: number) => Math.max(minWidth, Math.min(widest(), w)),
-    [minWidth, widest]
-  );
-
-  const handlePointerDown = useCallback(
-    (e: React.PointerEvent) => {
-      if (!beginPointerDrag(e)) return;
-      startXRef.current = e.clientX;
-      startWidthRef.current = width;
-      setIsDragging(true);
-    },
-    [width]
+  const resize = useCallback(
+    (next: number) => setPanelWidthFor(mode, panelId, next),
+    [setPanelWidthFor, mode, panelId],
   );
 
   // Double-click the divider resets the panel to its default width.
-  const handleDoubleClick = useCallback(() => {
-    setPanelWidthFor(mode, panelId, clampWidth(defaultWidth));
-  }, [setPanelWidthFor, mode, panelId, clampWidth, defaultWidth]);
+  const reset = useCallback(() => {
+    setPanelWidthFor(mode, panelId, Math.max(minWidth, Math.min(widest(), defaultWidth)));
+  }, [setPanelWidthFor, mode, panelId, minWidth, widest, defaultWidth]);
 
-  // Keyboard resize for the separator (a11y). Arrow direction follows the
-  // visual edge: on a left-docked panel ArrowRight grows it; on a right-docked
-  // panel ArrowRight shrinks it.
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      const grow = side === 'left' ? 1 : -1;
-      let next: number | null = null;
-      if (e.key === 'ArrowRight') next = width + grow * KEY_STEP;
-      else if (e.key === 'ArrowLeft') next = width - grow * KEY_STEP;
-      else if (e.key === 'Home') next = minWidth;
-      else if (e.key === 'End') next = widest();
-      if (next === null) return;
-      e.preventDefault();
-      setPanelWidthFor(mode, panelId, clampWidth(next));
-    },
-    [side, width, minWidth, widest, setPanelWidthFor, mode, panelId, clampWidth]
-  );
-
-  useEffect(() => {
-    if (!isDragging) return;
-    const handleMove = (e: PointerEvent) => {
-      const delta = side === 'right' ? startXRef.current - e.clientX : e.clientX - startXRef.current;
-      setPanelWidthFor(mode, panelId, clampWidth(startWidthRef.current + delta));
-    };
-    const handleUp = () => setIsDragging(false);
-    const stop = followPointerDrag(handleMove, handleUp);
-    document.body.style.cursor = 'ew-resize';
-    document.body.style.userSelect = 'none';
-    return () => {
-      stop();
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    };
-  }, [isDragging, mode, panelId, side, clampWidth, setPanelWidthFor]);
-
+  // The frame is the row's flex item and holds the handle; the panel inside it
+  // clips its content. A handle inside the clipping box would lose the half of
+  // its target that lies past the edge (JP-310), so it sits in the frame.
   return (
     <div
-      ref={containerRef}
-      className={`docked-panel docked-panel-${side}`}
+      ref={frameRef}
+      className={`docked-panel-frame docked-panel-frame-${side}`}
       // A width saved in a wider window still leaves the neighbours their room.
       style={{ width, flex: `0 0 ${width}px`, maxWidth: `calc(100% - ${NEIGHBOUR_ROOM}px)` }}
     >
-      {children}
-      <div
-        className={`resize-handle resize-handle--edge-${side === 'left' ? 'right' : 'left'} ${
-          isDragging ? 'dragging' : ''
-        }`}
-        onPointerDown={handlePointerDown}
-        onDoubleClick={handleDoubleClick}
-        onKeyDown={handleKeyDown}
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize panel"
-        aria-valuenow={Math.round(width)}
-        aria-valuemin={minWidth}
-        aria-valuemax={maxWidth}
-        tabIndex={0}
-      >
-        <span className="resize-handle-grip" aria-hidden="true" />
-      </div>
+      <div className={`docked-panel docked-panel-${side}`}>{children}</div>
+      <EdgeResizeHandle
+        // Docked left, the handle is on the panel's right edge, and the other way round.
+        edge={side === 'left' ? 'right' : 'left'}
+        size={width}
+        min={minWidth}
+        max={widest}
+        onResize={resize}
+        onReset={reset}
+        label="Resize panel"
+      />
     </div>
   );
 }

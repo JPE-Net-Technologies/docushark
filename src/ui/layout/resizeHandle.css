@@ -1,88 +1,145 @@
-/* Shared resize-handle affordance for the docked panels (DockedPanel) and the
- * Relaxed split divider (RelaxedSplitHandle). The interactive element carries
- * `.resize-handle` (+ an edge modifier); an aria-hidden child
- * `.resize-handle-grip` draws the visible notch.
+/* EdgeResizeHandle (DSK-294): the one handle that resizes a panel from its
+ * edge. The target and the drawn mark are separate.
  *
- * The handle sits flush *inside* the panel edge (no negative offset) so it is
- * never clipped by an ancestor `overflow: hidden` — the bug behind the
- * docked-panel resize feeling ungrabbable (JP-310). */
-
-/* NOTE: `.resize-handle` is also used (with different per-direction modifiers)
- * by the prose image NodeView — see `ui/TiptapEditor.css`, which resets these
- * `top`/`bottom` offsets to `auto`. Keep that in mind before changing the
- * offsets here. */
-.resize-handle {
+ * - The element is the target: a strip centred on the edge, 24px across for a
+ *   mouse and 44px for a finger. Half of it lies outside the panel, so it
+ *   takes no width from the panel's content; the panel's frame must not clip
+ *   it (DockedPanel keeps its handle outside the clipping box, JP-310).
+ * - `::before` draws a 2px line along the edge, and `.edge-handle-mark` a
+ *   grip notch on it.
+ * - Shown on hover only where hover is real (a mouse or a trackpad), on
+ *   keyboard focus and while dragging. Under a finger, where a tap leaves a
+ *   hover behind, the notch is always there at a quiet level instead.
+ *
+ * Its own class, not the prose image's `.resize-handle`, so neither styles
+ * the other. */
+.edge-handle {
+  --edge-handle-hit: 24px;
   position: absolute;
+  z-index: 20;
   /* A finger drags it rather than scrolling (DSK-286). */
   touch-action: none;
-  top: 0;
-  bottom: 0;
-  width: 8px;
-  z-index: 20;
-  cursor: ew-resize;
-  background: transparent;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background-color 0.12s ease;
-}
-
-/* Edge the handle hugs — `right` for a left-docked panel, `left` for a
- * right-docked panel / the canvas-left split divider. */
-.resize-handle--edge-right {
-  right: 0;
-}
-
-.resize-handle--edge-left {
-  left: 0;
-}
-
-.resize-handle:hover,
-.resize-handle.dragging,
-.resize-handle:focus-visible {
-  background: color-mix(in srgb, var(--color-primary) 28%, transparent);
+  background: transparent;
   outline: none;
 }
 
-/* The visible grip notch. Decorative — pointer events pass through to the
- * interactive parent. */
-.resize-handle-grip {
-  width: 3px;
+@media (pointer: coarse) {
+  .edge-handle {
+    --edge-handle-hit: 44px;
+  }
+}
+
+.edge-handle--left,
+.edge-handle--right {
+  top: 0;
+  bottom: 0;
+  width: var(--edge-handle-hit);
+  cursor: ew-resize;
+}
+
+.edge-handle--left {
+  left: calc(var(--edge-handle-hit) / -2);
+}
+
+.edge-handle--right {
+  right: calc(var(--edge-handle-hit) / -2);
+}
+
+.edge-handle--top,
+.edge-handle--bottom {
+  left: 0;
+  right: 0;
+  height: var(--edge-handle-hit);
+  cursor: ns-resize;
+}
+
+.edge-handle--top {
+  top: calc(var(--edge-handle-hit) / -2);
+}
+
+.edge-handle--bottom {
+  bottom: calc(var(--edge-handle-hit) / -2);
+}
+
+/* The line along the edge. */
+.edge-handle::before {
+  content: '';
+  position: absolute;
+  background: var(--color-primary);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.edge-handle--left::before,
+.edge-handle--right::before {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+}
+
+.edge-handle--top::before,
+.edge-handle--bottom::before {
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 2px;
+  transform: translateY(-50%);
+}
+
+/* The grip notch on the line. Decorative: the strip takes the pointer. */
+.edge-handle-mark {
+  position: relative;
+  width: 4px;
   height: 28px;
   border-radius: 999px;
   background: var(--border-color);
-  opacity: 0.6;
+  opacity: 0;
   pointer-events: none;
   transition: background-color 0.12s ease, opacity 0.12s ease;
 }
 
-.resize-handle:hover .resize-handle-grip,
-.resize-handle.dragging .resize-handle-grip,
-.resize-handle:focus-visible .resize-handle-grip {
-  background: var(--color-primary);
+.edge-handle--top .edge-handle-mark,
+.edge-handle--bottom .edge-handle-mark {
+  width: 28px;
+  height: 4px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .edge-handle:hover::before {
+    opacity: 0.45;
+  }
+  .edge-handle:hover .edge-handle-mark {
+    opacity: 1;
+    background: var(--color-primary);
+  }
+}
+
+.edge-handle:focus-visible::before,
+.edge-handle.dragging::before {
   opacity: 1;
 }
 
-/* Larger target + grip on coarse pointers (touch). */
-@media (pointer: coarse) {
-  .resize-handle {
-    width: 16px;
-  }
-  .resize-handle-grip {
-    height: 36px;
-  }
+.edge-handle:focus-visible .edge-handle-mark,
+.edge-handle.dragging .edge-handle-mark {
+  opacity: 1;
+  background: var(--color-primary);
 }
 
-/* Under a finger an 8px divider is hard to catch: widen it, still centred on
-   the panel's edge (DSK-286). */
-@media (pointer: coarse) {
-  .resize-handle {
-    width: 16px;
+/* No real hover (a finger): always there, quietly, never left lit by a tap. */
+@media (hover: none), (pointer: coarse) {
+  .edge-handle-mark {
+    opacity: 0.6;
+    height: 36px;
   }
-  .resize-handle--edge-right {
-    right: -4px;
-  }
-  .resize-handle--edge-left {
-    left: -4px;
+  .edge-handle--top .edge-handle-mark,
+  .edge-handle--bottom .edge-handle-mark {
+    width: 36px;
+    height: 4px;
   }
 }

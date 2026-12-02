@@ -12,7 +12,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { GripVertical } from 'lucide-react';
+import { RowGrip, ROW_GRIP_HOST } from './components/RowGrip';
 import { useCollaborationStore } from '../collaboration';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 import { PresenceIndicators } from './PresenceIndicators';
@@ -156,19 +156,17 @@ export function FloatingCollabIndicator() {
   return (
     <div
       ref={containerRef}
-      className={`floating-collab${dragPos ? ' floating-collab--dragging' : ''}`}
+      className={`floating-collab ${ROW_GRIP_HOST}${dragPos ? ' floating-collab--dragging' : ''}`}
       style={{ left: rendered.x, top: rendered.y }}
     >
-      <span
+      <RowGrip
         className="floating-collab-grip"
         role="button"
         tabIndex={0}
         aria-label="Move collaboration indicator"
         onPointerDown={startDrag}
         onKeyDown={onGripKeyDown}
-      >
-        <GripVertical size={14} strokeWidth={1.5} aria-hidden />
-      </span>
+      />
       <PresenceIndicators size="small" />
     </div>
   );
