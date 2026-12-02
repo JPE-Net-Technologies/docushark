@@ -8,7 +8,8 @@
  * Scope (JP-312 Phase 1): only the FLAT flowcharts in the allowlisted files.
  * Subgraph-structured flowcharts (architecture / state-management /
  * collaboration-protocol / interface-tour) and every `sequenceDiagram` stay as
- * Mermaid — the flowchart importer flattens subgraphs and doesn't do sequence
+ * Mermaid for now: the flowchart importer makes subgraphs into groups (DSK-98),
+ * but converting those diagrams is a separate step, and it doesn't do sequence
  * diagrams. The script fails loud if a target block doesn't import cleanly, so
  * drift can't silently produce a broken SVG.
  *
@@ -183,13 +184,14 @@ function withCaption(svg: string): string {
 
 async function buildSvg(mermaid: string): Promise<string> {
   const result = await mermaidAdapter.import(mermaid);
-  const blocking = (result.warnings ?? []).filter(
-    (w) => w.kind === 'parse' || w.kind === 'unsupported-diagram' || w.kind === 'subgraph',
-  );
+  const blocking = (result.warnings ?? []).filter((w) => w.kind === 'parse' || w.kind === 'unsupported-diagram');
   if (blocking.length > 0) {
     throw new Error(`import warnings: ${blocking.map((w) => `${w.kind}: ${w.detail}`).join('; ')}`);
   }
   if (result.shapes.length === 0) throw new Error('import produced no shapes');
+  // Subgraphs import as groups now, but this script styles and exports flat
+  // diagrams only: converting the grouped ones is its own step.
+  if (result.shapes.some((s) => s.type === 'group')) throw new Error('has subgraphs: not converted by this script yet');
 
   styleShapes(result.shapes);
   routeConnectors(result.shapes);

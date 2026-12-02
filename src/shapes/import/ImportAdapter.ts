@@ -29,6 +29,11 @@ export interface ImportWarning {
   detail: string;
   /** How many occurrences this warning represents (default 1). */
   count?: number;
+  /**
+   * A note on how something was converted, not a loss: reported, but not
+   * counted as something that couldn't be converted.
+   */
+  note?: boolean;
 }
 
 /**

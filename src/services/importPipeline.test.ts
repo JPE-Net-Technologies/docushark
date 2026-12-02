@@ -1,15 +1,20 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '../shapes/Rectangle'; // registers the 'rectangle' handler (for bounds/framing)
+import '../shapes/Group';
 import { applyImportResult, importDiagramText, importDiagramFiles, IMPORT_CHUNK_SIZE } from './importPipeline';
 import type { ImportContext } from './FileImportService';
 import { registerImportAdapter, unregisterImportAdapter, type ImportAdapter } from '../shapes/import/ImportAdapter';
-import { DEFAULT_RECTANGLE, type Shape } from '../shapes/Shape';
+import { DEFAULT_GROUP, DEFAULT_RECTANGLE, type Shape } from '../shapes/Shape';
 import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
 import { useNotificationStore } from '../store/notificationStore';
 
 function rect(id: string, x: number): Shape {
   return { ...DEFAULT_RECTANGLE, id, type: 'rectangle', x, y: 0, width: 100, height: 60 } as Shape;
+}
+
+function group(id: string, childIds: string[]): Shape {
+  return { ...DEFAULT_GROUP, id, type: 'group', x: 0, y: 0, rotation: 0, opacity: 1, locked: false, visible: true, childIds } as Shape;
 }
 
 function makeCtx() {
@@ -105,6 +110,46 @@ describe('importPipeline', () => {
       // notification remains.
       const messages = useNotificationStore.getState().notifications.map((n) => n.message);
       expect(messages.some((m) => m.startsWith('Importing'))).toBe(false);
+    });
+
+    it('reports a note as a note, not as something that could not be converted (DSK-98)', async () => {
+      const { ctx } = makeCtx();
+      const note = { kind: 'subgraph-edge', detail: '2 edge(s) to a subgraph attach to its node nearest the other end', count: 2, note: true };
+      await applyImportResult('test', { shapes: [rect('a', 0)], warnings: [note] }, ctx);
+      const [only] = useNotificationStore.getState().notifications.map((n) => n.message);
+      expect(only).toBe('Imported 1 object (2 edge(s) to a subgraph attach to its node nearest the other end)');
+
+      useNotificationStore.getState().dismissAll();
+      await applyImportResult('test', { shapes: [rect('b', 0)], warnings: [note, { kind: 'image', detail: '1 image skipped' }] }, ctx);
+      const [mixed] = useNotificationStore.getState().notifications.map((n) => n.message);
+      expect(mixed).toBe(
+        "Imported 1 object; 1 couldn't be converted: 1 image skipped (2 edge(s) to a subgraph attach to its node nearest the other end)",
+      );
+    });
+
+    // A Mermaid subgraph is a group (DSK-98). What a group holds draws through
+    // it, so it stays out of the top-level order, or it would draw twice.
+    it('keeps the shapes a group holds out of the top-level order, and selects the top level', async () => {
+      const { ctx } = makeCtx();
+      await applyImportResult('test', { shapes: [rect('a', 0), rect('b', 200), group('g', ['a', 'b']), rect('c', 600)] }, ctx);
+
+      const { shapes, shapeOrder } = useDocumentStore.getState();
+      expect(Object.keys(shapes).sort()).toEqual(['a', 'b', 'c', 'g']);
+      expect(shapeOrder).toEqual(['g', 'c']);
+      expect(useSessionStore.getState().getSelectedIds().sort()).toEqual(['c', 'g']);
+    });
+
+    it('does so across chunks, with a group after the shapes it holds', async () => {
+      const { ctx } = makeCtx();
+      const many = Array.from({ length: IMPORT_CHUNK_SIZE + 50 }, (_, i) => rect(`n${i}`, i * 5));
+      await applyImportResult('test', { shapes: [...many, group('g', ['n0', 'n1'])] }, ctx);
+
+      const { shapes, shapeOrder } = useDocumentStore.getState();
+      expect(Object.keys(shapes)).toHaveLength(IMPORT_CHUNK_SIZE + 51);
+      expect(shapeOrder).not.toContain('n0');
+      expect(shapeOrder).not.toContain('n1');
+      expect(shapeOrder).toContain('g');
+      expect(shapeOrder).toHaveLength(IMPORT_CHUNK_SIZE + 51 - 2);
     });
   });
 

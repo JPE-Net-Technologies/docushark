@@ -89,11 +89,12 @@ describe('mermaidAdapter', () => {
 
   it('imports the example pipeline end-to-end', async () => {
     const { shapes, warnings } = await mermaidAdapter.import(PIPELINE);
-    // Nodes laid out + edges connected; subgraphs flattened + reported.
+    // Nodes laid out + edges connected; each subgraph a group (DSK-98), none flattened.
     expect(byType(shapes, 'connector').length).toBeGreaterThan(20);
     expect(byType(shapes, 'diamond').length).toBeGreaterThanOrEqual(4); // Validate/Type/Confidence/Index
     expect(labelled(shapes, 'User uploads document')!.type).toBe('terminator');
-    expect(warnings?.some((w) => w.kind === 'subgraph')).toBe(true);
+    expect(byType(shapes, 'group')).toHaveLength(3);
+    expect(warnings?.some((w) => w.kind === 'subgraph')).toBe(false);
     // Error-class nodes picked up their fill.
     const reject = labelled(shapes, 'Return error to user') as { fill: string | null };
     expect(reject.fill).toBe('#7a1f1f');
