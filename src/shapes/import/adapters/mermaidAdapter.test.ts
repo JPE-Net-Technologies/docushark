@@ -104,3 +104,34 @@ describe('mermaidAdapter', () => {
     expect(coords.size).toBe(nodeShapes.length);
   });
 });
+
+/**
+ * Front matter: newer Mermaid puts a `---` block of settings (a title, a
+ * config) before the diagram. Such text wasn't recognised as Mermaid at all.
+ */
+describe('front matter', () => {
+  const WITH_TITLE = '---\ntitle: Orders\n---\nflowchart LR\n  A --> B';
+
+  it('is recognised as Mermaid, fenced or not', () => {
+    expect(mermaidAdapter.canImport(WITH_TITLE)).toBe(true);
+    expect(mermaidAdapter.canImport('```mermaid\n' + WITH_TITLE + '\n```')).toBe(true);
+    expect(mermaidAdapter.canImport('---\nconfig:\n  theme: dark\n---\nerDiagram\n  A ||--|| B : is')).toBe(true);
+  });
+
+  it('imports the diagram after it, and reports the title it cannot draw', async () => {
+    const { shapes, warnings } = await mermaidAdapter.import(WITH_TITLE);
+    expect(byType(shapes, 'connector')).toHaveLength(1);
+    expect(labelled(shapes, 'A')).toBeDefined();
+    expect(warnings?.find((w) => w.kind === 'front-matter')?.detail).toBe('the title "Orders" isn\'t drawn');
+  });
+
+  it('front matter with no title is skipped without a word', async () => {
+    const { shapes, warnings } = await mermaidAdapter.import('---\nconfig:\n  theme: dark\n---\nerDiagram\n  A ||--|| B : is');
+    expect(shapes.filter((s) => s.type === 'erd-entity')).toHaveLength(2);
+    expect(warnings ?? []).toEqual([]);
+  });
+
+  it('text that only looks like front matter is not taken for Mermaid', () => {
+    expect(mermaidAdapter.canImport('---\ntitle: Notes\n---\nSome prose, no diagram.')).toBe(false);
+  });
+});
