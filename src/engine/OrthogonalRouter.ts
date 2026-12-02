@@ -164,7 +164,7 @@ export function calculateOrthogonalPath(
   // and kinked — and its bend sits at the alley midpoint.
   const canonical = simplifyPath(candidates[0]!);
   if (isRouteValid(startPoint, canonical, endPoint, obstacles, connectedShapeObstacles)) {
-    return canonical;
+    return trimSpikes(startPoint, canonical, endPoint);
   }
 
   // Otherwise pick the shortest obstacle-free candidate, falling back to nudging
@@ -209,7 +209,33 @@ export function calculateOrthogonalPath(
       avoidObstacles(startPoint, endPoint, simplifyPath(candidates[0]!), obstacles);
   }
 
-  return bestPath;
+  return trimSpikes(startPoint, bestPath, endPoint);
+}
+
+/**
+ * Drop a first or last waypoint the route turns straight back from: a stub
+ * that runs past where the route turns (or past the end anchor) and comes
+ * back draws a spike beyond the anchor. Only when the point after it lies on
+ * the same side of the anchor, so the route still leaves (and enters) along
+ * the stub's line, and never back through its own shape. The shortened route
+ * runs along part of the one it replaces, so it stays clear. Mirrored by
+ * `trim_spikes` in relay/src/mcp/route.rs.
+ */
+function trimSpikes(
+  start: { x: number; y: number },
+  waypoints: Array<{ x: number; y: number }>,
+  end: { x: number; y: number },
+): Array<{ x: number; y: number }> {
+  const path = [...waypoints];
+  const turnsBack = (a: { x: number; y: number }, b: { x: number; y: number }, c: { x: number; y: number }): boolean => {
+    const ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+    // Collinear (orthogonal: one axis shared) and opposite.
+    const collinear = (ux === 0 && vx === 0) || (uy === 0 && vy === 0);
+    return collinear && ux * vx + uy * vy < 0 && (c.x - a.x) * ux + (c.y - a.y) * uy > 0;
+  };
+  while (path.length > 0 && turnsBack(start, path[0]!, path[1] ?? end)) path.shift();
+  while (path.length > 0 && turnsBack(end, path[path.length - 1]!, path[path.length - 2] ?? start)) path.pop();
+  return path;
 }
 
 /**
@@ -243,19 +269,10 @@ function routeBetweenStubs(
   const joined = connected.map((box) => grown(box, clearance - CONNECTED_SHAPE_PADDING));
   const middle = routeOrthogonalAvoiding(startStub, endStub, startDir, [...obstacles, ...joined]);
   if (middle === null) return null;
-  const path = [{ x: startStub.x, y: startStub.y }, ...middle, { x: endStub.x, y: endStub.y }];
   // With no room to turn at a stub's end, the A* goes back along the stub to
-  // turn (or overshoots the end stub and comes back): a spike. The stub then
-  // ends where the route turns. The turn lies between the anchor and the stub's
-  // end, since the route can't pass through the anchor's own shape.
-  if (path.length > 1 && (path[1]!.x - path[0]!.x) * startDir.x + (path[1]!.y - path[0]!.y) * startDir.y < 0) {
-    path.shift();
-  }
-  const n = path.length;
-  if (n > 1 && (path[n - 1]!.x - path[n - 2]!.x) * endDir.x + (path[n - 1]!.y - path[n - 2]!.y) * endDir.y > 0) {
-    path.pop();
-  }
-  return simplifyPath(path);
+  // turn (or overshoots the end stub and comes back); `trimSpikes` then ends
+  // the stub where the route turns.
+  return simplifyPath([{ x: startStub.x, y: startStub.y }, ...middle, { x: endStub.x, y: endStub.y }]);
 }
 
 /**

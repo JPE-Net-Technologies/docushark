@@ -160,7 +160,7 @@ pub fn route_orthogonal(
     // Tier 1: the canonical anchor-directed route whenever it is clear.
     let canonical = simplify_path(&candidates[0]);
     if is_route_valid(start, &canonical, end, obstacles, connected) {
-        return canonical;
+        return trim_spikes(start, canonical, end);
     }
 
     // Shortest clear simple candidate.
@@ -194,7 +194,36 @@ pub fn route_orthogonal(
             .unwrap_or_else(|| avoid_obstacles(start, end, simplify_path(&candidates[0]), obstacles));
     }
 
-    best_path
+    trim_spikes(start, best_path, end)
+}
+
+/// Drop a first or last waypoint the route turns straight back from: a stub
+/// that runs past where the route turns (or past the end anchor) and comes
+/// back draws a spike beyond the anchor. Only when the point after it lies on
+/// the same side of the anchor, so the route still leaves (and enters) along
+/// the stub's line, and never back through its own shape. The shortened route
+/// runs along part of the one it replaces, so it stays clear. Mirrors
+/// `trimSpikes` in src/engine/OrthogonalRouter.ts.
+fn trim_spikes(start: Pos, waypoints: Vec<Pos>, end: Pos) -> Vec<Pos> {
+    let turns_back = |a: Pos, b: Pos, c: Pos| -> bool {
+        let (ux, uy, vx, vy) = (b.x - a.x, b.y - a.y, c.x - b.x, c.y - b.y);
+        // Collinear (orthogonal: one axis shared) and opposite.
+        let collinear = (ux == 0.0 && vx == 0.0) || (uy == 0.0 && vy == 0.0);
+        collinear && ux * vx + uy * vy < 0.0 && (c.x - a.x) * ux + (c.y - a.y) * uy > 0.0
+    };
+    let mut path = waypoints;
+    while !path.is_empty() && turns_back(start, path[0], path.get(1).copied().unwrap_or(end)) {
+        path.remove(0);
+    }
+    while !path.is_empty() {
+        let n = path.len();
+        let before = if n >= 2 { path[n - 2] } else { start };
+        if !turns_back(end, path[n - 1], before) {
+            break;
+        }
+        path.pop();
+    }
+    path
 }
 
 /// Tier 2 between the stubs: the A* runs from a point just out of the start
@@ -237,16 +266,8 @@ fn route_between_stubs(
     path.extend(middle);
     path.push(end_stub);
     // With no room to turn at a stub's end, the A* goes back along the stub to
-    // turn (or overshoots the end stub and comes back): a spike. The stub then
-    // ends where the route turns. The turn lies between the anchor and the
-    // stub's end, since the route can't pass through the anchor's own shape.
-    if path.len() > 1 && (path[1].x - path[0].x) * start_dir.0 + (path[1].y - path[0].y) * start_dir.1 < 0.0 {
-        path.remove(0);
-    }
-    let n = path.len();
-    if n > 1 && (path[n - 1].x - path[n - 2].x) * end_dir.0 + (path[n - 1].y - path[n - 2].y) * end_dir.1 > 0.0 {
-        path.pop();
-    }
+    // turn (or overshoots the end stub and comes back); `trim_spikes` then ends
+    // the stub where the route turns.
     Some(simplify_path(&path))
 }
 
