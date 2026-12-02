@@ -64,6 +64,12 @@ export interface ShapeHandler<T extends Shape = Shape> {
   getBounds(shape: T): Box;
 
   /**
+   * Bounds of text the shape draws outside its box, in world coordinates, or
+   * null when there's none. Exports include it in their frame.
+   */
+  getOutsideTextBounds?(shape: T): Box | null;
+
+  /**
    * Get the resize/rotate handles for the shape.
    * Returns handle positions in world coordinates.
    *
