@@ -17,8 +17,10 @@
 }
 
 .command-palette {
-  width: 520px;
-  max-height: 420px;
+  /* Never wider than the screen: a phone is narrower than the palette. */
+  width: min(600px, calc(100vw - 32px));
+  max-height: min(460px, calc(85vh - 16px));
+  max-height: min(460px, calc(85dvh - 16px));
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-xl);
@@ -34,16 +36,35 @@
   to { transform: translateY(0); opacity: 1; }
 }
 
+.command-palette-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.command-palette-search-icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
 .command-palette-input {
-  width: 100%;
-  padding: 14px 16px;
+  flex: 1;
+  min-width: 0;
+  padding: 14px 0;
   background: transparent;
   border: none;
-  border-bottom: 1px solid var(--border-color);
   color: var(--text-primary);
   font-size: 15px;
   outline: none;
   font-family: inherit;
+}
+
+/* The field is the palette's only stop and its caret shows where typing goes;
+   the global keyboard ring (index.css) would box it in for nothing. */
+.command-palette-input:focus-visible {
+  outline: none;
 }
 
 .command-palette-input::placeholder {
@@ -56,7 +77,16 @@
   padding: 4px 0;
 }
 
+/* With no results the list collapses, so the message sits under the search
+   field rather than at the foot of the palette. */
+.command-palette-list:empty {
+  flex: none;
+  padding: 0;
+}
+
 .command-palette-empty {
+  /* Fills the collapsed list's room, so the key hints stay at the foot. */
+  flex: 1;
   padding: 20px 16px;
   color: var(--text-muted);
   text-align: center;
@@ -79,7 +109,8 @@
   gap: 8px;
 }
 
-.command-palette-item:hover,
+/* No :hover rule: the pointer moves the selection when it moves, so the one
+   highlighted row is always the one Enter runs. */
 .command-palette-item.selected {
   background: var(--bg-hover);
 }
@@ -89,6 +120,13 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* The letters that matched what's typed. */
+.command-palette-match {
+  background: none;
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .command-palette-item-meta {
@@ -140,15 +178,14 @@
   height: 15px;
 }
 
-.command-palette-item:hover .command-palette-chip,
 .command-palette-item.selected .command-palette-chip {
   background: var(--glass-tile-hover);
   color: var(--text-primary);
 }
 
-/* A run is heading + rows. It exists so a heading and the rows beneath it move
-   together; it is not a focus stop and carries no styling of its own. */
-.command-palette-run {
+/* A group is a heading and the rows beneath it (the listbox's group, for
+   assistive tech). It is not a focus stop and carries no styling of its own. */
+.command-palette-group {
   display: contents;
 }
 
@@ -163,8 +200,37 @@
 }
 
 .command-palette-list {
-  /* `display: contents` on the runs means rows are laid out by this container,
+  /* `display: contents` on the groups means rows are laid out by this container,
      which keeps one scroll context and lets scrollIntoView work per row. */
   display: flex;
   flex-direction: column;
+}
+
+/* Key hints along the bottom, as in other palettes; not shown on touch. */
+.command-palette-footer {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--border-color);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.command-palette-footer span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.command-palette-footer kbd {
+  min-width: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-tertiary);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
 }

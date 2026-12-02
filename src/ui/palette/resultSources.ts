@@ -11,14 +11,14 @@
  * Runs are ordered by their best match: a name that contains the query beats
  * one that only has its letters in order (fuzzyMatch's fallback), so a page
  * called "Flow" outranks a dozen commands that happen to spell f, l, o, w.
- * Ties keep commands first, then the sources by `rank`.
+ * Ties keep commands first, then the sources by `rank`. How a query matches,
+ * including several words in any order, is `match.ts`.
  */
 
 import type { ReactNode } from 'react';
-import { fuzzyMatch } from '../../engine/CommandRegistry';
+import { matchTexts, type MatchRange, type MatchStrength } from './match';
 
-/** How well a result matched: 2 when its name contains the query, 1 for its letters in order. */
-export type MatchStrength = 1 | 2;
+export type { MatchRange, MatchStrength } from './match';
 
 export interface PaletteResultItem {
   /** Unique within its source. */
@@ -30,6 +30,8 @@ export interface PaletteResultItem {
   strength: MatchStrength;
   /** fuzzyMatch's score, for the order within the run. */
   score: number;
+  /** The label's matched characters, drawn bold. */
+  highlights?: readonly MatchRange[] | undefined;
   run: () => void;
 }
 
@@ -61,8 +63,9 @@ export function getResultSources(): PaletteResultSource[] {
 }
 
 /** How a query matches a name, or null when it doesn't. */
-export function matchName(query: string, name: string): { strength: MatchStrength; score: number } | null {
-  const m = fuzzyMatch(query, name);
-  if (!m.match) return null;
-  return { strength: name.toLowerCase().includes(query.trim().toLowerCase()) ? 2 : 1, score: m.score };
+export function matchName(
+  query: string,
+  name: string,
+): { strength: MatchStrength; score: number; highlights: readonly MatchRange[] } | null {
+  return matchTexts(query, [name]);
 }
