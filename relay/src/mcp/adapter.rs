@@ -524,6 +524,14 @@ pub fn shape_json_to_dsl(shape: &Value) -> Option<Value> {
     }
 
     if dsl_kind == "connector" {
+        // The end point, so a read gives the whole route: start (x, y), the
+        // waypoints, then the end (DSK-15).
+        if let Some(v) = shape.get("x2").and_then(|v| v.as_f64()) {
+            out["x2"] = json!(round2(v));
+        }
+        if let Some(v) = shape.get("y2").and_then(|v| v.as_f64()) {
+            out["y2"] = json!(round2(v));
+        }
         if let Some(v) = shape.get("startShapeId").cloned() {
             out["startShapeId"] = v;
         }

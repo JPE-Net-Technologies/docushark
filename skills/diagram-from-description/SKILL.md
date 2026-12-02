@@ -41,7 +41,8 @@ all positioning and routing — your job is to model the description as a graph 
 4. **Refine if asked.** To rename/recolor/resize a specific node, look up its shape
    id in the returned `nodes` map and call `update_shape(docId, canvasPageId, id,
    patch)` with a subset of `{ x, y, w, h, text, style }`. To add a stray connector
-   the graph missed, use `connect(docId, canvasPageId, fromId, toId, label)`.
+   the graph missed, use `connect(docId, canvasPageId, fromId, toId, label)` with
+   `routing: "orthogonal"`, so it routes around the other shapes like the rest.
 
 5. **Confirm.** `get_page(docId, canvasPageId)` to see the placed shapes, or
    `get_document` to check `shapeCount`. Report what you drew.
