@@ -25,6 +25,14 @@ interface CompactColorInputProps {
    * `label` becomes its accessible name. The picker dropdown is unaffected.
    */
   swatchOnly?: boolean;
+  /**
+   * For a colour that follows a default while it has none of its own (an ERD
+   * entity's row separators follow its outline): the choice that clears it is
+   * named `label` ("Default") in place of "No fill", and while it's unset the
+   * control reads `label` with `color`, the colour drawn meanwhile, in the
+   * swatch.
+   */
+  unsetDefault?: { label: string; color?: string };
 }
 
 /**
@@ -55,6 +63,7 @@ export function CompactColorInput({
   label,
   showNoFill = false,
   showAuto = false,
+  unsetDefault,
   swatchOnly = false,
 }: CompactColorInputProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -143,6 +152,9 @@ export function CompactColorInput({
   const displayValue = value || '';
   const isAuto = displayValue === 'auto';
   const hasValue = Boolean(parseColorInput(displayValue));
+  // Unset, following a default: the colour drawn meanwhile, if it's a colour.
+  const followsDefault = unsetDefault !== undefined && !hasValue && !isAuto;
+  const defaultColor = followsDefault && parseColorInput(unsetDefault.color ?? '') ? unsetDefault.color! : null;
 
   // The canvas expresses "no colour" and "contrast-aware" as stored values, so
   // its specials write those sentinels. Other surfaces pass their own callbacks
@@ -162,10 +174,10 @@ export function CompactColorInput({
         hint: "Contrasts with what's behind it: a label with its shape's own fill, any other colour with the canvas or the shape underneath. In a PDF, a label on its fill keeps that contrast; other Automatic colours print black.",
       });
     }
-    if (showNoFill) {
+    if (showNoFill || unsetDefault) {
       out.push({
         id: 'none',
-        label: 'No fill',
+        label: unsetDefault?.label ?? 'No fill',
         swatch: 'none',
         isActive: !hasValue && !isAuto,
         onSelect: () => {
@@ -175,7 +187,7 @@ export function CompactColorInput({
       });
     }
     return out;
-  }, [showAuto, showNoFill, isAuto, hasValue, onChange]);
+  }, [showAuto, showNoFill, unsetDefault, isAuto, hasValue, onChange]);
 
   // Visual style for the swatch button: solid colour, "no fill" diagonal, or
   // the contrast-aware "Auto" half-and-half pattern.
@@ -184,8 +196,8 @@ export function CompactColorInput({
         background:
           'linear-gradient(135deg, #ffffff 0%, #ffffff 50%, #000000 50%, #000000 100%)',
       }
-    : hasValue
-      ? { backgroundColor: displayValue }
+    : hasValue || defaultColor
+      ? { backgroundColor: defaultColor ?? displayValue }
       : {
           background:
             'repeating-linear-gradient(45deg, #fff, #fff 4px, #eee 4px, #eee 8px)',
@@ -238,7 +250,7 @@ export function CompactColorInput({
           aria-expanded={isOpen}
         >
           {isAuto && <span className="compact-color-swatch-auto">A</span>}
-          {!hasValue && !isAuto && <span className="compact-color-swatch-none">/</span>}
+          {!hasValue && !isAuto && !defaultColor && <span className="compact-color-swatch-none">/</span>}
         </button>
         {!swatchOnly && (
           <button
@@ -251,6 +263,8 @@ export function CompactColorInput({
               <span className="compact-color-auto-label">Auto</span>
             ) : hasValue ? (
               displayValue
+            ) : followsDefault ? (
+              unsetDefault.label
             ) : (
               'none'
             )}
