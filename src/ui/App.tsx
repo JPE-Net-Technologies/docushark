@@ -59,6 +59,7 @@ import { ConnectionStatusBanner } from './ConnectionStatusBanner';
 import { registerNetworkStatusWatcher } from '../services/networkStatusWatcher';
 import { registerConnectionWakeWatcher } from '../services/connectionWakeWatcher';
 import { CommandPalette } from './CommandPalette';
+import { useWindowToggle } from './useWindowToggle';
 import { ShapeSearchPanel } from './ShapeSearchPanel';
 import { Whiteboard } from './Whiteboard';
 import { usePageStore } from '../store/pageStore';
@@ -423,17 +424,10 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Bridge registry commands that need App's React state.
-  useEffect(() => {
-    const togglePalette = () => setIsPaletteOpen((v) => !v);
-    const toggleSearch = () => setIsSearchOpen((v) => !v);
-    window.addEventListener('docushark:toggle-command-palette', togglePalette);
-    window.addEventListener('docushark:toggle-search', toggleSearch);
-    return () => {
-      window.removeEventListener('docushark:toggle-command-palette', togglePalette);
-      window.removeEventListener('docushark:toggle-search', toggleSearch);
-    };
-  }, []);
+  // Bridge registry commands that need App's React state, rendering at once so
+  // a key typed straight after the shortcut lands in the opened field.
+  useWindowToggle('docushark:toggle-command-palette', setIsPaletteOpen);
+  useWindowToggle('docushark:toggle-search', setIsSearchOpen);
 
   // The command palette can't reach React state directly; "Go to Documents"
   // dispatches an event (mirrors the import-diagram command). Listen for it.

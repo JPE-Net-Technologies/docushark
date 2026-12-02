@@ -20,6 +20,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type HTMLAttributes,
@@ -104,6 +105,19 @@ export function EdgeResizeHandle({
   const horizontal = isHorizontalAxis(edge);
   const largest = () => (typeof max === 'function' ? max() : max);
 
+  // aria-valuemax tells assistive technology how far the edge can go. A `max`
+  // that measures the page (a docked panel's row) is read when that matters:
+  // on mount, when the handle takes focus, and after a resize. Read during
+  // render, it forced a layout on every frame of a drag, since the panel
+  // re-renders on each move.
+  const [measuredMax, setMeasuredMax] = useState<number | null>(null);
+  const measureMax = useCallback(() => {
+    const limit = callbacks.current.max;
+    if (typeof limit === 'function') setMeasuredMax(Math.round(limit()));
+  }, []);
+  useLayoutEffect(measureMax, [measureMax]);
+  const ariaMax = typeof max === 'function' ? measuredMax ?? Math.round(size) : Math.round(max);
+
   // The drag in progress: its listeners and the page styles it set, undone
   // when it ends or the handle unmounts mid-drag.
   const stopDragRef = useRef<(() => void) | null>(null);
@@ -139,6 +153,7 @@ export function EdgeResizeHandle({
         finish();
         setDragging(false);
         callbacks.current.onResizeEnd?.(latestRef.current);
+        measureMax();
       };
       const stopListening = followPointerDrag(onMove, onEnd);
       stopDragRef.current = finish;
@@ -147,7 +162,7 @@ export function EdgeResizeHandle({
       setDragging(true);
       onResizeStart?.();
     },
-    [edge, horizontal, size, onResizeStart],
+    [edge, horizontal, size, onResizeStart, measureMax],
   );
 
   const handleKeyDown = useCallback(
@@ -165,6 +180,7 @@ export function EdgeResizeHandle({
       const clamped = Math.max(min, Math.min(largest(), next));
       onResize(clamped);
       onResizeEnd?.(clamped);
+      measureMax();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [edge, horizontal, size, step, min, max, onResize, onResizeEnd],
@@ -183,8 +199,12 @@ export function EdgeResizeHandle({
       aria-label={label}
       aria-valuenow={Math.round(size)}
       aria-valuemin={Math.round(min)}
-      aria-valuemax={Math.round(largest())}
+      aria-valuemax={ariaMax}
       tabIndex={0}
+      onFocus={(e) => {
+        measureMax();
+        passedThrough.onFocus?.(e);
+      }}
       onPointerDown={handlePointerDown}
       onKeyDown={handleKeyDown}
       onDoubleClick={onReset}
