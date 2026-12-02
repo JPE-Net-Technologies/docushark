@@ -929,7 +929,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_generate_diagram",
             hints: ToolHints::WRITE,
             description:
-                "Generate a whole diagram in one call from a graph of nodes and edges. Each node becomes a labelled shape (rectangle by default, or ellipse); each edge becomes a connector between two nodes. The relay auto-positions everything: \"layered\" (top-down by edge direction with crossing minimization, good for flow/architecture diagrams; the default when edges exist) or \"grid\". Connectors attach to typed anchors and by default are routed orthogonally around intervening shapes with explicit waypoints; pass routing \"straight\" for plain anchor-to-anchor lines. Reference nodes in edges by their caller-supplied 'id'. Returns the map of node id → created shape id, plus the connector ids. Refuses local documents.",
+                "Generate a whole diagram in one call from a graph of nodes and edges. Each node becomes a labelled shape (rectangle by default, or ellipse); each edge becomes a connector between two nodes. The relay auto-positions everything: \"layered\" (top-down by edge direction with crossing minimization, good for flow/architecture diagrams; the default when edges exist) or \"grid\". Connectors attach to typed anchors and by default are routed orthogonally around intervening shapes with explicit waypoints; pass routing \"straight\" for plain anchor-to-anchor lines. Reference nodes in edges by their caller-supplied 'id'. Returns the map of node id → created shape id, plus the connector ids. Pass a 'key' whenever the call might be retried: the shapes' ids derive from it (\"<key>:<node id>\"), so a repeat is refused with ERR_DIAGRAM_EXISTS instead of drawing a second copy. Without a key, running it again adds a second copy. Refuses local documents.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -963,7 +963,8 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                         }
                     },
                     "layout": {"type": "string", "enum": ["layered", "grid"], "description": "Placement strategy. Default: \"layered\" when edges are present, else \"grid\"."},
-                    "routing": {"type": "string", "enum": ["orthogonal", "straight"], "description": "Connector routing. \"orthogonal\" (default) routes right-angle paths around intervening shapes and emits waypoints; \"straight\" draws plain anchor-to-anchor lines."}
+                    "routing": {"type": "string", "enum": ["orthogonal", "straight"], "description": "Connector routing. \"orthogonal\" (default) routes right-angle paths around intervening shapes and emits waypoints; \"straight\" draws plain anchor-to-anchor lines."},
+                    "key": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Makes the call safe to retry: shape ids become \"<key>:<node id>\" and connector ids \"<key>:<from>-><to>\", so a repeat is refused (ERR_DIAGRAM_EXISTS) with nothing written. Use a new key for a new diagram on the same page."}
                 },
                 "required": ["docId", "pageId", "nodes"],
                 "additionalProperties": false
@@ -1060,6 +1061,40 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                     "id": {"type": "string", "description": "The shape id to delete."}
                 },
                 "required": ["docId", "pageId", "id"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDescriptor {
+            name: "docushark_delete_shapes",
+            hints: ToolHints::DESTRUCTIVE_IDEMPOTENT,
+            description:
+                "Delete several shapes in one write: all of them or, if any id isn't on the page, none (ERR_SHAPE_NOT_FOUND lists the missing ids). Connectors attached to a deleted shape are removed too, as with delete_shape. Returns the ids actually deleted. Use it to undo a generated diagram (its ids are in generate_diagram's result). Refuses local documents.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "docId": {"type": "string"},
+                    "pageId": {"type": "string"},
+                    "ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 2000, "description": "The shape ids to delete."}
+                },
+                "required": ["docId", "pageId", "ids"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDescriptor {
+            name: "docushark_restack_shapes",
+            hints: ToolHints::WRITE_IDEMPOTENT,
+            description:
+                "Move shapes in the z-order without reading the page: to the front, to the back, or just above or below another shape ('relativeTo'). The moved shapes keep their order among themselves. Use it instead of reorder_shapes, which needs every id on the page. Refuses local documents.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "docId": {"type": "string"},
+                    "pageId": {"type": "string"},
+                    "ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 2000, "description": "The shapes to move."},
+                    "position": {"type": "string", "enum": ["front", "back", "above", "below"], "description": "\"front\" and \"back\" move them in front of or behind everything; \"above\" and \"below\" put them just in front of or behind 'relativeTo'."},
+                    "relativeTo": {"type": "string", "description": "The shape to move them above or below; required for \"above\" and \"below\", and not one of 'ids'."}
+                },
+                "required": ["docId", "pageId", "ids", "position"],
                 "additionalProperties": false
             }),
         },
@@ -1417,6 +1452,8 @@ pub fn dispatch(ctx: &ToolContext, name: &str, args: &Value) -> Result<ToolOutco
         "docushark_connect" => connect(ctx, args),
         "docushark_update_shape" => update_shape(ctx, args),
         "docushark_delete_shape" => delete_shape(ctx, args),
+        "docushark_delete_shapes" => delete_shapes(ctx, args),
+        "docushark_restack_shapes" => restack_shapes(ctx, args),
         "docushark_delete_prose_page" => delete_prose_page(ctx, args),
         "docushark_reorder_shapes" => reorder_shapes(ctx, args),
         "docushark_reorder_prose_pages" => reorder_prose_pages(ctx, args),
@@ -4462,6 +4499,14 @@ struct GenerateDiagramArgs {
     edges: Vec<GenEdge>,
     layout: Option<String>,
     routing: Option<String>,
+    /// Makes the call safe to retry (DSK-69): the shapes' ids derive from it,
+    /// so a repeat is refused instead of drawing a second copy.
+    key: Option<String>,
+}
+
+/// A `generate_diagram` key: 1 to 64 letters, digits, `_`, `-` or `.`.
+fn valid_diagram_key(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 64 && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
@@ -4471,6 +4516,13 @@ fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
 
     if parsed.nodes.is_empty() {
         return Err("ERR_INVALID_ARGS: 'nodes' must contain at least one node".into());
+    }
+    if let Some(key) = &parsed.key {
+        if !valid_diagram_key(key) {
+            return Err(format!(
+                "ERR_INVALID_ARGS: 'key' must be 1 to 64 letters, digits, '_', '-' or '.'; got '{key}'"
+            ));
+        }
     }
     if parsed.nodes.len() > MAX_DIAGRAM_NODES {
         return Err(format!("ERR_DIAGRAM_TOO_LARGE: too many nodes ({}); max {}", parsed.nodes.len(), MAX_DIAGRAM_NODES));
@@ -4574,6 +4626,11 @@ fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
             y2: None,
             unknown: serde_json::Map::new(),
         };
+        // With a key, the id derives from it and the node's own id, so a repeat
+        // call names the same shapes and is refused (DSK-69).
+        if let Some(key) = &parsed.key {
+            dsl.id = Some(format!("{key}:{}", n.id.trim()));
+        }
         let id = shape_id_or_gen(&dsl);
         dsl.id = Some(id.clone());
         node_map.insert(n.id.trim().to_string(), json!(id));
@@ -4581,6 +4638,7 @@ fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
     }
 
     let mut edge_ids = Vec::with_capacity(parsed.edges.len());
+    let mut keyed_edges: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (e, routed) in parsed.edges.iter().zip(diagram.edges.iter()) {
         let from = node_map.get(e.from.trim()).and_then(|v| v.as_str()).unwrap().to_string();
         let to = node_map.get(e.to.trim()).and_then(|v| v.as_str()).unwrap().to_string();
@@ -4615,6 +4673,13 @@ fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
             y2: Some(routed.end.y),
             unknown: serde_json::Map::new(),
         };
+        if let Some(key) = &parsed.key {
+            // `<key>:<from>-><to>`, numbered from the second edge between the same pair.
+            let base = format!("{key}:{}->{}", e.from.trim(), e.to.trim());
+            let seen = keyed_edges.entry(base.clone()).or_insert(0);
+            *seen += 1;
+            dsl.id = Some(if *seen == 1 { base } else { format!("{base}#{seen}") });
+        }
         let id = shape_id_or_gen(&dsl);
         dsl.id = Some(id.clone());
         edge_ids.push(json!(id));
@@ -4633,6 +4698,13 @@ fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
         &parsed.doc_id,
         &parsed.page_id,
         |handle, page_id| {
+            if parsed.key.is_some() {
+                let taken: Vec<&str> =
+                    shapes.iter().map(|(id, _)| id.as_str()).filter(|id| handle.has_shape(page_id, id)).collect();
+                if !taken.is_empty() {
+                    return Err(diagram_exists(&taken));
+                }
+            }
             // One transaction, single broadcast (atomic) — same as `add_shapes`.
             let items: Vec<(String, Value)> =
                 shapes.iter().map(|(id, dsl)| (id.clone(), build_shape_json(dsl, id))).collect();
@@ -4640,6 +4712,21 @@ fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
             Ok((framed, result.clone()))
         },
         |doc| {
+            if parsed.key.is_some() {
+                let existing = doc
+                    .get("pages")
+                    .and_then(|v| v.get(&parsed.page_id))
+                    .and_then(|p| p.get("shapes"))
+                    .and_then(|v| v.as_object());
+                let taken: Vec<&str> = shapes
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .filter(|id| existing.is_some_and(|m| m.contains_key(*id)))
+                    .collect();
+                if !taken.is_empty() {
+                    return Err(diagram_exists(&taken));
+                }
+            }
             for (idx, (_, dsl)) in shapes.iter().enumerate() {
                 if let Err(e) = append_shape_in_place(doc, &parsed.page_id, dsl) {
                     return Err(at_shape(idx, e));
@@ -4700,6 +4787,18 @@ fn lock_warning(doc: &Value) -> Option<String> {
 }
 
 /// The shape id a DSL shape will use: its caller-supplied id, or a fresh one.
+/// The refusal for a keyed `generate_diagram` whose shapes already exist: the
+/// call ran before, and nothing is written (DSK-69).
+fn diagram_exists(taken: &[&str]) -> String {
+    let shown: Vec<&str> = taken.iter().take(5).copied().collect();
+    format!(
+        "ERR_DIAGRAM_EXISTS: this key's diagram is already on the page ({} of its shapes, e.g. {}); \
+         nothing was written. Delete it with docushark_delete_shapes to draw it again, or use a new key.",
+        taken.len(),
+        shown.join(", ")
+    )
+}
+
 fn shape_id_or_gen(shape: &DslShape) -> String {
     shape
         .id
@@ -6193,6 +6292,31 @@ fn update_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
 /// All ids to remove when deleting `target`: the shape itself plus every
 /// connector whose `startShapeId`/`endShapeId` references it — so a delete never
 /// leaves a dangling connector pointing at a gone shape.
+/// `targets` plus every connector attached to one of them, each id once, in
+/// that order: the targets first.
+fn cascade_delete_ids_many(shapes: &serde_json::Map<String, Value>, targets: &[String]) -> Vec<String> {
+    let set: std::collections::HashSet<&str> = targets.iter().map(String::as_str).collect();
+    let mut ids: Vec<String> = Vec::with_capacity(targets.len());
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for t in targets {
+        if seen.insert(t.clone()) {
+            ids.push(t.clone());
+        }
+    }
+    for (id, shape) in shapes {
+        if seen.contains(id) || shape.get("type").and_then(Value::as_str) != Some("connector") {
+            continue;
+        }
+        let start = shape.get("startShapeId").and_then(Value::as_str);
+        let end = shape.get("endShapeId").and_then(Value::as_str);
+        if start.is_some_and(|s| set.contains(s)) || end.is_some_and(|e| set.contains(e)) {
+            seen.insert(id.clone());
+            ids.push(id.clone());
+        }
+    }
+    ids
+}
+
 fn cascade_delete_ids(shapes: &serde_json::Map<String, Value>, target: &str) -> Vec<String> {
     let mut ids = vec![target.to_string()];
     for (id, shape) in shapes {
@@ -6270,6 +6394,167 @@ fn delete_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
             Ok(json!({"deleted": ids}))
         },
     )
+}
+
+#[derive(Deserialize)]
+struct DeleteShapesArgs {
+    #[serde(rename = "docId")]
+    doc_id: DocId,
+    #[serde(rename = "pageId")]
+    page_id: String,
+    ids: Vec<String>,
+}
+
+/// Bounds on a bulk call's ids (DSK-69): at least one, at most this many.
+const MAX_BULK_IDS: usize = 2000;
+
+/// The ids once each, in the order given; an error for none or too many.
+fn bulk_ids(ids: &[String]) -> Result<Vec<String>, String> {
+    if ids.is_empty() {
+        return Err("ERR_INVALID_ARGS: 'ids' must name at least one shape".into());
+    }
+    if ids.len() > MAX_BULK_IDS {
+        return Err(format!("ERR_INVALID_ARGS: too many ids ({}); max {MAX_BULK_IDS}", ids.len()));
+    }
+    let mut seen = std::collections::HashSet::new();
+    Ok(ids.iter().filter(|id| seen.insert(id.as_str())).cloned().collect())
+}
+
+fn shapes_not_found(missing: &[&str], page_id: &str) -> String {
+    format!(
+        "ERR_SHAPE_NOT_FOUND: {} shape(s) not on page '{}': {}; nothing was changed",
+        missing.len(),
+        page_id,
+        missing.join(", ")
+    )
+}
+
+fn delete_shapes(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
+    let parsed: DeleteShapesArgs =
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
+    reject_if_local(ctx, &parsed.doc_id)?;
+    let targets = bulk_ids(&parsed.ids)?;
+
+    write_shape_live_or_json(
+        ctx,
+        &parsed.doc_id,
+        &parsed.page_id,
+        |handle, page_id| {
+            let missing: Vec<&str> =
+                targets.iter().map(String::as_str).filter(|id| !handle.has_shape(page_id, id)).collect();
+            if !missing.is_empty() {
+                return Err(shapes_not_found(&missing, &parsed.page_id));
+            }
+            // One transaction and one broadcast for the lot.
+            let ids = cascade_delete_ids_many(&handle.shapes_json(page_id), &targets);
+            let framed = handle.delete_shapes(page_id, &ids)?;
+            Ok((framed, json!({"deleted": ids})))
+        },
+        |doc| {
+            let page = doc
+                .get_mut("pages")
+                .and_then(|v| v.as_object_mut())
+                .and_then(|pages| pages.get_mut(&parsed.page_id))
+                .and_then(|p| p.as_object_mut())
+                .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Canvas page '{}' not found", parsed.page_id))?;
+            let shapes = page
+                .get("shapes")
+                .and_then(|v| v.as_object())
+                .ok_or("ERR_CORRUPT_DOCUMENT: Page 'shapes' is not an object")?;
+            let missing: Vec<&str> =
+                targets.iter().map(String::as_str).filter(|id| !shapes.contains_key(*id)).collect();
+            if !missing.is_empty() {
+                return Err(shapes_not_found(&missing, &parsed.page_id));
+            }
+            let ids = cascade_delete_ids_many(shapes, &targets);
+            if let Some(shapes_mut) = page.get_mut("shapes").and_then(|v| v.as_object_mut()) {
+                for did in &ids {
+                    shapes_mut.remove(did);
+                }
+            }
+            if let Some(order) = page.get_mut("shapeOrder").and_then(|v| v.as_array_mut()) {
+                order.retain(|v| v.as_str().is_none_or(|s| !ids.iter().any(|d| d == s)));
+            }
+            stamp_modified(doc, &parsed.page_id);
+            Ok(json!({"deleted": ids}))
+        },
+    )
+}
+
+#[derive(Deserialize)]
+struct RestackShapesArgs {
+    #[serde(rename = "docId")]
+    doc_id: DocId,
+    #[serde(rename = "pageId")]
+    page_id: String,
+    ids: Vec<String>,
+    position: String,
+    #[serde(rename = "relativeTo")]
+    relative_to: Option<String>,
+}
+
+/// The block's place from the call's 'position' and 'relativeTo'.
+fn order_place(position: &str, relative_to: Option<&String>, ids: &[String]) -> Result<crate::sync::OrderPlace, String> {
+    use crate::sync::OrderPlace;
+    let anchor = || -> Result<String, String> {
+        let a = relative_to.ok_or_else(|| format!("ERR_INVALID_ARGS: position '{position}' needs 'relativeTo'"))?;
+        if ids.iter().any(|id| id == a) {
+            return Err(format!("ERR_INVALID_ARGS: 'relativeTo' ('{a}') can't be one of the shapes being moved"));
+        }
+        Ok(a.clone())
+    };
+    match position {
+        "front" => Ok(OrderPlace::Front),
+        "back" => Ok(OrderPlace::Back),
+        "above" => Ok(OrderPlace::Above(anchor()?)),
+        "below" => Ok(OrderPlace::Below(anchor()?)),
+        other => Err(format!("ERR_INVALID_ARGS: 'position' must be front, back, above or below; got '{other}'")),
+    }
+}
+
+fn restack_shapes(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
+    let parsed: RestackShapesArgs =
+        serde_json::from_value(args.clone()).map_err(invalid_args)?;
+    reject_if_local(ctx, &parsed.doc_id)?;
+    let ids = bulk_ids(&parsed.ids)?;
+    let place = order_place(&parsed.position, parsed.relative_to.as_ref(), &ids)?;
+    let needed: Vec<&str> = ids.iter().map(String::as_str).chain(parsed.relative_to.as_deref()).collect();
+    let result = json!({"pageId": parsed.page_id, "moved": ids, "position": parsed.position});
+
+    // Live path: an in-place move in the live order, then one broadcast.
+    if let Some(handle) = resident_handle(ctx, &parsed.doc_id) {
+        let order = handle.shape_order(&parsed.page_id);
+        let missing: Vec<&str> = needed.iter().copied().filter(|id| !order.iter().any(|o| o == id)).collect();
+        if !missing.is_empty() {
+            return Err(shapes_not_found(&missing, &parsed.page_id));
+        }
+        let framed = handle.move_in_shape_order(&parsed.page_id, &ids, &place);
+        ctx.broadcast_update(&parsed.doc_id, framed);
+        return Ok(ToolOutcome { result, changed_doc_id: None, change_detail: None });
+    }
+
+    // Cold path.
+    mutate_with_retry(ctx, &parsed.doc_id, |doc| {
+        let page = doc
+            .get_mut("pages")
+            .and_then(|v| v.as_object_mut())
+            .and_then(|pages| pages.get_mut(&parsed.page_id))
+            .and_then(|p| p.as_object_mut())
+            .ok_or_else(|| format!("ERR_PAGE_NOT_FOUND: Canvas page '{}' not found", parsed.page_id))?;
+        let current: Vec<String> = page
+            .get("shapeOrder")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        let missing: Vec<&str> = needed.iter().copied().filter(|id| !current.iter().any(|o| o == id)).collect();
+        if !missing.is_empty() {
+            return Err(shapes_not_found(&missing, &parsed.page_id));
+        }
+        page.insert("shapeOrder".into(), json!(crate::sync::restacked(&current, &ids, &place)));
+        stamp_modified(doc, &parsed.page_id);
+        Ok(())
+    })?;
+    Ok(ToolOutcome { result, changed_doc_id: Some(parsed.doc_id), change_detail: None })
 }
 
 #[derive(Deserialize)]
@@ -6790,6 +7075,233 @@ mod tests {
         assert_eq!(connectors, 0, "no dangling connector left");
         assert!(out.changed_doc_id.is_none(), "live path skips DocEvent");
         assert_eq!(f.broadcasts().len(), 3, "add_shapes + connect + delete");
+    }
+
+    // ---- DSK-69: recovering canvas work ----
+
+    /// Ids on the page, from the stored document (cold path).
+    fn stored_ids(f: &Fixture, page: &str) -> (Vec<String>, Vec<String>) {
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc1".to_string()).unwrap();
+        let doc = f.relay.get_document(&ws, &doc_id).unwrap();
+        let page = &doc["pages"][page];
+        let mut shapes: Vec<String> = page["shapes"].as_object().unwrap().keys().cloned().collect();
+        shapes.sort();
+        let order: Vec<String> =
+            page["shapeOrder"].as_array().unwrap().iter().filter_map(|v| v.as_str().map(String::from)).collect();
+        (shapes, order)
+    }
+
+    fn three_linked(f: &Fixture) {
+        dispatch(
+            &f.ctx(true),
+            "docushark_add_shapes",
+            &json!({"docId": "doc1", "pageId": "p1", "shapes": [
+                {"kind": "rectangle", "id": "s1", "x": 0.0, "y": 0.0},
+                {"kind": "rectangle", "id": "s2", "x": 200.0, "y": 0.0},
+                {"kind": "rectangle", "id": "s3", "x": 400.0, "y": 0.0},
+                {"kind": "connector", "id": "c12", "startShapeId": "s1", "endShapeId": "s2"},
+                {"kind": "connector", "id": "c23", "startShapeId": "s2", "endShapeId": "s3"}
+            ]}),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn delete_shapes_live_removes_them_and_their_connectors_in_one_write() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let handle = f.make_resident("doc1");
+        three_linked(&f);
+        let before = f.broadcasts().len();
+
+        let out = dispatch(
+            &f.ctx(true),
+            "docushark_delete_shapes",
+            &json!({"docId": "doc1", "pageId": "p1", "ids": ["s1", "s3"]}),
+        )
+        .unwrap();
+        let mut deleted: Vec<&str> = out.result["deleted"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        deleted.sort();
+        assert_eq!(deleted, vec!["c12", "c23", "s1", "s3"], "both shapes and every connector attached to them");
+        assert!(handle.has_shape("p1", "s2"), "the shape in between stays");
+        assert!(!handle.has_shape("p1", "s1") && !handle.has_shape("p1", "s3"));
+        assert_eq!(handle.shape_order("p1"), vec!["s2"]);
+        assert_eq!(f.broadcasts().len(), before + 1, "one write for the lot");
+        assert!(out.changed_doc_id.is_none(), "live path");
+    }
+
+    #[test]
+    fn delete_shapes_is_all_or_nothing() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let handle = f.make_resident("doc1");
+        three_linked(&f);
+        let before = f.broadcasts().len();
+
+        let err = dispatch(
+            &f.ctx(true),
+            "docushark_delete_shapes",
+            &json!({"docId": "doc1", "pageId": "p1", "ids": ["s1", "nope", "gone"]}),
+        )
+        .unwrap_err();
+        assert!(err.starts_with("ERR_SHAPE_NOT_FOUND"), "{err}");
+        assert!(err.contains("nope") && err.contains("gone"), "names every missing id: {err}");
+        assert!(handle.has_shape("p1", "s1"), "nothing deleted");
+        assert_eq!(f.broadcasts().len(), before, "nothing written");
+
+        let err = dispatch(&f.ctx(true), "docushark_delete_shapes", &json!({"docId": "doc1", "pageId": "p1", "ids": []}))
+            .unwrap_err();
+        assert!(err.starts_with("ERR_INVALID_ARGS"), "{err}");
+    }
+
+    #[test]
+    fn delete_shapes_cold_path_removes_them_from_the_stored_document() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        three_linked(&f);
+
+        let out = dispatch(
+            &f.ctx(true),
+            "docushark_delete_shapes",
+            &json!({"docId": "doc1", "pageId": "p1", "ids": ["s2", "s2"]}),
+        )
+        .unwrap();
+        assert_eq!(out.result["deleted"].as_array().unwrap().len(), 3, "s2 once, and both its connectors");
+        assert!(out.changed_doc_id.is_some(), "cold path");
+        let (shapes, order) = stored_ids(&f, "p1");
+        assert_eq!(shapes, vec!["s1", "s3"]);
+        assert_eq!(order, vec!["s1", "s3"]);
+    }
+
+    #[test]
+    fn restack_shapes_live_moves_them_without_the_whole_order() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let handle = f.make_resident("doc1");
+        dispatch(
+            &f.ctx(true),
+            "docushark_add_shapes",
+            &json!({"docId": "doc1", "pageId": "p1", "shapes": [
+                {"kind": "rectangle", "id": "s1", "x": 0.0, "y": 0.0},
+                {"kind": "rectangle", "id": "s2", "x": 10.0, "y": 0.0},
+                {"kind": "rectangle", "id": "s3", "x": 20.0, "y": 0.0},
+                {"kind": "rectangle", "id": "s4", "x": 30.0, "y": 0.0}
+            ]}),
+        )
+        .unwrap();
+        let restack = |ids: Value, position: &str, relative: Option<&str>| {
+            let mut args = json!({"docId": "doc1", "pageId": "p1", "ids": ids, "position": position});
+            if let Some(r) = relative {
+                args["relativeTo"] = json!(r);
+            }
+            dispatch(&f.ctx(true), "docushark_restack_shapes", &args)
+        };
+
+        let out = restack(json!(["s1"]), "front", None).unwrap();
+        assert_eq!(out.result["moved"], json!(["s1"]));
+        assert!(out.result.get("order").is_none(), "the result doesn't carry the page's order");
+        assert_eq!(handle.shape_order("p1"), vec!["s2", "s3", "s4", "s1"]);
+        restack(json!(["s4", "s3"]), "back", None).unwrap();
+        assert_eq!(handle.shape_order("p1"), vec!["s3", "s4", "s2", "s1"], "the block keeps its order");
+        restack(json!(["s1"]), "below", Some("s4")).unwrap();
+        assert_eq!(handle.shape_order("p1"), vec!["s3", "s1", "s4", "s2"]);
+        restack(json!(["s3"]), "above", Some("s2")).unwrap();
+        assert_eq!(handle.shape_order("p1"), vec!["s1", "s4", "s2", "s3"]);
+
+        for (ids, position, relative, code) in [
+            (json!(["s1"]), "above", None, "ERR_INVALID_ARGS"),
+            (json!(["s1", "s2"]), "below", Some("s2"), "ERR_INVALID_ARGS"),
+            (json!(["s1"]), "sideways", None, "ERR_INVALID_ARGS"),
+            (json!(["nope"]), "front", None, "ERR_SHAPE_NOT_FOUND"),
+            (json!(["s1"]), "above", Some("nope"), "ERR_SHAPE_NOT_FOUND"),
+        ] {
+            let err = restack(ids, position, relative).unwrap_err();
+            assert!(err.starts_with(code), "{position}: {err}");
+        }
+        assert_eq!(handle.shape_order("p1"), vec!["s1", "s4", "s2", "s3"], "unchanged on errors");
+    }
+
+    #[test]
+    fn restack_shapes_cold_path_matches() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        three_linked(&f);
+        let (_, order) = stored_ids(&f, "p1");
+        assert_eq!(order, vec!["s1", "s2", "s3", "c12", "c23"]);
+        let out = dispatch(
+            &f.ctx(true),
+            "docushark_restack_shapes",
+            &json!({"docId": "doc1", "pageId": "p1", "ids": ["c23", "c12"], "position": "back"}),
+        )
+        .unwrap();
+        assert!(out.changed_doc_id.is_some(), "cold path");
+        let (_, order) = stored_ids(&f, "p1");
+        assert_eq!(order, vec!["c12", "c23", "s1", "s2", "s3"], "the connectors behind, in their order");
+    }
+
+    fn keyed_diagram(key: &str) -> Value {
+        json!({"docId": "doc1", "pageId": "p1", "key": key,
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "edges": [{"from": "a", "to": "b"}, {"from": "a", "to": "b", "label": "again"}]})
+    }
+
+    #[test]
+    fn generate_diagram_with_a_key_refuses_a_repeat() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+
+        let out = dispatch(&f.ctx(true), "docushark_generate_diagram", &keyed_diagram("k1")).unwrap();
+        assert_eq!(out.result["nodes"], json!({"a": "k1:a", "b": "k1:b"}));
+        assert_eq!(out.result["edges"], json!(["k1:a->b", "k1:a->b#2"]), "a second edge between the pair is numbered");
+        let (shapes, _) = stored_ids(&f, "p1");
+        assert_eq!(shapes.len(), 4);
+
+        let err = dispatch(&f.ctx(true), "docushark_generate_diagram", &keyed_diagram("k1")).unwrap_err();
+        assert!(err.starts_with("ERR_DIAGRAM_EXISTS"), "{err}");
+        assert_eq!(stored_ids(&f, "p1").0, shapes, "nothing written: one copy");
+
+        // Another key is another diagram.
+        dispatch(&f.ctx(true), "docushark_generate_diagram", &keyed_diagram("k2")).unwrap();
+        assert_eq!(stored_ids(&f, "p1").0.len(), 8);
+
+        let err = dispatch(&f.ctx(true), "docushark_generate_diagram", &keyed_diagram("not ok!")).unwrap_err();
+        assert!(err.starts_with("ERR_INVALID_ARGS"), "{err}");
+    }
+
+    #[test]
+    fn generate_diagram_with_a_key_refuses_a_repeat_on_a_live_document() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let handle = f.make_resident("doc1");
+
+        dispatch(&f.ctx(true), "docushark_generate_diagram", &keyed_diagram("k1")).unwrap();
+        assert!(handle.has_shape("p1", "k1:a") && handle.has_shape("p1", "k1:a->b"));
+        let shapes = handle.shapes_json("p1").len();
+        let broadcasts = f.broadcasts().len();
+
+        let err = dispatch(&f.ctx(true), "docushark_generate_diagram", &keyed_diagram("k1")).unwrap_err();
+        assert!(err.starts_with("ERR_DIAGRAM_EXISTS"), "{err}");
+        assert_eq!(handle.shapes_json("p1").len(), shapes, "one copy");
+        assert_eq!(f.broadcasts().len(), broadcasts, "nothing written");
+
+        // Deleting it lets the same call draw it again.
+        let ids: Vec<Value> = handle.shapes_json("p1").keys().map(|k| json!(k)).collect();
+        dispatch(&f.ctx(true), "docushark_delete_shapes", &json!({"docId": "doc1", "pageId": "p1", "ids": ids})).unwrap();
+        dispatch(&f.ctx(true), "docushark_generate_diagram", &keyed_diagram("k1")).unwrap();
+        assert_eq!(handle.shapes_json("p1").len(), shapes);
+    }
+
+    #[test]
+    fn generate_diagram_without_a_key_keeps_generated_ids() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let mut args = keyed_diagram("unused");
+        args.as_object_mut().unwrap().remove("key");
+        let first = dispatch(&f.ctx(true), "docushark_generate_diagram", &args).unwrap();
+        let second = dispatch(&f.ctx(true), "docushark_generate_diagram", &args).unwrap();
+        assert!(first.result["nodes"]["a"].as_str().unwrap().starts_with("shape-"));
+        assert_ne!(first.result["nodes"]["a"], second.result["nodes"]["a"], "two copies, as before");
     }
 
     #[test]
