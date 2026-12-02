@@ -93,8 +93,8 @@ export function createShapeHandler<T extends Shape>(
       opacity: DEFAULT_LIBRARY_SHAPE.opacity,
       locked: DEFAULT_LIBRARY_SHAPE.locked,
       visible: DEFAULT_LIBRARY_SHAPE.visible,
-      fill: DEFAULT_LIBRARY_SHAPE.fill,
-      stroke: DEFAULT_LIBRARY_SHAPE.stroke,
+      fill: definition.defaultFill !== undefined ? definition.defaultFill : DEFAULT_LIBRARY_SHAPE.fill,
+      stroke: definition.defaultStroke ?? DEFAULT_LIBRARY_SHAPE.stroke,
       strokeWidth: DEFAULT_LIBRARY_SHAPE.strokeWidth,
     }) as unknown as T;
 
@@ -118,12 +118,14 @@ export function createShapeHandler<T extends Shape>(
 
       const path = definition.pathBuilder(width, height, shape);
       const iconOnly = isIconOnlyMode(f);
+      // A hit-area path is never painted: the custom renderer draws the shape.
+      const paintsPath = !iconOnly && !definition.pathIsHitArea;
 
-      if (fill && !iconOnly) {
+      if (fill && paintsPath) {
         ctx.fillStyle = fill;
         ctx.fill(path);
       }
-      if (stroke && strokeWidth > 0 && !iconOnly) {
+      if (stroke && strokeWidth > 0 && paintsPath) {
         ctx.strokeStyle = stroke;
         ctx.lineWidth = strokeWidth;
         ctx.stroke(path);
