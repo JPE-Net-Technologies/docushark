@@ -108,7 +108,7 @@ A connector links two shapes and stays attached as you move them.
 - **Straight:** the shortest line between the two ends.
 - **Curved:** a smooth curve, which often reads better for loose relationships.
 
-If a path looks awkward, switching its routing is usually the quickest fix. **Rebuild all connector routes**, in the tool row, re-routes every connector on the page.
+If a path looks awkward, switching its routing is usually the quickest fix. **Rebuild all connector routes**, in the tool row, re-routes every connector on the page. Moving a shape keeps its connectors' sides, so a connector can end up leaving a shape on the side away from the shape it joins; when one does, a dot appears on the button, and its tooltip says how many. A rebuild turns them round.
 
 **Ends and meaning.** Under **Connector Type**, **Arrows** gives you a line style and an arrowhead for each end: one arrow reads as a flow, two as a two-way link, none as a plain association. **ERD** sets the cardinality at each end, and **UML** the relationship, such as inheritance or composition. The [Shape properties](/developer/shape-properties) reference lists every option.
 
