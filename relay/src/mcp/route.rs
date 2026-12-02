@@ -31,10 +31,11 @@ const BEND_COST: f64 = 20.0;
 /// Above this obstacle count the visibility graph is too large to build;
 /// the caller falls back to the nudge heuristic.
 pub const MAX_OVG_OBSTACLES: usize = 40;
-/// Corridor expansion when collecting per-edge obstacles: the farthest a
-/// candidate path bends out from an endpoint (the stub) plus the obstacle
-/// padding, so an obstacle whose padded box just reaches a corridor-edge
-/// segment is still included. Matches the editor's spatial-index corridor.
+/// Corridor expansion when collecting per-edge obstacles around the two ends
+/// and the two joined shapes: the farthest a candidate path bends out from an
+/// endpoint (the stub) plus the obstacle padding, so an obstacle whose padded
+/// box just reaches a corridor-edge segment is still included. Matches the
+/// editor's spatial-index corridor.
 pub const CORRIDOR_PADDING: f64 = MIN_STUB_LENGTH + OBSTACLE_PADDING;
 
 /// Axis-aligned obstacle box in world space.
@@ -53,6 +54,16 @@ impl Rect {
             min_y: self.min_y - by,
             max_x: self.max_x + by,
             max_y: self.max_y + by,
+        }
+    }
+
+    /// The smallest box holding both.
+    pub fn union(&self, other: &Rect) -> Rect {
+        Rect {
+            min_x: self.min_x.min(other.min_x),
+            min_y: self.min_y.min(other.min_y),
+            max_x: self.max_x.max(other.max_x),
+            max_y: self.max_y.max(other.max_y),
         }
     }
 
@@ -82,6 +93,16 @@ pub fn routing_box(center: Pos, w: f64, h: f64, stroke_width: f64) -> Rect {
     }
 }
 
+/// The region whose shapes a connector's route is checked against: both ends
+/// and both joined shapes (`connected`), grown by [`CORRIDOR_PADDING`]. The
+/// simple candidates stay within the ends' part; a Tier 2 route may go round a
+/// joined shape, so the shapes beside it count too (with the ends' part alone,
+/// such a route ran through shapes it never saw). Mirrors the corridor in the
+/// editor's `calculateOrthogonalPath`.
+pub fn corridor(start: Pos, end: Pos, connected: &[Rect]) -> Rect {
+    connected.iter().fold(bbox(start, end), |acc, b| acc.union(b)).expand(CORRIDOR_PADDING)
+}
+
 /// Bounding box of two points.
 pub fn bbox(a: Pos, b: Pos) -> Rect {
     Rect {
@@ -101,7 +122,10 @@ pub fn bbox(a: Pos, b: Pos) -> Rect {
 /// 1. the canonical anchor-directed candidate when obstacle-free (stable as
 ///    endpoints move — no flip-flopping between similar-length routes),
 /// 2. else the shortest obstacle-free of the simple candidates,
-/// 3. else visibility-graph + A* ([`route_avoiding`]),
+/// 3. else visibility-graph + A* ([`route_avoiding`]): when both ends sit on a
+///    side, between the stubs around every shape, the joined two included
+///    (with the other shapes' clearance, then with theirs); else, or when
+///    that finds nothing, from the anchors around the other shapes,
 /// 4. else the combined-bounds nudge heuristic.
 ///
 /// `obstacles` are pre-padded boxes excluding the connected endpoint shapes;
@@ -115,6 +139,8 @@ pub fn route_orthogonal(
     obstacles: &[Rect],
     connected: &[Rect],
 ) -> Vec<Pos> {
+    // Both ends on a side (not a centre anchor, whose direction is inferred).
+    let sided = start_dir != (0.0, 0.0) && end_dir != (0.0, 0.0);
     let start_dir = resolve_dir(start_dir, start, end);
     let end_dir = resolve_dir(end_dir, end, start);
 
@@ -152,13 +178,147 @@ pub fn route_orthogonal(
         }
     }
 
-    // Tier 2: visibility graph + A*; nudge heuristic as the last resort.
+    // Tier 2: visibility graph + A*, between the stubs when both ends sit on a
+    // side, else (or when that finds nothing) from the anchors themselves; the
+    // nudge heuristic as the last resort.
     if best_length.is_infinite() && !obstacles.is_empty() {
-        best_path = route_avoiding(start, end, start_dir, obstacles)
+        let between_stubs = if sided {
+            route_between_stubs(start, start_dir, end, end_dir, obstacles, connected, OBSTACLE_PADDING).or_else(|| {
+                route_between_stubs(start, start_dir, end, end_dir, obstacles, connected, CONNECTED_SHAPE_PADDING)
+            })
+        } else {
+            None
+        };
+        best_path = between_stubs
+            .or_else(|| route_avoiding(start, end, start_dir, obstacles))
             .unwrap_or_else(|| avoid_obstacles(start, end, simplify_path(&candidates[0]), obstacles));
     }
 
     best_path
+}
+
+/// Tier 2 between the stubs: the A* runs from a point just out of the start
+/// anchor to a point just out of the end anchor, around the other shapes and
+/// the two the connector joins, so the route leaves and enters along each
+/// anchor's side, as the simple candidates do. Run from the anchors themselves,
+/// it ignored the side it entered and the shapes it joined, and could reach the
+/// end along the target's own edge. The route keeps `clearance` from the two
+/// joined shapes (the caller tries the other shapes' padding first, then the
+/// joined shapes' own, for a route that only fits close to them). `None` when
+/// no route exists between the stubs. Mirrors `routeBetweenStubs` in
+/// src/engine/OrthogonalRouter.ts.
+fn route_between_stubs(
+    start: Pos,
+    start_dir: (f64, f64),
+    end: Pos,
+    end_dir: (f64, f64),
+    obstacles: &[Rect],
+    connected: &[Rect],
+    clearance: f64,
+) -> Option<Vec<Pos>> {
+    let start_length = stub_length(start, start_dir, obstacles, connected, clearance);
+    let end_length = stub_length(end, end_dir, obstacles, connected, clearance);
+    let start_stub = Pos {
+        x: start.x + start_dir.0 * start_length,
+        y: start.y + start_dir.1 * start_length,
+    };
+    let end_stub = Pos {
+        x: end.x + end_dir.0 * end_length,
+        y: end.y + end_dir.1 * end_length,
+    };
+    // A stub shorter than the clearance ends inside its own shape's grown box,
+    // where the A* finds nothing; the caller's attempt with the joined shapes'
+    // own padding then routes it.
+    let mut around = obstacles.to_vec();
+    around.extend(connected.iter().map(|b| grown(b, clearance - CONNECTED_SHAPE_PADDING)));
+    let middle = route_avoiding(start_stub, end_stub, start_dir, &around)?;
+    let mut path = Vec::with_capacity(middle.len() + 2);
+    path.push(start_stub);
+    path.extend(middle);
+    path.push(end_stub);
+    // With no room to turn at a stub's end, the A* goes back along the stub to
+    // turn (or overshoots the end stub and comes back): a spike. The stub then
+    // ends where the route turns. The turn lies between the anchor and the
+    // stub's end, since the route can't pass through the anchor's own shape.
+    if path.len() > 1 && (path[1].x - path[0].x) * start_dir.0 + (path[1].y - path[0].y) * start_dir.1 < 0.0 {
+        path.remove(0);
+    }
+    let n = path.len();
+    if n > 1 && (path[n - 1].x - path[n - 2].x) * end_dir.0 + (path[n - 1].y - path[n - 2].y) * end_dir.1 > 0.0 {
+        path.pop();
+    }
+    Some(simplify_path(&path))
+}
+
+/// How long a stub out of an anchor is: the usual stub length along `dir`, or
+/// half the room ahead when another box is closer than that, so a route still
+/// leaves a shape set close to another (a stub inside the other's padding left
+/// the A* no start). The other joined shape counts with `clearance` around it;
+/// a connected box that holds the anchor is the anchor's own shape, whose edge
+/// the anchor sits on, and is passed over. Only boxes closer than a stub change
+/// it, and those all lie in the obstacle corridor. Mirrors `stubLength` in
+/// src/engine/OrthogonalRouter.ts.
+fn stub_length(anchor: Pos, dir: (f64, f64), obstacles: &[Rect], connected: &[Rect], clearance: f64) -> f64 {
+    let mut room = f64::INFINITY;
+    for b in obstacles {
+        room = room.min(room_before(anchor, dir, b));
+    }
+    for b in connected {
+        if holds(b, anchor) {
+            continue;
+        }
+        room = room.min(room_before(anchor, dir, &grown(b, clearance - CONNECTED_SHAPE_PADDING)));
+    }
+    if room >= MIN_STUB_LENGTH {
+        MIN_STUB_LENGTH
+    } else {
+        room / 2.0
+    }
+}
+
+/// Whether `p` lies inside `b` (not on its edge).
+fn holds(b: &Rect, p: Pos) -> bool {
+    p.x > b.min_x && p.x < b.max_x && p.y > b.min_y && p.y < b.max_y
+}
+
+/// `b` grown by `by` on every side.
+fn grown(b: &Rect, by: f64) -> Rect {
+    Rect {
+        min_x: b.min_x - by,
+        min_y: b.min_y - by,
+        max_x: b.max_x + by,
+        max_y: b.max_y + by,
+    }
+}
+
+/// How far a route can run from `anchor` along the axis direction `dir` before
+/// it enters `b`: 0 when the box holds the anchor, infinity when the box is off
+/// the anchor's line or behind it. A box whose edge lies on the line doesn't
+/// block it (as in the A*, a route may graze an edge).
+fn room_before(anchor: Pos, dir: (f64, f64), b: &Rect) -> f64 {
+    let (near, far) = if dir.0 != 0.0 {
+        if anchor.y <= b.min_y || anchor.y >= b.max_y {
+            return f64::INFINITY;
+        }
+        if dir.0 > 0.0 {
+            (b.min_x - anchor.x, b.max_x - anchor.x)
+        } else {
+            (anchor.x - b.max_x, anchor.x - b.min_x)
+        }
+    } else {
+        if anchor.x <= b.min_x || anchor.x >= b.max_x {
+            return f64::INFINITY;
+        }
+        if dir.1 > 0.0 {
+            (b.min_y - anchor.y, b.max_y - anchor.y)
+        } else {
+            (anchor.y - b.max_y, anchor.y - b.min_y)
+        }
+    };
+    if far <= 0.0 {
+        return f64::INFINITY;
+    }
+    near.max(0.0)
 }
 
 fn resolve_dir(dir: (f64, f64), from: Pos, to: Pos) -> (f64, f64) {
@@ -571,7 +731,9 @@ impl NodeHeap {
 /// penalty, preferring to leave `start` in `start_dir`. Returns the interior
 /// waypoints, or `None` when there are no obstacles, the graph is too large,
 /// or no route exists — the caller falls back. Obstacles are expected
-/// pre-padded and must NOT include the connected endpoint shapes.
+/// pre-padded, and none may hold `start` or `end`: routed from the anchors,
+/// leave out the joined shapes; routed from the stubs just outside them,
+/// include them, so the route goes round them.
 pub fn route_avoiding(
     start: Pos,
     end: Pos,
@@ -895,6 +1057,35 @@ mod tests {
     }
 
     #[test]
+    fn a_route_round_a_joined_shape_sees_the_shapes_beside_it() {
+        // The editor's 'sees the shapes beside a joined shape that a route goes
+        // round' (src/engine/OrthogonalRouter.test.ts): from the left side of
+        // `from` to the left side of `to`, the route goes round `from`. With a
+        // corridor of the two ends alone, `below` was left out and the route
+        // ran through it.
+        let boxed = |x: f64, y: f64, w: f64, h: f64| routing_box(p(x, y), w, h, 2.0);
+        let others = [
+            boxed(-286.0, -233.0, 67.0, 61.0),
+            boxed(25.0, -252.0, 127.0, 45.0),
+            boxed(406.0, 156.0, 78.0, 53.0),
+            boxed(181.0, 165.0, 64.0, 49.0),
+            boxed(235.0, 45.0, 139.0, 65.0),
+        ];
+        let connected = [
+            boxed(-318.0, 92.0, 129.0, 71.0).expand(CONNECTED_SHAPE_PADDING),
+            boxed(436.0, 65.0, 111.0, 43.0).expand(CONNECTED_SHAPE_PADDING),
+        ];
+        let (start, end) = (p(-382.5, 92.0), p(380.5, 65.0));
+        let corridor = corridor(start, end, &connected);
+        let obstacles: Vec<Rect> =
+            others.iter().filter(|r| r.intersects(&corridor)).map(|r| r.expand(OBSTACLE_PADDING)).collect();
+        assert!(others[3].intersects(&corridor), "the shape below the route is in the corridor");
+        let route = route_orthogonal(start, end, (-1.0, 0.0), (-1.0, 0.0), &obstacles, &connected);
+        let got: Vec<(f64, f64)> = route.iter().map(|q| (q.x, q.y)).collect();
+        assert_eq!(got, vec![(-402.5, 92.0), (-402.5, -4.5), (360.5, -4.5), (360.5, 65.0)]);
+    }
+
+    #[test]
     fn route_orthogonal_is_deterministic() {
         let obstacles = [r(60.0, -30.0, 140.0, 30.0), r(60.0, 50.0, 140.0, 110.0)];
         let route = || {
@@ -923,9 +1114,11 @@ mod parity_fixture {
         (Pos { x: f("x"), y: f("y") }, f("w"), f("h"))
     }
 
-    /// Where an edge anchor sits on a rectangle, and the way a route leaves it.
+    /// Where an anchor sits on a rectangle (an edge's middle, or its centre),
+    /// and the way a route leaves it (none for the centre: inferred).
     fn anchor(center: Pos, w: f64, h: f64, side: &str) -> (Pos, (f64, f64)) {
         match side {
+            "center" => (center, (0.0, 0.0)),
             "right" => (Pos { x: center.x + w / 2.0, y: center.y }, (1.0, 0.0)),
             "left" => (Pos { x: center.x - w / 2.0, y: center.y }, (-1.0, 0.0)),
             "top" => (Pos { x: center.x, y: center.y - h / 2.0 }, (0.0, -1.0)),

@@ -71,6 +71,12 @@ const MIN_STUB_LENGTH = 20;
 const OBSTACLE_PADDING = 15;
 
 /**
+ * Padding around the two shapes a connector joins, just enough to tell when a
+ * route would cross one.
+ */
+const CONNECTED_SHAPE_PADDING = 2;
+
+/**
  * Calculate an orthogonal path between two points.
  *
  * @param startPoint - Start position
@@ -92,15 +98,13 @@ export function calculateOrthogonalPath(
   endShapeId?: string,
   obstacleIndex?: SpatialIndex
 ): Array<{ x: number; y: number }> {
-  // Get exit and entry directions
-  // For center anchor or no anchor, infer from relative position
-  // Use getAnchorDirection to handle both standard and custom anchors
-  const startDir = startAnchor && startAnchor !== 'center'
-    ? (getAnchorDirection(startAnchor) ?? inferDirection(startPoint, endPoint))
-    : inferDirection(startPoint, endPoint);
-  const endDir = endAnchor && endAnchor !== 'center'
-    ? (getAnchorDirection(endAnchor) ?? inferDirection(endPoint, startPoint))
-    : inferDirection(endPoint, startPoint);
+  // Get exit and entry directions: an edge anchor's side, standard or custom
+  // (getAnchorDirection); for a center anchor, no anchor or an unknown one,
+  // inferred from the relative position.
+  const startSide = startAnchor && startAnchor !== 'center' ? getAnchorDirection(startAnchor) : undefined;
+  const endSide = endAnchor && endAnchor !== 'center' ? getAnchorDirection(endAnchor) : undefined;
+  const startDir = startSide ?? inferDirection(startPoint, endPoint);
+  const endDir = endSide ?? inferDirection(endPoint, startPoint);
 
   // Calculate stub points (extend from anchors before turning)
   const startStub = new Vec2(
@@ -118,23 +122,29 @@ export function calculateOrthogonalPath(
 
   // Get obstacles for validation. When a spatial index is available, restrict
   // the obstacle lookup to the connector's corridor: the bounding box of the
-  // two endpoints, grown by the stub length (the farthest a candidate path
-  // bends out from an endpoint) plus the obstacle padding (so an obstacle whose
-  // padded box just reaches a corridor-edge segment is still included). Every
-  // candidate path produced by `generatePathCandidates` lies inside this box,
-  // so the corridor query yields the same obstacle set as a full scan.
+  // two endpoints and the two joined shapes, grown by the stub length (the
+  // farthest a candidate path bends out from an endpoint) plus the obstacle
+  // padding (so an obstacle whose padded box just reaches a corridor-edge
+  // segment is still included). Every candidate path produced by
+  // `generatePathCandidates` lies inside the endpoints' part of it, so the
+  // simple candidates meet the same obstacles as with a full scan; the joined
+  // shapes' part holds the routes Tier 2 takes around them, which crossed
+  // shapes a corridor of the endpoints alone left out. Mirrored by the corridor
+  // in relay/src/mcp/layout/mod.rs.
   let obstacles: Box[] = [];
   let connectedShapeObstacles: Box[] = [];
   if (shapes && excludeIds) {
-    const corridor = obstacleIndex
-      ? Box.fromPoints(startPoint, endPoint).expand(MIN_STUB_LENGTH + OBSTACLE_PADDING)
-      : undefined;
-    obstacles = getObstacles(shapes, excludeIds, obstacleIndex, corridor);
     connectedShapeObstacles = getConnectedShapeObstacles(
       shapes,
       startShapeId,
       endShapeId
     );
+    const corridor = obstacleIndex
+      ? connectedShapeObstacles
+          .reduce((box, joined) => box.union(joined), Box.fromPoints(startPoint, endPoint))
+          .expand(MIN_STUB_LENGTH + OBSTACLE_PADDING)
+      : undefined;
+    obstacles = getObstacles(shapes, excludeIds, obstacleIndex, corridor);
   }
 
   // Generate multiple candidate paths and pick the shortest valid one
@@ -183,14 +193,122 @@ export function calculateOrthogonalPath(
   }
 
   // If no simple candidate is clear, route through the orthogonal visibility
-  // graph (Tier 2). Fall back to the nudge heuristic only if that finds no
-  // path (or the graph is too large — see MAX_OVG_OBSTACLES).
+  // graph (Tier 2): between the stubs when both ends sit on a side, else (or
+  // when that finds nothing) from the anchors themselves. Fall back to the
+  // nudge heuristic only if neither finds a path (or the graph is too large —
+  // see MAX_OVG_OBSTACLES).
   if (bestLength === Infinity && obstacles.length > 0) {
-    const routed = routeOrthogonalAvoiding(startPoint, endPoint, startDir, obstacles);
-    bestPath = routed ?? avoidObstacles(startPoint, endPoint, simplifyPath(candidates[0]!), obstacles);
+    const betweenStubs =
+      startSide && endSide
+        ? (routeBetweenStubs(startPoint, startDir, endPoint, endDir, obstacles, connectedShapeObstacles, OBSTACLE_PADDING) ??
+          routeBetweenStubs(startPoint, startDir, endPoint, endDir, obstacles, connectedShapeObstacles, CONNECTED_SHAPE_PADDING))
+        : null;
+    bestPath =
+      betweenStubs ??
+      routeOrthogonalAvoiding(startPoint, endPoint, startDir, obstacles) ??
+      avoidObstacles(startPoint, endPoint, simplifyPath(candidates[0]!), obstacles);
   }
 
   return bestPath;
+}
+
+/**
+ * Tier 2 between the stubs: the A* runs from a point just out of the start
+ * anchor to a point just out of the end anchor, around the other shapes and
+ * the two the connector joins, so the route leaves and enters along each
+ * anchor's side, as the simple candidates do. Run from the anchors themselves,
+ * it ignored the side it entered and the shapes it joined, and could reach the
+ * end along the target's own edge. The route keeps `clearance` from the two
+ * joined shapes (the caller tries the other shapes' padding first, then the
+ * joined shapes' own, for a route that only fits close to them). Null when no
+ * route exists between the stubs. Mirrored by `route_between_stubs` in
+ * relay/src/mcp/route.rs.
+ */
+function routeBetweenStubs(
+  startPoint: Vec2,
+  startDir: Vec2,
+  endPoint: Vec2,
+  endDir: Vec2,
+  obstacles: Box[],
+  connected: Box[],
+  clearance: number,
+): Array<{ x: number; y: number }> | null {
+  const startLength = stubLength(startPoint, startDir, obstacles, connected, clearance);
+  const endLength = stubLength(endPoint, endDir, obstacles, connected, clearance);
+  const startStub = new Vec2(startPoint.x + startDir.x * startLength, startPoint.y + startDir.y * startLength);
+  const endStub = new Vec2(endPoint.x + endDir.x * endLength, endPoint.y + endDir.y * endLength);
+  // A stub shorter than the clearance ends inside its own shape's grown box,
+  // where the A* finds nothing; the caller's attempt with the joined shapes'
+  // own padding then routes it.
+  const joined = connected.map((box) => grown(box, clearance - CONNECTED_SHAPE_PADDING));
+  const middle = routeOrthogonalAvoiding(startStub, endStub, startDir, [...obstacles, ...joined]);
+  if (middle === null) return null;
+  const path = [{ x: startStub.x, y: startStub.y }, ...middle, { x: endStub.x, y: endStub.y }];
+  // With no room to turn at a stub's end, the A* goes back along the stub to
+  // turn (or overshoots the end stub and comes back): a spike. The stub then
+  // ends where the route turns. The turn lies between the anchor and the stub's
+  // end, since the route can't pass through the anchor's own shape.
+  if (path.length > 1 && (path[1]!.x - path[0]!.x) * startDir.x + (path[1]!.y - path[0]!.y) * startDir.y < 0) {
+    path.shift();
+  }
+  const n = path.length;
+  if (n > 1 && (path[n - 1]!.x - path[n - 2]!.x) * endDir.x + (path[n - 1]!.y - path[n - 2]!.y) * endDir.y > 0) {
+    path.pop();
+  }
+  return simplifyPath(path);
+}
+
+/**
+ * How long a stub out of an anchor is: the usual stub length along `dir`, or
+ * half the room ahead when another box is closer than that, so a route still
+ * leaves a shape set close to another (a stub inside the other's padding left
+ * the A* no start). The other joined shape counts with `clearance` around it;
+ * a connected box that holds the anchor is the anchor's own shape, whose edge
+ * the anchor sits on, and is passed over. Only boxes closer than a stub change
+ * it, and those all lie in the obstacle corridor, so a corridor-restricted
+ * obstacle list gives the same stub as a full scan. Mirrored by `stub_length`
+ * in relay/src/mcp/route.rs.
+ */
+function stubLength(anchor: Vec2, dir: Vec2, obstacles: Box[], connected: Box[], clearance: number): number {
+  let room = Infinity;
+  for (const box of obstacles) room = Math.min(room, roomBefore(anchor, dir, box));
+  for (const box of connected) {
+    if (holds(box, anchor)) continue;
+    room = Math.min(room, roomBefore(anchor, dir, grown(box, clearance - CONNECTED_SHAPE_PADDING)));
+  }
+  return room >= MIN_STUB_LENGTH ? MIN_STUB_LENGTH : room / 2;
+}
+
+/** `box` grown by `by` on every side. */
+function grown(box: Box, by: number): Box {
+  return new Box(box.minX - by, box.minY - by, box.maxX + by, box.maxY + by);
+}
+
+/** Whether `p` lies inside `box` (not on its edge). */
+function holds(box: Box, p: Vec2): boolean {
+  return p.x > box.minX && p.x < box.maxX && p.y > box.minY && p.y < box.maxY;
+}
+
+/**
+ * How far a route can run from `anchor` along the axis direction `dir` before
+ * it enters `box`: 0 when the box holds the anchor, Infinity when the box is off
+ * the anchor's line or behind it. A box whose edge lies on the line doesn't
+ * block it (as in the A*, a route may graze an edge).
+ */
+function roomBefore(anchor: Vec2, dir: Vec2, box: Box): number {
+  let near: number;
+  let far: number;
+  if (dir.x !== 0) {
+    if (anchor.y <= box.minY || anchor.y >= box.maxY) return Infinity;
+    near = dir.x > 0 ? box.minX - anchor.x : anchor.x - box.maxX;
+    far = dir.x > 0 ? box.maxX - anchor.x : anchor.x - box.minX;
+  } else {
+    if (anchor.x <= box.minX || anchor.x >= box.maxX) return Infinity;
+    near = dir.y > 0 ? box.minY - anchor.y : anchor.y - box.maxY;
+    far = dir.y > 0 ? box.maxY - anchor.y : anchor.y - box.minY;
+  }
+  if (far <= 0) return Infinity;
+  return Math.max(0, near);
 }
 
 /**
@@ -473,10 +591,10 @@ function getConnectedShapeObstacles(
     // Use smaller padding for connected shapes - just enough to detect intersection
     obstacles.push(
       new Box(
-        bounds.minX - 2,
-        bounds.minY - 2,
-        bounds.maxX + 2,
-        bounds.maxY + 2
+        bounds.minX - CONNECTED_SHAPE_PADDING,
+        bounds.minY - CONNECTED_SHAPE_PADDING,
+        bounds.maxX + CONNECTED_SHAPE_PADDING,
+        bounds.maxY + CONNECTED_SHAPE_PADDING
       )
     );
   }
