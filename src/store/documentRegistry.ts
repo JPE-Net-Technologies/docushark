@@ -314,10 +314,10 @@ export const useDocumentRegistry = create<DocumentRegistryState & DocumentRegist
         // load, and its title alone is exposure.
         //
         // This is safe only because `getEffectivePermission` never returns
-        // 'none' when identity hasn't loaded yet — it falls back to a viewer /
-        // editor floor, because the document list arrives over REST before the
-        // WebSocket auth populates `currentUser`. If that floor ever became
-        // 'none', this guard would silently empty the browser on every boot;
+        // 'none' when identity hasn't loaded — it falls back to a viewer /
+        // editor floor. Identity now arrives with the session's token (DSK-19),
+        // so the floor is a safety net, but if it ever became 'none' a list
+        // registered without a user would silently empty the browser;
         // `getEffectivePermission.test.ts` pins the invariant.
         if (permission === 'none') return;
         set((state) => {

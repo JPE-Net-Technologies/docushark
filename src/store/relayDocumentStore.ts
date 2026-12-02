@@ -73,10 +73,12 @@ export function getEffectivePermission(
   userId: string | undefined,
   userRole: string | undefined
 ): Permission {
-  // Identity not loaded. This is reachable, not hypothetical: `currentUser`
-  // mirrors the *WebSocket* auth state, while the document list is fetched over
-  // REST with a stored token — so a boot that lists documents before (or
-  // without) connecting has no `userId` here.
+  // Identity not loaded. The user is known whenever a session holds a token:
+  // a socket session sets it from its AUTH response, a REST-only one from the
+  // token itself (`standUpRestProvider`), and leaving a document keeps it
+  // (DSK-19, pinned by ownedDocumentsKeepTheirActions.test.ts). What remains is
+  // a token the editor can't read a subject from (not a relay JWT), or a caller
+  // that lists before any session exists; these floors are the safety net.
   //
   // Resolving to 'none' in that window would mark every document inaccessible
   // and flip the editor read-only. The relay has already filtered its listing

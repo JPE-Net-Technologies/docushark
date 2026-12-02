@@ -181,8 +181,8 @@ describe('the identity floor is load-bearing for the registry guard', () => {
   // `registerRemote` (src/store/documentRegistry.ts) refuses any record whose
   // permission is 'none', so a document the caller can't open never enters the
   // browser. That guard is only safe because this function never returns 'none'
-  // while identity is still loading — the document list arrives over REST before
-  // the WebSocket auth populates `currentUser`.
+  // while identity is unloaded. Identity now arrives with the session's token
+  // (DSK-19), so the floor is a safety net rather than the everyday path.
   //
   // If the floor below ever became 'none', every boot would silently empty the
   // user's document list, and nothing else in the suite would notice. This test
