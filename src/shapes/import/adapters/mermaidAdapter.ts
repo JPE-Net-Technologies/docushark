@@ -544,8 +544,11 @@ function importMermaid(raw: string): ImportResult {
       rotation: 0, opacity: 1, locked: false, visible: true,
       strokeWidth: edge.thick ? 3 : DEFAULT_CONNECTOR.strokeWidth,
       lineStyle: edge.dashed ? 'dashed' : 'solid',
+      // The styles are what's drawn (they win over the flags), so both follow the edge.
       startArrow: edge.startArrow,
       endArrow: edge.endArrow,
+      startArrowStyle: edge.startArrow ? 'triangle' : 'none',
+      endArrowStyle: edge.endArrow ? 'triangle' : 'none',
       startShapeId: startId,
       startAnchor: nearestEdgeAnchor(startBox, endPos),
       endShapeId: endId,

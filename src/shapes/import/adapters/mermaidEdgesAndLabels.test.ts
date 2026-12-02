@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { mermaidAdapter } from './mermaidAdapter';
-import type { ConnectorShape, Shape } from '../../Shape';
+import { resolveArrowStyle, type ConnectorShape, type Shape } from '../../Shape';
 
 const shapesOf = async (src: string) => (await mermaidAdapter.import(src)).shapes;
 const node = (shapes: Shape[], label: string) =>
@@ -46,6 +46,8 @@ describe('arrowheads go where the edge points', () => {
   ])('%s', async (edge, start, end) => {
     const shapes = await shapesOf(`flowchart LR\n  ${edge}`);
     const c = shapes.find((s) => s.type === 'connector') as ConnectorShape;
+    // What's drawn, and the flags kept in step with it.
+    expect([resolveArrowStyle(c, 'start'), resolveArrowStyle(c, 'end')]).toEqual([start ? 'triangle' : 'none', end ? 'triangle' : 'none']);
     expect([c.startArrow, c.endArrow]).toEqual([start, end]);
   });
 });
