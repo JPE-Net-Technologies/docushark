@@ -154,13 +154,16 @@ interface EdgeMatch {
   thick: boolean;
   startArrow: boolean;
   endArrow: boolean;
+  /** Circle (`o`) and cross (`x`) ends, which connectors can't draw: they're drawn plain. */
+  plainEnds: number;
   end: number;
 }
 
 /** Match an edge operator (+ optional `|label|`) at `line[i]`. */
 function matchEdge(line: string, i: number): EdgeMatch | null {
   const rest = line.slice(i);
-  const op = /^\s*(<?[-.=]{2,}>?)/.exec(rest);
+  // An end is an arrowhead (`<`, `>`), a circle (`o`) or a cross (`x`).
+  const op = /^\s*([<ox]?[-.=]{2,}[>ox]?)/.exec(rest);
   if (!op) return null;
   const token = op[1]!;
   let end = i + op[0].length;
@@ -178,6 +181,7 @@ function matchEdge(line: string, i: number): EdgeMatch | null {
     thick: token.includes('='),
     startArrow: token.startsWith('<'),
     endArrow: token.endsWith('>'),
+    plainEnds: Number(/^[ox]/.test(token)) + Number(/[ox]$/.test(token)),
     end,
   };
 }
@@ -238,6 +242,7 @@ function importMermaid(raw: string): ImportResult {
   const subgraphs: MerSubgraph[] = [];
   const open: MerSubgraph[] = [root];
   const claimed = new Set<string>();
+  let plainEnds = 0;
   const closeSubgraph = () => {
     const sg = open.pop()!;
     for (const id of sg.mentions) {
@@ -302,6 +307,17 @@ function importMermaid(raw: string): ImportResult {
       while (i < line.length && line[i] === ' ') i++;
       if (i >= line.length) break;
 
+      // After a node, an edge comes next: read it first, so one that starts
+      // with a circle or cross end (`o--o`, `x--x`) isn't taken for a node.
+      if (prevId && !pending) {
+        const edgeM = matchEdge(line, i);
+        if (edgeM) {
+          pending = edgeM;
+          i = edgeM.end;
+          continue;
+        }
+      }
+
       const nodeM = matchNode(line, i);
       if (nodeM) {
         const node = ensureNode(nodeM.id, nodeM.shape, nodeM.label);
@@ -317,6 +333,7 @@ function importMermaid(raw: string): ImportResult {
             startArrow: pending.startArrow,
             endArrow: pending.endArrow,
           });
+          plainEnds += pending.plainEnds;
           pending = null;
         }
         prevId = node.id;
@@ -568,6 +585,14 @@ function importMermaid(raw: string): ImportResult {
     } as Shape);
   }
 
+  if (plainEnds > 0) {
+    warnings.push({
+      kind: 'edge-end',
+      detail: `${plainEnds} circle or cross edge end(s) drawn plain`,
+      count: plainEnds,
+      note: true,
+    });
+  }
   if (toSubgraph > intoOwnSubgraph) {
     warnings.push({
       kind: 'subgraph-edge',
