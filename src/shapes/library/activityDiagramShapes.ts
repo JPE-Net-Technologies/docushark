@@ -1784,6 +1784,9 @@ export interface DataStoreProperties {
   storeName?: string;
 }
 
+/** How far below a data store's top its lip (the cylinder's top edge) runs. */
+const DATA_STORE_LIP = 8;
+
 /**
  * Custom render function for data store.
  */
@@ -1804,24 +1807,27 @@ const renderDataStore: CustomRenderFunction = (ctx, shape) => {
   ctx.strokeRect(-hw, -hh, width, height);
 
   // Draw top line (indicating cylinder top)
+  const lip = -hh + DATA_STORE_LIP;
   ctx.beginPath();
-  ctx.moveTo(-hw, -hh + 8);
-  ctx.lineTo(hw, -hh + 8);
+  ctx.moveTo(-hw, lip);
+  ctx.lineTo(hw, lip);
   ctx.stroke();
 
-  // Draw stereotype
+  // Draw the stereotype under the lip: drawn from above it, at the 11 px of
+  // finding F, the lip ran through the keyword.
   const fontSize = STEREOTYPE_FONT_SIZE;
+  const keywordTop = lip + 2;
   ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
-  ctx.fillText('«datastore»', 0, -hh + 2, width - 8);
+  ctx.fillText('«datastore»', 0, keywordTop, width - 8);
 
-  // Draw store name
+  // Draw the store name in the middle of the space under the stereotype
   const nameFontSize = shape.labelFontSize || 12;
   ctx.font = `${nameFontSize}px ${canvasFont()}`;
   ctx.textBaseline = 'middle';
-  ctx.fillText(storeName, 0, 5, width - 8);
+  ctx.fillText(storeName, 0, (keywordTop + fontSize + hh) / 2, width - 8);
 };
 
 /**
