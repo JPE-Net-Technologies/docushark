@@ -103,6 +103,15 @@ pub fn corridor(start: Pos, end: Pos, connected: &[Rect]) -> Rect {
     connected.iter().fold(bbox(start, end), |acc, b| acc.union(b)).expand(CORRIDOR_PADDING)
 }
 
+/// Whether the shape measured `b` (unpadded) holds an end of the route: it is
+/// what that end sits on (a swimlane, a backdrop), not something in the way,
+/// so it is no obstacle. As one, it held the A*'s start and failed every
+/// simple route, and the route fell back to the nudge and ran through the
+/// shapes on it. Mirrors `getObstacles` in src/engine/OrthogonalRouter.ts.
+pub fn is_backdrop(b: &Rect, start: Pos, end: Pos) -> bool {
+    holds(b, start) || holds(b, end)
+}
+
 /// Bounding box of two points.
 pub fn bbox(a: Pos, b: Pos) -> Rect {
     Rect {
@@ -1159,11 +1168,15 @@ mod parity_fixture {
             let (from, to) = (c["from"].as_u64().unwrap() as usize, c["to"].as_u64().unwrap() as usize);
             // As generate_diagram measures its nodes (layout::layout_diagram).
             let boxed = |i: usize| routing_box(rects[i].0, rects[i].1, rects[i].2, stroke);
-            let obstacles: Vec<Rect> =
-                (0..rects.len()).filter(|&i| i != from && i != to).map(|i| boxed(i).expand(OBSTACLE_PADDING)).collect();
-            let connected = [boxed(from).expand(CONNECTED_SHAPE_PADDING), boxed(to).expand(CONNECTED_SHAPE_PADDING)];
             let (start, start_dir) = anchor(rects[from].0, rects[from].1, rects[from].2, c["fromAnchor"].as_str().unwrap());
             let (end, end_dir) = anchor(rects[to].0, rects[to].1, rects[to].2, c["toAnchor"].as_str().unwrap());
+            let obstacles: Vec<Rect> = (0..rects.len())
+                .filter(|&i| i != from && i != to)
+                .map(boxed)
+                .filter(|b| !is_backdrop(b, start, end))
+                .map(|b| b.expand(OBSTACLE_PADDING))
+                .collect();
+            let connected = [boxed(from).expand(CONNECTED_SHAPE_PADDING), boxed(to).expand(CONNECTED_SHAPE_PADDING)];
             let route = route_orthogonal(start, end, start_dir, end_dir, &obstacles, &connected);
             let expected: Vec<(f64, f64)> = c["waypoints"]
                 .as_array()

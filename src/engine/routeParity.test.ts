@@ -98,6 +98,20 @@ describe('connector routing parity with the relay (cross-language)', () => {
     expect(editorRoute(c, fixture.strokeWidth)).toEqual(c.waypoints);
   });
 
+  it.each(fixture.cases.map((c) => [c.name, c] as const))('%s: a backdrop under the whole layout changes nothing', (_name, c) => {
+    // A shape that holds an end is what that end sits on, not an obstacle
+    // (getObstacles; the relay's route::is_backdrop), so drawing a box under
+    // the whole diagram, as a swimlane or a background, leaves every route as
+    // it was.
+    const minX = Math.min(...c.rects.map((r) => r.x - r.w / 2)) - 60;
+    const maxX = Math.max(...c.rects.map((r) => r.x + r.w / 2)) + 60;
+    const minY = Math.min(...c.rects.map((r) => r.y - r.h / 2)) - 60;
+    const maxY = Math.max(...c.rects.map((r) => r.y + r.h / 2)) + 60;
+    const backdrop = { x: (minX + maxX) / 2, y: (minY + maxY) / 2, w: maxX - minX, h: maxY - minY };
+    const onBackdrop = { ...c, rects: [backdrop, ...c.rects], from: c.from + 1, to: c.to + 1 };
+    expect(editorRoute(onBackdrop, fixture.strokeWidth)).toEqual(c.waypoints);
+  });
+
   it.each(fixture.core.map((c) => [c.name, c] as const))('%s: the A* stage finds the declared route', (_name, c) => {
     const route = routeOrthogonalAvoiding(
       new Vec2(c.start[0], c.start[1]),
