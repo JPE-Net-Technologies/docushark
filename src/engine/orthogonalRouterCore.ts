@@ -143,9 +143,11 @@ class NodeHeap {
  * (excluding the endpoints), or `null` when there are no obstacles, the graph
  * is too large, or no route exists — in which case the caller should fall back.
  *
- * `obstacles` are expected pre-padded (and ideally corridor-restricted). The
- * connected start/end shapes must NOT be included — the route exits/enters them
- * at the endpoints, and endpoint clipping trims the visual.
+ * `obstacles` are expected pre-padded (and ideally corridor-restricted). No
+ * obstacle may hold `start` or `end`, or there is no route: routed from the
+ * anchors, leave out the shapes the connector joins (the route exits/enters
+ * them at the endpoints, and endpoint clipping trims the visual); routed from
+ * the stubs just outside them, include them, so the route goes round them.
  */
 export function routeOrthogonalAvoiding(
   start: Vec2,

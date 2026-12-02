@@ -295,17 +295,17 @@ fn build(nodes: &[NodeSpec], edges: &[(String, String)], mode: LayoutMode, route
                 let waypoints = if route_edges {
                     // Obstacles: every other node whose box intersects the
                     // route corridor, padded — in node input order.
-                    let corridor = route::bbox(start, end).expand(route::CORRIDOR_PADDING);
+                    let connected = [
+                        node_rect(from).expand(route::CONNECTED_SHAPE_PADDING),
+                        node_rect(to).expand(route::CONNECTED_SHAPE_PADDING),
+                    ];
+                    let corridor = route::corridor(start, end, &connected);
                     let obstacles: Vec<route::Rect> = (0..nodes.len())
                         .filter(|&v| v != from && v != to)
                         .map(node_rect)
                         .filter(|r| r.intersects(&corridor))
                         .map(|r| r.expand(route::OBSTACLE_PADDING))
                         .collect();
-                    let connected = [
-                        node_rect(from).expand(route::CONNECTED_SHAPE_PADDING),
-                        node_rect(to).expand(route::CONNECTED_SHAPE_PADDING),
-                    ];
                     route::route_orthogonal(start, end, sa.dir(), ea.dir(), &obstacles, &connected)
                 } else {
                     Vec::new()
