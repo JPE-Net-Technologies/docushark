@@ -228,11 +228,15 @@ human `reason`:
   `set_prose`, `insert_block` and `add_prose_page`. `unwrapped_element` (an
   element such as `<kbd>` was replaced by its text, losing its formatting or
   meaning), `removed_element` (an element that keeps no content, such as an
-  empty unknown element, `<script>` or `<style>`, was removed) and
-  `stripped_atom_text` (text written inside a field, citation, file or math
-  atom, which keeps its value in an attribute). `nodeType` names the element or
-  atom, `count` says how many times it happened, and `path` is the top-level
-  block of the first one.
+  empty unknown element, `<script>` or `<style>`, was removed), `refused_link`
+  (a link with no address, or one the editor refuses, such as `javascript:` or
+  `data:`; its text is kept) and `stripped_atom_text` (text written inside a
+  field, citation, file or math atom, which keeps its value in an attribute).
+  `nodeType` names the element or atom, `count` says how many times it
+  happened, and `path` is the top-level block of the first one. `blockId` is
+  that block's durable id, for addressing it next: after a whole-page
+  `set_prose` or an `add_prose_page`, a paragraph, heading or code block has
+  one; a list or table has none, and an anchored write's fixes carry none yet.
 
 `add_shapes` tags each fix with the offending `shape` index. Read the array,
 correct the source, and re-send — nothing is silently lost. (Prefer authoring

@@ -62,11 +62,39 @@ pub use prose_validate::ProseFix;
 /// JP-514: also reports what the HTML parse itself could not represent
 /// (unwrapped or removed elements, atom text), which the structural sanitizer
 /// cannot see because it only ever receives the parsed nodes.
+///
+/// DSK-67: each fix also names its top-level block's durable id where `html`
+/// carries one; [`validate_prose_write`] reads the ids from the HTML a write
+/// stores.
 pub fn validate_prose_html(html: &str) -> Vec<ProseFix> {
+    validate_prose_write(html, html)
+}
+
+/// [`validate_prose_html`] for a write that stores `written`: the HTML as given
+/// with block ids filled (DSK-67). The fixes come from `html`, since the fill
+/// parses and re-serializes, and what the parse dropped is gone from `written`;
+/// each fix then names the durable id its top-level block carries in
+/// `written`, so the writer can address that block next. The fill keeps the
+/// parsed top-level blocks in order, so the two line up by index.
+pub fn validate_prose_write(html: &str, written: &str) -> Vec<ProseFix> {
     let (blocks, losses) = prose_parse::html_to_blocks_with_losses(html);
     let (_blocks, fixes) = prose_validate::sanitize_blocks(blocks);
     let mut all = prose_validate::loss_fixes(&losses);
     all.extend(fixes);
+    if all.is_empty() {
+        return all;
+    }
+    let stored = prose_parse::html_to_blocks(written);
+    for fix in &mut all {
+        let index = fix.path.split('/').next().and_then(|i| i.parse::<usize>().ok());
+        fix.block_id = index.and_then(|i| stored.get(i)).and_then(|block| {
+            block
+                .attrs
+                .iter()
+                .find(|(k, v)| k == "id" && !v.is_empty())
+                .map(|(_, v)| v.clone())
+        });
+    }
     all
 }
 
@@ -2817,6 +2845,20 @@ mod tests {
         );
         handle.replace_prose("p1", html).unwrap();
         assert_eq!(handle.prose_html("p1").as_deref(), Some(html));
+    }
+
+    #[test]
+    fn dsk67_a_fix_names_its_blocks_id_where_the_html_carries_one() {
+        let fixes = super::validate_prose_html(concat!(
+            r#"<p id="b1">Press <kbd>K</kbd></p>"#,
+            r#"<p>no id <a href="javascript:x">l</a></p>"#,
+        ));
+        assert_eq!(fixes.len(), 2, "{fixes:?}");
+        assert_eq!((fixes[0].path.as_str(), fixes[0].block_id.as_deref()), ("0/paragraph", Some("b1")));
+        assert_eq!((fixes[1].path.as_str(), fixes[1].block_id.as_deref()), ("1/paragraph", None));
+        let json = serde_json::to_value(&fixes).unwrap();
+        assert_eq!(json[0]["blockId"], "b1");
+        assert!(json[1].get("blockId").is_none());
     }
 
     #[test]

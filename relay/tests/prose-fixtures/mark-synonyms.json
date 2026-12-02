@@ -279,6 +279,132 @@
       "marks": [
         "code"
       ]
+    },
+    {
+      "name": "a_without_href_is_not_a_link",
+      "html": "<p><a>X</a></p>",
+      "marks": [],
+      "why": "The editor's Link rule is a[href]: an <a> with no address is plain text (DSK-67)."
+    },
+    {
+      "name": "a_with_an_empty_href_is_not_a_link",
+      "html": "<p><a href=\"\">X</a></p>",
+      "marks": []
+    },
+    {
+      "name": "a_with_a_javascript_href_is_not_a_link",
+      "html": "<p><a href=\"javascript:alert(1)\">X</a></p>",
+      "marks": [],
+      "why": "Tiptap's isAllowedUri refuses it; the relay used to store the link and return its href from get_prose (DSK-67)."
+    },
+    {
+      "name": "a_with_a_whitespace_split_javascript_href_is_not_a_link",
+      "html": "<p><a href=\"java&#x09;script:alert(1)\">X</a></p>",
+      "marks": [],
+      "why": "Tiptap removes whitespace before it checks the address."
+    },
+    {
+      "name": "a_with_a_data_href_is_not_a_link",
+      "html": "<p><a href=\"data:text/html,hi\">X</a></p>",
+      "marks": []
+    },
+    {
+      "name": "a_with_an_unknown_scheme_is_not_a_link",
+      "html": "<p><a href=\"foo:bar\">X</a></p>",
+      "marks": []
+    },
+    {
+      "name": "a_with_a_relative_href_is_a_link",
+      "html": "<p><a href=\"/docs/page\">X</a></p>",
+      "marks": [
+        "link"
+      ]
+    },
+    {
+      "name": "a_with_a_fragment_href_is_a_link",
+      "html": "<p><a href=\"#section\">X</a></p>",
+      "marks": [
+        "link"
+      ]
+    },
+    {
+      "name": "a_with_the_docushark_scheme_is_a_link",
+      "html": "<p><a href=\"docushark://doc/abc\">X</a></p>",
+      "marks": [
+        "link"
+      ],
+      "why": "A protocol the editor's Link.configure adds to Tiptap's list."
+    },
+    {
+      "name": "a_with_an_uppercase_scheme_is_a_link",
+      "html": "<p><a href=\"HTTPS://example.com\">X</a></p>",
+      "marks": [
+        "link"
+      ]
+    },
+    {
+      "name": "a_with_a_tel_href_is_a_link",
+      "html": "<p><a href=\"tel:123\">X</a></p>",
+      "marks": [
+        "link"
+      ]
+    },
+    {
+      "name": "a_with_a_bare_host_and_a_path_is_not_a_link",
+      "html": "<p><a href=\"example.com/path\">X</a></p>",
+      "marks": [],
+      "why": "Tiptap's pattern refuses a bare host followed by a path ('/' falls in a range its class means to exclude); the relay mirrors what runs."
+    },
+    {
+      "name": "font_shorthand_sets_bold_and_italic",
+      "html": "<p><span style=\"font: italic bold 12px Georgia\">X</span></p>",
+      "marks": [
+        "bold",
+        "italic"
+      ],
+      "why": "A browser expands the font shorthand into longhands, so the editor sees the bold and the italic (DSK-67)."
+    },
+    {
+      "name": "font_shorthand_with_a_numeric_weight_is_bold",
+      "html": "<p><span style=\"font: 700 12px Arial\">X</span></p>",
+      "marks": [
+        "bold"
+      ]
+    },
+    {
+      "name": "font_shorthand_with_a_line_height_is_italic",
+      "html": "<p><span style=\"font: italic 12px/1.5 Georgia, serif\">X</span></p>",
+      "marks": [
+        "italic"
+      ]
+    },
+    {
+      "name": "font_shorthand_oblique_is_not_italic",
+      "html": "<p><span style=\"font: oblique 12px Arial\">X</span></p>",
+      "marks": []
+    },
+    {
+      "name": "b_with_a_font_shorthand_is_not_bold",
+      "html": "<p><b style=\"font: 12px Arial\">X</b></p>",
+      "marks": [],
+      "why": "The shorthand resets the weight to normal, and <b> with font-weight normal makes no bold."
+    },
+    {
+      "name": "i_with_a_font_shorthand_is_not_italic",
+      "html": "<p><i style=\"font: 12px Arial\">X</i></p>",
+      "marks": []
+    },
+    {
+      "name": "font_shorthand_without_a_size_and_family_is_ignored",
+      "html": "<p><span style=\"font: italic bold\">X</span></p>",
+      "marks": [],
+      "why": "An invalid shorthand sets nothing."
+    },
+    {
+      "name": "font_shorthand_after_a_bold_weight_resets_it",
+      "html": "<p><span style=\"font-weight: bold; font: 12px Arial\">X</span></p>",
+      "marks": [],
+      "why": "The later declaration wins: the shorthand resets the weight."
     }
   ]
 }
