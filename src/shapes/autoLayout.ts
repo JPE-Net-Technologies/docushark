@@ -14,6 +14,7 @@
 import { type Shape, isConnector } from './Shape';
 import { shapeRegistry } from './ShapeRegistry';
 import { layoutGraph, type GraphDirection } from './import/layoutGraph';
+import { radialLayout } from './import/layout/radial';
 
 export interface AutoLayoutOptions {
   /** Flow direction; defaults to top-to-bottom. */
@@ -72,6 +73,58 @@ export function computeAutoLayout(
 
   const out = new Map<string, { x: number; y: number }>();
   for (const [id, p] of laid) out.set(id, { x: p.x + dx, y: p.y + dy });
+  return out;
+}
+
+export interface RadialLayoutOptions {
+  /** The shape at the centre; by default the most-connected one. */
+  root?: string;
+}
+
+/**
+ * Compute **centre** positions for a radial layout of the shapes among `ids`
+ * (the nodes and edges as `computeAutoLayout` takes them): the root at the
+ * centre, each level on a ring around it. The root stays where it is, so
+ * the diagram grows around its hub. Empty for fewer than two nodes.
+ */
+export function computeRadialLayout(
+  ids: string[],
+  shapes: Record<string, Shape>,
+  options: RadialLayoutOptions = {},
+): Map<string, { x: number; y: number }> {
+  const nodes = ids
+    .map((id) => shapes[id])
+    .filter((s): s is Shape => s !== undefined && !isConnector(s));
+  if (nodes.length < 2) return new Map();
+  const nodeIds = new Set(nodes.map((n) => n.id));
+
+  const edges: Array<{ from: string; to: string }> = [];
+  const degree = new Map<string, number>();
+  for (const shape of Object.values(shapes)) {
+    if (!isConnector(shape)) continue;
+    const a = shape.startShapeId;
+    const b = shape.endShapeId;
+    if (!a || !b || a === b || !nodeIds.has(a) || !nodeIds.has(b)) continue;
+    edges.push({ from: a, to: b });
+    degree.set(a, (degree.get(a) ?? 0) + 1);
+    degree.set(b, (degree.get(b) ?? 0) + 1);
+  }
+
+  // The root: the one asked for, else the most-connected (the first such in `ids`).
+  let root = options.root !== undefined && nodeIds.has(options.root) ? options.root : undefined;
+  if (root === undefined) {
+    for (const n of nodes) if (root === undefined || (degree.get(n.id) ?? 0) > (degree.get(root) ?? 0)) root = n.id;
+  }
+  const hub = nodes.find((n) => n.id === root)!;
+
+  const layoutNodes = nodes.map((n) => {
+    const b = shapeRegistry.getHandler(n.type).getBounds(n);
+    return { id: n.id, width: b.width, height: b.height };
+  });
+  const laid = radialLayout(layoutNodes, edges, hub.id);
+
+  const out = new Map<string, { x: number; y: number }>();
+  for (const [id, p] of laid) out.set(id, { x: p.x + hub.x, y: p.y + hub.y });
   return out;
 }
 
