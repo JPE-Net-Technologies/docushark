@@ -245,5 +245,22 @@ export function renderLabel(ctx: CanvasRenderingContext2D, input: LabelRenderInp
     drawLine(line, anchorX, startY + i * lineHeight);
   });
 
+  // Underlines, after the text so they don't change the halo's stroke: under
+  // each line, as wide as it. With a 'middle' baseline the glyphs' baseline
+  // sits about 0.35em below the line's centre; the rule goes just under it.
+  if (spec.underline) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1, layout.fontSize / 14);
+    layout.lines.forEach((line, i) => {
+      const width = ctx.measureText(line).width;
+      const left = align === 'left' ? anchorX : align === 'right' ? anchorX - width : anchorX - width / 2;
+      const y = startY + i * lineHeight + layout.fontSize * 0.45;
+      ctx.beginPath();
+      ctx.moveTo(left, y);
+      ctx.lineTo(left + width, y);
+      ctx.stroke();
+    });
+  }
+
   ctx.restore();
 }

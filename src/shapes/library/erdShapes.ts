@@ -17,6 +17,8 @@ import type { PropertyDefinition } from '../ShapeMetadata';
 import type { LibraryShape } from '../Shape';
 import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
+import { LIBRARY_LABEL_SPEC } from '../label/specs';
+import { mergeLabelSpec } from '../label/LabelSpec';
 
 /**
  * Create ellipse anchors with 8 points on the ellipse edge.
@@ -537,6 +539,9 @@ export const erdAttributeShape: LibraryShapeDefinition = {
  */
 export const erdKeyAttributeShape: LibraryShapeDefinition = {
   type: 'erd-key-attribute',
+  // A key attribute's name is underlined: the label, every line, not a line
+  // in the outline that missed wrapped text.
+  labelSpec: mergeLabelSpec(LIBRARY_LABEL_SPEC, { underline: true }),
   metadata: {
     type: 'erd-key-attribute',
     name: 'Key Attribute',
@@ -565,11 +570,6 @@ export const erdKeyAttributeShape: LibraryShapeDefinition = {
     path.bezierCurveTo(-ox, hh, -hw, oy, -hw, 0);
     path.bezierCurveTo(-hw, -oy, -ox, -hh, 0, -hh);
     path.closePath();
-
-    // Underline indicator in center
-    const underlineWidth = width * 0.5;
-    path.moveTo(-underlineWidth / 2, hh * 0.3);
-    path.lineTo(underlineWidth / 2, hh * 0.3);
 
     return path;
   },
