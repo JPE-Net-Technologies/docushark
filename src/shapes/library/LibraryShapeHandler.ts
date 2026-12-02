@@ -353,6 +353,10 @@ export function createShapeHandler<T extends Shape>(
 
     getLabelEditTarget(shape: T) {
       if (definition.customLabelRendering) return null;
+      // A shape that takes no label (an initial node, a fork bar) offers no
+      // editor, so a double-click doesn't put a name across the glyph. A label
+      // already stored is still drawn.
+      if (definition.metadata.supportsLabel === false) return null;
       const { width, height } = sizeOf(shape);
       const f = shape as FactoryShape;
       // On the label's own box: the title bar, or below the figure.
