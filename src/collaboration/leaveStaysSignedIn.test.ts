@@ -90,6 +90,8 @@ afterEach(() => {
   useCollaborationStore.getState().stopSession();
   resetTokenRefresh();
   useRelayDocumentStore.setState({ authenticated: false });
+  useRelayDocumentStore.getState().setProvider(null);
+  useDocumentRegistry.setState({ entries: {} });
   vi.useRealTimers();
   vi.restoreAllMocks();
 });

@@ -77,8 +77,8 @@ export function getEffectivePermission(
   // a socket session sets it from its AUTH response, a REST-only one from the
   // token itself (`standUpRestProvider`), and leaving a document keeps it
   // (DSK-19, pinned by ownedDocumentsKeepTheirActions.test.ts). What remains is
-  // a token with no subject, which the relay doesn't issue, or a caller that
-  // lists before any session exists; these floors are the safety net for both.
+  // a token the editor can't read a subject from (not a relay JWT), or a caller
+  // that lists before any session exists; these floors are the safety net.
   //
   // Resolving to 'none' in that window would mark every document inaccessible
   // and flip the editor read-only. The relay has already filtered its listing

@@ -18,6 +18,15 @@ import { useRelayDocumentStore } from './relayDocumentStore';
 import { useUserStore } from './userStore';
 import type { DocumentMetadata } from '../types/Document';
 
+// The REST provider a session stands up lists `rest.listing`.
+const rest = vi.hoisted(() => ({ listing: [] as unknown[] }));
+vi.mock('../api/restDocumentProvider', () => ({
+  RestDocumentProvider: class {
+    listDocuments = async () => rest.listing;
+    getDocument = async () => null;
+  },
+}));
+
 /** A relay token for `sub`, unsigned: the editor reads it and never verifies it. */
 function relayToken(sub: string): string {
   const part = (value: unknown) =>
@@ -66,6 +75,17 @@ describe("the user's own documents without a socket (DSK-19)", () => {
     await useRelayDocumentStore.getState().fetchDocumentList();
 
     expect(useUserStore.getState().currentUser?.id).toBe('u1');
+    expect(permissionOf('mine')).toBe('owner');
+  });
+
+  it('a boot that lists straight away still registers them as the owner', async () => {
+    // The boot path: the listing starts as the session is marked signed in,
+    // before the user is set, so the user must land before the listing does.
+    rest.listing = [ownedBy('mine', 'u1')];
+
+    standUpRestProvider('http://relay.test:9876', relayToken('u1'), { fetchList: true });
+    await vi.waitFor(() => expect(permissionOf('mine')).toBeDefined());
+
     expect(permissionOf('mine')).toBe('owner');
   });
 
