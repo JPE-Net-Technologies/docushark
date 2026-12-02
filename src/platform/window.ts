@@ -5,7 +5,7 @@
  * render nothing.
  */
 
-import { IS_TAURI } from './runtime';
+import { IS_TAURI, isTauri } from './runtime';
 
 export interface WindowControls {
   /** Whether native window controls exist (desktop only). Synchronous. */
@@ -24,7 +24,11 @@ let cached: Promise<WindowControls> | null = null;
 
 function resolve(): Promise<WindowControls> {
   if (!cached) {
-    cached = __IS_TAURI__
+    // A desktop build (`__IS_TAURI__`, a build-time literal, so the PWA bundle
+    // drops this branch and its `@tauri-apps` import) running inside the Tauri
+    // shell. A desktop dev build opened in a plain browser has the flag but no
+    // shell, and gets the web implementation (DSK-101).
+    cached = __IS_TAURI__ && isTauri()
       ? import('./window.tauri').then((m) => m.createTauriWindow())
       : import('./window.web').then((m) => m.createWebWindow());
   }
@@ -32,7 +36,7 @@ function resolve(): Promise<WindowControls> {
 }
 
 export const windowControls: WindowControls = {
-  isSupported: () => IS_TAURI,
+  isSupported: () => IS_TAURI && isTauri(),
   setDecorations: (visible) => resolve().then((w) => w.setDecorations(visible)),
   minimize: () => resolve().then((w) => w.minimize()),
   toggleMaximize: () => resolve().then((w) => w.toggleMaximize()),

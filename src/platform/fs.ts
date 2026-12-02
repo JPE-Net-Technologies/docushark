@@ -11,6 +11,8 @@
  * callers treat that as unavailable.
  */
 
+import { isTauri } from './runtime';
+
 /** A directory entry from {@link FileSystem.readDir}. */
 export interface FileSystemDirEntry {
   name: string;
@@ -39,7 +41,11 @@ let cached: Promise<FileSystem | null> | null = null;
  */
 export function getFileSystem(): Promise<FileSystem | null> {
   if (!cached) {
-    cached = __IS_TAURI__
+    // A desktop build (`__IS_TAURI__`, a build-time literal, so the PWA bundle
+    // drops this branch and its `@tauri-apps` import) running inside the Tauri
+    // shell. A desktop dev build opened in a plain browser has the flag but no
+    // shell, and gets the web implementation (DSK-101).
+    cached = __IS_TAURI__ && isTauri()
       ? import('./fs.tauri').then((m) => m.createTauriFileSystem())
       : Promise.resolve(null);
   }
