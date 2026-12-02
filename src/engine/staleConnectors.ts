@@ -13,6 +13,7 @@
  */
 import type { ConnectorShape, Shape } from '../shapes/Shape';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
+import { chooseConnectorAnchors } from '../shapes/Connector';
 
 type Side = 'top' | 'right' | 'bottom' | 'left';
 
@@ -66,8 +67,11 @@ function facesAway(shape: Shape, anchor: string | null | undefined, other: Shape
 }
 
 /**
- * Whether `connector` joins two shapes and either end faces away from the
- * shape at the other end, so rebuilding its route would turn it round.
+ * Whether `connector` joins two shapes and an end faces away from the shape at
+ * the other end in a way a rebuild changes. A rebuild picks sides from the
+ * shapes' centres alone (`chooseConnectorAnchors`, which ignores a turn), so
+ * an end it would leave on the same side isn't flagged: the dot must always
+ * clear when the button is pressed.
  */
 export function isConnectorStale(connector: ConnectorShape, shapes: Record<string, Shape>): boolean {
   const { startShapeId, endShapeId } = connector;
@@ -75,7 +79,12 @@ export function isConnectorStale(connector: ConnectorShape, shapes: Record<strin
   const start = shapes[startShapeId];
   const end = shapes[endShapeId];
   if (!start || !end) return false;
-  return facesAway(start, connector.startAnchor, end) || facesAway(end, connector.endAnchor, start);
+  const rebuilt = chooseConnectorAnchors(start, end);
+  if (!rebuilt) return false;
+  return (
+    (facesAway(start, connector.startAnchor, end) && rebuilt.startAnchor !== connector.startAnchor) ||
+    (facesAway(end, connector.endAnchor, start) && rebuilt.endAnchor !== connector.endAnchor)
+  );
 }
 
 /** How many connectors on the page `isConnectorStale` flags. */

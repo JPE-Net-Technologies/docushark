@@ -63,6 +63,13 @@ describe('which connectors face the wrong way (DSK-88)', () => {
     expect(isConnectorStale(connector('a', 'b', 'top', 'top'), quarter)).toBe(false);
   });
 
+  it('a side a rebuild would keep is not flagged, so the dot always clears', () => {
+    // Turned half round, a's "left" faces right, away from b, but a rebuild
+    // picks sides from centres alone and would keep "left": nothing to offer.
+    const shapes = page(rect('a', 300, 0, Math.PI), rect('b', 0, 0));
+    expect(isConnectorStale(connector('a', 'b', 'left', 'right'), shapes)).toBe(false);
+  });
+
   it("reads a custom anchor's side from its suffix", () => {
     const shapes = page(rect('a', 0, 0), rect('b', 300, 0));
     expect(isConnectorStale(connector('a', 'b', 'attr-0-left', 'left'), shapes)).toBe(true);
