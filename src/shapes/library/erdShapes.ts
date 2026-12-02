@@ -392,10 +392,13 @@ const erdEntityProperties: PropertyDefinition[] = [
     // `shape.labelColor`), so it must live in a section whose editor binds to
     // the top-level field. 'custom' routes through `customProperties`, which the
     // renderer never reads — that made the Text Color control a no-op.
+    // Unset, the text takes the colour that reads on the fill, as Automatic
+    // does, so the control offers Automatic as the way back.
     key: 'labelColor',
     label: 'Text Color',
     type: 'color',
     section: 'appearance',
+    colorAllowAuto: true,
   },
 ];
 

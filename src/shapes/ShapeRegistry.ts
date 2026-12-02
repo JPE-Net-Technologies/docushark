@@ -122,6 +122,16 @@ export interface ShapeHandler<T extends Shape = Shape> {
   labelOnFill?(shape: T): boolean;
 
   /**
+   * The colour the shape draws its text in while it has no label colour of
+   * its own, which the Properties panel shows in its place: `'auto'` for text
+   * a shape draws to read on its fill. Absent: the outline's colour, as a
+   * standard label draws it.
+   *
+   * @param shape - The shape whose unset text colour to describe
+   */
+  unsetLabelColor?(shape: T): string;
+
+  /**
    * Optional deferred "overlay" render, drawn after all shapes have rendered in
    * z-order. Used for annotations (e.g. connector labels) that must sit above
    * other shapes' bodies rather than be buried by a later shape's body in the
