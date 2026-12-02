@@ -60,6 +60,11 @@ export interface LabelSpec {
   singleLine?: boolean;
   /** Honor the shape's `labelBackground` pill. */
   background?: boolean;
+  /**
+   * Underline every line of the text, as wide as the line (an ERD key
+   * attribute). Box-anchored labels only.
+   */
+  underline?: boolean;
 }
 
 /**
