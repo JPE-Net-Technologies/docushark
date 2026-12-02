@@ -50,6 +50,42 @@ export function wrapWord(
 }
 
 /**
+ * Pack `text` into lines of the given `widths`, in order, word by word: the
+ * lines of a diamond label (`layoutLabel`'s `fit: 'diamond'`). Explicit
+ * newlines start a new line. Null when the words need more lines than there
+ * are widths, or a word is wider than the line it would start.
+ */
+export function packIntoWidths(
+  text: string,
+  widths: readonly number[],
+  fontPx: number,
+  fontFamily: string,
+  measure: Measurer
+): string[] | null {
+  const lines: string[] = [];
+  for (const paragraph of text.split('\n')) {
+    let current = '';
+    for (const word of paragraph.split(' ')) {
+      const width = widths[lines.length];
+      if (width === undefined) return null;
+      const test = current ? `${current} ${word}` : word;
+      if (measure(test, fontPx, fontFamily) <= width) {
+        current = test;
+        continue;
+      }
+      if (!current) return null;
+      lines.push(current);
+      const next = widths[lines.length];
+      if (next === undefined || measure(word, fontPx, fontFamily) > next) return null;
+      current = word;
+    }
+    if (lines.length >= widths.length) return null;
+    lines.push(current);
+  }
+  return lines;
+}
+
+/**
  * Word-boundary wrap that additionally breaks a single token mid-word when the
  * token is wider than `maxWidth`. Long unbroken strings (URLs, IDs) are split
  * character-by-character so they never overflow the box width.
