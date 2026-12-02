@@ -336,12 +336,14 @@
 
 /* ── Resize handle ──────────────────────────────────────── */
 
+/* The grip's target is 24px for a mouse and 44px for a finger, the sizes of
+   the edge handles and row grips; its dots stay small in the corner. */
 .note-resize-handle {
   position: absolute;
   right: 0;
   bottom: 0;
-  width: 14px;
-  height: 14px;
+  width: 24px;
+  height: 24px;
   cursor: nwse-resize;
   display: flex;
   align-items: center;
@@ -366,6 +368,13 @@
 
 .note-resize-handle:hover::before {
   opacity: 1;
+}
+
+@media (pointer: coarse) {
+  .note-resize-handle {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 

@@ -109,6 +109,27 @@ describe('EdgeResizeHandle', () => {
     expect(size()).toBe(420);
   });
 
+  it('measures a maximum that reads the page on mount and on focus, not on every render', () => {
+    // A docked panel's maximum walks its row's layout. Read in render, it forced
+    // a layout on every frame of a drag, as the panel re-renders on each move.
+    let room = 600;
+    const measure = vi.fn(() => room);
+    const at = (s: number) => (
+      <EdgeResizeHandle edge="right" size={s} min={200} max={measure} onResize={() => {}} label="Resize test" />
+    );
+    const { rerender } = render(at(300));
+    expect(handle().getAttribute('aria-valuemax')).toBe('600');
+
+    measure.mockClear();
+    for (const s of [310, 320, 330]) rerender(at(s));
+    expect(measure).not.toHaveBeenCalled();
+
+    room = 450;
+    fireEvent.focus(handle());
+    expect(measure).toHaveBeenCalledTimes(1);
+    expect(handle().getAttribute('aria-valuemax')).toBe('450');
+  });
+
   it('reports the end of a drag, and of each key, with the size', () => {
     const onEnd = vi.fn();
     render(<Sized edge="right" onEnd={onEnd} />);
