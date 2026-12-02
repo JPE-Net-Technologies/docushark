@@ -26,7 +26,8 @@ function mount(rowWidth: number, maxWidth = 1100) {
   );
   const row = screen.getByTestId('row');
   row.getBoundingClientRect = () => ({ width: rowWidth }) as DOMRect;
-  const panel = () => container.querySelector('.docked-panel') as HTMLElement;
+  // The frame is the row's item and carries the width; the panel inside clips.
+  const panel = () => container.querySelector('.docked-panel-frame') as HTMLElement;
   const handle = screen.getByRole('separator', { name: 'Resize panel' });
   return { panel, handle };
 }
@@ -69,9 +70,17 @@ describe('DockedPanel width', () => {
     screen.getByTestId('row2').getBoundingClientRect = () => ({ width: 1200 }) as DOMRect;
     screen.getByTestId('canvas').getBoundingClientRect = () => ({ width: 600 }) as DOMRect;
     screen.getByTestId('properties').getBoundingClientRect = () => ({ width: 280 }) as DOMRect;
-    const panel = container.querySelector('.docked-panel') as HTMLElement;
+    const panel = container.querySelector('.docked-panel-frame') as HTMLElement;
     fireEvent.keyDown(panel.querySelector('[role="separator"]')!, { key: 'End' });
     expect(panel.style.width).toBe(`${1200 - 280 - NEIGHBOUR_ROOM}px`);
+  });
+
+  it('keeps its handle outside the box that clips its content (DSK-294)', () => {
+    const { handle } = mount(1000);
+    // The handle's target reaches past the edge; inside the clipping box that
+    // half was cut off (JP-310).
+    expect(handle.closest('.docked-panel')).toBeNull();
+    expect(handle.parentElement?.classList.contains('docked-panel-frame')).toBe(true);
   });
 
   it('keeps a width saved in a wider window within the row', () => {

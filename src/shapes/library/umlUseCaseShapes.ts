@@ -126,6 +126,7 @@ export const useCaseShape: LibraryShapeDefinition = {
 export const systemBoundaryShape: LibraryShapeDefinition = {
   ...UML_GLYPH,
   type: 'system-boundary',
+  frame: true,
   metadata: {
     type: 'system-boundary',
     name: 'System Boundary',

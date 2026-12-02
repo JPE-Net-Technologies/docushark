@@ -130,13 +130,10 @@
   flex: 1;
 }
 
+/* The row's grip is RowGrip (components/rowGrip.css); this keeps its place
+   in the row's line. */
 .navigator-drag-handle {
-  display: inline-flex;
-  align-items: center;
-  padding: 5px 2px;
-  color: var(--text-muted);
-  cursor: grab;
-  flex: none;
+  margin: 5px 2px;
 }
 
 .navigator-block-rows {

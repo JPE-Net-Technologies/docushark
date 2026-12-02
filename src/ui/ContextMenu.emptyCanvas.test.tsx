@@ -77,6 +77,8 @@ describe('the empty-canvas menu (DSK-213)', () => {
       'edit.undo',
       'edit.redo',
       'edit.selectAll',
+      'arrange.autoLayoutCanvasTB',
+      'arrange.autoLayoutCanvasLR',
       'view.zoomToFit',
       'view.zoomTo100',
     ]);

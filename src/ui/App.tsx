@@ -742,6 +742,8 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
           {/* Canvas — always present (one mount across every layout). Sizing
               for the Relaxed secondary/hidden states comes from the class; in
               split focus the explicit width is user-draggable. */}
+          {/* The Split divider, in its gutter on the canvas pane's left edge. */}
+          {canvasIsSecondary && <RelaxedSplitHandle />}
           <div
             className={canvasWrapperClass}
             data-focus-region="canvas"
@@ -753,7 +755,6 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
                 : undefined
             }
           >
-            {canvasIsSecondary && <RelaxedSplitHandle />}
             <ErrorBoundary sectionName="Canvas Toolbar">
               <CanvasToolbar
                 getImportContext={getImportContext}

@@ -1,0 +1,10 @@
+/* The Split divider's gutter (DSK-294): a zero-width item in the main row,
+   just before the canvas pane, that holds the handle centred on the boundary.
+   Inside the pane, the pane's clipping cut off the half over the prose. */
+.relaxed-split-gutter {
+  position: relative;
+  flex: none;
+  width: 0;
+  align-self: stretch;
+  z-index: 20;
+}

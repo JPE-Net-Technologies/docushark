@@ -1,9 +1,15 @@
-.docked-panel {
+.docked-panel-frame {
   position: relative;
   display: flex;
-  flex-direction: column;
   min-width: 200px;
   max-width: 600px;
+}
+
+.docked-panel {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
   background: var(--bg-secondary);
   overflow: hidden;
 }
@@ -16,6 +22,6 @@
   border-left: 1px solid var(--border-color);
 }
 
-/* The resize affordance is shared with the Relaxed split divider — see
- * `resize-handle` in resizeHandle.css. It sits flush inside the panel edge so
- * the panel's `overflow: hidden` never clips the grab strip (JP-310). */
+/* The resize handle is EdgeResizeHandle (resizeHandle.css). It sits in the
+ * frame, not the clipping panel, so the half of its target past the edge
+ * isn't clipped (JP-310). */

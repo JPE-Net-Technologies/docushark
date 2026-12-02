@@ -81,7 +81,8 @@ import { FOLLOW_DOCUMENT_FONT } from '../fonts/fontFamily';
 import './PropertyPanel.css';
 import { LayerPanel } from './LayerPanel';
 import { SharedPanelTabs, SIDE_PANEL_TABPANEL_ID, sidePanelTabElementId } from './layout/SidePanelTabs';
-import { beginPointerDrag, followPointerDrag } from './pointerDrag';
+import { EdgeResizeHandle } from './layout/EdgeResizeHandle';
+import { RowGrip } from './components/RowGrip';
 
 /** Connector "Type" options for the icon'd radio (semantic marker style). */
 const CONNECTOR_TYPE_OPTIONS: ReadonlyArray<SegmentedOption<ConnectorType>> = [
@@ -923,7 +924,7 @@ function ERDEntityProperties({
           onReorder={handleMoveMember}
           renderItem={(member, index, handleProps) => (
             <>
-              <span className="member-drag-handle" title="Drag to reorder" {...handleProps}>⋮⋮</span>
+              <RowGrip className="member-drag-handle" title="Drag to reorder" {...handleProps} />
               <button
                 type="button"
                 className={`toggle-icon-btn erd-member-pk ${member.isPrimaryKey ? 'active' : ''}`}
@@ -1146,7 +1147,7 @@ function UMLClassProperties({
           onReorder={handleMoveAttribute}
           renderItem={(attr, index, handleProps) => (
             <>
-              <span className="member-drag-handle" title="Drag to reorder" {...handleProps}>⋮⋮</span>
+              <RowGrip className="member-drag-handle" title="Drag to reorder" {...handleProps} />
               <RichSelect
                 className="uml-member-visibility"
                 value={attr.visibility}
@@ -1204,7 +1205,7 @@ function UMLClassProperties({
           onReorder={handleMoveMethod}
           renderItem={(method, index, handleProps) => (
             <>
-              <span className="member-drag-handle" title="Drag to reorder" {...handleProps}>⋮⋮</span>
+              <RowGrip className="member-drag-handle" title="Drag to reorder" {...handleProps} />
               <RichSelect
                 className="uml-member-visibility"
                 value={method.visibility}
@@ -1368,7 +1369,7 @@ function SwimlaneProperties({
         onReorder={handleMoveLane}
         renderItem={(header, index, handleProps) => (
           <>
-            <span className="member-drag-handle" title="Drag to reorder" {...handleProps}>⋮⋮</span>
+            <RowGrip className="member-drag-handle" title="Drag to reorder" {...handleProps} />
             <input
               type="text"
               value={header}
@@ -3138,11 +3139,9 @@ function PropertyPanelFrame({ className, layersTab = false, tabRowInHeader = fal
   const storedWidth = propertiesState.width ?? 240;
 
   const [width, setWidth] = useState(storedWidth);
-  const [isResizing, setIsResizing] = useState(false);
-  const startXRef = useRef(0);
-  const startWidthRef = useRef(storedWidth);
-  // Live drag bookkeeping kept in refs so the resize effect can subscribe once
-  // per drag (not re-run every frame) while still committing the freshest width.
+  // The live width, committed to the layout store once per frame while a drag
+  // runs, so an unpinned FlyoutPanel body (which sizes itself from the store)
+  // tracks the drag instead of overflowing and only snapping back on release.
   const latestWidthRef = useRef(storedWidth);
   const resizeRafRef = useRef<number | null>(null);
 
@@ -3151,65 +3150,40 @@ function PropertyPanelFrame({ className, layersTab = false, tabRowInHeader = fal
     setWidth(storedWidth);
   }, [storedWidth]);
 
-  // Handle resize start
-  const handleResizeStart = useCallback(
-    (e: React.PointerEvent) => {
-      if (!beginPointerDrag(e)) return;
-      setIsResizing(true);
-      startXRef.current = e.clientX;
-      startWidthRef.current = width;
-      latestWidthRef.current = width;
+  useEffect(
+    () => () => {
+      if (resizeRafRef.current !== null) cancelAnimationFrame(resizeRafRef.current);
     },
-    [width]
+    [],
   );
 
-  // Handle resize move and end. Deps deliberately exclude `width` so the
-  // listeners subscribe once per drag; the live width lives in refs instead.
-  useEffect(() => {
-    if (!isResizing) return;
-
-    // When docked on the left, dragging the handle rightward grows the panel
-    // (the handle is on the panel's right edge in that case); on the right
-    // dock side the handle is on the left edge so dragging leftward grows it.
-    const isLeftDock = className?.includes('property-panel-left-dock') ?? false;
-    const handleMouseMove = (e: PointerEvent) => {
-      const delta = isLeftDock
-        ? e.clientX - startXRef.current
-        : startXRef.current - e.clientX;
-      const newWidth = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidthRef.current + delta));
-      latestWidthRef.current = newWidth;
-      setWidth(newWidth);
-      // Mirror the live width into the layout store (rAF-throttled to one write
-      // per frame) so an unpinned FlyoutPanel body — which sizes itself from the
-      // store — tracks the drag in real time instead of overflowing and only
-      // snapping back on release.
+  const handleResize = useCallback(
+    (next: number) => {
+      latestWidthRef.current = next;
+      setWidth(next);
       if (resizeRafRef.current === null) {
         resizeRafRef.current = requestAnimationFrame(() => {
           resizeRafRef.current = null;
           setPanelWidth('properties', latestWidthRef.current);
         });
       }
-    };
+    },
+    [setPanelWidth],
+  );
 
-    const handleMouseUp = () => {
+  const handleResizeEnd = useCallback(
+    (next: number) => {
       if (resizeRafRef.current !== null) {
         cancelAnimationFrame(resizeRafRef.current);
         resizeRafRef.current = null;
       }
-      setPanelWidth('properties', latestWidthRef.current);
-      setIsResizing(false);
-    };
+      setPanelWidth('properties', next);
+    },
+    [setPanelWidth],
+  );
 
-    const stop = followPointerDrag(handleMouseMove, handleMouseUp);
-
-    return () => {
-      stop();
-      if (resizeRafRef.current !== null) {
-        cancelAnimationFrame(resizeRafRef.current);
-        resizeRafRef.current = null;
-      }
-    };
-  }, [isResizing, setPanelWidth, className]);
+  // Docked left, the handle is on the panel's right edge; docked right, on its left.
+  const isLeftDock = className?.includes('property-panel-left-dock') ?? false;
 
   // The read-only neutralizing (JP-370) covers a lingering selection's
   // properties, as before; the Layers list keeps selecting in a view-only
@@ -3219,9 +3193,15 @@ function PropertyPanelFrame({ className, layersTab = false, tabRowInHeader = fal
 
   return (
     <div className={`property-panel ${className ?? ''}`} style={style}>
-      <div
-        className={`property-panel-resize-handle ${isResizing ? 'resizing' : ''}`}
-        onPointerDown={handleResizeStart}
+      <EdgeResizeHandle
+        className="property-panel-resize-handle"
+        edge={isLeftDock ? 'right' : 'left'}
+        size={width}
+        min={MIN_WIDTH}
+        max={MAX_WIDTH}
+        onResize={handleResize}
+        onResizeEnd={handleResizeEnd}
+        label="Resize the Properties panel"
       />
       {layersTab ? (
         <>

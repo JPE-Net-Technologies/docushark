@@ -14,6 +14,7 @@ import {
   AlignEndVertical,
   AlignHorizontalJustifyCenter,
   Orbit,
+  LayoutDashboard,
   AlignHorizontalSpaceAround,
   AlignStartHorizontal,
   AlignStartVertical,
@@ -87,6 +88,8 @@ import {
   canAutoLayoutSelection,
   radialLayoutSelection,
   canRadialLayoutSelection,
+  autoLayoutCanvas,
+  canAutoLayoutCanvas,
 } from './selectionLayout';
 import type { ShortcutCategory } from './KeyboardShortcuts';
 import { zoomTo100, zoomToFit } from './canvasZoom';
@@ -221,12 +224,19 @@ export interface Command {
   surfaces?: readonly ActionSurface[];
 }
 
-/** Recently executed command IDs (most recent first) */
+/**
+ * Commands recently picked from a list (most recent first): the palette, the
+ * Tools grid, the Share menu. The palette shows them under "Recent". A command
+ * run by its keys isn't recorded (DSK-299): you know that key already, and
+ * Undo or Delete pressed a dozen times would crowd out what you went looking
+ * for. Before, opening the palette with Ctrl+K put "Command palette" itself
+ * first.
+ */
 const recentCommandIds: string[] = [];
 const MAX_RECENT = 8;
 
 /**
- * Record a command as recently used.
+ * Record a command as recently picked.
  */
 export function recordRecent(id: string): void {
   const idx = recentCommandIds.indexOf(id);
@@ -472,6 +482,23 @@ function buildCommands(): Command[] {
       execute: () => radialLayoutSelection(),
       canExecute: canRadialLayoutSelection,
     },
+    // The whole page (DSK-298): also on the empty canvas's right-click menu.
+    {
+      id: 'arrange.autoLayoutCanvasTB', icon: LayoutDashboard,
+      label: 'Auto-layout canvas (top to bottom)',
+      category: 'Editing',
+      surfaces: ['palette', 'canvasMenu'],
+      execute: () => autoLayoutCanvas('TB'),
+      canExecute: canAutoLayoutCanvas,
+    },
+    {
+      id: 'arrange.autoLayoutCanvasLR', icon: LayoutDashboard,
+      label: 'Auto-layout canvas (left to right)',
+      category: 'Editing',
+      surfaces: ['palette', 'canvasMenu'],
+      execute: () => autoLayoutCanvas('LR'),
+      canExecute: canAutoLayoutCanvas,
+    },
 
     // --- View ---
     { id: 'view.zoomIn', icon: ZoomIn, label: 'Zoom in', category: 'Navigation', keys: 'E', scope: 'canvas', reserved: true, execute: () => {} },
@@ -564,6 +591,8 @@ function buildCommands(): Command[] {
     },
     {
       id: 'view.commandPalette', icon: Search, label: 'Command palette', category: 'View', keys: 'Mod+K', scope: 'global', whileTyping: true,
+      // On no surface: in the palette it would only close the palette.
+      surfaces: [],
       execute: () => window.dispatchEvent(new CustomEvent('docushark:toggle-command-palette')),
     },
     {
@@ -722,7 +751,6 @@ export function dispatchKey(event: KeyboardEvent, scope: KeyScope): boolean {
     if (cmd.canExecute && !cmd.canExecute()) continue;
     event.preventDefault();
     cmd.execute();
-    recordRecent(cmd.id);
     return true;
   }
   return false;

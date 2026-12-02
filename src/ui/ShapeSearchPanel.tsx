@@ -1,12 +1,15 @@
 /**
  * ShapeSearchPanel — Ctrl+F opens a floating panel to search shapes by label/text/type.
  * Navigate matches with ↑/↓ and the camera auto-zooms to the focused shape.
+ * Closing gives focus back to what had it, usually the canvas, so its
+ * shortcuts work on the shape you found (DSK-299).
  */
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
 import type { Shape } from '../shapes/Shape';
+import { useReturnFocus } from './layout/useReturnFocus';
 import './ShapeSearchPanel.css';
 
 export interface ShapeSearchPanelProps {
@@ -32,6 +35,7 @@ export function ShapeSearchPanel({ isOpen, onClose, onNavigate }: ShapeSearchPan
   const [currentIndex, setCurrentIndex] = useState(0);
   const [caseSensitive, setCaseSensitive] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  useReturnFocus(isOpen);
 
   const shapes = useDocumentStore((s) => s.shapes);
   const shapeOrder = useDocumentStore((s) => s.shapeOrder);
@@ -92,6 +96,8 @@ export function ShapeSearchPanel({ isOpen, onClose, onNavigate }: ShapeSearchPan
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      // Enter and Escape belong to an input method while it composes.
+      if (e.nativeEvent.isComposing) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         if (e.shiftKey) goToPrev();

@@ -211,6 +211,10 @@ export function createShapeHandler<T extends Shape>(
       return false;
     },
 
+    isFrame(): boolean {
+      return definition.frame === true;
+    },
+
     getOutsideTextBounds(shape: T): Box | null {
       const local = definition.outsideTextBox?.(shape, measureOutsideText);
       if (!local) return null;

@@ -42,7 +42,6 @@ import { useCallback, useMemo, useState } from 'react';
 import {
   ArrowDownWideNarrow,
   ChevronRight,
-  GripVertical,
   MoreHorizontal,
   PanelTop,
   Plus,
@@ -66,6 +65,7 @@ import { canDeletePage, canDeletePages, requestPageDelete, usePendingDeleteIds }
 import { openIngestSubpages } from '../services/integrationActions';
 import { ProviderIcon } from './integrations/ProviderIcon';
 import { ReorderableList, type ReorderHandleProps } from './properties/ReorderableList';
+import { RowGrip } from './components/RowGrip';
 import { DropdownMenu, menuAction, type DropdownMenuEntry } from './components/DropdownMenu';
 import { promptDialog } from './confirm/confirmStore';
 import { useLayoutActions } from './layout/useLayout';
@@ -517,9 +517,7 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
     readOnly ? (
       <span className="navigator-drag-handle navigator-drag-handle--none" aria-hidden="true" />
     ) : (
-      <span className="navigator-drag-handle" {...handleProps}>
-        <Icon icon={GripVertical} size={13} />
-      </span>
+      <RowGrip className="navigator-drag-handle" size={13} {...handleProps} />
     );
 
   // The sheet's search: every page whose name matches, writing then diagrams.

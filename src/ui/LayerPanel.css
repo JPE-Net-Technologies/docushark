@@ -12,9 +12,25 @@
   box-shadow: var(--shadow-md);
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  /* Not hidden: the resize handles' targets are centred on the top and right
+     edges, and clipping here cut off the halves outside (DSK-294). The header
+     and the list round their own corners instead (a scrolling list clips its
+     rows to its radius), so nothing pokes out of the frame. */
+  overflow: visible;
   z-index: 100;
   transition: height 0.2s ease, width 0.2s ease;
+}
+
+.layer-panel:not(.layer-panel--embedded) > .layer-panel-header {
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+
+.layer-panel.collapsed:not(.layer-panel--embedded) > .layer-panel-header {
+  border-radius: var(--radius-lg);
+}
+
+.layer-panel:not(.layer-panel--embedded) > .layer-panel-list {
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 
 .layer-panel.collapsed {
@@ -37,6 +53,8 @@
   box-shadow: none;
   transition: none;
   z-index: auto;
+  /* No handles of its own: it clips, as before. */
+  overflow: hidden;
 }
 
 .layer-panel.resizing {
@@ -44,41 +62,8 @@
   user-select: none;
 }
 
-/* Vertical resize handle at the top */
-.layer-panel-resize-handle-vertical {
-  touch-action: none;
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 6px;
-  cursor: ns-resize;
-  background: transparent;
-  z-index: 10;
-}
-
-.layer-panel-resize-handle-vertical:hover {
-  background: var(--color-primary, var(--color-primary));
-  opacity: 0.3;
-}
-
-/* Horizontal resize handle at the right */
-.layer-panel-resize-handle-horizontal {
-  touch-action: none;
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: 6px;
-  cursor: ew-resize;
-  background: transparent;
-  z-index: 10;
-}
-
-.layer-panel-resize-handle-horizontal:hover {
-  background: var(--color-primary, var(--color-primary));
-  opacity: 0.3;
-}
+/* The two resize handles (top edge: height; right edge: width) are
+   EdgeResizeHandle (layout/resizeHandle.css). */
 
 .layer-panel-header {
   padding: 10px var(--space-3);
@@ -166,15 +151,12 @@
   background: var(--color-primary-dark) !important;
 }
 
-.layer-item-drag-handle {
-  cursor: grab;
-  color: var(--text-secondary);
-  opacity: 0.5;
-  flex-shrink: 0;
-}
-
-.layer-item-drag-handle:hover {
-  opacity: 1;
+/* The row's grip is RowGrip (components/rowGrip.css). A group's grip is for a
+   finger only: a mouse drags the whole row by the browser's drag and drop. */
+@media (hover: hover) and (pointer: fine) {
+  .layer-item-drag-handle--group {
+    display: none;
+  }
 }
 
 .layer-item-info {
@@ -322,10 +304,6 @@
   background: var(--bg-hover);
 }
 
-[data-theme="dark"] .layer-panel-resize-handle-vertical:hover,
-[data-theme="dark"] .layer-panel-resize-handle-horizontal:hover {
-  background: var(--color-primary);
-}
 
 [data-theme="dark"] .layer-item {
   border-color: var(--border-color-light);
