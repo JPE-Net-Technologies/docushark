@@ -20,6 +20,7 @@ import { RecordedPath } from '../path/RecordedPath';
 import { LIBRARY_LABEL_SPEC } from '../label/specs';
 import { mergeLabelSpec } from '../label/LabelSpec';
 import { textColorOn } from '../label/textColor';
+import { UML_BODY } from './umlLook';
 
 /**
  * Create ellipse anchors with 8 points on the ellipse edge.
@@ -383,6 +384,7 @@ const erdEntityProperties: PropertyDefinition[] = [
  * Used to represent database tables or domain entities.
  */
 export const erdEntityShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'erd-entity',
   metadata: {
     type: 'erd-entity',
@@ -423,6 +425,7 @@ export const erdEntityShape: LibraryShapeDefinition = {
  * Represents an entity that depends on another entity for identification.
  */
 export const erdWeakEntityShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'erd-weak-entity',
   metadata: {
     type: 'erd-weak-entity',
@@ -467,6 +470,7 @@ export const erdWeakEntityShape: LibraryShapeDefinition = {
  * Represents relationships between entities.
  */
 export const erdRelationshipShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'erd-relationship',
   metadata: {
     type: 'erd-relationship',
@@ -501,6 +505,7 @@ export const erdRelationshipShape: LibraryShapeDefinition = {
  * Represents entity attributes/fields.
  */
 export const erdAttributeShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'erd-attribute',
   metadata: {
     type: 'erd-attribute',
@@ -541,6 +546,7 @@ export const erdAttributeShape: LibraryShapeDefinition = {
  * Represents primary key attributes.
  */
 export const erdKeyAttributeShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'erd-key-attribute',
   // A key attribute's name is underlined: the label, every line, not a line
   // in the outline that missed wrapped text.

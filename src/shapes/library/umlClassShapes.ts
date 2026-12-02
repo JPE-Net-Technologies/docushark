@@ -16,6 +16,16 @@ import type { PropertyDefinition } from '../ShapeMetadata';
 import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
 import { textColorOn } from '../label/textColor';
+import { UML_BODY } from './umlLook';
+
+/**
+ * A stereotype («interface», «abstract») is never smaller than the members
+ * listed under it (Shape Library Quality Review, finding F). At 0.75 of the
+ * name's size it came out about 9 px, smaller than the attributes.
+ */
+function stereotypeFont(nameFontSize: number, memberFontSize: number): string {
+  return `italic ${Math.max(nameFontSize * 0.75, memberFontSize)}px ${canvasFont()}`;
+}
 
 /**
  * UML class member (attribute or method).
@@ -63,7 +73,7 @@ const renderUMLClass: CustomRenderFunction = (ctx, shape) => {
 
   // Draw stereotype if present
   if (stereotype) {
-    ctx.font = `italic ${nameFontSize * 0.75}px ${canvasFont()}`;
+    ctx.font = stereotypeFont(nameFontSize, memberFontSize);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(`«${stereotype}»`, 0, -hh + compartmentHeight * 0.3, width - 10);
@@ -160,7 +170,7 @@ const renderUMLInterface: CustomRenderFunction = (ctx, shape) => {
   ctx.fillStyle = textColorOn(shape, shape.fill);
 
   // Draw <<interface>> stereotype
-  ctx.font = `italic ${nameFontSize * 0.75}px ${canvasFont()}`;
+  ctx.font = stereotypeFont(nameFontSize, memberFontSize);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('«interface»', 0, -hh + stereotypeHeight / 2, width - 10);
@@ -221,7 +231,7 @@ const renderUMLAbstractClass: CustomRenderFunction = (ctx, shape) => {
   ctx.fillStyle = textColorOn(shape, shape.fill);
 
   // Draw <<abstract>> stereotype
-  ctx.font = `italic ${nameFontSize * 0.75}px ${canvasFont()}`;
+  ctx.font = stereotypeFont(nameFontSize, memberFontSize);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('«abstract»', 0, -hh + stereotypeHeight / 2, width - 10);
@@ -270,7 +280,7 @@ const renderUMLEnum: CustomRenderFunction = (ctx, shape) => {
   ctx.fillStyle = textColorOn(shape, shape.fill);
 
   // Draw <<enumeration>> stereotype
-  ctx.font = `italic ${nameFontSize * 0.75}px ${canvasFont()}`;
+  ctx.font = stereotypeFont(nameFontSize, valueFontSize);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('«enumeration»', 0, -hh + stereotypeHeight / 2, width - 10);
@@ -313,6 +323,7 @@ const umlClassProperties: PropertyDefinition[] = [
  * Top: class name, Middle: attributes, Bottom: methods.
  */
 export const umlClassShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'uml-class',
   metadata: {
     type: 'uml-class',
@@ -356,6 +367,7 @@ export const umlClassShape: LibraryShapeDefinition = {
  * Represents an interface contract with attributes and methods.
  */
 export const umlInterfaceShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'uml-interface',
   metadata: {
     type: 'uml-interface',
@@ -406,6 +418,7 @@ export const umlInterfaceShape: LibraryShapeDefinition = {
  * Represents an abstract class that cannot be instantiated.
  */
 export const umlAbstractClassShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'uml-abstract-class',
   metadata: {
     type: 'uml-abstract-class',
@@ -450,6 +463,7 @@ export const umlAbstractClassShape: LibraryShapeDefinition = {
  * Represents an enumeration type.
  */
 export const umlEnumShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'uml-enum',
   metadata: {
     type: 'uml-enum',
@@ -494,6 +508,7 @@ export const umlEnumShape: LibraryShapeDefinition = {
  * Represents a namespace or module grouping.
  */
 export const umlPackageShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'uml-package',
   metadata: {
     type: 'uml-package',
@@ -544,6 +559,7 @@ export const umlPackageShape: LibraryShapeDefinition = {
  * For adding comments and annotations to diagrams.
  */
 export const umlNoteShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'uml-note',
   metadata: {
     type: 'uml-note',

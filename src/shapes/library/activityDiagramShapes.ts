@@ -20,6 +20,10 @@ import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
 import { textColorBeside, textColorOn } from '../label/textColor';
 import { getContrastColor } from '../../utils/color';
+import { UML_BODY, UML_GLYPH } from './umlLook';
+
+/** A keyword such as «datastore» matches the member text of class shapes (finding F). */
+const STEREOTYPE_FONT_SIZE = 11;
 
 // ============================================================================
 // Notes beside shapes
@@ -292,6 +296,7 @@ const actionProperties: PropertyDefinition[] = [
  * Action shape - rounded rectangle for activity nodes.
  */
 export const activityActionShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'activity-action',
   metadata: {
     type: 'activity-action',
@@ -353,6 +358,7 @@ const renderInitialNode: CustomRenderFunction = (ctx, shape) => {
  * Initial node - filled black circle (start).
  */
 export const activityInitialShape: LibraryShapeDefinition = {
+  ...UML_GLYPH,
   type: 'activity-initial',
   metadata: {
     type: 'activity-initial',
@@ -408,6 +414,7 @@ const renderFinalNode: CustomRenderFunction = (ctx, shape) => {
  * Final node - double circle with filled inner (end).
  */
 export const activityFinalShape: LibraryShapeDefinition = {
+  ...UML_GLYPH,
   type: 'activity-final',
   metadata: {
     type: 'activity-final',
@@ -465,6 +472,7 @@ const renderFlowFinalNode: CustomRenderFunction = (ctx, shape) => {
  * Flow final node - circle with X (flow termination).
  */
 export const activityFlowFinalShape: LibraryShapeDefinition = {
+  ...UML_GLYPH,
   type: 'activity-flow-final',
   metadata: {
     type: 'activity-flow-final',
@@ -593,6 +601,7 @@ const forkJoinProperties: PropertyDefinition[] = [
  * Fork/Join bar - thick solid black bar for concurrent regions.
  */
 export const activityForkJoinShape: LibraryShapeDefinition = {
+  ...UML_GLYPH,
   type: 'activity-fork-join',
   metadata: {
     type: 'activity-fork-join',
@@ -668,6 +677,7 @@ const renderSendSignal: CustomRenderFunction = (ctx, shape) => {
  * Send signal shape - pentagon pointing right.
  */
 export const activitySendSignalShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'activity-send-signal',
   metadata: {
     type: 'activity-send-signal',
@@ -751,6 +761,7 @@ const renderReceiveSignal: CustomRenderFunction = (ctx, shape) => {
  * Receive signal shape - concave pentagon.
  */
 export const activityReceiveSignalShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'activity-receive-signal',
   metadata: {
     type: 'activity-receive-signal',
@@ -1272,6 +1283,7 @@ function createSwimlaneCustomHandles(shape: LibraryShape): Handle[] {
  * Swimlane shape - container with labeled vertical or horizontal lanes.
  */
 export const activitySwimlaneShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'activity-swimlane',
   metadata: {
     type: 'activity-swimlane',
@@ -1367,6 +1379,7 @@ const decisionProperties: PropertyDefinition[] = [
  * Decision node shape - diamond for branching.
  */
 export const activityDecisionShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'activity-decision',
   metadata: {
     type: 'activity-decision',
@@ -1437,6 +1450,7 @@ const renderMergeNode: CustomRenderFunction = (ctx, shape) => {
  * Merge node shape - diamond for merging flows.
  */
 export const activityMergeShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'activity-merge',
   metadata: {
     type: 'activity-merge',
@@ -1481,6 +1495,7 @@ export const activityMergeShape: LibraryShapeDefinition = {
  * Accept event shape - concave pentagon (same as receive signal).
  */
 export const activityAcceptEventShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'activity-accept-event',
   metadata: {
     type: 'activity-accept-event',
@@ -1584,6 +1599,7 @@ const timeEventProperties: PropertyDefinition[] = [
  * Accept time event shape - hourglass symbol.
  */
 export const activityTimeEventShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'activity-time-event',
   metadata: {
     type: 'activity-time-event',
@@ -1730,6 +1746,7 @@ const objectNodeProperties: PropertyDefinition[] = [
  * Object node shape - rectangle with name:Type[state].
  */
 export const activityObjectShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'activity-object',
   metadata: {
     type: 'activity-object',
@@ -1792,7 +1809,7 @@ const renderDataStore: CustomRenderFunction = (ctx, shape) => {
   ctx.stroke();
 
   // Draw stereotype
-  const fontSize = 10;
+  const fontSize = STEREOTYPE_FONT_SIZE;
   ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
@@ -1824,6 +1841,7 @@ const dataStoreProperties: PropertyDefinition[] = [
  * Data store shape - rectangle with datastore stereotype.
  */
 export const activityDataStoreShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'activity-datastore',
   metadata: {
     type: 'activity-datastore',
@@ -1882,7 +1900,7 @@ const renderCentralBuffer: CustomRenderFunction = (ctx, shape) => {
   ctx.strokeRect(-hw, -hh, width, height);
 
   // Draw stereotype
-  const fontSize = 10;
+  const fontSize = STEREOTYPE_FONT_SIZE;
   ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
@@ -1937,6 +1955,7 @@ const centralBufferProperties: PropertyDefinition[] = [
  * Central buffer shape - rectangle with centralBuffer stereotype.
  */
 export const activityCentralBufferShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'activity-buffer',
   metadata: {
     type: 'activity-buffer',
@@ -2069,6 +2088,7 @@ const pinProperties: PropertyDefinition[] = [
  * Pin shape - small square attached to action boundaries.
  */
 export const activityPinShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'activity-pin',
   metadata: {
     type: 'activity-pin',
@@ -2170,7 +2190,7 @@ const renderExpansionRegion: CustomRenderFunction = (ctx, shape) => {
   }
 
   // Draw mode keyword
-  const fontSize = 10;
+  const fontSize = STEREOTYPE_FONT_SIZE;
   ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'right';
@@ -2404,6 +2424,7 @@ const activityParameterProperties: PropertyDefinition[] = [
  * Activity parameter node shape - pin-like shape at activity boundary.
  */
 export const activityParameterShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'activity-parameter',
   metadata: {
     type: 'activity-parameter',

@@ -21,6 +21,7 @@ import { Vec2 } from '../../math/Vec2';
 import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
 import { textColorOn } from '../label/textColor';
+import { UML_BODY } from './umlLook';
 
 // ============================================================================
 // Type Definitions
@@ -427,6 +428,9 @@ function createLifelineCustomHandles(shape: LibraryShape): Handle[] {
  * Lifeline shape - header box with dashed vertical line.
  */
 export const seqLifelineShape: LibraryShapeDefinition = {
+  ...UML_BODY,
+  // The lifeline's dashed line runs over the canvas: an Automatic outline reads on it.
+  defaultStroke: 'auto',
   type: 'seq-lifeline',
   metadata: {
     type: 'seq-lifeline',
@@ -534,6 +538,7 @@ const activationProperties: PropertyDefinition[] = [
  * Activation shape - thin rectangle for execution period.
  */
 export const seqActivationShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'seq-activation',
   metadata: {
     type: 'seq-activation',
@@ -917,6 +922,7 @@ export const seqActorShape: LibraryShapeDefinition = {
   ],
   customRender: renderActor,
   pathIsHitArea: true,
+  defaultFill: UML_BODY.defaultFill,
   defaultStroke: 'auto',
   customLabelRendering: true,
   hitTestMode: 'bounds',
@@ -978,6 +984,7 @@ export const seqDestructionShape: LibraryShapeDefinition = {
   ],
   customRender: renderDestruction,
   pathIsHitArea: true,
+  defaultFill: null,
   defaultStroke: 'auto',
   hitTestMode: 'bounds',
 };
@@ -1053,6 +1060,7 @@ const stateInvariantProperties: PropertyDefinition[] = [
  * State invariant shape - constraint on lifeline state.
  */
 export const seqStateInvariantShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'seq-state-invariant',
   metadata: {
     type: 'seq-state-invariant',
@@ -1218,6 +1226,7 @@ const timeConstraintProperties: PropertyDefinition[] = [
  * Time constraint shape - duration annotation for sequence diagrams.
  */
 export const seqTimeConstraintShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'seq-time-constraint',
   metadata: {
     type: 'seq-time-constraint',
@@ -1406,6 +1415,7 @@ export const seqCoregionShape: LibraryShapeDefinition = {
   ],
   customRender: renderCoregion,
   pathIsHitArea: true,
+  defaultFill: null,
   defaultStroke: 'auto',
   hitTestMode: 'bounds',
 };
@@ -1477,6 +1487,7 @@ const continuationProperties: PropertyDefinition[] = [
  * Continuation shape - cross-diagram continuation reference.
  */
 export const seqContinuationShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'seq-continuation',
   metadata: {
     type: 'seq-continuation',
