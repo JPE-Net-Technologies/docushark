@@ -28,6 +28,7 @@ import {
   hasEmbeddedAssets,
 } from '../storage/AssetBundler';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
+import { AssetUploadError } from '../services/transferErrors';
 import { activeWorkspaceId } from './activeWorkspace';
 import { registerBlobDownloader } from '../storage/blobResolver';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
@@ -964,7 +965,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
             }
             if (uploadResult.failed > 0) {
               const detail = Array.from(uploadResult.errors.values())[0] ?? 'unknown error';
-              throw new Error(
+              throw new AssetUploadError(
                 `Failed to upload ${uploadResult.failed} of ${uploadResult.total} asset(s) to the relay: ${detail}`,
               );
             }

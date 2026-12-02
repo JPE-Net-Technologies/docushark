@@ -24,6 +24,8 @@ export type TransferErrorCode =
   | 'too_large'
   /** The workspace has no storage left for it (507). */
   | 'storage_full'
+  /** Some of the document's files couldn't be uploaded with it. */
+  | 'files_failed'
   /** The relay failed on its side (5xx). */
   | 'server'
   /** The relay couldn't be reached. */
@@ -32,6 +34,17 @@ export type TransferErrorCode =
   | 'timeout'
   /** Anything else: show the failure's own message. */
   | 'unknown';
+
+/**
+ * Some of a document's files couldn't be uploaded with it: the relay save
+ * uploads them first and stops if any fails.
+ */
+export class AssetUploadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AssetUploadError';
+  }
+}
 
 /** The transfer service's own deadline ran out before the relay answered. */
 export class TransferTimeoutError extends Error {
@@ -65,6 +78,7 @@ function relayCodeOf(error: unknown): string | undefined {
  */
 export function transferErrorCode(error: unknown): TransferErrorCode {
   if (error instanceof TransferTimeoutError) return 'timeout';
+  if (error instanceof AssetUploadError) return 'files_failed';
   const status = statusOf(error);
   if (status !== undefined) {
     const code = relayCodeOf(error);
@@ -90,6 +104,7 @@ const TEXT: Record<Exclude<TransferErrorCode, 'unknown'>, string> = {
   version_conflict: 'The relay copy was changed since you opened it. Please reload and try again.',
   too_large: 'Document is too large for the relay.',
   storage_full: 'The workspace has no storage left for this document.',
+  files_failed: "Some of this document's files couldn't be uploaded. Check your connection and try again.",
   server: 'The relay ran into a problem. Please try again in a moment.',
   network: "Couldn't reach the relay. Check your connection and try again.",
   timeout: "The relay didn't answer in time. Check your connection and try again.",

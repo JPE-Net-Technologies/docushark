@@ -299,6 +299,12 @@ describe('DocumentTransferService', () => {
       expect(result.document?.ownerName).toBeUndefined();
     });
 
+    it("says why it couldn't secure the document's files (DSK-33)", async () => {
+      deps.ensureBlobsAvailableLocally = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+      const result = await service.transferToPersonal(relayDoc.id);
+      expect(result).toMatchObject({ success: false, code: 'network' });
+    });
+
     it('calls server delete when authenticated', async () => {
       await service.transferToPersonal(relayDoc.id);
 

@@ -5,7 +5,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { RelayError } from '../api/relayClient';
-import { TransferTimeoutError, transferErrorCode, transferErrorText } from './transferErrors';
+import { AssetUploadError, TransferTimeoutError, transferErrorCode, transferErrorText } from './transferErrors';
+import { asNetworkError } from '../platform/relayFetch.tauri';
 
 const relay = (status: number, message = 'whatever the relay says today', body?: unknown) =>
   new RelayError(status, '/api/docs/d1', message, body);
@@ -31,6 +32,18 @@ describe('classifying a transfer failure (DSK-33)', () => {
   it('a fetch that never reached the relay is a network failure; the deadline is a timeout', () => {
     expect(transferErrorCode(new TypeError('Failed to fetch'))).toBe('network');
     expect(transferErrorCode(new TransferTimeoutError('Server sync timed out'))).toBe('timeout');
+  });
+
+  it("a file that couldn't be uploaded with the document has its own cause", () => {
+    expect(transferErrorCode(new AssetUploadError('Failed to upload 1 of 3 asset(s)'))).toBe('files_failed');
+    expect(transferErrorText('Failed to upload 1 of 3 asset(s)', 'files_failed')).toMatch(/files couldn't be uploaded/);
+  });
+
+  it("the desktop's network failure reads as the web's (a TypeError), and an abort stays an abort", () => {
+    expect(transferErrorCode(asNetworkError('error sending request for url (https://relay.test/api)'))).toBe('network');
+    expect(transferErrorCode(asNetworkError(new Error('connection refused')))).toBe('network');
+    const abort = Object.assign(new Error('aborted'), { name: 'AbortError' });
+    expect(asNetworkError(abort)).toBe(abort);
   });
 
   it('never guesses from the words of a plain message', () => {
