@@ -510,6 +510,7 @@ export const umlEnumShape: LibraryShapeDefinition = {
 export const umlPackageShape: LibraryShapeDefinition = {
   ...UML_BODY,
   type: 'uml-package',
+  frame: true,
   metadata: {
     type: 'uml-package',
     name: 'Package',

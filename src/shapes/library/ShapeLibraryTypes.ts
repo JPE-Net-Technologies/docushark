@@ -123,6 +123,12 @@ export interface ShapeDefinition<T extends BaseShape = LibraryShape> {
   outsideTextBox?: (shape: T, measure: TextMeasure) => LocalBox | null;
 
   /**
+   * The shape holds others: a swimlane, a fragment, a package. Auto-layout of
+   * the whole canvas leaves it, and any diagram drawn on it, where they are.
+   */
+  frame?: boolean;
+
+  /**
    * The path is only the shape's hit area: the handler doesn't paint it, and
    * `customRender` draws the whole shape. For a glyph (a stick figure, an X)
    * or a frame whose renderer draws its own fill and border.

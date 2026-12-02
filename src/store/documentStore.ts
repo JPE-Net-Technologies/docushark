@@ -8,6 +8,7 @@ import { chooseConnectorAnchors, updateConnectorEndpoints } from '../shapes/Conn
 import { SpatialIndex } from '../engine/SpatialIndex';
 import { resolveDrawOrder, wouldCreateCycle, wouldExceedMaxDepth, findParentGroup } from '../shapes/GroupHierarchy';
 import { computeAutoLayout, computeRadialLayout, type AutoLayoutOptions, type RadialLayoutOptions } from '../shapes/autoLayout';
+import { computeCanvasLayout, type CanvasLayoutOptions } from '../shapes/canvasLayout';
 import { runWithProvenance } from './writeProvenance';
 
 /**
@@ -118,6 +119,13 @@ export interface DocumentActions {
    * reroute connectors. Caller wraps in history, as with `autoLayoutShapes`.
    */
   radialLayoutShapes: (ids: string[], options?: RadialLayoutOptions) => void;
+  /**
+   * Auto-layout the whole page (DSK-298): each connected group tidied and
+   * placed clear of the others and of what stays put (lone shapes, frames and
+   * what's on them, groups, locked and hidden shapes); then reroute
+   * connectors, once. Caller wraps in history, as with `autoLayoutShapes`.
+   */
+  layoutCanvasShapes: (options?: CanvasLayoutOptions) => void;
 }
 
 /**
@@ -788,6 +796,12 @@ export const useDocumentStore = create<DocumentState & DocumentActions>()(
 
     radialLayoutShapes: (ids: string[], options?: RadialLayoutOptions) => {
       const positions = computeRadialLayout(ids, get().shapes, options);
+      if (positions.size === 0) return;
+      set((state) => placeLaidOutShapes(state, positions));
+    },
+
+    layoutCanvasShapes: (options?: CanvasLayoutOptions) => {
+      const positions = computeCanvasLayout(get().shapes, options);
       if (positions.size === 0) return;
       set((state) => placeLaidOutShapes(state, positions));
     },
