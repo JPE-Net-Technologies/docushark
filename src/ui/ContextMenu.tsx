@@ -11,7 +11,7 @@ import { useDocumentStore } from '../store/documentStore';
 import { useHistoryStore } from '../store/historyStore';
 import { isGroup, isConnector, isFile, RoutingMode, GroupShape } from '../shapes/Shape';
 import { replaceFileContents } from '../services/FileReplaceService';
-import { selectConnectedChain, autoLayoutSelection } from '../engine/selectionLayout';
+import { selectConnectedChain, autoLayoutSelection, radialLayoutSelection, canRadialLayoutSelection } from '../engine/selectionLayout';
 import { nanoid } from 'nanoid';
 import './ContextMenu.css';
 
@@ -367,12 +367,19 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
     onClose();
   }, [onClose]);
 
+  // Radial also works from one shape: its connected group goes around it.
+  const canRadial = canRadialLayoutSelection();
   const autoLayoutItems: SubmenuItem[] = useMemo(
     () => [
-      { label: 'Top to bottom', onClick: () => { autoLayoutSelection('TB'); onClose(); } },
-      { label: 'Left to right', onClick: () => { autoLayoutSelection('LR'); onClose(); } },
+      ...(canGroup
+        ? [
+            { label: 'Top to bottom', onClick: () => { autoLayoutSelection('TB'); onClose(); } },
+            { label: 'Left to right', onClick: () => { autoLayoutSelection('LR'); onClose(); } },
+          ]
+        : []),
+      ...(canRadial ? [{ label: 'Radial', onClick: () => { radialLayoutSelection(); onClose(); } }] : []),
     ],
-    [onClose],
+    [onClose, canGroup, canRadial],
   );
 
   const handleBringToFront = useCallback(() => {
@@ -574,7 +581,7 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
             <span className="context-menu-label">Select connected</span>
             <span className="context-menu-shortcut">{commandShortcut('arrange.selectConnected')}</span>
           </button>
-          {canGroup && <Submenu label="Auto-layout" items={autoLayoutItems} onClose={onClose} parentMenuRef={menuRef} onShiftChange={handleShiftChange} />}
+          {(canGroup || canRadial) && <Submenu label="Auto-layout" items={autoLayoutItems} onClose={onClose} parentMenuRef={menuRef} onShiftChange={handleShiftChange} />}
 
           <div className="context-menu-separator" />
 
