@@ -103,6 +103,26 @@ export interface ShapeDefinition<T extends BaseShape = LibraryShape> {
    */
   customRender?: (ctx: CanvasRenderingContext2D, shape: T, path: Path2D) => void;
 
+  /**
+   * The path is only the shape's hit area: the handler doesn't paint it, and
+   * `customRender` draws the whole shape. For a glyph (a stick figure, an X)
+   * or a frame whose renderer draws its own fill and border.
+   */
+  pathIsHitArea?: boolean;
+
+  /**
+   * A new shape's fill where the library default doesn't suit: `null` for a
+   * frame, which holds other shapes and mustn't hide them.
+   */
+  defaultFill?: string | null;
+
+  /**
+   * A new shape's outline where the library default doesn't suit: `'auto'`
+   * for a glyph or a frame with no fill, whose outline is all there is to see
+   * and has to contrast with whatever is behind it, in either theme.
+   */
+  defaultStroke?: string;
+
   /** If true, disables default label rendering (customRender handles text). */
   customLabelRendering?: boolean;
 

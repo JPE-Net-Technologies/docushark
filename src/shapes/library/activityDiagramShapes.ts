@@ -18,6 +18,7 @@ import type { LibraryShape, Handle } from '../Shape';
 import { Vec2 } from '../../math/Vec2';
 import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
+import { getContrastColor } from '../../utils/color';
 
 // ============================================================================
 // Type Definitions
@@ -2041,6 +2042,9 @@ export interface ExpansionRegionProperties {
  */
 const renderExpansionRegion: CustomRenderFunction = (ctx, shape) => {
   const { width, height, stroke, fill } = shape;
+  // The expansion nodes: on an open frame, filled with the outline's contrast so
+  // their borders show in either theme.
+  const nodeFill = fill || getContrastColor(stroke || '#000000');
   const hw = width / 2;
   const hh = height / 2;
   const cornerRadius = 10;
@@ -2079,7 +2083,7 @@ const renderExpansionRegion: CustomRenderFunction = (ctx, shape) => {
   // Input nodes (top-left)
   for (let i = 0; i < 3; i++) {
     const nodeX = -hw + 20 + i * (nodeSize + 2);
-    ctx.fillStyle = fill || '#ffffff';
+    ctx.fillStyle = nodeFill;
     ctx.fillRect(nodeX, nodeY, nodeSize, nodeSize);
     ctx.strokeRect(nodeX, nodeY, nodeSize, nodeSize);
   }
@@ -2088,7 +2092,7 @@ const renderExpansionRegion: CustomRenderFunction = (ctx, shape) => {
   const outputY = hh - nodeSize / 2;
   for (let i = 0; i < 3; i++) {
     const nodeX = -hw + 20 + i * (nodeSize + 2);
-    ctx.fillStyle = fill || '#ffffff';
+    ctx.fillStyle = nodeFill;
     ctx.fillRect(nodeX, outputY, nodeSize, nodeSize);
     ctx.strokeRect(nodeX, outputY, nodeSize, nodeSize);
   }
@@ -2145,6 +2149,9 @@ export const activityExpansionRegionShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderExpansionRegion,
+  pathIsHitArea: true,
+  defaultFill: null,
+  defaultStroke: 'auto',
   hitTestMode: 'bounds',
 };
 
@@ -2223,6 +2230,9 @@ export const activityInterruptibleRegionShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderInterruptibleRegion,
+  pathIsHitArea: true,
+  defaultFill: null,
+  defaultStroke: 'auto',
   hitTestMode: 'bounds',
 };
 

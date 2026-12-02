@@ -20,6 +20,7 @@ import type { LibraryShape, Handle } from '../Shape';
 import { Vec2 } from '../../math/Vec2';
 import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
+import { getContrastColor } from '../../utils/color';
 
 // ============================================================================
 // Type Definitions
@@ -608,9 +609,12 @@ const renderFragment: CustomRenderFunction = (ctx, shape) => {
   const labelWidth = Math.min(80, width * 0.4);
   const pentagonIndent = 10;
 
-  // Draw main frame rectangle
-  ctx.fillStyle = fill || 'rgba(255, 255, 255, 0.9)';
-  ctx.fillRect(-hw, -hh, width, height);
+  // Draw main frame rectangle: a frame holds messages, so it's filled only
+  // when given a fill.
+  if (fill) {
+    ctx.fillStyle = fill;
+    ctx.fillRect(-hw, -hh, width, height);
+  }
   ctx.strokeStyle = stroke || '#000000';
   ctx.lineWidth = shape.strokeWidth || 1;
   ctx.strokeRect(-hw, -hh, width, height);
@@ -627,9 +631,9 @@ const renderFragment: CustomRenderFunction = (ctx, shape) => {
   ctx.fill();
   ctx.stroke();
 
-  // Draw operator text
+  // Draw operator text, contrasting with the tab it sits on.
   const fontSize = Math.min(12, labelHeight * 0.5);
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = shape.labelColor || getContrastColor(fill || '#f0f0f0');
   ctx.font = `bold ${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -637,6 +641,8 @@ const renderFragment: CustomRenderFunction = (ctx, shape) => {
 
   // Draw guard condition if present (for first operand or single condition)
   if (guardCondition) {
+    // Beside the tab, on whatever the frame is over: the outline's colour.
+    ctx.fillStyle = shape.labelColor || stroke || '#000000';
     ctx.font = `${fontSize}px ${canvasFont()}`;
     ctx.textAlign = 'left';
     const guardX = -hw + labelWidth + 10;
@@ -756,6 +762,9 @@ export const seqFragmentShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderFragment,
+  pathIsHitArea: true,
+  defaultStroke: 'auto',
+  defaultFill: null,
   customLabelRendering: true,
   hitTestMode: 'bounds',
 };
@@ -906,6 +915,8 @@ export const seqActorShape: LibraryShapeDefinition = {
     { position: 'right', x: (w) => w / 2, y: () => 0 },
   ],
   customRender: renderActor,
+  pathIsHitArea: true,
+  defaultStroke: 'auto',
   customLabelRendering: true,
   hitTestMode: 'bounds',
 };
@@ -965,6 +976,8 @@ export const seqDestructionShape: LibraryShapeDefinition = {
     { position: 'bottom', x: () => 0, y: (_, h) => h / 2 },
   ],
   customRender: renderDestruction,
+  pathIsHitArea: true,
+  defaultStroke: 'auto',
   hitTestMode: 'bounds',
 };
 
@@ -1389,6 +1402,8 @@ export const seqCoregionShape: LibraryShapeDefinition = {
     { position: 'right', x: (w) => w / 2, y: () => 0 },
   ],
   customRender: renderCoregion,
+  pathIsHitArea: true,
+  defaultStroke: 'auto',
   hitTestMode: 'bounds',
 };
 
