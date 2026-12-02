@@ -84,9 +84,9 @@ To restore, import the backup, see what it holds, and choose to **Merge** it wit
 |---|---|
 | Excalidraw | `.excalidraw` |
 | draw.io | `.drawio` |
-| Mermaid | `.mmd` and `.mermaid` (flowcharts) |
+| Mermaid | `.mmd` and `.mermaid` (flowcharts, class diagrams and ER diagrams) |
 
-Choose **Tools → Import diagram…**, drop the file onto the canvas, or paste Mermaid text straight onto it. DocuShark lays out the result and joins the connectors to the shapes' edges, so it lands tidy. If the source uses something DocuShark can't convert yet, such as a Mermaid sequence diagram, the import still finishes and a short report lists what was left out.
+Choose **Tools → Import diagram…**, drop the file onto the canvas, or paste Mermaid text straight onto it. DocuShark lays out the result and joins the connectors to the shapes' edges, so it lands tidy. From Mermaid, a subgraph becomes a group, a class a UML class with its attributes and methods, and an ER entity an ERD entity with its attributes and crow's-foot relationships. If the source uses something DocuShark can't convert yet, such as a Mermaid sequence diagram, the import still finishes and a short report lists what was left out.
 
 Everything else has its own way in:
 
