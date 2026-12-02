@@ -36,6 +36,36 @@ Shadows are opt-in on the shapes that support them (such as groups) via a single
 `shadowConfig` object — see `ShadowConfig` in `src/shapes/GroupStyles.ts` for its
 fields (color, blur, offset). It is not a flat per-shape property.
 
+### Label
+
+Rectangles, ellipses, lines and library shapes carry an optional label. Library
+shapes that draw their own text (UML classes, ERD entities, activity and
+sequence shapes) read `label` and `labelColor` and lay the text out themselves.
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `label` | string | The label text |
+| `labelFontSize` | number | Font size in world units (default `14`) |
+| `labelFontFamily` | string | A CSS font-family list; absent follows the document font |
+| `labelColor` | string | A colour, or `auto` (Automatic): black or white, whichever reads on the shape's fill, or on what's behind the shape when the label sits off it. New rectangles, ellipses and library shapes start with `auto` |
+| `labelBackground` | string | A background pill behind the text (default none) |
+| `labelOffsetX` / `labelOffsetY` | number | Offset from the shape's centre (default `0`) |
+| `labelOverflow` | enum | When the text doesn't fit: `overflow` (the default) wraps and cuts the lines past the box, `squeeze-into` wraps and then shrinks the font, `break-word` also breaks a word too long for a line |
+
+### Icon
+
+Rectangles, ellipses and library shapes that support icons:
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `iconId` | string | The icon: `builtin:<name>` or a blob id |
+| `iconSize` | number | Size in pixels (default `24`) |
+| `iconPadding` | number | Padding from the corner (default `8`) |
+| `iconColor` | string | Colour override (default: the icon's own colours) |
+| `iconPosition` | enum | Where it sits (default `top-left`) |
+| `iconDisplayMode` | enum | `inside`, `badge` or `icon-only` (default `inside`) |
+| `icons` | IconConfig[] | Several icons; overrides the single-icon fields when present |
+
 ### State
 
 | Property | Type | Description |
@@ -66,7 +96,8 @@ Ellipses add `radiusX` and `radiusY` (the horizontal and vertical radii) on top 
 | `y2` | number | End point Y |
 | `startArrow` | boolean | Arrowhead at the start |
 | `endArrow` | boolean | Arrowhead at the end |
-| `lineStyle` | enum | `solid` or `dashed` |
+
+A line takes the common [Label](#label) properties. Unlike a connector, it has no dashed style.
 
 ## Text
 
@@ -118,8 +149,11 @@ Some library shapes (UML classes, ERD entities) expose extra anchors on their in
 | Property | Type | Description |
 |----------|------|-------------|
 | `childIds` | string[] | Array of child shape IDs |
+| `name` | string | The group's name, shown in Layers |
+| `layerColor` | string | A colour badge in Layers (not drawn on the canvas) |
 | `showBackground` | boolean | Draw a background behind the children |
 | `backgroundColor` | string | Group background color |
+| `patternConfig` | PatternConfig | A background pattern (stripes, hazard, gradients); see `PatternConfig` in `src/shapes/GroupStyles.ts` |
 | `backgroundPadding` | number | Padding around the children |
 
 Groups also support shadows via `shadowConfig` (see [Shadow](#shadow)).
@@ -132,31 +166,20 @@ common `iconId` property. See [Write → Files](/guide/write#files).
 
 ## Flowchart Shapes
 
-Flowchart shapes inherit common properties plus shape-specific ones:
+Flowchart shapes take the common properties and draw their label the standard way.
+A process box is a plain `rectangle`.
 
-### Process
-
-Standard rectangle with optional corner radius.
-
-### Decision
-
-Diamond shape for yes/no branches.
-
-### Terminator
-
-Pill shape (rounded ends).
-
-### Data (Parallelogram)
-
-Parallelogram for input/output.
-
-### Document
-
-Rectangle with wavy bottom edge.
-
-### Database
-
-Cylinder shape.
+| Shape | Type | Drawn as |
+|-------|------|----------|
+| Decision | `diamond` | A diamond; the label follows its edges, then shrinks |
+| Terminator | `terminator` | A pill (rounded ends) |
+| Data | `data` | A parallelogram, for input and output |
+| Document | `document` | A rectangle with a wavy bottom edge |
+| Predefined Process | `predefined-process` | A rectangle with double side lines |
+| Manual Input | `manual-input` | A box with a sloped top |
+| Preparation | `preparation` | A hexagon |
+| Connector | `connector-circle` | A small circle, for an on-page jump |
+| Off-Page Connector | `off-page-connector` | A pentagon pointing down, for a jump to another page |
 
 ## UML Shapes
 
@@ -185,15 +208,15 @@ Attributes and methods have the same shape. A method's parameters are part of it
 
 ### Actor
 
-Stick figure for use case diagrams.
-
-| Property | Type | Description |
-|----------|------|-------------|
-| `label` | string | Actor name |
+Stick figure for use case diagrams (`actor`). Its name, the `label`, is drawn below the figure.
 
 ### Use Case
 
-Ellipse with centered label.
+Ellipse with centered label (`use-case`).
+
+### System Boundary
+
+A frame (`system-boundary`) that holds a system's use cases. Its name, the `label`, sits in the title bar at the top.
 
 ## ERD Shapes
 
