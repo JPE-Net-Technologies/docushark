@@ -568,6 +568,9 @@ fn base_object(id: &str, ty: &str, dsl: &DslShape) -> serde_json::Map<String, Va
     o
 }
 
+/// The outline width a rectangle or ellipse gets when its style names none.
+pub const DEFAULT_STROKE_WIDTH: f64 = 2.0;
+
 fn rectangle(dsl: &DslShape, id: &str) -> Value {
     let mut o = base_object(id, "rectangle", dsl);
     let (fill, stroke, stroke_width, label_color) = resolve_style(
@@ -575,7 +578,7 @@ fn rectangle(dsl: &DslShape, id: &str) -> Value {
         // DEFAULT_SHAPE_STYLE
         Some("#4a90d9"),
         Some("#2c5282"),
-        2.0,
+        DEFAULT_STROKE_WIDTH,
         // The label contrasts with the fill unless the caller sets a colour (DSK-30).
         Some("auto"),
     );
@@ -606,7 +609,7 @@ fn ellipse(dsl: &DslShape, id: &str) -> Value {
         dsl.style.as_ref(),
         Some("#4a90d9"),
         Some("#2c5282"),
-        2.0,
+        DEFAULT_STROKE_WIDTH,
         // The label contrasts with the fill unless the caller sets a colour (DSK-30).
         Some("auto"),
     );

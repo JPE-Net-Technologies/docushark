@@ -93,6 +93,9 @@ pub struct NodeSpec {
     pub id: String,
     pub w: f64,
     pub h: f64,
+    /// The node's outline width. Its routing box includes half of it, as the
+    /// editor's shape bounds do ([`route::routing_box`]).
+    pub stroke_width: f64,
 }
 
 /// Layout result for one input edge, in input order.
@@ -116,12 +119,18 @@ pub struct DiagramLayout {
     pub edges: Vec<RoutedEdge>,
 }
 
+/// The box a node at `center` occupies for routing: its outline included, as
+/// the editor measures a shape ([`route::routing_box`], DSK-15).
+pub fn node_box(center: Pos, node: &NodeSpec) -> route::Rect {
+    route::routing_box(center, node.w, node.h, node.stroke_width)
+}
+
 /// Back-compat wrapper returning only node positions. Prefer
 /// [`layout_diagram`], which also assigns connector anchors.
 pub fn layout(node_ids: &[String], edges: &[(String, String)], mode: LayoutMode) -> Vec<(String, Pos)> {
     let specs: Vec<NodeSpec> = node_ids
         .iter()
-        .map(|id| NodeSpec { id: id.clone(), w: NODE_W, h: NODE_H })
+        .map(|id| NodeSpec { id: id.clone(), w: NODE_W, h: NODE_H, stroke_width: 2.0 })
         .collect();
     layout_diagram(&specs, edges, mode).nodes
 }
@@ -231,14 +240,7 @@ fn build(nodes: &[NodeSpec], edges: &[(String, String)], mode: LayoutMode, route
     let anchor_point = |v: usize, a: Anchor| -> Pos {
         a.point(positions[v].x, positions[v].y, nodes[v].w, nodes[v].h)
     };
-    let node_rect = |v: usize| -> route::Rect {
-        route::Rect {
-            min_x: positions[v].x - nodes[v].w / 2.0,
-            min_y: positions[v].y - nodes[v].h / 2.0,
-            max_x: positions[v].x + nodes[v].w / 2.0,
-            max_y: positions[v].y + nodes[v].h / 2.0,
-        }
-    };
+    let node_rect = |v: usize| -> route::Rect { node_box(positions[v], &nodes[v]) };
 
     let mut routed: Vec<RoutedEdge> = classes
         .iter()
@@ -390,6 +392,14 @@ fn grid(nodes: &[NodeSpec]) -> Vec<Pos> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_nodes_routing_box_includes_half_its_outline() {
+        let node = NodeSpec { id: "n".into(), w: 100.0, h: 60.0, stroke_width: 2.0 };
+        let b = node_box(Pos { x: 0.0, y: 0.0 }, &node);
+        assert_eq!((b.min_x, b.min_y, b.max_x, b.max_y), (-51.0, -31.0, 51.0, 31.0));
+    }
+
     use super::*;
 
     fn ids(v: &[&str]) -> Vec<String> {
@@ -401,7 +411,7 @@ mod tests {
     }
 
     fn specs(v: &[&str]) -> Vec<NodeSpec> {
-        v.iter().map(|s| NodeSpec { id: s.to_string(), w: NODE_W, h: NODE_H }).collect()
+        v.iter().map(|s| NodeSpec { id: s.to_string(), w: NODE_W, h: NODE_H, stroke_width: 2.0 }).collect()
     }
 
     #[test]
