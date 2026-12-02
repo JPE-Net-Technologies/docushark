@@ -53,6 +53,7 @@ On SIGTERM or SIGINT the relay stops taking connections and asks each client
 to close (WebSocket close code 1012, "service restart"). It keeps merging what
 a client sent until that client closes, for up to 1.5 s. It then saves every
 open document and, with an R2 mirror, waits up to 3 s for the mirror to flush.
+The whole stop stays within 4.5 s: a drain that ran long shortens the flush.
 Clients reconnect on their own, with a randomized backoff, once a relay is
 back.
 

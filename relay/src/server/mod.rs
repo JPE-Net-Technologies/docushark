@@ -2992,8 +2992,9 @@ impl WebSocketServer {
             // close (1012) and keeps merging what the client sent until it does;
             // a document is saved as its last client leaves. Only then is the
             // final snapshot taken, so no edit can land after it.
+            let stopping_since = tokio::time::Instant::now();
             state.begin_drain();
-            let until = tokio::time::Instant::now() + state.shutdown_timing.drain + DRAIN_GRACE;
+            let until = stopping_since + state.shutdown_timing.drain + DRAIN_GRACE;
             while state.client_count() > 0 && tokio::time::Instant::now() < until {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
@@ -3008,7 +3009,8 @@ impl WebSocketServer {
             if let Some(tx) = state.doc_mirror_sender() {
                 let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
                 if tx.send(MirrorOp::Flush(ack_tx)).is_ok() {
-                    let _ = tokio::time::timeout(state.shutdown_timing.flush, ack_rx).await;
+                    let window = state.shutdown_timing.flush_window(stopping_since.elapsed());
+                    let _ = tokio::time::timeout(window, ack_rx).await;
                 }
             }
         }
@@ -3733,6 +3735,9 @@ pub struct ShutdownTiming {
     pub drain: std::time::Duration,
     /// The most the final cloud-mirror flush may take.
     pub flush: std::time::Duration,
+    /// The whole stop, drain and flush together, stays within this: a drain
+    /// that ran long shortens the flush rather than pushing it past a kill.
+    pub budget: std::time::Duration,
 }
 
 impl Default for ShutdownTiming {
@@ -3740,7 +3745,15 @@ impl Default for ShutdownTiming {
         Self {
             drain: std::time::Duration::from_millis(1500),
             flush: std::time::Duration::from_secs(3),
+            budget: std::time::Duration::from_millis(4500),
         }
+    }
+}
+
+impl ShutdownTiming {
+    /// How long the flush may take, `spent` into the stop.
+    fn flush_window(&self, spent: std::time::Duration) -> std::time::Duration {
+        self.flush.min(self.budget.saturating_sub(spent))
     }
 }
 
@@ -4914,6 +4927,15 @@ async fn send_to_client(client_id: u64, data: Vec<u8>, state: &Arc<ServerState>)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_drain_shortens_the_flush_to_keep_the_stop_in_budget() {
+        let t = ShutdownTiming::default();
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(t.flush_window(ms(10)), ms(3000), "a quick drain leaves the whole flush");
+        assert_eq!(t.flush_window(ms(1700)), ms(2800), "a full drain trims it to the budget");
+        assert_eq!(t.flush_window(ms(6000)), ms(0), "a spent budget leaves none");
+    }
+
     use super::*;
     use crate::config::{LimitsConfig, TenancyConfig, TenancyMode};
 

@@ -210,7 +210,7 @@ async fn a_client_that_never_answers_is_dropped_when_the_drain_ends() {
     let tmp = tempfile::tempdir().unwrap();
     let issuer = OidcTestIssuer::new().await;
     let drain = Duration::from_millis(300);
-    let relay = start_relay(tmp.path(), &issuer, Some(ShutdownTiming { drain, flush: Duration::from_secs(1) })).await;
+    let relay = start_relay(tmp.path(), &issuer, Some(ShutdownTiming { drain, flush: Duration::from_secs(1), budget: Duration::from_secs(2) })).await;
     let token = issuer.mint("alice", "default", WorkspaceRole::Owner);
     put_doc(&relay.http, &token, "d1").await;
     // A raw WebSocket connection that never answers anything, not even the
