@@ -1,0 +1,49 @@
+erDiagram
+    USER ||--o{ DOCUMENT : uploads
+    DOCUMENT ||--|{ CHUNK : "split into"
+    DOCUMENT ||--o{ METADATA : "annotated by"
+    DOCUMENT }o--|| DOCTYPE : "classified as"
+    CHUNK ||--o| EMBEDDING : "vectorized as"
+
+    USER {
+        uuid id PK
+        string email
+        string name
+        datetime created_at
+    }
+
+    DOCUMENT {
+        uuid id PK
+        uuid user_id FK
+        string title
+        string status
+        int doctype_id FK
+        datetime uploaded_at
+    }
+
+    DOCTYPE {
+        int id PK
+        string name
+        string mime
+    }
+
+    CHUNK {
+        uuid id PK
+        uuid document_id FK
+        text content
+        int position
+    }
+
+    EMBEDDING {
+        uuid id PK
+        uuid chunk_id FK
+        vector values
+        int dimensions
+    }
+
+    METADATA {
+        uuid id PK
+        uuid document_id FK
+        string key
+        string value
+    }
