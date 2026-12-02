@@ -391,7 +391,7 @@ const SERVER_INSTRUCTIONS: &str = "DocuShark documents have canvas pages (diagra
 Call docushark_get_skills before your first write: it returns the content contract and step-by-step recipes. \
 Canvas: a shape's x and y are its centre, not its top-left corner; \
 give shapes your own ids when a call might be retried, because an existing id is refused rather than duplicated. \
-pass docushark_generate_diagram a key when a call might be retried: a repeat is then refused instead of drawing a second copy. \
+Pass docushark_generate_diagram a key when a call might be retried: a repeat is then refused instead of drawing a second copy. \
 For a large canvas page, call docushark_get_page with summary:true first, then filter it (ids, kinds, text, region, fields) rather than reading every shape. \
 Prose: when a document may be open in an editor, change one block at a time with set_prose's id or anchor, or with insert_block, \
 rather than rewriting the whole page. When you do rewrite a whole page, or use insert_section, restructure_outline or edit_table, \

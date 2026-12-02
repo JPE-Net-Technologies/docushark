@@ -71,9 +71,15 @@ impl Rect {
 /// outline wherever a route ran along a padded box (DSK-15's parity probe:
 /// 44 of 200 layouts, by 0.5px at a 1px outline; all 200 the same with it).
 pub fn routing_box(center: Pos, w: f64, h: f64, stroke_width: f64) -> Rect {
-    let half_w = w / 2.0 + stroke_width / 2.0;
-    let half_h = h / 2.0 + stroke_width / 2.0;
-    Rect { min_x: center.x - half_w, min_y: center.y - half_h, max_x: center.x + half_w, max_y: center.y + half_h }
+    // In the editor's order: the box's corner first, then half the outline, so
+    // the two agree to the last bit and not only on round sizes.
+    let pad = stroke_width / 2.0;
+    Rect {
+        min_x: (center.x - w / 2.0) - pad,
+        min_y: (center.y - h / 2.0) - pad,
+        max_x: (center.x + w / 2.0) + pad,
+        max_y: (center.y + h / 2.0) + pad,
+    }
 }
 
 /// Bounding box of two points.
