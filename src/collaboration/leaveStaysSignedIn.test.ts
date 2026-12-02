@@ -59,6 +59,8 @@ import { registerOpenDocumentIdSource } from './openDocumentSource';
 import { useConnectionStore } from '../store/connectionStore';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { registerTokenRefresher, __resetForTests as resetTokenRefresh } from '../api/tokenRefresh';
+import { useDocumentRegistry } from '../store/documentRegistry';
+import { useUserStore } from '../store/userStore';
 
 const HOUR = 60 * 60 * 1000;
 
@@ -88,6 +90,8 @@ afterEach(() => {
   useCollaborationStore.getState().stopSession();
   resetTokenRefresh();
   useRelayDocumentStore.setState({ authenticated: false });
+  useRelayDocumentStore.getState().setProvider(null);
+  useDocumentRegistry.setState({ entries: {} });
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -125,6 +129,29 @@ describe('leaving a shared document (DSK-289)', () => {
     useCollaborationStore.getState().leaveDocument();
 
     expect(useRelayDocumentStore.getState().authenticated).toBe(false);
+  });
+
+  it("keeps the user, so the user's own documents keep their actions (DSK-19)", async () => {
+    signedInSession();
+    // What the socket's AUTH response sets. The session's token here is not a
+    // JWT, so nothing could rebuild the user from it: leaving must keep it.
+    useConnectionStore.getState().setUser({ id: 'u1', username: 'u1', role: 'member' });
+
+    useCollaborationStore.getState().leaveDocument();
+
+    expect(useUserStore.getState().currentUser?.id).toBe('u1');
+    useDocumentRegistry.setState({ entries: {} });
+    useRelayDocumentStore.getState().setProvider({
+      listDocuments: vi.fn(async () => [
+        { id: 'mine', name: 'mine', pageCount: 1, createdAt: 1, modifiedAt: 1, isRelayDocument: true, ownerId: 'u1' },
+      ]),
+      getDocument: vi.fn(),
+      saveDocument: vi.fn(),
+      deleteDocument: vi.fn(),
+    } as never);
+    await useRelayDocumentStore.getState().fetchDocumentList();
+    const record = useDocumentRegistry.getState().entries['mine']?.record;
+    expect(record && 'permission' in record ? record.permission : undefined).toBe('owner');
   });
 
   it('does not claim a session whose token has lapsed', () => {

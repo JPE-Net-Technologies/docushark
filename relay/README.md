@@ -47,6 +47,20 @@ Ports:
 | 9876 | HTTP + WebSocket (sync, REST API) | configurable, default `0.0.0.0` |
 | 9877 | MCP HTTP endpoint | loopback by design — proxy/SSH-forward if you need it remote |
 
+### Stopping
+
+On SIGTERM or SIGINT the relay stops taking connections and asks each client
+to close (WebSocket close code 1012, "service restart"). It keeps merging what
+a client sent until that client closes, for up to 1.5 s. It then saves every
+open document and, with an R2 mirror, waits up to 3 s for the mirror to flush.
+The whole stop stays within 4.5 s: a drain that ran long shortens the flush.
+Clients reconnect on their own, with a randomized backoff, once a relay is
+back.
+
+So give the relay at least 5 s between the signal and a hard kill. Docker's
+`docker stop` allows 10 s and systemd's default `TimeoutStopSec` is 90 s; a
+platform with a shorter grace period needs it raised.
+
 ## Bare-metal install (systemd)
 
 ```bash
