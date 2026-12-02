@@ -217,6 +217,15 @@ describe('what holds the handles doesn’t clip them', () => {
     expect(css.match(/^\.layer-panel\.layer-panel--embedded \{([^}]*)\}/m)?.[1]).toMatch(/overflow:\s*hidden/);
   });
 
+  it('a flyout, whose content scrolls and so clips, keeps each handle’s whole strip inside', () => {
+    const flyout = readFileSync(resolve(process.cwd(), 'src/ui/layout/FlyoutPanel.css'), 'utf8');
+    const inFlyout = (edge: string) =>
+      flyout.match(new RegExp(`\\.flyout-panel-content \\.edge-handle--${edge}\\s*\\{([^}]*)\\}`))?.[1] ?? '';
+    for (const edge of ['left', 'right', 'top', 'bottom']) {
+      expect(inFlyout(edge), edge).toMatch(new RegExp(`${edge}:\\s*0;`));
+    }
+  });
+
   it('the Split divider’s gutter hides with the canvas pane in a narrow window', () => {
     const narrow = read('src/ui/App.css').match(/@media \(max-width: 640px\) \{([\s\S]*?)\n\}/)?.[1] ?? '';
     expect(narrow).toContain('.canvas-area-wrapper--secondary');

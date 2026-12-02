@@ -230,6 +230,27 @@
   transform: none;
 }
 
+.flyout-panel-content .edge-handle--top {
+  top: 0;
+  align-items: flex-start;
+}
+
+.flyout-panel-content .edge-handle--bottom {
+  bottom: 0;
+  align-items: flex-end;
+}
+
+.flyout-panel-content .edge-handle--top::before {
+  top: 0;
+  transform: none;
+}
+
+.flyout-panel-content .edge-handle--bottom::before {
+  top: auto;
+  bottom: 0;
+  transform: none;
+}
+
 /* Neutralize PropertyPanel's own width constraints when it's living inside a
  * FlyoutPanel — the wrapper owns the width. */
 .flyout-panel .property-panel {
