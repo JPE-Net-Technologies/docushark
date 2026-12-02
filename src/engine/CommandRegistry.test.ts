@@ -11,8 +11,15 @@ import {
   unregisterCommandSource,
   type Command,
 } from './CommandRegistry';
+import { canRadialLayoutSelection } from './selectionLayout';
 
 describe('CommandRegistry palette', () => {
+  it('offers the radial auto-layout beside the others, with the shared guard (DSK-298)', () => {
+    const radial = getAllCommands().find((c) => c.id === 'arrange.autoLayoutRadial');
+    expect(radial?.label).toBe('Auto-layout selection (radial)');
+    expect(radial?.canExecute).toBe(canRadialLayoutSelection);
+  });
+
   it('exposes the PDF export and import commands (reachable from the mobile palette)', () => {
     const ids = getPaletteCommands().map((c) => c.id);
     expect(ids).toContain('file.exportPdf');

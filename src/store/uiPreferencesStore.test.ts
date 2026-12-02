@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_SPELLCHECK_MODE, resolveSpellcheck, useUIPreferencesStore } from './uiPreferencesStore';
-import { LAYOUT_PRESETS, resolvePanelState } from '../ui/layout/modes';
+import { LAYOUT_PRESETS, rendersDocked, resolvePanelState } from '../ui/layout/modes';
 
 const STORAGE_KEY = 'docushark-ui-preferences';
 const LEGACY_SPLIT_PANE_KEY = 'docushark-split-pane-width';
@@ -207,9 +207,10 @@ describe('layout presets', () => {
     }
   });
 
-  it('Relaxed hides properties, Power pins them', () => {
+  it('Relaxed hides properties; Power docks them with no pin, since it has no fly-outs (DSK-50)', () => {
     expect(LAYOUT_PRESETS.relaxed.properties.visible).toBe(false);
-    expect(LAYOUT_PRESETS.power.properties.pinned).toBe(true);
+    expect(LAYOUT_PRESETS.power.properties.pinned).toBeUndefined();
+    expect(rendersDocked('power', LAYOUT_PRESETS.power.properties)).toBe(true);
   });
 
   it('Relaxed is writing-first: document fills the region (no fixed width), layers hidden', () => {

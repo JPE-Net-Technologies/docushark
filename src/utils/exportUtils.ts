@@ -196,6 +196,12 @@ export function getExportBounds(data: ExportData, scope: 'all' | 'selection'): B
   let bounds = calculateCombinedBounds(allShapes);
   if (!bounds) return null;
 
+  // Text a shape draws outside its box: a time event's expression, a pin's name.
+  for (const shape of allShapes) {
+    const outside = shapeRegistry.getHandler(shape.type).getOutsideTextBounds?.(shape);
+    if (outside) bounds = bounds.union(outside);
+  }
+
   // Expand bounds to include group labels and backgrounds
   for (const group of groupsWithLabels) {
     // Get group background padding

@@ -53,11 +53,11 @@ Right-click empty canvas, or press and hold it on a touch screen, for **Paste he
 - **Copy and paste** with `Ctrl+C` and `Ctrl+V`; a pasted copy lands slightly offset so you can see it.
 - **Group** shapes with `Ctrl+G` and ungroup them with `Ctrl+Shift+G`, or right-click. Groups can hold groups. Double-click a group to work on a shape inside it; the status bar shows **In group**, and its **×** takes you back out. To put a shape into an existing group, right-click it in the **Layers** panel and choose **Add to Group**. To move several, select them and right-click one of them.
 - **Align and distribute:** select two or more shapes, and Properties shows buttons to line them up by their edges or centres, or space them evenly. The same actions are in the command palette (`Ctrl+K`).
-- **Tidy a diagram** in one step: select a shape, press `Ctrl+Shift+A` to select everything connected to it, then `Ctrl+Shift+L` to lay it out from top to bottom. **Auto-layout selection (left to right)** is in the command palette.
+- **Tidy a diagram** in one step: select a shape, press `Ctrl+Shift+A` to select everything connected to it, then `Ctrl+Shift+L` to lay it out from top to bottom. **Auto-layout selection (left to right)** is in the command palette, and so is **Auto-layout selection (radial)** for a mind map or a hub with spokes: select the shape that belongs in the middle and its connected shapes go on rings around it. With several shapes selected, the most-connected one goes in the middle.
 - **Stacking:** right-click a shape and choose **Bring to Front** or **Send to Back**, or drag it in the **Layers** panel. The list shows the front first, and a line marks where a dragged row will land: drop on a row's upper half to put it above that row, on its lower half to put it below, or on the middle of a group's row to put it in the group, in front. To move several, select them and drag one: they move together, keeping their order. Dragging near the top or bottom of the list scrolls it.
 - **Layers** lists every shape on the page, front to back. In Designer, Technician and Power it's a tab beside **Properties**; **Show layers** in the command palette opens it in any layout. Select a shape on the canvas and the list shows its row, opening the groups it's in. On the tab, right-click a row and choose **Show properties** to edit that shape.
 
-Right-click a shape, or press and hold it on a touch screen, for everything else you can do with it: group and ungroup, **Select connected**, **Auto-layout** (with two or more selected), stacking, **Save to Library…**, **Export Selection…** and **Delete**. On a touch screen, tap a submenu such as **Auto-layout** to open it.
+Right-click a shape, or press and hold it on a touch screen, for everything else you can do with it: group and ungroup, **Select connected**, **Auto-layout** (with two or more selected; **Radial** also works from one connected shape), stacking, **Save to Library…**, **Export Selection…** and **Delete**. On a touch screen, tap a submenu such as **Auto-layout** to open it.
 
 ## Text and labels {#text-and-labels}
 
@@ -85,7 +85,7 @@ Select a shape and the **selection bar** appears above it:
 
 Every colour control opens the same picker, here and in your writing:
 
-- A clearing choice comes first: **No fill**, or **Automatic** for text, which turns white on a dark fill and black on a light one so the label stays readable when you recolour the shape. New rectangles, ellipses and most library shapes start with Automatic text; shapes that draw their own text, such as UML classes, use their outline colour. (In a PDF, an Automatic label on its shape's fill keeps that contrast; other Automatic text prints black, for paper.)
+- A clearing choice comes first: **No fill**, or **Automatic** for text, which turns white on a dark fill and black on a light one so the label stays readable when you recolour the shape. New rectangles, ellipses and most library shapes start with Automatic text. Shapes that draw their own text, such as UML classes and ERD entities, write it in black or white to suit their fill unless you pick a text colour. With Automatic text, words a shape writes beside itself, such as a time event's expression, suit what's behind the shape. (In a PDF, an Automatic label on its shape's fill keeps that contrast; other Automatic text prints black, for paper.)
 - The palette: ten colour families in five shades each.
 - Your recent colours, shared between the canvas and your writing.
 - A field for any colour (`#ff6600`, `#f60`, `rgb(255, 102, 0)` or a name such as `crimson`), and **Custom** for choosing one by eye.
@@ -162,7 +162,7 @@ It also has {{ data.iconCount }} icons: official cloud-provider service icons an
 
 ## Software diagrams {#uml-and-erd}
 
-The UML and ERD libraries cover the notations engineers use. Each answers a different question about a system.
+The UML and ERD libraries cover the notations engineers use. Each answers a different question about a system. New UML and ERD shapes start light, a near-white body with a slate outline as UML tools draw them, where flowchart shapes are blue; markers and frames (the activity's **Initial** and **Final** dots, a **System Boundary**) have no fill and an outline that reads on either theme.
 
 - **Class diagrams** (*what are the pieces?*): **Class** boxes with name, attribute and method compartments you edit in place, plus **Interface**, **Abstract Class**, **Enumeration**, **Package** and **Note**. Connect them and set the connector's UML relationship.
 - **Use case diagrams** (*who does what?*): an **Actor** for each user or outside system, a **Use Case** for each goal, a **System Boundary** around what's in scope, and **Include** and **Extend** between use cases.

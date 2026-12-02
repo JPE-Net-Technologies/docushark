@@ -20,6 +20,8 @@ import type { LibraryShape, Handle } from '../Shape';
 import { Vec2 } from '../../math/Vec2';
 import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
+import { textColorOn } from '../label/textColor';
+import { UML_BODY } from './umlLook';
 
 // ============================================================================
 // Type Definitions
@@ -248,7 +250,7 @@ const renderLifeline: CustomRenderFunction = (ctx, shape) => {
 
   // Draw stereotype if enabled
   const fontSize = Math.min(14, headerHeight * 0.35);
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, fill || '#ffffff');
 
   if (showStereotype && stereotype) {
     const stereoFontSize = fontSize * 0.85;
@@ -426,6 +428,9 @@ function createLifelineCustomHandles(shape: LibraryShape): Handle[] {
  * Lifeline shape - header box with dashed vertical line.
  */
 export const seqLifelineShape: LibraryShapeDefinition = {
+  ...UML_BODY,
+  // The lifeline's dashed line runs over the canvas: an Automatic outline reads on it.
+  defaultStroke: 'auto',
   type: 'seq-lifeline',
   metadata: {
     type: 'seq-lifeline',
@@ -451,6 +456,7 @@ export const seqLifelineShape: LibraryShapeDefinition = {
   anchors: createStandardAnchors(),
   dynamicAnchors: createLifelineAnchors,
   customRender: renderLifeline,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'bounds',
   customHandles: createLifelineCustomHandles,
@@ -532,6 +538,7 @@ const activationProperties: PropertyDefinition[] = [
  * Activation shape - thin rectangle for execution period.
  */
 export const seqActivationShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'seq-activation',
   metadata: {
     type: 'seq-activation',
@@ -608,9 +615,12 @@ const renderFragment: CustomRenderFunction = (ctx, shape) => {
   const labelWidth = Math.min(80, width * 0.4);
   const pentagonIndent = 10;
 
-  // Draw main frame rectangle
-  ctx.fillStyle = fill || 'rgba(255, 255, 255, 0.9)';
-  ctx.fillRect(-hw, -hh, width, height);
+  // Draw main frame rectangle: a frame holds messages, so it's filled only
+  // when given a fill.
+  if (fill) {
+    ctx.fillStyle = fill;
+    ctx.fillRect(-hw, -hh, width, height);
+  }
   ctx.strokeStyle = stroke || '#000000';
   ctx.lineWidth = shape.strokeWidth || 1;
   ctx.strokeRect(-hw, -hh, width, height);
@@ -627,9 +637,9 @@ const renderFragment: CustomRenderFunction = (ctx, shape) => {
   ctx.fill();
   ctx.stroke();
 
-  // Draw operator text
+  // Draw operator text, contrasting with the tab it sits on.
   const fontSize = Math.min(12, labelHeight * 0.5);
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, fill || '#f0f0f0');
   ctx.font = `bold ${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -637,6 +647,8 @@ const renderFragment: CustomRenderFunction = (ctx, shape) => {
 
   // Draw guard condition if present (for first operand or single condition)
   if (guardCondition) {
+    // Beside the tab, on whatever the frame is over: the outline's colour.
+    ctx.fillStyle = shape.labelColor || stroke || '#000000';
     ctx.font = `${fontSize}px ${canvasFont()}`;
     ctx.textAlign = 'left';
     const guardX = -hw + labelWidth + 10;
@@ -756,6 +768,9 @@ export const seqFragmentShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderFragment,
+  pathIsHitArea: true,
+  defaultStroke: 'auto',
+  defaultFill: null,
   customLabelRendering: true,
   hitTestMode: 'bounds',
 };
@@ -798,7 +813,7 @@ const renderActor: CustomRenderFunction = (ctx, shape) => {
     // Draw stereotype
     const stereo = actorType === 'system' ? '«system»' : '«external»';
     const fontSize = Math.min(10, width * 0.15);
-    ctx.fillStyle = shape.labelColor || stroke || '#000000';
+    ctx.fillStyle = textColorOn(shape, fill || '#ffffff');
     ctx.font = `${fontSize}px ${canvasFont()}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -906,6 +921,9 @@ export const seqActorShape: LibraryShapeDefinition = {
     { position: 'right', x: (w) => w / 2, y: () => 0 },
   ],
   customRender: renderActor,
+  pathIsHitArea: true,
+  defaultFill: UML_BODY.defaultFill,
+  defaultStroke: 'auto',
   customLabelRendering: true,
   hitTestMode: 'bounds',
 };
@@ -965,6 +983,9 @@ export const seqDestructionShape: LibraryShapeDefinition = {
     { position: 'bottom', x: () => 0, y: (_, h) => h / 2 },
   ],
   customRender: renderDestruction,
+  pathIsHitArea: true,
+  defaultFill: null,
+  defaultStroke: 'auto',
   hitTestMode: 'bounds',
 };
 
@@ -1014,7 +1035,7 @@ const renderStateInvariant: CustomRenderFunction = (ctx, shape) => {
 
   // Draw constraint text in curly braces
   const fontSize = Math.min(12, height * 0.5);
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, fill || '#ffffff');
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1039,6 +1060,7 @@ const stateInvariantProperties: PropertyDefinition[] = [
  * State invariant shape - constraint on lifeline state.
  */
 export const seqStateInvariantShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'seq-state-invariant',
   metadata: {
     type: 'seq-state-invariant',
@@ -1077,6 +1099,7 @@ export const seqStateInvariantShape: LibraryShapeDefinition = {
     { position: 'right', x: (w) => w / 2, y: () => 0 },
   ],
   customRender: renderStateInvariant,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
@@ -1145,9 +1168,9 @@ const renderTimeConstraint: CustomRenderFunction = (ctx, shape) => {
     timeText = shape.label || '{time}';
   }
 
-  // Draw time text
+  // Draw time text, on the shape's fill
   const fontSize = Math.min(11, height * 0.6);
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, fill || '#ffffd0');
   ctx.font = `${fontSize}px monospace`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1203,6 +1226,7 @@ const timeConstraintProperties: PropertyDefinition[] = [
  * Time constraint shape - duration annotation for sequence diagrams.
  */
 export const seqTimeConstraintShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'seq-time-constraint',
   metadata: {
     type: 'seq-time-constraint',
@@ -1239,6 +1263,7 @@ export const seqTimeConstraintShape: LibraryShapeDefinition = {
     { position: 'right', x: (w) => w / 2, y: () => 0 },
   ],
   customRender: renderTimeConstraint,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
@@ -1389,6 +1414,9 @@ export const seqCoregionShape: LibraryShapeDefinition = {
     { position: 'right', x: (w) => w / 2, y: () => 0 },
   ],
   customRender: renderCoregion,
+  pathIsHitArea: true,
+  defaultFill: null,
+  defaultStroke: 'auto',
   hitTestMode: 'bounds',
 };
 
@@ -1434,7 +1462,7 @@ const renderContinuation: CustomRenderFunction = (ctx, shape) => {
 
   // Draw continuation label
   const fontSize = Math.min(14, height * 0.6);
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, fill || '#ffffff');
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1459,6 +1487,7 @@ const continuationProperties: PropertyDefinition[] = [
  * Continuation shape - cross-diagram continuation reference.
  */
 export const seqContinuationShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'seq-continuation',
   metadata: {
     type: 'seq-continuation',
@@ -1493,6 +1522,7 @@ export const seqContinuationShape: LibraryShapeDefinition = {
     { position: 'right', x: (w) => w / 2, y: () => 0 },
   ],
   customRender: renderContinuation,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };

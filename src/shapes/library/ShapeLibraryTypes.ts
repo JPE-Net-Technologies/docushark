@@ -73,6 +73,17 @@ export type DynamicAnchorsFunction = (
  * - Path builder for rendering the shape geometry
  * - Anchor definitions for connector attachment
  */
+/** A box in a shape's own coordinates: centre at (0, 0), unrotated. */
+export interface LocalBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+/** The width of `text` set in the CSS `font`. */
+export type TextMeasure = (text: string, font: string) => number;
+
 export interface ShapeDefinition<T extends BaseShape = LibraryShape> {
   /** Shape type identifier (e.g., 'rectangle', 'diamond', 'terminator'). */
   type: string;
@@ -103,8 +114,42 @@ export interface ShapeDefinition<T extends BaseShape = LibraryShape> {
    */
   customRender?: (ctx: CanvasRenderingContext2D, shape: T, path: Path2D) => void;
 
+  /**
+   * Text the shape draws outside its box (a time event's expression below it,
+   * a pin's name): the box that holds it, in the shape's own coordinates, or
+   * null when there's none. Exports widen their frame to include it, so a note
+   * on a shape at a diagram's edge isn't cut off.
+   */
+  outsideTextBox?: (shape: T, measure: TextMeasure) => LocalBox | null;
+
+  /**
+   * The path is only the shape's hit area: the handler doesn't paint it, and
+   * `customRender` draws the whole shape. For a glyph (a stick figure, an X)
+   * or a frame whose renderer draws its own fill and border.
+   */
+  pathIsHitArea?: boolean;
+
+  /**
+   * A new shape's fill where the library default doesn't suit: `null` for a
+   * frame, which holds other shapes and mustn't hide them.
+   */
+  defaultFill?: string | null;
+
+  /**
+   * A new shape's outline where the library default doesn't suit: `'auto'`
+   * for a glyph or a frame with no fill, whose outline is all there is to see
+   * and has to contrast with whatever is behind it, in either theme.
+   */
+  defaultStroke?: string;
+
   /** If true, disables default label rendering (customRender handles text). */
   customLabelRendering?: boolean;
+
+  /**
+   * With `customLabelRendering`: the renderer draws its text on the shape's
+   * own fill, so an Automatic label colour contrasts with that fill.
+   */
+  textOnFill?: boolean;
 
   /**
    * Dynamic anchor calculator. Use when anchors depend on instance data (e.g.

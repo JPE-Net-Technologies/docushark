@@ -1,0 +1,227 @@
+/**
+ * App's layout branching (DSK-52): which regions render, and how, for each
+ * layout and Relaxed focus. The rules have their own tests (modes.test.ts,
+ * layersPlacement, pagesPlacement); these render App itself and read the
+ * region structure off the DOM, so a change to App's wiring shows up here.
+ *
+ * App's heavy children (the canvas engine, the editor, the toolbars) are
+ * stubbed to markers carrying the props that matter, and the session is a
+ * guest's, which skips the start-up work (persistence, cloud restore) that
+ * App's layout doesn't depend on.
+ */
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, render } from '@testing-library/react';
+import type { DockSide, LayoutMode, PanelId, RelaxedFocus } from './layout/types';
+
+vi.mock('./CanvasContainer', () => ({ CanvasContainer: () => <div data-testid="canvas" /> }));
+vi.mock('./DocumentEditorPanel', () => ({
+  DocumentEditorPanel: ({ presentation }: { presentation?: string }) => (
+    <div data-testid="document-editor" data-presentation={presentation ?? 'docked'} />
+  ),
+}));
+vi.mock('./PropertyPanel', () => ({
+  PropertyPanel: ({ className, layersTab }: { className?: string; layersTab?: boolean }) => (
+    <div data-testid="properties" className={className} data-layers-tab={String(!!layersTab)} />
+  ),
+}));
+vi.mock('./LayerPanel', () => ({ LayerPanel: () => <div data-testid="layers" /> }));
+vi.mock('./NavigatorPanel', () => ({ NavigatorPanel: () => <div data-testid="navigator" /> }));
+vi.mock('./UnifiedToolbar', () => ({ UnifiedToolbar: () => null }));
+vi.mock('./CanvasToolbar', () => ({ CanvasToolbar: () => null }));
+vi.mock('./StatusBar', () => ({ StatusBar: () => null }));
+vi.mock('./FileViewerHost', () => ({ FileViewerHost: () => null }));
+vi.mock('./home/DocumentsHome', () => ({ DocumentsHome: () => null }));
+vi.mock('./SettingsModal', () => ({ SettingsModal: () => null }));
+vi.mock('./CommandPalette', () => ({ CommandPalette: () => null }));
+vi.mock('./ShapeSearchPanel', () => ({ ShapeSearchPanel: () => null }));
+vi.mock('./Whiteboard', () => ({ Whiteboard: () => null }));
+vi.mock('./pages/PageStrip', () => ({ PageStrip: () => null }));
+vi.mock('./pages/PagesOverlay', () => ({ PagesOverlay: () => null }));
+vi.mock('./integrations/MirrorDialogsHost', () => ({ MirrorDialogsHost: () => null }));
+vi.mock('../guest/guestSession', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../guest/guestSession')>()),
+  isGuestSession: () => true,
+}));
+vi.mock('../hooks/useAutoSave', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../hooks/useAutoSave')>()),
+  useAutoSaveInstall: () => {},
+}));
+vi.mock('../collaboration/useCollaborationSync', () => ({
+  useCollaborationSync: () => {},
+  isRemoteSyncInProgress: () => false,
+}));
+vi.mock('../services/relayListAutoRefresh', () => ({ registerRelayListAutoRefresh: () => () => {} }));
+
+import App from './App';
+import { useUIPreferencesStore } from '../store/uiPreferencesStore';
+import { useSessionStore } from '../store/sessionStore';
+
+const initialPreferences = useUIPreferencesStore.getState();
+const initialSession = useSessionStore.getState();
+
+interface Arrangement {
+  focus?: RelaxedFocus;
+  dock?: Partial<Record<PanelId, DockSide>>;
+  show?: PanelId[];
+  hide?: PanelId[];
+  pin?: PanelId[];
+}
+
+/** Render App in `mode`, arranged as asked, on a wide desktop window. */
+async function renderIn(mode: LayoutMode, arrangement: Arrangement = {}) {
+  const prefs = useUIPreferencesStore.getState();
+  prefs.setDefaultLayout(mode);
+  for (const [panel, side] of Object.entries(arrangement.dock ?? {})) prefs.setPanelDockFor(mode, panel as PanelId, side);
+  for (const panel of arrangement.show ?? []) prefs.setPanelVisibleFor(mode, panel, true);
+  for (const panel of arrangement.hide ?? []) prefs.setPanelVisibleFor(mode, panel, false);
+  for (const panel of arrangement.pin ?? []) prefs.togglePinFor(mode, panel);
+  useSessionStore.setState({ relaxedFocus: arrangement.focus ?? 'write' });
+  const view = render(<App />);
+  await act(async () => {});
+  return view.container;
+}
+
+/** The region elements in document order: what's left of what. */
+function order(container: HTMLElement): string[] {
+  const main = container.querySelector('.app-main');
+  if (!main) return [];
+  const marks: string[] = [];
+  main.querySelectorAll('[data-testid]').forEach((el) => marks.push(el.getAttribute('data-testid')!));
+  return marks;
+}
+
+describe('App layout regions (DSK-52)', () => {
+  beforeAll(() => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+  });
+
+  beforeEach(() => {
+    useUIPreferencesStore.setState(initialPreferences, true);
+    useSessionStore.setState(initialSession, true);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  describe('Relaxed: the writing is the primary region', () => {
+    it('write: the reading column, with the canvas collapsed', async () => {
+      const page = await renderIn('relaxed', { focus: 'write' });
+      const writing = page.querySelector('.document-area-wrapper')!;
+      expect(writing).not.toBeNull();
+      expect(writing.className).not.toContain('is-collapsed');
+      expect(writing.querySelector('[data-testid="document-editor"]')!.getAttribute('data-presentation')).toBe('reading');
+      const canvas = page.querySelector('.canvas-area-wrapper')!;
+      expect(canvas.className).toContain('is-collapsed');
+      expect(canvas.className).not.toContain('canvas-area-wrapper--secondary');
+    });
+
+    it('split: the writing and a secondary canvas side by side, with a handle between', async () => {
+      const page = await renderIn('relaxed', { focus: 'split' });
+      expect(page.querySelector('.document-area-wrapper')!.className).toContain('document-area-wrapper--split');
+      const canvas = page.querySelector('.canvas-area-wrapper')!;
+      expect(canvas.className).toContain('canvas-area-wrapper--secondary');
+      expect(canvas.className).not.toContain('is-collapsed');
+      expect(order(page)).toEqual(['document-editor', 'canvas']);
+    });
+
+    it('diagram: the canvas takes over and the writing collapses, still mounted', async () => {
+      const page = await renderIn('relaxed', { focus: 'diagram' });
+      expect(page.querySelector('.document-area-wrapper')!.className).toContain('is-collapsed');
+      expect(page.querySelector('[data-testid="document-editor"]')).not.toBeNull();
+      const canvas = page.querySelector('.canvas-area-wrapper')!;
+      expect(canvas.className).not.toContain('is-collapsed');
+      expect(canvas.className).not.toContain('canvas-area-wrapper--secondary');
+    });
+
+    it('shows Properties as a railless overlay that follows the selection, never over the writing', async () => {
+      useSessionStore.setState({ propertiesRequested: true, selectedIds: new Set(['a']) });
+      let page = await renderIn('relaxed', { focus: 'diagram' });
+      useSessionStore.setState({ propertiesRequested: true, selectedIds: new Set(['a']) });
+      await act(async () => {});
+      const overlay = page.querySelector('.flyout-panel')!;
+      expect(overlay.className).toContain('flyout-panel-no-rail');
+      expect(overlay.className).toContain('flyout-panel-side-right');
+      cleanup();
+      useSessionStore.setState(initialSession, true);
+      page = await renderIn('relaxed', { focus: 'write' });
+      useSessionStore.setState({ propertiesRequested: true, selectedIds: new Set(['a']) });
+      await act(async () => {});
+      expect(page.querySelector('.flyout-panel')).toBeNull();
+    });
+
+    it('never docks Properties; Layers, when shown, floats over the canvas', async () => {
+      let page = await renderIn('relaxed', { focus: 'diagram' });
+      expect(page.querySelector('[data-testid="properties"]')).toBeNull();
+      expect(page.querySelector('[data-testid="layers"]')).toBeNull();
+      cleanup();
+      useUIPreferencesStore.setState(initialPreferences, true);
+      page = await renderIn('relaxed', { focus: 'diagram', show: ['properties', 'layers'] });
+      expect(page.querySelector('[data-testid="properties"]')).toBeNull();
+      expect(page.querySelector('[data-testid="layers"]')!.closest('.canvas-area-wrapper')).not.toBeNull();
+    });
+  });
+
+  describe('the canvas-first layouts', () => {
+    it('Power: the writing docked beside a dominant canvas, Properties with Layers as its tab, docked (no fly-out)', async () => {
+      const page = await renderIn('power');
+      expect(page.querySelector('.document-area-wrapper')).toBeNull();
+      const canvas = page.querySelector('.canvas-area-wrapper')!;
+      expect(canvas.className).toBe('canvas-area-wrapper');
+      expect(page.querySelector('[data-testid="document-editor"]')!.getAttribute('data-presentation')).toBe('docked');
+      expect(order(page)).toEqual(['document-editor', 'canvas', 'properties']);
+      const properties = page.querySelector('[data-testid="properties"]')!;
+      expect(properties.getAttribute('data-layers-tab')).toBe('true');
+      expect(properties.closest('.flyout-panel')).toBeNull();
+    });
+
+    it('Designer: an unpinned Properties is a collapsed fly-out on its side; pinned, it docks', async () => {
+      let page = await renderIn('designer');
+      const flyout = page.querySelector('.flyout-panel')!;
+      expect(flyout.className).toContain('flyout-panel-collapsed');
+      expect(flyout.className).toContain('flyout-panel-side-right');
+      expect([...flyout.querySelectorAll('.flyout-panel-rail-label')].map((el) => el.textContent)).toEqual(['Properties', 'Layers']);
+      expect(flyout.compareDocumentPosition(page.querySelector('[data-testid="canvas"]')!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+      expect(page.querySelector('[data-testid="properties"]')).toBeNull();
+      cleanup();
+      useUIPreferencesStore.setState(initialPreferences, true);
+      page = await renderIn('designer', { pin: ['properties'] });
+      expect(page.querySelector('.flyout-panel')).toBeNull();
+      expect(page.querySelector('[data-testid="properties"]')!.getAttribute('data-layers-tab')).toBe('true');
+      cleanup();
+      useUIPreferencesStore.setState(initialPreferences, true);
+      page = await renderIn('designer', { dock: { properties: 'left', layers: 'left' } });
+      expect(page.querySelector('.flyout-panel')!.className).toContain('flyout-panel-side-left');
+    });
+
+    it('Properties docks on the side asked for, the left one marked for its styles', async () => {
+      let page = await renderIn('power', { dock: { properties: 'left', layers: 'left' } });
+      expect(order(page)).toEqual(['document-editor', 'properties', 'canvas']);
+      expect(page.querySelector('[data-testid="properties"]')!.className).toBe('property-panel-left-dock');
+      cleanup();
+      useUIPreferencesStore.setState(initialPreferences, true);
+      page = await renderIn('power', { dock: { properties: 'right' } });
+      expect(order(page)).toEqual(['document-editor', 'canvas', 'properties']);
+      expect(page.querySelector('[data-testid="properties"]')!.className).toBe('');
+    });
+
+    it('Layers on the other side from Properties gets a panel of its own there', async () => {
+      const page = await renderIn('power', { dock: { properties: 'left' } });
+      expect(order(page)).toEqual(['document-editor', 'properties', 'canvas', 'layers']);
+      expect(page.querySelector('[data-testid="properties"]')!.getAttribute('data-layers-tab')).toBe('false');
+    });
+
+    it('Layers gets a panel of its own when Properties is hidden', async () => {
+      const page = await renderIn('power', { hide: ['properties'] });
+      expect(page.querySelector('[data-testid="properties"]')).toBeNull();
+      expect(order(page)).toEqual(['document-editor', 'canvas', 'layers']);
+    });
+
+    it('a hidden writing panel leaves the canvas alone, with a rail to bring the writing back', async () => {
+      const page = await renderIn('power', { hide: ['document'] });
+      expect(page.querySelector('[data-testid="document-editor"]')).toBeNull();
+      expect(order(page)[0]).toBe('canvas');
+    });
+  });
+});

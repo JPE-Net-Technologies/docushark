@@ -1,10 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
-  LAYOUT_PRESETS,
   isCanvasHidden,
+  LAYOUT_PRESETS,
   paneBand,
   primaryRegion,
   propertiesDockedVisible,
+  rendersDocked,
   resolveActiveSurface,
   resolveRegions,
   surfacesOnScreen,
@@ -156,5 +157,30 @@ describe('resolveActiveSurface (DSK-211)', () => {
   it('follows the surface last worked in when both are on screen, else the primary region', () => {
     expect(resolveActiveSurface({ prose: true, canvas: true }, 'canvas', 'prose')).toBe('canvas');
     expect(resolveActiveSurface({ prose: true, canvas: true }, null, 'prose')).toBe('prose');
+  });
+});
+
+describe('rendersDocked (DSK-50)', () => {
+  const panel = (pinned?: boolean): PanelState => ({ dock: 'right', visible: true, order: 0, ...(pinned === undefined ? {} : { pinned }) });
+
+  it('docks every panel in a layout without fly-outs, pinned or not', () => {
+    for (const mode of ['power', 'relaxed'] as const) {
+      expect(rendersDocked(mode, panel())).toBe(true);
+      expect(rendersDocked(mode, panel(false))).toBe(true);
+    }
+  });
+
+  it('in a fly-out layout, docks a panel only once it is pinned', () => {
+    for (const mode of ['designer', 'technician'] as const) {
+      expect(rendersDocked(mode, panel())).toBe(false);
+      expect(rendersDocked(mode, panel(false))).toBe(false);
+      expect(rendersDocked(mode, panel(true))).toBe(true);
+    }
+  });
+
+  it('needs no pin in any preset', () => {
+    for (const mode of Object.keys(LAYOUT_PRESETS) as Array<keyof typeof LAYOUT_PRESETS>) {
+      for (const state of Object.values(LAYOUT_PRESETS[mode])) expect(state.pinned).toBeUndefined();
+    }
   });
 });

@@ -37,3 +37,21 @@ it('drops the note once Layers docks on the other side', () => {
   expect(within(row).queryByText('A tab beside Properties')).toBeNull();
   expect((within(row).getAllByRole('checkbox')[1] as HTMLInputElement).disabled).toBe(false);
 });
+
+/** A layout's Pinned box for a panel. */
+function pinBox(layout: string, panel: string): HTMLInputElement {
+  const section = screen.getByRole('heading', { name: layout }).closest('section') as HTMLElement;
+  const row = within(section).getByText(panel).closest('tr') as HTMLElement;
+  return within(row).getAllByRole('checkbox')[1] as HTMLInputElement;
+}
+
+it('offers pinning only where panels fly out: Designer and Technician (DSK-50)', () => {
+  render(<LayoutSettings />);
+  for (const layout of ['Power', 'Relaxed']) {
+    const pin = pinBox(layout, 'Properties');
+    expect(pin.disabled).toBe(true);
+    expect(pin.checked).toBe(false);
+    expect(pin.title).toBe('Only Designer and Technician have fly-out panels to pin');
+  }
+  for (const layout of ['Designer', 'Technician']) expect(pinBox(layout, 'Properties').disabled).toBe(false);
+});

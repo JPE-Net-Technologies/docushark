@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import './Rectangle'; // registers the 'rectangle' handler for getBounds
-import { computeAutoLayout } from './autoLayout';
+import { computeAutoLayout, computeRadialLayout } from './autoLayout';
 import { DEFAULT_RECTANGLE, DEFAULT_CONNECTOR, type Shape } from './Shape';
 
 function node(id: string, x: number, y: number): Shape {
@@ -95,5 +95,36 @@ describe('computeAutoLayout', () => {
     ]);
     const ids = ['a', 'b', 'c', 'd'];
     expect([...computeAutoLayout(ids, shapes)]).toEqual([...computeAutoLayout(ids, shapes)]);
+  });
+});
+
+describe('computeRadialLayout', () => {
+  /** A hub joined to `n` spokes, plus a spoke's own child. */
+  function star(n: number): Record<string, Shape> {
+    const shapes: Shape[] = [node('hub', 500, 300)];
+    for (let i = 0; i < n; i++) shapes.push(node(`s${i}`, i * 120, 0), conn(`c${i}`, 'hub', `s${i}`));
+    shapes.push(node('leaf', 0, 900), conn('cl', 's0', 'leaf'));
+    return map(shapes);
+  }
+  const ids = (shapes: Record<string, Shape>) => Object.keys(shapes);
+
+  it('centres on the most-connected shape, which stays where it is', () => {
+    const shapes = star(5);
+    const at = computeRadialLayout(ids(shapes), shapes);
+    expect(at.get('hub')).toEqual({ x: 500, y: 300 });
+    const r = Math.hypot(at.get('s1')!.x - 500, at.get('s1')!.y - 300);
+    for (const k of ['s2', 's3', 's4']) expect(Math.hypot(at.get(k)!.x - 500, at.get(k)!.y - 300)).toBeCloseTo(r);
+    expect(Math.hypot(at.get('leaf')!.x - 500, at.get('leaf')!.y - 300)).toBeGreaterThan(r);
+  });
+
+  it('centres on the shape asked for', () => {
+    const shapes = star(3);
+    const at = computeRadialLayout(ids(shapes), shapes, { root: 's0' });
+    expect(at.get('s0')).toEqual({ x: shapes['s0']!.x, y: shapes['s0']!.y });
+  });
+
+  it('is a no-op for fewer than two nodes, and ignores connectors as nodes', () => {
+    const shapes = map([node('a', 0, 0), conn('c', 'a', 'a')]);
+    expect(computeRadialLayout(ids(shapes), shapes).size).toBe(0);
   });
 });

@@ -15,6 +15,17 @@ import { createStandardProperties } from '../ShapeMetadata';
 import type { PropertyDefinition } from '../ShapeMetadata';
 import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
+import { textColorOn } from '../label/textColor';
+import { UML_BODY } from './umlLook';
+
+/**
+ * A stereotype («interface», «abstract») is never smaller than the members
+ * listed under it (Shape Library Quality Review, finding F). At 0.75 of the
+ * name's size it came out about 9 px, smaller than the attributes.
+ */
+function stereotypeFont(nameFontSize: number, memberFontSize: number): string {
+  return `italic ${Math.max(nameFontSize * 0.75, memberFontSize)}px ${canvasFont()}`;
+}
 
 /**
  * UML class member (attribute or method).
@@ -35,7 +46,7 @@ export interface UMLClassMember {
  * Renders class name, attributes, and methods in compartments.
  */
 const renderUMLClass: CustomRenderFunction = (ctx, shape) => {
-  const { width, height, stroke } = shape;
+  const { width, height } = shape;
   const hw = width / 2;
   const hh = height / 2;
   const compartmentHeight = height / 3;
@@ -58,11 +69,11 @@ const renderUMLClass: CustomRenderFunction = (ctx, shape) => {
   const memberFontSize = Math.min(11, compartmentHeight * 0.35);
   const lineHeight = memberFontSize * 1.3;
 
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
 
   // Draw stereotype if present
   if (stereotype) {
-    ctx.font = `italic ${nameFontSize * 0.75}px ${canvasFont()}`;
+    ctx.font = stereotypeFont(nameFontSize, memberFontSize);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(`«${stereotype}»`, 0, -hh + compartmentHeight * 0.3, width - 10);
@@ -94,7 +105,7 @@ const renderUMLClass: CustomRenderFunction = (ctx, shape) => {
       ctx.beginPath();
       ctx.moveTo(x, y + memberFontSize * 0.25);
       ctx.lineTo(x + metrics.width, y + memberFontSize * 0.25);
-      ctx.strokeStyle = shape.labelColor || stroke || '#000000';
+      ctx.strokeStyle = textColorOn(shape, shape.fill);
       ctx.lineWidth = 1;
       ctx.stroke();
     } else {
@@ -118,7 +129,7 @@ const renderUMLClass: CustomRenderFunction = (ctx, shape) => {
       ctx.beginPath();
       ctx.moveTo(x, y + memberFontSize * 0.25);
       ctx.lineTo(x + metrics.width, y + memberFontSize * 0.25);
-      ctx.strokeStyle = shape.labelColor || stroke || '#000000';
+      ctx.strokeStyle = textColorOn(shape, shape.fill);
       ctx.lineWidth = 1;
       ctx.stroke();
     } else {
@@ -132,7 +143,7 @@ const renderUMLClass: CustomRenderFunction = (ctx, shape) => {
  * Shows stereotype, name, attributes, and methods compartments.
  */
 const renderUMLInterface: CustomRenderFunction = (ctx, shape) => {
-  const { width, height, stroke } = shape;
+  const { width, height } = shape;
   const hw = width / 2;
   const hh = height / 2;
   const stereotypeHeight = 20;
@@ -156,10 +167,10 @@ const renderUMLInterface: CustomRenderFunction = (ctx, shape) => {
   const memberFontSize = Math.min(11, Math.min(attrHeight, methodHeight) * 0.4);
   const lineHeight = memberFontSize * 1.3;
 
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
 
   // Draw <<interface>> stereotype
-  ctx.font = `italic ${nameFontSize * 0.75}px ${canvasFont()}`;
+  ctx.font = stereotypeFont(nameFontSize, memberFontSize);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('«interface»', 0, -hh + stereotypeHeight / 2, width - 10);
@@ -196,7 +207,7 @@ const renderUMLInterface: CustomRenderFunction = (ctx, shape) => {
  * Custom render function for UML abstract classes.
  */
 const renderUMLAbstractClass: CustomRenderFunction = (ctx, shape) => {
-  const { width, height, stroke } = shape;
+  const { width, height } = shape;
   const hw = width / 2;
   const hh = height / 2;
   const stereotypeHeight = 20;
@@ -217,10 +228,10 @@ const renderUMLAbstractClass: CustomRenderFunction = (ctx, shape) => {
   const memberFontSize = Math.min(11, compartmentHeight * 0.3);
   const lineHeight = memberFontSize * 1.3;
 
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
 
   // Draw <<abstract>> stereotype
-  ctx.font = `italic ${nameFontSize * 0.75}px ${canvasFont()}`;
+  ctx.font = stereotypeFont(nameFontSize, memberFontSize);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('«abstract»', 0, -hh + stereotypeHeight / 2, width - 10);
@@ -247,7 +258,7 @@ const renderUMLAbstractClass: CustomRenderFunction = (ctx, shape) => {
  * Custom render function for UML enumerations.
  */
 const renderUMLEnum: CustomRenderFunction = (ctx, shape) => {
-  const { width, height, stroke } = shape;
+  const { width, height } = shape;
   const hw = width / 2;
   const hh = height / 2;
   const stereotypeHeight = 20;
@@ -266,10 +277,10 @@ const renderUMLEnum: CustomRenderFunction = (ctx, shape) => {
   const valueFontSize = Math.min(11, 14);
   const lineHeight = valueFontSize * 1.3;
 
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
 
   // Draw <<enumeration>> stereotype
-  ctx.font = `italic ${nameFontSize * 0.75}px ${canvasFont()}`;
+  ctx.font = stereotypeFont(nameFontSize, valueFontSize);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('«enumeration»', 0, -hh + stereotypeHeight / 2, width - 10);
@@ -312,6 +323,7 @@ const umlClassProperties: PropertyDefinition[] = [
  * Top: class name, Middle: attributes, Bottom: methods.
  */
 export const umlClassShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'uml-class',
   metadata: {
     type: 'uml-class',
@@ -346,6 +358,7 @@ export const umlClassShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderUMLClass,
+  textOnFill: true,
   customLabelRendering: true,
 };
 
@@ -354,6 +367,7 @@ export const umlClassShape: LibraryShapeDefinition = {
  * Represents an interface contract with attributes and methods.
  */
 export const umlInterfaceShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'uml-interface',
   metadata: {
     type: 'uml-interface',
@@ -395,6 +409,7 @@ export const umlInterfaceShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderUMLInterface,
+  textOnFill: true,
   customLabelRendering: true,
 };
 
@@ -403,6 +418,7 @@ export const umlInterfaceShape: LibraryShapeDefinition = {
  * Represents an abstract class that cannot be instantiated.
  */
 export const umlAbstractClassShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'uml-abstract-class',
   metadata: {
     type: 'uml-abstract-class',
@@ -438,6 +454,7 @@ export const umlAbstractClassShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderUMLAbstractClass,
+  textOnFill: true,
   customLabelRendering: true,
 };
 
@@ -446,6 +463,7 @@ export const umlAbstractClassShape: LibraryShapeDefinition = {
  * Represents an enumeration type.
  */
 export const umlEnumShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'uml-enum',
   metadata: {
     type: 'uml-enum',
@@ -481,6 +499,7 @@ export const umlEnumShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   customRender: renderUMLEnum,
+  textOnFill: true,
   customLabelRendering: true,
 };
 
@@ -489,6 +508,7 @@ export const umlEnumShape: LibraryShapeDefinition = {
  * Represents a namespace or module grouping.
  */
 export const umlPackageShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'uml-package',
   metadata: {
     type: 'uml-package',
@@ -539,6 +559,7 @@ export const umlPackageShape: LibraryShapeDefinition = {
  * For adding comments and annotations to diagrams.
  */
 export const umlNoteShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'uml-note',
   metadata: {
     type: 'uml-note',

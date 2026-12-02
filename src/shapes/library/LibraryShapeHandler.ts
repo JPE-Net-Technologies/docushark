@@ -68,6 +68,21 @@ function getHitTestContext(): CanvasRenderingContext2D {
 }
 
 /**
+ * The width of text in a CSS font, for the bounds of text drawn outside a
+ * shape. Where there's no canvas (tests), an estimate: 0.6 of the size per
+ * character.
+ */
+function measureOutsideText(text: string, font: string): number {
+  const ctx = getHitTestContext() as CanvasRenderingContext2D | null;
+  if (ctx && typeof ctx.measureText === 'function') {
+    ctx.font = font;
+    return ctx.measureText(text).width;
+  }
+  const size = Number(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? 10);
+  return text.length * size * 0.6;
+}
+
+/**
  * Create a ShapeHandler from a ShapeDefinition.
  *
  * The generated handler provides rendering (fill/stroke/icon/label),
@@ -93,8 +108,8 @@ export function createShapeHandler<T extends Shape>(
       opacity: DEFAULT_LIBRARY_SHAPE.opacity,
       locked: DEFAULT_LIBRARY_SHAPE.locked,
       visible: DEFAULT_LIBRARY_SHAPE.visible,
-      fill: DEFAULT_LIBRARY_SHAPE.fill,
-      stroke: DEFAULT_LIBRARY_SHAPE.stroke,
+      fill: definition.defaultFill !== undefined ? definition.defaultFill : DEFAULT_LIBRARY_SHAPE.fill,
+      stroke: definition.defaultStroke ?? DEFAULT_LIBRARY_SHAPE.stroke,
       strokeWidth: DEFAULT_LIBRARY_SHAPE.strokeWidth,
     }) as unknown as T;
 
@@ -118,12 +133,14 @@ export function createShapeHandler<T extends Shape>(
 
       const path = definition.pathBuilder(width, height, shape);
       const iconOnly = isIconOnlyMode(f);
+      // A hit-area path is never painted: the custom renderer draws the shape.
+      const paintsPath = !iconOnly && !definition.pathIsHitArea;
 
-      if (fill && !iconOnly) {
+      if (fill && paintsPath) {
         ctx.fillStyle = fill;
         ctx.fill(path);
       }
-      if (stroke && strokeWidth > 0 && !iconOnly) {
+      if (stroke && strokeWidth > 0 && paintsPath) {
         ctx.strokeStyle = stroke;
         ctx.lineWidth = strokeWidth;
         ctx.stroke(path);
@@ -192,6 +209,24 @@ export function createShapeHandler<T extends Shape>(
         if (ctx.isPointInStroke(path, local.x, local.y)) return true;
       }
       return false;
+    },
+
+    getOutsideTextBounds(shape: T): Box | null {
+      const local = definition.outsideTextBox?.(shape, measureOutsideText);
+      if (!local) return null;
+      // The box's corners in world coordinates (the shape may be rotated), then their bounds.
+      const corners = [
+        new Vec2(local.minX, local.minY),
+        new Vec2(local.maxX, local.minY),
+        new Vec2(local.maxX, local.maxY),
+        new Vec2(local.minX, local.maxY),
+      ].map((p) => localToWorld(p, shape));
+      return new Box(
+        Math.min(...corners.map((p) => p.x)),
+        Math.min(...corners.map((p) => p.y)),
+        Math.max(...corners.map((p) => p.x)),
+        Math.max(...corners.map((p) => p.y)),
+      );
     },
 
     getBounds(shape: T): Box {
@@ -273,7 +308,8 @@ export function createShapeHandler<T extends Shape>(
       // Centred inside the shape, on its fill: unless the definition draws its
       // own label, the shape is an icon with no fill, or the label was moved
       // out of the box.
-      if (definition.customLabelRendering || labelSpec.placement.kind !== 'inside-centered') return false;
+      if (definition.customLabelRendering) return definition.textOnFill === true;
+      if (labelSpec.placement.kind !== 'inside-centered') return false;
       const f = shape as FactoryShape;
       if (isIconOnlyMode(f)) return false;
       const { width, height } = sizeOf(shape);

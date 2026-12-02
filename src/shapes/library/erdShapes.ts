@@ -17,6 +17,10 @@ import type { PropertyDefinition } from '../ShapeMetadata';
 import type { LibraryShape } from '../Shape';
 import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
+import { LIBRARY_LABEL_SPEC } from '../label/specs';
+import { mergeLabelSpec } from '../label/LabelSpec';
+import { textColorOn } from '../label/textColor';
+import { UML_BODY } from './umlLook';
 
 /**
  * Create ellipse anchors with 8 points on the ellipse edge.
@@ -187,7 +191,7 @@ const renderERDEntity: CustomRenderFunction = (ctx, shape) => {
   // Draw title in header
   const titleFontSize = Math.min(14, headerHeight * 0.6);
   ctx.font = `bold ${titleFontSize}px ${canvasFont()}`;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(title, 0, -hh + headerHeight / 2, width - 10);
@@ -238,7 +242,7 @@ const renderERDEntity: CustomRenderFunction = (ctx, shape) => {
       const text = member.type ? `${member.name}: ${member.type}` : member.name;
       const x = -hw + paddingH;
 
-      ctx.fillStyle = shape.labelColor || stroke || '#000000';
+      ctx.fillStyle = textColorOn(shape, shape.fill);
 
       // Underline for primary key
       if (member.isPrimaryKey) {
@@ -247,7 +251,7 @@ const renderERDEntity: CustomRenderFunction = (ctx, shape) => {
         ctx.beginPath();
         ctx.moveTo(x, y + memberFontSize * 0.3);
         ctx.lineTo(x + metrics.width, y + memberFontSize * 0.3);
-        ctx.strokeStyle = shape.labelColor || stroke || '#000000';
+        ctx.strokeStyle = textColorOn(shape, shape.fill);
         ctx.lineWidth = 1;
         ctx.stroke();
       } else {
@@ -287,7 +291,7 @@ const renderERDWeakEntity: CustomRenderFunction = (ctx, shape) => {
   // Draw title in header (inside inner rectangle)
   const titleFontSize = Math.min(14, (headerHeight - gap) * 0.6);
   ctx.font = `bold ${titleFontSize}px ${canvasFont()}`;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(title, 0, -hh + headerHeight / 2, width - gap * 2 - 10);
@@ -338,7 +342,7 @@ const renderERDWeakEntity: CustomRenderFunction = (ctx, shape) => {
       const text = member.type ? `${member.name}: ${member.type}` : member.name;
       const x = -hw + gap + paddingH;
 
-      ctx.fillStyle = shape.labelColor || stroke || '#000000';
+      ctx.fillStyle = textColorOn(shape, shape.fill);
 
       // Underline for primary key
       if (member.isPrimaryKey) {
@@ -347,7 +351,7 @@ const renderERDWeakEntity: CustomRenderFunction = (ctx, shape) => {
         ctx.beginPath();
         ctx.moveTo(x, y + memberFontSize * 0.3);
         ctx.lineTo(x + metrics.width, y + memberFontSize * 0.3);
-        ctx.strokeStyle = shape.labelColor || stroke || '#000000';
+        ctx.strokeStyle = textColorOn(shape, shape.fill);
         ctx.lineWidth = 1;
         ctx.stroke();
       } else {
@@ -380,6 +384,7 @@ const erdEntityProperties: PropertyDefinition[] = [
  * Used to represent database tables or domain entities.
  */
 export const erdEntityShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'erd-entity',
   metadata: {
     type: 'erd-entity',
@@ -411,6 +416,7 @@ export const erdEntityShape: LibraryShapeDefinition = {
   anchors: createStandardAnchors(),
   dynamicAnchors: createERDEntityAnchors,
   customRender: renderERDEntity,
+  textOnFill: true,
   customLabelRendering: true,
 };
 
@@ -419,6 +425,7 @@ export const erdEntityShape: LibraryShapeDefinition = {
  * Represents an entity that depends on another entity for identification.
  */
 export const erdWeakEntityShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'erd-weak-entity',
   metadata: {
     type: 'erd-weak-entity',
@@ -454,6 +461,7 @@ export const erdWeakEntityShape: LibraryShapeDefinition = {
   anchors: createStandardAnchors(),
   dynamicAnchors: createERDWeakEntityAnchors,
   customRender: renderERDWeakEntity,
+  textOnFill: true,
   customLabelRendering: true,
 };
 
@@ -462,6 +470,7 @@ export const erdWeakEntityShape: LibraryShapeDefinition = {
  * Represents relationships between entities.
  */
 export const erdRelationshipShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'erd-relationship',
   metadata: {
     type: 'erd-relationship',
@@ -496,6 +505,7 @@ export const erdRelationshipShape: LibraryShapeDefinition = {
  * Represents entity attributes/fields.
  */
 export const erdAttributeShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'erd-attribute',
   metadata: {
     type: 'erd-attribute',
@@ -536,7 +546,11 @@ export const erdAttributeShape: LibraryShapeDefinition = {
  * Represents primary key attributes.
  */
 export const erdKeyAttributeShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'erd-key-attribute',
+  // A key attribute's name is underlined: the label, every line, not a line
+  // in the outline that missed wrapped text.
+  labelSpec: mergeLabelSpec(LIBRARY_LABEL_SPEC, { underline: true }),
   metadata: {
     type: 'erd-key-attribute',
     name: 'Key Attribute',
@@ -565,11 +579,6 @@ export const erdKeyAttributeShape: LibraryShapeDefinition = {
     path.bezierCurveTo(-ox, hh, -hw, oy, -hw, 0);
     path.bezierCurveTo(-hw, -oy, -ox, -hh, 0, -hh);
     path.closePath();
-
-    // Underline indicator in center
-    const underlineWidth = width * 0.5;
-    path.moveTo(-underlineWidth / 2, hh * 0.3);
-    path.lineTo(underlineWidth / 2, hh * 0.3);
 
     return path;
   },
