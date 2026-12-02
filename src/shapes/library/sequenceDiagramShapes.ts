@@ -21,7 +21,6 @@ import { Vec2 } from '../../math/Vec2';
 import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
 import { textColorOn } from '../label/textColor';
-import { getContrastColor } from '../../utils/color';
 
 // ============================================================================
 // Type Definitions
@@ -635,7 +634,7 @@ const renderFragment: CustomRenderFunction = (ctx, shape) => {
 
   // Draw operator text, contrasting with the tab it sits on.
   const fontSize = Math.min(12, labelHeight * 0.5);
-  ctx.fillStyle = shape.labelColor || getContrastColor(fill || '#f0f0f0');
+  ctx.fillStyle = textColorOn(shape, fill || '#f0f0f0');
   ctx.font = `bold ${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1161,9 +1160,9 @@ const renderTimeConstraint: CustomRenderFunction = (ctx, shape) => {
     timeText = shape.label || '{time}';
   }
 
-  // Draw time text
+  // Draw time text, on the shape's fill
   const fontSize = Math.min(11, height * 0.6);
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, fill || '#ffffd0');
   ctx.font = `${fontSize}px monospace`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1255,6 +1254,7 @@ export const seqTimeConstraintShape: LibraryShapeDefinition = {
     { position: 'right', x: (w) => w / 2, y: () => 0 },
   ],
   customRender: renderTimeConstraint,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };

@@ -24,7 +24,7 @@ const ON_FILL = [
   'erd-entity', 'erd-weak-entity',
   'activity-action', 'activity-send-signal', 'activity-receive-signal', 'activity-object',
   'activity-datastore', 'activity-buffer', 'activity-parameter',
-  'seq-lifeline', 'seq-state-invariant', 'seq-continuation',
+  'seq-lifeline', 'seq-state-invariant', 'seq-continuation', 'seq-time-constraint',
 ];
 
 /** Some text for every kind, so each renderer draws something. */
