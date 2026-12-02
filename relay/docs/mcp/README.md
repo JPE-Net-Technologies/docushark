@@ -137,7 +137,7 @@ All tools are namespaced `docushark_*`.
 | `connect` | Connect two existing shapes with a connector. |
 | `update_shape` | Patch an existing shape (`x`, `y`, `w`, `h`, `text`, `style`, and icon fields `iconId`/`iconDisplayMode`/`iconSize` — an empty `iconId` clears it). |
 | `add_file` | Upload a file and attach it as a canvas file card. Exactly one source: `base64` (small files — the request body caps at 8 MiB), `url` (fetched server-side; https-only, host must be on the relay's ingest allowlist), or `blobRef` (attach an already-stored blob without re-uploading). Enforces the workspace storage quota; returns `{ shapeId, blobRef, mimeType, sizeBytes, fileCategory }`. File shapes stay un-authorable via `add_shape`. |
-| `generate_diagram` | Build a whole diagram from a `nodes` + `edges` graph; the relay auto-positions (`layered` with crossing minimization, or `grid`) and wires connectors to typed anchors with orthogonal obstacle-avoiding routing (`routing: "straight"` opts out). Writes the live Y.Doc on a resident doc (a connected editor sees the shapes immediately) — like the other shape tools. |
+| `generate_diagram` | Build a whole diagram from a `nodes` + `edges` graph; the relay auto-positions (`layered` with crossing minimization, or `grid`) and wires connectors to typed anchors with orthogonal obstacle-avoiding routing (`routing: "straight"` opts out). Writes the live Y.Doc on a resident doc (a connected editor sees the shapes immediately) — like the other shape tools. Pass `key` to make a retry safe: shape ids become `<key>:<node id>` (connectors `<key>:<from>-><to>`), so a repeated call is refused with `ERR_DIAGRAM_EXISTS` and nothing is written. Without a key, a repeat draws a second copy. |
 
 **Icons on shapes.** Call `list_icons` (filter by `query`/`category`) to find an
 `id` — e.g. `cloud-aws`/`cloud-azure`/`cloud-gcp` service icons for architecture
@@ -152,10 +152,12 @@ icons directly — build those with `add_shape(s)`.
 | Tool | Purpose |
 | -- | -- |
 | `delete_shape` | Delete a shape by id. **Cascade-removes** any connectors attached to it (start or end), so no dangling connectors are left; returns the ids actually deleted. |
+| `delete_shapes` | Delete several shapes in one write, all or none: an id that isn't on the page refuses the call (`ERR_SHAPE_NOT_FOUND` lists them). Attached connectors go too, as with `delete_shape`. To undo a generated diagram, pass its ids. |
 | `delete_prose_page` | Delete a prose page by id. Refuses to delete the **last** remaining prose page. In a connected editor the page's *tab* may persist until reload (the prose page list isn't yet live-synced); its content is cleared immediately. |
 | `delete_canvas_page` | Delete a canvas page by id. Refuses to delete the **last** remaining canvas page. Repoints the active page if the deleted one was active; a connected app reloads. |
 | `delete_document` | **Permanently** delete a whole document and all its pages, prose, and blobs — cannot be undone on the server. Anyone currently viewing it has it moved to their local Trash. Returns `{ deleted: id }`. |
 | `reorder_shapes` | Set a page's z-order. `order` must be a permutation of the page's current shape ids (later ids render on top). |
+| `restack_shapes` | Move shapes in the z-order without reading the page: `position` is `front`, `back`, or `above`/`below` a `relativeTo` shape, and the moved shapes keep their order among themselves. On a live document it edits the order in place, so a reorder made at the same time in an editor survives. |
 | `reorder_prose_pages` | Set the order of a document's prose pages. `order` must be a permutation of the current prose page ids. Tab order may update on reload (page list not yet live-synced). |
 | `reorder_canvas_page` | Set the order of a document's canvas pages. `order` must be a permutation of the current canvas page ids. Tab order updates on reload (page list not live-synced). |
 
@@ -244,7 +246,7 @@ delta, so connected editors see the change immediately (they merge it — no
 reload):
 
 - **Shape** tools (`add_shape`/`add_shapes`/`connect`/`update_shape`/
-  `delete_shape`/`reorder_shapes`/`generate_diagram`) write the live shape map
+  `delete_shape`/`delete_shapes`/`reorder_shapes`/`restack_shapes`/`generate_diagram`) write the live shape map
   when the doc is resident *and* the target page is the active page. (Canvas
   page-list tools — `add_canvas_page`/`rename_canvas_page` — are JSON-only,
   like the prose page list; a new page's *tab* may lag until reload.)
@@ -320,6 +322,7 @@ the code, not the words, which may change.
 | `ERR_REFERENCE_NOT_FOUND` | No entry with that id in the document's reference library. |
 | `ERR_LOCAL_DOCUMENT` | A local (renderer-owned) document, which MCP reads but doesn't write. |
 | `ERR_DIAGRAM_TOO_LARGE` | `generate_diagram` was given more nodes or edges than one call takes. |
+| `ERR_DIAGRAM_EXISTS` | `generate_diagram` was given a `key` whose diagram is already on the page; nothing was written. Delete it with `delete_shapes` to draw it again, or use a new key. |
 | `ERR_SECTION_INDEX` | `restructure_outline` was given a heading index past the page's headings. |
 | `ERR_CONTENTION` | The page kept changing while the edit was applied, so nothing was written. Re-read and try again. |
 | `ERR_DELETED` | The document was deleted during the write. |
@@ -379,9 +382,9 @@ are `ERR_ACCESS_DENIED`, `ERR_VIEW_FORBIDDEN`, `ERR_EDIT_FORBIDDEN` and
   carries MCP annotations: `readOnlyHint` and `openWorldHint` on all tools, plus
   `destructiveHint` and `idempotentHint` on tools that write. A client can use
   them to confirm destructive calls and to avoid blindly retrying
-  non-idempotent ones such as `generate_diagram`. `initialize` returns short
+  non-idempotent ones such as `generate_diagram` without a `key`. `initialize` returns short
   `instructions`: call `get_skills` before the first write, shape coordinates
-  are centres, caller-chosen shape ids make retries safe, and documents that
+  are centres, caller-chosen shape ids (and `generate_diagram`'s `key`) make retries safe, and documents that
   may be open should be edited one block at a time.
 - **Storage limits.** Document writes share the workspace storage meter with
   files (see `get_storage`). A write that would *grow* the workspace past its

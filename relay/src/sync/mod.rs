@@ -226,6 +226,46 @@ pub fn version_point_due(newest_created_at_ms: Option<u64>, now_ms: u64, interva
 
 /// The authoritative Y.Doc for a single active document, plus the sync
 /// operations over it.
+/// Where a block of shapes goes in a page's z-order, which runs back to front
+/// (DSK-69).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OrderPlace {
+    /// Behind everything: the start of the order.
+    Back,
+    /// In front of everything: the end of the order.
+    Front,
+    /// Just behind this shape.
+    Below(String),
+    /// Just in front of this shape.
+    Above(String),
+}
+
+/// The index in `rest` (the order without the moved shapes) where the block
+/// goes. An anchor that isn't there puts the block in front.
+fn place_index(rest: &[Option<&str>], place: &OrderPlace) -> usize {
+    let anchor = |a: &str| rest.iter().position(|e| *e == Some(a));
+    match place {
+        OrderPlace::Back => 0,
+        OrderPlace::Front => rest.len(),
+        OrderPlace::Below(a) => anchor(a).unwrap_or(rest.len()),
+        OrderPlace::Above(a) => anchor(a).map_or(rest.len(), |i| i + 1),
+    }
+}
+
+/// `order` with `ids` moved together to `place`, keeping their relative order:
+/// the same result [`DocHandle::move_in_shape_order`] gives a live document,
+/// for one stored as JSON. Ids not in `order` are ignored.
+pub fn restacked(order: &[String], ids: &[String], place: &OrderPlace) -> Vec<String> {
+    let moving: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let block: Vec<String> = order.iter().filter(|s| moving.contains(s.as_str())).cloned().collect();
+    let rest: Vec<String> = order.iter().filter(|s| !moving.contains(s.as_str())).cloned().collect();
+    let refs: Vec<Option<&str>> = rest.iter().map(|s| Some(s.as_str())).collect();
+    let at = place_index(&refs, place);
+    let mut out = rest.clone();
+    out.splice(at..at, block);
+    out
+}
+
 pub struct DocHandle {
     doc: Doc,
     /// The page this doc was hydrated from (`activePageId`). Since JP-340 the
@@ -1348,6 +1388,43 @@ impl DocHandle {
     /// The caller is responsible for validating `order` is a permutation of the
     /// current ids (see the MCP `reorder_shapes` tool) — this just applies it.
     /// Returns the framed delta to broadcast; marks dirty.
+    /// Move `ids` within `page_id`'s z-order as one block, keeping their
+    /// relative order (DSK-69): to the back, to the front, or just below or
+    /// above another shape. Edits the array in place, removing the moved items
+    /// and inserting them once, so a concurrent change to the rest of the order
+    /// survives; [`set_shape_order`] replaces the whole array. Ids not in the
+    /// order are ignored. Returns the framed delta to broadcast; marks dirty.
+    pub fn move_in_shape_order(&self, page_id: &str, ids: &[String], place: &OrderPlace) -> Vec<u8> {
+        let arr = self.doc.get_or_insert_array(format!("shapeOrder:{page_id}").as_str());
+        let mut txn = self.doc.transact_mut();
+        let before = txn.before_state().clone();
+        let entries: Vec<Option<String>> = arr
+            .iter(&txn)
+            .map(|o| match o {
+                yrs::Out::Any(Any::String(s)) => Some(s.to_string()),
+                _ => None,
+            })
+            .collect();
+        let moving: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let is_moving = |e: &Option<String>| e.as_deref().is_some_and(|s| moving.contains(s));
+        let block: Vec<String> = entries.iter().filter(|e| is_moving(e)).flatten().cloned().collect();
+        if !block.is_empty() {
+            // Back to front, so earlier indices stay valid.
+            for (i, e) in entries.iter().enumerate().rev() {
+                if is_moving(e) {
+                    arr.remove(&mut txn, i as u32);
+                }
+            }
+            let rest: Vec<Option<&str>> = entries.iter().filter(|e| !is_moving(e)).map(|e| e.as_deref()).collect();
+            let at = place_index(&rest, place);
+            arr.insert_range(&mut txn, at as u32, block.iter().map(|s| Any::String(s.as_str().into())));
+        }
+        let update = txn.encode_state_as_update_v1(&before);
+        drop(txn);
+        self.dirty.store(true, Ordering::Relaxed);
+        protocol::frame_update(update)
+    }
+
     pub fn set_shape_order(&self, page_id: &str, order: &[String]) -> Vec<u8> {
         let arr = self.doc.get_or_insert_array(format!("shapeOrder:{page_id}").as_str());
         let mut txn = self.doc.transact_mut();
@@ -3269,5 +3346,110 @@ mod tests {
         let mut out = json.clone();
         assert!(handle.flatten_into(&mut out));
         assert_eq!(out["references"]["itemOrder"], json!(["k"]));
+    }
+
+    // ---- DSK-69: moving shapes in the z-order without replacing it ----
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn restacked_moves_a_block_keeping_its_order() {
+        use super::{restacked, OrderPlace};
+        let order = ids(&["s1", "s2", "s3", "s4", "s5"]);
+        // Given out of order, the block keeps the order it had: s2 before s4.
+        let block = ids(&["s4", "s2"]);
+        assert_eq!(restacked(&order, &block, &OrderPlace::Front), ids(&["s1", "s3", "s5", "s2", "s4"]));
+        assert_eq!(restacked(&order, &block, &OrderPlace::Back), ids(&["s2", "s4", "s1", "s3", "s5"]));
+        assert_eq!(restacked(&order, &block, &OrderPlace::Above("s1".into())), ids(&["s1", "s2", "s4", "s3", "s5"]));
+        assert_eq!(restacked(&order, &block, &OrderPlace::Below("s1".into())), ids(&["s2", "s4", "s1", "s3", "s5"]));
+        assert_eq!(restacked(&order, &block, &OrderPlace::Above("s5".into())), ids(&["s1", "s3", "s5", "s2", "s4"]));
+        // Ids the order doesn't hold are ignored; an anchor it doesn't hold puts the block in front.
+        assert_eq!(restacked(&order, &ids(&["s9"]), &OrderPlace::Back), order);
+        assert_eq!(restacked(&order, &ids(&["s1"]), &OrderPlace::Below("s9".into())), ids(&["s2", "s3", "s4", "s5", "s1"]));
+    }
+
+    /// A relay-side handle whose page p1 holds `order`.
+    fn handle_with_order(order: &[&str]) -> DocHandle {
+        let doc = Doc::new();
+        {
+            let arr = doc.get_or_insert_array("shapeOrder:p1");
+            let mut txn = doc.transact_mut();
+            for id in order {
+                arr.push_back(&mut txn, Any::String((*id).into()));
+            }
+        }
+        DocHandle::from_decoded(doc, Some("p1".into()))
+    }
+
+    #[test]
+    fn move_in_shape_order_matches_restacked() {
+        use super::{restacked, OrderPlace};
+        let start = ["s1", "s2", "s3", "s4", "s5"];
+        for place in [
+            OrderPlace::Front,
+            OrderPlace::Back,
+            OrderPlace::Above("s1".into()),
+            OrderPlace::Below("s5".into()),
+            OrderPlace::Below("s9".into()),
+        ] {
+            let handle = handle_with_order(&start);
+            let block = ids(&["s4", "s2"]);
+            handle.move_in_shape_order("p1", &block, &place);
+            assert_eq!(handle.shape_order("p1"), restacked(&ids(&start), &block, &place), "{place:?}");
+        }
+    }
+
+    #[test]
+    fn moving_shapes_in_place_keeps_a_concurrent_reorder() {
+        use super::OrderPlace;
+        use yrs::sync::SyncMessage;
+        use yrs::updates::decoder::Decode;
+        use yrs::updates::encoder::Encode;
+        use yrs::{StateVector, Update};
+
+        let handle = handle_with_order(&["s1", "s2", "s3", "s4", "s5"]);
+        // An editor holding the same document (the relay's own state, so both
+        // sides share the same items).
+        let editor = Doc::new();
+        let state = handle.doc.transact().encode_state_as_update_v1(&StateVector::default());
+        editor.transact_mut().apply_update(Update::decode_v1(&state).unwrap()).unwrap();
+        let editor_order = |doc: &Doc| -> Vec<String> {
+            let arr = doc.get_or_insert_array("shapeOrder:p1");
+            let txn = doc.transact();
+            arr.iter(&txn)
+                .filter_map(|o| match o {
+                    yrs::Out::Any(Any::String(s)) => Some(s.to_string()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(editor_order(&editor), ids(&["s1", "s2", "s3", "s4", "s5"]));
+
+        // At the same moment, the editor sends s5 to the back...
+        let before = editor.transact().state_vector();
+        {
+            let arr = editor.get_or_insert_array("shapeOrder:p1");
+            let mut txn = editor.transact_mut();
+            arr.remove(&mut txn, 4);
+            arr.insert(&mut txn, 0, Any::String("s5".into()));
+        }
+        let editor_update = editor.transact().encode_state_as_update_v1(&before);
+        // ...and an agent brings s2 to the front on the relay.
+        let framed = handle.move_in_shape_order("p1", &ids(&["s2"]), &OrderPlace::Front);
+
+        // Each side takes the other's change.
+        handle.handle_sync_message(&SyncMessage::Update(editor_update).encode_v1()).unwrap();
+        let SyncMessage::Update(relay_update) = SyncMessage::decode_v1(&framed[1..]).unwrap() else {
+            panic!("the relay's move is an update");
+        };
+        editor.transact_mut().apply_update(Update::decode_v1(&relay_update).unwrap()).unwrap();
+
+        // Both moves land, each shape once, on both sides. Replacing the whole
+        // order (set_shape_order) would have left s5 in it twice.
+        let expected = ids(&["s5", "s1", "s3", "s4", "s2"]);
+        assert_eq!(handle.shape_order("p1"), expected);
+        assert_eq!(editor_order(&editor), expected);
     }
 }

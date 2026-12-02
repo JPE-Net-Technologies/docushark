@@ -33,6 +33,9 @@ all positioning and routing — your job is to model the description as a graph 
      or `"grid"` (for an unconnected set of nodes).
    - `routing`: `"orthogonal"` (default — right-angle paths around shapes, with
      waypoints) or `"straight"` (plain lines).
+   - `key`: pass one, such as the diagram's slug, so a retried call can't draw a
+     second copy: a repeat is refused with `ERR_DIAGRAM_EXISTS`. To redraw it,
+     `delete_shapes` the old ids first.
    - Returns `{ nodes: { id: shapeId }, edges: [connectorId], layout, routing }`.
 
 4. **Refine if asked.** To rename/recolor/resize a specific node, look up its shape
