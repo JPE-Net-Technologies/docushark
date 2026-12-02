@@ -20,6 +20,7 @@ import type { LibraryShape, Handle } from '../Shape';
 import { Vec2 } from '../../math/Vec2';
 import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
+import { textColorOn } from '../label/textColor';
 import { getContrastColor } from '../../utils/color';
 
 // ============================================================================
@@ -249,7 +250,7 @@ const renderLifeline: CustomRenderFunction = (ctx, shape) => {
 
   // Draw stereotype if enabled
   const fontSize = Math.min(14, headerHeight * 0.35);
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, fill || '#ffffff');
 
   if (showStereotype && stereotype) {
     const stereoFontSize = fontSize * 0.85;
@@ -452,6 +453,7 @@ export const seqLifelineShape: LibraryShapeDefinition = {
   anchors: createStandardAnchors(),
   dynamicAnchors: createLifelineAnchors,
   customRender: renderLifeline,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'bounds',
   customHandles: createLifelineCustomHandles,
@@ -807,7 +809,7 @@ const renderActor: CustomRenderFunction = (ctx, shape) => {
     // Draw stereotype
     const stereo = actorType === 'system' ? '«system»' : '«external»';
     const fontSize = Math.min(10, width * 0.15);
-    ctx.fillStyle = shape.labelColor || stroke || '#000000';
+    ctx.fillStyle = textColorOn(shape, fill || '#ffffff');
     ctx.font = `${fontSize}px ${canvasFont()}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -1027,7 +1029,7 @@ const renderStateInvariant: CustomRenderFunction = (ctx, shape) => {
 
   // Draw constraint text in curly braces
   const fontSize = Math.min(12, height * 0.5);
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, fill || '#ffffff');
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1090,6 +1092,7 @@ export const seqStateInvariantShape: LibraryShapeDefinition = {
     { position: 'right', x: (w) => w / 2, y: () => 0 },
   ],
   customRender: renderStateInvariant,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };
@@ -1449,7 +1452,7 @@ const renderContinuation: CustomRenderFunction = (ctx, shape) => {
 
   // Draw continuation label
   const fontSize = Math.min(14, height * 0.6);
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, fill || '#ffffff');
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -1508,6 +1511,7 @@ export const seqContinuationShape: LibraryShapeDefinition = {
     { position: 'right', x: (w) => w / 2, y: () => 0 },
   ],
   customRender: renderContinuation,
+  textOnFill: true,
   customLabelRendering: true,
   hitTestMode: 'path',
 };

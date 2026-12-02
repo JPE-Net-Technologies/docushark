@@ -19,6 +19,7 @@ import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
 import { LIBRARY_LABEL_SPEC } from '../label/specs';
 import { mergeLabelSpec } from '../label/LabelSpec';
+import { textColorOn } from '../label/textColor';
 
 /**
  * Create ellipse anchors with 8 points on the ellipse edge.
@@ -189,7 +190,7 @@ const renderERDEntity: CustomRenderFunction = (ctx, shape) => {
   // Draw title in header
   const titleFontSize = Math.min(14, headerHeight * 0.6);
   ctx.font = `bold ${titleFontSize}px ${canvasFont()}`;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(title, 0, -hh + headerHeight / 2, width - 10);
@@ -240,7 +241,7 @@ const renderERDEntity: CustomRenderFunction = (ctx, shape) => {
       const text = member.type ? `${member.name}: ${member.type}` : member.name;
       const x = -hw + paddingH;
 
-      ctx.fillStyle = shape.labelColor || stroke || '#000000';
+      ctx.fillStyle = textColorOn(shape, shape.fill);
 
       // Underline for primary key
       if (member.isPrimaryKey) {
@@ -249,7 +250,7 @@ const renderERDEntity: CustomRenderFunction = (ctx, shape) => {
         ctx.beginPath();
         ctx.moveTo(x, y + memberFontSize * 0.3);
         ctx.lineTo(x + metrics.width, y + memberFontSize * 0.3);
-        ctx.strokeStyle = shape.labelColor || stroke || '#000000';
+        ctx.strokeStyle = textColorOn(shape, shape.fill);
         ctx.lineWidth = 1;
         ctx.stroke();
       } else {
@@ -289,7 +290,7 @@ const renderERDWeakEntity: CustomRenderFunction = (ctx, shape) => {
   // Draw title in header (inside inner rectangle)
   const titleFontSize = Math.min(14, (headerHeight - gap) * 0.6);
   ctx.font = `bold ${titleFontSize}px ${canvasFont()}`;
-  ctx.fillStyle = shape.labelColor || stroke || '#000000';
+  ctx.fillStyle = textColorOn(shape, shape.fill);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(title, 0, -hh + headerHeight / 2, width - gap * 2 - 10);
@@ -340,7 +341,7 @@ const renderERDWeakEntity: CustomRenderFunction = (ctx, shape) => {
       const text = member.type ? `${member.name}: ${member.type}` : member.name;
       const x = -hw + gap + paddingH;
 
-      ctx.fillStyle = shape.labelColor || stroke || '#000000';
+      ctx.fillStyle = textColorOn(shape, shape.fill);
 
       // Underline for primary key
       if (member.isPrimaryKey) {
@@ -349,7 +350,7 @@ const renderERDWeakEntity: CustomRenderFunction = (ctx, shape) => {
         ctx.beginPath();
         ctx.moveTo(x, y + memberFontSize * 0.3);
         ctx.lineTo(x + metrics.width, y + memberFontSize * 0.3);
-        ctx.strokeStyle = shape.labelColor || stroke || '#000000';
+        ctx.strokeStyle = textColorOn(shape, shape.fill);
         ctx.lineWidth = 1;
         ctx.stroke();
       } else {
@@ -413,6 +414,7 @@ export const erdEntityShape: LibraryShapeDefinition = {
   anchors: createStandardAnchors(),
   dynamicAnchors: createERDEntityAnchors,
   customRender: renderERDEntity,
+  textOnFill: true,
   customLabelRendering: true,
 };
 
@@ -456,6 +458,7 @@ export const erdWeakEntityShape: LibraryShapeDefinition = {
   anchors: createStandardAnchors(),
   dynamicAnchors: createERDWeakEntityAnchors,
   customRender: renderERDWeakEntity,
+  textOnFill: true,
   customLabelRendering: true,
 };
 

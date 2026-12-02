@@ -299,11 +299,22 @@ function effectiveBackground(shape: Shape): string | null {
  * can't read (a name, hsl()) is left to the behind-the-shape rule.
  */
 export function labelColorOnFill(shape: Shape, fill: string | null | undefined): string | null {
-  if (!fill || isAutoColor(fill)) return null;
   if ((shape.opacity ?? 1) < OPAQUE_THRESHOLD) return null;
+  const contrast = contrastOnFill(fill);
+  if (!contrast) return null;
+  if (!shapeRegistry.hasHandler(shape.type) || !shapeRegistry.getHandler(shape.type).labelOnFill?.(shape)) return null;
+  return contrast;
+}
+
+/**
+ * Black or white, whichever reads on `fill` (DSK-30): by perceived luminance,
+ * black above 0.5. Null when `fill` doesn't hide what's behind it (none,
+ * Automatic and unresolved, see-through, or a colour this can't read).
+ */
+export function contrastOnFill(fill: string | null | undefined): string | null {
+  if (!fill || isAutoColor(fill)) return null;
   const rgba = parseColor(fill.trim());
   if (!rgba || rgba.a < OPAQUE_THRESHOLD) return null;
-  if (!shapeRegistry.hasHandler(shape.type) || !shapeRegistry.getHandler(shape.type).labelOnFill?.(shape)) return null;
   const luminance = (0.299 * rgba.r + 0.587 * rgba.g + 0.114 * rgba.b) / 255;
   return luminance > 0.5 ? '#000000' : '#ffffff';
 }
