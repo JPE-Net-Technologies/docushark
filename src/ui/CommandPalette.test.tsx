@@ -213,10 +213,47 @@ describe('the command palette', () => {
     render(<CommandPalette isOpen onClose={() => {}} />);
     type('zebra');
     const first = options()[0]!;
-    expect(Array.from(first.querySelectorAll('mark')).map((m) => m.textContent)).toEqual(['Zebra']);
+    expect(Array.from(first.querySelectorAll('.command-palette-match')).map((m) => m.textContent)).toEqual(['Zebra']);
     type('grid align');
     const align = options().find((o) => o.textContent?.includes('Align shapes to the grid'))!;
-    expect(Array.from(align.querySelectorAll('mark')).map((m) => m.textContent)).toEqual(['Align', 'grid']);
+    expect(Array.from(align.querySelectorAll('.command-palette-match')).map((m) => m.textContent)).toEqual([
+      'Align',
+      'grid',
+    ]);
+  });
+
+  it('never draws a matched space in bold', () => {
+    render(<CommandPalette isOpen onClose={() => {}} />);
+    // z, b, the space, n, t: letters in order through "Zebra notes".
+    type('zb nt');
+    const notes = options().find((o) => o.textContent?.includes('Zebra notes'))!;
+    expect(Array.from(notes.querySelectorAll('.command-palette-match')).map((m) => m.textContent)).toEqual([
+      'Z',
+      'b',
+      'n',
+      't',
+    ]);
+  });
+
+  it('lets a word of one or two letters count only as written', () => {
+    contribute({ id: 'test.align', label: 'Align shapes to the grid' }, { id: 'test.zoom', label: 'Zoom out' });
+    render(<CommandPalette isOpen onClose={() => {}} />);
+    type('to grid');
+    expect(labels()).toContain('Align shapes to the grid');
+    type('out zo');
+    expect(labels()).toContain('Zoom out');
+    // "zt" is in "Zoom out" only as letters in order, z…t: that doesn't count.
+    type('out zt');
+    expect(labels()).not.toContain('Zoom out');
+  });
+
+  it('leaves Enter to an input method while it composes', () => {
+    const onClose = vi.fn();
+    render(<CommandPalette isOpen onClose={onClose} />);
+    type('zebra');
+    fireEvent.keyDown(field(), { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(field(), { key: 'Escape', isComposing: true });
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('says what found nothing', () => {

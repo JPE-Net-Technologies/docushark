@@ -44,7 +44,9 @@ export function matchTexts(query: string, texts: readonly string[]): PaletteMatc
   if (words.length < 2) return null;
   const pieces: PaletteMatch[] = [];
   for (const word of words) {
-    const piece = matchPiece(word, texts);
+    // A word of one or two letters is in nearly every name as letters in
+    // order, so it must appear as written to count.
+    const piece = matchPiece(word, texts, word.length <= 2);
     if (!piece) return null;
     pieces.push(piece);
   }
@@ -56,7 +58,7 @@ export function matchTexts(query: string, texts: readonly string[]): PaletteMatc
 }
 
 /** One query, or one word of it, against the texts: the best of them counts. */
-function matchPiece(piece: string, texts: readonly string[]): PaletteMatch | null {
+function matchPiece(piece: string, texts: readonly string[], containsOnly = false): PaletteMatch | null {
   let strength: MatchStrength | 0 = 0;
   let score = 0;
   let nameStrength: MatchStrength | 0 = 0;
@@ -66,6 +68,7 @@ function matchPiece(piece: string, texts: readonly string[]): PaletteMatch | nul
     if (!m.match) return;
     const lower = text.toLowerCase();
     const at = lower.indexOf(piece);
+    if (containsOnly && at < 0) return;
     const s: MatchStrength = at >= 0 ? 2 : 1;
     strength = Math.max(strength, s) as MatchStrength;
     score = Math.max(score, m.score);
@@ -91,6 +94,8 @@ function subsequenceRanges(piece: string, lowerText: string): MatchRange[] {
   for (let ti = 0; ti < lowerText.length && qi < piece.length; ti++) {
     if (lowerText[ti] !== piece[qi]) continue;
     qi++;
+    // A matched space is real but shows nothing in bold.
+    if (/\s/.test(lowerText[ti]!)) continue;
     const last = ranges[ranges.length - 1];
     if (last && last[1] === ti) last[1] = ti + 1;
     else ranges.push([ti, ti + 1]);

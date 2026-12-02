@@ -96,6 +96,8 @@ export function ShapeSearchPanel({ isOpen, onClose, onNavigate }: ShapeSearchPan
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      // Enter and Escape belong to an input method while it composes.
+      if (e.nativeEvent.isComposing) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         if (e.shiftKey) goToPrev();

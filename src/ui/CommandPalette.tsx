@@ -169,7 +169,10 @@ function sectionsOf(results: PaletteResult[]): Section[] {
   return sections;
 }
 
-/** `text` with the matched ranges in bold. */
+/**
+ * `text` with the matched ranges in bold. A span, not <mark>: screen readers
+ * announce a mark as "highlighted", which would break up every option's name.
+ */
 function Highlighted({ text, ranges }: { text: string; ranges: readonly MatchRange[] | undefined }) {
   if (!ranges || ranges.length === 0) return <>{text}</>;
   const parts: ReactNode[] = [];
@@ -177,9 +180,9 @@ function Highlighted({ text, ranges }: { text: string; ranges: readonly MatchRan
   for (const [start, end] of ranges) {
     if (start > at) parts.push(text.slice(at, start));
     parts.push(
-      <mark key={start} className="command-palette-match">
+      <span key={start} className="command-palette-match">
         {text.slice(start, end)}
-      </mark>,
+      </span>,
     );
     at = end;
   }
@@ -246,7 +249,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
   useEffect(() => {
     if (!isOpen) return undefined;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) onClose();
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) onClose();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -272,6 +275,9 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      // Enter and Escape belong to an input method while it composes (choosing
+      // a candidate, cancelling it), not to the palette.
+      if (e.nativeEvent.isComposing) return;
       const count = results.length;
       switch (e.key) {
         case 'ArrowDown':

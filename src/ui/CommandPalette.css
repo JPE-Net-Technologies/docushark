@@ -124,7 +124,6 @@
 
 /* The letters that matched what's typed. */
 .command-palette-match {
-  background: none;
   color: var(--text-primary);
   font-weight: 600;
 }
