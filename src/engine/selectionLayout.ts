@@ -9,6 +9,9 @@
  * - `autoLayoutSelection` tidies the selected shapes with the shared Sugiyama
  *   auto-layout; one history entry, applied through the document store (which
  *   reroutes connectors), matching the alignment commands' pattern.
+ * - `radialLayoutSelection` arranges shapes on rings around a root (DSK-298):
+ *   one selected shape is the root, with its whole connected group around it;
+ *   with several selected, they go around the most-connected one.
  * - `rebuildConnectorRoutes` re-seats every connector on the page; one history
  *   entry, the same pattern. (Page-wide rather than selection-scoped, but the
  *   same kind of layout command.)
@@ -18,6 +21,7 @@ import { useSessionStore } from '../store/sessionStore';
 import { useDocumentStore } from '../store/documentStore';
 import { pushHistory } from '../store/historyStore';
 import { findConnectedShapes } from '../shapes/connectivity';
+import { isConnector } from '../shapes/Shape';
 import type { GraphDirection } from '../shapes/import/layoutGraph';
 
 /** True when the current selection touches at least one connector-linked shape. */
@@ -50,6 +54,40 @@ export function autoLayoutSelection(direction: GraphDirection = 'TB'): void {
   if (ids.length < 2) return;
   pushHistory('Auto-layout');
   useDocumentStore.getState().autoLayoutShapes(ids, { direction });
+}
+
+/**
+ * What a radial layout arranges, and around which shape (DSK-298). One selected
+ * shape is the root, with its whole connected group around it; several are
+ * arranged around the most-connected of them. Null when there's nothing to
+ * arrange: no selection, or one shape with nothing connected to it.
+ */
+function radialTargets(): { ids: string[]; root?: string } | null {
+  const selected = useSessionStore.getState().getSelectedIds();
+  if (selected.length >= 2) return { ids: selected };
+  const only = selected[0];
+  if (only === undefined) return null;
+  const shapes = useDocumentStore.getState().shapes;
+  const group = findConnectedShapes([only], shapes);
+  const nodes = group.filter((id) => {
+    const shape = shapes[id];
+    return shape !== undefined && !isConnector(shape);
+  });
+  return nodes.length >= 2 ? { ids: group, root: only } : null;
+}
+
+/** True when a radial layout has something to arrange. */
+export function canRadialLayoutSelection(): boolean {
+  return radialTargets() !== null;
+}
+
+/** Arrange the selection, or the selected shape's group, on rings around its root. */
+export function radialLayoutSelection(): void {
+  const target = radialTargets();
+  if (!target) return;
+  pushHistory('Radial layout');
+  const { ids, root } = target;
+  useDocumentStore.getState().radialLayoutShapes(ids, root !== undefined ? { root } : {});
 }
 
 /**

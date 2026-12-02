@@ -13,6 +13,7 @@ import {
   AlignEndHorizontal,
   AlignEndVertical,
   AlignHorizontalJustifyCenter,
+  Orbit,
   AlignHorizontalSpaceAround,
   AlignStartHorizontal,
   AlignStartVertical,
@@ -84,6 +85,8 @@ import {
   canSelectConnectedChain,
   autoLayoutSelection,
   canAutoLayoutSelection,
+  radialLayoutSelection,
+  canRadialLayoutSelection,
 } from './selectionLayout';
 import type { ShortcutCategory } from './KeyboardShortcuts';
 import { zoomTo100, zoomToFit } from './canvasZoom';
@@ -461,6 +464,13 @@ function buildCommands(): Command[] {
       category: 'Editing',
       execute: () => autoLayoutSelection('LR'),
       canExecute: canAutoLayoutSelection,
+    },
+    {
+      id: 'arrange.autoLayoutRadial', icon: Orbit,
+      label: 'Auto-layout selection (radial)',
+      category: 'Editing',
+      execute: () => radialLayoutSelection(),
+      canExecute: canRadialLayoutSelection,
     },
 
     // --- View ---

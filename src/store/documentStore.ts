@@ -7,7 +7,7 @@ import { calculateConnectorWaypoints } from '../engine/OrthogonalRouter';
 import { chooseConnectorAnchors, updateConnectorEndpoints } from '../shapes/Connector';
 import { SpatialIndex } from '../engine/SpatialIndex';
 import { resolveDrawOrder, wouldCreateCycle, wouldExceedMaxDepth, findParentGroup } from '../shapes/GroupHierarchy';
-import { computeAutoLayout, type AutoLayoutOptions } from '../shapes/autoLayout';
+import { computeAutoLayout, computeRadialLayout, type AutoLayoutOptions, type RadialLayoutOptions } from '../shapes/autoLayout';
 import { runWithProvenance } from './writeProvenance';
 
 /**
@@ -111,6 +111,13 @@ export interface DocumentActions {
    * provenance, as with `rebuildAllConnectorRoutes`.
    */
   autoLayoutShapes: (ids: string[], options?: AutoLayoutOptions) => void;
+  /**
+   * Lay the selected non-connector shapes out around a root (DSK-298): the
+   * root stays where it is and each level of the tree sits on a ring. The
+   * root is `options.root` when given, else the most-connected shape. Then
+   * reroute connectors. Caller wraps in history, as with `autoLayoutShapes`.
+   */
+  radialLayoutShapes: (ids: string[], options?: RadialLayoutOptions) => void;
 }
 
 /**
@@ -216,6 +223,34 @@ function recoverConnectorRouting(
  * const orderedShapes = useDocumentStore(state => state.getShapesInOrder());
  * ```
  */
+/**
+ * Move shapes to laid-out positions, then re-seat every connector against
+ * them: re-pick anchor sides, re-pull endpoints, then re-route. A waypoint-only
+ * recompute (the old behaviour) kept stale faces and endpoints, so a re-layout
+ * could not recover a connector whose sides had drifted (JP-321).
+ */
+function placeLaidOutShapes(
+  state: { shapes: Record<string, Shape> },
+  positions: Map<string, { x: number; y: number }>,
+): void {
+  for (const [id, pos] of positions) {
+    const shape = state.shapes[id];
+    if (shape) {
+      shape.x = pos.x;
+      shape.y = pos.y;
+    }
+  }
+  const connectors = Object.values(state.shapes).filter(
+    (shape): shape is ConnectorShape => shape.type === 'connector'
+  );
+  if (connectors.length === 0) return;
+  const obstacleIndex = new SpatialIndex();
+  obstacleIndex.rebuild(Object.values(state.shapes));
+  for (const connector of connectors) {
+    recoverConnectorRouting(connector, state.shapes, obstacleIndex);
+  }
+}
+
 export const useDocumentStore = create<DocumentState & DocumentActions>()(
   immer((set, get) => ({
     // State
@@ -748,28 +783,13 @@ export const useDocumentStore = create<DocumentState & DocumentActions>()(
     autoLayoutShapes: (ids: string[], options?: AutoLayoutOptions) => {
       const positions = computeAutoLayout(ids, get().shapes, options);
       if (positions.size === 0) return;
-      set((state) => {
-        for (const [id, pos] of positions) {
-          const shape = state.shapes[id];
-          if (shape) {
-            shape.x = pos.x;
-            shape.y = pos.y;
-          }
-        }
-        // Re-seat connectors against the new node positions: re-pick anchor
-        // sides, re-pull endpoints, then re-route. A waypoint-only recompute
-        // (the old behavior) kept stale faces/endpoints, so a re-layout could
-        // not recover a connector whose sides had drifted (JP-321).
-        const connectors = Object.values(state.shapes).filter(
-          (shape): shape is ConnectorShape => shape.type === 'connector'
-        );
-        if (connectors.length === 0) return;
-        const obstacleIndex = new SpatialIndex();
-        obstacleIndex.rebuild(Object.values(state.shapes));
-        for (const connector of connectors) {
-          recoverConnectorRouting(connector, state.shapes, obstacleIndex);
-        }
-      });
+      set((state) => placeLaidOutShapes(state, positions));
+    },
+
+    radialLayoutShapes: (ids: string[], options?: RadialLayoutOptions) => {
+      const positions = computeRadialLayout(ids, get().shapes, options);
+      if (positions.size === 0) return;
+      set((state) => placeLaidOutShapes(state, positions));
     },
   }))
 );
