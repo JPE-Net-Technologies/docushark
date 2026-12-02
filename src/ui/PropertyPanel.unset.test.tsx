@@ -161,19 +161,14 @@ describe('selects and checkboxes, while the shape has none of its own', () => {
     expect(screen.getByRole('button', { name: 'Partition Type: Dimension (internal)' })).toBeTruthy();
   });
 
-  it.each([
-    ['simple', false],
-    ['callBehavior', true],
-    ['callOperation', false],
-  ])('an action of type %s shows the rake as drawn: %s', (actionType, rake) => {
-    show(make('activity-action', { customProperties: { actionType } }));
-    expect(checkbox('Show Rake Symbol').checked).toBe(rake);
+  it('a call behaviour shows the rake it is drawn with', () => {
+    show(make('activity-action', { customProperties: { actionType: 'callBehavior' } }));
+    expect(checkbox('Show Rake Symbol').checked).toBe(true);
   });
 
-  it('an action with no type is a simple action, without the rake', () => {
+  it('an action with no type is a simple action', () => {
     show(make('activity-action'));
     expect(screen.getByRole('button', { name: 'Action Type: Simple Action' })).toBeTruthy();
-    expect(checkbox('Show Rake Symbol').checked).toBe(false);
   });
 
   it('a value of its own is shown as it is', () => {

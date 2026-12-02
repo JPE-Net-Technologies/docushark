@@ -482,6 +482,9 @@ function LibraryShapeProperties({
   const labelColor = shape.labelColor || handler?.unsetLabelColor?.(shape) || shape.stroke || '#000000';
   const shown = (prop: PropertyDefinition, value: unknown) =>
     prop.key === 'labelColor' ? labelColor : value ?? propertyDefault(prop, shape);
+  // A property that applies only to some shapes of the type (an action's
+  // behaviour name, to a call behaviour) is offered only on those.
+  const applies = (prop: PropertyDefinition) => !prop.condition || prop.condition(shape);
 
   const handleUpdate = useCallback((key: string, value: unknown) => {
     selectedShapes.forEach((s) => {
@@ -524,7 +527,7 @@ function LibraryShapeProperties({
       {/* Appearance Section */}
       {groupedProperties.has('appearance') && (
         <PropertySection id="appearance" title={SECTION_LABELS.appearance} defaultExpanded>
-          {groupedProperties.get('appearance')!.map((prop) => (
+          {groupedProperties.get('appearance')!.filter(applies).map((prop) => (
             <ProfileProp key={prop.key} name={prop.key}>
               <MetadataPropertyEditor
                 definition={prop}
@@ -822,7 +825,7 @@ function LibraryShapeProperties({
       {/* Dimensions Section */}
       {groupedProperties.has('dimensions') && (
         <PropertySection id="dimensions" title={SECTION_LABELS.dimensions} defaultExpanded={false}>
-          {groupedProperties.get('dimensions')!.map((prop) => (
+          {groupedProperties.get('dimensions')!.filter(applies).map((prop) => (
             <MetadataPropertyEditor
               key={prop.key}
               definition={prop}
@@ -836,7 +839,7 @@ function LibraryShapeProperties({
       {/* Custom Section - reads/writes to shape.customProperties */}
       {groupedProperties.has('custom') && (
         <PropertySection id="custom" title={SECTION_LABELS.custom} defaultExpanded>
-          {groupedProperties.get('custom')!.map((prop) => (
+          {groupedProperties.get('custom')!.filter(applies).map((prop) => (
             <ProfileProp key={prop.key} name={prop.key}>
               <MetadataPropertyEditor
                 definition={prop}

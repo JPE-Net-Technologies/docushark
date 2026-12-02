@@ -131,11 +131,19 @@ export interface ActionProperties {
   postcondition?: string;     // UML postcondition constraint
 }
 
+/** An action's type: simple unless set. */
+function actionTypeOf(shape: Shape): ActionType {
+  return ((shape as LibraryShape).customProperties as ActionProperties | undefined)?.actionType || 'simple';
+}
+
 /** Whether an action shows the rake while its Show Rake is unset: a call behaviour does. */
 function rakeByDefault(shape: Shape): boolean {
-  const props = (shape as LibraryShape).customProperties as ActionProperties | undefined;
-  return props?.actionType === 'callBehavior';
+  return actionTypeOf(shape) === 'callBehavior';
 }
+
+/** The Properties panel offers a field only for the action type it applies to. */
+const forCallBehavior = (shape: Shape) => actionTypeOf(shape) === 'callBehavior';
+const forCallOperation = (shape: Shape) => actionTypeOf(shape) === 'callOperation';
 
 /**
  * Fork/Join custom properties interface.
@@ -299,6 +307,7 @@ const actionProperties: PropertyDefinition[] = [
     section: 'custom',
     placeholder: 'BehaviorName',
     helpText: 'Name of behavior to invoke (for Call Behavior)',
+    condition: forCallBehavior,
   },
   {
     key: 'customProperties.operationName',
@@ -307,6 +316,7 @@ const actionProperties: PropertyDefinition[] = [
     section: 'custom',
     placeholder: 'operationName()',
     helpText: 'Operation signature (for Call Operation)',
+    condition: forCallOperation,
   },
   {
     key: 'customProperties.showRake',
@@ -315,6 +325,7 @@ const actionProperties: PropertyDefinition[] = [
     section: 'custom',
     default: rakeByDefault,
     helpText: 'Show rake (trident) symbol for Call Behavior',
+    condition: forCallBehavior,
   },
   {
     key: 'customProperties.precondition',
