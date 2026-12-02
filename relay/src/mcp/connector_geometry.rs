@@ -222,7 +222,7 @@ fn ends(page: &Map<String, Value>, connector: &Value, exact_only: bool) -> Optio
 
 /// The orthogonal route the editor draws for `connector` (id `id`) between
 /// `start` and `end` (`calculateConnectorWaypoints`): around every other shape
-/// on `page`, the shapes it joins only lightly padded.
+/// on `page` but one an end sits on, the shapes it joins only lightly padded.
 fn route(page: &Map<String, Value>, id: &str, connector: &Value, start: Pos, end: Pos) -> Vec<Pos> {
     let from = str_field(connector, "startShapeId");
     let to = str_field(connector, "endShapeId");
@@ -231,6 +231,7 @@ fn route(page: &Map<String, Value>, id: &str, connector: &Value, start: Pos, end
         .iter()
         .filter(|(sid, _)| sid.as_str() != id && !joined(sid))
         .filter_map(|(_, shape)| bounds(page, shape, 0))
+        .filter(|b| !route::is_backdrop(b, start, end))
         .map(|b| b.expand(OBSTACLE_PADDING))
         .collect();
     let connected: Vec<Rect> = [from, to]

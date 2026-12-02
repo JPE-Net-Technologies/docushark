@@ -144,7 +144,7 @@ export function calculateOrthogonalPath(
           .reduce((box, joined) => box.union(joined), Box.fromPoints(startPoint, endPoint))
           .expand(MIN_STUB_LENGTH + OBSTACLE_PADDING)
       : undefined;
-    obstacles = getObstacles(shapes, excludeIds, obstacleIndex, corridor);
+    obstacles = getObstacles(shapes, excludeIds, obstacleIndex, corridor, [startPoint, endPoint]);
   }
 
   // Generate multiple candidate paths and pick the shortest valid one
@@ -552,7 +552,8 @@ function getObstacles(
   shapes: Record<string, Shape>,
   excludeIds: Set<string>,
   obstacleIndex?: SpatialIndex,
-  corridor?: Box
+  corridor?: Box,
+  ends: Vec2[] = []
 ): Box[] {
   const obstacles: Box[] = [];
 
@@ -570,6 +571,12 @@ function getObstacles(
 
     const handler = shapeRegistry.getHandler(shape.type);
     const bounds = handler.getBounds(shape);
+    // A shape that holds an end is what that end sits on (a swimlane, a
+    // backdrop), not something in the way: the route starts or ends inside
+    // it. As an obstacle it held the A*'s start and failed every simple
+    // route, so the route fell back to the nudge and ran through the shapes
+    // on it. Mirrored by `route::is_backdrop` in relay/src/mcp/route.rs.
+    if (ends.some((p) => p.x > bounds.minX && p.x < bounds.maxX && p.y > bounds.minY && p.y < bounds.maxY)) continue;
 
     // Expand bounds by padding
     obstacles.push(
