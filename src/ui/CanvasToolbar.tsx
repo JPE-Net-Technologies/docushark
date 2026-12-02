@@ -39,6 +39,7 @@ import { ToolbarGroup } from './ToolbarGroup';
 import './CanvasToolbar.css';
 import { focusCanvas } from './layout/focusRegions';
 import { tip } from './TooltipLayer';
+import { rebuildLabel, useStaleConnectorCount } from './useStaleConnectorCount';
 
 /**
  * After a pointer click on one of the toolbar's buttons, give keyboard focus
@@ -103,6 +104,7 @@ interface CanvasToolbarProps {
 }
 
 export function CanvasToolbar({ onRebuildConnectors, getImportContext }: CanvasToolbarProps) {
+  const staleConnectors = useStaleConnectorCount();
   const activeTool = useSessionStore((state) => state.activeTool);
   const setActiveTool = useSessionStore((state) => state.setActiveTool);
   // JP-370: on a view-only doc the canvas is pan-only — hide the editing tools
@@ -198,10 +200,11 @@ export function CanvasToolbar({ onRebuildConnectors, getImportContext }: CanvasT
             <button
               className="toolbar-rebuild-btn"
               onClick={onRebuildConnectors}
-              {...tip('Rebuild all connector routes')}
-              aria-label="Rebuild all connector routes"
+              {...tip(rebuildLabel(staleConnectors))}
+              aria-label={rebuildLabel(staleConnectors)}
             >
               <RefreshCw size={ICON.size} strokeWidth={ICON.strokeWidth} />
+              {staleConnectors > 0 && <span className="toolbar-rebuild-badge" aria-hidden="true" />}
             </button>
           )}
         </ToolbarGroup>
