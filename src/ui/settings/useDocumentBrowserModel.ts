@@ -12,6 +12,7 @@
  */
 
 import { useState, useCallback, useMemo, useEffect } from 'react';
+import { transferErrorCode, transferErrorText, type TransferErrorCode } from '../../services/transferErrors';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
 import {
@@ -141,24 +142,13 @@ export function compareRecords(a: DocumentRecord, b: DocumentRecord, sort: Docum
 }
 
 /**
- * Map raw transfer error messages (often surfaced verbatim from the relay
- * REST layer) onto something a non-engineer can act on. Falls back to the
- * raw message when nothing matches so we never swallow a useful detail.
+ * What to tell the user about a failed transfer: the text for its cause
+ * (`code`, DSK-33), or its own message when nothing classified it, so a useful
+ * detail is never swallowed. The cause comes from the relay's status and error
+ * code, not from words in the message, which the relay is free to reword.
  */
-export function friendlyTransferError(raw: string | undefined): string {
-  if (!raw) return 'Unknown error';
-  const lower = raw.toLowerCase();
-  if (lower.includes('401') || lower.includes('unauthorized') || lower.includes('token'))
-    return 'Relay session expired — please sign in again.';
-  if (lower.includes('403') || lower.includes('forbidden') || lower.includes('not owner'))
-    return 'Only the document owner can do that.';
-  if (lower.includes('413') || lower.includes('too large') || lower.includes('payload'))
-    return 'Document is too large for the relay.';
-  if (lower.includes('409') || lower.includes('version conflict'))
-    return 'The relay copy was changed since you opened it. Please reload and try again.';
-  if (lower.includes('network') || lower.includes('fetch') || lower.includes('timed out'))
-    return "Couldn't reach the relay. Check your connection and try again.";
-  return raw;
+export function friendlyTransferError(raw: string | undefined, code?: TransferErrorCode): string {
+  return transferErrorText(raw, code);
 }
 
 /**
@@ -844,10 +834,10 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
           useTransferStore.getState().begin(copy.id, 'to-relay');
           const copyResult = await service.transferToRelay(copy.id, { onProgress });
           if (!copyResult.success) {
-            useTransferStore.getState().fail(friendlyTransferError(copyResult.error));
+            useTransferStore.getState().fail(friendlyTransferError(copyResult.error, copyResult.code));
             useNotificationStore
               .getState()
-              .error(`Move to Relay failed: ${friendlyTransferError(copyResult.error)}`);
+              .error(`Move to Relay failed: ${friendlyTransferError(copyResult.error, copyResult.code)}`);
             return;
           }
           useDocumentRegistry.getState().removeDocument(copy.id);
@@ -863,11 +853,11 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       }
 
       if (!result.success) {
-        useTransferStore.getState().fail(friendlyTransferError(result.error));
+        useTransferStore.getState().fail(friendlyTransferError(result.error, result.code));
         const { useNotificationStore } = await import('../../store/notificationStore');
         useNotificationStore
           .getState()
-          .error(`Move to Relay failed: ${friendlyTransferError(result.error)}`);
+          .error(`Move to Relay failed: ${friendlyTransferError(result.error, result.code)}`);
         return;
       }
       useDocumentRegistry.getState().removeDocument(docId);
@@ -934,7 +924,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         const { useNotificationStore } = await import('../../store/notificationStore');
         useNotificationStore
           .getState()
-          .error(`Move to Personal failed: ${friendlyTransferError(message)}`);
+          .error(`Move to Personal failed: ${friendlyTransferError(message, transferErrorCode(error))}`);
         return;
       }
 
@@ -943,11 +933,11 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         onProgress: (phase) => useTransferStore.getState().setPhase(phase),
       });
       if (!result.success) {
-        useTransferStore.getState().fail(friendlyTransferError(result.error));
+        useTransferStore.getState().fail(friendlyTransferError(result.error, result.code));
         const { useNotificationStore } = await import('../../store/notificationStore');
         useNotificationStore
           .getState()
-          .error(`Move to Personal failed: ${friendlyTransferError(result.error)}`);
+          .error(`Move to Personal failed: ${friendlyTransferError(result.error, result.code)}`);
         return;
       }
       // The doc is now personal; a workspace collection can't hold it (JP-366).

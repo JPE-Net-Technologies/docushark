@@ -105,16 +105,17 @@ describe('isSharedWithMe', () => {
 });
 
 describe('friendlyTransferError', () => {
-  it('maps known status families to actionable copy', () => {
-    expect(friendlyTransferError('HTTP 401 unauthorized')).toMatch(/sign in again/i);
-    expect(friendlyTransferError('403 forbidden')).toMatch(/owner/i);
-    expect(friendlyTransferError('413 payload too large')).toMatch(/too large/i);
-    expect(friendlyTransferError('409 version conflict')).toMatch(/changed since/i);
-    expect(friendlyTransferError('network fetch failed')).toMatch(/connection/i);
+  it("maps a transfer's cause to actionable copy (DSK-33)", () => {
+    expect(friendlyTransferError('any wording', 'unauthorized')).toMatch(/sign in again/i);
+    expect(friendlyTransferError('any wording', 'forbidden')).toMatch(/owner/i);
+    expect(friendlyTransferError('any wording', 'too_large')).toMatch(/too large/i);
+    expect(friendlyTransferError('any wording', 'version_conflict')).toMatch(/changed since/i);
+    expect(friendlyTransferError('any wording', 'network')).toMatch(/connection/i);
   });
 
-  it('falls back to the raw message and handles undefined', () => {
-    expect(friendlyTransferError('weird relay glitch 555')).toBe('weird relay glitch 555');
+  it('shows the message itself when no cause is known, without guessing from its words', () => {
+    expect(friendlyTransferError('HTTP 401 unauthorized')).toBe('HTTP 401 unauthorized');
+    expect(friendlyTransferError('weird relay glitch 555', 'unknown')).toBe('weird relay glitch 555');
     expect(friendlyTransferError(undefined)).toBe('Unknown error');
   });
 });

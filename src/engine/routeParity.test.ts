@@ -50,9 +50,11 @@ interface CoreCase {
   waypoints: Array<[number, number]>;
 }
 
-/** Where an edge anchor sits on a rectangle. */
+/** Where an anchor sits on a rectangle: an edge's middle, or its centre. */
 function anchorPoint(r: Rect, side: AnchorPosition): Vec2 {
   switch (side) {
+    case 'center':
+      return new Vec2(r.x, r.y);
     case 'right':
       return new Vec2(r.x + r.w / 2, r.y);
     case 'left':

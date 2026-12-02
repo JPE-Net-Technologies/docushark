@@ -20,7 +20,7 @@
 //!
 //! Both the live path ([`super::DocHandle::replace_prose_block`]) and the cold
 //! JSON path ([`replace_block_in_html`]) funnel through
-//! [`replace_block_in_fragment`], so they can't diverge: the cold path applies
+//! [`replace_block_in_fragment_with_ids`], so they can't diverge: the cold path applies
 //! the exact same fragment surgery on a throwaway `Doc` and re-serializes via
 //! [`super::prose_html`].
 
@@ -103,20 +103,10 @@ pub(super) const TEXT_LEAVES: &[&str] = &["paragraph", "heading", "codeBlock"];
 /// It is injected by the MCP tool layer and `None` everywhere else, so this
 /// crate stays RNG-free (JP-338 determinism; the fixture corpus drives these
 /// ops directly).
-pub fn replace_block_in_fragment(
-    frag: &XmlFragmentRef,
-    txn: &mut TransactionMut,
-    target: TargetSpec<'_>,
-    until: Option<TargetSpec<'_>>,
-    new_html: &str,
-    mint: Option<&mut dyn FnMut() -> String>,
-) -> Result<(), String> {
-    replace_block_in_fragment_with_ids(frag, txn, target, until, new_html, mint).map(|_| ())
-}
-
-/// [`replace_block_in_fragment`], also returning the durable id each written
-/// top-level block carries ([`written_block_ids`]): inherited, kept or filled.
-/// The MCP tool layer maps the write's `fixes` onto them (DSK-67).
+///
+/// Returns the durable id each written top-level block carries
+/// ([`written_block_ids`]): inherited, kept or filled. The MCP tool layer maps
+/// the write's `fixes` onto them (DSK-67).
 pub fn replace_block_in_fragment_with_ids(
     frag: &XmlFragmentRef,
     txn: &mut TransactionMut,
@@ -235,20 +225,10 @@ pub enum InsertSide {
 /// kind, so "insert after this bullet" makes a new bullet — not a bare paragraph
 /// dropped into the list. Resolution happens before any mutation, so an `Err`
 /// leaves the fragment untouched.
-pub fn insert_block_in_fragment(
-    frag: &XmlFragmentRef,
-    txn: &mut TransactionMut,
-    target: TargetSpec<'_>,
-    side: InsertSide,
-    new_html: &str,
-    mint: Option<&mut dyn FnMut() -> String>,
-) -> Result<(), String> {
-    insert_block_in_fragment_with_ids(frag, txn, target, side, new_html, mint).map(|_| ())
-}
-
-/// [`insert_block_in_fragment`], also returning the durable id each inserted
-/// block carries ([`written_block_ids`]; for content wrapped into a list item,
-/// the content's), for the MCP tool layer's `fixes` (DSK-67).
+///
+/// Returns the durable id each inserted block carries ([`written_block_ids`];
+/// for content wrapped into a list item, the content's), for the MCP tool
+/// layer's `fixes` (DSK-67).
 pub fn insert_block_in_fragment_with_ids(
     frag: &XmlFragmentRef,
     txn: &mut TransactionMut,
@@ -797,7 +777,7 @@ fn collect_all_text<T: ReadTxn>(el: &XmlElementRef, txn: &T, depth: usize, out: 
     }
 }
 
-/// Apply [`replace_block_in_fragment`] to a page's HTML without a live `Doc`:
+/// Apply [`replace_block_in_fragment_with_ids`] to a page's HTML without a live `Doc`:
 /// build a throwaway fragment from `current_html`, run the same surgery, and
 /// re-serialize. Used by the MCP cold path (a non-resident document edits its
 /// JSON `richTextPages[*].content`).
@@ -833,7 +813,7 @@ pub fn replace_block_in_html_with_ids(
     Ok((prose_html::fragment_to_html(&frag, &txn), ids))
 }
 
-/// [`insert_block_in_fragment`] on a page's HTML without a live `Doc` — the MCP
+/// [`insert_block_in_fragment_with_ids`] on a page's HTML without a live `Doc` — the MCP
 /// cold path (a non-resident document edits its JSON `richTextPages[*].content`),
 /// the structural-insert analog of [`replace_block_in_html`].
 pub fn insert_block_in_html(
@@ -1080,7 +1060,7 @@ mod tests {
         }
         {
             let mut txn = doc.transact_mut();
-            insert_block_in_fragment(
+            insert_block_in_fragment_with_ids(
                 &frag,
                 &mut txn,
                 TargetSpec::text("Make some bullets"),
@@ -1147,7 +1127,7 @@ mod tests {
         }
         {
             let mut txn = doc.transact_mut();
-            insert_block_in_fragment(
+            insert_block_in_fragment_with_ids(
                 &frag,
                 &mut txn,
                 TargetSpec::text("Make some bullets"),
@@ -1620,7 +1600,7 @@ mod tests {
             }
             let deep_p = cur.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
             deep_p.push_back(&mut txn, XmlTextPrelim::new("bottom"));
-            replace_block_in_fragment(&frag, &mut txn, TargetSpec::text("top"), None, "<p>TOP</p>", None).unwrap();
+            replace_block_in_fragment_with_ids(&frag, &mut txn, TargetSpec::text("top"), None, "<p>TOP</p>", None).unwrap();
         }
         let txn = doc.transact();
         let out = prose_html::fragment_to_html(&frag, &txn);

@@ -205,6 +205,52 @@
   flex-direction: column;
 }
 
+/* An edge handle's strip is centred on its panel's edge, half outside it. The
+   content scrolls, so it clips, and that outer half was cut off: 12px of a
+   24px target. Here the strip lies wholly inside the panel, with its line and
+   notch on the edge. */
+.flyout-panel-content .edge-handle--left {
+  left: 0;
+  justify-content: flex-start;
+}
+
+.flyout-panel-content .edge-handle--right {
+  right: 0;
+  justify-content: flex-end;
+}
+
+.flyout-panel-content .edge-handle--left::before {
+  left: 0;
+  transform: none;
+}
+
+.flyout-panel-content .edge-handle--right::before {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+.flyout-panel-content .edge-handle--top {
+  top: 0;
+  align-items: flex-start;
+}
+
+.flyout-panel-content .edge-handle--bottom {
+  bottom: 0;
+  align-items: flex-end;
+}
+
+.flyout-panel-content .edge-handle--top::before {
+  top: 0;
+  transform: none;
+}
+
+.flyout-panel-content .edge-handle--bottom::before {
+  top: auto;
+  bottom: 0;
+  transform: none;
+}
+
 /* Neutralize PropertyPanel's own width constraints when it's living inside a
  * FlyoutPanel — the wrapper owns the width. */
 .flyout-panel .property-panel {

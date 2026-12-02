@@ -109,6 +109,40 @@ describe('calculateConnectorWaypoints — spatial-index obstacle query', () => {
     expect(indexedFull).toEqual(nearOnly);
   });
 
+  it('sees the shapes beside a joined shape that a route goes round', () => {
+    // From the left side of one shape to the left side of another: the route
+    // leaves leftwards, goes round its own shape and crosses to the far shape's
+    // left. A corridor of the two endpoints alone left out the shapes beside
+    // the joined ones (here 'below', under the start shape's level), so the
+    // indexed route ran through one that a full scan avoids.
+    const shapes = [
+      rect({ id: 's0', x: -286, y: -233, width: 67, height: 61 }),
+      rect({ id: 's1', x: 25, y: -252, width: 127, height: 45 }),
+      rect({ id: 's2', x: 406, y: 156, width: 78, height: 53 }),
+      rect({ id: 'below', x: 181, y: 165, width: 64, height: 49 }),
+      rect({ id: 'from', x: -318, y: 92, width: 129, height: 71 }),
+      rect({ id: 's5', x: 235, y: 45, width: 139, height: 65 }),
+      rect({ id: 'to', x: 436, y: 65, width: 111, height: 43 }),
+      orthoConnector({
+        x: -382.5, y: 92, x2: 380.5, y2: 65,
+        startShapeId: 'from', endShapeId: 'to', startAnchor: 'left', endAnchor: 'left',
+      }),
+    ];
+    const record = toRecord(shapes);
+    const connector = record['conn'] as ConnectorShape;
+
+    const scanned = calculateConnectorWaypoints(connector, record);
+    const indexed = calculateConnectorWaypoints(connector, record, indexOf(shapes));
+
+    expect(indexed).toEqual(scanned);
+    expect(scanned).toEqual([
+      { x: -402.5, y: 92 },
+      { x: -402.5, y: -4.5 },
+      { x: 360.5, y: -4.5 },
+      { x: 360.5, y: 65 },
+    ]);
+  });
+
   it('produces identical waypoints with and without the index (clear path)', () => {
     const shapes = [
       rect({ id: 'far', x: 200, y: 2000, width: 80, height: 80 }),
