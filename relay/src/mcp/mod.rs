@@ -11,6 +11,7 @@
 pub mod adapter;
 pub mod citations;
 pub mod config;
+pub mod connector_geometry;
 pub mod fields;
 pub mod icons;
 pub mod layout;

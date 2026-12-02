@@ -91,7 +91,7 @@ All tools are namespaced `docushark_*`.
 | `list_documents` | List documents in the workspace (`id`, `name`, `modifiedAt`, `source`, and page counts). `pageCount` is the **canvas + prose total**; `canvasPageCount` and `prosePageCount` give the breakdown (a document has a diagram canvas and a separate prose body). |
 | `get_document` | Document metadata + canvas `pages` summary + `prosePages` summary + `fields` (the document's <code v-pre>{{name}}</code> values). The map of what exists. |
 | `get_page` | The shapes on one canvas page, as DSL objects in z-order; coordinates are shape centres, rounded to 2 decimals. Optional filters combine: `ids`, `kinds`, `text` (case-insensitive substring) and `region` (`{minX, minY, maxX, maxY}`; connectors attached to a selected shape come along). `fields` projects each shape to the listed keys (`id` is always kept), and `summary: true` returns the matching count by kind and bounding box instead of the shapes. Read a large page summary-first. |
-| `get_shape` | One shape on a page, by id, as a DSL object (the read-one companion to `get_page`). |
+| `get_shape` | One shape on a page, by id, as a DSL object (the read-one companion to `get_page`). A connector reads whole: its start `x`, `y`, its `waypoints` and its end `x2`, `y2`, placed on the shapes it joins as the editor draws it. If a joined shape has moved since an orthogonal route was stored, the read gives the route the editor draws now. |
 | `get_prose` | All prose pages (or one, with `pageId`): `id`, `name`, `order`, HTML `content`, and `revision` (for the whole-page writers' `expectedRevision`). |
 | `get_outline` | A prose page's heading outline: ordered `{ index, level, title, id }` (`id` is the heading's durable block id), plus the page's `revision`. Name headings by `id` in the structural tools; an `index` shifts when a heading is added above it. |
 | `list_references` | The document's reference library as CSL-JSON in display order, plus the active `style`. |
@@ -136,9 +136,9 @@ All tools are namespaced `docushark_*`.
 | -- | -- |
 | `add_canvas_page` | Append a blank canvas page; returns `{ id }`. Target it with the returned id in `add_shape(s)`/`generate_diagram` to build a second diagram in the same document. |
 | `rename_canvas_page` | Rename a canvas page. |
-| `add_shape` | Add one shape (rectangle, ellipse, text, connector). Rectangles/ellipses may carry an icon: `iconId` (from `list_icons`), `iconDisplayMode` (`inside`/`badge`/`icon-only`), `iconSize`. |
-| `add_shapes` | Add many shapes in one all-or-nothing call. |
-| `connect` | Connect two existing shapes with a connector. |
+| `add_shape` | Add one shape (rectangle, ellipse, text, connector). Rectangles/ellipses may carry an icon: `iconId` (from `list_icons`), `iconDisplayMode` (`inside`/`badge`/`icon-only`), `iconSize`. A connector's ends are stored on the shapes it joins; with `routingMode: "orthogonal"` the relay routes it around the shapes in between and stores the route. |
+| `add_shapes` | Add many shapes in one all-or-nothing call. A connector may join, and route around, shapes added in the same call. |
+| `connect` | Connect two existing shapes with a connector, its ends on their anchors. `routing: "orthogonal"` routes it around the shapes in between and stores the route; `"straight"`, the default, draws a line between the anchors. |
 | `update_shape` | Patch an existing shape (`x`, `y`, `w`, `h`, `text`, `style`, and icon fields `iconId`/`iconDisplayMode`/`iconSize` — an empty `iconId` clears it). |
 | `generate_diagram` | Build a whole diagram from a `nodes` + `edges` graph; the relay auto-positions (`layered` with crossing minimization, or `grid`) and wires connectors to typed anchors with orthogonal obstacle-avoiding routing (`routing: "straight"` opts out). Writes the live Y.Doc on a resident doc (a connected editor sees the shapes immediately) — like the other shape tools. Pass `key` to make a retry safe: shape ids become `<key>:<node id>` (connectors `<key>:<from>-><to>`), so a repeated call is refused with `ERR_DIAGRAM_EXISTS` and nothing is written. Without a key, a repeat draws a second copy. |
 | `add_file` | Embed a file (blob) in the document — a PDF, image, spreadsheet, or dataset — and sync the document's blob references. Companion to `list_files`/`get_file`. |
@@ -361,6 +361,14 @@ are `ERR_ACCESS_DENIED`, `ERR_VIEW_FORBIDDEN`, `ERR_EDIT_FORBIDDEN` and
   (`routing: "straight"` opts out), so the document looks right before any
   editor opens it. The same input always reproduces the same geometry. The
   editor re-routes connectors with the same algorithm when shapes move.
+  `connect` with `routing: "orthogonal"`, and a connector added with
+  `routingMode: "orthogonal"`, are routed the same way around every other shape
+  on the page; `relay/tests/route-fixtures/orthogonal.json` holds the relay and
+  the editor to the same routes. The relay measures a library shape by its box,
+  and leaves an end at a shape's own anchor (a class attribute's, say) where it
+  was stored; the editor places both exactly when it opens the page. Moving a
+  shape through MCP doesn't re-store its connectors' routes, but reads give the
+  route the editor draws.
   Connectors route around nodes, not around each other — heavily parallel
   edges can still overlap. Node caps: 500 nodes / 1000 edges per call.
 - **Tool results.** Every result is returned twice: as `structuredContent` and as a

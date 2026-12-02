@@ -30,6 +30,7 @@ use crate::server::S3Backend;
 use crate::sync::{DocHandle, DocRegistry};
 
 use super::DocDeletedSink;
+use super::connector_geometry;
 use super::adapter::{
     apply_dsl_patch, dsl_fixes, dsl_patch_fixes, dsl_to_shape_json, round2, shape_json_to_dsl,
     DslPatch, DslShape, FixAction, ShapeFix,
@@ -1001,7 +1002,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_connect",
             hints: ToolHints::WRITE,
             description:
-                "Convenience over add_shape for connectors: creates a connector between two existing shapes on the same page. Anchors default to 'center'. Returns the new connector id.",
+                "Convenience over add_shape for connectors: creates a connector between two existing shapes on the same page. Anchors default to 'center'. With routing \"orthogonal\" the relay routes it around the shapes in between and stores the route, so a read returns it. Returns the new connector id.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1011,7 +1012,8 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                     "toId": {"type": "string", "description": "Id of the shape the connector ends at."},
                     "fromAnchor": {"type": "string", "enum": ["center","top","right","bottom","left"], "description": "Side of the start shape to attach to. \"center\" (the default) aims at the shape's centre and stops at its edge."},
                     "toAnchor": {"type": "string", "enum": ["center","top","right","bottom","left"], "description": "Side of the end shape to attach to. \"center\" (the default) aims at the shape's centre and stops at its edge."},
-                    "label": {"type": "string", "description": "Optional text shown on the connector. Keep it short: a label longer than the connector overlaps the shapes it joins."}
+                    "label": {"type": "string", "description": "Optional text shown on the connector. Keep it short: a label longer than the connector overlaps the shapes it joins."},
+                    "routing": {"type": "string", "enum": ["straight", "orthogonal"], "description": "Connector routing. \"straight\" (the default) draws a line between the two anchors; \"orthogonal\" routes right-angle paths around intervening shapes and stores its waypoints."}
                 },
                 "required": ["docId", "pageId", "fromId", "toId"],
                 "additionalProperties": false
@@ -1343,6 +1345,7 @@ fn dsl_shape_schema_inline() -> Value {
             "endShapeId": {"type": "string", "description": "Connector-only. Id of the shape the connector ends at."},
             "startAnchor": {"type": "string", "enum": ["center","top","right","bottom","left"], "description": "Connector-only. Side of the start shape to attach to. \"center\" aims at the shape's centre and stops at its edge."},
             "endAnchor": {"type": "string", "enum": ["center","top","right","bottom","left"], "description": "Connector-only. Side of the end shape to attach to. \"center\" aims at the shape's centre and stops at its edge."},
+            "routingMode": {"type": "string", "enum": ["straight","orthogonal"], "description": "Connector-only. \"straight\" (the default) draws a line between the two anchors; \"orthogonal\" routes right-angle paths around the shapes in between, and the relay stores the route."},
             "startArrowStyle": {
                 "type": "string",
                 "enum": ["none","triangle","open","diamond"],
@@ -1795,10 +1798,56 @@ struct Region {
 /// without it.
 const DSL_FIELDS: &[&str] = &[
     "id", "kind", "x", "y", "w", "h", "text", "style", "iconId", "iconDisplayMode", "iconSize",
-    "startShapeId", "endShapeId", "startAnchor", "endAnchor", "routingMode", "waypoints",
+    "x2", "y2", "startShapeId", "endShapeId", "startAnchor", "endAnchor", "routingMode", "waypoints",
     "labelPosition", "fileName", "mimeType", "fileSize", "fileCategory", "blobRef", "label",
     "_unmapped",
 ];
+
+fn is_connector_json(shape: &Value) -> bool {
+    shape.get("type").and_then(Value::as_str) == Some("connector")
+}
+
+/// A stored shape's DSL read, with a connector's geometry as the editor draws
+/// it on its page (`page`): its ends at the anchors of the shapes it joins, and
+/// a fresh orthogonal route when an end has moved since its route was stored
+/// (DSK-15). Other shapes read as stored.
+fn shape_to_dsl_on_page(page: &serde_json::Map<String, Value>, shape: &Value) -> Value {
+    let mut dsl = shape_to_dsl_or_generic(shape);
+    if !is_connector_json(shape) {
+        return dsl;
+    }
+    let id = shape.get("id").and_then(Value::as_str).unwrap_or_default();
+    if let Some(seat) = connector_geometry::seat_for_read(page, id, shape) {
+        dsl["x"] = json!(round2(seat.start.x));
+        dsl["y"] = json!(round2(seat.start.y));
+        dsl["x2"] = json!(round2(seat.end.x));
+        dsl["y2"] = json!(round2(seat.end.y));
+        if let Some(points) = seat.waypoints {
+            let points: Vec<Value> =
+                points.iter().map(|p| json!({"x": round2(p.x), "y": round2(p.y)})).collect();
+            dsl["waypoints"] = Value::Array(points);
+        }
+    }
+    dsl
+}
+
+/// The shapes on a stored page, to seat connectors against (DSK-15).
+fn json_page_shapes(doc: &Value, page_id: &str) -> serde_json::Map<String, Value> {
+    doc.get("pages")
+        .and_then(|p| p.get(page_id))
+        .and_then(|pg| pg.get("shapes"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Seat the connectors among `items` on their page before they are written
+/// (DSK-15). `page` is read only when there is a connector to seat.
+fn seat_connectors(items: &mut [(String, Value)], page: impl FnOnce() -> serde_json::Map<String, Value>) {
+    if connector_geometry::has_connector(items) {
+        connector_geometry::seat_batch(page(), items);
+    }
+}
 
 /// A DSL shape's bounds as `(minX, minY, maxX, maxY)`: its centre plus or
 /// minus half its size, or just the centre when it has no size.
@@ -1944,7 +1993,7 @@ fn read_page_shapes(ctx: &ToolContext, parsed: &GetPageArgs) -> Result<(Vec<Valu
         )
         .iter()
         .filter_map(|id| shapes_map.get(id))
-        .map(shape_to_dsl_or_generic)
+        .map(|shape| shape_to_dsl_on_page(&shapes_map, shape))
         .collect();
         return Ok((shapes, DocSource::Relay));
     }
@@ -1961,12 +2010,12 @@ fn read_page_shapes(ctx: &ToolContext, parsed: &GetPageArgs) -> Result<(Vec<Valu
         .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
         .unwrap_or_default();
 
-    let shapes_obj = page.get("shapes").cloned().unwrap_or_else(|| json!({}));
+    let shapes_obj = page.get("shapes").and_then(Value::as_object).cloned().unwrap_or_default();
 
     let shapes: Vec<Value> = order
         .iter()
         .filter_map(|id| shapes_obj.get(id))
-        .map(shape_to_dsl_or_generic)
+        .map(|shape| shape_to_dsl_on_page(&shapes_obj, shape))
         .collect();
     Ok((shapes, source))
 }
@@ -2511,24 +2560,33 @@ fn get_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     // path) on any page — reads `shapes:<pageId>` — else the JSON snapshot.
     if let Some(handle) = resident_handle(ctx, &parsed.doc_id) {
         if let Some(shape) = handle.get_shape_json(&parsed.page_id, &parsed.id) {
+            let dsl = if is_connector_json(&shape) {
+                shape_to_dsl_on_page(&handle.shapes_json(&parsed.page_id), &shape)
+            } else {
+                shape_to_dsl_or_generic(&shape)
+            };
             return Ok(ToolOutcome {
-                result: json!({"shape": shape_to_dsl_or_generic(&shape), "source": DocSource::Relay.wire()}),
+                result: json!({"shape": dsl, "source": DocSource::Relay.wire()}),
                 changed_doc_id: None,
                 change_detail: None,
             });
         }
     }
     let (doc, source) = fetch_doc(ctx, &parsed.doc_id)?;
-    let shape = doc
+    let page_shapes = doc
         .get("pages")
         .and_then(|p| p.get(&parsed.page_id))
         .and_then(|pg| pg.get("shapes"))
-        .and_then(|s| s.get(&parsed.id))
-        .ok_or_else(|| {
-            format!("ERR_SHAPE_NOT_FOUND: Shape '{}' not found on page '{}'", parsed.id, parsed.page_id)
-        })?;
+        .and_then(Value::as_object);
+    let shape = page_shapes.and_then(|s| s.get(&parsed.id)).ok_or_else(|| {
+        format!("ERR_SHAPE_NOT_FOUND: Shape '{}' not found on page '{}'", parsed.id, parsed.page_id)
+    })?;
+    let dsl = match page_shapes {
+        Some(page) if is_connector_json(shape) => shape_to_dsl_on_page(page, shape),
+        _ => shape_to_dsl_or_generic(shape),
+    };
     Ok(ToolOutcome {
-        result: json!({"shape": shape_to_dsl_or_generic(shape), "source": source.wire()}),
+        result: json!({"shape": dsl, "source": source.wire()}),
         changed_doc_id: None,
         change_detail: None,
     })
@@ -5850,13 +5908,18 @@ fn add_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         &parsed.page_id,
         |handle, page_id| {
             let id = shape_id_or_gen(&parsed.shape);
-            let shape = build_shape_json(&parsed.shape, &id);
-            let framed = handle.insert_shapes(page_id, &[(id.clone(), shape)])?;
+            let mut items = [(id.clone(), build_shape_json(&parsed.shape, &id))];
+            seat_connectors(&mut items, || handle.shapes_json(page_id));
+            let framed = handle.insert_shapes(page_id, &items)?;
             Ok((framed, json!({"id": id, "warning": Value::Null})))
         },
         |doc| {
             let warning = lock_warning(doc);
-            let id = append_shape_in_place(doc, &parsed.page_id, &parsed.shape)?;
+            let id = shape_id_or_gen(&parsed.shape);
+            let mut items = [(id.clone(), build_shape_json(&parsed.shape, &id))];
+            seat_connectors(&mut items, || json_page_shapes(doc, &parsed.page_id));
+            let [(_, shape)] = items;
+            append_shape_json_in_place(doc, &parsed.page_id, &id, shape)?;
             stamp_modified(doc, &parsed.page_id);
             Ok(json!({"id": id, "warning": warning}))
         },
@@ -6105,25 +6168,20 @@ fn add_shapes(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         &parsed.page_id,
         |handle, page_id| {
             // One transaction, single broadcast (atomic, unlike the JSON loop).
-            let items: Vec<(String, Value)> = parsed
-                .shapes
-                .iter()
-                .map(|s| {
-                    let id = shape_id_or_gen(s);
-                    let shape = build_shape_json(s, &id);
-                    (id, shape)
-                })
-                .collect();
+            let mut items = build_shape_batch(&parsed.shapes);
+            seat_connectors(&mut items, || handle.shapes_json(page_id));
             let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
             let framed = handle.insert_shapes(page_id, &items)?;
             Ok((framed, json!({"ids": ids, "warning": Value::Null})))
         },
         |doc| {
             let warning = lock_warning(doc);
-            let mut ids = Vec::with_capacity(parsed.shapes.len());
-            for (idx, shape) in parsed.shapes.iter().enumerate() {
-                match append_shape_in_place(doc, &parsed.page_id, shape) {
-                    Ok(id) => ids.push(id),
+            let mut items = build_shape_batch(&parsed.shapes);
+            seat_connectors(&mut items, || json_page_shapes(doc, &parsed.page_id));
+            let mut ids = Vec::with_capacity(items.len());
+            for (idx, (id, shape)) in items.into_iter().enumerate() {
+                match append_shape_json_in_place(doc, &parsed.page_id, &id, shape) {
+                    Ok(()) => ids.push(id),
                     Err(e) => return Err(at_shape(idx, e)),
                 }
             }
@@ -6137,6 +6195,18 @@ fn add_shapes(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         }
     }
     Ok(outcome)
+}
+
+/// Build every shape of a batch with its id, ready to seat and write.
+fn build_shape_batch(shapes: &[DslShape]) -> Vec<(String, Value)> {
+    shapes
+        .iter()
+        .map(|s| {
+            let id = shape_id_or_gen(s);
+            let shape = build_shape_json(s, &id);
+            (id, shape)
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -6154,6 +6224,8 @@ struct ConnectArgs {
     #[serde(rename = "toAnchor")]
     to_anchor: Option<String>,
     label: Option<String>,
+    /// "straight" (the default) or "orthogonal" (DSK-15).
+    routing: Option<String>,
 }
 
 fn connect(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
@@ -6161,6 +6233,14 @@ fn connect(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         serde_json::from_value(args.clone()).map_err(invalid_args)?;
 
     reject_if_local(ctx, &parsed.doc_id)?;
+    let orthogonal = match parsed.routing.as_deref() {
+        Some("straight") | None => false,
+        Some("orthogonal") => true,
+        Some(other) => {
+            return Err(format!("ERR_INVALID_ARGS: Unknown routing '{}'; expected 'straight' or 'orthogonal'", other))
+        }
+    };
+    let routing = if orthogonal { "orthogonal" } else { "straight" };
 
     let dsl = DslShape {
         kind: super::adapter::DslKind::Connector,
@@ -6180,7 +6260,8 @@ fn connect(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         end_anchor: parsed.to_anchor.clone(),
         start_arrow_style: None,
         end_arrow_style: None,
-        routing_mode: None,
+        // Straight stays unset, as connectors were stored before routing (JP-245).
+        routing_mode: orthogonal.then(|| "orthogonal".to_string()),
         waypoints: None,
         label_position: None,
         x2: None,
@@ -6207,9 +6288,10 @@ fn connect(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
                 ));
             }
             let id = shape_id_or_gen(&dsl);
-            let shape = build_shape_json(&dsl, &id);
-            let framed = handle.insert_shapes(page_id, &[(id.clone(), shape)])?;
-            Ok((framed, json!({"id": id, "warning": Value::Null})))
+            let mut items = [(id.clone(), build_shape_json(&dsl, &id))];
+            seat_connectors(&mut items, || handle.shapes_json(page_id));
+            let framed = handle.insert_shapes(page_id, &items)?;
+            Ok((framed, json!({"id": id, "routing": routing, "warning": Value::Null})))
         },
         |doc| {
             // Validate the endpoints actually exist on the page before we mutate.
@@ -6232,9 +6314,13 @@ fn connect(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
             }
 
             let warning = lock_warning(doc);
-            let id = append_shape_in_place(doc, &parsed.page_id, &dsl)?;
+            let id = shape_id_or_gen(&dsl);
+            let mut items = [(id.clone(), build_shape_json(&dsl, &id))];
+            seat_connectors(&mut items, || json_page_shapes(doc, &parsed.page_id));
+            let [(_, shape)] = items;
+            append_shape_json_in_place(doc, &parsed.page_id, &id, shape)?;
             stamp_modified(doc, &parsed.page_id);
-            Ok(json!({"id": id, "warning": warning}))
+            Ok(json!({"id": id, "routing": routing, "warning": warning}))
         },
     )
 }
@@ -9667,12 +9753,8 @@ mod tests {
             let s = &shapes[shape_id.as_str().unwrap()];
             let (cx, cy) = (s["x"].as_f64().unwrap(), s["y"].as_f64().unwrap());
             let (w, h) = (s["width"].as_f64().unwrap(), s["height"].as_f64().unwrap());
-            let rect = crate::mcp::route::Rect {
-                min_x: cx - w / 2.0,
-                min_y: cy - h / 2.0,
-                max_x: cx + w / 2.0,
-                max_y: cy + h / 2.0,
-            };
+            let stroke = s["strokeWidth"].as_f64().unwrap();
+            let rect = crate::mcp::route::routing_box(crate::mcp::layout::Pos { x: cx, y: cy }, w, h, stroke);
             for i in 1..path.len() {
                 assert!(
                     !crate::mcp::route::segment_crosses_box(
@@ -12082,5 +12164,244 @@ mod tests {
                 );
             }
         }
+    }
+
+    // ---- DSK-15: connectors seated and routed as the editor draws them ----
+
+    fn stored_page_shapes(f: &Fixture) -> serde_json::Map<String, Value> {
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc1".to_string()).unwrap();
+        let doc = f.relay.get_document(&ws, &doc_id).unwrap();
+        doc["pages"]["p1"]["shapes"].as_object().unwrap().clone()
+    }
+
+    fn route_fixture() -> Value {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/route-fixtures/orthogonal.json");
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn fixture_shapes(case: &Value) -> Vec<Value> {
+        case["rects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .map(|(i, r)| json!({"kind": "rectangle", "id": format!("r{i}"), "x": r["x"], "y": r["y"], "w": r["w"], "h": r["h"]}))
+            .collect()
+    }
+
+    fn fixture_connect_args(case: &Value) -> Value {
+        json!({
+            "docId": "doc1", "pageId": "p1",
+            "fromId": format!("r{}", case["from"]), "toId": format!("r{}", case["to"]),
+            "fromAnchor": case["fromAnchor"], "toAnchor": case["toAnchor"], "routing": "orthogonal"
+        })
+    }
+
+    fn points(v: &Value) -> Vec<(f64, f64)> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|p| match p {
+                Value::Array(xy) => (xy[0].as_f64().unwrap(), xy[1].as_f64().unwrap()),
+                _ => (p["x"].as_f64().unwrap(), p["y"].as_f64().unwrap()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn connect_orthogonal_stores_the_editors_route_for_every_fixture_case() {
+        let fixture = route_fixture();
+        assert_eq!(
+            fixture["strokeWidth"].as_f64(),
+            Some(crate::mcp::adapter::DEFAULT_STROKE_WIDTH),
+            "the fixture's shapes carry the outline a new rectangle gets"
+        );
+        let cases = fixture["cases"].as_array().unwrap();
+        assert!(cases.len() >= 30);
+        for case in cases {
+            let dir = TempDir::new().unwrap();
+            let f = seed(&dir.path().to_path_buf());
+            dispatch(&f.ctx(true), "docushark_add_shapes", &json!({"docId": "doc1", "pageId": "p1", "shapes": fixture_shapes(case)}))
+                .unwrap();
+            let out = dispatch(&f.ctx(true), "docushark_connect", &fixture_connect_args(case)).unwrap();
+            assert_eq!(out.result["routing"], "orthogonal");
+            let stored = &stored_page_shapes(&f)[out.result["id"].as_str().unwrap()];
+            assert_eq!(stored["routingMode"], "orthogonal", "{}", case["name"]);
+            assert_eq!(points(&stored["waypoints"]), points(&case["waypoints"]), "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn connect_on_a_live_doc_routes_as_the_editor_does_and_reads_back_whole() {
+        let fixture = route_fixture();
+        let case = &fixture["cases"][0];
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let handle = f.make_resident("doc1");
+        dispatch(&f.ctx(true), "docushark_add_shapes", &json!({"docId": "doc1", "pageId": "p1", "shapes": fixture_shapes(case)}))
+            .unwrap();
+        let out = dispatch(&f.ctx(true), "docushark_connect", &fixture_connect_args(case)).unwrap();
+        let id = out.result["id"].as_str().unwrap();
+        let stored = handle.get_shape_json("p1", id).unwrap();
+        assert_eq!(points(&stored["waypoints"]), points(&case["waypoints"]), "stored in the live doc: {}", case["name"]);
+        let read = dispatch(&f.ctx(true), "docushark_get_shape", &json!({"docId": "doc1", "pageId": "p1", "id": id})).unwrap();
+        let shape = &read.result["shape"];
+        assert_eq!(read.result["source"], "relay");
+        let rounded: Vec<(f64, f64)> = points(&case["waypoints"]).into_iter().map(|(x, y)| (round2(x), round2(y))).collect();
+        assert_eq!(points(&shape["waypoints"]), rounded, "{}", case["name"]);
+        assert!(shape["x2"].is_number() && shape["y2"].is_number(), "a read gives the end point: {shape}");
+    }
+
+    #[test]
+    fn connect_straight_stores_the_ends_on_the_shapes_it_joins() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        dispatch(&f.ctx(true), "docushark_add_shapes", &json!({"docId": "doc1", "pageId": "p1", "shapes": [
+            {"kind": "rectangle", "id": "a", "x": 100, "y": 40, "w": 100, "h": 60},
+            {"kind": "rectangle", "id": "b", "x": 400, "y": 40, "w": 100, "h": 60}]}))
+        .unwrap();
+        let centre = dispatch(&f.ctx(true), "docushark_connect", &json!({"docId": "doc1", "pageId": "p1", "fromId": "a", "toId": "b"}))
+            .unwrap();
+        assert_eq!(centre.result["routing"], "straight");
+        let sides = dispatch(&f.ctx(true), "docushark_connect", &json!({"docId": "doc1", "pageId": "p1",
+            "fromId": "a", "toId": "b", "fromAnchor": "right", "toAnchor": "left"}))
+        .unwrap();
+        let shapes = stored_page_shapes(&f);
+        let ends = |id: &Value| {
+            let s = &shapes[id.as_str().unwrap()];
+            (s["x"].as_f64().unwrap(), s["y"].as_f64().unwrap(), s["x2"].as_f64().unwrap(), s["y2"].as_f64().unwrap())
+        };
+        assert_eq!(ends(&centre.result["id"]), (100.0, 40.0, 400.0, 40.0), "centre anchors sit at the centres");
+        assert_eq!(ends(&sides.result["id"]), (150.0, 40.0, 350.0, 40.0));
+        let straight = &shapes[sides.result["id"].as_str().unwrap()];
+        assert!(straight.get("routingMode").is_none() && straight.get("waypoints").is_none(), "{straight}");
+
+        let bad = dispatch(&f.ctx(true), "docushark_connect", &json!({"docId": "doc1", "pageId": "p1",
+            "fromId": "a", "toId": "b", "routing": "curvy"}))
+        .unwrap_err();
+        assert!(bad.contains("Unknown routing 'curvy'"), "{bad}");
+    }
+
+    #[test]
+    fn add_shapes_routes_a_connector_around_shapes_written_with_it() {
+        for resident in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let f = seed(&dir.path().to_path_buf());
+            let handle = resident.then(|| f.make_resident("doc1"));
+            let stored = |id: &str| -> Value {
+                match &handle {
+                    Some(h) => h.get_shape_json("p1", id).unwrap(),
+                    None => stored_page_shapes(&f)[id].clone(),
+                }
+            };
+            dispatch(&f.ctx(true), "docushark_add_shapes", &json!({"docId": "doc1", "pageId": "p1", "shapes": [
+                {"kind": "rectangle", "id": "a", "x": 0, "y": 0, "w": 100, "h": 60},
+                {"kind": "rectangle", "id": "m", "x": 200, "y": 0, "w": 100, "h": 60},
+                {"kind": "rectangle", "id": "b", "x": 400, "y": 0, "w": 100, "h": 60},
+                {"kind": "connector", "id": "c", "startShapeId": "a", "endShapeId": "b",
+                 "startAnchor": "right", "endAnchor": "left", "routingMode": "orthogonal"}]}))
+            .unwrap();
+            let read = dispatch(&f.ctx(true), "docushark_get_page", &json!({"docId": "doc1", "pageId": "p1", "ids": ["c"]})).unwrap();
+            let c = &read.result["shapes"][0];
+            assert_eq!((c["x"].as_f64(), c["y"].as_f64(), c["x2"].as_f64(), c["y2"].as_f64()),
+                (Some(50.0), Some(0.0), Some(350.0), Some(0.0)), "resident {resident}: {c}");
+            let mut path = vec![(50.0, 0.0)];
+            path.extend(points(&c["waypoints"]));
+            path.push((350.0, 0.0));
+            assert!(path.len() > 2, "resident {resident}: the straight line runs through m, so the route bends");
+            let m = crate::mcp::route::routing_box(crate::mcp::layout::Pos { x: 200.0, y: 0.0 }, 100.0, 60.0, 2.0);
+            for w in path.windows(2) {
+                assert!(
+                    !crate::mcp::route::segment_crosses_box(w[0].0, w[0].1, w[1].0, w[1].1, &m),
+                    "resident {resident}: {w:?} crosses m"
+                );
+            }
+
+            // One connector through add_shape gets the same route.
+            dispatch(&f.ctx(true), "docushark_add_shape", &json!({"docId": "doc1", "pageId": "p1", "shape":
+                {"kind": "connector", "id": "c2", "startShapeId": "a", "endShapeId": "b",
+                 "startAnchor": "right", "endAnchor": "left", "routingMode": "orthogonal"}}))
+            .unwrap();
+            let both = dispatch(&f.ctx(true), "docushark_get_page", &json!({"docId": "doc1", "pageId": "p1", "ids": ["c", "c2"]})).unwrap();
+            assert_eq!(both.result["shapes"][0]["waypoints"], both.result["shapes"][1]["waypoints"], "resident {resident}");
+            // Stored, not only read: a read would re-seat a connector whose ends are off.
+            for id in ["c", "c2"] {
+                let s = stored(id);
+                assert_eq!((s["x"].as_f64(), s["x2"].as_f64()), (Some(50.0), Some(350.0)), "resident {resident}: {id} {s}");
+                assert_eq!(points(&s["waypoints"]), points(&c["waypoints"]), "resident {resident}: {id}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_places_an_older_connectors_ends_on_its_shapes() {
+        for resident in [false, true] {
+            an_older_connector_reads_on_its_shapes(resident);
+        }
+    }
+
+    fn an_older_connector_reads_on_its_shapes(resident: bool) {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc1".to_string()).unwrap();
+        let mut doc = f.relay.get_document(&ws, &doc_id).unwrap();
+        // As `connect` stored connectors before DSK-15: at 0,0, with no end point.
+        doc["pages"]["p1"]["shapes"] = json!({
+            "a": {"id": "a", "type": "rectangle", "x": 100, "y": 40, "width": 100, "height": 60, "rotation": 0, "strokeWidth": 2},
+            "b": {"id": "b", "type": "rectangle", "x": 400, "y": 40, "width": 100, "height": 60, "rotation": 0, "strokeWidth": 2},
+            "old": {"id": "old", "type": "connector", "x": 0, "y": 0, "startShapeId": "a", "endShapeId": "b",
+                    "startAnchor": "right", "endAnchor": "left"}
+        });
+        doc["pages"]["p1"]["shapeOrder"] = json!(["a", "b", "old"]);
+        f.relay.save_document(&ws, doc).unwrap();
+        if resident {
+            f.make_resident("doc1");
+        }
+
+        let page = dispatch(&f.ctx(true), "docushark_get_page", &json!({"docId": "doc1", "pageId": "p1", "kinds": ["connector"]})).unwrap();
+        let shape = dispatch(&f.ctx(true), "docushark_get_shape", &json!({"docId": "doc1", "pageId": "p1", "id": "old"})).unwrap();
+        assert_eq!(shape.result["source"], if resident { "relay" } else { page.result["source"].as_str().unwrap() });
+        for c in [&page.result["shapes"][0], &shape.result["shape"]] {
+            assert_eq!((c["x"].as_f64(), c["y"].as_f64(), c["x2"].as_f64(), c["y2"].as_f64()),
+                (Some(150.0), Some(40.0), Some(350.0), Some(40.0)), "resident {resident}: {c}");
+        }
+        assert_eq!(stored_page_shapes(&f)["old"]["x"], 0, "a read changes nothing stored");
+    }
+
+    #[test]
+    fn a_read_reroutes_an_orthogonal_connector_whose_shape_moved() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let row = json!([
+            {"kind": "rectangle", "id": "a", "x": 0, "y": 0, "w": 100, "h": 60},
+            {"kind": "rectangle", "id": "m", "x": 200, "y": 0, "w": 100, "h": 60},
+            {"kind": "rectangle", "id": "b", "x": 400, "y": 0, "w": 100, "h": 60}]);
+        dispatch(&f.ctx(true), "docushark_add_shapes", &json!({"docId": "doc1", "pageId": "p1", "shapes": row})).unwrap();
+        let out = dispatch(&f.ctx(true), "docushark_connect", &json!({"docId": "doc1", "pageId": "p1",
+            "fromId": "a", "toId": "b", "fromAnchor": "right", "toAnchor": "left", "routing": "orthogonal"}))
+        .unwrap();
+        let id = out.result["id"].as_str().unwrap().to_string();
+        let before = stored_page_shapes(&f)[&id]["waypoints"].clone();
+        dispatch(&f.ctx(true), "docushark_update_shape", &json!({"docId": "doc1", "pageId": "p1", "id": "b", "patch": {"y": 300}}))
+            .unwrap();
+
+        let read = dispatch(&f.ctx(true), "docushark_get_shape", &json!({"docId": "doc1", "pageId": "p1", "id": id})).unwrap();
+        let c = &read.result["shape"];
+        assert_eq!((c["x2"].as_f64(), c["y2"].as_f64()), (Some(350.0), Some(300.0)), "{c}");
+
+        // The route a fresh connect draws with b already moved.
+        let dir2 = TempDir::new().unwrap();
+        let g = seed(&dir2.path().to_path_buf());
+        let mut moved = row.clone();
+        moved[2]["y"] = json!(300);
+        dispatch(&g.ctx(true), "docushark_add_shapes", &json!({"docId": "doc1", "pageId": "p1", "shapes": moved})).unwrap();
+        let fresh = dispatch(&g.ctx(true), "docushark_connect", &json!({"docId": "doc1", "pageId": "p1",
+            "fromId": "a", "toId": "b", "fromAnchor": "right", "toAnchor": "left", "routing": "orthogonal"}))
+        .unwrap();
+        let expected = &stored_page_shapes(&g)[fresh.result["id"].as_str().unwrap()]["waypoints"];
+        assert_ne!(points(expected), points(&before), "the move changes the route");
+        assert_eq!(points(&c["waypoints"]), points(expected));
     }
 }

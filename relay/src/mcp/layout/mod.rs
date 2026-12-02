@@ -130,7 +130,12 @@ pub fn node_box(center: Pos, node: &NodeSpec) -> route::Rect {
 pub fn layout(node_ids: &[String], edges: &[(String, String)], mode: LayoutMode) -> Vec<(String, Pos)> {
     let specs: Vec<NodeSpec> = node_ids
         .iter()
-        .map(|id| NodeSpec { id: id.clone(), w: NODE_W, h: NODE_H, stroke_width: 2.0 })
+        .map(|id| NodeSpec {
+            id: id.clone(),
+            w: NODE_W,
+            h: NODE_H,
+            stroke_width: crate::mcp::adapter::DEFAULT_STROKE_WIDTH,
+        })
         .collect();
     layout_diagram(&specs, edges, mode).nodes
 }
@@ -392,6 +397,7 @@ fn grid(nodes: &[NodeSpec]) -> Vec<Pos> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[test]
     fn a_nodes_routing_box_includes_half_its_outline() {
@@ -399,8 +405,6 @@ mod tests {
         let b = node_box(Pos { x: 0.0, y: 0.0 }, &node);
         assert_eq!((b.min_x, b.min_y, b.max_x, b.max_y), (-51.0, -31.0, 51.0, 31.0));
     }
-
-    use super::*;
 
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
@@ -411,7 +415,14 @@ mod tests {
     }
 
     fn specs(v: &[&str]) -> Vec<NodeSpec> {
-        v.iter().map(|s| NodeSpec { id: s.to_string(), w: NODE_W, h: NODE_H, stroke_width: 2.0 }).collect()
+        v.iter()
+            .map(|s| NodeSpec {
+                id: s.to_string(),
+                w: NODE_W,
+                h: NODE_H,
+                stroke_width: crate::mcp::adapter::DEFAULT_STROKE_WIDTH,
+            })
+            .collect()
     }
 
     #[test]
@@ -550,12 +561,7 @@ mod tests {
                 if endpoints.contains(&id.as_str()) {
                     continue;
                 }
-                let rect = route::Rect {
-                    min_x: pos.x - NODE_W / 2.0,
-                    min_y: pos.y - NODE_H / 2.0,
-                    max_x: pos.x + NODE_W / 2.0,
-                    max_y: pos.y + NODE_H / 2.0,
-                };
+                let rect = route::routing_box(*pos, NODE_W, NODE_H, crate::mcp::adapter::DEFAULT_STROKE_WIDTH);
                 for i in 1..path.len() {
                     assert!(
                         !route::segment_crosses_box(
