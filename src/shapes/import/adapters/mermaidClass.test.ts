@@ -109,6 +109,12 @@ describe('syntax', () => {
     expect([c.startUMLMarker, c.endUMLMarker, c.lineStyle]).toEqual([start, end, line]);
   });
 
+  it('a plain link to a class whose name starts with o is not an aggregation', async () => {
+    const d = await load('classDiagram\n  Customer -- orders');
+    expect(d.classes.map((c) => c.label).sort()).toEqual(['Customer', 'orders']);
+    expect([d.connectors[0]!.startUMLMarker, d.connectors[0]!.endUMLMarker]).toEqual(['none', 'none']);
+  });
+
   it('members by colon lines, visibility, statics, generics and name: Type attributes', async () => {
     const d = await load('classDiagram\n  class Shop\n  Shop : -List~Order~ orders\n  Shop : #count$\n  Shop : +open() bool\n  Shop : ~total: int\n  Shop : +make()$ Shop');
     expect(d.props('Shop').attributes).toEqual([m('orders', 'List<Order>', '-'), m('count', '', '#', true), m('total', 'int', '~')]);
