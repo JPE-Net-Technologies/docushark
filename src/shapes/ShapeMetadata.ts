@@ -74,7 +74,11 @@ export interface PropertyDefinition {
   /** Options for select type */
   options?: Array<{ value: string; label: string }>;
 
-  /** Default value for new shapes */
+  /**
+   * The value the shape is drawn with while it has none set, which the
+   * Properties panel shows in its place (`propertyDefault`). A function of the
+   * shape where that value depends on the shape's other properties.
+   */
   default?: unknown;
 
   /** Placeholder text for string inputs */
@@ -91,6 +95,12 @@ export interface PropertyDefinition {
 
   /** For type === 'color': allow the contrast-aware "Automatic" sentinel. */
   colorAllowAuto?: boolean;
+}
+
+/** The value `definition` has on `shape` while the shape has none set: its `default`. */
+export function propertyDefault(definition: PropertyDefinition, shape: Shape): unknown {
+  const value = definition.default;
+  return typeof value === 'function' ? (value as (shape: Shape) => unknown)(shape) : value;
 }
 
 /**

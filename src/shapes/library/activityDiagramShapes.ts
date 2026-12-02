@@ -14,7 +14,7 @@ import type { LibraryShapeDefinition, CustomRenderFunction, AnchorDefinition, Lo
 import { createStandardAnchors } from './ShapeLibraryTypes';
 import { createStandardProperties } from '../ShapeMetadata';
 import type { PropertyDefinition } from '../ShapeMetadata';
-import type { LibraryShape, Handle } from '../Shape';
+import type { LibraryShape, Handle, Shape } from '../Shape';
 import { Vec2 } from '../../math/Vec2';
 import { canvasFont } from '../../fonts/canvasFont';
 import { RecordedPath } from '../path/RecordedPath';
@@ -131,6 +131,12 @@ export interface ActionProperties {
   postcondition?: string;     // UML postcondition constraint
 }
 
+/** Whether an action shows the rake while its Show Rake is unset: a call behaviour does. */
+function rakeByDefault(shape: Shape): boolean {
+  const props = (shape as LibraryShape).customProperties as ActionProperties | undefined;
+  return props?.actionType === 'callBehavior';
+}
+
 /**
  * Fork/Join custom properties interface.
  */
@@ -186,7 +192,9 @@ const renderAction: CustomRenderFunction = (ctx, shape) => {
   const actionType = customProps?.actionType || 'simple';
   const behaviorName = customProps?.behaviorName || '';
   const operationName = customProps?.operationName || '';
-  const showRake = customProps?.showRake ?? (actionType === 'callBehavior');
+  // The rake marks a call behaviour: Show Rake draws it, and leaves it room,
+  // on a call behaviour only.
+  const showRake = actionType === 'callBehavior' && (customProps?.showRake ?? rakeByDefault(shape));
   const precondition = customProps?.precondition || '';
   const postcondition = customProps?.postcondition || '';
 
@@ -214,7 +222,7 @@ const renderAction: CustomRenderFunction = (ctx, shape) => {
   }
 
   // Draw rake symbol for call behavior actions
-  if (showRake && actionType === 'callBehavior') {
+  if (showRake) {
     const rakeSize = 14;
     drawRakeSymbol(ctx, hw - rakeSize - 5, hh - rakeSize - 3, rakeSize, stroke || '#000000');
   }
@@ -305,7 +313,7 @@ const actionProperties: PropertyDefinition[] = [
     label: 'Show Rake Symbol',
     type: 'boolean',
     section: 'custom',
-    default: true,
+    default: rakeByDefault,
     helpText: 'Show rake (trident) symbol for Call Behavior',
   },
   {

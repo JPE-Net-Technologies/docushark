@@ -310,11 +310,12 @@ const umlClassProperties: PropertyDefinition[] = [
   {
     // Top-level BaseShape field — see the matching note in erdShapes.ts. Must be
     // 'appearance' (top-level binding), not 'custom' (customProperties), or the
-    // Text Color control silently does nothing.
+    // Text Color control silently does nothing. Automatic, as in erdShapes.ts.
     key: 'labelColor',
     label: 'Text Color',
     type: 'color',
     section: 'appearance',
+    colorAllowAuto: true,
   },
 ];
 

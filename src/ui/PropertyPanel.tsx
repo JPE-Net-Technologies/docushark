@@ -56,6 +56,7 @@ import { ReorderableList } from './properties/ReorderableList';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 // GroupStyles types are used via the PatternPicker, ShadowEditor, LabelPositionPicker components
 import type { ShapeMetadata, PropertyDefinition, PropertySection as PropertySectionType } from '../shapes/ShapeMetadata';
+import { propertyDefault } from '../shapes/ShapeMetadata';
 import { replaceFileContents } from '../services/FileReplaceService';
 import { formatFileSize } from '../utils/byteSize';
 import { getFileTypeLucideIcon } from '../utils/fileTypeIcons';
@@ -332,7 +333,7 @@ function MetadataPropertyEditor({
       return (
         <CompactNumberInput
           label={definition.label}
-          value={(value as number) ?? (definition.default as number | undefined) ?? 0}
+          value={(value as number) ?? 0}
           onChange={(v) => onChange(v)}
           {...(definition.min !== undefined && { min: definition.min })}
           {...(definition.max !== undefined && { max: definition.max })}
@@ -377,7 +378,7 @@ function MetadataPropertyEditor({
       return (
         <CompactSliderInput
           label={definition.label}
-          value={(value as number) ?? (definition.default as number | undefined) ?? 0}
+          value={(value as number) ?? 0}
           onChange={(v) => onChange(v)}
           {...(definition.min !== undefined && { min: definition.min })}
           {...(definition.max !== undefined && { max: definition.max })}
@@ -473,6 +474,15 @@ function LibraryShapeProperties({
 }) {
   const groupedProperties = useMemo(() => groupBySection(metadata.properties), [metadata.properties]);
 
+  // A control shows what the shape is drawn with: its own value, or, while it
+  // has none, what it's drawn with instead. Text with no label colour of its
+  // own is Automatic on the shape's fill, else in the outline's colour; any
+  // other property takes its default. Not "none", black or blank.
+  const handler = shapeRegistry.hasHandler(shape.type) ? shapeRegistry.getHandler(shape.type) : undefined;
+  const labelColor = shape.labelColor || handler?.unsetLabelColor?.(shape) || shape.stroke || '#000000';
+  const shown = (prop: PropertyDefinition, value: unknown) =>
+    prop.key === 'labelColor' ? labelColor : value ?? propertyDefault(prop, shape);
+
   const handleUpdate = useCallback((key: string, value: unknown) => {
     selectedShapes.forEach((s) => {
       if (isLibraryShape(s)) {
@@ -518,7 +528,7 @@ function LibraryShapeProperties({
             <ProfileProp key={prop.key} name={prop.key}>
               <MetadataPropertyEditor
                 definition={prop}
-                value={getShapeProperty(shape, prop.key)}
+                value={shown(prop, getShapeProperty(shape, prop.key))}
                 onChange={(v) => handleUpdate(prop.key, v)}
               />
             </ProfileProp>
@@ -554,7 +564,7 @@ function LibraryShapeProperties({
           <ProfileProp name="labelColor">
             <CompactColorInput
               label="Color"
-              value={shape.labelColor || '#000000'}
+              value={labelColor}
               onChange={(color) => handleUpdate('labelColor', color)}
               showAuto
             />
@@ -816,7 +826,7 @@ function LibraryShapeProperties({
             <MetadataPropertyEditor
               key={prop.key}
               definition={prop}
-              value={getShapeProperty(shape, prop.key)}
+              value={shown(prop, getShapeProperty(shape, prop.key))}
               onChange={(v) => handleUpdate(prop.key, v)}
             />
           ))}
@@ -830,7 +840,7 @@ function LibraryShapeProperties({
             <ProfileProp key={prop.key} name={prop.key}>
               <MetadataPropertyEditor
                 definition={prop}
-                value={getCustomProperty(shape, prop.key)}
+                value={shown(prop, getCustomProperty(shape, prop.key))}
                 onChange={(v) => handleCustomUpdate(prop.key, v)}
               />
             </ProfileProp>

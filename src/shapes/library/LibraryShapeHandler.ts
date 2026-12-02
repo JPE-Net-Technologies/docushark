@@ -351,6 +351,14 @@ export function createShapeHandler<T extends Shape>(
       );
     },
 
+    unsetLabelColor(shape: T) {
+      // Text the definition draws on its fill takes the colour that reads on
+      // that fill (textColorOn), as an Automatic colour does. A standard label,
+      // and text drawn beside the shape (textColorBeside), take the outline's.
+      if (definition.customLabelRendering && definition.textOnFill) return AUTO_COLOR;
+      return shape.stroke || '#000000';
+    },
+
     getLabelEditTarget(shape: T) {
       if (definition.customLabelRendering) return null;
       // A shape that takes no label (an initial node, a fork bar) offers no
