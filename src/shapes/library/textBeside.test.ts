@@ -103,6 +103,22 @@ describe("text beside a shape reads against what's behind it (finding G)", () =>
     expect(colourOf(drawOn(DARK, shape), needle)).toBe(before);
   });
 
+  it.each([...BESIDE.map((b) => b.type), 'activity-swimlane'])(
+    "%s: with no text off its fill, doesn't look behind the shape",
+    (type) => {
+      // The look scans the shapes below and runs every frame (DSK-30), so only
+      // text drawn off the fill may ask for it.
+      let looks = 0;
+      const resolved = { ...make(type), labelColor: '#000000' };
+      markAutomaticLabel(resolved, () => {
+        looks++;
+        return '#ffffff';
+      });
+      draw(resolved);
+      expect(looks).toBe(0);
+    },
+  );
+
   it("the decision's own label still reads on its fill", () => {
     const ops = drawOn(DARK, make('activity-decision', { label: 'OK', fill: '#4a90d9', customProperties: { decisionInput: 'stock check' } }));
     expect(colourOf(ops, 'OK')).toBe('#000000');
