@@ -360,8 +360,16 @@ export function LayerPanel({ embedded = false, heading = false, onShowProperties
     if (!inView) rows[0]!.scrollIntoView?.({ block: 'nearest' });
   });
 
+  // A finger or a pen on a grip (DSK-294): the browser's own drag, which a long
+  // press can start on the row, must not run beside it.
+  const pointerDragRef = useRef(false);
+
   // Handle drag start for any layer item
   const handleDragStart = useCallback((e: React.DragEvent, id: string) => {
+    if (pointerDragRef.current) {
+      e.preventDefault();
+      return;
+    }
     movingRef.current = shapesToMove(shapes, shapeOrder, id, selectedIds);
     setDraggedId(id);
     e.dataTransfer.effectAllowed = 'move';
@@ -487,6 +495,7 @@ export function LayerPanel({ embedded = false, heading = false, onShowProperties
       // The document still hears the pointer.
     }
     const start = { x: e.clientX, y: e.clientY };
+    pointerDragRef.current = true;
     let started = false;
     let zone: DropZone | null = null;
     const onMove = (ev: PointerEvent) => {
@@ -517,7 +526,16 @@ export function LayerPanel({ embedded = false, heading = false, onShowProperties
     };
     const onEnd = (ev: PointerEvent) => {
       stop();
+      pointerDragRef.current = false;
       if (!started) return;
+      // A pen's release clicks the grip, like a mouse's; the row would take
+      // that click as a selection and drop the rest of the dragged selection.
+      const swallow = (click: MouseEvent) => {
+        click.stopPropagation();
+        click.preventDefault();
+      };
+      document.addEventListener('click', swallow, { capture: true, once: true });
+      setTimeout(() => document.removeEventListener('click', swallow, { capture: true }), 0);
       if (ev.type === 'pointerup' && zone) commitDrop(movingRef.current.length > 0 ? movingRef.current : [id], zone);
       setDraggedId(null);
       setDropZone(null);

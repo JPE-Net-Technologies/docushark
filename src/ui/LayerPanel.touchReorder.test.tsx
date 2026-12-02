@@ -102,4 +102,25 @@ describe('reordering Layers rows with a finger', () => {
     render(<LayerPanel embedded />);
     expect(row('g').querySelector('.row-grip')).not.toBeNull();
   });
+
+  it('keeps the browser’s own drag from starting on the row while a finger drags', () => {
+    render(<LayerPanel embedded />);
+    layOut();
+    fireEvent.pointerDown(grip('c'), { ...finger, clientX: 10, clientY: 15 });
+    // fireEvent returns false when the default was prevented.
+    expect(fireEvent.dragStart(row('c'))).toBe(false);
+    fireEvent.pointerUp(document, { ...finger, clientX: 10, clientY: 15 });
+  });
+
+  it('keeps the dragged selection when a pen’s release clicks the grip', () => {
+    act(() => useSessionStore.getState().select(['b', 'c']));
+    const pen = { ...finger, pointerType: 'pen' };
+    render(<LayerPanel embedded />);
+    layOut();
+    fireEvent.pointerDown(grip('c'), { ...pen, clientX: 10, clientY: 15 });
+    fireEvent.pointerMove(document, { ...pen, clientX: 10, clientY: 80 });
+    fireEvent.pointerUp(document, { ...pen, clientX: 10, clientY: 80 });
+    fireEvent.click(grip('c'));
+    expect([...useSessionStore.getState().selectedIds].sort()).toEqual(['b', 'c']);
+  });
 });
