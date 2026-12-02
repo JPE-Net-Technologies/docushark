@@ -11,12 +11,14 @@ import type { LibraryShapeDefinition } from './ShapeLibraryTypes';
 import { createStandardAnchors } from './ShapeLibraryTypes';
 import { createStandardProperties } from '../ShapeMetadata';
 import { RecordedPath } from '../path/RecordedPath';
+import { UML_BODY, UML_GLYPH } from './umlLook';
 
 /**
  * Actor (stick figure) shape.
  * Represents a user or external system interacting with the system.
  */
 export const actorShape: LibraryShapeDefinition = {
+  ...UML_GLYPH,
   type: 'actor',
   metadata: {
     type: 'actor',
@@ -80,6 +82,7 @@ export const actorShape: LibraryShapeDefinition = {
  * Represents a specific functionality or goal of the system.
  */
 export const useCaseShape: LibraryShapeDefinition = {
+  ...UML_BODY,
   type: 'use-case',
   metadata: {
     type: 'use-case',
@@ -121,6 +124,7 @@ export const useCaseShape: LibraryShapeDefinition = {
  * Has a title bar at the top for the system name.
  */
 export const systemBoundaryShape: LibraryShapeDefinition = {
+  ...UML_GLYPH,
   type: 'system-boundary',
   metadata: {
     type: 'system-boundary',
@@ -160,6 +164,7 @@ export const systemBoundaryShape: LibraryShapeDefinition = {
  * use the standard connector with a dashed line and "<<include>>" label.
  */
 export const includeRelationShape: LibraryShapeDefinition = {
+  ...UML_GLYPH,
   type: 'include-relation',
   metadata: {
     type: 'include-relation',
@@ -201,6 +206,7 @@ export const includeRelationShape: LibraryShapeDefinition = {
  * A small indicator for <<extend>> relationships.
  */
 export const extendRelationShape: LibraryShapeDefinition = {
+  ...UML_GLYPH,
   type: 'extend-relation',
   metadata: {
     type: 'extend-relation',
