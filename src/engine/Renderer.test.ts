@@ -9,6 +9,7 @@ import { device } from '../platform/device';
 import { refreshAdaptiveBudget } from '../platform/adaptiveBudget';
 import { Vec2 } from '../math/Vec2';
 import { automaticLabelBehind } from './ContrastResolver';
+import { AGENT_FADE_STEP_MS, AGENT_HIGHLIGHT_MS } from './agentHighlights';
 import type { ConnectorShape, Shape } from '../shapes/Shape';
 // Register the connector handler (self-registers on import) for the JP-353 test.
 import { connectorHandler } from '../shapes/Connector';
@@ -655,6 +656,148 @@ describe('Renderer', () => {
       // The label is still drawn (in the overlay pass) exactly once.
       const onlyCalls = ctx.fillText.mock.calls.filter((c) => c[0] === 'ONLY');
       expect(onlyCalls).toHaveLength(1);
+    });
+  });
+
+  describe('agent-change highlights (DSK-14)', () => {
+    const NOW = Date.parse('2026-12-03T12:00:00Z');
+
+    /** A context that takes any call; records the text drawn. */
+    function anyCallCanvas(): { canvas: HTMLCanvasElement; texts: string[] } {
+      const texts: string[] = [];
+      const state: Record<string | symbol, unknown> = { canvas: { width: 800, height: 600 }, globalAlpha: 1 };
+      const ctx = new Proxy(state, {
+        get: (target, prop) => {
+          if (prop in target) return target[prop];
+          if (prop === 'fillText') return (text: unknown) => void texts.push(String(text));
+          if (prop === 'measureText') return () => ({ width: 30, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 });
+          if (prop === 'then' || typeof prop === 'symbol') return undefined;
+          return () => undefined;
+        },
+        set: (target, prop, value) => {
+          target[prop] = value;
+          return true;
+        },
+      });
+      const canvas = {
+        width: 800,
+        height: 600,
+        getContext: vi.fn().mockReturnValue(ctx),
+        getBoundingClientRect: vi.fn().mockReturnValue({ left: 0, top: 0, width: 800, height: 600 }),
+      } as unknown as HTMLCanvasElement;
+      return { canvas, texts };
+    }
+
+    function rect(id: string, at?: number): Shape {
+      return {
+        id, type: 'rectangle', x: 0, y: 0, width: 100, height: 60, rotation: 0, opacity: 1,
+        locked: false, visible: true, fill: '#ffffff', stroke: '#000000', strokeWidth: 1, cornerRadius: 0,
+        ...(at === undefined ? {} : { provenance: { source: 'mcp', at } }),
+      } as Shape;
+    }
+
+    function setup(options?: RendererOptions) {
+      const { canvas, texts } = anyCallCanvas();
+      const camera = new Camera();
+      camera.setViewport(800, 600);
+      const renderer = createRenderer(canvas, camera, { showGrid: false, ...options });
+      const tags = () => texts.splice(0).filter((t) => t === 'Agent').length;
+      return { renderer, tags };
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      vi.setSystemTime(NOW);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("tags a shape an agent just changed, until it's seen or selected; not a person's", () => {
+      const { renderer, tags } = setup();
+      renderer.setShapes({ a: rect('a', NOW - 1000), mine: rect('mine') }, ['a', 'mine']);
+      renderer.renderNow();
+      expect(tags()).toBe(1);
+
+      renderer.setAgentSeen({ a: NOW - 1000 });
+      renderer.renderNow();
+      expect(tags()).toBe(0);
+
+      renderer.setAgentSeen({});
+      renderer.setSelection(new Set(['a']));
+      renderer.renderNow();
+      expect(tags()).toBe(0);
+
+      // A later change by the agent, after the one seen, shows again.
+      renderer.setSelection(new Set());
+      renderer.setAgentSeen({ a: NOW - 1000 });
+      renderer.setShapes({ a: rect('a', NOW) }, ['a']);
+      renderer.renderNow();
+      expect(tags()).toBe(1);
+    });
+
+    it("tags a diagram's worth of agent changes once, not every shape", () => {
+      const { renderer, tags } = setup();
+      const shapes = Object.fromEntries(
+        ['a', 'b', 'c', 'd', 'e'].map((id, i) => [id, { ...rect(id, NOW - 2000 + i), x: i * 150 }])
+      );
+      renderer.setShapes(shapes, Object.keys(shapes));
+      renderer.renderNow();
+      expect(tags()).toBe(1);
+    });
+
+    it('redraws an idle canvas as the highlight fades, and stops once it is gone', () => {
+      const { renderer, tags } = setup();
+      renderer.setShapes({ a: rect('a', NOW) }, ['a']);
+      renderer.renderNow();
+      expect(tags()).toBe(1);
+      const frames = () => vi.mocked(globalThis.requestAnimationFrame).mock.calls.length;
+
+      vi.advanceTimersByTime(AGENT_FADE_STEP_MS - 1);
+      expect(frames()).toBe(0);
+      vi.advanceTimersByTime(1);
+      expect(frames()).toBe(1);
+
+      // Every step until the window ends, one frame each; the last draws no highlight.
+      let drawn = 0;
+      for (let step = 1; step <= AGENT_HIGHLIGHT_MS / AGENT_FADE_STEP_MS; step++) {
+        flushRaf();
+        drawn += tags();
+        vi.advanceTimersByTime(AGENT_FADE_STEP_MS);
+      }
+      expect(drawn).toBe(AGENT_HIGHLIGHT_MS / AGENT_FADE_STEP_MS - 1);
+      flushRaf();
+      expect(vi.getTimerCount()).toBe(0);
+      const before = frames();
+      vi.advanceTimersByTime(60 * 60 * 1000);
+      expect(frames()).toBe(before);
+    });
+
+    it('keeps one fade timer however often it draws, not re-arming it every frame', () => {
+      const { renderer } = setup();
+      renderer.setShapes({ a: rect('a', NOW), b: rect('b', NOW - 1000) }, ['a', 'b']);
+      const arms = vi.spyOn(globalThis, 'setTimeout');
+      for (let i = 0; i < 10; i++) renderer.renderNow();
+      expect(vi.getTimerCount()).toBe(1);
+      expect(arms).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops its fade timer when destroyed', () => {
+      const { renderer } = setup();
+      renderer.setShapes({ a: rect('a', NOW) }, ['a']);
+      renderer.renderNow();
+      expect(vi.getTimerCount()).toBe(1);
+      renderer.destroy();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('draws none, and keeps no timer, when turned off', () => {
+      const { renderer, tags } = setup({ showAgentHighlights: false });
+      renderer.setShapes({ a: rect('a', NOW) }, ['a']);
+      renderer.renderNow();
+      expect(tags()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 

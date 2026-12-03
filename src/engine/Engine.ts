@@ -28,6 +28,9 @@ import { markHistory, pushHistory, rollbackHistory } from '../store/historyStore
 import { dispatchKey } from './CommandRegistry';
 import { useShapeLibraryStore } from '../store/shapeLibraryStore';
 import { useCustomShapeLibraryStore } from '../store/customShapeLibraryStore';
+import { useAgentSeenStore } from '../store/agentSeenStore';
+import { trackAgentSeen } from './trackAgentSeen';
+import { dropProvenance } from '../shapes/provenance';
 import { nanoid } from 'nanoid';
 
 // Import shape handlers to register them
@@ -65,7 +68,8 @@ export function requestPasteAt(at: { x: number; y: number }): void {
  * loose where it was, rather than stretch back to the original.
  */
 function retargetCopy(shape: Shape, newIds: Map<string, string>): Shape {
-  const copy = { ...shape, id: newIds.get(shape.id)! } as Shape;
+  // A person's copy, so not an agent's change (DSK-14).
+  const copy = dropProvenance({ ...shape, id: newIds.get(shape.id)! } as Shape);
   if (isGroup(copy)) {
     copy.childIds = copy.childIds.map((id) => newIds.get(id)).filter((id): id is string => id !== undefined);
   }
@@ -204,6 +208,8 @@ export class Engine {
   // Store unsubscribe functions
   private unsubscribeDocument: (() => void) | null = null;
   private unsubscribeSession: (() => void) | null = null;
+  private unsubscribeAgentSeen: (() => void) | null = null;
+  private stopTrackingAgentSeen: (() => void) | null = null;
 
   // Track previous shapes for incremental spatial index updates
   private previousShapes: Record<string, Shape> = {};
@@ -432,6 +438,8 @@ export class Engine {
     // Unsubscribe from stores
     this.unsubscribeDocument?.();
     this.unsubscribeSession?.();
+    this.unsubscribeAgentSeen?.();
+    this.stopTrackingAgentSeen?.();
 
     // Destroy components
     this.toolManager.destroy();
@@ -619,6 +627,14 @@ export class Engine {
       // Request render
       this.renderer.requestRender();
     });
+
+    // Agent-change highlights (DSK-14): selecting a shape marks its agent
+    // change seen, and a seen change isn't highlighted.
+    this.unsubscribeAgentSeen = useAgentSeenStore.subscribe((state) => {
+      this.renderer.setAgentSeen(state.seen);
+      this.renderer.requestRender();
+    });
+    this.stopTrackingAgentSeen = trackAgentSeen();
   }
 
   /**
@@ -630,6 +646,7 @@ export class Engine {
 
     this.renderer.setShapes(documentState.shapes, documentState.shapeOrder);
     this.renderer.setSelection(sessionState.selectedIds);
+    this.renderer.setAgentSeen(useAgentSeenStore.getState().seen);
     this.spatialIndex.rebuild(Object.values(documentState.shapes));
     this.renderer.setToolOverlayCallback(
       this.toolManager.getToolOverlayCallback()

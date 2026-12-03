@@ -216,6 +216,19 @@ describe('Page Store', () => {
         expect(['c1', 'c2']).not.toContain(childId);
       }
     });
+
+    it("gives the copy a person's shapes, not an agent's changes (DSK-14)", () => {
+      const pageId = usePageStore.getState().createPage('Original');
+      const stamped = { ...createTestRect({ id: 'rect1' }), provenance: { source: 'mcp', at: Date.now() } };
+      useDocumentStore.getState().addShape(stamped);
+
+      const copyId = usePageStore.getState().duplicatePage(pageId)!;
+
+      const copied = Object.values(usePageStore.getState().pages[copyId]!.shapes);
+      expect(copied).toHaveLength(1);
+      expect('provenance' in copied[0]!).toBe(false);
+      expect(useDocumentStore.getState().shapes['rect1']).toMatchObject({ provenance: stamped.provenance });
+    });
   });
 
   describe('reorderPages', () => {
