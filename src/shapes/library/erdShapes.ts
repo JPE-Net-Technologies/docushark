@@ -21,6 +21,18 @@ import { DIAMOND_LABEL_SPEC, LIBRARY_LABEL_SPEC } from '../label/specs';
 import { mergeLabelSpec } from '../label/LabelSpec';
 import { textColorOn } from '../label/textColor';
 import { UML_BODY } from './umlLook';
+import {
+  WEAK_ENTITY_GAP,
+  entityBodyHeight,
+  entityHeaderHeight,
+  entityMemberRows,
+  entityMemberText,
+  entityRowMiddleY,
+} from './erdEntityLayout';
+import type { ERDEntityCustomProps } from './erdEntityLayout';
+
+export type { ERDEntityMember, ERDEntityCustomProps } from './erdEntityLayout';
+export { entityMemberRows } from './erdEntityLayout';
 
 /**
  * Create ellipse anchors with 8 points on the ellipse edge.
@@ -44,52 +56,6 @@ function createEllipseAnchors(): AnchorDefinition[] {
 }
 
 /**
- * ERD entity member (attribute).
- */
-export interface ERDEntityMember {
-  name: string;
-  type: string;
-  isPrimaryKey: boolean;
-}
-
-/**
- * Custom properties for ERD entity shapes.
- * Includes entity data and table styling options.
- */
-export interface ERDEntityCustomProps {
-  /** Entity name displayed in the header */
-  entityTitle?: string;
-  /** List of entity attributes/members */
-  members?: ERDEntityMember[];
-  /** Whether to show row separator lines (default: true) */
-  rowSeparatorEnabled?: boolean;
-  /** Color for row separator lines */
-  rowSeparatorColor?: string;
-  /** Background color for rows */
-  rowBackgroundColor?: string;
-  /** Alternate background color for zebra-striping */
-  rowAlternateColor?: string;
-  /** Horizontal padding for attribute text (default: 8) */
-  attributePaddingHorizontal?: number;
-  /** Vertical padding between attributes (default: 2) */
-  attributePaddingVertical?: number;
-}
-
-/**
- * Helper to calculate a row's Y position for anchor placement.
- * Uses the same logic as renderERDEntity for consistency.
- */
-function calculateAttributeRowY(height: number, memberCount: number, rowIndex: number, gap: number = 0): number {
-  const headerHeight = Math.min(30, height * 0.35);
-  const hh = height / 2;
-  const bodyTop = -hh + headerHeight + 5;
-  const bodyHeight = height - headerHeight - 10 - gap;
-  const memberFontSize = memberCount > 0 ? Math.min(12, bodyHeight / memberCount * 0.8) : 12;
-  const lineHeight = memberFontSize * 1.4;
-  return bodyTop + (rowIndex + 0.5) * lineHeight;
-}
-
-/**
  * Create dynamic anchors for ERD entity shapes.
  * Includes standard anchors plus per-attribute row anchors on left and right sides.
  */
@@ -98,6 +64,7 @@ const createERDEntityAnchors: DynamicAnchorsFunction = (shape: LibraryShape, _wi
 
   const customProps = shape.customProperties as ERDEntityCustomProps | undefined;
   const members = customProps?.members || [];
+  const paddingV = customProps?.attributePaddingVertical ?? 2;
 
   if (members.length === 0) return anchors;
 
@@ -112,13 +79,13 @@ const createERDEntityAnchors: DynamicAnchorsFunction = (shape: LibraryShape, _wi
     anchors.push({
       position: `attr-${idx}-left`,
       x: (w) => -w / 2,
-      y: (_, h) => calculateAttributeRowY(h, count, idx, 0),
+      y: (_, h) => entityRowMiddleY(h, false, count, idx, paddingV),
     });
 
     anchors.push({
       position: `attr-${idx}-right`,
       x: (w) => w / 2,
-      y: (_, h) => calculateAttributeRowY(h, count, idx, 0),
+      y: (_, h) => entityRowMiddleY(h, false, count, idx, paddingV),
     });
   }
 
@@ -134,7 +101,7 @@ const createERDWeakEntityAnchors: DynamicAnchorsFunction = (shape: LibraryShape,
 
   const customProps = shape.customProperties as ERDEntityCustomProps | undefined;
   const members = customProps?.members || [];
-  const gap = 4; // Same gap as used in pathBuilder
+  const paddingV = customProps?.attributePaddingVertical ?? 2;
 
   if (members.length === 0) return anchors;
 
@@ -149,43 +116,18 @@ const createERDWeakEntityAnchors: DynamicAnchorsFunction = (shape: LibraryShape,
     anchors.push({
       position: `attr-${idx}-left`,
       x: (w) => -w / 2,
-      y: (_, h) => calculateAttributeRowY(h, count, idx, gap),
+      y: (_, h) => entityRowMiddleY(h, true, count, idx, paddingV),
     });
 
     anchors.push({
       position: `attr-${idx}-right`,
       x: (w) => w / 2,
-      y: (_, h) => calculateAttributeRowY(h, count, idx, gap),
+      y: (_, h) => entityRowMiddleY(h, true, count, idx, paddingV),
     });
   }
 
   return anchors;
 };
-
-/** The smallest member font before an entity leaves rows out. */
-const MIN_MEMBER_FONT = 6;
-
-/**
- * How an entity's members fit its body: the font, the row height, and how many
- * rows are drawn. A row is the font's line (×1.4) plus the vertical padding.
- * The font used to be sized from the line alone (`bodyHeight / count × 0.8`),
- * so with the padding the rows outgrew the body: at the default size a fourth
- * member wasn't drawn, and on a squeezed entity the separators ran below the
- * box. Now the font is sized for whole rows, down to MIN_MEMBER_FONT; past
- * that, only the rows that fit are drawn.
- */
-export function entityMemberRows(
-  bodyHeight: number,
-  count: number,
-  paddingV: number,
-): { fontSize: number; lineHeight: number; shown: number } {
-  const fitted = (bodyHeight / count - paddingV * 2) / 1.4;
-  const fontSize = Math.max(MIN_MEMBER_FONT, Math.min(12, fitted));
-  const lineHeight = fontSize * 1.4 + paddingV * 2;
-  // A hair of slack: rows that fit exactly mustn't lose one to rounding.
-  const shown = Math.max(0, Math.min(count, Math.floor(bodyHeight / lineHeight + 1e-6)));
-  return { fontSize, lineHeight, shown };
-}
 
 /**
  * Custom render function for ERD entities.
@@ -195,7 +137,7 @@ const renderERDEntity: CustomRenderFunction = (ctx, shape) => {
   const { width, height, stroke } = shape;
   const hw = width / 2;
   const hh = height / 2;
-  const headerHeight = Math.min(30, height * 0.35);
+  const headerHeight = entityHeaderHeight(height);
 
   // Get custom properties with table styling
   const customProps = shape.customProperties as ERDEntityCustomProps | undefined;
@@ -224,7 +166,7 @@ const renderERDEntity: CustomRenderFunction = (ctx, shape) => {
   // Draw members in body
   if (members.length > 0) {
     const bodyTop = -hh + headerHeight + 5;
-    const bodyHeight = height - headerHeight - 10;
+    const bodyHeight = entityBodyHeight(height, false);
     const { fontSize: memberFontSize, lineHeight, shown } = entityMemberRows(bodyHeight, members.length, paddingV);
     const rows = members.slice(0, shown);
 
@@ -261,7 +203,7 @@ const renderERDEntity: CustomRenderFunction = (ctx, shape) => {
       // Position text in center of row
       const y = bodyTop + index * lineHeight + lineHeight / 2 + memberFontSize * 0.1;
 
-      const text = member.type ? `${member.name}: ${member.type}` : member.name;
+      const text = entityMemberText(member);
       const x = -hw + paddingH;
 
       ctx.fillStyle = textColorOn(shape, shape.fill);
@@ -291,8 +233,8 @@ const renderERDWeakEntity: CustomRenderFunction = (ctx, shape) => {
   const { width, height, stroke } = shape;
   const hw = width / 2;
   const hh = height / 2;
-  const gap = 4;
-  const headerHeight = Math.min(30, height * 0.35);
+  const gap = WEAK_ENTITY_GAP;
+  const headerHeight = entityHeaderHeight(height);
 
   // Get custom properties with table styling
   const customProps = shape.customProperties as ERDEntityCustomProps | undefined;
@@ -322,7 +264,7 @@ const renderERDWeakEntity: CustomRenderFunction = (ctx, shape) => {
   if (members.length > 0) {
     const bodyTop = -hh + headerHeight + 5;
     // The body ends inside the inner border.
-    const bodyHeight = height - headerHeight - 10 - gap;
+    const bodyHeight = entityBodyHeight(height, true);
     const { fontSize: memberFontSize, lineHeight, shown } = entityMemberRows(bodyHeight, members.length, paddingV);
     const rows = members.slice(0, shown);
 
@@ -359,7 +301,7 @@ const renderERDWeakEntity: CustomRenderFunction = (ctx, shape) => {
       // Position text in center of row
       const y = bodyTop + index * lineHeight + lineHeight / 2 + memberFontSize * 0.1;
 
-      const text = member.type ? `${member.name}: ${member.type}` : member.name;
+      const text = entityMemberText(member);
       const x = -hw + gap + paddingH;
 
       ctx.fillStyle = textColorOn(shape, shape.fill);
@@ -425,7 +367,7 @@ export const erdEntityShape: LibraryShapeDefinition = {
     const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
-    const headerHeight = Math.min(30, height * 0.35);
+    const headerHeight = entityHeaderHeight(height);
 
     // Main rectangle
     path.rect(-hw, -hh, width, height);
@@ -466,8 +408,8 @@ export const erdWeakEntityShape: LibraryShapeDefinition = {
     const path = new RecordedPath();
     const hw = width / 2;
     const hh = height / 2;
-    const gap = 4; // Gap between inner and outer rectangles
-    const headerHeight = Math.min(30, height * 0.35);
+    const gap = WEAK_ENTITY_GAP; // Gap between inner and outer rectangles
+    const headerHeight = entityHeaderHeight(height);
 
     // Outer rectangle
     path.rect(-hw, -hh, width, height);

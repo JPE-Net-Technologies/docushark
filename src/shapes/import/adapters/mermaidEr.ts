@@ -16,6 +16,8 @@ import { nearestEdgeAnchor, type AnchorBox } from '../connectorBinding';
 import { Vec2 } from '../../../math/Vec2';
 import { erdEntityShape } from '../../library/erdShapes';
 import { createLibraryShapeHandler } from '../../library/LibraryShapeHandler';
+import { fitEntityBox } from '../../library/erdEntityLayout';
+import { measureFontText } from '../../label/fontMeasure';
 
 interface ErMember {
   name: string;
@@ -53,12 +55,10 @@ const ATTRIBUTE = /^(\S+)\s+(\S+)(?:\s+((?:PK|FK|UK)(?:\s*,\s*(?:PK|FK|UK))*))?(
 const unquote = (s: string) => s.trim().replace(/^"(.*)"$/, '$1').trim();
 
 /** The ERD shapes' size for an entity: its title and every member in full. */
+/** The entity's size: what it needs for its title and every member at the full font (DSK-300's fit). */
 function sizeOf(e: ErEntity): { width: number; height: number } {
-  const longest = Math.max(0, ...e.members.map((m) => (m.type ? `${m.name}: ${m.type}` : m.name).length));
-  const width = Math.max(140, Math.ceil(longest * 7 + 24), Math.ceil(e.title.length * 9 + 24));
-  // The renderer's header (30) and body inset (10), and 12px rows (12 × 1.4 + 4).
-  const height = Math.max(60, Math.ceil(30 + 10 + e.members.length * 20.8));
-  return { width, height };
+  const fit = fitEntityBox({ type: erdEntityShape.type, customProperties: { entityTitle: e.title, members: e.members } }, measureFontText)!;
+  return { width: Math.max(140, fit.width), height: Math.max(60, fit.height) };
 }
 
 export function importMermaidEr(lines: string[]): ImportResult {

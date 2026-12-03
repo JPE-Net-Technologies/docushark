@@ -38,6 +38,7 @@ import {
 import type { LabelOverflow } from '../shapes/label/LabelSpec';
 import type { ERDEntityMember, ERDEntityCustomProps } from '../shapes/library/erdShapes';
 import type { UMLClassMember } from '../shapes/library/umlClassShapes';
+import { withGrowToFit } from '../shapes/library/growToFit';
 import { PropertySection } from './PropertySection';
 import { CompactColorInput } from './CompactColorInput';
 import { AlignmentPanel } from './AlignmentPanel';
@@ -876,14 +877,10 @@ function ERDEntityProperties({
   const attributePaddingHorizontal = customProps.attributePaddingHorizontal ?? 8;
   const attributePaddingVertical = customProps.attributePaddingVertical ?? 2;
 
+  // An entity grows to fit its members (DSK-300), in the same update.
   const updateCustomProps = useCallback((updates: Partial<ERDEntityCustomProps>) => {
-    updateShape(shape.id, {
-      customProperties: {
-        ...customProps,
-        ...updates,
-      },
-    } as Partial<Shape>);
-  }, [shape.id, customProps, updateShape]);
+    updateShape(shape.id, withGrowToFit(shape, { ...customProps, ...updates }));
+  }, [shape, customProps, updateShape]);
 
   const handleTitleChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     updateCustomProps({ entityTitle: e.target.value });
@@ -1074,14 +1071,10 @@ function UMLClassProperties({
   const attributes = customProps.attributes || [];
   const methods = customProps.methods || [];
 
+  // A class grows to fit its members (DSK-300), in the same update.
   const updateCustomProps = useCallback((updates: Partial<typeof customProps>) => {
-    updateShape(shape.id, {
-      customProperties: {
-        ...customProps,
-        ...updates,
-      },
-    } as Partial<Shape>);
-  }, [shape.id, customProps, updateShape]);
+    updateShape(shape.id, withGrowToFit(shape, { ...customProps, ...updates }));
+  }, [shape, customProps, updateShape]);
 
   const handleClassNameChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     updateCustomProps({ className: e.target.value });
