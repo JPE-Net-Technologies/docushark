@@ -31,3 +31,20 @@
 .hint-toast__off:hover {
   color: var(--text-primary);
 }
+
+/* Beside a hint's own action: the quieter way out. */
+.hint-toast__secondary {
+  background: none;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md, 6px);
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.hint-toast__secondary:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
