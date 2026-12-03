@@ -9,7 +9,12 @@
  */
 
 import { Box } from '../math/Box';
-import type { GroupShape, Shape } from '../shapes/Shape';
+import type { ConnectorShape, GroupShape, Shape } from '../shapes/Shape';
+import { getPointAlongPath, resolveConnectorPoints } from '../shapes/Connector';
+import { placeLabels, type LabelToPlace } from '../shapes/import/placeLabels';
+import { CONNECTOR_LABEL_MAX_WIDTH } from '../shapes/label/specs';
+import { measureFontText } from '../shapes/label/fontMeasure';
+import { canvasFont } from '../fonts/canvasFont';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { findImportAdapter, type ImportResult, type ImportWarning } from '../shapes/import/ImportAdapter';
 import { useDocumentStore } from '../store/documentStore';
@@ -157,6 +162,39 @@ function addImported(shapes: Shape[], held: Set<string>): void {
 }
 
 /**
+ * Place the imported connectors' labels along their new routes, clear of the
+ * shapes and of each other (`placeLabels`). A label the importer placed itself
+ * (it set `labelPosition`) is left where it is.
+ */
+function placeImportedLabels(imported: Shape[]): void {
+  const store = useDocumentStore.getState();
+  const shapes = imported.map((s) => store.shapes[s.id]).filter((s): s is Shape => s !== undefined);
+  const obstacles = shapes
+    .filter((s) => s.type !== 'connector' && s.type !== 'group' && shapeRegistry.hasHandler(s.type))
+    .map((s) => shapeRegistry.getHandler(s.type).getBounds(s));
+  const labels: LabelToPlace[] = [];
+  for (const s of shapes) {
+    if (s.type !== 'connector') continue;
+    const c = s as ConnectorShape;
+    if (!c.label?.trim() || c.labelPosition !== undefined) continue;
+    const fontSize = c.labelFontSize ?? 12;
+    const font = `${fontSize}px ${canvasFont(c.labelFontFamily)}`;
+    // The label engine wraps at CONNECTOR_LABEL_MAX_WIDTH and keeps line breaks.
+    const widths = c.label.split('\n').map((line) => measureFontText(line, font));
+    const lines = widths.reduce((n, w) => n + Math.max(1, Math.ceil(w / CONNECTOR_LABEL_MAX_WIDTH)), 0);
+    labels.push({
+      id: c.id,
+      points: resolveConnectorPoints(c),
+      width: Math.min(Math.max(...widths), CONNECTOR_LABEL_MAX_WIDTH) + 12,
+      height: lines * fontSize * 1.25 + 8,
+    });
+  }
+  const places = placeLabels(labels, obstacles, (points, t) => getPointAlongPath(points, t).point);
+  const updates = [...places].filter(([, t]) => t !== 0.5).map(([id, t]) => ({ id, updates: { labelPosition: t } as Partial<Shape> }));
+  if (updates.length > 0) store.updateShapes(updates);
+}
+
+/**
  * Insert `shapes` as one undoable step. Small imports go in a single write;
  * large ones are chunked across frames with a live progress toast. Either way
  * connectors are routed once, after every node is present, so the router sees
@@ -173,6 +211,7 @@ async function insertShapes(shapes: Shape[]): Promise<void> {
     mutateDocument('programmatic', () => {
       addImported(shapes, held);
       useDocumentStore.getState().rebuildAllConnectorRoutes();
+      placeImportedLabels(shapes);
     });
     return;
   }
@@ -197,6 +236,7 @@ async function insertShapes(shapes: Shape[]): Promise<void> {
     }
     mutateDocument('programmatic', () => {
       useDocumentStore.getState().rebuildAllConnectorRoutes();
+      placeImportedLabels(shapes);
     });
   } finally {
     notifications.dismiss(progressId);

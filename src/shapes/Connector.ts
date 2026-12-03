@@ -885,7 +885,7 @@ function strokeSegmentWithGaps(ctx: CanvasRenderingContext2D, a: Vec2, b: Vec2, 
 /**
  * Get a point along the path at position t (0-1).
  */
-function getPointAlongPath(points: Vec2[], t: number): { point: Vec2; angle: number } {
+export function getPointAlongPath(points: Vec2[], t: number): { point: Vec2; angle: number } {
   if (points.length < 2) {
     return { point: points[0] ?? new Vec2(0, 0), angle: 0 };
   }
