@@ -140,6 +140,18 @@ describe('dragging a frame', () => {
     expect(where('deep')).toEqual([-30, 15]);
   });
 
+  it('puts everything back on Escape', () => {
+    const ctx = harness();
+    const tool = new SelectTool();
+    tool.onPointerDown(at(-100, 0), ctx);
+    tool.onPointerMove(at(-85, 0, 'move'), ctx);
+    tool.onPointerMove(at(-70, 20, 'move'), ctx);
+    expect(where('in')).toEqual([70, 20]);
+    expect(tool.onKeyDown(new KeyboardEvent('keydown', { key: 'Escape' }), ctx)).toBe(true);
+    expect(where('f')).toEqual([0, 0]);
+    expect(where('in')).toEqual([40, 0]);
+  });
+
   it('is one undo step', () => {
     const steps = useHistoryStore.getState().getUndoCount();
     drag(harness(), [-100, 0], [-70, 20]);
