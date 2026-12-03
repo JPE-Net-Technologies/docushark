@@ -60,6 +60,7 @@ import { registerNetworkStatusWatcher } from '../services/networkStatusWatcher';
 import { registerConnectionWakeWatcher } from '../services/connectionWakeWatcher';
 import { CommandPalette } from './CommandPalette';
 import { ShortcutsOverlay } from './shortcuts/ShortcutsOverlay';
+import { LayoutTransition } from './layout/LayoutTransition';
 import { HintToast } from './hints/HintToast';
 import { useHintTriggers } from './hints/useHintTriggers';
 import { useWindowToggle } from './useWindowToggle';
@@ -862,6 +863,8 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
         <ShortcutsOverlay />
         {/* Onboarding hints, in the editor (DSK-22) */}
         {appView === 'editor' && <HintTriggers />}
+        {/* A layout switch eases its panels in (DSK-37). */}
+        {appView === 'editor' && <LayoutTransition />}
         {appView === 'editor' && <HintToast />}
         {/* Tooltips for every control that carries tip() (DSK-217). */}
         <TooltipLayer />
