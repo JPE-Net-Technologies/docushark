@@ -924,12 +924,26 @@ export class Engine {
     const shapes = useDocumentStore.getState().shapes;
     const updateShape = useDocumentStore.getState().updateShape;
 
+    // What moves is what a drag moves: a group as its shapes (the group record
+    // itself has no position of its own to move), each once.
+    const moving: string[] = [];
+    const seen = new Set<string>();
+    const take = (id: string) => {
+      const shape = shapes[id];
+      if (!shape || seen.has(id)) return;
+      seen.add(id);
+      if (isGroup(shape)) shape.childIds.forEach(take);
+      else moving.push(id);
+    };
+    selectedIds.forEach(take);
+
     // Push to history on first nudge
     pushHistory('Nudge shapes');
 
-    for (const id of selectedIds) {
+    for (const id of moving) {
       const shape = shapes[id];
-      if (!shape || shape.locked) continue;
+      // Locked, or its position locked: it stays put, as it does in a drag.
+      if (!shape || shape.locked || shape.lockedPosition) continue;
 
       // Update shape position based on shape type
       if ('x' in shape && 'y' in shape) {
