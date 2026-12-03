@@ -86,6 +86,12 @@ export interface PDFDiagramEmbed {
   scale: 1 | 2 | 3;
   /** Use current theme background (dark bg in dark mode) */
   useThemeBackground: boolean;
+  /**
+   * A canvas page with frames exports one PDF page per frame, in reading
+   * order, each frame with what it holds (DSK-238); shapes outside every frame
+   * are left out. A page without frames exports whole. Off when absent.
+   */
+  framesAsPages?: boolean;
 }
 
 /**
