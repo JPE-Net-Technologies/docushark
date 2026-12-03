@@ -181,7 +181,7 @@ The UML and ERD libraries cover the notations engineers use. Each answers a diff
 - **Activity diagrams** (*what's the workflow?*): **Action** steps between **Initial** and **Final** markers, **Decision** and **Merge** for branches, **Fork** and **Join** for work that runs in parallel, and **Swimlanes** for who owns each step. Start with those; signals, object nodes and the rest are there when a workflow needs them.
 - **ERD** (*what's in the database?*): an **Entity** per table (a **Weak Entity** for a table that depends on another), **Attribute** and **Key Attribute** for columns, and either a **Relationship** diamond or a connector whose ERD type sets the cardinality, in crow's-foot notation.
 
-A class or an entity grows to fit as you add or edit its members in **Properties**. To fit one exactly, for instance a box drawn smaller than its members in an older document, select it and choose **Fit to content** from its right-click menu or the command palette.
+A class or an entity grows to fit as you add or edit its members in **Properties**. To fit one exactly, for instance a box drawn smaller than its members in an older document, select it and choose **Fit to content** from its right-click menu or the command palette. A shape whose size you've locked keeps it: it doesn't grow, and Fit to content leaves it alone.
 
 ### Sequence diagrams {#sequence-diagrams}
 
