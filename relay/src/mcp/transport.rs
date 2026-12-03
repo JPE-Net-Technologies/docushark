@@ -1110,7 +1110,8 @@ mod tests {
         assert!(names.contains(&"docushark_get_file"));
         assert!(names.contains(&"docushark_add_file"));
         assert!(names.contains(&"docushark_get_storage"));
-        assert_eq!(tools.len(), 47);
+        assert!(names.contains(&"docushark_list_shapes"));
+        assert_eq!(tools.len(), 48);
     }
 
     // ---- JP-430 E3: add_file over the full transport (preflight + dispatch) ----

@@ -15,6 +15,7 @@ pub mod connector_geometry;
 pub mod fields;
 pub mod icons;
 pub mod layout;
+pub mod library;
 pub mod local_mirror;
 pub mod outline;
 pub mod route;

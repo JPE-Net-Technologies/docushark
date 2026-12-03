@@ -55,5 +55,11 @@ all positioning and routing — your job is to model the description as a graph 
   self-loops get a clean path — model them naturally.
 - Styling is inline per shape (`style: { fill, stroke, strokeWidth, labelColor }`,
   or `"AUTO"`). There's no saved style-profile over MCP.
+- **Notation shapes:** for a flowchart decision, a UML lifeline or actor, an ERD
+  entity and the like, add the library shape by type:
+  `add_shape(docId, canvasPageId, { kind: "library", type, x, y, text, props })`.
+  `list_shapes` lists the types (`query: "decision"`), their default sizes and
+  the `props` each takes; an unknown or unaccepted prop is dropped and reported
+  in `fixes`.
 - If the description is really two diagrams (e.g. a high-level map + a detailed
   sequence), make two and put each on its own canvas page for legibility.
