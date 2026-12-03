@@ -9,6 +9,7 @@ import { snapBounds, snap, SnapResult } from '../Snapping';
 import { shapeRegistry } from '../../shapes/ShapeRegistry';
 import { isIconOnlyMode } from '../../utils/iconRenderer';
 import { getAdaptiveBudget } from '../../platform/adaptiveBudget';
+import { calloutTailAt } from '../../shapes/library/basicShapes';
 import type { HistoryMark } from '../../store/historyStore';
 
 /**
@@ -1239,6 +1240,11 @@ export class SelectTool extends BaseTool {
       this.handleLifelineTailDrag(event, ctx);
       return;
     }
+    // A callout's tail follows its handle (DSK-237)
+    if (handleType === 'callout-tail') {
+      this.handleCalloutTailDrag(event, ctx);
+      return;
+    }
 
     // Standard resize handles require anchor point
     if (!this.resizeAnchorPoint) {
@@ -1476,6 +1482,20 @@ export class SelectTool extends BaseTool {
       },
     } as Partial<Shape>);
 
+    ctx.requestRender();
+  }
+
+  /**
+   * Point a callout's tail where its handle is dragged (DSK-237). The tip is
+   * stored as fractions of the callout's size, so it follows a resize.
+   */
+  private handleCalloutTailDrag(event: NormalizedPointerEvent, ctx: ToolContext): void {
+    if (!this.resizeShapeId || !this.resizeOriginalShape) return;
+    const shape = this.resizeOriginalShape;
+    if (!isLibraryShape(shape) || shape.type !== 'callout') return;
+    ctx.updateShape(this.resizeShapeId, {
+      customProperties: { ...(shape.customProperties || {}), ...calloutTailAt(shape, event.worldPoint) },
+    } as Partial<Shape>);
     ctx.requestRender();
   }
 

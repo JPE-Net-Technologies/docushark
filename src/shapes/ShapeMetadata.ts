@@ -12,7 +12,7 @@ import type { Shape } from './Shape';
  * Shape library categories for organization.
  */
 export type ShapeLibraryCategory =
-  | 'basic'        // Rectangle, Ellipse, Line, Text
+  | 'basic'        // Rectangle, Ellipse, Line, Text; polygon, star, block arrow, callout, cylinder, cloud, sticky note
   | 'flowchart'    // Process, Decision, Terminator, etc.
   | 'erd'          // Entity-Relationship diagrams (Crow's Foot)
   | 'uml-class'    // Class diagrams
