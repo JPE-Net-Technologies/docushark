@@ -4,6 +4,7 @@
 
 import { Box } from '../math/Box';
 import { Shape, GroupShape, DEFAULT_GROUP, isGroup } from '../shapes/Shape';
+import { withFrameContents } from '../shapes/frames';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { ContrastCache, normalizeAutoColorsForExport, preResolveAutoColors } from '../engine/ContrastResolver';
 import { setRenderContext, type RenderContext } from '../engine/RenderContext';
@@ -68,11 +69,12 @@ export interface ExportData {
  */
 function getShapesToExport(data: ExportData, scope: 'all' | 'selection'): Shape[] {
   if (scope === 'selection' && data.selectedIds.length > 0) {
-    const selectedSet = new Set(data.selectedIds);
+    const selectedIds = withExportedFrameContents(data);
+    const selectedSet = new Set(selectedIds);
     const result: Shape[] = [];
     const handled = new Set<string>();
 
-    for (const id of data.selectedIds) {
+    for (const id of selectedIds) {
       if (handled.has(id)) continue;
       const shape = data.shapes[id];
       if (!shape || !shape.visible) continue;
@@ -109,6 +111,19 @@ function getShapesToExport(data: ExportData, scope: 'all' | 'selection'): Shape[
   return data.shapeOrder
     .map((id) => data.shapes[id])
     .filter((s): s is Shape => s !== undefined && s.visible);
+}
+
+/**
+ * The selection to export: a frame in it brings what lies inside it (DSK-238),
+ * as it does when moved, so exporting a frame exports the frame and its
+ * contents. With a frame, they go in stacking order, the frame behind what it
+ * holds; any other selection is as it was.
+ */
+function withExportedFrameContents(data: ExportData): string[] {
+  const widened = withFrameContents(data.selectedIds, data.shapes, data.shapeOrder);
+  if (widened.length === data.selectedIds.length) return data.selectedIds;
+  const rank = new Map(data.shapeOrder.map((id, i) => [id, i]));
+  return widened.sort((a, b) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity));
 }
 
 /**
