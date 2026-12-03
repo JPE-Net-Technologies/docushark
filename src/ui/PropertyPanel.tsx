@@ -43,6 +43,7 @@ import { PropertySection } from './PropertySection';
 import { CompactColorInput } from './CompactColorInput';
 import { AlignmentPanel } from './AlignmentPanel';
 import { StyleProfilePanel } from './StyleProfilePanel';
+import { useNoteFlyoutUse } from './hints/flyoutUse';
 import { StyleRow } from './styleProfile/StyleRow';
 import { ProfileDeparturesProvider, ProfileProp } from './styleProfile/ProfileDepartures';
 import { IconPicker } from './IconPicker';
@@ -3181,6 +3182,8 @@ function PropertyPanelFrame({ className, layersTab = false, tabRowInHeader = fal
     [setPanelWidth],
   );
 
+  // In a fly-out, a resize by hand counts towards its pin suggestion (DSK-40).
+  const noteFlyoutUse = useNoteFlyoutUse();
   const handleResizeEnd = useCallback(
     (next: number) => {
       if (resizeRafRef.current !== null) {
@@ -3188,8 +3191,9 @@ function PropertyPanelFrame({ className, layersTab = false, tabRowInHeader = fal
         resizeRafRef.current = null;
       }
       setPanelWidth('properties', next);
+      noteFlyoutUse?.();
     },
-    [setPanelWidth],
+    [setPanelWidth, noteFlyoutUse],
   );
 
   // Docked left, the handle is on the panel's right edge; docked right, on its left.

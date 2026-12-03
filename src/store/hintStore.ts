@@ -6,8 +6,15 @@
  */
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
+import type { PanelId } from '../ui/layout/types';
 
-export type HintId = 'controls-intro' | 'flyout-panels' | 'command-palette' | 'style-profiles';
+/** The fixed hints, and the pin suggestion for each panel (DSK-40). */
+export type HintId =
+  | 'controls-intro'
+  | 'flyout-panels'
+  | 'command-palette'
+  | 'style-profiles'
+  | `flyout-pin:${PanelId}`;
 
 export interface HintState {
   dismissed: HintId[];
