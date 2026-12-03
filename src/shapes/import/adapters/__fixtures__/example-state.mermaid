@@ -1,0 +1,19 @@
+stateDiagram-v2
+    [*] --> Pending : upload received
+
+    Pending --> Processing : worker picks up
+    Processing --> Ready : extraction succeeds
+    Processing --> Quarantined : low confidence
+    Processing --> Failed : error
+
+    Quarantined --> Processing : approved by reviewer
+    Quarantined --> Rejected : denied by reviewer
+
+    Failed --> Processing : retry
+    Failed --> Rejected : max retries exceeded
+
+    Ready --> Reindexing : content updated
+    Reindexing --> Ready : reindex done
+
+    Ready --> [*] : archived
+    Rejected --> [*]
