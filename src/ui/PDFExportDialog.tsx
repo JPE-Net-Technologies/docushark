@@ -124,6 +124,7 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
   const [diagramPosition, setDiagramPosition] = useState<PDFDiagramPosition>('after-cover');
   const [diagramScale, setDiagramScale] = useState<1 | 2 | 3>(2);
   const [diagramUseThemeBackground, setDiagramUseThemeBackground] = useState(true);
+  const [diagramFramesAsPages, setDiagramFramesAsPages] = useState(false);
 
   // Get theme for diagram background
   const themeColors = useThemeStore((s) => s.colors);
@@ -195,6 +196,7 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
       setDiagramPosition(initialOptions.diagramEmbed.position);
       setDiagramScale(initialOptions.diagramEmbed.scale);
       setDiagramUseThemeBackground(initialOptions.diagramEmbed.useThemeBackground);
+      setDiagramFramesAsPages(initialOptions.diagramEmbed.framesAsPages ?? false);
       setError(null);
     }
   }, [isOpen, currentDocumentName, currentDocumentId]);
@@ -229,6 +231,7 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
           position: diagramPosition,
           scale: diagramScale,
           useThemeBackground: diagramUseThemeBackground,
+          framesAsPages: diagramFramesAsPages,
         },
       };
 
@@ -340,6 +343,7 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
     diagramPosition,
     diagramScale,
     diagramUseThemeBackground,
+    diagramFramesAsPages,
     themeColors.exportBackgroundColor,
     richTextContent,
     currentDocumentId,
@@ -380,6 +384,7 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
       position: diagramPosition,
       scale: diagramScale,
       useThemeBackground: diagramUseThemeBackground,
+      framesAsPages: diagramFramesAsPages,
     },
   }), [
     pageSize,
@@ -400,6 +405,7 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
     diagramPosition,
     diagramScale,
     diagramUseThemeBackground,
+    diagramFramesAsPages,
   ]);
 
   // Persist current form values to the active document without exporting.
@@ -823,6 +829,19 @@ export function PDFExportDialog({ isOpen, onClose }: PDFExportDialogProps) {
                       disabled={!diagramEmbedEnabled}
                     />
                     Match canvas theme (dark background in dark mode)
+                  </label>
+                </div>
+
+                {/* One page per frame (DSK-238) */}
+                <div className="pdf-export-field">
+                  <label className="pdf-export-checkbox">
+                    <input
+                      type="checkbox"
+                      checked={diagramFramesAsPages}
+                      onChange={(e) => setDiagramFramesAsPages(e.target.checked)}
+                      disabled={!diagramEmbedEnabled}
+                    />
+                    One page per frame (shapes outside frames are left out)
                   </label>
                 </div>
               </div>

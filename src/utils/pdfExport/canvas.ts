@@ -14,6 +14,8 @@ import type { BreakAt } from './pager';
 import { blobToDataUrl, calculateScaledDimensions, rasterScale } from './images';
 import { PDF_STYLE } from './style';
 import { drawShapesAsVectors, prepareVectorFonts } from './diagramVectors';
+import { isFrame } from '../../shapes/frames';
+import { shapeRegistry } from '../../shapes/ShapeRegistry';
 
 /** Room around a diagram's shapes in its picture. */
 const DIAGRAM_PADDING = 20;
@@ -100,11 +102,44 @@ async function placeShapes(
   };
 }
 
+/**
+ * A canvas page's frames in reading order (top to bottom, then left to
+ * right): what "one page per frame" prints, one PDF page each (DSK-238).
+ */
+export function framesInReadingOrder(shapes: Record<string, Shape>, shapeOrder: readonly string[]): string[] {
+  const frames = shapeOrder.filter((id) => isFrame(shapes[id]));
+  const top = (id: string) => shapeRegistry.getHandler(shapes[id]!.type).getBounds(shapes[id]!);
+  return frames.sort((a, b) => top(a).minY - top(b).minY || top(a).minX - top(b).minX);
+}
+
 /** A diagram, centred, below what's already on the page. */
 async function placeDiagram(
   ctx: PDFRenderContext,
   embedOptions: PDFDiagramEmbed,
   exportData: ExportData,
+  at: BreakAt,
+  themeBackground: string | undefined,
+): Promise<void> {
+  // One page per frame: each frame with what it holds, on a page of its own.
+  if (embedOptions.framesAsPages) {
+    const frames = framesInReadingOrder(exportData.shapes, exportData.shapeOrder);
+    if (frames.length > 0) {
+      for (let i = 0; i < frames.length; i++) {
+        if (i > 0) newPage(ctx, at);
+        await placeScope(ctx, embedOptions, { ...exportData, selectedIds: [frames[i]!] }, 'selection', at, themeBackground);
+      }
+      return;
+    }
+  }
+  await placeScope(ctx, embedOptions, exportData, 'all', at, themeBackground);
+}
+
+/** The shapes `scope` names, centred, below what's already on the page. */
+async function placeScope(
+  ctx: PDFRenderContext,
+  embedOptions: PDFDiagramEmbed,
+  exportData: ExportData,
+  scope: 'all' | 'selection',
   at: BreakAt,
   themeBackground: string | undefined,
 ): Promise<void> {
@@ -114,7 +149,7 @@ async function placeDiagram(
   const picture = await placeShapes(
     ctx,
     exportData,
-    'all',
+    scope,
     { baseScale: embedOptions.scale, padding: DIAGRAM_PADDING, background, filename: 'diagram' },
     ctx.contentWidth,
     maxHeight,

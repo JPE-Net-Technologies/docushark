@@ -8,7 +8,7 @@ description: Export a document as a PDF, a picture or a .docushark file, back up
 | To get | Do this |
 |---|---|
 | A PDF of the whole document | **Share → Export to PDF…** |
-| A picture (PNG or SVG) of a diagram | Select the shapes, right-click, and choose **Export Selection…** |
+| A picture (PNG or SVG) of a diagram | Select the shapes, right-click, and choose **Export Selection…** (or **Export Frame…** on a frame) |
 | The editable document as one file | **Share → Download a copy**, or select it in **Documents** and click **Export** |
 | A copy of everything, for a new computer | **Settings → Backup & Restore** |
 | Shapes from Mermaid, draw.io or Excalidraw | **Tools → Import diagram…** |
@@ -50,7 +50,7 @@ The dialog sets:
 - Under **Advanced options**:
   - **Margins**, **page numbers**, a **table of contents**, and a **PDF outline**, the bookmarks a PDF reader shows beside the pages.
   - A **cover page** with a title, version, author, date, description and your logo.
-  - How diagrams appear, including whether they keep the canvas's dark background in the dark theme.
+  - How diagrams appear, including whether they keep the canvas's dark background in the dark theme. **One page per frame** prints each [frame](./draw#frames) on a canvas page, with what's in it, on a page of its own, top to bottom; shapes outside every frame are left out, and a canvas page without frames prints whole.
 
 ## Pictures: PNG and SVG {#images}
 
