@@ -23,7 +23,7 @@ export const HINTS: Record<HintId, HintDefinition> = {
   },
   'flyout-panels': {
     title: 'Panels at the edges',
-    message: () => 'Click a rail at the edge of the canvas to open its panel. Pin a panel to keep it open.',
+    message: () => 'The rails at the edges of the canvas open their panels. Pin a panel to keep it open.',
   },
   'command-palette': {
     title: 'Find anything',

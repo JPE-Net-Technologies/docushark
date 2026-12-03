@@ -12,6 +12,7 @@ import { HINTS } from './registry';
 import { CONTROLS_HINT_DELAY_MS, PALETTE_HINT_DELAY_MS, useHintTriggers } from './useHintTriggers';
 import { FlyoutPanel } from '../layout/FlyoutPanel';
 import { GeneralSettings } from '../settings/GeneralSettings';
+import { device } from '../../platform/device';
 
 // Reset settings asks first; the person says yes.
 vi.mock('../confirm/confirmStore', () => ({ confirmDialog: vi.fn(() => Promise.resolve(true)) }));
@@ -128,6 +129,18 @@ describe('when hints show', () => {
     expect(state().dismissed).toContain('command-palette');
     act(() => void vi.advanceTimersByTime(PALETTE_HINT_DELAY_MS));
     expect(state().current).toBeNull();
+  });
+
+  it("not the mouse and keyboard ones on a touch screen; the others still", () => {
+    vi.useFakeTimers();
+    const touch = vi.spyOn(device, 'isTouch').mockReturnValue(true);
+    render(<Triggers />);
+    act(() => useSessionStore.getState().setRelaxedFocus('diagram'));
+    act(() => void vi.advanceTimersByTime(PALETTE_HINT_DELAY_MS));
+    expect(state().current).toBeNull();
+    act(() => useSessionStore.getState().select(['a']));
+    expect(state().current).toBe<HintId>('style-profiles');
+    touch.mockRestore();
   });
 
   it('style profiles at the first selection', () => {
