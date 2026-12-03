@@ -38,7 +38,7 @@ import {
 import type { LabelOverflow } from '../shapes/label/LabelSpec';
 import type { ERDEntityMember, ERDEntityCustomProps } from '../shapes/library/erdShapes';
 import type { UMLClassMember } from '../shapes/library/umlClassShapes';
-import { withGrowToFit } from '../shapes/library/growToFit';
+import { withGrowToFit, withGrowToFitUpdate } from '../shapes/library/growToFit';
 import { PropertySection } from './PropertySection';
 import { CompactColorInput } from './CompactColorInput';
 import { AlignmentPanel } from './AlignmentPanel';
@@ -487,10 +487,14 @@ function LibraryShapeProperties({
   // behaviour name, to a call behaviour) is offered only on those.
   const applies = (prop: PropertyDefinition) => !prop.condition || prop.condition(shape);
 
+  // A label is text the shape may draw (a lifeline's name): the shape widens
+  // to fit it in the same update, as for its own text below. Other edits, a
+  // colour or a line width, keep the size.
   const handleUpdate = useCallback((key: string, value: unknown) => {
     selectedShapes.forEach((s) => {
       if (isLibraryShape(s)) {
-        updateShape(s.id, { [key]: value } as Partial<Shape>);
+        const update = { [key]: value } as Partial<LibraryShape>;
+        updateShape(s.id, (key === 'label' ? withGrowToFitUpdate(s, update) : update) as Partial<Shape>);
       }
     });
   }, [selectedShapes, updateShape]);
@@ -507,18 +511,15 @@ function LibraryShapeProperties({
 
   // Handler for custom section properties - writes to shape.customProperties
   // Handles keys with 'customProperties.' prefix (e.g., 'customProperties.actionType')
+  // A shape whose text no longer fits widens to fit it in the same update
+  // (a lifeline's name or type, a time constraint's expression).
   const handleCustomUpdate = useCallback((key: string, value: unknown) => {
     // Strip 'customProperties.' prefix if present
     const actualKey = key.startsWith('customProperties.') ? key.slice('customProperties.'.length) : key;
     selectedShapes.forEach((s) => {
       if (isLibraryShape(s)) {
         const currentCustomProps = s.customProperties || {};
-        updateShape(s.id, {
-          customProperties: {
-            ...currentCustomProps,
-            [actualKey]: value,
-          },
-        } as Partial<Shape>);
+        updateShape(s.id, withGrowToFit(s, { ...currentCustomProps, [actualKey]: value }) as Partial<Shape>);
       }
     });
   }, [selectedShapes, updateShape]);

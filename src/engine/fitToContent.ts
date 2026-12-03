@@ -1,11 +1,12 @@
 /**
  * Fit to content: the selected classes and entities take the size their
- * members need (`fittedToContent`), in one undo step. Edits in Properties grow
- * a box as they happen (DSK-300); this fits the boxes no edit has touched since,
- * such as an older document's class drawn smaller than its members, and shrinks
- * one made larger than it needs. A locked shape, or one whose size is locked,
- * is left alone. Connectors on a fitted box follow it as on any resize (the
- * engine re-routes them).
+ * members need (`fittedToContent`), and lifelines, time constraints and
+ * continuations the width their text needs, in one undo step. Edits in
+ * Properties grow a shape as they happen; this fits the ones no edit has
+ * touched since, such as an older document's class drawn smaller than its
+ * members, and shrinks one made larger than it needs. A locked shape, or one
+ * whose size is locked, is left alone. Connectors on a fitted shape follow it
+ * as on any resize (the engine re-routes them).
  */
 import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
