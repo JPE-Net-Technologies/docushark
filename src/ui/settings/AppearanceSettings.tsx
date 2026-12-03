@@ -16,8 +16,10 @@
  * commentary on the group rather than on the control it belongs to.
  */
 
+import { useState, type FormEvent } from 'react';
 import {
   AppWindow,
+  ClipboardPaste,
   Contrast,
   Grid3x3,
   Maximize,
@@ -26,6 +28,7 @@ import {
   PanelsTopLeft,
   RotateCcw,
   Rows3,
+  Share2,
   Smartphone,
   SpellCheck,
   SquareDashed,
@@ -68,6 +71,7 @@ import {
   surpriseTheme,
 } from '../appearance/themeEngine';
 import { ColorField } from '../components/ColorField';
+import { readThemeToken, themeToken } from '../appearance/themeToken';
 import {
   ActionTile,
   CustomTile,
@@ -128,6 +132,35 @@ export function AppearanceSettings() {
   const themeInputs = useUIPreferencesStore((s) => s.appearancePrefs.themeInputs[activeBase]);
   const setThemeInput = useUIPreferencesStore((s) => s.setThemeInput);
   const setThemeInputs = useUIPreferencesStore((s) => s.setThemeInputs);
+
+  // Theme share tokens (DSK-46): both bases' colours as one line of text.
+  const [tokenText, setTokenText] = useState('');
+  const [tokenError, setTokenError] = useState<string | null>(null);
+  const copyThemeToken = () => {
+    const token = themeToken(useUIPreferencesStore.getState().appearancePrefs.themeInputs);
+    const notify = useNotificationStore.getState();
+    if (!navigator.clipboard) {
+      notify.error("Couldn't copy the theme token: this browser won't let DocuShark use the clipboard here.");
+      return;
+    }
+    navigator.clipboard
+      .writeText(token)
+      .then(() => notify.success('Theme token copied. Send it to anyone who wants your colours.'))
+      .catch(() => notify.error("Couldn't copy the theme token."));
+  };
+  const applyThemeToken = (event: FormEvent) => {
+    event.preventDefault();
+    const build = readThemeToken(tokenText);
+    if (!build) {
+      setTokenError("That isn't a DocuShark theme token.");
+      return;
+    }
+    setThemeInputs('light', build.light);
+    setThemeInputs('dark', build.dark);
+    setTokenText('');
+    setTokenError(null);
+    useNotificationStore.getState().success('Theme applied, light and dark.');
+  };
 
   const motion = useUIPreferencesStore((s) => s.appearancePrefs.motion);
   const setMotion = useUIPreferencesStore((s) => s.setMotion);
@@ -251,6 +284,44 @@ export function AppearanceSettings() {
           disabled={Object.keys(themeInputs as ThemeInputs).length === 0}
           onClick={() => setThemeInputs(activeBase, {})}
         />
+
+        <ActionTile
+          icon={Share2}
+          label="Share theme"
+          value="Copy token"
+          hint="Your light and dark colours as one line of text, to send to anyone."
+          onClick={copyThemeToken}
+        />
+
+        <CustomTile
+          wide
+          icon={ClipboardPaste}
+          label="Apply a shared theme"
+          hint="Paste a theme token someone sent you: it sets your light and dark colours."
+        >
+          <form className="theme-token-form" onSubmit={applyThemeToken}>
+            <input
+              className="theme-token-input"
+              value={tokenText}
+              onChange={(event) => {
+                setTokenText(event.target.value);
+                setTokenError(null);
+              }}
+              aria-label="Theme token"
+              placeholder="docushark-theme-1:…"
+              spellCheck={false}
+              autoComplete="off"
+            />
+            <button type="submit" className="theme-preset" disabled={!tokenText.trim()}>
+              Apply
+            </button>
+          </form>
+          {tokenError && (
+            <p className="theme-token-error" role="alert">
+              {tokenError}
+            </p>
+          )}
+        </CustomTile>
       </TileGroup>
 
       {/* ---------------------------------------------------------------- */}

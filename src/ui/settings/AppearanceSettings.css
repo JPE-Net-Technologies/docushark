@@ -249,3 +249,27 @@
     height: 44px;
   }
 }
+
+/* --- Theme share token (DSK-46) ------------------------------------------- */
+.theme-token-form {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.theme-token-input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 10px;
+  font: inherit;
+  font-size: var(--font-size-md);
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color-input);
+  border-radius: var(--radius-md);
+}
+
+.theme-token-error {
+  margin: var(--space-2) 0 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-danger, #e5484d);
+}

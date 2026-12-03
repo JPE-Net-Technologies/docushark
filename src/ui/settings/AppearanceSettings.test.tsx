@@ -1,6 +1,8 @@
-import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { AppearanceSettings } from './AppearanceSettings';
+import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
+import { themeToken } from '../appearance/themeToken';
 
 describe('AppearanceSettings', () => {
   it('renders the theme builder + comfort controls', () => {
@@ -29,3 +31,47 @@ describe('AppearanceSettings', () => {
     expect(screen.queryByText('Title bar')).toBeNull();
   });
 });
+
+describe('sharing a theme (DSK-46)', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    useUIPreferencesStore.getState().resetThemeBuild();
+  });
+
+  it('copies both bases as a token', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    act(() => {
+      useUIPreferencesStore.getState().setThemeInputs('light', { primary: '#1d4ed8' });
+      useUIPreferencesStore.getState().setThemeInputs('dark', { cta: '#f59e0b' });
+    });
+    render(<AppearanceSettings />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Share theme/ }));
+    });
+    expect(writeText).toHaveBeenCalledWith(themeToken({ light: { primary: '#1d4ed8' }, dark: { cta: '#f59e0b' } }));
+  });
+
+  it("applies a pasted token's light and dark colours", () => {
+    render(<AppearanceSettings />);
+    const token = themeToken({ light: { surface: '#fafaf9' }, dark: { text: '#e5e7eb' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Theme token' }), { target: { value: token } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(useUIPreferencesStore.getState().appearancePrefs.themeInputs).toEqual({
+      light: { surface: '#fafaf9' },
+      dark: { text: '#e5e7eb' },
+    });
+    expect((screen.getByRole('textbox', { name: 'Theme token' }) as HTMLInputElement).value).toBe('');
+  });
+
+  it("says so, and changes nothing, when the text isn't a token", () => {
+    act(() => useUIPreferencesStore.getState().setThemeInputs('light', { primary: '#1d4ed8' }));
+    render(<AppearanceSettings />);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Theme token' }), { target: { value: '#ff0000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(screen.getByRole('alert').textContent).toBe("That isn't a DocuShark theme token.");
+    expect(useUIPreferencesStore.getState().appearancePrefs.themeInputs.light).toEqual({ primary: '#1d4ed8' });
+  });
+});
+
