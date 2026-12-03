@@ -20,6 +20,8 @@ pub enum DslKind {
     Ellipse,
     Text,
     Connector,
+    /// A library shape (flowchart, UML, ERD…) named by `type` (DSK-237).
+    Library,
 }
 
 /// Optional style block on a DSL shape. Any field set to the string `"AUTO"`
@@ -50,6 +52,12 @@ pub struct DslStyle {
 #[serde(rename_all = "camelCase")]
 pub struct DslShape {
     pub kind: DslKind,
+    /// Library-only: the shape type, e.g. "diamond" or "seq-lifeline"
+    /// (`docushark_list_shapes` lists them).
+    #[serde(rename = "type")]
+    pub library_type: Option<String>,
+    /// Library-only: the type's settings, as `docushark_list_shapes` names them.
+    pub props: Option<serde_json::Map<String, Value>>,
     #[serde(default)]
     pub x: f64,
     #[serde(default)]
@@ -178,7 +186,72 @@ pub fn dsl_to_shape_json(dsl: &DslShape, id: &str) -> Value {
         DslKind::Ellipse => ellipse(dsl, id),
         DslKind::Text => text(dsl, id),
         DslKind::Connector => connector(dsl, id),
+        DslKind::Library => library(dsl, id),
     }
+}
+
+/// Why `dsl` can't be written at all, if it can't: a library shape needs a
+/// type the catalogue knows. Everything else is fixed up and reported.
+pub fn dsl_error(dsl: &DslShape) -> Option<String> {
+    if dsl.kind != DslKind::Library {
+        return None;
+    }
+    match dsl.library_type.as_deref() {
+        None | Some("") => Some("ERR_INVALID_ARGS: a library shape needs a 'type' (docushark_list_shapes lists them)".into()),
+        Some(t) if crate::mcp::library::find(t).is_none() => Some(format!(
+            "ERR_INVALID_ARGS: '{t}' is not a library shape type (docushark_list_shapes lists them)"
+        )),
+        _ => None,
+    }
+}
+
+/// A library shape: the editor's new shape of its type (from the catalogue),
+/// at the given place and size, with its label, style and checked settings.
+fn library(dsl: &DslShape, id: &str) -> Value {
+    let entry = dsl.library_type.as_deref().and_then(crate::mcp::library::find);
+    let mut o = entry.map(|e| e.defaults.clone()).unwrap_or_default();
+    o.insert("id".into(), json!(id));
+    o.insert("x".into(), json!(dsl.x));
+    o.insert("y".into(), json!(dsl.y));
+    if let Some(e) = entry {
+        o.insert("width".into(), json!(dsl.w.unwrap_or(e.width)));
+        o.insert("height".into(), json!(dsl.h.unwrap_or(e.height)));
+    }
+    if let Some(label) = &dsl.text {
+        o.insert("label".into(), json!(label));
+    }
+    if let Some(style) = &dsl.style {
+        if let Some(fill) = &style.fill {
+            o.insert("fill".into(), json!(normalize_auto(fill.clone())));
+        }
+        if let Some(stroke) = &style.stroke {
+            o.insert("stroke".into(), json!(normalize_auto(stroke.clone())));
+        }
+        if let Some(sw) = style.stroke_width {
+            o.insert("strokeWidth".into(), json!(sw));
+        }
+        if let Some(lc) = &style.label_color {
+            o.insert("labelColor".into(), json!(normalize_auto(lc.clone())));
+        }
+    }
+    if let (Some(e), Some(props)) = (entry, &dsl.props) {
+        let mut custom = o
+            .get("customProperties")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        for (key, value) in props {
+            if let Some(prop) = e.props.iter().find(|p| &p.key == key) {
+                if let Ok(v) = crate::mcp::library::check_prop(prop, value) {
+                    custom.insert(key.clone(), v);
+                }
+            }
+        }
+        if !custom.is_empty() {
+            o.insert("customProperties".into(), Value::Object(custom));
+        }
+    }
+    Value::Object(o)
 }
 
 /// Apply a partial DSL patch onto an existing shape JSON value, mutating
@@ -363,6 +436,31 @@ pub fn dsl_fixes(dsl: &DslShape) -> Vec<ShapeFix> {
     let mut fixes = unknown_key_fixes("", &dsl.unknown);
     if let Some(style) = &dsl.style {
         fixes.extend(unknown_key_fixes("style.", &style.unknown));
+    }
+    // A library shape's settings: unknown ones and unaccepted values are dropped.
+    if let (Some(entry), Some(props)) = (
+        dsl.library_type.as_deref().and_then(crate::mcp::library::find),
+        &dsl.props,
+    ) {
+        for (key, value) in props {
+            let field = format!("props.{key}");
+            match entry.props.iter().find(|p| &p.key == key) {
+                None => fixes.push(ShapeFix {
+                    reason: format!("'{field}' is not a setting of '{}' — dropped", entry.shape_type),
+                    field,
+                    action: FixAction::DroppedUnknown,
+                }),
+                Some(prop) => {
+                    if let Err(why) = crate::mcp::library::check_prop(prop, value) {
+                        fixes.push(ShapeFix {
+                            reason: format!("'{field}' {why} — dropped, default applies"),
+                            field,
+                            action: FixAction::DroppedInvalid,
+                        });
+                    }
+                }
+            }
+        }
     }
     if let Some(v) = &dsl.routing_mode {
         if normalize_routing_mode(v).is_none() {
@@ -795,6 +893,8 @@ mod tests {
 
     fn make(kind: DslKind, x: f64, y: f64) -> DslShape {
         DslShape {
+            library_type: None,
+            props: None,
             kind,
             x,
             y,
@@ -1397,4 +1497,55 @@ mod tests {
             json!([{"x": 441.77, "y": 96.0}, {"x": 40.0, "y": 116.12}])
         );
     }
+
+    /// A library shape from JSON, as an agent sends it (DSK-237).
+    fn library_dsl(v: Value) -> DslShape {
+        serde_json::from_value(v).expect("valid library DSL")
+    }
+
+    #[test]
+    fn library_shape_is_the_editors_new_shape_at_the_given_place() {
+        let dsl = library_dsl(json!({"kind": "library", "type": "diamond", "x": 10.0, "y": 20.0, "text": "Approved?"}));
+        assert!(dsl_error(&dsl).is_none());
+        assert!(dsl_fixes(&dsl).is_empty());
+        let v = dsl_to_shape_json(&dsl, "d1");
+        let defaults = &crate::mcp::library::find("diamond").unwrap().defaults;
+        assert_eq!(v["type"], json!("diamond"));
+        assert_eq!(v["id"], json!("d1"));
+        assert_eq!((v["x"].clone(), v["y"].clone()), (json!(10.0), json!(20.0)));
+        assert_eq!(v["width"].as_f64(), defaults["width"].as_f64());
+        assert_eq!(v["fill"], defaults["fill"]);
+        assert_eq!(v["label"], json!("Approved?"));
+    }
+
+    #[test]
+    fn library_shape_takes_size_style_and_checked_settings() {
+        let dsl = library_dsl(json!({
+            "kind": "library", "type": "seq-lifeline", "w": 140.0, "h": 60.0,
+            "style": {"fill": "#ffffff"},
+            "props": {"headType": "actor", "lifelineLength": 9000, "colour": "red"}
+        }));
+        let v = dsl_to_shape_json(&dsl, "l1");
+        assert_eq!((v["width"].clone(), v["height"].clone()), (json!(140.0), json!(60.0)));
+        assert_eq!(v["fill"], json!("#ffffff"));
+        assert_eq!(v["customProperties"]["headType"], json!("actor"));
+        assert!(v["customProperties"].get("lifelineLength").is_none(), "out of range: dropped");
+        assert!(v["customProperties"].get("colour").is_none(), "unknown: dropped");
+        let fixes = dsl_fixes(&dsl);
+        let by = |f: &str| fixes.iter().find(|x| x.field == f).map(|x| x.action);
+        assert_eq!(by("props.lifelineLength"), Some(FixAction::DroppedInvalid));
+        assert_eq!(by("props.colour"), Some(FixAction::DroppedUnknown));
+        assert_eq!(fixes.len(), 2);
+    }
+
+    #[test]
+    fn library_shape_needs_a_known_type() {
+        let missing = library_dsl(json!({"kind": "library"}));
+        assert!(dsl_error(&missing).unwrap().contains("needs a 'type'"));
+        let unknown = library_dsl(json!({"kind": "library", "type": "polygon"}));
+        assert!(dsl_error(&unknown).unwrap().contains("'polygon' is not a library shape type"));
+        let rect = library_dsl(json!({"kind": "rectangle"}));
+        assert!(dsl_error(&rect).is_none());
+    }
 }
+

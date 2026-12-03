@@ -32,7 +32,7 @@ use crate::sync::{DocHandle, DocRegistry};
 use super::DocDeletedSink;
 use super::connector_geometry;
 use super::adapter::{
-    apply_dsl_patch, dsl_fixes, dsl_patch_fixes, dsl_to_shape_json, round2, shape_json_to_dsl,
+    apply_dsl_patch, dsl_error, dsl_fixes, dsl_patch_fixes, dsl_to_shape_json, round2, shape_json_to_dsl,
     DslPatch, DslShape, FixAction, ShapeFix,
 };
 use super::local_mirror::LocalDocumentMirror;
@@ -248,6 +248,7 @@ fn tool_required_permission(name: &str) -> Option<crate::server::permissions::Pe
         | "docushark_create_document"
         | "docushark_get_skills"
         | "docushark_list_icons"
+        | "docushark_list_shapes"
         | "docushark_get_storage"
         | "docushark_resolve_doi" => None,
         // Owner-only (matches REST DELETE /api/docs/:id).
@@ -1304,7 +1305,75 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                 "additionalProperties": false
             }),
         },
+        ToolDescriptor {
+            name: "docushark_list_shapes",
+            hints: ToolHints::READ,
+            description:
+                "Discover the library shapes you can add by type: flowchart, UML (use case, class, sequence, activity) and ERD. Returns {type, name, category, width, height, description, props} entries and the categories; each prop is {key, type, min?, max?, options?}. Add one with add_shape/add_shapes: kind \"library\", type, and props for its settings. Filter with `query` (substring over type, name and description) and/or `category`. Read-only.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Case-insensitive substring matched against type, name and description (e.g. \"decision\", \"lifeline\")."},
+                    "category": {"type": "string", "description": "Restrict to one category: flowchart, uml-usecase, erd, uml-class, uml-sequence, uml-activity."}
+                },
+                "additionalProperties": false
+            }),
+        },
     ]
+}
+
+/// `docushark_list_shapes` — read-only discovery of the library shapes an agent
+/// may add by type (DSK-237), from the embedded catalogue.
+fn list_shapes(args: &Value) -> Result<ToolOutcome, String> {
+    let query = args.get("query").and_then(Value::as_str).map(str::to_lowercase);
+    let category = args.get("category").and_then(Value::as_str);
+    let all = super::library::shapes();
+    let mut categories: Vec<&str> = all.iter().map(|s| s.category.as_str()).collect();
+    categories.dedup();
+    let shapes: Vec<Value> = all
+        .iter()
+        .filter(|s| category.map_or(true, |c| s.category == c))
+        .filter(|s| {
+            query.as_deref().map_or(true, |q| {
+                s.shape_type.to_lowercase().contains(q)
+                    || s.name.to_lowercase().contains(q)
+                    || s.description.as_deref().is_some_and(|d| d.to_lowercase().contains(q))
+            })
+        })
+        .map(|s| {
+            let props: Vec<Value> = s
+                .props
+                .iter()
+                .map(|p| {
+                    let mut v = json!({"key": p.key, "type": p.kind});
+                    if let Some(min) = p.min {
+                        v["min"] = json!(min);
+                    }
+                    if let Some(max) = p.max {
+                        v["max"] = json!(max);
+                    }
+                    if let Some(options) = &p.options {
+                        v["options"] = json!(options);
+                    }
+                    v
+                })
+                .collect();
+            json!({
+                "type": s.shape_type,
+                "name": s.name,
+                "category": s.category,
+                "width": s.width,
+                "height": s.height,
+                "description": s.description,
+                "props": props,
+            })
+        })
+        .collect();
+    Ok(ToolOutcome {
+        result: json!({"total": shapes.len(), "shapes": shapes, "categories": categories}),
+        changed_doc_id: None,
+        change_detail: None,
+    })
 }
 
 /// Schema for the optional revision precondition on the whole-page prose
@@ -1334,7 +1403,9 @@ fn dsl_shape_schema_inline() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "kind": {"type": "string", "enum": ["rectangle", "ellipse", "text", "connector"], "description": "What to draw. A connector joins two existing shapes named by startShapeId and endShapeId."},
+            "kind": {"type": "string", "enum": ["rectangle", "ellipse", "text", "connector", "library"], "description": "What to draw. A connector joins two existing shapes named by startShapeId and endShapeId. \"library\" adds a flowchart, UML or ERD shape named by `type` (docushark_list_shapes lists them)."},
+            "type": {"type": "string", "description": "Library-only. The shape type, e.g. \"diamond\" or \"seq-lifeline\", from docushark_list_shapes. Width and height default to the type's own."},
+            "props": {"type": "object", "description": "Library-only. The type's settings, keyed as docushark_list_shapes names them (e.g. {\"headType\": \"actor\"}). Unknown keys and unaccepted values are dropped and reported in fixes."},
             "x": {"type": "number", "description": "Centre x in canvas units. Shapes are positioned by their centre, not their top-left corner."},
             "y": {"type": "number", "description": "Centre y in canvas units; y grows downward."},
             "w": {"type": "number", "description": "Width in canvas units. For an ellipse, the horizontal diameter."},
@@ -1468,6 +1539,7 @@ pub fn dispatch(ctx: &ToolContext, name: &str, args: &Value) -> Result<ToolOutco
         "docushark_set_fields" => set_fields(ctx, args),
         "docushark_get_skills" => get_skills(args),
         "docushark_list_icons" => list_icons(args),
+        "docushark_list_shapes" => list_shapes(args),
         // docushark_resolve_doi is resolved async in the transport layer before
         // dispatch (it needs a network call); it never reaches this match.
         _ => Err(format!("ERR_UNKNOWN_TOOL: Unknown tool: {}", name)),
@@ -4678,6 +4750,8 @@ fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
             _ => super::adapter::DslKind::Rectangle,
         };
         let mut dsl = DslShape {
+            library_type: None,
+            props: None,
             kind,
             x: pos.x,
             y: pos.y,
@@ -4719,6 +4793,8 @@ fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
         let from = node_map.get(e.from.trim()).and_then(|v| v.as_str()).unwrap().to_string();
         let to = node_map.get(e.to.trim()).and_then(|v| v.as_str()).unwrap().to_string();
         let mut dsl = DslShape {
+            library_type: None,
+            props: None,
             kind: super::adapter::DslKind::Connector,
             x: routed.start.x,
             y: routed.start.y,
@@ -5902,6 +5978,9 @@ fn add_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
 
     reject_if_local(ctx, &parsed.doc_id)?;
 
+    if let Some(err) = dsl_error(&parsed.shape) {
+        return Err(err);
+    }
     // Fixes derive from the input DSL, not the persistence path, so compute once
     // and attach to whichever path (live Y.Doc / JSON) ran.
     let fixes = dsl_fixes(&parsed.shape);
@@ -6155,6 +6234,11 @@ fn add_shapes(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
 
     // Per-shape fixes, each tagged with its `shape` index so the agent can map a
     // fix back to the offending entry (ids in the result are in shape order).
+    for (idx, s) in parsed.shapes.iter().enumerate() {
+        if let Some(err) = dsl_error(s) {
+            return Err(format!("{err} (shape {idx})"));
+        }
+    }
     let mut tagged_fixes: Vec<Value> = Vec::new();
     for (idx, s) in parsed.shapes.iter().enumerate() {
         for fix in dsl_fixes(s) {
@@ -6246,6 +6330,8 @@ fn connect(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let routing = if orthogonal { "orthogonal" } else { "straight" };
 
     let dsl = DslShape {
+        library_type: None,
+        props: None,
         kind: super::adapter::DslKind::Connector,
         x: 0.0,
         y: 0.0,
@@ -10894,6 +10980,7 @@ mod tests {
             "docushark_create_document",
             "docushark_get_skills",
             "docushark_list_icons",
+            "docushark_list_shapes",
             "docushark_get_storage",
             "docushark_resolve_doi",
         ];
@@ -12407,4 +12494,19 @@ mod tests {
         assert_ne!(points(expected), points(&before), "the move changes the route");
         assert_eq!(points(&c["waypoints"]), points(expected));
     }
+
+    #[test]
+    fn list_shapes_finds_library_shapes_by_query_and_category() {
+        let all = list_shapes(&json!({})).unwrap().result;
+        assert!(all["total"].as_u64().unwrap() > 40);
+        assert!(all["categories"].as_array().unwrap().contains(&json!("uml-sequence")));
+        let lifelines = list_shapes(&json!({"query": "lifeline"})).unwrap().result;
+        let types: Vec<&str> = lifelines["shapes"].as_array().unwrap().iter().map(|s| s["type"].as_str().unwrap()).collect();
+        assert!(types.contains(&"seq-lifeline"));
+        let erd = list_shapes(&json!({"category": "erd"})).unwrap().result;
+        assert!(erd["shapes"].as_array().unwrap().iter().all(|s| s["category"] == json!("erd")));
+        let head = &lifelines["shapes"].as_array().unwrap().iter().find(|s| s["type"] == json!("seq-lifeline")).unwrap()["props"];
+        assert!(head.as_array().unwrap().iter().any(|p| p["key"] == json!("headType") && p["options"].is_array()));
+    }
 }
+

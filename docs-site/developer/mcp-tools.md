@@ -99,6 +99,7 @@ All tools are namespaced `docushark_*`.
 | `list_fields` | The document's fields (reusable <code v-pre>{{name}}</code> values) in display order, each `{ name, value }`. |
 | `get_skills` | Agent onboarding: with no args, the **content contract** (rules for valid prose + shapes) plus a recipe catalogue; with `{ skill }`, that recipe's full steps. Call it first if unsure how a tool expects its input — authoring valid content avoids the relay having to heal it. |
 | `list_icons` | Discover icon IDs to put on shapes: `{ id, name, category }` entries plus the match `total` and available `categories`. Filter with `query` (substring over id + name) and/or `category`; cap with `limit` (default 50, max 200). Apply an id via `add_shape`/`update_shape` (`iconId`). |
+| `list_shapes` | Discover the library shapes you can add by type (flowchart, UML use case, class, sequence and activity, ERD): `{ type, name, category, width, height, description, props }` entries and the `categories`; each prop is `{ key, type, min?, max?, options? }`. Filter with `query` (substring over type, name and description) and/or `category`. |
 | `list_files` | The document's embedded files/blobs: `{ id, name, mimeType, size }`. Companion to the `blob://<hash>` image refs `get_prose` returns. |
 | `get_file` | One embedded file by id/hash — its metadata (and content where applicable). |
 | `get_table` | A prose table's structure — rows, cells, and any `colspan`/`rowspan`/`colwidth` — for span-aware edits via `edit_table`. Also returns the page's `revision`. |
@@ -136,7 +137,7 @@ All tools are namespaced `docushark_*`.
 | -- | -- |
 | `add_canvas_page` | Append a blank canvas page; returns `{ id }`. Target it with the returned id in `add_shape(s)`/`generate_diagram` to build a second diagram in the same document. |
 | `rename_canvas_page` | Rename a canvas page. |
-| `add_shape` | Add one shape (rectangle, ellipse, text, connector). Rectangles/ellipses may carry an icon: `iconId` (from `list_icons`), `iconDisplayMode` (`inside`/`badge`/`icon-only`), `iconSize`. A connector's ends are stored on the shapes it joins; with `routingMode: "orthogonal"` the relay routes it around the shapes in between and stores the route. |
+| `add_shape` | Add one shape (rectangle, ellipse, text, connector, or a library shape: `kind: "library"` with a `type` from `list_shapes` and its `props`; an unknown type is refused, and an unknown or unaccepted prop is dropped and reported in `fixes`). Rectangles/ellipses may carry an icon: `iconId` (from `list_icons`), `iconDisplayMode` (`inside`/`badge`/`icon-only`), `iconSize`. A connector's ends are stored on the shapes it joins; with `routingMode: "orthogonal"` the relay routes it around the shapes in between and stores the route. |
 | `add_shapes` | Add many shapes in one all-or-nothing call. A connector may join, and route around, shapes added in the same call. |
 | `connect` | Connect two existing shapes with a connector, its ends on their anchors. `routing: "orthogonal"` routes it around the shapes in between and stores the route; `"straight"`, the default, draws a line between the anchors. |
 | `update_shape` | Patch an existing shape (`x`, `y`, `w`, `h`, `text`, `style`, and icon fields `iconId`/`iconDisplayMode`/`iconSize` — an empty `iconId` clears it). |
