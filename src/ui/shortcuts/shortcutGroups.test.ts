@@ -39,6 +39,10 @@ describe('the shortcuts overlay contents', () => {
     expect(help).toEqual({ id: 'view.shortcuts', label: 'Keyboard shortcuts', shortcut: '?' });
     // Nothing without a shortcut.
     expect(groups.every((g) => g.rows.every((r) => r.shortcut))).toBe(true);
+    // Zooming takes Ctrl (or Cmd) with the wheel: the wheel alone pans.
+    const rows = groups.flatMap((g) => g.rows);
+    expect(rows.find((r) => r.id === 'ref.scroll')).toMatchObject({ label: 'Zoom at the pointer', shortcut: expect.stringMatching(/^(Ctrl\+|⌘)Scroll$/) });
+    expect(rows.find((r) => r.id === 'ref.pan')!.label).toBe('Pan canvas (W, A, S, D, or scroll)');
   });
 });
 
