@@ -1,0 +1,33 @@
+/* An onboarding hint (DSK-22): a notification card at the bottom left, above
+   the status bar, clear of the notification stack at the right. */
+
+.hint-toast-container {
+  position: fixed;
+  bottom: 48px;
+  left: 16px;
+  z-index: 9998;
+  max-width: min(380px, calc(100vw - 32px));
+}
+
+.hint-toast__actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.hint-toast__off {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.hint-toast__off:hover {
+  color: var(--text-primary);
+}

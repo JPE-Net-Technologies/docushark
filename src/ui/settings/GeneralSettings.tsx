@@ -16,7 +16,8 @@
  */
 
 import { useMemo } from 'react';
-import { Crosshair, Eye, EyeOff, Map, MousePointer2, Palette, RotateCcw, Shapes, Monitor } from 'lucide-react';
+import { Crosshair, Eye, EyeOff, Lightbulb, Map, MousePointer2, Palette, RotateCcw, Shapes, Monitor } from 'lucide-react';
+import { useHintStore } from '../../store/hintStore';
 import { useSettingsStore } from '../../store/settingsStore';
 import { useStyleProfileStore } from '../../store/styleProfileStore';
 import { RichSelect, type RichSelectItem } from '../components/RichSelect';
@@ -38,6 +39,10 @@ export function GeneralSettings() {
   const layerClickFocusShape = useSettingsStore((state) => state.layerClickFocusShape);
   const setLayerClickFocusShape = useSettingsStore((state) => state.setLayerClickFocusShape);
   const resetSettings = useSettingsStore((state) => state.resetSettings);
+  const hintsDisabled = useHintStore((state) => state.hintsDisabled);
+  const setHintsDisabled = useHintStore((state) => state.setHintsDisabled);
+  const dismissedHints = useHintStore((state) => state.dismissed.length);
+  const resetDismissedHints = useHintStore((state) => state.resetDismissed);
 
   const profiles = useStyleProfileStore((state) => state.profiles);
 
@@ -123,6 +128,23 @@ export function GeneralSettings() {
         />
       </TileGroup>
 
+      <TileGroup title="Hints" icon={Lightbulb}>
+        <ToggleTile
+          icon={Lightbulb}
+          label="Onboarding hints"
+          checked={!hintsDisabled}
+          onCheckedChange={(on) => setHintsDisabled(!on)}
+          hint="Short tips the first times you use the canvas, the panels and the command palette."
+        />
+        <ActionTile
+          icon={RotateCcw}
+          label="Show dismissed hints again"
+          value={dismissedHints === 0 ? 'None dismissed' : `${dismissedHints} dismissed`}
+          onClick={resetDismissedHints}
+          hint="The hints you've dismissed will show again when they apply."
+        />
+      </TileGroup>
+
       <TileGroup title="Reset" icon={RotateCcw}>
         <ActionTile
           danger
@@ -137,7 +159,11 @@ export function GeneralSettings() {
               confirmLabel: 'Reset settings',
               danger: true,
             }).then((ok) => {
-              if (ok) resetSettings();
+              if (ok) {
+                resetSettings();
+                // Hints are on this tab too: back on, the dismissed ones kept.
+                setHintsDisabled(false);
+              }
             });
           }}
           hint="Everything on this tab, restored to its shipped value."
