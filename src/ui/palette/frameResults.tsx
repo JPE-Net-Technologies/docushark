@@ -24,9 +24,15 @@ export function frameTitle(shape: { label?: string }): string {
 export function goToFrame(id: string): void {
   const shape = useDocumentStore.getState().shapes[id];
   if (!shape || !shapeRegistry.hasHandler(shape.type)) return;
+  const bounds = shapeRegistry.getHandler(shape.type).getBounds(shape);
+  const fit = () => useSessionStore.getState().setCamera(fitCameraTo(bounds));
+  // The fit measures the canvas pane: when the canvas isn't on screen yet
+  // (Write focus), wait for it to mount and lay out.
+  const onScreen = document.querySelector('.canvas-area-wrapper') !== null;
   showCanvas();
-  useSessionStore.getState().setCamera(fitCameraTo(shapeRegistry.getHandler(shape.type).getBounds(shape)));
   useSessionStore.getState().select([id]);
+  if (onScreen) fit();
+  else requestAnimationFrame(() => requestAnimationFrame(fit));
 }
 
 registerResultSource({

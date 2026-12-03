@@ -2,7 +2,7 @@
  * Frames in the command palette (DSK-238): a frame's title finds it, and
  * choosing it brings it into view, fitted, and selects it.
  */
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../../shapes/registerBuiltInShapes';
 import { FRAME_RESULTS_ID } from './frameResults';
 import { getResultSources } from './resultSources';
@@ -37,12 +37,31 @@ describe('the Frames results', () => {
     expect(labels('frame')).toEqual(['Frame']);
   });
 
-  it('bring the chosen frame into view and select it', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.querySelector('.canvas-area-wrapper')?.remove();
+  });
+
+  it('bring the chosen frame into view and select it, once the canvas is on screen', () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
     source().search('launch')[0]!.run();
+    // Not on screen yet: the view waits for it.
+    expect(useSessionStore.getState().camera).toMatchObject({ x: 0, y: 0 });
+    while (frames.length) frames.shift()!(0);
     const { camera, selectedIds } = useSessionStore.getState();
     const bounds = shapeRegistry.getHandler(FRAME_TYPE).getBounds(useDocumentStore.getState().shapes['b']!);
     expect([camera.x, camera.y]).toEqual([bounds.center.x, bounds.center.y]);
     expect(camera.zoom).toBeGreaterThan(0);
     expect([...selectedIds]).toEqual(['b']);
+  });
+
+  it('fit at once when the canvas is already on screen', () => {
+    const pane = document.createElement('div');
+    pane.className = 'canvas-area-wrapper';
+    document.body.appendChild(pane);
+    source().search('ideas')[0]!.run();
+    const bounds = shapeRegistry.getHandler(FRAME_TYPE).getBounds(useDocumentStore.getState().shapes['a']!);
+    expect(useSessionStore.getState().camera).toMatchObject({ x: bounds.center.x, y: bounds.center.y });
   });
 });
