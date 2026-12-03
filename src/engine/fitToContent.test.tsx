@@ -76,12 +76,17 @@ describe('Fit to content', () => {
     expect([get('c').width, get('c').height]).toEqual([160, 120]);
   });
 
-  it('has nothing to do for a class that fits, or a locked one', () => {
-    useDocumentStore.getState().addShapes([cls('fits', 2), cls('locked', 14, { locked: true })]);
-    useSessionStore.getState().select(['fits', 'locked']);
+  it('has nothing to do for a class that fits, a locked one, or one whose size is locked', () => {
+    useDocumentStore.getState().addShapes([
+      cls('fits', 2),
+      cls('locked', 14, { locked: true }),
+      cls('sized', 14, { lockedSize: true }),
+    ]);
+    useSessionStore.getState().select(['fits', 'locked', 'sized']);
     expect(canFitToContent()).toBe(false);
     fitSelectionToContent();
     expect(get('locked').height).toBe(120);
+    expect([get('sized').width, get('sized').height]).toEqual([160, 120]);
   });
 
   it('is in the command palette, available while it has something to fit', () => {
