@@ -13,6 +13,7 @@ import { clearMeasureCache } from '../shapes/label/measureCache';
 import { ContrastCache, isAutoColor, labelColorOnFill, markAutomaticLabel } from './ContrastResolver';
 import { setRenderContext, type RenderContext } from './RenderContext';
 import { getAdaptiveBudget } from '../platform/adaptiveBudget';
+import { activeAgentHighlights, agentTagged, drawAgentOutline, drawAgentTag, nextAgentHighlightRedraw } from './agentHighlights';
 
 /**
  * Configuration options for the Renderer.
@@ -48,6 +49,8 @@ export interface RendererOptions {
   showDebugOverlay?: boolean;
   /** Show lock indicators on locked shapes. Default: true */
   showLockIndicators?: boolean;
+  /** Highlight shapes an agent changed that nobody here has seen yet (DSK-14). Default: true */
+  showAgentHighlights?: boolean;
 }
 
 /**
@@ -95,6 +98,7 @@ const DEFAULT_OPTIONS: Required<RendererOptions> = {
   gridOpacity: 100,
   showDebugOverlay: false,
   showLockIndicators: true,
+  showAgentHighlights: true,
 };
 
 /**
@@ -164,6 +168,12 @@ export class Renderer {
   // lines instead of being buried — JP-353). Reused across frames (cleared via
   // `length = 0`) to avoid per-frame allocation; holds already-resolved shapes.
   private overlays: Shape[] = [];
+
+  // Agent-change highlights (DSK-14): the agent writes seen on this device,
+  // and the one timer that redraws an idle canvas while a highlight fades.
+  private agentSeen: Readonly<Record<string, number>> = {};
+  private agentRedrawTimer: ReturnType<typeof setTimeout> | null = null;
+  private agentRedrawAt = Infinity;
 
   // Emphasis animation
   private emphasizedShapeId: string | null = null;
@@ -346,6 +356,14 @@ export class Renderer {
   }
 
   /**
+   * Set the agent writes seen on this device (shape id → write time), which
+   * aren't highlighted (DSK-14).
+   */
+  setAgentSeen(seen: Readonly<Record<string, number>>): void {
+    this.agentSeen = seen;
+  }
+
+  /**
    * Set the emphasized shape ID for focus animation.
    * @param shapeId - ID of shape to emphasize, or null to clear
    */
@@ -404,6 +422,8 @@ export class Renderer {
     this.unsubscribeThumbnailLoad = null;
     for (const unsubscribe of this.unsubscribeFonts) unsubscribe();
     this.unsubscribeFonts = [];
+    if (this.agentRedrawTimer !== null) clearTimeout(this.agentRedrawTimer);
+    this.agentRedrawTimer = null;
   }
 
   /**
@@ -493,6 +513,11 @@ export class Renderer {
     );
     try {
       this.drawShapes();
+      // Over the shapes, under the lock badges and the selection; inside the
+      // render context so a connector's highlight follows its drawn line.
+      if (options.showAgentHighlights) {
+        this.drawAgentHighlights();
+      }
     } finally {
       setRenderContext(null);
     }
@@ -1110,6 +1135,43 @@ export class Renderer {
    * Draw lock indicators on locked shapes.
    * Shows a small lock icon at the top-right corner of locked shapes.
    */
+  /**
+   * Highlight the shapes an agent changed that nobody here has seen yet
+   * (DSK-14), in world space, and keep an idle canvas redrawing while they fade.
+   */
+  private drawAgentHighlights(): void {
+    const { ctx, shapes, selectedIds, agentSeen, camera } = this;
+    const highlights = activeAgentHighlights(shapes, selectedIds, Date.now(), agentSeen);
+    for (const { shape, alpha } of highlights) {
+      try {
+        drawAgentOutline(ctx, shape, alpha, camera.zoom);
+      } catch {
+        // A connector whose line can't be resolved goes without a highlight.
+      }
+    }
+    // One "Agent" tag per batch of changes, over the outlines.
+    for (const { shape, alpha } of agentTagged(highlights)) {
+      drawAgentTag(ctx, shape, alpha, camera.zoom);
+    }
+    this.scheduleAgentRedraw(nextAgentHighlightRedraw(highlights));
+  }
+
+  /** Redraw after `delay` ms, unless a redraw is already due by then. */
+  private scheduleAgentRedraw(delay: number | null): void {
+    if (delay === null) return;
+    const at = Date.now() + delay;
+    if (this.agentRedrawTimer !== null) {
+      if (this.agentRedrawAt <= at) return;
+      clearTimeout(this.agentRedrawTimer);
+    }
+    this.agentRedrawAt = at;
+    this.agentRedrawTimer = setTimeout(() => {
+      this.agentRedrawTimer = null;
+      this.agentRedrawAt = Infinity;
+      this.requestRender();
+    }, delay);
+  }
+
   private drawLockIndicators(): void {
     const { ctx, shapes, shapeOrder, camera } = this;
     const zoom = camera.zoom;

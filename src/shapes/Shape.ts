@@ -8,6 +8,7 @@
 
 import type { LabelOverflow } from './label/LabelSpec';
 import type { FileCategory } from '../utils/fileUtils';
+import type { ShapeProvenance } from './provenance';
 
 /**
  * Standard handle types for resize/rotate operations.
@@ -188,6 +189,13 @@ export interface BaseShape {
    * document, so this client may not have it, and it never affects drawing.
    */
   styleProfileId?: string;
+  /**
+   * Who last wrote the shape, when an agent did: the relay stamps every shape
+   * an MCP agent adds or changes (`source: 'mcp'`, `at` in epoch ms). It stays
+   * through people's edits; the canvas highlights recent agent changes from it
+   * (DSK-14), and a person's copy drops it (`dropProvenance`).
+   */
+  provenance?: ShapeProvenance;
 }
 
 /**
