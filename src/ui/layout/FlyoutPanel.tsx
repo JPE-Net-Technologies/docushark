@@ -26,6 +26,7 @@ import { isEscapeForMenuAbove } from '../components/escapeLayers';
 import { X } from 'lucide-react';
 import { useSessionStore } from '../../store/sessionStore';
 import { useActivePanelState, useLayoutActions } from './useLayout';
+import { useHintStore } from '../../store/hintStore';
 import type { PanelId } from './types';
 import './FlyoutPanel.css';
 
@@ -108,6 +109,11 @@ export function FlyoutPanel({
   const panelState = useActivePanelState(panelId);
   const bodyWidth = panelState.width ?? 280;
   const [isExpanded, setIsExpanded] = useState(false);
+
+  // The first rail on screen: say what rails are (DSK-22).
+  useEffect(() => {
+    if (showRail) useHintStore.getState().showHint('flyout-panels');
+  }, [showRail]);
   const expandedRef = useRef(isExpanded);
   expandedRef.current = isExpanded;
 
