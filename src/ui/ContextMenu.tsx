@@ -10,6 +10,7 @@ import { useSessionStore } from '../store/sessionStore';
 import { useDocumentStore } from '../store/documentStore';
 import { useHistoryStore } from '../store/historyStore';
 import { isGroup, isConnector, isFile, RoutingMode, GroupShape } from '../shapes/Shape';
+import { isFrame } from '../shapes/frames';
 import { replaceFileContents } from '../services/FileReplaceService';
 import { selectConnectedChain, autoLayoutSelection, radialLayoutSelection, canRadialLayoutSelection } from '../engine/selectionLayout';
 import { canFitToContent, fitSelectionToContent } from '../engine/fitToContent';
@@ -219,6 +220,8 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
 
   // Check if a single FileShape is selected (for replace option)
   const singleFileSelected = selectedShapes.length === 1 && firstShape && isFile(firstShape);
+  // A frame exports with what's inside it (DSK-238).
+  const singleFrameSelected = selectedShapes.length === 1 && isFrame(firstShape);
 
   // File input ref for replace
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -617,7 +620,7 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
           )}
           {onExport && (
             <button className="context-menu-item" onClick={handleExport}>
-              <span className="context-menu-label">Export Selection...</span>
+              <span className="context-menu-label">{singleFrameSelected ? 'Export Frame...' : 'Export Selection...'}</span>
             </button>
           )}
           {singleFileSelected && (

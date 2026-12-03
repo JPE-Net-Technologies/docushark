@@ -68,6 +68,7 @@ A frame marks out an area of the canvas under a title: one part of a diagram, a 
 - **Resize a frame** to take shapes in or leave them out: resizing never moves them.
 - **Select inside a frame** by dragging across its empty middle, as on the open canvas. To select the frame itself, click its title or its border.
 - **Go to a frame** from the command palette (`Ctrl+K`): type its title, and the view moves to it.
+- **Export a frame:** right-click it and choose **Export Frame…** for a PNG or SVG of the frame and everything in it.
 
 ## Text and labels {#text-and-labels}
 
