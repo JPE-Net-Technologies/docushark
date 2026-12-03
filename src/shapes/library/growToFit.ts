@@ -40,7 +40,7 @@ export function contentFit(
 
 /**
  * `update` and, if the shape's content no longer fits once it's applied, the
- * size the content needs. A class or an entity grows from its top-left
+ * size the content needs; nothing more for a shape whose size is locked. A class or an entity grows from its top-left
  * corner, which stays where it is however the shape is turned; a sequence
  * shape widens about its centre.
  */
@@ -49,6 +49,8 @@ export function withGrowToFitUpdate(
   update: Partial<LibraryShape>,
   measure: FontMeasurer = measureFontText,
 ): Partial<LibraryShape> {
+  // A size someone locked stands, as it does for Fit to content.
+  if (shape.lockedSize || shape.locked) return update;
   const fit = contentFit({ ...shape, ...update }, measure);
   if (!fit) return update;
   const width = Math.max(shape.width, fit.width);

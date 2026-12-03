@@ -4,7 +4,7 @@
  * top-left corner, and never shrinks it.
  */
 import { describe, expect, it } from 'vitest';
-import { withGrowToFit, contentFit, fittedToContent } from './growToFit';
+import { withGrowToFit, withGrowToFitUpdate, contentFit, fittedToContent } from './growToFit';
 import type { LibraryShape } from '../Shape';
 import type { UMLClassMember } from './umlClassShapes';
 
@@ -34,6 +34,15 @@ describe('growing to fit', () => {
     expect(update.height).toBeGreaterThan(120);
     // Wide enough already: the width stays.
     expect(update.width).toBe(160);
+  });
+
+  it('leaves a size-locked or locked shape its size, whatever it holds', () => {
+    for (const lock of [{ lockedSize: true }, { locked: true }]) {
+      const update = withGrowToFit(shape('uml-class', lock), { attributes: attributes(9) }, measure);
+      expect(Object.keys(update)).toEqual(['customProperties']);
+    }
+    const lifeline = shape('lifeline', { lockedSize: true, width: 40 });
+    expect(Object.keys(withGrowToFitUpdate(lifeline, { label: 'AVeryLongParticipantName' }, measure))).toEqual(['label']);
   });
 
   it('leaves the size alone while the content fits', () => {
