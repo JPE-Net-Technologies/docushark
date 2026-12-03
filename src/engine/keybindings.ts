@@ -103,6 +103,9 @@ const KEY_DISPLAY: Record<string, string> = {
   pageup: 'PgUp', pagedown: 'PgDn', tab: 'Tab',
 };
 
+/** Keys whose character already says Shift: `?` reads as itself, not "Shift+?". */
+const SHIFTED_SYMBOLS = new Set(['?', '!', ':', '"', '<', '>', '|', '~']);
+
 /** Human-readable label for the first combo of a spec (for the help panel + palette). */
 export function formatCombo(spec: string, mac: boolean = isMacPlatform()): string {
   const [first] = parseCombo(spec, mac);
@@ -110,7 +113,7 @@ export function formatCombo(spec: string, mac: boolean = isMacPlatform()): strin
   const parts: string[] = [];
   if (first.ctrl) parts.push(mac ? '⌃' : 'Ctrl');
   if (first.alt) parts.push(mac ? '⌥' : 'Alt');
-  if (first.shift) parts.push(mac ? '⇧' : 'Shift');
+  if (first.shift && !SHIFTED_SYMBOLS.has(first.key)) parts.push(mac ? '⇧' : 'Shift');
   if (first.meta) parts.push(mac ? '⌘' : 'Win');
   const k = first.key;
   parts.push(KEY_DISPLAY[k] ?? (k.length === 1 ? k.toUpperCase() : k.charAt(0).toUpperCase() + k.slice(1)));

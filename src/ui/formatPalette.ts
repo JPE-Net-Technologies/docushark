@@ -42,6 +42,8 @@ export function formatPaletteCommands(): Command[] {
     id: `format.${entry.id}`,
     label: labelOn(entry, 'palette'),
     category: 'Editing',
+    // The writing editor's: the shortcuts overlay lists it while the text is on screen.
+    scope: 'prose',
     ...(entry.shortcut ? { shortcut: formatCombo(entry.shortcut) } : {}),
     icon: entry.icon,
     surfaces: ['palette'],

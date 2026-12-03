@@ -29,6 +29,7 @@ import {
   CirclePlus,
   ClipboardPaste,
   Columns2,
+  Keyboard,
   Copy,
   FileDown,
   FileInput,
@@ -635,7 +636,14 @@ function buildCommands(): Command[] {
     { id: 'ref.pan', label: 'Pan canvas', category: 'Navigation', keys: 'W', scope: 'canvas', reserved: true, execute: () => {} },
     { id: 'ref.nudge', label: 'Nudge shapes / pan', category: 'Navigation', keys: 'ArrowUp', scope: 'canvas', reserved: true, execute: () => {} },
     { id: 'ref.scroll', label: 'Zoom at cursor', category: 'Navigation', shortcut: 'Scroll', reserved: true, execute: () => {} },
-    { id: 'ref.help', label: 'Keyboard shortcuts', category: 'View', keys: 'Shift+/', scope: 'global', reserved: true, execute: () => {} },
+
+    // The shortcuts overlay (DSK-22): `?` where it needs Shift, which is most
+    // layouts; the slash key with Shift for a US layout's code. Not while typing.
+    {
+      id: 'view.shortcuts', icon: Keyboard, label: 'Keyboard shortcuts', category: 'View',
+      keys: 'Shift+? | Shift+/', scope: 'global',
+      execute: () => window.dispatchEvent(new CustomEvent('docushark:toggle-shortcuts')),
+    },
 
     // --- Layouts ---
     ...layoutCommands(),
