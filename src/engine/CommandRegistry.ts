@@ -14,6 +14,7 @@ import {
   AlignEndVertical,
   AlignHorizontalJustifyCenter,
   Orbit,
+  Scaling,
   LayoutDashboard,
   AlignHorizontalSpaceAround,
   AlignStartHorizontal,
@@ -28,6 +29,7 @@ import {
   CirclePlus,
   ClipboardPaste,
   Columns2,
+  Keyboard,
   Copy,
   FileDown,
   FileInput,
@@ -72,6 +74,7 @@ import { useHistoryStore, pushHistory } from '../store/historyStore';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { isGroup, type RectangleShape } from '../shapes/Shape';
+import { orderForNewFrame, titledIfFrame } from '../shapes/frames';
 import { useWhiteboardStore } from '../store/whiteboardStore';
 import { isActiveDocReadOnly, getActiveDocumentRecord } from '../store/documentRegistry';
 import { useNotificationStore } from '../store/notificationStore';
@@ -93,6 +96,7 @@ import {
 } from './selectionLayout';
 import type { ShortcutCategory } from './KeyboardShortcuts';
 import { zoomTo100, zoomToFit } from './canvasZoom';
+import { canFitToContent, fitSelectionToContent } from './fitToContent';
 import { LAYOUT_LABELS, LAYOUT_PRESETS } from '../ui/layout/modes';
 import { LAYOUT_MODES, type LayoutMode } from '../ui/layout/types';
 import { parseCombo, eventMatchesAny, formatCombo, type KeyScope } from './keybindings';
@@ -273,10 +277,14 @@ export function createShapeAtCenter(shapeType: string): void {
   const handler = shapeRegistry.getHandler(shapeType);
   const { camera } = useSessionStore.getState();
   const id = nanoid();
-  const shape = handler.create(new Vec2(camera.x, camera.y), id);
+  // A frame is titled after the page's frames, and goes behind what it lands around (DSK-238).
+  const shape = titledIfFrame(handler.create(new Vec2(camera.x, camera.y), id), useDocumentStore.getState().shapes);
 
   pushHistory(`Create ${shapeType}`);
   useDocumentStore.getState().addShape(shape);
+  const { shapes, shapeOrder } = useDocumentStore.getState();
+  const order = orderForNewFrame(shapeOrder, shapes, id);
+  if (order) useDocumentStore.getState().reorderShapes(order);
   useSessionStore.getState().select([id]);
   useSessionStore.getState().setActiveTool('select');
 }
@@ -476,6 +484,13 @@ function buildCommands(): Command[] {
       canExecute: canAutoLayoutSelection,
     },
     {
+      id: 'arrange.fitToContent', icon: Scaling,
+      label: 'Fit to content',
+      category: 'Editing',
+      execute: () => fitSelectionToContent(),
+      canExecute: canFitToContent,
+    },
+    {
       id: 'arrange.autoLayoutRadial', icon: Orbit,
       label: 'Auto-layout selection (radial)',
       category: 'Editing',
@@ -623,10 +638,19 @@ function buildCommands(): Command[] {
 
     // --- Reference-only rows for the help panel (dispatched by other machinery
     // or pure reference; hidden from the palette). ---
-    { id: 'ref.pan', label: 'Pan canvas', category: 'Navigation', keys: 'W', scope: 'canvas', reserved: true, execute: () => {} },
+    // W, A, S and D pan the canvas (the engine's pan keys); a plain scroll pans too.
+    { id: 'ref.pan', label: 'Pan canvas (W, A, S, D, or scroll)', category: 'Navigation', keys: 'W | A | S | D', scope: 'canvas', reserved: true, execute: () => {} },
     { id: 'ref.nudge', label: 'Nudge shapes / pan', category: 'Navigation', keys: 'ArrowUp', scope: 'canvas', reserved: true, execute: () => {} },
-    { id: 'ref.scroll', label: 'Zoom at cursor', category: 'Navigation', shortcut: 'Scroll', reserved: true, execute: () => {} },
-    { id: 'ref.help', label: 'Keyboard shortcuts', category: 'View', keys: 'Shift+/', scope: 'global', reserved: true, execute: () => {} },
+    // Ctrl/⌘ with the wheel zooms at the pointer; the wheel alone pans.
+    { id: 'ref.scroll', label: 'Zoom at the pointer', category: 'Navigation', shortcut: formatCombo('Mod+Scroll'), reserved: true, execute: () => {} },
+
+    // The shortcuts overlay (DSK-22): `?` where it needs Shift, which is most
+    // layouts; the slash key with Shift for a US layout's code. Not while typing.
+    {
+      id: 'view.shortcuts', icon: Keyboard, label: 'Keyboard shortcuts', category: 'View',
+      keys: 'Shift+? | Shift+/', scope: 'global',
+      execute: () => window.dispatchEvent(new CustomEvent('docushark:toggle-shortcuts')),
+    },
 
     // --- Layouts ---
     ...layoutCommands(),

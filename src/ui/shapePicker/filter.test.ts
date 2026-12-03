@@ -66,3 +66,15 @@ describe('filterEntries', () => {
     expect(filterEntries(entries, 'DECISION')[0]?.id).toBe('diamond');
   });
 });
+
+describe('a word that names one shape and is a synonym for others', () => {
+  it('finds the shape it names first', () => {
+    const picks = [
+      entry({ id: 'fragment', name: 'Fragment', category: 'uml-sequence', keywords: ['fragment', 'frame', 'alt'] }),
+      entry({ id: 'system-boundary', name: 'System Boundary', category: 'uml-usecase', keywords: ['system', 'boundary', 'frame'] }),
+      entry({ id: 'frame', name: 'Frame', category: 'basic', keywords: ['frame', 'artboard'] }),
+    ];
+    expect(filterEntries(picks, 'frame').map((e) => e.id)).toEqual(['frame', 'fragment', 'system-boundary']);
+  });
+});
+

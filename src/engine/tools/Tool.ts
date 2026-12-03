@@ -43,6 +43,8 @@ export interface ToolContext {
   clearSelection: () => void;
   /** Add a new shape */
   addShape: (shape: Shape) => void;
+  /** Put the page's shapes in this stacking order, bottom first (a new frame goes behind what it holds). */
+  reorderShapes: (order: string[]) => void;
   /** Update a shape */
   updateShape: (id: string, updates: Partial<Shape>) => void;
   /** Update multiple shapes */

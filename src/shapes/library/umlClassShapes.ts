@@ -13,294 +13,91 @@ import type { LibraryShapeDefinition, CustomRenderFunction } from './ShapeLibrar
 import { createStandardAnchors } from './ShapeLibraryTypes';
 import { createStandardProperties } from '../ShapeMetadata';
 import type { PropertyDefinition } from '../ShapeMetadata';
-import { canvasFont } from '../../fonts/canvasFont';
+import type { LibraryShape } from '../Shape';
 import { RecordedPath } from '../path/RecordedPath';
 import { textColorOn } from '../label/textColor';
 import { UML_BODY } from './umlLook';
+import {
+  CLASS_ROW_INSET,
+  classBoxFonts,
+  classContentOf,
+  classRowWidth,
+  classRowY,
+  classTitleWidth,
+  layoutClassBox,
+} from './umlClassLayout';
+
+export type { UMLClassMember } from './umlClassLayout';
 
 /**
- * A stereotype («interface», «abstract») is never smaller than the members
- * listed under it (Shape Library Quality Review, finding F). At 0.75 of the
- * name's size it came out about 9 px, smaller than the attributes.
+ * Draws a class box's text (a class, an interface, an abstract class or an
+ * enumeration) on the layout its outline's dividers follow (DSK-300): every
+ * member gets a row, and a static one is underlined.
  */
-function stereotypeFont(nameFontSize: number, memberFontSize: number): string {
-  return `italic ${Math.max(nameFontSize * 0.75, memberFontSize)}px ${canvasFont()}`;
-}
-
-/**
- * UML class member (attribute or method).
- */
-export interface UMLClassMember {
-  /** Member name (including parameters for methods) */
-  name: string;
-  /** Return type or data type */
-  type: string;
-  /** Visibility: + public, - private, # protected, ~ package */
-  visibility: '+' | '-' | '#' | '~';
-  /** True if this is a static member */
-  isStatic: boolean;
-}
-
-/**
- * Custom render function for UML classes.
- * Renders class name, attributes, and methods in compartments.
- */
-const renderUMLClass: CustomRenderFunction = (ctx, shape) => {
+const renderClassBox: CustomRenderFunction = (ctx, shape) => {
+  const content = classContentOf(shape);
+  if (!content) return;
   const { width, height } = shape;
   const hw = width / 2;
   const hh = height / 2;
-  const compartmentHeight = height / 3;
+  const layout = layoutClassBox(content, height);
+  const fonts = classBoxFonts(content, layout);
+  const color = textColorOn(shape, shape.fill);
 
-  // Get custom properties
-  const customProps = shape.customProperties as {
-    className?: string;
-    attributes?: UMLClassMember[];
-    methods?: UMLClassMember[];
-    stereotype?: string;
-  } | undefined;
-
-  const className = customProps?.className || shape.label || 'ClassName';
-  const attributes = customProps?.attributes || [];
-  const methods = customProps?.methods || [];
-  const stereotype = customProps?.stereotype;
-
-  // Text styling
-  const nameFontSize = Math.min(14, compartmentHeight * 0.5);
-  const memberFontSize = Math.min(11, compartmentHeight * 0.35);
-  const lineHeight = memberFontSize * 1.3;
-
-  ctx.fillStyle = textColorOn(shape, shape.fill);
-
-  // Draw stereotype if present
-  if (stereotype) {
-    ctx.font = stereotypeFont(nameFontSize, memberFontSize);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(`«${stereotype}»`, 0, -hh + compartmentHeight * 0.3, width - 10);
+  ctx.fillStyle = color;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  if (content.stereotype && layout.stereotypeY !== null) {
+    ctx.font = fonts.stereotype;
+    ctx.fillText(`«${content.stereotype}»`, 0, -hh + layout.stereotypeY, classTitleWidth(width));
   }
+  ctx.font = fonts.name;
+  ctx.fillText(content.name, 0, -hh + layout.nameY, classTitleWidth(width));
 
-  // Draw class name in first compartment
-  ctx.font = `bold ${nameFontSize}px ${canvasFont()}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  const nameY = stereotype ? -hh + compartmentHeight * 0.65 : -hh + compartmentHeight / 2;
-  ctx.fillText(className, 0, nameY, width - 10);
-
-  // Draw attributes in second compartment
-  ctx.font = `${memberFontSize}px ${canvasFont()}`;
+  ctx.font = fonts.member;
   ctx.textAlign = 'left';
-
-  const attrStartY = -hh + compartmentHeight + 5;
-  attributes.forEach((attr, index) => {
-    const y = attrStartY + (index + 0.5) * lineHeight;
-    if (y > -hh + compartmentHeight * 2 - 5) return; // Don't overflow
-
-    const text = `${attr.visibility} ${attr.name}${attr.type ? ': ' + attr.type : ''}`;
-    const x = -hw + 6;
-
-    if (attr.isStatic) {
-      // Draw underline for static
-      ctx.fillText(text, x, y);
-      const metrics = ctx.measureText(text);
-      ctx.beginPath();
-      ctx.moveTo(x, y + memberFontSize * 0.25);
-      ctx.lineTo(x + metrics.width, y + memberFontSize * 0.25);
-      ctx.strokeStyle = textColorOn(shape, shape.fill);
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    } else {
-      ctx.fillText(text, x, y);
-    }
-  });
-
-  // Draw methods in third compartment
-  const methodStartY = -hh + compartmentHeight * 2 + 5;
-  methods.forEach((method, index) => {
-    const y = methodStartY + (index + 0.5) * lineHeight;
-    if (y > hh - 5) return; // Don't overflow
-
-    const text = `${method.visibility} ${method.name}${method.type ? ': ' + method.type : ''}`;
-    const x = -hw + 6;
-
-    if (method.isStatic) {
-      // Draw underline for static
-      ctx.fillText(text, x, y);
-      const metrics = ctx.measureText(text);
-      ctx.beginPath();
-      ctx.moveTo(x, y + memberFontSize * 0.25);
-      ctx.lineTo(x + metrics.width, y + memberFontSize * 0.25);
-      ctx.strokeStyle = textColorOn(shape, shape.fill);
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    } else {
-      ctx.fillText(text, x, y);
-    }
+  const x = -hw + CLASS_ROW_INSET;
+  const room = classRowWidth(width);
+  content.sections.forEach((rows, section) => {
+    rows.forEach((row, index) => {
+      const y = -hh + classRowY(layout, section, index);
+      ctx.fillText(row.text, x, y, room);
+      if (row.underline) {
+        const underlineY = y + layout.memberFont * 0.25;
+        ctx.beginPath();
+        ctx.moveTo(x, underlineY);
+        ctx.lineTo(x + Math.min(ctx.measureText(row.text).width, room), underlineY);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    });
   });
 };
 
 /**
- * Custom render function for UML interfaces.
- * Shows stereotype, name, attributes, and methods compartments.
+ * A class box's outline: the box, a divider under a stereotype that has one,
+ * and one above each compartment. Without a shape (the drag preview, the
+ * picker), the layout of an empty box of `type`.
  */
-const renderUMLInterface: CustomRenderFunction = (ctx, shape) => {
-  const { width, height } = shape;
-  const hw = width / 2;
-  const hh = height / 2;
-  const stereotypeHeight = 20;
-  const nameHeight = 25;
-  const bodyHeight = height - stereotypeHeight - nameHeight;
-  const attrHeight = bodyHeight / 2;
-  const methodHeight = bodyHeight / 2;
-
-  // Get custom properties
-  const customProps = shape.customProperties as {
-    className?: string;
-    attributes?: UMLClassMember[];
-    methods?: UMLClassMember[];
-  } | undefined;
-
-  const className = customProps?.className || shape.label || 'IInterface';
-  const attributes = customProps?.attributes || [];
-  const methods = customProps?.methods || [];
-
-  const nameFontSize = Math.min(14, nameHeight * 0.5);
-  const memberFontSize = Math.min(11, Math.min(attrHeight, methodHeight) * 0.4);
-  const lineHeight = memberFontSize * 1.3;
-
-  ctx.fillStyle = textColorOn(shape, shape.fill);
-
-  // Draw <<interface>> stereotype
-  ctx.font = stereotypeFont(nameFontSize, memberFontSize);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('«interface»', 0, -hh + stereotypeHeight / 2, width - 10);
-
-  // Draw interface name
-  ctx.font = `bold ${nameFontSize}px ${canvasFont()}`;
-  ctx.fillText(className, 0, -hh + stereotypeHeight + nameHeight / 2, width - 10);
-
-  // Draw attributes
-  ctx.font = `${memberFontSize}px ${canvasFont()}`;
-  ctx.textAlign = 'left';
-
-  const attrStartY = -hh + stereotypeHeight + nameHeight + 5;
-  attributes.forEach((attr, index) => {
-    const y = attrStartY + (index + 0.5) * lineHeight;
-    if (y > -hh + stereotypeHeight + nameHeight + attrHeight - 5) return;
-
-    const text = `${attr.visibility} ${attr.name}${attr.type ? ': ' + attr.type : ''}`;
-    ctx.fillText(text, -hw + 6, y);
-  });
-
-  // Draw methods
-  const methodStartY = -hh + stereotypeHeight + nameHeight + attrHeight + 5;
-  methods.forEach((method, index) => {
-    const y = methodStartY + (index + 0.5) * lineHeight;
-    if (y > hh - 5) return;
-
-    const text = `${method.visibility} ${method.name}${method.type ? ': ' + method.type : ''}`;
-    ctx.fillText(text, -hw + 6, y);
-  });
-};
-
-/**
- * Custom render function for UML abstract classes.
- */
-const renderUMLAbstractClass: CustomRenderFunction = (ctx, shape) => {
-  const { width, height } = shape;
-  const hw = width / 2;
-  const hh = height / 2;
-  const stereotypeHeight = 20;
-  const compartmentHeight = (height - stereotypeHeight) / 2;
-
-  // Get custom properties
-  const customProps = shape.customProperties as {
-    className?: string;
-    attributes?: UMLClassMember[];
-    methods?: UMLClassMember[];
-  } | undefined;
-
-  const className = customProps?.className || shape.label || 'AbstractClass';
-  const attributes = customProps?.attributes || [];
-  // Methods would go in a third section but space is limited with stereotype
-
-  const nameFontSize = Math.min(14, compartmentHeight * 0.4);
-  const memberFontSize = Math.min(11, compartmentHeight * 0.3);
-  const lineHeight = memberFontSize * 1.3;
-
-  ctx.fillStyle = textColorOn(shape, shape.fill);
-
-  // Draw <<abstract>> stereotype
-  ctx.font = stereotypeFont(nameFontSize, memberFontSize);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('«abstract»', 0, -hh + stereotypeHeight / 2, width - 10);
-
-  // Draw class name (italic for abstract)
-  ctx.font = `italic bold ${nameFontSize}px ${canvasFont()}`;
-  ctx.fillText(className, 0, -hh + stereotypeHeight + compartmentHeight / 2, width - 10);
-
-  // Draw attributes
-  ctx.font = `${memberFontSize}px ${canvasFont()}`;
-  ctx.textAlign = 'left';
-
-  const attrStartY = -hh + stereotypeHeight + compartmentHeight + 5;
-  attributes.forEach((attr, index) => {
-    const y = attrStartY + (index + 0.5) * lineHeight;
-    if (y > hh - 5) return;
-
-    const text = `${attr.visibility} ${attr.name}${attr.type ? ': ' + attr.type : ''}`;
-    ctx.fillText(text, -hw + 6, y);
-  });
-};
-
-/**
- * Custom render function for UML enumerations.
- */
-const renderUMLEnum: CustomRenderFunction = (ctx, shape) => {
-  const { width, height } = shape;
-  const hw = width / 2;
-  const hh = height / 2;
-  const stereotypeHeight = 20;
-  const nameHeight = 25;
-
-  // Get custom properties
-  const customProps = shape.customProperties as {
-    className?: string;
-    values?: string[];
-  } | undefined;
-
-  const enumName = customProps?.className || shape.label || 'EnumType';
-  const values = customProps?.values || [];
-
-  const nameFontSize = Math.min(14, nameHeight * 0.5);
-  const valueFontSize = Math.min(11, 14);
-  const lineHeight = valueFontSize * 1.3;
-
-  ctx.fillStyle = textColorOn(shape, shape.fill);
-
-  // Draw <<enumeration>> stereotype
-  ctx.font = stereotypeFont(nameFontSize, valueFontSize);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('«enumeration»', 0, -hh + stereotypeHeight / 2, width - 10);
-
-  // Draw enum name
-  ctx.font = `bold ${nameFontSize}px ${canvasFont()}`;
-  ctx.fillText(enumName, 0, -hh + stereotypeHeight + nameHeight / 2, width - 10);
-
-  // Draw enum values
-  ctx.font = `${valueFontSize}px ${canvasFont()}`;
-  ctx.textAlign = 'left';
-
-  const valueStartY = -hh + stereotypeHeight + nameHeight + 5;
-  values.forEach((value, index) => {
-    const y = valueStartY + (index + 0.5) * lineHeight;
-    if (y > hh - 5) return;
-
-    ctx.fillText(value, -hw + 6, y);
-  });
-};
+const classBoxPath =
+  (type: string) =>
+  (width: number, height: number, shape?: LibraryShape): RecordedPath => {
+    const path = new RecordedPath();
+    const hw = width / 2;
+    const hh = height / 2;
+    path.rect(-hw, -hh, width, height);
+    const content = classContentOf(shape ?? { type });
+    if (!content) return path;
+    const layout = layoutClassBox(content, height);
+    const divider = (y: number) => {
+      path.moveTo(-hw, -hh + y);
+      path.lineTo(hw, -hh + y);
+    };
+    if (layout.stereotypeDividerY !== null) divider(layout.stereotypeDividerY);
+    for (const section of layout.sections) divider(section.top);
+    return path;
+  };
 
 /**
  * UML class properties with custom fields.
@@ -310,11 +107,12 @@ const umlClassProperties: PropertyDefinition[] = [
   {
     // Top-level BaseShape field — see the matching note in erdShapes.ts. Must be
     // 'appearance' (top-level binding), not 'custom' (customProperties), or the
-    // Text Color control silently does nothing.
+    // Text Color control silently does nothing. Automatic, as in erdShapes.ts.
     key: 'labelColor',
     label: 'Text Color',
     type: 'color',
     section: 'appearance',
+    colorAllowAuto: true,
   },
 ];
 
@@ -337,27 +135,9 @@ export const umlClassShape: LibraryShapeDefinition = {
     defaultHeight: 120,
     description: 'UML class with name, attributes, and methods compartments',
   },
-  pathBuilder: (width, height) => {
-    const path = new RecordedPath();
-    const hw = width / 2;
-    const hh = height / 2;
-    const compartmentHeight = height / 3;
-
-    // Main rectangle
-    path.rect(-hw, -hh, width, height);
-
-    // First divider (name/attributes)
-    path.moveTo(-hw, -hh + compartmentHeight);
-    path.lineTo(hw, -hh + compartmentHeight);
-
-    // Second divider (attributes/methods)
-    path.moveTo(-hw, -hh + compartmentHeight * 2);
-    path.lineTo(hw, -hh + compartmentHeight * 2);
-
-    return path;
-  },
+  pathBuilder: classBoxPath('uml-class'),
   anchors: createStandardAnchors(),
-  customRender: renderUMLClass,
+  customRender: renderClassBox,
   textOnFill: true,
   customLabelRendering: true,
 };
@@ -381,34 +161,9 @@ export const umlInterfaceShape: LibraryShapeDefinition = {
     defaultHeight: 140,
     description: 'UML interface with <<interface>> stereotype',
   },
-  pathBuilder: (width, height) => {
-    const path = new RecordedPath();
-    const hw = width / 2;
-    const hh = height / 2;
-    const stereotypeHeight = 20;
-    const nameHeight = 25;
-    const bodyHeight = height - stereotypeHeight - nameHeight;
-    const attrHeight = bodyHeight / 2;
-
-    // Main rectangle
-    path.rect(-hw, -hh, width, height);
-
-    // Stereotype divider
-    path.moveTo(-hw, -hh + stereotypeHeight);
-    path.lineTo(hw, -hh + stereotypeHeight);
-
-    // Name divider (after stereotype + name section)
-    path.moveTo(-hw, -hh + stereotypeHeight + nameHeight);
-    path.lineTo(hw, -hh + stereotypeHeight + nameHeight);
-
-    // Attributes/Methods divider
-    path.moveTo(-hw, -hh + stereotypeHeight + nameHeight + attrHeight);
-    path.lineTo(hw, -hh + stereotypeHeight + nameHeight + attrHeight);
-
-    return path;
-  },
+  pathBuilder: classBoxPath('uml-interface'),
   anchors: createStandardAnchors(),
-  customRender: renderUMLInterface,
+  customRender: renderClassBox,
   textOnFill: true,
   customLabelRendering: true,
 };
@@ -432,28 +187,9 @@ export const umlAbstractClassShape: LibraryShapeDefinition = {
     defaultHeight: 120,
     description: 'UML abstract class with <<abstract>> stereotype',
   },
-  pathBuilder: (width, height) => {
-    const path = new RecordedPath();
-    const hw = width / 2;
-    const hh = height / 2;
-    const stereotypeHeight = 20;
-    const compartmentHeight = (height - stereotypeHeight) / 2;
-
-    // Main rectangle
-    path.rect(-hw, -hh, width, height);
-
-    // Stereotype divider
-    path.moveTo(-hw, -hh + stereotypeHeight);
-    path.lineTo(hw, -hh + stereotypeHeight);
-
-    // Second divider (name/methods)
-    path.moveTo(-hw, -hh + stereotypeHeight + compartmentHeight);
-    path.lineTo(hw, -hh + stereotypeHeight + compartmentHeight);
-
-    return path;
-  },
+  pathBuilder: classBoxPath('uml-abstract-class'),
   anchors: createStandardAnchors(),
-  customRender: renderUMLAbstractClass,
+  customRender: renderClassBox,
   textOnFill: true,
   customLabelRendering: true,
 };
@@ -477,28 +213,9 @@ export const umlEnumShape: LibraryShapeDefinition = {
     defaultHeight: 100,
     description: 'UML enumeration with <<enumeration>> stereotype',
   },
-  pathBuilder: (width, height) => {
-    const path = new RecordedPath();
-    const hw = width / 2;
-    const hh = height / 2;
-    const stereotypeHeight = 20;
-    const nameHeight = 25;
-
-    // Main rectangle
-    path.rect(-hw, -hh, width, height);
-
-    // Stereotype divider
-    path.moveTo(-hw, -hh + stereotypeHeight);
-    path.lineTo(hw, -hh + stereotypeHeight);
-
-    // Name divider (stereotype/name | values)
-    path.moveTo(-hw, -hh + stereotypeHeight + nameHeight);
-    path.lineTo(hw, -hh + stereotypeHeight + nameHeight);
-
-    return path;
-  },
+  pathBuilder: classBoxPath('uml-enum'),
   anchors: createStandardAnchors(),
-  customRender: renderUMLEnum,
+  customRender: renderClassBox,
   textOnFill: true,
   customLabelRendering: true,
 };

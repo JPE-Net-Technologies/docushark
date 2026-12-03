@@ -1,7 +1,7 @@
 /**
  * Side-effect module that registers every shape type the app ships with
- * — core shapes plus the built-in libraries (ERD / UML class / UML
- * sequence / UML use-case / activity / flowchart) — synchronously at
+ * — core shapes plus the built-in libraries (basic shapes / ERD / UML
+ * class / UML sequence / UML use-case / activity / flowchart) — synchronously at
  * module load.
  *
  * Imported first in `src/main.tsx` so that by the time any other module
@@ -32,8 +32,12 @@ import { erdShapes } from './library/erdShapes';
 import { umlClassShapes } from './library/umlClassShapes';
 import { sequenceDiagramShapes } from './library/sequenceDiagramShapes';
 import { activityDiagramShapes } from './library/activityDiagramShapes';
+import { basicShapes } from './library/basicShapes';
+import { frameShape } from './library/frameShape';
 
 useShapeLibraryStore.getState().registerShapes([
+  ...basicShapes,
+  frameShape,
   ...flowchartShapes,
   ...umlUseCaseShapes,
   ...erdShapes,

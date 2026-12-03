@@ -18,6 +18,7 @@ import type {
   Handle,
   HandleType,
   Anchor,
+  AnchorPosition,
   IconConfig,
 } from '../Shape';
 import { DEFAULT_LIBRARY_SHAPE } from '../Shape';
@@ -25,6 +26,7 @@ import { AUTO_COLOR } from '../../engine/ContrastResolver';
 import type { ShapeDefinition, LibraryShapeDefinition, LocalBox } from './ShapeLibraryTypes';
 import { localToWorld, worldToLocal, getWorldCorners } from '../utils/localSpace';
 import { renderLabel } from '../label/renderLabel';
+import { measureFontText } from '../label/fontMeasure';
 import { LIBRARY_LABEL_SPEC } from '../label/specs';
 import type { LabelSpec, LabelOverflow } from '../label/LabelSpec';
 import {
@@ -67,20 +69,8 @@ function getHitTestContext(): CanvasRenderingContext2D {
   return hitTestCanvas;
 }
 
-/**
- * The width of text in a CSS font, for the bounds of text drawn outside a
- * shape. Where there's no canvas (tests), an estimate: 0.6 of the size per
- * character.
- */
-function measureOutsideText(text: string, font: string): number {
-  const ctx = getHitTestContext() as CanvasRenderingContext2D | null;
-  if (ctx && typeof ctx.measureText === 'function') {
-    ctx.font = font;
-    return ctx.measureText(text).width;
-  }
-  const size = Number(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? 10);
-  return text.length * size * 0.6;
-}
+/** The width of text in a CSS font, for the bounds of text drawn outside a shape. */
+const measureOutsideText = measureFontText;
 
 /**
  * Create a ShapeHandler from a ShapeDefinition.
@@ -336,6 +326,32 @@ export function createShapeHandler<T extends Shape>(
       });
     },
 
+    resolveAnchor(shape: T, position: AnchorPosition): Anchor | null {
+      if (!definition.resolveAnchor) return null;
+      const { width, height } = sizeOf(shape);
+      const local = definition.resolveAnchor(shape, position, width, height);
+      if (!local) return null;
+      const world = localToWorld(new Vec2(local.x, local.y), shape);
+      return { position, x: world.x, y: world.y };
+    },
+
+    labelPoint(shape: T): { x: number; y: number } | null {
+      const box = labelOutside(shape);
+      if (!box) return null;
+      // The middle of the text: a label aligned left or right covers only its own width of the box.
+      const f = shape as FactoryShape;
+      const fontSize = f.labelFontSize || DEFAULT_LIBRARY_SHAPE.labelFontSize;
+      const text = Math.min(box.maxX - box.minX, measureOutsideText(f.label ?? '', `${fontSize}px sans-serif`));
+      const x =
+        labelSpec.align === 'left'
+          ? box.minX + text / 2
+          : labelSpec.align === 'right'
+            ? box.maxX - text / 2
+            : (box.minX + box.maxX) / 2;
+      const at = localToWorld(new Vec2(x, (box.minY + box.maxY) / 2), shape);
+      return { x: at.x, y: at.y };
+    },
+
     labelOnFill(shape: T) {
       // Centred inside the shape, on its fill: unless the definition draws its
       // own label, the shape is an icon with no fill, or the label was moved
@@ -349,6 +365,14 @@ export function createShapeHandler<T extends Shape>(
       return (
         Math.abs(box.cx + (f.labelOffsetX ?? 0)) < width / 2 && Math.abs(box.cy + (f.labelOffsetY ?? 0)) < height / 2
       );
+    },
+
+    unsetLabelColor(shape: T) {
+      // Text the definition draws on its fill takes the colour that reads on
+      // that fill (textColorOn), as an Automatic colour does. A standard label,
+      // and text drawn beside the shape (textColorBeside), take the outline's.
+      if (definition.customLabelRendering && definition.textOnFill) return AUTO_COLOR;
+      return shape.stroke || '#000000';
     },
 
     getLabelEditTarget(shape: T) {
@@ -366,7 +390,8 @@ export function createShapeHandler<T extends Shape>(
         field: 'label' as const,
         worldRect: { cx: centre.x, cy: centre.y, width: box.width, height: box.height },
         fontSize: f.labelFontSize || DEFAULT_LIBRARY_SHAPE.labelFontSize,
-        align: 'center' as const,
+        // As the label is drawn: a frame's title is edited from the left (DSK-238).
+        align: labelSpec.align ?? 'center',
         rotation: shape.rotation,
       };
     },

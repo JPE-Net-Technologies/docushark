@@ -17,6 +17,7 @@ import { LibraryShapeTool } from './tools/LibraryShapeTool';
 import { CustomShapeTool } from './tools/CustomShapeTool';
 import { Vec2 } from '../math/Vec2';
 import { Shape, isConnector, isGroup, ConnectorShape } from '../shapes/Shape';
+import { withFrameContents } from '../shapes/frames';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { translateShape } from '../shapes/utils/transforms';
 import { updateConnectorEndpoints } from '../shapes/Connector';
@@ -28,6 +29,9 @@ import { markHistory, pushHistory, rollbackHistory } from '../store/historyStore
 import { dispatchKey } from './CommandRegistry';
 import { useShapeLibraryStore } from '../store/shapeLibraryStore';
 import { useCustomShapeLibraryStore } from '../store/customShapeLibraryStore';
+import { useAgentSeenStore } from '../store/agentSeenStore';
+import { trackAgentSeen } from './trackAgentSeen';
+import { dropProvenance } from '../shapes/provenance';
 import { nanoid } from 'nanoid';
 
 // Import shape handlers to register them
@@ -65,7 +69,8 @@ export function requestPasteAt(at: { x: number; y: number }): void {
  * loose where it was, rather than stretch back to the original.
  */
 function retargetCopy(shape: Shape, newIds: Map<string, string>): Shape {
-  const copy = { ...shape, id: newIds.get(shape.id)! } as Shape;
+  // A person's copy, so not an agent's change (DSK-14).
+  const copy = dropProvenance({ ...shape, id: newIds.get(shape.id)! } as Shape);
   if (isGroup(copy)) {
     copy.childIds = copy.childIds.map((id) => newIds.get(id)).filter((id): id is string => id !== undefined);
   }
@@ -204,6 +209,8 @@ export class Engine {
   // Store unsubscribe functions
   private unsubscribeDocument: (() => void) | null = null;
   private unsubscribeSession: (() => void) | null = null;
+  private unsubscribeAgentSeen: (() => void) | null = null;
+  private stopTrackingAgentSeen: (() => void) | null = null;
 
   // Track previous shapes for incremental spatial index updates
   private previousShapes: Record<string, Shape> = {};
@@ -432,6 +439,8 @@ export class Engine {
     // Unsubscribe from stores
     this.unsubscribeDocument?.();
     this.unsubscribeSession?.();
+    this.unsubscribeAgentSeen?.();
+    this.stopTrackingAgentSeen?.();
 
     // Destroy components
     this.toolManager.destroy();
@@ -478,6 +487,7 @@ export class Engine {
       // correctly unaffected: adopting someone else's shape should preserve
       // how it looked, not restyle it.
       addShape: (shape) => documentStore.getState().addShape(applyDefaultStyleProfile(shape)),
+      reorderShapes: (order) => documentStore.getState().reorderShapes(order),
       updateShape: (id, updates) => documentStore.getState().updateShape(id, updates),
       updateShapes: (updates) => documentStore.getState().updateShapes(updates),
       replaceShape: (shape) => documentStore.getState().replaceShape(shape),
@@ -619,6 +629,14 @@ export class Engine {
       // Request render
       this.renderer.requestRender();
     });
+
+    // Agent-change highlights (DSK-14): selecting a shape marks its agent
+    // change seen, and a seen change isn't highlighted.
+    this.unsubscribeAgentSeen = useAgentSeenStore.subscribe((state) => {
+      this.renderer.setAgentSeen(state.seen);
+      this.renderer.requestRender();
+    });
+    this.stopTrackingAgentSeen = trackAgentSeen();
   }
 
   /**
@@ -630,6 +648,7 @@ export class Engine {
 
     this.renderer.setShapes(documentState.shapes, documentState.shapeOrder);
     this.renderer.setSelection(sessionState.selectedIds);
+    this.renderer.setAgentSeen(useAgentSeenStore.getState().seen);
     this.spatialIndex.rebuild(Object.values(documentState.shapes));
     this.renderer.setToolOverlayCallback(
       this.toolManager.getToolOverlayCallback()
@@ -904,15 +923,30 @@ export class Engine {
     if (dx === 0 && dy === 0) return;
 
     const selectedIds = useSessionStore.getState().getSelectedIds();
-    const shapes = useDocumentStore.getState().shapes;
+    const { shapes, shapeOrder } = useDocumentStore.getState();
     const updateShape = useDocumentStore.getState().updateShape;
+
+    // What moves is what a drag moves: a selected frame brings what lies inside
+    // it (DSK-238), and a group moves as its shapes (the group record itself has
+    // no position of its own to move), each once.
+    const moving: string[] = [];
+    const seen = new Set<string>();
+    const take = (id: string) => {
+      const shape = shapes[id];
+      if (!shape || seen.has(id)) return;
+      seen.add(id);
+      if (isGroup(shape)) shape.childIds.forEach(take);
+      else moving.push(id);
+    };
+    withFrameContents(selectedIds, shapes, shapeOrder).forEach(take);
 
     // Push to history on first nudge
     pushHistory('Nudge shapes');
 
-    for (const id of selectedIds) {
+    for (const id of moving) {
       const shape = shapes[id];
-      if (!shape || shape.locked) continue;
+      // Locked, or its position locked: it stays put, as it does in a drag.
+      if (!shape || shape.locked || shape.lockedPosition) continue;
 
       // Update shape position based on shape type
       if ('x' in shape && 'y' in shape) {

@@ -1,0 +1,1450 @@
+{
+ "count": 53,
+ "shapes": [
+  {
+   "type": "diamond",
+   "name": "Decision",
+   "category": "flowchart",
+   "width": 100,
+   "height": 80,
+   "props": [],
+   "defaults": {
+    "type": "diamond",
+    "width": 100,
+    "height": 80,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Decision or conditional branch point"
+  },
+  {
+   "type": "terminator",
+   "name": "Terminator",
+   "category": "flowchart",
+   "width": 120,
+   "height": 50,
+   "props": [],
+   "defaults": {
+    "type": "terminator",
+    "width": 120,
+    "height": 50,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Start or end point of a process"
+  },
+  {
+   "type": "data",
+   "name": "Data",
+   "category": "flowchart",
+   "width": 120,
+   "height": 70,
+   "props": [],
+   "defaults": {
+    "type": "data",
+    "width": 120,
+    "height": 70,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Input/output data operation"
+  },
+  {
+   "type": "document",
+   "name": "Document",
+   "category": "flowchart",
+   "width": 100,
+   "height": 80,
+   "props": [],
+   "defaults": {
+    "type": "document",
+    "width": 100,
+    "height": 80,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Document or report"
+  },
+  {
+   "type": "predefined-process",
+   "name": "Predefined Process",
+   "category": "flowchart",
+   "width": 120,
+   "height": 70,
+   "props": [],
+   "defaults": {
+    "type": "predefined-process",
+    "width": 120,
+    "height": 70,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Subroutine or predefined process"
+  },
+  {
+   "type": "manual-input",
+   "name": "Manual Input",
+   "category": "flowchart",
+   "width": 120,
+   "height": 70,
+   "props": [],
+   "defaults": {
+    "type": "manual-input",
+    "width": 120,
+    "height": 70,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Manual data input operation"
+  },
+  {
+   "type": "preparation",
+   "name": "Preparation",
+   "category": "flowchart",
+   "width": 120,
+   "height": 70,
+   "props": [],
+   "defaults": {
+    "type": "preparation",
+    "width": 120,
+    "height": 70,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Initialization or preparation step"
+  },
+  {
+   "type": "connector-circle",
+   "name": "Connector",
+   "category": "flowchart",
+   "width": 40,
+   "height": 40,
+   "props": [],
+   "defaults": {
+    "type": "connector-circle",
+    "width": 40,
+    "height": 40,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "On-page connection reference"
+  },
+  {
+   "type": "off-page-connector",
+   "name": "Off-Page Connector",
+   "category": "flowchart",
+   "width": 50,
+   "height": 60,
+   "props": [],
+   "defaults": {
+    "type": "off-page-connector",
+    "width": 50,
+    "height": 60,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Off-page connection reference"
+  },
+  {
+   "type": "actor",
+   "name": "Actor",
+   "category": "uml-usecase",
+   "width": 40,
+   "height": 80,
+   "props": [],
+   "defaults": {
+    "type": "actor",
+    "width": 40,
+    "height": 80,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": null,
+    "stroke": "auto",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "A user or external system that interacts with the system"
+  },
+  {
+   "type": "use-case",
+   "name": "Use Case",
+   "category": "uml-usecase",
+   "width": 140,
+   "height": 70,
+   "props": [],
+   "defaults": {
+    "type": "use-case",
+    "width": 140,
+    "height": 70,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "A specific functionality or goal of the system"
+  },
+  {
+   "type": "system-boundary",
+   "name": "System Boundary",
+   "category": "uml-usecase",
+   "width": 300,
+   "height": 400,
+   "props": [],
+   "defaults": {
+    "type": "system-boundary",
+    "width": 300,
+    "height": 400,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": null,
+    "stroke": "auto",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "The boundary of the system being modeled"
+  },
+  {
+   "type": "include-relation",
+   "name": "Include",
+   "category": "uml-usecase",
+   "width": 100,
+   "height": 24,
+   "props": [],
+   "defaults": {
+    "type": "include-relation",
+    "width": 100,
+    "height": 24,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": null,
+    "stroke": "auto",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "<<include>> relationship indicator"
+  },
+  {
+   "type": "extend-relation",
+   "name": "Extend",
+   "category": "uml-usecase",
+   "width": 100,
+   "height": 24,
+   "props": [],
+   "defaults": {
+    "type": "extend-relation",
+    "width": 100,
+    "height": 24,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": null,
+    "stroke": "auto",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "<<extend>> relationship indicator"
+  },
+  {
+   "type": "erd-entity",
+   "name": "Entity",
+   "category": "erd",
+   "width": 140,
+   "height": 100,
+   "props": [],
+   "defaults": {
+    "type": "erd-entity",
+    "width": 140,
+    "height": 100,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "Database table or domain entity"
+  },
+  {
+   "type": "erd-weak-entity",
+   "name": "Weak Entity",
+   "category": "erd",
+   "width": 140,
+   "height": 100,
+   "props": [],
+   "defaults": {
+    "type": "erd-weak-entity",
+    "width": 140,
+    "height": 100,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "Entity dependent on another for identification"
+  },
+  {
+   "type": "erd-relationship",
+   "name": "Relationship",
+   "category": "erd",
+   "width": 100,
+   "height": 60,
+   "props": [],
+   "defaults": {
+    "type": "erd-relationship",
+    "width": 100,
+    "height": 60,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Relationship between entities"
+  },
+  {
+   "type": "erd-attribute",
+   "name": "Attribute",
+   "category": "erd",
+   "width": 100,
+   "height": 50,
+   "props": [],
+   "defaults": {
+    "type": "erd-attribute",
+    "width": 100,
+    "height": 50,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Entity attribute or field"
+  },
+  {
+   "type": "erd-key-attribute",
+   "name": "Key Attribute",
+   "category": "erd",
+   "width": 100,
+   "height": 50,
+   "props": [],
+   "defaults": {
+    "type": "erd-key-attribute",
+    "width": 100,
+    "height": 50,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Primary key attribute (underlined)"
+  },
+  {
+   "type": "uml-class",
+   "name": "Class",
+   "category": "uml-class",
+   "width": 160,
+   "height": 120,
+   "props": [],
+   "defaults": {
+    "type": "uml-class",
+    "width": 160,
+    "height": 120,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "UML class with name, attributes, and methods compartments"
+  },
+  {
+   "type": "uml-interface",
+   "name": "Interface",
+   "category": "uml-class",
+   "width": 160,
+   "height": 140,
+   "props": [],
+   "defaults": {
+    "type": "uml-interface",
+    "width": 160,
+    "height": 140,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "UML interface with <<interface>> stereotype"
+  },
+  {
+   "type": "uml-abstract-class",
+   "name": "Abstract Class",
+   "category": "uml-class",
+   "width": 160,
+   "height": 120,
+   "props": [],
+   "defaults": {
+    "type": "uml-abstract-class",
+    "width": 160,
+    "height": 120,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "UML abstract class with <<abstract>> stereotype"
+  },
+  {
+   "type": "uml-enum",
+   "name": "Enumeration",
+   "category": "uml-class",
+   "width": 140,
+   "height": 100,
+   "props": [],
+   "defaults": {
+    "type": "uml-enum",
+    "width": 140,
+    "height": 100,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "UML enumeration with <<enumeration>> stereotype"
+  },
+  {
+   "type": "uml-package",
+   "name": "Package",
+   "category": "uml-class",
+   "width": 200,
+   "height": 150,
+   "props": [],
+   "defaults": {
+    "type": "uml-package",
+    "width": 200,
+    "height": 150,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "UML package for grouping related classes"
+  },
+  {
+   "type": "uml-note",
+   "name": "Note",
+   "category": "uml-class",
+   "width": 120,
+   "height": 80,
+   "props": [],
+   "defaults": {
+    "type": "uml-note",
+    "width": 120,
+    "height": 80,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Annotation or comment note"
+  },
+  {
+   "type": "seq-lifeline",
+   "name": "Lifeline",
+   "category": "uml-sequence",
+   "width": 100,
+   "height": 50,
+   "props": [
+    {
+     "key": "headType",
+     "type": "select",
+     "options": [
+      "object",
+      "actor",
+      "component",
+      "interface",
+      "database",
+      "queue"
+     ]
+    },
+    {
+     "key": "objectName",
+     "type": "string"
+    },
+    {
+     "key": "objectType",
+     "type": "string"
+    },
+    {
+     "key": "stereotype",
+     "type": "string"
+    },
+    {
+     "key": "lifelineLength",
+     "type": "number",
+     "min": 50,
+     "max": 500
+    }
+   ],
+   "defaults": {
+    "type": "seq-lifeline",
+    "width": 100,
+    "height": 50,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "auto",
+    "strokeWidth": 2
+   },
+   "description": "UML sequence diagram lifeline with header and dashed line"
+  },
+  {
+   "type": "seq-activation",
+   "name": "Activation",
+   "category": "uml-sequence",
+   "width": 16,
+   "height": 60,
+   "props": [
+    {
+     "key": "nestLevel",
+     "type": "number",
+     "min": 0,
+     "max": 5
+    },
+    {
+     "key": "isRecursive",
+     "type": "boolean"
+    }
+   ],
+   "defaults": {
+    "type": "seq-activation",
+    "width": 16,
+    "height": 60,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Activation box showing method execution period"
+  },
+  {
+   "type": "seq-fragment",
+   "name": "Fragment",
+   "category": "uml-sequence",
+   "width": 200,
+   "height": 150,
+   "props": [
+    {
+     "key": "fragmentType",
+     "type": "select",
+     "options": [
+      "loop",
+      "alt",
+      "opt",
+      "par",
+      "break",
+      "critical",
+      "neg",
+      "assert",
+      "ignore",
+      "consider",
+      "ref",
+      "strict",
+      "seq"
+     ]
+    },
+    {
+     "key": "guardCondition",
+     "type": "string"
+    },
+    {
+     "key": "showDividers",
+     "type": "boolean"
+    }
+   ],
+   "defaults": {
+    "type": "seq-fragment",
+    "width": 200,
+    "height": 150,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": null,
+    "stroke": "auto",
+    "strokeWidth": 2
+   },
+   "description": "Interaction frame for loop, alt, opt, par, etc."
+  },
+  {
+   "type": "seq-actor",
+   "name": "Actor",
+   "category": "uml-sequence",
+   "width": 50,
+   "height": 80,
+   "props": [
+    {
+     "key": "actorType",
+     "type": "select",
+     "options": [
+      "person",
+      "system",
+      "external"
+     ]
+    }
+   ],
+   "defaults": {
+    "type": "seq-actor",
+    "width": 50,
+    "height": 80,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "auto",
+    "strokeWidth": 2
+   },
+   "description": "UML actor (stick figure, system, or external) for sequence diagrams"
+  },
+  {
+   "type": "seq-destruction",
+   "name": "Destruction",
+   "category": "uml-sequence",
+   "width": 20,
+   "height": 20,
+   "props": [],
+   "defaults": {
+    "type": "seq-destruction",
+    "width": 20,
+    "height": 20,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": null,
+    "stroke": "auto",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Destruction marker (X) for object termination"
+  },
+  {
+   "type": "seq-state-invariant",
+   "name": "State Invariant",
+   "category": "uml-sequence",
+   "width": 80,
+   "height": 24,
+   "props": [
+    {
+     "key": "constraint",
+     "type": "string"
+    }
+   ],
+   "defaults": {
+    "type": "seq-state-invariant",
+    "width": 80,
+    "height": 24,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "State invariant constraint on a lifeline"
+  },
+  {
+   "type": "seq-time-constraint",
+   "name": "Time Constraint",
+   "category": "uml-sequence",
+   "width": 60,
+   "height": 20,
+   "props": [
+    {
+     "key": "duration",
+     "type": "string"
+    },
+    {
+     "key": "minTime",
+     "type": "string"
+    },
+    {
+     "key": "maxTime",
+     "type": "string"
+    },
+    {
+     "key": "unit",
+     "type": "select",
+     "options": [
+      "",
+      "ms",
+      "s",
+      "min",
+      "h"
+     ]
+    }
+   ],
+   "defaults": {
+    "type": "seq-time-constraint",
+    "width": 60,
+    "height": 20,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "Time/duration constraint annotation"
+  },
+  {
+   "type": "seq-coregion",
+   "name": "Coregion",
+   "category": "uml-sequence",
+   "width": 30,
+   "height": 80,
+   "props": [
+    {
+     "key": "patternType",
+     "type": "select",
+     "options": [
+      "bracket",
+      "stripes",
+      "dots"
+     ]
+    }
+   ],
+   "defaults": {
+    "type": "seq-coregion",
+    "width": 30,
+    "height": 80,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": null,
+    "stroke": "auto",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Coregion for concurrent/unordered messages"
+  },
+  {
+   "type": "seq-continuation",
+   "name": "Continuation",
+   "category": "uml-sequence",
+   "width": 100,
+   "height": 30,
+   "props": [
+    {
+     "key": "continuationLabel",
+     "type": "string"
+    }
+   ],
+   "defaults": {
+    "type": "seq-continuation",
+    "width": 100,
+    "height": 30,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "Cross-diagram continuation reference"
+  },
+  {
+   "type": "activity-action",
+   "name": "Action",
+   "category": "uml-activity",
+   "width": 120,
+   "height": 60,
+   "props": [
+    {
+     "key": "actionType",
+     "type": "select",
+     "options": [
+      "simple",
+      "callBehavior",
+      "callOperation"
+     ]
+    },
+    {
+     "key": "behaviorName",
+     "type": "string"
+    },
+    {
+     "key": "operationName",
+     "type": "string"
+    },
+    {
+     "key": "showRake",
+     "type": "boolean"
+    },
+    {
+     "key": "precondition",
+     "type": "string"
+    },
+    {
+     "key": "postcondition",
+     "type": "string"
+    }
+   ],
+   "defaults": {
+    "type": "activity-action",
+    "width": 120,
+    "height": 60,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "Activity action node with rounded corners"
+  },
+  {
+   "type": "activity-initial",
+   "name": "Initial",
+   "category": "uml-activity",
+   "width": 20,
+   "height": 20,
+   "props": [],
+   "defaults": {
+    "type": "activity-initial",
+    "width": 20,
+    "height": 20,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": null,
+    "stroke": "auto",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Initial node (filled circle) - activity start"
+  },
+  {
+   "type": "activity-final",
+   "name": "Final",
+   "category": "uml-activity",
+   "width": 24,
+   "height": 24,
+   "props": [],
+   "defaults": {
+    "type": "activity-final",
+    "width": 24,
+    "height": 24,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": null,
+    "stroke": "auto",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Final node (double circle) - activity end"
+  },
+  {
+   "type": "activity-flow-final",
+   "name": "Flow Final",
+   "category": "uml-activity",
+   "width": 24,
+   "height": 24,
+   "props": [],
+   "defaults": {
+    "type": "activity-flow-final",
+    "width": 24,
+    "height": 24,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": null,
+    "stroke": "auto",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Flow final node (circle with X) - flow termination"
+  },
+  {
+   "type": "activity-fork-join",
+   "name": "Fork/Join",
+   "category": "uml-activity",
+   "width": 100,
+   "height": 8,
+   "props": [
+    {
+     "key": "joinSpec",
+     "type": "string"
+    }
+   ],
+   "defaults": {
+    "type": "activity-fork-join",
+    "width": 100,
+    "height": 8,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": null,
+    "stroke": "auto",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Fork or join bar for concurrent regions"
+  },
+  {
+   "type": "activity-send-signal",
+   "name": "Send Signal",
+   "category": "uml-activity",
+   "width": 100,
+   "height": 50,
+   "props": [],
+   "defaults": {
+    "type": "activity-send-signal",
+    "width": 100,
+    "height": 50,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "Send signal action"
+  },
+  {
+   "type": "activity-receive-signal",
+   "name": "Receive Signal",
+   "category": "uml-activity",
+   "width": 100,
+   "height": 50,
+   "props": [],
+   "defaults": {
+    "type": "activity-receive-signal",
+    "width": 100,
+    "height": 50,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "Receive signal action"
+  },
+  {
+   "type": "activity-swimlane",
+   "name": "Swimlane",
+   "category": "uml-activity",
+   "width": 400,
+   "height": 300,
+   "props": [
+    {
+     "key": "orientation",
+     "type": "select",
+     "options": [
+      "horizontal",
+      "vertical"
+     ]
+    },
+    {
+     "key": "partitionType",
+     "type": "select",
+     "options": [
+      "dimension",
+      "external"
+     ]
+    },
+    {
+     "key": "headerSize",
+     "type": "number",
+     "min": 20,
+     "max": 100
+    },
+    {
+     "key": "headerBackground",
+     "type": "color"
+    },
+    {
+     "key": "separatorColor",
+     "type": "color"
+    },
+    {
+     "key": "separatorWidth",
+     "type": "number",
+     "min": 1,
+     "max": 5
+    },
+    {
+     "key": "showNestedPartitions",
+     "type": "boolean"
+    }
+   ],
+   "defaults": {
+    "type": "activity-swimlane",
+    "width": 400,
+    "height": 300,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "Swimlane container for partitioning activity diagrams"
+  },
+  {
+   "type": "activity-decision",
+   "name": "Decision",
+   "category": "uml-activity",
+   "width": 40,
+   "height": 40,
+   "props": [
+    {
+     "key": "decisionInput",
+     "type": "string"
+    }
+   ],
+   "defaults": {
+    "type": "activity-decision",
+    "width": 40,
+    "height": 40,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Decision node for conditional branching"
+  },
+  {
+   "type": "activity-merge",
+   "name": "Merge",
+   "category": "uml-activity",
+   "width": 40,
+   "height": 40,
+   "props": [],
+   "defaults": {
+    "type": "activity-merge",
+    "width": 40,
+    "height": 40,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Merge node for combining flows"
+  },
+  {
+   "type": "activity-accept-event",
+   "name": "Accept Event",
+   "category": "uml-activity",
+   "width": 100,
+   "height": 50,
+   "props": [],
+   "defaults": {
+    "type": "activity-accept-event",
+    "width": 100,
+    "height": 50,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "Accept event action (waits for event)"
+  },
+  {
+   "type": "activity-time-event",
+   "name": "Time Event",
+   "category": "uml-activity",
+   "width": 30,
+   "height": 40,
+   "props": [
+    {
+     "key": "timeExpression",
+     "type": "string"
+    }
+   ],
+   "defaults": {
+    "type": "activity-time-event",
+    "width": 30,
+    "height": 40,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Accept time event action (timer trigger)"
+  },
+  {
+   "type": "activity-object",
+   "name": "Object Node",
+   "category": "uml-activity",
+   "width": 80,
+   "height": 40,
+   "props": [
+    {
+     "key": "objectName",
+     "type": "string"
+    },
+    {
+     "key": "objectType",
+     "type": "string"
+    },
+    {
+     "key": "state",
+     "type": "string"
+    },
+    {
+     "key": "ordering",
+     "type": "select",
+     "options": [
+      "",
+      "FIFO",
+      "LIFO",
+      "ordered",
+      "unordered"
+     ]
+    }
+   ],
+   "defaults": {
+    "type": "activity-object",
+    "width": 80,
+    "height": 40,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "Object node (data flowing through activity)"
+  },
+  {
+   "type": "activity-datastore",
+   "name": "Data Store",
+   "category": "uml-activity",
+   "width": 80,
+   "height": 50,
+   "props": [
+    {
+     "key": "storeName",
+     "type": "string"
+    }
+   ],
+   "defaults": {
+    "type": "activity-datastore",
+    "width": 80,
+    "height": 50,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "Data store (persistent data)"
+  },
+  {
+   "type": "activity-buffer",
+   "name": "Central Buffer",
+   "category": "uml-activity",
+   "width": 80,
+   "height": 50,
+   "props": [
+    {
+     "key": "bufferName",
+     "type": "string"
+    },
+    {
+     "key": "ordering",
+     "type": "select",
+     "options": [
+      "",
+      "FIFO",
+      "LIFO",
+      "ordered",
+      "unordered"
+     ]
+    }
+   ],
+   "defaults": {
+    "type": "activity-buffer",
+    "width": 80,
+    "height": 50,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "Central buffer (temporary storage)"
+  },
+  {
+   "type": "activity-pin",
+   "name": "Pin",
+   "category": "uml-activity",
+   "width": 16,
+   "height": 16,
+   "props": [
+    {
+     "key": "pinType",
+     "type": "select",
+     "options": [
+      "input",
+      "output"
+     ]
+    },
+    {
+     "key": "pinName",
+     "type": "string"
+    },
+    {
+     "key": "dataType",
+     "type": "string"
+    }
+   ],
+   "defaults": {
+    "type": "activity-pin",
+    "width": 16,
+    "height": 16,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Input/Output pin for action data flow"
+  },
+  {
+   "type": "activity-expansion",
+   "name": "Expansion Region",
+   "category": "uml-activity",
+   "width": 200,
+   "height": 150,
+   "props": [
+    {
+     "key": "mode",
+     "type": "select",
+     "options": [
+      "parallel",
+      "iterative",
+      "stream"
+     ]
+    }
+   ],
+   "defaults": {
+    "type": "activity-expansion",
+    "width": 200,
+    "height": 150,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": null,
+    "stroke": "auto",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Expansion region for iterative/parallel processing"
+  },
+  {
+   "type": "activity-interruptible",
+   "name": "Interruptible Region",
+   "category": "uml-activity",
+   "width": 200,
+   "height": 150,
+   "props": [],
+   "defaults": {
+    "type": "activity-interruptible",
+    "width": 200,
+    "height": 150,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": null,
+    "stroke": "auto",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "Interruptible activity region"
+  },
+  {
+   "type": "activity-parameter",
+   "name": "Activity Parameter",
+   "category": "uml-activity",
+   "width": 100,
+   "height": 30,
+   "props": [
+    {
+     "key": "direction",
+     "type": "select",
+     "options": [
+      "in",
+      "out",
+      "inout"
+     ]
+    },
+    {
+     "key": "paramName",
+     "type": "string"
+    },
+    {
+     "key": "paramType",
+     "type": "string"
+    }
+   ],
+   "defaults": {
+    "type": "activity-parameter",
+    "width": 100,
+    "height": 30,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#f8fafc",
+    "stroke": "#334155",
+    "strokeWidth": 2
+   },
+   "description": "Activity parameter node (input/output)"
+  }
+ ]
+}

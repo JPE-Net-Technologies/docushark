@@ -25,7 +25,9 @@ import { ReactNode, useCallback, useEffect, useId, useRef, useState } from 'reac
 import { isEscapeForMenuAbove } from '../components/escapeLayers';
 import { X } from 'lucide-react';
 import { useSessionStore } from '../../store/sessionStore';
-import { useActivePanelState, useLayoutActions } from './useLayout';
+import { useActiveLayoutMode, useActivePanelState, useLayoutActions } from './useLayout';
+import { FlyoutUseContext, noteFlyoutUse } from '../hints/flyoutUse';
+import { useHintStore } from '../../store/hintStore';
 import type { PanelId } from './types';
 import './FlyoutPanel.css';
 
@@ -108,6 +110,16 @@ export function FlyoutPanel({
   const panelState = useActivePanelState(panelId);
   const bodyWidth = panelState.width ?? 280;
   const [isExpanded, setIsExpanded] = useState(false);
+
+  // The first rail on screen: say what rails are (DSK-22).
+  useEffect(() => {
+    if (showRail) useHintStore.getState().showHint('flyout-panels');
+  }, [showRail]);
+
+  // Opened by hand (a rail clicked, not hovered) or resized: twice in a
+  // session, the panel's pin suggestion shows (DSK-40).
+  const mode = useActiveLayoutMode();
+  const noteUse = useCallback(() => noteFlyoutUse(mode, panelId, label), [mode, panelId, label]);
   const expandedRef = useRef(isExpanded);
   expandedRef.current = isExpanded;
 
@@ -347,7 +359,10 @@ export function FlyoutPanel({
           title={label}
           aria-expanded={isExpanded}
           aria-controls={labelId}
-          onClick={expand}
+          onClick={() => {
+            expand();
+            noteUse();
+          }}
           // Hovering the rail expands too — matches the spec's "hover, focus,
           // or shape-selection" trigger list.
           onMouseEnter={expand}
@@ -380,7 +395,10 @@ export function FlyoutPanel({
                 title={button.label}
                 aria-expanded={isExpanded}
                 aria-controls={labelId}
-                onClick={open}
+                onClick={(e) => {
+                  open(e);
+                  noteUse();
+                }}
                 // Hovering opens a closed panel on this button's tab. An open one
                 // only stays open: the pointer overshooting the body's scrollbar
                 // onto the rail mustn't switch tabs.
@@ -451,7 +469,9 @@ export function FlyoutPanel({
               </button>
             )}
           </div>
-          <div className="flyout-panel-content">{children}</div>
+          <div className="flyout-panel-content">
+            <FlyoutUseContext.Provider value={noteUse}>{children}</FlyoutUseContext.Provider>
+          </div>
         </div>
       )}
     </div>

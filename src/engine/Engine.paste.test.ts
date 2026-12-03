@@ -160,4 +160,13 @@ describe('pasted shapes point at each other, not the originals (DSK-218)', () =>
     expect((after['g'] as GroupShape).childIds).toEqual(['a', 'b']);
     expect(useSessionStore.getState().getSelectedIds()).toEqual([newGroup!.id]);
   });
+
+  it("a copy of an agent's shapes is the person's own, so isn't highlighted as an agent's change (DSK-14)", () => {
+    const stamp = { provenance: { source: 'mcp', at: Date.now() } };
+    const { after, added } = copyAndPaste([{ ...a, ...stamp }, { ...b, ...stamp }, { ...group, ...stamp }], ['g'], ['g']);
+    expect(added).toHaveLength(3);
+    for (const copy of added) expect('provenance' in copy).toBe(false);
+    // The originals keep theirs.
+    expect(after['a']).toMatchObject(stamp);
+  });
 });

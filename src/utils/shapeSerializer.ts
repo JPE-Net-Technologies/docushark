@@ -18,12 +18,14 @@ import { getConnectorStartPoint, getConnectorEndPoint } from '../shapes/Connecto
 import { calculateConnectorWaypoints } from '../engine/OrthogonalRouter';
 import { normalizeAutoColorsForExport, preResolveAutoColors } from '../engine/ContrastResolver';
 import type { SerializedShapeData } from '../storage/ShapeLibraryTypes';
+import { dropProvenance } from '../shapes/provenance';
 
 /**
- * Deep clone a shape object.
+ * Deep clone a shape object. A library shape is a person's, so the copy drops
+ * any agent's write provenance (DSK-14).
  */
 function cloneShape<T extends Shape>(shape: T): T {
-  return JSON.parse(JSON.stringify(shape));
+  return dropProvenance(JSON.parse(JSON.stringify(shape)) as T);
 }
 
 /**

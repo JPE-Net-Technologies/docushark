@@ -163,6 +163,13 @@ export interface ShapeDefinition<T extends BaseShape = LibraryShape> {
    */
   dynamicAnchors?: (shape: T, width: number, height: number) => AnchorDefinition[];
 
+  /**
+   * Anchors named by a parameter (`ShapeHandler.resolveAnchor`): the local
+   * point, relative to the shape's centre, for a position name the shape
+   * understands, or null.
+   */
+  resolveAnchor?: (shape: T, position: string, width: number, height: number) => { x: number; y: number } | null;
+
   /** Extra handles appended to the standard resize/rotation handles. */
   customHandles?: (shape: T) => Handle[];
 

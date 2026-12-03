@@ -82,18 +82,19 @@ describe('mermaidAdapter', () => {
   });
 
   it('reports non-flowchart diagrams instead of failing', async () => {
-    const { shapes, warnings } = await mermaidAdapter.import('sequenceDiagram\n  A->>B: hi');
+    const { shapes, warnings } = await mermaidAdapter.import('gantt\n  title A plan');
     expect(shapes).toHaveLength(0);
     expect(warnings?.some((w) => w.kind === 'unsupported-diagram')).toBe(true);
   });
 
   it('imports the example pipeline end-to-end', async () => {
     const { shapes, warnings } = await mermaidAdapter.import(PIPELINE);
-    // Nodes laid out + edges connected; subgraphs flattened + reported.
+    // Nodes laid out + edges connected; each subgraph a group (DSK-98), none flattened.
     expect(byType(shapes, 'connector').length).toBeGreaterThan(20);
     expect(byType(shapes, 'diamond').length).toBeGreaterThanOrEqual(4); // Validate/Type/Confidence/Index
     expect(labelled(shapes, 'User uploads document')!.type).toBe('terminator');
-    expect(warnings?.some((w) => w.kind === 'subgraph')).toBe(true);
+    expect(byType(shapes, 'group')).toHaveLength(3);
+    expect(warnings?.some((w) => w.kind === 'subgraph')).toBe(false);
     // Error-class nodes picked up their fill.
     const reject = labelled(shapes, 'Return error to user') as { fill: string | null };
     expect(reject.fill).toBe('#7a1f1f');
@@ -101,5 +102,36 @@ describe('mermaidAdapter', () => {
     const nodeShapes = shapes.filter((s) => s.type !== 'connector');
     const coords = new Set(nodeShapes.map((s) => `${Math.round(s.x)},${Math.round(s.y)}`));
     expect(coords.size).toBe(nodeShapes.length);
+  });
+});
+
+/**
+ * Front matter: newer Mermaid puts a `---` block of settings (a title, a
+ * config) before the diagram. Such text wasn't recognised as Mermaid at all.
+ */
+describe('front matter', () => {
+  const WITH_TITLE = '---\ntitle: Orders\n---\nflowchart LR\n  A --> B';
+
+  it('is recognised as Mermaid, fenced or not', () => {
+    expect(mermaidAdapter.canImport(WITH_TITLE)).toBe(true);
+    expect(mermaidAdapter.canImport('```mermaid\n' + WITH_TITLE + '\n```')).toBe(true);
+    expect(mermaidAdapter.canImport('---\nconfig:\n  theme: dark\n---\nerDiagram\n  A ||--|| B : is')).toBe(true);
+  });
+
+  it('imports the diagram after it, and reports the title it cannot draw', async () => {
+    const { shapes, warnings } = await mermaidAdapter.import(WITH_TITLE);
+    expect(byType(shapes, 'connector')).toHaveLength(1);
+    expect(labelled(shapes, 'A')).toBeDefined();
+    expect(warnings?.find((w) => w.kind === 'front-matter')?.detail).toBe('the title "Orders" isn\'t drawn');
+  });
+
+  it('front matter with no title is skipped without a word', async () => {
+    const { shapes, warnings } = await mermaidAdapter.import('---\nconfig:\n  theme: dark\n---\nerDiagram\n  A ||--|| B : is');
+    expect(shapes.filter((s) => s.type === 'erd-entity')).toHaveLength(2);
+    expect(warnings ?? []).toEqual([]);
+  });
+
+  it('text that only looks like front matter is not taken for Mermaid', () => {
+    expect(mermaidAdapter.canImport('---\ntitle: Notes\n---\nSome prose, no diagram.')).toBe(false);
   });
 });

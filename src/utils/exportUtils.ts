@@ -4,6 +4,7 @@
 
 import { Box } from '../math/Box';
 import { Shape, GroupShape, DEFAULT_GROUP, isGroup } from '../shapes/Shape';
+import { withFrameContents } from '../shapes/frames';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { ContrastCache, normalizeAutoColorsForExport, preResolveAutoColors } from '../engine/ContrastResolver';
 import { setRenderContext, type RenderContext } from '../engine/RenderContext';
@@ -68,11 +69,12 @@ export interface ExportData {
  */
 function getShapesToExport(data: ExportData, scope: 'all' | 'selection'): Shape[] {
   if (scope === 'selection' && data.selectedIds.length > 0) {
-    const selectedSet = new Set(data.selectedIds);
+    const selectedIds = withExportedFrameContents(data);
+    const selectedSet = new Set(selectedIds);
     const result: Shape[] = [];
     const handled = new Set<string>();
 
-    for (const id of data.selectedIds) {
+    for (const id of selectedIds) {
       if (handled.has(id)) continue;
       const shape = data.shapes[id];
       if (!shape || !shape.visible) continue;
@@ -109,6 +111,19 @@ function getShapesToExport(data: ExportData, scope: 'all' | 'selection'): Shape[
   return data.shapeOrder
     .map((id) => data.shapes[id])
     .filter((s): s is Shape => s !== undefined && s.visible);
+}
+
+/**
+ * The selection to export: a frame in it brings what lies inside it (DSK-238),
+ * as it does when moved, so exporting a frame exports the frame and its
+ * contents. With a frame, they go in stacking order, the frame behind what it
+ * holds; any other selection is as it was.
+ */
+function withExportedFrameContents(data: ExportData): string[] {
+  const widened = withFrameContents(data.selectedIds, data.shapes, data.shapeOrder);
+  if (widened.length === data.selectedIds.length) return data.selectedIds;
+  const rank = new Map(data.shapeOrder.map((id, i) => [id, i]));
+  return widened.sort((a, b) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity));
 }
 
 /**
@@ -160,6 +175,18 @@ function estimateLabelExpansion(
   }
 }
 
+/** The visible shapes a group holds, through the groups inside it, from the export's own shapes. */
+function leavesOf(group: GroupShape, data: ExportData): Shape[] {
+  const leaves: Shape[] = [];
+  for (const id of group.childIds) {
+    const child = data.shapes[id];
+    if (!child || !child.visible) continue;
+    if (isGroup(child)) leaves.push(...leavesOf(child, data));
+    else leaves.push(child);
+  }
+  return leaves;
+}
+
 /**
  * Calculate the bounds for export.
  */
@@ -169,14 +196,13 @@ export function getExportBounds(data: ExportData, scope: 'all' | 'selection'): B
 
   // For groups, we need to include children in bounds calculation
   const allShapes: Shape[] = [];
-  // Track groups with labels for bounds expansion
-  const groupsWithLabels: GroupShape[] = [];
+  // Groups that draw beyond their children: a background (its padding) or a label.
+  const groupsDrawingMore: GroupShape[] = [];
 
   const addShapeAndChildren = (shape: Shape) => {
     if (isGroup(shape)) {
-      // Track groups that have labels for bounds expansion
-      if (shape.label) {
-        groupsWithLabels.push(shape);
+      if (shape.label || shape.showBackground) {
+        groupsDrawingMore.push(shape);
       }
       for (const childId of shape.childIds) {
         const child = data.shapes[childId];
@@ -202,29 +228,20 @@ export function getExportBounds(data: ExportData, scope: 'all' | 'selection'): B
     if (outside) bounds = bounds.union(outside);
   }
 
-  // Expand bounds to include group labels and backgrounds
-  for (const group of groupsWithLabels) {
-    // Get group background padding
-    const bgPadding = group.backgroundPadding ?? DEFAULT_GROUP.backgroundPadding;
-    // Expand for background first
-    bounds = bounds.expand(bgPadding);
-
-    // Get label position and font size
-    const labelPosition = group.labelPosition ?? DEFAULT_GROUP.labelPosition;
-    const fontSize = group.labelFontSize ?? DEFAULT_GROUP.labelFontSize;
-
-    // Calculate label expansion
-    const [top, right, bottom, left] = estimateLabelExpansion(labelPosition, fontSize);
-
-    // Expand bounds for label
-    if (top > 0 || right > 0 || bottom > 0 || left > 0) {
-      bounds = new Box(
-        bounds.minX - left,
-        bounds.minY - top,
-        bounds.maxX + right,
-        bounds.maxY + bottom
-      );
+  // Each such group as it draws: its children's box, its padding, and its label
+  // beside that. Each group's own box joins the frame; growing the whole frame
+  // per group gave a diagram of many groups a margin per group.
+  for (const group of groupsDrawingMore) {
+    const own = calculateCombinedBounds(leavesOf(group, data));
+    if (!own) continue;
+    let box = own.expand(group.backgroundPadding ?? DEFAULT_GROUP.backgroundPadding);
+    if (group.label) {
+      const labelPosition = group.labelPosition ?? DEFAULT_GROUP.labelPosition;
+      const fontSize = group.labelFontSize ?? DEFAULT_GROUP.labelFontSize;
+      const [top, right, bottom, left] = estimateLabelExpansion(labelPosition, fontSize);
+      box = new Box(box.minX - left, box.minY - top, box.maxX + right, box.maxY + bottom);
     }
+    bounds = bounds.union(box);
   }
 
   return bounds;

@@ -37,11 +37,24 @@ export const PICKER_CATEGORY_ORDER: PickerCategory[] = [
 ];
 
 /**
- * Core shapes worth surfacing in the picker. The other 'basic' shapes
+ * Basic shapes worth surfacing in the picker: the core rectangle, ellipse and
+ * text, and the basic shapes (DSK-237). The other core shapes
  * (line/connector/group/file) are interactive draw tools or need a payload, so
  * they're excluded — `createShapeAtCenter` on them would be degenerate.
  */
-const BASIC_ALLOWLIST = new Set(['rectangle', 'ellipse', 'text']);
+const BASIC_ALLOWLIST = new Set([
+  'rectangle',
+  'ellipse',
+  'text',
+  'polygon',
+  'star',
+  'block-arrow',
+  'callout',
+  'cylinder',
+  'cloud',
+  'sticky-note',
+  'frame',
+]);
 
 /**
  * Per-token search synonyms. When a derived keyword matches a key, its aliases
@@ -87,6 +100,14 @@ const TOKEN_SYNONYMS: Record<string, string[]> = {
   weak: ['optional'],
   ellipse: ['circle', 'oval', 'round'],
   rectangle: ['box', 'rect', 'square'],
+  polygon: ['triangle', 'pentagon', 'hexagon', 'octagon'],
+  star: ['rating', 'favourite', 'favorite'],
+  arrow: ['direction', 'pointer'],
+  callout: ['speech', 'bubble', 'balloon', 'comment'],
+  cylinder: ['database', 'db', 'storage', 'disk'],
+  cloud: ['internet', 'network', 'hosted', 'service'],
+  sticky: ['note', 'postit', 'memo'],
+  frame: ['artboard', 'region', 'section', 'slide'],
   erd: ['entity', 'relationship', 'database', 'er'],
   uml: ['unified', 'modeling'],
 };

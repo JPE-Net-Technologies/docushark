@@ -39,7 +39,7 @@ The tool row above the canvas holds the tools. Rest the pointer on one for its n
 | **Line** | `L` | Drag from start to end. |
 | **Connector** | `C` | Drag from one shape to another. See [Connectors](#connectors). |
 | **Text** | `T` | Click where the text should go, and type. |
-| **Shape library** | | Pick from flowchart, UML, ERD and other shapes. See [Shape libraries](#shape-libraries). |
+| **Shape library** | | Pick from basic shapes, flowchart, UML, ERD and other shapes. See [Shape libraries](#shape-libraries). |
 | **Insert icon shape** | | Pick from cloud-provider and technology icons. |
 | **Embed files** | | Add files to the canvas. See [Write → Files](./write#files). |
 
@@ -58,6 +58,17 @@ Right-click empty canvas, or press and hold it on a touch screen, for **Paste he
 - **Layers** lists every shape on the page, front to back. In Designer, Technician and Power it's a tab beside **Properties**; **Show layers** in the command palette opens it in any layout. Select a shape on the canvas and the list shows its row, opening the groups it's in. On the tab, right-click a row and choose **Show properties** to edit that shape.
 
 Right-click a shape, or press and hold it on a touch screen, for everything else you can do with it: group and ungroup, **Select connected**, **Auto-layout** (with two or more selected; **Radial** also works from one connected shape), stacking, **Save to Library…**, **Export Selection…** and **Delete**. On a touch screen, tap a submenu such as **Auto-layout** to open it.
+
+## Frames {#frames}
+
+A frame marks out an area of the canvas under a title: one part of a diagram, a set of ideas, a slide. Find **Frame** in the shape picker's **Basic** category and drag it out around your shapes. It goes behind them and is titled **Frame 1**, **Frame 2** and so on; double-click the title to rename it.
+
+- **What's in a frame** is whatever lies entirely inside its edges. A shape across an edge isn't in it.
+- **Move a frame** by its title or its border, or with the arrow keys once it's selected, and everything in it comes along, frames inside it included. Locked shapes stay where they are.
+- **Resize a frame** to take shapes in or leave them out: resizing never moves them.
+- **Select inside a frame** by dragging across its empty middle, as on the open canvas. To select the frame itself, click its title or its border.
+- **Go to a frame** from the command palette (`Ctrl+K`): type its title, and the view moves to it.
+- **Export a frame:** right-click it and choose **Export Frame…** for a PNG or SVG of the frame and everything in it.
 
 ## Text and labels {#text-and-labels}
 
@@ -120,6 +131,8 @@ If a path looks awkward, switching its routing is usually the quickest fix. **Re
 
 **Shape library** in the tool row opens the shape picker. Browse by category or search, and click a shape: it appears in the middle of your view, ready to drag into place. (A shape from one of your own libraries is placed where you next click.) **Insert icon shape** does the same for icons.
 
+The **Basic** category holds the rectangle, the ellipse and text, and also a polygon, a star, block arrows, a callout, a cylinder, a cloud, a sticky note and a [frame](#frames). Set a polygon's sides, a star's points and a block arrow's direction in **Properties**. To point a callout's tail anywhere, drag the square handle at its tip. A sticky note's text shrinks to fit the note.
+
 DocuShark comes with {{ data.libraryShapeCount }} diagram shapes in these libraries:
 
 <table>
@@ -164,22 +177,26 @@ It also has {{ data.iconCount }} icons: official cloud-provider service icons an
 
 The UML and ERD libraries cover the notations engineers use. Each answers a different question about a system. New UML and ERD shapes start light, a near-white body with a slate outline as UML tools draw them, where flowchart shapes are blue; markers and frames (the activity's **Initial** and **Final** dots, a **System Boundary**) have no fill and an outline that reads on either theme.
 
-- **Class diagrams** (*what are the pieces?*): **Class** boxes with name, attribute and method compartments you edit in place, plus **Interface**, **Abstract Class**, **Enumeration**, **Package** and **Note**. Connect them and set the connector's UML relationship.
+- **Class diagrams** (*what are the pieces?*): **Class** boxes with name, attribute and method compartments you fill in from **Properties**, plus **Interface**, **Abstract Class**, **Enumeration**, **Package** and **Note**. Connect them and set the connector's UML relationship.
 - **Use case diagrams** (*who does what?*): an **Actor** for each user or outside system, a **Use Case** for each goal, a **System Boundary** around what's in scope, and **Include** and **Extend** between use cases.
 - **Activity diagrams** (*what's the workflow?*): **Action** steps between **Initial** and **Final** markers, **Decision** and **Merge** for branches, **Fork** and **Join** for work that runs in parallel, and **Swimlanes** for who owns each step. Start with those; signals, object nodes and the rest are there when a workflow needs them.
 - **ERD** (*what's in the database?*): an **Entity** per table (a **Weak Entity** for a table that depends on another), **Attribute** and **Key Attribute** for columns, and either a **Relationship** diamond or a connector whose ERD type sets the cardinality, in crow's-foot notation.
+
+A class or an entity grows to fit as you add or edit its members in **Properties**. To fit one exactly, for instance a box drawn smaller than its members in an older document, select it and choose **Fit to content** from its right-click menu or the command palette. A shape whose size you've locked keeps it: it doesn't grow, and Fit to content leaves it alone.
 
 ### Sequence diagrams {#sequence-diagrams}
 
 A sequence diagram shows the order in which things talk to each other, reading down the page as time passes.
 
-1. Place a **Lifeline** for each participant. The variants (person, system, external) tell them apart at a glance.
+1. Place a **Lifeline** for each participant. Its **Head Type** in Properties draws it as an object, an actor, a component, an interface, a database or a queue. The separate **Actor** shape can be a person, a system or an external system.
 2. Connect two lifelines with a connector for each message, working down the page.
 3. Add an **Activation** bar where a participant is busy handling a message. Activations can nest.
 4. Wrap messages in a **Fragment** for a condition: loop, alt, opt, par, break or critical.
 5. End a participant's life with a **Destruction** marker.
 
 Select a message to set its meaning in Properties: synchronous or asynchronous, a reply, create or destroy, lost or found. You can add a guard condition such as `[amount > 100]`, which DocuShark places beside the arrow, and turn on message numbers (`1:`, `2:`, `2.1:`). A message from a participant to itself loops out and back on its own.
+
+A lifeline's header widens to fit its name and type as you edit them in **Properties**, and its line stays where it is. A time constraint and a continuation widen to fit their text the same way. **Fit to content** fits them as it does a class.
 
 A typical request: a lifeline for the caller and one for the service, a synchronous message down, an activation on the service while it works, and a reply back. Wrap it in an alt fragment to show the error path too.
 

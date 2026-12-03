@@ -9,7 +9,12 @@
  */
 
 import { Box } from '../math/Box';
-import type { Shape } from '../shapes/Shape';
+import type { ConnectorShape, GroupShape, Shape } from '../shapes/Shape';
+import { getPointAlongPath, resolveConnectorPoints } from '../shapes/Connector';
+import { placeLabels, type LabelToPlace } from '../shapes/import/placeLabels';
+import { CONNECTOR_LABEL_MAX_WIDTH } from '../shapes/label/specs';
+import { measureFontText } from '../shapes/label/fontMeasure';
+import { canvasFont } from '../fonts/canvasFont';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { findImportAdapter, type ImportResult, type ImportWarning } from '../shapes/import/ImportAdapter';
 import { useDocumentStore } from '../store/documentStore';
@@ -59,13 +64,16 @@ function reportImport(shapeCount: number, warnings: ImportWarning[]): void {
     return;
   }
   const noun = (n: number) => `${n} object${n === 1 ? '' : 's'}`;
-  if (warnings.length === 0) {
-    notifications.success(`Imported ${noun(shapeCount)}`);
+  const losses = warnings.filter((w) => !w.note);
+  const notes = warnings.filter((w) => w.note).map((w) => w.detail).join('; ');
+  const noted = notes ? ` (${notes})` : '';
+  if (losses.length === 0) {
+    notifications.success(`Imported ${noun(shapeCount)}${noted}`);
     return;
   }
-  const skipped = warnings.reduce((n, w) => n + (w.count ?? 1), 0);
-  const detail = warnings.map((w) => w.detail).join('; ');
-  notifications.warning(`Imported ${noun(shapeCount)}; ${skipped} couldn't be converted: ${detail}`);
+  const skipped = losses.reduce((n, w) => n + (w.count ?? 1), 0);
+  const detail = losses.map((w) => w.detail).join('; ');
+  notifications.warning(`Imported ${noun(shapeCount)}; ${skipped} couldn't be converted: ${detail}${noted}`);
 }
 
 /**
@@ -133,6 +141,60 @@ function yieldToFrame(): Promise<void> {
 }
 
 /**
+ * The ids of the shapes a group holds. They draw through their group, so they
+ * stay out of the page's top-level order (a Mermaid subgraph is a group,
+ * DSK-98); `groupShapes` keeps them out the same way.
+ */
+function heldByGroups(shapes: Shape[]): Set<string> {
+  const held = new Set<string>();
+  for (const shape of shapes) {
+    if (shape.type === 'group') for (const id of (shape as GroupShape).childIds) held.add(id);
+  }
+  return held;
+}
+
+/** Add `shapes`, ordering only the ones no group holds. */
+function addImported(shapes: Shape[], held: Set<string>): void {
+  const store = useDocumentStore.getState();
+  store.addShapes(shapes.filter((s) => !held.has(s.id)));
+  const inGroups = shapes.filter((s) => held.has(s.id));
+  if (inGroups.length > 0) store.addPastedShapes(inGroups, []);
+}
+
+/**
+ * Place the imported connectors' labels along their new routes, clear of the
+ * shapes and of each other (`placeLabels`). A label the importer placed itself
+ * (it set `labelPosition`) is left where it is.
+ */
+function placeImportedLabels(imported: Shape[]): void {
+  const store = useDocumentStore.getState();
+  const shapes = imported.map((s) => store.shapes[s.id]).filter((s): s is Shape => s !== undefined);
+  const obstacles = shapes
+    .filter((s) => s.type !== 'connector' && s.type !== 'group' && shapeRegistry.hasHandler(s.type))
+    .map((s) => shapeRegistry.getHandler(s.type).getBounds(s));
+  const labels: LabelToPlace[] = [];
+  for (const s of shapes) {
+    if (s.type !== 'connector') continue;
+    const c = s as ConnectorShape;
+    if (!c.label?.trim() || c.labelPosition !== undefined) continue;
+    const fontSize = c.labelFontSize ?? 12;
+    const font = `${fontSize}px ${canvasFont(c.labelFontFamily)}`;
+    // The label engine wraps at CONNECTOR_LABEL_MAX_WIDTH and keeps line breaks.
+    const widths = c.label.split('\n').map((line) => measureFontText(line, font));
+    const lines = widths.reduce((n, w) => n + Math.max(1, Math.ceil(w / CONNECTOR_LABEL_MAX_WIDTH)), 0);
+    labels.push({
+      id: c.id,
+      points: resolveConnectorPoints(c),
+      width: Math.min(Math.max(...widths), CONNECTOR_LABEL_MAX_WIDTH) + 12,
+      height: lines * fontSize * 1.25 + 8,
+    });
+  }
+  const places = placeLabels(labels, obstacles, (points, t) => getPointAlongPath(points, t).point);
+  const updates = [...places].filter(([, t]) => t !== 0.5).map(([id, t]) => ({ id, updates: { labelPosition: t } as Partial<Shape> }));
+  if (updates.length > 0) store.updateShapes(updates);
+}
+
+/**
  * Insert `shapes` as one undoable step. Small imports go in a single write;
  * large ones are chunked across frames with a live progress toast. Either way
  * connectors are routed once, after every node is present, so the router sees
@@ -144,10 +206,12 @@ function yieldToFrame(): Promise<void> {
  * each synchronous step, not around the whole async loop.
  */
 async function insertShapes(shapes: Shape[]): Promise<void> {
+  const held = heldByGroups(shapes);
   if (shapes.length <= IMPORT_CHUNK_SIZE) {
     mutateDocument('programmatic', () => {
-      useDocumentStore.getState().addShapes(shapes);
+      addImported(shapes, held);
       useDocumentStore.getState().rebuildAllConnectorRoutes();
+      placeImportedLabels(shapes);
     });
     return;
   }
@@ -164,7 +228,7 @@ async function insertShapes(shapes: Shape[]): Promise<void> {
     for (let offset = 0; offset < total; offset += IMPORT_CHUNK_SIZE) {
       const chunk = shapes.slice(offset, offset + IMPORT_CHUNK_SIZE);
       mutateDocument('programmatic', () => {
-        useDocumentStore.getState().addShapes(chunk);
+        addImported(chunk, held);
       });
       const done = Math.min(offset + IMPORT_CHUNK_SIZE, total);
       notifications.update(progressId, { message: `Importing ${done}/${total}…` });
@@ -172,6 +236,7 @@ async function insertShapes(shapes: Shape[]): Promise<void> {
     }
     mutateDocument('programmatic', () => {
       useDocumentStore.getState().rebuildAllConnectorRoutes();
+      placeImportedLabels(shapes);
     });
   } finally {
     notifications.dismiss(progressId);
@@ -207,7 +272,9 @@ export async function applyImportResult(
 
   const ids = shapes.map((s) => s.id);
   if (ids.length > 0) {
-    useSessionStore.getState().select(ids);
+    // A group stands for what it holds, so the selection is the top level.
+    const held = heldByGroups(shapes);
+    useSessionStore.getState().select(ids.filter((id) => !held.has(id)));
     useSessionStore.getState().setActiveTool('select');
   }
 

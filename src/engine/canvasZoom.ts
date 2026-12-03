@@ -34,7 +34,11 @@ export function zoomTo100(): void {
 export function fitCamera(): { x: number; y: number; zoom: number } {
   const bounds = calculateCombinedBounds(Object.values(useDocumentStore.getState().shapes));
   if (!bounds) return { x: 0, y: 0, zoom: 1 };
+  return fitCameraTo(bounds);
+}
 
+/** The camera that frames `bounds` in the canvas: 10% padding each side, never closer than 2x. */
+export function fitCameraTo(bounds: Box): { x: number; y: number; zoom: number } {
   // Measure the real canvas area. A fixed estimate (70% of the window, height
   // minus 100) assumed a desktop shell with side panels; wherever they're hidden
   // (every mobile layout, Designer with the document closed) it under-zoomed.

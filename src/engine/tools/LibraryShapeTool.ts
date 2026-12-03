@@ -13,6 +13,8 @@ import { ToolType } from '../../store/sessionStore';
 import type { Shape } from '../../shapes/Shape';
 import { shapeRegistry } from '../../shapes/ShapeRegistry';
 import type { LibraryShapeDefinition } from '../../shapes/library/ShapeLibraryTypes';
+import { FRAME_TYPE } from '../../shapes/library/frameShape';
+import { orderForNewFrame, titledIfFrame } from '../../shapes/frames';
 
 /**
  * Generic tool for creating library shapes.
@@ -44,11 +46,20 @@ export class LibraryShapeTool extends DragToCreateTool {
    * (the one place a new shape's defaults live, DSK-30), at the dragged size.
    * The library registers each handler before its tool exists.
    */
-  protected createShape(rect: DragRect, id: string): Shape {
+  protected createShape(rect: DragRect, id: string, ctx: ToolContext): Shape {
     const shape = shapeRegistry
       .getHandler(this.definition.type)
       .create(new Vec2(rect.centerX, rect.centerY), id);
-    return { ...shape, width: rect.width, height: rect.height } as Shape;
+    const sized = { ...shape, width: rect.width, height: rect.height } as Shape;
+    // A frame is titled after the frames already on the page (DSK-238).
+    return this.definition.type === FRAME_TYPE ? titledIfFrame(sized, ctx.getShapes()) : sized;
+  }
+
+  /** A frame drawn around shapes goes just behind them, so it never covers them (DSK-238). */
+  protected afterAdd(id: string, ctx: ToolContext): void {
+    if (this.definition.type !== FRAME_TYPE) return;
+    const order = orderForNewFrame(ctx.getShapeOrder(), ctx.getShapes(), id);
+    if (order) ctx.reorderShapes(order);
   }
 
   /**

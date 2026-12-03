@@ -1,0 +1,42 @@
+classDiagram
+    class Document {
+        +String id
+        +String title
+        +DocType type
+        +Status status
+        +DateTime uploadedAt
+        +process() void
+        +reindex() void
+    }
+
+    class Chunk {
+        +String id
+        +String text
+        +int position
+        +float[] embedding
+    }
+
+    class Metadata {
+        +String key
+        +String value
+    }
+
+    class Processor {
+        <<interface>>
+        +extract(Document) Chunk[]
+    }
+
+    class PdfProcessor {
+        +extract(Document) Chunk[]
+    }
+
+    class OcrProcessor {
+        +float confidence
+        +extract(Document) Chunk[]
+    }
+
+    Document "1" *-- "many" Chunk : contains
+    Document "1" *-- "many" Metadata : has
+    Processor <|.. PdfProcessor : implements
+    Processor <|.. OcrProcessor : implements
+    Document ..> Processor : uses

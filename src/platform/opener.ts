@@ -9,6 +9,8 @@
  * tree-shaken out of the PWA bundle.
  */
 
+import { isTauri } from './runtime';
+
 /** Canonical online docs URL, used as the web/desktop-fallback target. */
 export const DOCS_URL = 'https://docs.docushark.app/';
 
@@ -43,9 +45,11 @@ let cached: Promise<Opener> | null = null;
 
 function resolve(): Promise<Opener> {
   if (!cached) {
-    // `__IS_TAURI__` is a build-time literal — the false branch (and its
-    // `@tauri-apps` import) is dead-code-eliminated from the PWA bundle.
-    cached = __IS_TAURI__
+    // A desktop build (`__IS_TAURI__`, a build-time literal, so the PWA bundle
+    // drops this branch and its `@tauri-apps` import) running inside the Tauri
+    // shell. A desktop dev build opened in a plain browser has the flag but no
+    // shell, and gets the web implementation (DSK-101).
+    cached = __IS_TAURI__ && isTauri()
       ? import('./opener.tauri').then((m) => m.createTauriOpener())
       : import('./opener.web').then((m) => m.createWebOpener());
   }

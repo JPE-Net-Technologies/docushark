@@ -9,6 +9,8 @@
  * the canvas directly — so the web impl is a no-op.
  */
 
+import { isTauri } from './runtime';
+
 /** A file read from a native drop, ready to wrap in a `File`. */
 export interface DroppedFile {
   bytes: Uint8Array;
@@ -33,7 +35,11 @@ let cached: Promise<FileDropSource> | null = null;
 
 function resolve(): Promise<FileDropSource> {
   if (!cached) {
-    cached = __IS_TAURI__
+    // A desktop build (`__IS_TAURI__`, a build-time literal, so the PWA bundle
+    // drops this branch and its `@tauri-apps` import) running inside the Tauri
+    // shell. A desktop dev build opened in a plain browser has the flag but no
+    // shell, and gets the web implementation (DSK-101).
+    cached = __IS_TAURI__ && isTauri()
       ? import('./fileDrop.tauri').then((m) => m.createTauriFileDrop())
       : import('./fileDrop.web').then((m) => m.createWebFileDrop());
   }

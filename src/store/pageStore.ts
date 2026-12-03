@@ -14,6 +14,7 @@ import type { CanvasPageList } from '../collaboration/YjsDocument';
 import { useDocumentStore } from './documentStore';
 import { useSessionStore } from './sessionStore';
 import { useHistoryStore, registerPageStoreActiveId } from './historyStore';
+import { dropProvenance } from '../shapes/provenance';
 
 /**
  * JP-340: whether a live collab session owns loading the active page's shapes
@@ -241,7 +242,8 @@ export const usePageStore = create<PageState & PageActions>()(
         for (const [oldId, shape] of Object.entries(newPage.shapes)) {
           const newId = nanoid();
           oldToNewId[oldId] = newId;
-          newShapes[newId] = { ...shape, id: newId };
+          // A person's copy, so not an agent's change (DSK-14).
+          newShapes[newId] = dropProvenance({ ...shape, id: newId });
         }
         for (const oldId of newPage.shapeOrder) {
           const newId = oldToNewId[oldId];

@@ -38,10 +38,12 @@ import {
 import type { LabelOverflow } from '../shapes/label/LabelSpec';
 import type { ERDEntityMember, ERDEntityCustomProps } from '../shapes/library/erdShapes';
 import type { UMLClassMember } from '../shapes/library/umlClassShapes';
+import { withGrowToFit, withGrowToFitUpdate } from '../shapes/library/growToFit';
 import { PropertySection } from './PropertySection';
 import { CompactColorInput } from './CompactColorInput';
 import { AlignmentPanel } from './AlignmentPanel';
 import { StyleProfilePanel } from './StyleProfilePanel';
+import { useNoteFlyoutUse } from './hints/flyoutUse';
 import { StyleRow } from './styleProfile/StyleRow';
 import { ProfileDeparturesProvider, ProfileProp } from './styleProfile/ProfileDepartures';
 import { IconPicker } from './IconPicker';
@@ -56,6 +58,7 @@ import { ReorderableList } from './properties/ReorderableList';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 // GroupStyles types are used via the PatternPicker, ShadowEditor, LabelPositionPicker components
 import type { ShapeMetadata, PropertyDefinition, PropertySection as PropertySectionType } from '../shapes/ShapeMetadata';
+import { propertyDefault } from '../shapes/ShapeMetadata';
 import { replaceFileContents } from '../services/FileReplaceService';
 import { formatFileSize } from '../utils/byteSize';
 import { getFileTypeLucideIcon } from '../utils/fileTypeIcons';
@@ -332,7 +335,7 @@ function MetadataPropertyEditor({
       return (
         <CompactNumberInput
           label={definition.label}
-          value={(value as number) ?? (definition.default as number | undefined) ?? 0}
+          value={(value as number) ?? 0}
           onChange={(v) => onChange(v)}
           {...(definition.min !== undefined && { min: definition.min })}
           {...(definition.max !== undefined && { max: definition.max })}
@@ -377,7 +380,7 @@ function MetadataPropertyEditor({
       return (
         <CompactSliderInput
           label={definition.label}
-          value={(value as number) ?? (definition.default as number | undefined) ?? 0}
+          value={(value as number) ?? 0}
           onChange={(v) => onChange(v)}
           {...(definition.min !== undefined && { min: definition.min })}
           {...(definition.max !== undefined && { max: definition.max })}
@@ -473,10 +476,26 @@ function LibraryShapeProperties({
 }) {
   const groupedProperties = useMemo(() => groupBySection(metadata.properties), [metadata.properties]);
 
+  // A control shows what the shape is drawn with: its own value, or, while it
+  // has none, what it's drawn with instead. Text with no label colour of its
+  // own is Automatic on the shape's fill, else in the outline's colour; any
+  // other property takes its default. Not "none", black or blank.
+  const handler = shapeRegistry.hasHandler(shape.type) ? shapeRegistry.getHandler(shape.type) : undefined;
+  const labelColor = shape.labelColor || handler?.unsetLabelColor?.(shape) || shape.stroke || '#000000';
+  const shown = (prop: PropertyDefinition, value: unknown) =>
+    prop.key === 'labelColor' ? labelColor : value ?? propertyDefault(prop, shape);
+  // A property that applies only to some shapes of the type (an action's
+  // behaviour name, to a call behaviour) is offered only on those.
+  const applies = (prop: PropertyDefinition) => !prop.condition || prop.condition(shape);
+
+  // A label is text the shape may draw (a lifeline's name): the shape widens
+  // to fit it in the same update, as for its own text below. Other edits, a
+  // colour or a line width, keep the size.
   const handleUpdate = useCallback((key: string, value: unknown) => {
     selectedShapes.forEach((s) => {
       if (isLibraryShape(s)) {
-        updateShape(s.id, { [key]: value } as Partial<Shape>);
+        const update = { [key]: value } as Partial<LibraryShape>;
+        updateShape(s.id, (key === 'label' ? withGrowToFitUpdate(s, update) : update) as Partial<Shape>);
       }
     });
   }, [selectedShapes, updateShape]);
@@ -493,18 +512,15 @@ function LibraryShapeProperties({
 
   // Handler for custom section properties - writes to shape.customProperties
   // Handles keys with 'customProperties.' prefix (e.g., 'customProperties.actionType')
+  // A shape whose text no longer fits widens to fit it in the same update
+  // (a lifeline's name or type, a time constraint's expression).
   const handleCustomUpdate = useCallback((key: string, value: unknown) => {
     // Strip 'customProperties.' prefix if present
     const actualKey = key.startsWith('customProperties.') ? key.slice('customProperties.'.length) : key;
     selectedShapes.forEach((s) => {
       if (isLibraryShape(s)) {
         const currentCustomProps = s.customProperties || {};
-        updateShape(s.id, {
-          customProperties: {
-            ...currentCustomProps,
-            [actualKey]: value,
-          },
-        } as Partial<Shape>);
+        updateShape(s.id, withGrowToFit(s, { ...currentCustomProps, [actualKey]: value }) as Partial<Shape>);
       }
     });
   }, [selectedShapes, updateShape]);
@@ -514,11 +530,11 @@ function LibraryShapeProperties({
       {/* Appearance Section */}
       {groupedProperties.has('appearance') && (
         <PropertySection id="appearance" title={SECTION_LABELS.appearance} defaultExpanded>
-          {groupedProperties.get('appearance')!.map((prop) => (
+          {groupedProperties.get('appearance')!.filter(applies).map((prop) => (
             <ProfileProp key={prop.key} name={prop.key}>
               <MetadataPropertyEditor
                 definition={prop}
-                value={getShapeProperty(shape, prop.key)}
+                value={shown(prop, getShapeProperty(shape, prop.key))}
                 onChange={(v) => handleUpdate(prop.key, v)}
               />
             </ProfileProp>
@@ -554,7 +570,7 @@ function LibraryShapeProperties({
           <ProfileProp name="labelColor">
             <CompactColorInput
               label="Color"
-              value={shape.labelColor || '#000000'}
+              value={labelColor}
               onChange={(color) => handleUpdate('labelColor', color)}
               showAuto
             />
@@ -812,11 +828,11 @@ function LibraryShapeProperties({
       {/* Dimensions Section */}
       {groupedProperties.has('dimensions') && (
         <PropertySection id="dimensions" title={SECTION_LABELS.dimensions} defaultExpanded={false}>
-          {groupedProperties.get('dimensions')!.map((prop) => (
+          {groupedProperties.get('dimensions')!.filter(applies).map((prop) => (
             <MetadataPropertyEditor
               key={prop.key}
               definition={prop}
-              value={getShapeProperty(shape, prop.key)}
+              value={shown(prop, getShapeProperty(shape, prop.key))}
               onChange={(v) => handleUpdate(prop.key, v)}
             />
           ))}
@@ -826,11 +842,11 @@ function LibraryShapeProperties({
       {/* Custom Section - reads/writes to shape.customProperties */}
       {groupedProperties.has('custom') && (
         <PropertySection id="custom" title={SECTION_LABELS.custom} defaultExpanded>
-          {groupedProperties.get('custom')!.map((prop) => (
+          {groupedProperties.get('custom')!.filter(applies).map((prop) => (
             <ProfileProp key={prop.key} name={prop.key}>
               <MetadataPropertyEditor
                 definition={prop}
-                value={getCustomProperty(shape, prop.key)}
+                value={shown(prop, getCustomProperty(shape, prop.key))}
                 onChange={(v) => handleCustomUpdate(prop.key, v)}
               />
             </ProfileProp>
@@ -863,14 +879,10 @@ function ERDEntityProperties({
   const attributePaddingHorizontal = customProps.attributePaddingHorizontal ?? 8;
   const attributePaddingVertical = customProps.attributePaddingVertical ?? 2;
 
+  // An entity grows to fit its members (DSK-300), in the same update.
   const updateCustomProps = useCallback((updates: Partial<ERDEntityCustomProps>) => {
-    updateShape(shape.id, {
-      customProperties: {
-        ...customProps,
-        ...updates,
-      },
-    } as Partial<Shape>);
-  }, [shape.id, customProps, updateShape]);
+    updateShape(shape.id, withGrowToFit(shape, { ...customProps, ...updates }));
+  }, [shape, customProps, updateShape]);
 
   const handleTitleChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     updateCustomProps({ entityTitle: e.target.value });
@@ -984,7 +996,9 @@ function ERDEntityProperties({
               label="Separator Color"
               value={rowSeparatorColor}
               onChange={(color) => updateCustomProps({ rowSeparatorColor: color })}
-              showNoFill
+              // Unset, separators are drawn in the outline's colour (the renderer's
+              // `rowSeparatorColor || stroke || '#cccccc'`); Row Separators turns them off.
+              unsetDefault={{ label: 'Default', ...(shape.stroke !== 'auto' ? { color: shape.stroke || '#cccccc' } : {}) }}
             />
           </ProfileProp>
         )}
@@ -1001,7 +1015,8 @@ function ERDEntityProperties({
             label="Alternate Row"
             value={rowAlternateColor}
             onChange={(color) => updateCustomProps({ rowAlternateColor: color })}
-            showNoFill
+            // Unset, alternate rows take the Row Background (`rowAltColor || rowBgColor`).
+            unsetDefault={{ label: 'Default', ...(rowBackgroundColor ? { color: rowBackgroundColor } : {}) }}
           />
         </ProfileProp>
         <ProfileProp name="customProperties.attributePaddingHorizontal">
@@ -1058,14 +1073,10 @@ function UMLClassProperties({
   const attributes = customProps.attributes || [];
   const methods = customProps.methods || [];
 
+  // A class grows to fit its members (DSK-300), in the same update.
   const updateCustomProps = useCallback((updates: Partial<typeof customProps>) => {
-    updateShape(shape.id, {
-      customProperties: {
-        ...customProps,
-        ...updates,
-      },
-    } as Partial<Shape>);
-  }, [shape.id, customProps, updateShape]);
+    updateShape(shape.id, withGrowToFit(shape, { ...customProps, ...updates }));
+  }, [shape, customProps, updateShape]);
 
   const handleClassNameChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     updateCustomProps({ className: e.target.value });
@@ -3171,6 +3182,8 @@ function PropertyPanelFrame({ className, layersTab = false, tabRowInHeader = fal
     [setPanelWidth],
   );
 
+  // In a fly-out, a resize by hand counts towards its pin suggestion (DSK-40).
+  const noteFlyoutUse = useNoteFlyoutUse();
   const handleResizeEnd = useCallback(
     (next: number) => {
       if (resizeRafRef.current !== null) {
@@ -3178,8 +3191,9 @@ function PropertyPanelFrame({ className, layersTab = false, tabRowInHeader = fal
         resizeRafRef.current = null;
       }
       setPanelWidth('properties', next);
+      noteFlyoutUse?.();
     },
-    [setPanelWidth],
+    [setPanelWidth, noteFlyoutUse],
   );
 
   // Docked left, the handle is on the panel's right edge; docked right, on its left.

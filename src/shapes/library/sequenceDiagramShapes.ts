@@ -19,6 +19,14 @@ import type { PropertyDefinition } from '../ShapeMetadata';
 import type { LibraryShape, Handle } from '../Shape';
 import { Vec2 } from '../../math/Vec2';
 import { canvasFont } from '../../fonts/canvasFont';
+import {
+  LIFELINE_TEXT_INSET,
+  TIME_CONSTRAINT_TEXT_INSET,
+  continuationText,
+  lifelineHeader,
+  timeConstraintFont,
+  timeConstraintText,
+} from './sequenceTextFit';
 import { RecordedPath } from '../path/RecordedPath';
 import { textColorOn } from '../label/textColor';
 import { UML_BODY } from './umlLook';
@@ -58,6 +66,12 @@ export interface ActivationProperties {
 export interface FragmentOperand {
   condition?: string;
   label?: string;
+  /**
+   * Where this operand starts (its divider), in pixels below the fragment's
+   * top. Without it, the operands share the fragment's height evenly. An import
+   * sets it, so a divider falls between the messages it separates.
+   */
+  offset?: number;
 }
 
 /**
@@ -192,16 +206,11 @@ const renderLifeline: CustomRenderFunction = (ctx, shape) => {
 
   // Get custom properties
   const customProps = shape.customProperties as LifelineProperties | undefined;
-
-  const objectName = customProps?.objectName || shape.label || 'Object';
-  const objectType = customProps?.objectType || '';
   const lifelineLength = customProps?.lifelineLength ?? 200;
   const headType = customProps?.headType || 'object';
-  const stereotype = customProps?.stereotype || '';
-  const showStereotype = customProps?.showStereotype ?? (stereotype !== '');
 
-  // Header box dimensions
-  const headerHeight = Math.min(50, height);
+  // The header's text, as its fit measures it (sequenceTextFit)
+  const { headerHeight, name, stereotype } = lifelineHeader(shape);
   const headerY = -hh;
   const headerCenterY = headerY + headerHeight / 2;
 
@@ -248,36 +257,21 @@ const renderLifeline: CustomRenderFunction = (ctx, shape) => {
       break;
   }
 
-  // Draw stereotype if enabled
-  const fontSize = Math.min(14, headerHeight * 0.35);
+  // The stereotype, when shown, above the name : type
   ctx.fillStyle = textColorOn(shape, fill || '#ffffff');
-
-  if (showStereotype && stereotype) {
-    const stereoFontSize = fontSize * 0.85;
-    ctx.font = `${stereoFontSize}px ${canvasFont()}`;
-    ctx.textAlign = 'center';
+  ctx.textAlign = 'center';
+  const maxWidth = width - LIFELINE_TEXT_INSET;
+  if (stereotype) {
+    ctx.font = `${stereotype.fontSize}px ${canvasFont()}`;
     ctx.textBaseline = 'bottom';
-    ctx.fillText(`«${stereotype}»`, 0, headerCenterY - 2, width - 10);
-
-    // Object name below stereotype
-    ctx.font = `${fontSize}px ${canvasFont()}`;
+    ctx.fillText(stereotype.text, 0, headerCenterY - 2, maxWidth);
+    ctx.font = `${name.fontSize}px ${canvasFont()}`;
     ctx.textBaseline = 'top';
-    if (objectType) {
-      ctx.fillText(`${objectName} : ${objectType}`, 0, headerCenterY + 2, width - 10);
-    } else {
-      ctx.fillText(objectName, 0, headerCenterY + 2, width - 10);
-    }
+    ctx.fillText(name.text, 0, headerCenterY + 2, maxWidth);
   } else {
-    // Standard object name and type
-    ctx.font = `${fontSize}px ${canvasFont()}`;
-    ctx.textAlign = 'center';
+    ctx.font = `${name.fontSize}px ${canvasFont()}`;
     ctx.textBaseline = 'middle';
-
-    if (objectType) {
-      ctx.fillText(`${objectName} : ${objectType}`, 0, headerCenterY, width - 10);
-    } else {
-      ctx.fillText(objectName, 0, headerCenterY, width - 10);
-    }
+    ctx.fillText(name.text, 0, headerCenterY, maxWidth);
   }
 
   // Draw dashed lifeline extending downward from header
@@ -338,6 +332,32 @@ const createLifelineAnchors = (
   }
 
   return anchors;
+};
+
+/** Where a message meets the dashed line: on it, or just to its left or right. */
+export type LifelineSide = 'left' | 'right' | 'line';
+
+/**
+ * The anchor `offset` pixels down a lifeline's dashed line, below its header
+ * (`lifeline-y120-right`). Unlike the eleven listed anchors, which sit at
+ * tenths of the line and move when it's lengthened, these stay at their height,
+ * and there's one for every height: a sequence diagram needs a level per
+ * message. They're resolved by name, so the connector tool doesn't draw them.
+ */
+export function lifelineAnchorAt(offset: number, side: LifelineSide): string {
+  const y = Math.max(0, Math.round(offset));
+  return side === 'line' ? `lifeline-y${y}` : `lifeline-y${y}-${side}`;
+}
+
+const LIFELINE_AT = /^lifeline-y(\d+)(?:-(left|right))?$/;
+
+/** The local point of a `lifelineAnchorAt` anchor, or null for any other name. */
+const resolveLifelineAnchor = (_shape: LibraryShape, position: string, _width: number, height: number) => {
+  const m = LIFELINE_AT.exec(position);
+  if (!m) return null;
+  const lineStartY = -height / 2 + Math.min(50, height);
+  const x = m[2] === 'left' ? -4 : m[2] === 'right' ? 4 : 0;
+  return { x, y: lineStartY + Number(m[1]) };
 };
 
 /**
@@ -455,6 +475,7 @@ export const seqLifelineShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   dynamicAnchors: createLifelineAnchors,
+  resolveAnchor: resolveLifelineAnchor,
   customRender: renderLifeline,
   textOnFill: true,
   customLabelRendering: true,
@@ -506,6 +527,25 @@ const renderActivation: CustomRenderFunction = (ctx, shape) => {
     ctx.lineTo(arrowX + arrowSize + 2, arrowY + arrowSize - 2);
     ctx.stroke();
   }
+};
+
+/**
+ * The anchor `offset` pixels below an activation bar's top, on its left or
+ * right edge (`activation-y40-right`): where a message meets the bar at that
+ * height. Resolved by name, like `lifelineAnchorAt`.
+ */
+export function activationAnchorAt(offset: number, side: 'left' | 'right'): string {
+  return `activation-y${Math.max(0, Math.round(offset))}-${side}`;
+}
+
+const ACTIVATION_AT = /^activation-y(\d+)-(left|right)$/;
+
+/** The local point of an `activationAnchorAt` anchor (the bar is drawn shifted right by its nesting), or null. */
+const resolveActivationAnchor = (shape: LibraryShape, position: string, width: number, height: number) => {
+  const m = ACTIVATION_AT.exec(position);
+  if (!m) return null;
+  const nestOffset = ((shape.customProperties as ActivationProperties | undefined)?.nestLevel ?? 0) * 4;
+  return { x: (m[2] === 'left' ? -width / 2 : width / 2) + nestOffset, y: -height / 2 + Number(m[1]) };
 };
 
 /**
@@ -567,6 +607,7 @@ export const seqActivationShape: LibraryShapeDefinition = {
     { position: 'right', x: (w) => w / 2, y: () => 0 },
   ],
   customRender: renderActivation,
+  resolveAnchor: resolveActivationAnchor,
   hitTestMode: 'path',
 };
 
@@ -667,7 +708,8 @@ const renderFragment: CustomRenderFunction = (ctx, shape) => {
     ctx.strokeStyle = stroke || '#000000';
 
     for (let i = 0; i < operands.length; i++) {
-      const dividerY = contentTop + (i + 1) * operandHeight;
+      const at = operands[i]?.offset;
+      const dividerY = at !== undefined ? -hh + at : contentTop + (i + 1) * operandHeight;
 
       // Draw horizontal divider
       ctx.beginPath();
@@ -1128,13 +1170,6 @@ const renderTimeConstraint: CustomRenderFunction = (ctx, shape) => {
   const hw = width / 2;
   const hh = height / 2;
 
-  // Get custom properties
-  const customProps = shape.customProperties as TimeConstraintProperties | undefined;
-  const duration = customProps?.duration || '';
-  const minTime = customProps?.minTime || '';
-  const maxTime = customProps?.maxTime || '';
-  const unit = customProps?.unit || '';
-
   ctx.strokeStyle = stroke || '#000000';
   ctx.lineWidth = shape.strokeWidth || 1;
   ctx.fillStyle = fill || '#ffffd0'; // Light yellow for time annotations
@@ -1155,27 +1190,13 @@ const renderTimeConstraint: CustomRenderFunction = (ctx, shape) => {
   ctx.fill();
   ctx.stroke();
 
-  // Format time text
-  let timeText = '';
-  if (duration) {
-    timeText = `{${duration}${unit}}`;
-  } else if (minTime && maxTime) {
-    timeText = `{${minTime}..${maxTime}${unit}}`;
-  } else if (minTime) {
-    timeText = `{${minTime}+${unit}}`;
-  } else if (maxTime) {
-    timeText = `{<${maxTime}${unit}}`;
-  } else {
-    timeText = shape.label || '{time}';
-  }
-
-  // Draw time text, on the shape's fill
-  const fontSize = Math.min(11, height * 0.6);
+  // The time text, on the shape's fill, as its fit measures it (sequenceTextFit)
+  const { text: timeText, fontSize } = timeConstraintText(shape);
   ctx.fillStyle = textColorOn(shape, fill || '#ffffd0');
-  ctx.font = `${fontSize}px monospace`;
+  ctx.font = timeConstraintFont(fontSize);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(timeText, 0, 0, width - 6);
+  ctx.fillText(timeText, 0, 0, width - TIME_CONSTRAINT_TEXT_INSET);
 };
 
 /**
@@ -1441,9 +1462,8 @@ const renderContinuation: CustomRenderFunction = (ctx, shape) => {
   const hw = width / 2;
   const hh = height / 2;
 
-  // Get custom properties
-  const customProps = shape.customProperties as ContinuationProperties | undefined;
-  const continuationLabel = customProps?.continuationLabel || shape.label || 'continue';
+  // The label, as its fit measures it (sequenceTextFit)
+  const { text: continuationLabel, fontSize } = continuationText(shape);
 
   ctx.strokeStyle = stroke || '#000000';
   ctx.lineWidth = shape.strokeWidth || 1;
@@ -1461,8 +1481,7 @@ const renderContinuation: CustomRenderFunction = (ctx, shape) => {
   ctx.fill();
   ctx.stroke();
 
-  // Draw continuation label
-  const fontSize = Math.min(14, height * 0.6);
+  // Draw continuation label, between the round ends
   ctx.fillStyle = textColorOn(shape, fill || '#ffffff');
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';

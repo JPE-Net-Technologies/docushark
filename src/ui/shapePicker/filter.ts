@@ -19,11 +19,16 @@ function fieldScore(term: string, field: string): number {
   return 0;
 }
 
-/** Best score of a term across an entry's name + keywords. */
+/**
+ * Best score of a term across an entry's name + keywords. Its own name wins a
+ * tie with a keyword, so "frame" finds the Frame before the shapes "frame" is
+ * a synonym for (a fragment, a system boundary).
+ */
 function termScore(term: string, entry: PickerEntry): number {
-  let best = fieldScore(term, entry.name.toLowerCase());
+  const byName = fieldScore(term, entry.name.toLowerCase());
+  let best = byName > 0 ? byName + 1 : 0;
   for (const kw of entry.keywords) {
-    if (best === 100) break;
+    if (best >= 100) break;
     const s = fieldScore(term, kw);
     if (s > best) best = s;
   }
