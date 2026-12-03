@@ -12,6 +12,7 @@ import { useHistoryStore } from '../store/historyStore';
 import { isGroup, isConnector, isFile, RoutingMode, GroupShape } from '../shapes/Shape';
 import { replaceFileContents } from '../services/FileReplaceService';
 import { selectConnectedChain, autoLayoutSelection, radialLayoutSelection, canRadialLayoutSelection } from '../engine/selectionLayout';
+import { canFitToContent, fitSelectionToContent } from '../engine/fitToContent';
 import { nanoid } from 'nanoid';
 import './ContextMenu.css';
 
@@ -582,6 +583,11 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
             <span className="context-menu-shortcut">{commandShortcut('arrange.selectConnected')}</span>
           </button>
           {(canGroup || canRadial) && <Submenu label="Auto-layout" items={autoLayoutItems} onClose={onClose} parentMenuRef={menuRef} onShiftChange={handleShiftChange} />}
+          {canFitToContent() && (
+            <button className="context-menu-item" onClick={() => { fitSelectionToContent(); onClose(); }}>
+              <span className="context-menu-label">Fit to content</span>
+            </button>
+          )}
 
           <div className="context-menu-separator" />
 

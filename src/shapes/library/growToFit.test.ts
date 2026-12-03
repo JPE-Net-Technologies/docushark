@@ -4,7 +4,7 @@
  * top-left corner, and never shrinks it.
  */
 import { describe, expect, it } from 'vitest';
-import { withGrowToFit, contentFit } from './growToFit';
+import { withGrowToFit, contentFit, fittedToContent } from './growToFit';
 import type { LibraryShape } from '../Shape';
 import type { UMLClassMember } from './umlClassShapes';
 
@@ -72,5 +72,38 @@ describe('growing to fit', () => {
   it('changes nothing but the custom properties of any other shape', () => {
     expect(Object.keys(withGrowToFit(shape('erd-relationship'), { attributes: attributes(40) }, measure))).toEqual(['customProperties']);
     expect(contentFit({ type: 'uml-package', customProperties: {} }, measure)).toBeNull();
+  });
+});
+
+describe('fitting to content, the command', () => {
+  const DEFAULT = { width: 160, height: 120 };
+
+  it('grows a box smaller than its content, from its top-left corner', () => {
+    const before = shape('uml-class', { rotation: Math.PI / 6 });
+    const props = { attributes: [member('x'.repeat(40)), ...attributes(9)] };
+    const update = fittedToContent({ ...before, customProperties: props }, DEFAULT, measure)!;
+    expect([update.width, update.height]).toEqual([
+      contentFit({ type: 'uml-class', customProperties: props }, measure)!.width,
+      contentFit({ type: 'uml-class', customProperties: props }, measure)!.height,
+    ]);
+    const after = { ...before, ...update } as LibraryShape;
+    expect(topLeft(after).x).toBeCloseTo(topLeft(before).x, 9);
+    expect(topLeft(after).y).toBeCloseTo(topLeft(before).y, 9);
+  });
+
+  it('shrinks a box larger than its content, but not below a new one', () => {
+    const big = shape('uml-class', { width: 500, height: 400, customProperties: { attributes: attributes(2) } });
+    const update = fittedToContent(big, DEFAULT, measure)!;
+    expect([update.width, update.height]).toEqual([160, 120]);
+    const tall = shape('uml-class', { width: 500, height: 900, customProperties: { attributes: attributes(9) } });
+    expect(fittedToContent(tall, DEFAULT, measure)!.height).toBe(
+      contentFit({ type: 'uml-class', customProperties: { attributes: attributes(9) } }, measure)!.height,
+    );
+  });
+
+  it('leaves a box that already fits, and any other shape', () => {
+    const fitted = shape('uml-class', { width: 160, height: 120, customProperties: { attributes: attributes(2) } });
+    expect(fittedToContent(fitted, DEFAULT, measure)).toBeNull();
+    expect(fittedToContent(shape('erd-relationship', { width: 999 }), DEFAULT, measure)).toBeNull();
   });
 });

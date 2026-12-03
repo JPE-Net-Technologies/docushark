@@ -14,6 +14,7 @@ import {
   AlignEndVertical,
   AlignHorizontalJustifyCenter,
   Orbit,
+  Scaling,
   LayoutDashboard,
   AlignHorizontalSpaceAround,
   AlignStartHorizontal,
@@ -93,6 +94,7 @@ import {
 } from './selectionLayout';
 import type { ShortcutCategory } from './KeyboardShortcuts';
 import { zoomTo100, zoomToFit } from './canvasZoom';
+import { canFitToContent, fitSelectionToContent } from './fitToContent';
 import { LAYOUT_LABELS, LAYOUT_PRESETS } from '../ui/layout/modes';
 import { LAYOUT_MODES, type LayoutMode } from '../ui/layout/types';
 import { parseCombo, eventMatchesAny, formatCombo, type KeyScope } from './keybindings';
@@ -474,6 +476,13 @@ function buildCommands(): Command[] {
       category: 'Editing',
       execute: () => autoLayoutSelection('LR'),
       canExecute: canAutoLayoutSelection,
+    },
+    {
+      id: 'arrange.fitToContent', icon: Scaling,
+      label: 'Fit to content',
+      category: 'Editing',
+      execute: () => fitSelectionToContent(),
+      canExecute: canFitToContent,
     },
     {
       id: 'arrange.autoLayoutRadial', icon: Orbit,
