@@ -164,10 +164,12 @@ It also has {{ data.iconCount }} icons: official cloud-provider service icons an
 
 The UML and ERD libraries cover the notations engineers use. Each answers a different question about a system. New UML and ERD shapes start light, a near-white body with a slate outline as UML tools draw them, where flowchart shapes are blue; markers and frames (the activity's **Initial** and **Final** dots, a **System Boundary**) have no fill and an outline that reads on either theme.
 
-- **Class diagrams** (*what are the pieces?*): **Class** boxes with name, attribute and method compartments you edit in place, plus **Interface**, **Abstract Class**, **Enumeration**, **Package** and **Note**. Connect them and set the connector's UML relationship.
+- **Class diagrams** (*what are the pieces?*): **Class** boxes with name, attribute and method compartments you fill in from **Properties**, plus **Interface**, **Abstract Class**, **Enumeration**, **Package** and **Note**. Connect them and set the connector's UML relationship.
 - **Use case diagrams** (*who does what?*): an **Actor** for each user or outside system, a **Use Case** for each goal, a **System Boundary** around what's in scope, and **Include** and **Extend** between use cases.
 - **Activity diagrams** (*what's the workflow?*): **Action** steps between **Initial** and **Final** markers, **Decision** and **Merge** for branches, **Fork** and **Join** for work that runs in parallel, and **Swimlanes** for who owns each step. Start with those; signals, object nodes and the rest are there when a workflow needs them.
 - **ERD** (*what's in the database?*): an **Entity** per table (a **Weak Entity** for a table that depends on another), **Attribute** and **Key Attribute** for columns, and either a **Relationship** diamond or a connector whose ERD type sets the cardinality, in crow's-foot notation.
+
+A class or an entity grows to fit as you add or edit its members in **Properties**. To fit one exactly, for instance a box drawn smaller than its members in an older document, select it and choose **Fit to content** from its right-click menu or the command palette.
 
 ### Sequence diagrams {#sequence-diagrams}
 
