@@ -175,13 +175,15 @@ A class or an entity grows to fit as you add or edit its members in **Properties
 
 A sequence diagram shows the order in which things talk to each other, reading down the page as time passes.
 
-1. Place a **Lifeline** for each participant. The variants (person, system, external) tell them apart at a glance.
+1. Place a **Lifeline** for each participant. Its **Head Type** in Properties draws it as an object, an actor, a component, an interface, a database or a queue. The separate **Actor** shape can be a person, a system or an external system.
 2. Connect two lifelines with a connector for each message, working down the page.
 3. Add an **Activation** bar where a participant is busy handling a message. Activations can nest.
 4. Wrap messages in a **Fragment** for a condition: loop, alt, opt, par, break or critical.
 5. End a participant's life with a **Destruction** marker.
 
 Select a message to set its meaning in Properties: synchronous or asynchronous, a reply, create or destroy, lost or found. You can add a guard condition such as `[amount > 100]`, which DocuShark places beside the arrow, and turn on message numbers (`1:`, `2:`, `2.1:`). A message from a participant to itself loops out and back on its own.
+
+A lifeline's header widens to fit its name and type as you edit them in **Properties**, and its line stays where it is. A time constraint and a continuation widen to fit their text the same way. **Fit to content** fits them as it does a class.
 
 A typical request: a lifeline for the caller and one for the service, a synchronous message down, an activation on the service while it works, and a reply back. Wrap it in an alt fragment to show the error path too.
 

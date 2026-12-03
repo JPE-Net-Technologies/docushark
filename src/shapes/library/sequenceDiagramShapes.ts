@@ -19,6 +19,14 @@ import type { PropertyDefinition } from '../ShapeMetadata';
 import type { LibraryShape, Handle } from '../Shape';
 import { Vec2 } from '../../math/Vec2';
 import { canvasFont } from '../../fonts/canvasFont';
+import {
+  LIFELINE_TEXT_INSET,
+  TIME_CONSTRAINT_TEXT_INSET,
+  continuationText,
+  lifelineHeader,
+  timeConstraintFont,
+  timeConstraintText,
+} from './sequenceTextFit';
 import { RecordedPath } from '../path/RecordedPath';
 import { textColorOn } from '../label/textColor';
 import { UML_BODY } from './umlLook';
@@ -198,16 +206,11 @@ const renderLifeline: CustomRenderFunction = (ctx, shape) => {
 
   // Get custom properties
   const customProps = shape.customProperties as LifelineProperties | undefined;
-
-  const objectName = customProps?.objectName || shape.label || 'Object';
-  const objectType = customProps?.objectType || '';
   const lifelineLength = customProps?.lifelineLength ?? 200;
   const headType = customProps?.headType || 'object';
-  const stereotype = customProps?.stereotype || '';
-  const showStereotype = customProps?.showStereotype ?? (stereotype !== '');
 
-  // Header box dimensions
-  const headerHeight = Math.min(50, height);
+  // The header's text, as its fit measures it (sequenceTextFit)
+  const { headerHeight, name, stereotype } = lifelineHeader(shape);
   const headerY = -hh;
   const headerCenterY = headerY + headerHeight / 2;
 
@@ -254,36 +257,21 @@ const renderLifeline: CustomRenderFunction = (ctx, shape) => {
       break;
   }
 
-  // Draw stereotype if enabled
-  const fontSize = Math.min(14, headerHeight * 0.35);
+  // The stereotype, when shown, above the name : type
   ctx.fillStyle = textColorOn(shape, fill || '#ffffff');
-
-  if (showStereotype && stereotype) {
-    const stereoFontSize = fontSize * 0.85;
-    ctx.font = `${stereoFontSize}px ${canvasFont()}`;
-    ctx.textAlign = 'center';
+  ctx.textAlign = 'center';
+  const maxWidth = width - LIFELINE_TEXT_INSET;
+  if (stereotype) {
+    ctx.font = `${stereotype.fontSize}px ${canvasFont()}`;
     ctx.textBaseline = 'bottom';
-    ctx.fillText(`«${stereotype}»`, 0, headerCenterY - 2, width - 10);
-
-    // Object name below stereotype
-    ctx.font = `${fontSize}px ${canvasFont()}`;
+    ctx.fillText(stereotype.text, 0, headerCenterY - 2, maxWidth);
+    ctx.font = `${name.fontSize}px ${canvasFont()}`;
     ctx.textBaseline = 'top';
-    if (objectType) {
-      ctx.fillText(`${objectName} : ${objectType}`, 0, headerCenterY + 2, width - 10);
-    } else {
-      ctx.fillText(objectName, 0, headerCenterY + 2, width - 10);
-    }
+    ctx.fillText(name.text, 0, headerCenterY + 2, maxWidth);
   } else {
-    // Standard object name and type
-    ctx.font = `${fontSize}px ${canvasFont()}`;
-    ctx.textAlign = 'center';
+    ctx.font = `${name.fontSize}px ${canvasFont()}`;
     ctx.textBaseline = 'middle';
-
-    if (objectType) {
-      ctx.fillText(`${objectName} : ${objectType}`, 0, headerCenterY, width - 10);
-    } else {
-      ctx.fillText(objectName, 0, headerCenterY, width - 10);
-    }
+    ctx.fillText(name.text, 0, headerCenterY, maxWidth);
   }
 
   // Draw dashed lifeline extending downward from header
@@ -1182,13 +1170,6 @@ const renderTimeConstraint: CustomRenderFunction = (ctx, shape) => {
   const hw = width / 2;
   const hh = height / 2;
 
-  // Get custom properties
-  const customProps = shape.customProperties as TimeConstraintProperties | undefined;
-  const duration = customProps?.duration || '';
-  const minTime = customProps?.minTime || '';
-  const maxTime = customProps?.maxTime || '';
-  const unit = customProps?.unit || '';
-
   ctx.strokeStyle = stroke || '#000000';
   ctx.lineWidth = shape.strokeWidth || 1;
   ctx.fillStyle = fill || '#ffffd0'; // Light yellow for time annotations
@@ -1209,27 +1190,13 @@ const renderTimeConstraint: CustomRenderFunction = (ctx, shape) => {
   ctx.fill();
   ctx.stroke();
 
-  // Format time text
-  let timeText = '';
-  if (duration) {
-    timeText = `{${duration}${unit}}`;
-  } else if (minTime && maxTime) {
-    timeText = `{${minTime}..${maxTime}${unit}}`;
-  } else if (minTime) {
-    timeText = `{${minTime}+${unit}}`;
-  } else if (maxTime) {
-    timeText = `{<${maxTime}${unit}}`;
-  } else {
-    timeText = shape.label || '{time}';
-  }
-
-  // Draw time text, on the shape's fill
-  const fontSize = Math.min(11, height * 0.6);
+  // The time text, on the shape's fill, as its fit measures it (sequenceTextFit)
+  const { text: timeText, fontSize } = timeConstraintText(shape);
   ctx.fillStyle = textColorOn(shape, fill || '#ffffd0');
-  ctx.font = `${fontSize}px monospace`;
+  ctx.font = timeConstraintFont(fontSize);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(timeText, 0, 0, width - 6);
+  ctx.fillText(timeText, 0, 0, width - TIME_CONSTRAINT_TEXT_INSET);
 };
 
 /**
@@ -1495,9 +1462,8 @@ const renderContinuation: CustomRenderFunction = (ctx, shape) => {
   const hw = width / 2;
   const hh = height / 2;
 
-  // Get custom properties
-  const customProps = shape.customProperties as ContinuationProperties | undefined;
-  const continuationLabel = customProps?.continuationLabel || shape.label || 'continue';
+  // The label, as its fit measures it (sequenceTextFit)
+  const { text: continuationLabel, fontSize } = continuationText(shape);
 
   ctx.strokeStyle = stroke || '#000000';
   ctx.lineWidth = shape.strokeWidth || 1;
@@ -1515,8 +1481,7 @@ const renderContinuation: CustomRenderFunction = (ctx, shape) => {
   ctx.fill();
   ctx.stroke();
 
-  // Draw continuation label
-  const fontSize = Math.min(14, height * 0.6);
+  // Draw continuation label, between the round ends
   ctx.fillStyle = textColorOn(shape, fill || '#ffffff');
   ctx.font = `${fontSize}px ${canvasFont()}`;
   ctx.textAlign = 'center';

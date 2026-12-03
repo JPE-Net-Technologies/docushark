@@ -6,12 +6,13 @@
  * puts both back. Real panel and stores.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { Vec2 } from '../math/Vec2';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { createLibraryShapeHandler } from '../shapes/library/LibraryShapeHandler';
 import { erdEntityShape } from '../shapes/library/erdShapes';
 import { umlClassShape } from '../shapes/library/umlClassShapes';
+import { seqContinuationShape, seqLifelineShape, seqTimeConstraintShape } from '../shapes/library/sequenceDiagramShapes';
 import { PropertyPanel } from './PropertyPanel';
 import { useDocumentStore } from '../store/documentStore';
 import { useHistoryStore } from '../store/historyStore';
@@ -27,7 +28,7 @@ const left = () => current().x - current().width / 2;
 const top = () => current().y - current().height / 2;
 
 /** A shape of `definition` as a tool draws one (a recorded step, then the shape), shown in the panel. */
-function drawAndShow(definition: LibraryShapeDefinition, size: { width: number; height: number }) {
+function drawAndShow(definition: LibraryShapeDefinition, size: { width: number; height: number; label?: string }) {
   if (!shapeRegistry.hasHandler(definition.type)) {
     shapeRegistry.register(definition.type, createLibraryShapeHandler(definition), definition.metadata);
   }
@@ -107,5 +108,53 @@ describe('an entity', () => {
     click('+ Add Attribute');
     expect(current().height).toBeGreaterThan(100);
     expect([left(), top()]).toEqual([x0, y0]);
+  });
+});
+
+describe('a lifeline, a time constraint and a continuation', () => {
+  const LONG = 'OrderFulfilmentService';
+
+  it('a lifeline widens about its line for a long name, then its type, keeping its length; one undo each', () => {
+    drawAndShow(seqLifelineShape, { width: 100, height: 300 });
+    const x0 = current().x;
+    fireEvent.change(screen.getByPlaceholderText('Enter label...'), { target: { value: LONG } });
+    later();
+    expect(current().width).toBeGreaterThan(100);
+    expect([current().x, current().height]).toEqual([x0, 300]);
+    const named = current().width;
+    fireEvent.change(screen.getByPlaceholderText('ClassName'), { target: { value: 'FulfilmentCoordinatorImplementation' } });
+    later();
+    expect(current().width).toBeGreaterThan(named);
+    expect(current().x).toBe(x0);
+    undo();
+    expect(current().width).toBe(named);
+    expect((current().customProperties as { objectType?: string } | undefined)?.objectType ?? '').toBe('');
+  });
+
+  it("keeps an older lifeline's size when only its fill changes", () => {
+    // Drawn before names widened their box: narrower than its name.
+    drawAndShow(seqLifelineShape, { width: 100, height: 300, label: LONG });
+    // The Fill in the Appearance section (the quick bar has its own).
+    const appearance = document.getElementById('section-content-appearance')!;
+    fireEvent.click(within(appearance).getByRole('button', { name: 'Open fill picker' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Automatic' }));
+    expect(current().fill).toBe('auto');
+    expect(current().width).toBe(100);
+  });
+
+  it('a time constraint widens for its expression, about its centre', () => {
+    drawAndShow(seqTimeConstraintShape, { width: 60, height: 20 });
+    const x0 = current().x;
+    fireEvent.change(screen.getByPlaceholderText('5'), { target: { value: '2500000' } });
+    expect(current().width).toBeGreaterThan(60);
+    expect([current().x, current().height]).toEqual([x0, 20]);
+  });
+
+  it('a continuation widens for its label, about its centre', () => {
+    drawAndShow(seqContinuationShape, { width: 100, height: 30 });
+    const x0 = current().x;
+    fireEvent.change(screen.getByPlaceholderText('continue'), { target: { value: 'awaiting payment approval' } });
+    expect(current().width).toBeGreaterThan(100);
+    expect([current().x, current().height]).toEqual([x0, 30]);
   });
 });
