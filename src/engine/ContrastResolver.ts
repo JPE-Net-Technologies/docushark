@@ -307,6 +307,16 @@ export function labelColorOnFill(shape: Shape, fill: string | null | undefined):
 }
 
 /**
+ * Where to look for what's behind a shape's label: where the label sits when
+ * it's drawn off the shape (a frame's title, DSK-238), else the shape's
+ * centre. A frame's centre is covered by what it holds; its title isn't.
+ */
+export function labelBackdropPoint(shape: Shape): { x: number; y: number } {
+  const handler = shapeRegistry.hasHandler(shape.type) ? shapeRegistry.getHandler(shape.type) : null;
+  return handler?.labelPoint?.(shape) ?? { x: shape.x, y: shape.y };
+}
+
+/**
  * Black or white, whichever reads on `fill` (DSK-30): by perceived luminance,
  * black above 0.5. Null when `fill` doesn't hide what's behind it (none,
  * Automatic and unresolved, see-through, or a colour this can't read).
@@ -443,7 +453,13 @@ export function preResolveAutoColors(
     if (fillIsAuto) (next as { fill: string | null }).fill = resolveBehind();
     if (strokeIsAuto) (next as { stroke: string | null }).stroke = resolveBehind();
     if (labelColorIsAuto) {
-      next.labelColor = labelColorOnFill(next, next.fill) ?? resolveBehind();
+      // Off the shape (a frame's title, DSK-238), it contrasts with what's under it.
+      const behindLabel = (): string => {
+        const at = labelBackdropPoint(shape);
+        if (at.x === shape.x && at.y === shape.y) return resolveBehind();
+        return resolveAutoColor(at, shapes, shapeOrder, pageBackground, shape.id);
+      };
+      next.labelColor = labelColorOnFill(next, next.fill) ?? behindLabel();
       markAutomaticLabel(next, resolveBehind);
     }
     out[id] = next;

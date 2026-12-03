@@ -81,7 +81,10 @@ export abstract class DragToCreateTool extends BaseTool {
    * @param id The unique ID for the new shape
    * @returns The shape object to add to the document
    */
-  protected abstract createShape(rect: DragRect, id: string): Shape;
+  protected abstract createShape(rect: DragRect, id: string, ctx: ToolContext): Shape;
+
+  /** After the new shape is on the page, before it's selected. */
+  protected afterAdd(_id: string, _ctx: ToolContext): void {}
 
   /**
    * Render the shape preview during drag.
@@ -158,13 +161,14 @@ export abstract class DragToCreateTool extends BaseTool {
 
       // Create the shape
       const id = nanoid();
-      const shape = this.createShape(rect, id);
+      const shape = this.createShape(rect, id, ctx);
 
       // Add to document
       ctx.addShape(shape);
 
       // Update spatial index
       ctx.spatialIndex.insert(shape);
+      this.afterAdd(id, ctx);
 
       // Select the new shape
       ctx.select([id]);

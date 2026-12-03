@@ -3,6 +3,7 @@ import { Box } from '../math/Box';
 import { Shape, Handle, isGroup, GroupShape } from '../shapes/Shape';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { SpatialIndex } from './SpatialIndex';
+import { isFrame } from '../shapes/frames';
 
 /**
  * Result of a point hit test.
@@ -228,11 +229,13 @@ export class HitTester {
       }
 
       // For now, we consider a shape selected if its bounds intersect
-      // More precise intersection testing could be added later
+      // More precise intersection testing could be added later. A frame only
+      // when the box takes in all of it (DSK-238): a box drawn inside one
+      // selects what's in it, not the frame.
       try {
         const handler = shapeRegistry.getHandler(shape.type);
         const bounds = handler.getBounds(shape);
-        if (rect.intersects(bounds)) {
+        if (isFrame(shape) ? rect.containsBox(bounds) : rect.intersects(bounds)) {
           results.push(shape);
         }
       } catch {

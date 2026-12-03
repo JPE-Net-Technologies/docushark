@@ -65,6 +65,7 @@ import {
 import { matchTexts } from './palette/match';
 import './palette/documentResults';
 import './palette/pageResults';
+import './palette/frameResults';
 import { Icon } from './icons';
 import { useReturnFocus } from './layout/useReturnFocus';
 import { device } from '../platform/device';

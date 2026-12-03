@@ -10,6 +10,7 @@ import { shapeRegistry } from '../../shapes/ShapeRegistry';
 import { isIconOnlyMode } from '../../utils/iconRenderer';
 import { getAdaptiveBudget } from '../../platform/adaptiveBudget';
 import { calloutTailAt } from '../../shapes/library/basicShapes';
+import { withFrameContents } from '../../shapes/frames';
 import type { HistoryMark } from '../../store/historyStore';
 
 /**
@@ -793,7 +794,9 @@ export class SelectTool extends BaseTool {
     this.currentSnapResult = null;
 
     if (snapSettings.enabled && combinedBounds && firstShapeCenter) {
-      const selectedIds = new Set(ctx.getSelectedIds());
+      // Nothing that's moving is a snap target: not the selection, nor what a
+      // frame or a group brings along.
+      const selectedIds = new Set([...ctx.getSelectedIds(), ...this.dragStartPositions.keys()]);
       const snapResult = snapBounds(
         combinedBounds,
         firstShapeCenter,
@@ -1065,11 +1068,15 @@ export class SelectTool extends BaseTool {
     this.markCancelPoint(ctx);
     ctx.pushHistory('Move shapes');
 
-    // Store starting positions of all selected shapes
-    // Expand groups to their children since we move children, not the group itself
+    // Store starting positions of all selected shapes. A frame brings what lies
+    // inside it (DSK-238), and groups expand to their children, since we move
+    // children, not the group itself.
     this.dragStartPositions.clear();
     const shapes = ctx.getShapes();
-    const idsToTranslate = this.expandGroupsToChildren(ctx.getSelectedIds(), shapes);
+    const idsToTranslate = this.expandGroupsToChildren(
+      withFrameContents(ctx.getSelectedIds(), shapes, ctx.getShapeOrder()),
+      shapes,
+    );
 
     for (const id of idsToTranslate) {
       const shape = shapes[id];

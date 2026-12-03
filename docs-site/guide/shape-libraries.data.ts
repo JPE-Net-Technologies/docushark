@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { defineLoader } from 'vitepress';
 import { basicShapes } from '../../src/shapes/library/basicShapes';
+import { frameShape } from '../../src/shapes/library/frameShape';
 import { flowchartShapes } from '../../src/shapes/library/flowchartShapes';
 import { erdShapes } from '../../src/shapes/library/erdShapes';
 import { umlClassShapes } from '../../src/shapes/library/umlClassShapes';
@@ -21,8 +22,8 @@ const LIBRARY_GROUPS: Array<{
   {
     category: 'basic',
     label: 'Basic shapes',
-    description: 'Polygons, stars, block arrows, callouts, cylinders, clouds and sticky notes.',
-    shapes: basicShapes,
+    description: 'Polygons, stars, block arrows, callouts, cylinders, clouds, sticky notes and frames.',
+    shapes: [...basicShapes, frameShape],
   },
   {
     category: 'flowchart',

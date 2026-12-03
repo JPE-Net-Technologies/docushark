@@ -24,6 +24,7 @@ function createMockContext(): ToolContext {
     removeFromSelection: vi.fn(),
     clearSelection: vi.fn(),
     addShape: vi.fn(),
+    reorderShapes: vi.fn(),
     updateShape: vi.fn(),
     updateShapes: vi.fn(),
     deleteShape: vi.fn(),

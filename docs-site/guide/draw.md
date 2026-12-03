@@ -59,6 +59,16 @@ Right-click empty canvas, or press and hold it on a touch screen, for **Paste he
 
 Right-click a shape, or press and hold it on a touch screen, for everything else you can do with it: group and ungroup, **Select connected**, **Auto-layout** (with two or more selected; **Radial** also works from one connected shape), stacking, **Save to Library…**, **Export Selection…** and **Delete**. On a touch screen, tap a submenu such as **Auto-layout** to open it.
 
+## Frames {#frames}
+
+A frame marks out an area of the canvas under a title: one part of a diagram, a set of ideas, a slide. Find **Frame** in the shape picker's **Basic** category and drag it out around your shapes. It goes behind them and is titled **Frame 1**, **Frame 2** and so on; double-click the title to rename it.
+
+- **What's in a frame** is whatever lies entirely inside its edges. A shape across an edge isn't in it.
+- **Move a frame** by its title or its border, or with the arrow keys once it's selected, and everything in it comes along, frames inside it included. Locked shapes stay where they are.
+- **Resize a frame** to take shapes in or leave them out: resizing never moves them.
+- **Select inside a frame** by dragging across its empty middle, as on the open canvas. To select the frame itself, click its title or its border.
+- **Go to a frame** from the command palette (`Ctrl+K`): type its title, and the view moves to it.
+
 ## Text and labels {#text-and-labels}
 
 **Label a shape** by double-clicking it and typing. **Enter** keeps the label, **Shift+Enter** starts a new line, and **Escape** cancels the edit; clicking elsewhere keeps it too. Connectors take labels the same way. A group's label goes under **Label** in Properties.
@@ -120,7 +130,7 @@ If a path looks awkward, switching its routing is usually the quickest fix. **Re
 
 **Shape library** in the tool row opens the shape picker. Browse by category or search, and click a shape: it appears in the middle of your view, ready to drag into place. (A shape from one of your own libraries is placed where you next click.) **Insert icon shape** does the same for icons.
 
-The **Basic** category holds the rectangle, the ellipse and text, and also a polygon, a star, block arrows, a callout, a cylinder, a cloud and a sticky note. Set a polygon's sides, a star's points and a block arrow's direction in **Properties**. To point a callout's tail anywhere, drag the square handle at its tip. A sticky note's text shrinks to fit the note.
+The **Basic** category holds the rectangle, the ellipse and text, and also a polygon, a star, block arrows, a callout, a cylinder, a cloud, a sticky note and a [frame](#frames). Set a polygon's sides, a star's points and a block arrow's direction in **Properties**. To point a callout's tail anywhere, drag the square handle at its tip. A sticky note's text shrinks to fit the note.
 
 DocuShark comes with {{ data.libraryShapeCount }} diagram shapes in these libraries:
 

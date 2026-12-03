@@ -70,6 +70,14 @@ export interface ShapeHandler<T extends Shape = Shape> {
   getOutsideTextBounds?(shape: T): Box | null;
 
   /**
+   * Where the shape's own label sits when it's drawn off the shape (a frame's
+   * title above it, an actor's name below the figure), in world coordinates:
+   * an Automatic label colour contrasts with what's there. Null when the label
+   * is on the shape.
+   */
+  labelPoint?(shape: T): { x: number; y: number } | null;
+
+  /**
    * True for a shape that holds others (a swimlane, a package): the canvas
    * auto-layout leaves it, and what's drawn on it, where they are.
    */
