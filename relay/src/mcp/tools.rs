@@ -1998,6 +1998,8 @@ fn read_page_shapes(ctx: &ToolContext, parsed: &GetPageArgs) -> Result<(Vec<Valu
         .filter_map(|id| shapes_map.get(id))
         .map(|shape| shape_to_dsl_on_page(&shapes_map, shape))
         .collect();
+        let mut shapes = shapes;
+        super::frames::mark_frames(&mut shapes, &shapes_map);
         return Ok((shapes, DocSource::Relay));
     }
 
@@ -2015,11 +2017,13 @@ fn read_page_shapes(ctx: &ToolContext, parsed: &GetPageArgs) -> Result<(Vec<Valu
 
     let shapes_obj = page.get("shapes").and_then(Value::as_object).cloned().unwrap_or_default();
 
-    let shapes: Vec<Value> = order
+    let mut shapes: Vec<Value> = order
         .iter()
         .filter_map(|id| shapes_obj.get(id))
         .map(|shape| shape_to_dsl_on_page(&shapes_obj, shape))
         .collect();
+    // Frames (DSK-238): each shape names the frame it lies in.
+    super::frames::mark_frames(&mut shapes, &shapes_obj);
     Ok((shapes, source))
 }
 
