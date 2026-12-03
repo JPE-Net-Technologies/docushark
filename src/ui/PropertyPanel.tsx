@@ -997,7 +997,9 @@ function ERDEntityProperties({
               label="Separator Color"
               value={rowSeparatorColor}
               onChange={(color) => updateCustomProps({ rowSeparatorColor: color })}
-              showNoFill
+              // Unset, separators are drawn in the outline's colour (the renderer's
+              // `rowSeparatorColor || stroke || '#cccccc'`); Row Separators turns them off.
+              unsetDefault={{ label: 'Default', ...(shape.stroke !== 'auto' ? { color: shape.stroke || '#cccccc' } : {}) }}
             />
           </ProfileProp>
         )}
@@ -1014,7 +1016,8 @@ function ERDEntityProperties({
             label="Alternate Row"
             value={rowAlternateColor}
             onChange={(color) => updateCustomProps({ rowAlternateColor: color })}
-            showNoFill
+            // Unset, alternate rows take the Row Background (`rowAltColor || rowBgColor`).
+            unsetDefault={{ label: 'Default', ...(rowBackgroundColor ? { color: rowBackgroundColor } : {}) }}
           />
         </ProfileProp>
         <ProfileProp name="customProperties.attributePaddingHorizontal">
