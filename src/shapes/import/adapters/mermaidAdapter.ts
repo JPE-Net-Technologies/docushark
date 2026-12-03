@@ -13,9 +13,10 @@
  * inside it (DSK-98), laid out as a unit (`layoutClusters`); an edge to a
  * subgraph attaches to its node nearest the other end, and says so.
  * ER diagrams import as ERD entities and relationships (`mermaidEr`), and
- * class diagrams as UML classes and relationships (`mermaidClass`).
- * Sequence/state diagrams are recognised but reported as
- * not-yet-supported rather than failing. Never silent loss.
+ * class diagrams as UML classes and relationships (`mermaidClass`), and state
+ * diagrams through this flowchart builder (`mermaidState`).
+ * Sequence diagrams are recognised but reported as not-yet-supported rather
+ * than failing. Never silent loss.
  */
 
 import { nanoid } from 'nanoid';
@@ -33,9 +34,10 @@ import { layoutClusters, type Cluster, type ClusterBox } from '../layoutClusters
 import { nearestEdgeAnchor, type AnchorBox } from '../connectorBinding';
 import { importMermaidEr } from './mermaidEr';
 import { importMermaidClass } from './mermaidClass';
+import { importMermaidState } from './mermaidState';
 
 /** Node shape kinds we map from Mermaid bracket syntax. */
-type MerShape =
+export type MerShape =
   | 'rectangle'
   | 'rounded'
   | 'ellipse'
@@ -44,16 +46,18 @@ type MerShape =
   | 'data'
   | 'predefined-process';
 
-interface MerNode {
+export interface MerNode {
   id: string;
   label: string;
   shape: MerShape;
   className?: string;
   defined: boolean; // got an explicit shape/label vs. auto-created from an edge
+  /** Drawn as this library shape at this size, unlabelled (a state diagram's start, end and bars). */
+  library?: { type: string; width: number; height: number };
 }
 
 /** A subgraph as parsed: what was mentioned inside it, and the subgraphs inside it. */
-interface MerSubgraph {
+export interface MerSubgraph {
   id: string;
   label: string;
   direction?: GraphDirection;
@@ -83,7 +87,7 @@ function toDirection(token: string): GraphDirection {
   return t === 'TD' ? 'TB' : (t as GraphDirection);
 }
 
-interface MerEdge {
+export interface MerEdge {
   from: string;
   to: string;
   label?: string;
@@ -186,14 +190,14 @@ function matchEdge(line: string, i: number): EdgeMatch | null {
   };
 }
 
-interface ClassStyle {
+export interface ClassStyle {
   fill?: string;
   stroke?: string;
   labelColor?: string;
 }
 
 /** Parse a `classDef` style list (`fill:#x,stroke:#y,color:#z`). */
-function parseClassStyle(styleStr: string): ClassStyle {
+export function parseClassStyle(styleStr: string): ClassStyle {
   const style: ClassStyle = {};
   for (const part of styleStr.split(',')) {
     const [k, v] = part.split(':').map((s) => s.trim());
@@ -241,9 +245,10 @@ function importDiagram(text: string): ImportResult {
   if (!fc) {
     if (/^erDiagram\b/i.test(header)) return importMermaidEr(lines);
     if (/^classDiagram\b/i.test(header)) return importMermaidClass(lines);
-    const other = /^(sequenceDiagram|stateDiagram(?:-v2)?|gantt|pie|journey|mindmap|gitGraph)/i.exec(header);
+    if (/^stateDiagram(?:-v2)?\b/i.test(header)) return importMermaidState(lines, { buildFlowchart, parseClassStyle });
+    const other = /^(sequenceDiagram|gantt|pie|journey|mindmap|gitGraph)/i.exec(header);
     const detail = other
-      ? `Mermaid ${other[1]} is not supported yet (flowcharts, class and ER diagrams for now)`
+      ? `Mermaid ${other[1]} is not supported yet (flowcharts, class, ER and state diagrams for now)`
       : 'not a recognised Mermaid flowchart';
     return { shapes: [], warnings: [{ kind: other ? 'unsupported-diagram' : 'parse', detail }] };
   }
@@ -368,6 +373,29 @@ function importDiagram(text: string): ImportResult {
 
   while (open.length > 1) closeSubgraph(); // a subgraph left open at the end
 
+  return buildFlowchart({ direction, nodes, edges, root, subgraphs, classStyles, plainEnds, warnings });
+}
+
+/**
+ * A parsed flowchart: its nodes, edges and subgraphs (each holding the nodes
+ * settled as its own, `root` holding the top-level subgraphs). A state diagram
+ * builds one too, and is drawn by the same code.
+ */
+export interface FlowModel {
+  direction: GraphDirection;
+  nodes: Map<string, MerNode>;
+  edges: MerEdge[];
+  root: MerSubgraph;
+  subgraphs: MerSubgraph[];
+  classStyles: Map<string, ClassStyle>;
+  /** Circle and cross edge ends drawn plain. */
+  plainEnds: number;
+  warnings: ImportWarning[];
+}
+
+/** Lay a parsed flowchart out and make its shapes: nodes, subgraphs as groups, and connectors. */
+export function buildFlowchart(model: FlowModel): ImportResult {
+  const { direction, nodes, edges, root, subgraphs, classStyles, plainEnds, warnings } = model;
   // An id that names a subgraph, used in an edge, is the subgraph, not a node
   // (unless a node of that id was defined). A subgraph holding nothing makes
   // no group, and an edge to it keeps the plain node it always made.
@@ -396,6 +424,7 @@ function importDiagram(text: string): ImportResult {
 
   // Size each node from its label, then lay the graph out.
   const sizeOf = (node: MerNode): { width: number; height: number } => {
+    if (node.library) return { width: node.library.width, height: node.library.height };
     const labelLines = node.label.split('\n');
     const longest = Math.max(1, ...labelLines.map((l) => l.length));
     let width = Math.min(260, Math.max(96, longest * 8 + 32));
@@ -471,7 +500,12 @@ function importDiagram(text: string): ImportResult {
       ...(style?.labelColor ? { labelColor: style.labelColor } : {}),
     };
 
-    if (node.shape === 'ellipse') {
+    if (node.library) {
+      shapes.push({
+        ...DEFAULT_LIBRARY_SHAPE, ...base, type: node.library.type,
+        width: size.width, height: size.height, label: '', ...styleProps,
+      } as Shape);
+    } else if (node.shape === 'ellipse') {
       shapes.push({
         ...DEFAULT_ELLIPSE, ...base, type: 'ellipse',
         radiusX: size.width / 2, radiusY: size.height / 2, label: node.label, ...styleProps,
