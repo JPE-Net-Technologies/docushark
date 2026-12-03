@@ -59,6 +59,7 @@ import { ConnectionStatusBanner } from './ConnectionStatusBanner';
 import { registerNetworkStatusWatcher } from '../services/networkStatusWatcher';
 import { registerConnectionWakeWatcher } from '../services/connectionWakeWatcher';
 import { CommandPalette } from './CommandPalette';
+import { ShortcutsOverlay } from './shortcuts/ShortcutsOverlay';
 import { useWindowToggle } from './useWindowToggle';
 import { ShapeSearchPanel } from './ShapeSearchPanel';
 import { Whiteboard } from './Whiteboard';
@@ -849,6 +850,8 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
 
         {/* Command Palette (Cmd/Ctrl+K) */}
         <CommandPalette isOpen={isPaletteOpen} onClose={() => setIsPaletteOpen(false)} />
+        {/* Keyboard shortcuts (?), DSK-22 */}
+        <ShortcutsOverlay />
         {/* Tooltips for every control that carries tip() (DSK-217). */}
         <TooltipLayer />
 
