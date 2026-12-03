@@ -172,6 +172,20 @@ describe('what the handlers draw (DSK-44)', () => {
     useDocumentStore.setState({ shapes: {} });
   }, 30_000);
 
+  it('draws the basic shapes as vectors, every label as text (DSK-237)', async () => {
+    const labels: Record<string, string> = {
+      polygon: 'Hexagon', star: 'Rating', 'block-arrow': 'Next', callout: 'Hello', cylinder: 'Orders', cloud: 'Internet', 'sticky-note': 'Remember',
+    };
+    const shapes = Object.entries(labels).map(
+      ([type, label], i) => ({ ...shapeRegistry.getHandler(type).create(new Vec2((i % 4) * 220, Math.floor(i / 4) * 220), `b${i}`), label }) as Shape,
+    );
+    const warn = vi.spyOn(console, 'warn');
+    const { text } = await exportDiagram(shapes);
+    for (const label of Object.values(labels)) expect(text).toContain(label);
+    // No fallback to a picture.
+    expect(warn.mock.calls.some((call) => String(call[0]).includes('as vectors'))).toBe(false);
+  }, 30_000);
+
   it('clips the drawing to its box, as the picture is', async () => {
     const doc = new jsPDF({ unit: 'pt' });
     await registerPDFFonts(doc);

@@ -39,7 +39,7 @@ The tool row above the canvas holds the tools. Rest the pointer on one for its n
 | **Line** | `L` | Drag from start to end. |
 | **Connector** | `C` | Drag from one shape to another. See [Connectors](#connectors). |
 | **Text** | `T` | Click where the text should go, and type. |
-| **Shape library** | | Pick from flowchart, UML, ERD and other shapes. See [Shape libraries](#shape-libraries). |
+| **Shape library** | | Pick from basic shapes, flowchart, UML, ERD and other shapes. See [Shape libraries](#shape-libraries). |
 | **Insert icon shape** | | Pick from cloud-provider and technology icons. |
 | **Embed files** | | Add files to the canvas. See [Write → Files](./write#files). |
 
@@ -119,6 +119,8 @@ If a path looks awkward, switching its routing is usually the quickest fix. **Re
 ## Shape libraries {#shape-libraries}
 
 **Shape library** in the tool row opens the shape picker. Browse by category or search, and click a shape: it appears in the middle of your view, ready to drag into place. (A shape from one of your own libraries is placed where you next click.) **Insert icon shape** does the same for icons.
+
+The **Basic** category holds the rectangle, the ellipse and text, and also a polygon, a star, block arrows, a callout, a cylinder, a cloud and a sticky note. Set a polygon's sides, a star's points and a block arrow's direction in **Properties**. To point a callout's tail anywhere, drag the square handle at its tip. A sticky note's text shrinks to fit the note.
 
 DocuShark comes with {{ data.libraryShapeCount }} diagram shapes in these libraries:
 
