@@ -32,7 +32,7 @@ The layout applies to the whole app, not one document, and changes you make to o
 
 **Settings → Appearance** changes the app around your work. Your diagrams keep their own colours, so they look the same in the light and dark themes.
 
-**Theme.** Choose a **Base**: **System** (following your device), **Light** or **Dark**. Light and dark are edited separately; switch the base to edit the other. Start from a preset (**Default**, **Ocean**, **Forest**, **Plum** or **Ember**), or **Surprise me** for a random theme that stays readable, then set the **Primary**, **Call-to-action**, **Surface** and **Text** colours. A colour that would be hard to read shows a **Low contrast** warning. **Reset** returns the base you're editing to its default.
+**Theme.** Choose a **Base**: **System** (following your device), **Light** or **Dark**. Light and dark are edited separately; switch the base to edit the other. Start from a preset (**Default**, **Ocean**, **Forest**, **Plum** or **Ember**), or **Surprise me** for a random theme that stays readable, then set the **Primary**, **Call-to-action**, **Surface** and **Text** colours. A colour that would be hard to read shows a **Low contrast** warning. **Reset** returns the base you're editing to its default. To share your colours, **Share theme** copies them, light and dark, as one line of text; whoever pastes it into **Apply a shared theme** gets both.
 
 **Writing:**
 
