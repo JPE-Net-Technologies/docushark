@@ -1,6 +1,6 @@
 import { Vec2 } from '../math/Vec2';
 import { Box } from '../math/Box';
-import { Shape, Handle, Anchor } from './Shape';
+import { Shape, Handle, Anchor, type AnchorPosition } from './Shape';
 import type { ShapeMetadata, ShapeLibraryCategory } from './ShapeMetadata';
 import { unknownShapeHandler } from './UnknownShape';
 
@@ -101,6 +101,14 @@ export interface ShapeHandler<T extends Shape = Shape> {
    * @returns Array of anchor points with positions and identifiers
    */
   getAnchors?(shape: T): Anchor[];
+
+  /**
+   * An anchor named by a parameter rather than listed by `getAnchors`, such as
+   * a point at a given height down a sequence lifeline (`lifeline-y120-right`).
+   * Such anchors aren't drawn or offered by the connector tool; a connector
+   * that names one is still drawn there. Null for a name the shape doesn't know.
+   */
+  resolveAnchor?(shape: T, position: AnchorPosition): Anchor | null;
 
   /**
    * Describe the in-place label edit target for this shape, or `null` if the

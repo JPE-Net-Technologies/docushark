@@ -1,0 +1,24 @@
+sequenceDiagram
+    actor User
+    participant API as DocuShark API
+    participant Q as Processing Queue
+    participant W as Worker
+    participant DB as Database
+
+    User->>API: POST /documents (upload)
+    API->>API: Validate file type
+    API->>DB: Create record (status: pending)
+    API->>Q: Enqueue job
+    API-->>User: 202 Accepted (job_id)
+
+    Q->>W: Dispatch job
+    activate W
+    W->>W: Extract & chunk text
+    W->>DB: Store chunks + embeddings
+    W->>DB: Update status: ready
+    deactivate W
+
+    User->>API: GET /documents/{job_id}
+    API->>DB: Fetch status
+    DB-->>API: status: ready
+    API-->>User: 200 OK (document)

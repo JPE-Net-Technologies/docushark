@@ -175,10 +175,10 @@ describe('syntax', () => {
     expect((d.named('B') as { fill?: string }).fill).toBe('#f00');
   });
 
-  it('still reports a sequence diagram as not supported', async () => {
-    const d = await load('sequenceDiagram\n  A->>B: hi');
+  it('still reports a kind it does not import, such as a Gantt chart', async () => {
+    const d = await load('gantt\n  title A plan');
     expect(d.shapes).toHaveLength(0);
     expect(d.warnings?.[0]).toMatchObject({ kind: 'unsupported-diagram' });
-    expect(d.warnings?.[0]?.detail).toMatch(/state diagrams/);
+    expect(d.warnings?.[0]?.detail).toMatch(/state and sequence diagrams/);
   });
 });

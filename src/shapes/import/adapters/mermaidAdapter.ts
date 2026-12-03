@@ -14,9 +14,10 @@
  * subgraph attaches to its node nearest the other end, and says so.
  * ER diagrams import as ERD entities and relationships (`mermaidEr`), and
  * class diagrams as UML classes and relationships (`mermaidClass`), and state
- * diagrams through this flowchart builder (`mermaidState`).
- * Sequence diagrams are recognised but reported as not-yet-supported rather
- * than failing. Never silent loss.
+ * diagrams through this flowchart builder (`mermaidState`), and sequence
+ * diagrams as lifelines and messages (`mermaidSequence`). Other Mermaid kinds
+ * are recognised but reported as not-yet-supported rather than failing. Never
+ * silent loss.
  */
 
 import { nanoid } from 'nanoid';
@@ -35,6 +36,7 @@ import { nearestEdgeAnchor, type AnchorBox } from '../connectorBinding';
 import { importMermaidEr } from './mermaidEr';
 import { importMermaidClass } from './mermaidClass';
 import { importMermaidState } from './mermaidState';
+import { importMermaidSequence } from './mermaidSequence';
 
 /** Node shape kinds we map from Mermaid bracket syntax. */
 export type MerShape =
@@ -246,9 +248,10 @@ function importDiagram(text: string): ImportResult {
     if (/^erDiagram\b/i.test(header)) return importMermaidEr(lines);
     if (/^classDiagram\b/i.test(header)) return importMermaidClass(lines);
     if (/^stateDiagram(?:-v2)?\b/i.test(header)) return importMermaidState(lines, { buildFlowchart, parseClassStyle });
-    const other = /^(sequenceDiagram|gantt|pie|journey|mindmap|gitGraph)/i.exec(header);
+    if (/^sequenceDiagram\b/i.test(header)) return importMermaidSequence(lines);
+    const other = /^(gantt|pie|journey|mindmap|gitGraph)/i.exec(header);
     const detail = other
-      ? `Mermaid ${other[1]} is not supported yet (flowcharts, class, ER and state diagrams for now)`
+      ? `Mermaid ${other[1]} is not supported yet (flowcharts, class, ER, state and sequence diagrams for now)`
       : 'not a recognised Mermaid flowchart';
     return { shapes: [], warnings: [{ kind: other ? 'unsupported-diagram' : 'parse', detail }] };
   }

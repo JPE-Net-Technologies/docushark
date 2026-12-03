@@ -4,7 +4,7 @@ import { Shape, GroupShape, ConnectorShape, isGroup } from '../shapes/Shape';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { Box } from '../math/Box';
 import { calculateConnectorWaypoints } from '../engine/OrthogonalRouter';
-import { chooseConnectorAnchors, updateConnectorEndpoints } from '../shapes/Connector';
+import { reseatConnectorAnchors, updateConnectorEndpoints } from '../shapes/Connector';
 import { SpatialIndex } from '../engine/SpatialIndex';
 import { resolveDrawOrder, wouldCreateCycle, wouldExceedMaxDepth, findParentGroup } from '../shapes/GroupHierarchy';
 import { computeAutoLayout, computeRadialLayout, type AutoLayoutOptions, type RadialLayoutOptions } from '../shapes/autoLayout';
@@ -178,7 +178,8 @@ const initialState: DocumentState = {
 
 /**
  * Re-seat a connector against the current geometry: re-pick its anchor sides
- * (when both ends are bound), pull its endpoints to those anchor points, then
+ * (when both ends are bound; an anchor naming a row keeps its row,
+ * `reseatConnectorAnchors`), pull its endpoints to those anchor points, then
  * recompute orthogonal waypoints. Used by the re-layout / route-rebuild paths
  * so a single run is a true reset that recovers connectors whose baked anchor
  * sides drifted out of date (JP-321) — not just a waypoint recompute against
@@ -192,7 +193,7 @@ function recoverConnectorRouting(
   const startShape = connector.startShapeId ? shapes[connector.startShapeId] : undefined;
   const endShape = connector.endShapeId ? shapes[connector.endShapeId] : undefined;
   if (startShape && endShape) {
-    const anchors = chooseConnectorAnchors(startShape, endShape);
+    const anchors = reseatConnectorAnchors(connector, startShape, endShape);
     if (anchors) {
       connector.startAnchor = anchors.startAnchor;
       connector.endAnchor = anchors.endAnchor;

@@ -6,14 +6,14 @@
  * re-picking sides live could undo a side someone chose on purpose (JP-321). So
  * after a move a connector can leave its shape on the far side and loop round
  * it, until "Rebuild all connector routes" re-picks the sides
- * (`chooseConnectorAnchors`). This finds the connectors that rebuild would
+ * (`reseatConnectorAnchors`). This finds the connectors that rebuild would
  * clearly fix: an end whose side faces away from the other shape. A side that
  * merely differs from the one a rebuild would pick, such as a connector taken
  * out of a shape's top on purpose, is not flagged.
  */
 import type { ConnectorShape, Shape } from '../shapes/Shape';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
-import { chooseConnectorAnchors } from '../shapes/Connector';
+import { reseatConnectorAnchors } from '../shapes/Connector';
 
 type Side = 'top' | 'right' | 'bottom' | 'left';
 
@@ -69,7 +69,7 @@ function facesAway(shape: Shape, anchor: string | null | undefined, other: Shape
 /**
  * Whether `connector` joins two shapes and an end faces away from the shape at
  * the other end in a way a rebuild changes. A rebuild picks sides from the
- * shapes' centres alone (`chooseConnectorAnchors`, which ignores a turn), so
+ * shapes' centres alone (`reseatConnectorAnchors`, which ignores a turn), so
  * an end it would leave on the same side isn't flagged: the dot must always
  * clear when the button is pressed.
  */
@@ -79,7 +79,7 @@ export function isConnectorStale(connector: ConnectorShape, shapes: Record<strin
   const start = shapes[startShapeId];
   const end = shapes[endShapeId];
   if (!start || !end) return false;
-  const rebuilt = chooseConnectorAnchors(start, end);
+  const rebuilt = reseatConnectorAnchors(connector, start, end);
   if (!rebuilt) return false;
   return (
     (facesAway(start, connector.startAnchor, end) && rebuilt.startAnchor !== connector.startAnchor) ||
