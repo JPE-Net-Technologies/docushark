@@ -17,6 +17,7 @@ import { LibraryShapeTool } from './tools/LibraryShapeTool';
 import { CustomShapeTool } from './tools/CustomShapeTool';
 import { Vec2 } from '../math/Vec2';
 import { Shape, isConnector, isGroup, ConnectorShape } from '../shapes/Shape';
+import { withFrameContents } from '../shapes/frames';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { translateShape } from '../shapes/utils/transforms';
 import { updateConnectorEndpoints } from '../shapes/Connector';
@@ -486,6 +487,7 @@ export class Engine {
       // correctly unaffected: adopting someone else's shape should preserve
       // how it looked, not restyle it.
       addShape: (shape) => documentStore.getState().addShape(applyDefaultStyleProfile(shape)),
+      reorderShapes: (order) => documentStore.getState().reorderShapes(order),
       updateShape: (id, updates) => documentStore.getState().updateShape(id, updates),
       updateShapes: (updates) => documentStore.getState().updateShapes(updates),
       replaceShape: (shape) => documentStore.getState().replaceShape(shape),
@@ -921,11 +923,12 @@ export class Engine {
     if (dx === 0 && dy === 0) return;
 
     const selectedIds = useSessionStore.getState().getSelectedIds();
-    const shapes = useDocumentStore.getState().shapes;
+    const { shapes, shapeOrder } = useDocumentStore.getState();
     const updateShape = useDocumentStore.getState().updateShape;
 
-    // What moves is what a drag moves: a group as its shapes (the group record
-    // itself has no position of its own to move), each once.
+    // What moves is what a drag moves: a selected frame brings what lies inside
+    // it (DSK-238), and a group moves as its shapes (the group record itself has
+    // no position of its own to move), each once.
     const moving: string[] = [];
     const seen = new Set<string>();
     const take = (id: string) => {
@@ -935,7 +938,7 @@ export class Engine {
       if (isGroup(shape)) shape.childIds.forEach(take);
       else moving.push(id);
     };
-    selectedIds.forEach(take);
+    withFrameContents(selectedIds, shapes, shapeOrder).forEach(take);
 
     // Push to history on first nudge
     pushHistory('Nudge shapes');

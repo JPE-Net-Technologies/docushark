@@ -53,6 +53,7 @@ const BASIC_ALLOWLIST = new Set([
   'cylinder',
   'cloud',
   'sticky-note',
+  'frame',
 ]);
 
 /**
@@ -106,6 +107,7 @@ const TOKEN_SYNONYMS: Record<string, string[]> = {
   cylinder: ['database', 'db', 'storage', 'disk'],
   cloud: ['internet', 'network', 'hosted', 'service'],
   sticky: ['note', 'postit', 'memo'],
+  frame: ['artboard', 'region', 'section', 'slide'],
   erd: ['entity', 'relationship', 'database', 'er'],
   uml: ['unified', 'modeling'],
 };

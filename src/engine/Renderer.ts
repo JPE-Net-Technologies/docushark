@@ -10,7 +10,7 @@ import { onThumbnailLoad } from '../shapes/FileShape';
 import { onFontLoad } from '../fonts/fontLoader';
 import { onCurrentDocumentFontChange } from '../fonts/currentDocumentFont';
 import { clearMeasureCache } from '../shapes/label/measureCache';
-import { ContrastCache, isAutoColor, labelColorOnFill, markAutomaticLabel } from './ContrastResolver';
+import { ContrastCache, isAutoColor, labelBackdropPoint, labelColorOnFill, markAutomaticLabel } from './ContrastResolver';
 import { setRenderContext, type RenderContext } from './RenderContext';
 import { getAdaptiveBudget } from '../platform/adaptiveBudget';
 import { activeAgentHighlights, agentTagged, drawAgentOutline, drawAgentTag, nextAgentHighlightRedraw } from './agentHighlights';
@@ -711,7 +711,13 @@ export class Renderer {
     // On its own fill, a label contrasts with that fill (DSK-30). Text the
     // shape draws anywhere else resolves where it sits, through the mark.
     if (labelColorIsAuto) {
-      next.labelColor = labelColorOnFill(next, next.fill) ?? resolveBehind();
+      // Off the shape (a frame's title, DSK-238), it contrasts with what's under it.
+      const behindLabel = (): string => {
+        const at = labelBackdropPoint(shape);
+        if (at.x === shape.x && at.y === shape.y) return resolveBehind();
+        return this.contrastCache.resolve(at, this.shapes, this.shapeOrder, this.options.backgroundColor, shape.id);
+      };
+      next.labelColor = labelColorOnFill(next, next.fill) ?? behindLabel();
       markAutomaticLabel(next, resolveBehind);
     }
     return next;

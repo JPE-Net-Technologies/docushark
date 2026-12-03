@@ -33,9 +33,11 @@ import { umlClassShapes } from './library/umlClassShapes';
 import { sequenceDiagramShapes } from './library/sequenceDiagramShapes';
 import { activityDiagramShapes } from './library/activityDiagramShapes';
 import { basicShapes } from './library/basicShapes';
+import { frameShape } from './library/frameShape';
 
 useShapeLibraryStore.getState().registerShapes([
   ...basicShapes,
+  frameShape,
   ...flowchartShapes,
   ...umlUseCaseShapes,
   ...erdShapes,

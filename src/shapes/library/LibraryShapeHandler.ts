@@ -335,6 +335,23 @@ export function createShapeHandler<T extends Shape>(
       return { position, x: world.x, y: world.y };
     },
 
+    labelPoint(shape: T): { x: number; y: number } | null {
+      const box = labelOutside(shape);
+      if (!box) return null;
+      // The middle of the text: a label aligned left or right covers only its own width of the box.
+      const f = shape as FactoryShape;
+      const fontSize = f.labelFontSize || DEFAULT_LIBRARY_SHAPE.labelFontSize;
+      const text = Math.min(box.maxX - box.minX, measureOutsideText(f.label ?? '', `${fontSize}px sans-serif`));
+      const x =
+        labelSpec.align === 'left'
+          ? box.minX + text / 2
+          : labelSpec.align === 'right'
+            ? box.maxX - text / 2
+            : (box.minX + box.maxX) / 2;
+      const at = localToWorld(new Vec2(x, (box.minY + box.maxY) / 2), shape);
+      return { x: at.x, y: at.y };
+    },
+
     labelOnFill(shape: T) {
       // Centred inside the shape, on its fill: unless the definition draws its
       // own label, the shape is an icon with no fill, or the label was moved
@@ -373,7 +390,8 @@ export function createShapeHandler<T extends Shape>(
         field: 'label' as const,
         worldRect: { cx: centre.x, cy: centre.y, width: box.width, height: box.height },
         fontSize: f.labelFontSize || DEFAULT_LIBRARY_SHAPE.labelFontSize,
-        align: 'center' as const,
+        // As the label is drawn: a frame's title is edited from the left (DSK-238).
+        align: labelSpec.align ?? 'center',
         rotation: shape.rotation,
       };
     },

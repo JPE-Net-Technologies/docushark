@@ -74,6 +74,7 @@ import { useHistoryStore, pushHistory } from '../store/historyStore';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { isGroup, type RectangleShape } from '../shapes/Shape';
+import { orderForNewFrame, titledIfFrame } from '../shapes/frames';
 import { useWhiteboardStore } from '../store/whiteboardStore';
 import { isActiveDocReadOnly, getActiveDocumentRecord } from '../store/documentRegistry';
 import { useNotificationStore } from '../store/notificationStore';
@@ -276,10 +277,14 @@ export function createShapeAtCenter(shapeType: string): void {
   const handler = shapeRegistry.getHandler(shapeType);
   const { camera } = useSessionStore.getState();
   const id = nanoid();
-  const shape = handler.create(new Vec2(camera.x, camera.y), id);
+  // A frame is titled after the page's frames, and goes behind what it lands around (DSK-238).
+  const shape = titledIfFrame(handler.create(new Vec2(camera.x, camera.y), id), useDocumentStore.getState().shapes);
 
   pushHistory(`Create ${shapeType}`);
   useDocumentStore.getState().addShape(shape);
+  const { shapes, shapeOrder } = useDocumentStore.getState();
+  const order = orderForNewFrame(shapeOrder, shapes, id);
+  if (order) useDocumentStore.getState().reorderShapes(order);
   useSessionStore.getState().select([id]);
   useSessionStore.getState().setActiveTool('select');
 }
