@@ -18,6 +18,7 @@ import type {
   Handle,
   HandleType,
   Anchor,
+  AnchorPosition,
   IconConfig,
 } from '../Shape';
 import { DEFAULT_LIBRARY_SHAPE } from '../Shape';
@@ -323,6 +324,15 @@ export function createShapeHandler<T extends Shape>(
         const world = localToWorld(new Vec2(localX, localY), shape);
         return { position: anchorDef.position, x: world.x, y: world.y };
       });
+    },
+
+    resolveAnchor(shape: T, position: AnchorPosition): Anchor | null {
+      if (!definition.resolveAnchor) return null;
+      const { width, height } = sizeOf(shape);
+      const local = definition.resolveAnchor(shape, position, width, height);
+      if (!local) return null;
+      const world = localToWorld(new Vec2(local.x, local.y), shape);
+      return { position, x: world.x, y: world.y };
     },
 
     labelOnFill(shape: T) {

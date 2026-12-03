@@ -82,7 +82,7 @@ describe('mermaidAdapter', () => {
   });
 
   it('reports non-flowchart diagrams instead of failing', async () => {
-    const { shapes, warnings } = await mermaidAdapter.import('sequenceDiagram\n  A->>B: hi');
+    const { shapes, warnings } = await mermaidAdapter.import('gantt\n  title A plan');
     expect(shapes).toHaveLength(0);
     expect(warnings?.some((w) => w.kind === 'unsupported-diagram')).toBe(true);
   });

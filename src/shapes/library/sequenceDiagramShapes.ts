@@ -58,6 +58,12 @@ export interface ActivationProperties {
 export interface FragmentOperand {
   condition?: string;
   label?: string;
+  /**
+   * Where this operand starts (its divider), in pixels below the fragment's
+   * top. Without it, the operands share the fragment's height evenly. An import
+   * sets it, so a divider falls between the messages it separates.
+   */
+  offset?: number;
 }
 
 /**
@@ -340,6 +346,32 @@ const createLifelineAnchors = (
   return anchors;
 };
 
+/** Where a message meets the dashed line: on it, or just to its left or right. */
+export type LifelineSide = 'left' | 'right' | 'line';
+
+/**
+ * The anchor `offset` pixels down a lifeline's dashed line, below its header
+ * (`lifeline-y120-right`). Unlike the eleven listed anchors, which sit at
+ * tenths of the line and move when it's lengthened, these stay at their height,
+ * and there's one for every height: a sequence diagram needs a level per
+ * message. They're resolved by name, so the connector tool doesn't draw them.
+ */
+export function lifelineAnchorAt(offset: number, side: LifelineSide): string {
+  const y = Math.max(0, Math.round(offset));
+  return side === 'line' ? `lifeline-y${y}` : `lifeline-y${y}-${side}`;
+}
+
+const LIFELINE_AT = /^lifeline-y(\d+)(?:-(left|right))?$/;
+
+/** The local point of a `lifelineAnchorAt` anchor, or null for any other name. */
+const resolveLifelineAnchor = (_shape: LibraryShape, position: string, _width: number, height: number) => {
+  const m = LIFELINE_AT.exec(position);
+  if (!m) return null;
+  const lineStartY = -height / 2 + Math.min(50, height);
+  const x = m[2] === 'left' ? -4 : m[2] === 'right' ? 4 : 0;
+  return { x, y: lineStartY + Number(m[1]) };
+};
+
 /**
  * Lifeline properties with head type and stereotype support.
  */
@@ -455,6 +487,7 @@ export const seqLifelineShape: LibraryShapeDefinition = {
   },
   anchors: createStandardAnchors(),
   dynamicAnchors: createLifelineAnchors,
+  resolveAnchor: resolveLifelineAnchor,
   customRender: renderLifeline,
   textOnFill: true,
   customLabelRendering: true,
@@ -506,6 +539,25 @@ const renderActivation: CustomRenderFunction = (ctx, shape) => {
     ctx.lineTo(arrowX + arrowSize + 2, arrowY + arrowSize - 2);
     ctx.stroke();
   }
+};
+
+/**
+ * The anchor `offset` pixels below an activation bar's top, on its left or
+ * right edge (`activation-y40-right`): where a message meets the bar at that
+ * height. Resolved by name, like `lifelineAnchorAt`.
+ */
+export function activationAnchorAt(offset: number, side: 'left' | 'right'): string {
+  return `activation-y${Math.max(0, Math.round(offset))}-${side}`;
+}
+
+const ACTIVATION_AT = /^activation-y(\d+)-(left|right)$/;
+
+/** The local point of an `activationAnchorAt` anchor (the bar is drawn shifted right by its nesting), or null. */
+const resolveActivationAnchor = (shape: LibraryShape, position: string, width: number, height: number) => {
+  const m = ACTIVATION_AT.exec(position);
+  if (!m) return null;
+  const nestOffset = ((shape.customProperties as ActivationProperties | undefined)?.nestLevel ?? 0) * 4;
+  return { x: (m[2] === 'left' ? -width / 2 : width / 2) + nestOffset, y: -height / 2 + Number(m[1]) };
 };
 
 /**
@@ -567,6 +619,7 @@ export const seqActivationShape: LibraryShapeDefinition = {
     { position: 'right', x: (w) => w / 2, y: () => 0 },
   ],
   customRender: renderActivation,
+  resolveAnchor: resolveActivationAnchor,
   hitTestMode: 'path',
 };
 
@@ -667,7 +720,8 @@ const renderFragment: CustomRenderFunction = (ctx, shape) => {
     ctx.strokeStyle = stroke || '#000000';
 
     for (let i = 0; i < operands.length; i++) {
-      const dividerY = contentTop + (i + 1) * operandHeight;
+      const at = operands[i]?.offset;
+      const dividerY = at !== undefined ? -hh + at : contentTop + (i + 1) * operandHeight;
 
       // Draw horizontal divider
       ctx.beginPath();

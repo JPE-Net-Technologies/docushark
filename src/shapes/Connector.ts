@@ -14,6 +14,7 @@ import {
   UMLSequenceMarker,
   ArrowStyle,
   resolveArrowStyle,
+  isStandardAnchorPosition,
 } from './Shape';
 import { isAutoColor, type ColorRun } from '../engine/ContrastResolver';
 import { getRenderContext, type RenderContext } from '../engine/RenderContext';
@@ -73,6 +74,16 @@ function resolveStrokeAtPoint(
 }
 
 /**
+ * The anchor `position` on `shape`: one the shape lists, else one it resolves
+ * by name (`ShapeHandler.resolveAnchor`, such as a point at a given height down
+ * a sequence lifeline). Null when the shape has neither.
+ */
+export function anchorOnShape(handler: ShapeHandler, shape: Shape, position: AnchorPosition): Anchor | null {
+  const listed = handler.getAnchors?.(shape).find((a) => a.position === position);
+  return listed ?? handler.resolveAnchor?.(shape, position) ?? null;
+}
+
+/**
  * Get the resolved start point of a connector.
  * If connected to a shape, returns the anchor position.
  * Otherwise returns the stored x, y position.
@@ -84,13 +95,9 @@ export function getConnectorStartPoint(
   if (connector.startShapeId) {
     const shape = shapes[connector.startShapeId];
     if (shape && shapeRegistry.hasHandler(shape.type)) {
-      const handler = shapeRegistry.getHandler(shape.type);
-      if (handler.getAnchors) {
-        const anchors = handler.getAnchors(shape);
-        const anchor = anchors.find((a) => a.position === connector.startAnchor);
-        if (anchor) {
-          return new Vec2(anchor.x, anchor.y);
-        }
+      const anchor = anchorOnShape(shapeRegistry.getHandler(shape.type), shape, connector.startAnchor);
+      if (anchor) {
+        return new Vec2(anchor.x, anchor.y);
       }
     }
   }
@@ -109,13 +116,9 @@ export function getConnectorEndPoint(
   if (connector.endShapeId) {
     const shape = shapes[connector.endShapeId];
     if (shape && shapeRegistry.hasHandler(shape.type)) {
-      const handler = shapeRegistry.getHandler(shape.type);
-      if (handler.getAnchors) {
-        const anchors = handler.getAnchors(shape);
-        const anchor = anchors.find((a) => a.position === connector.endAnchor);
-        if (anchor) {
-          return new Vec2(anchor.x, anchor.y);
-        }
+      const anchor = anchorOnShape(shapeRegistry.getHandler(shape.type), shape, connector.endAnchor);
+      if (anchor) {
+        return new Vec2(anchor.x, anchor.y);
       }
     }
   }
@@ -162,10 +165,8 @@ export function checkConnectorHealth(
       startStatus = 'connected'; // Handler not yet loaded — assume connected
     } else {
       const handler = shapeRegistry.getHandler(shape.type);
-      if (handler.getAnchors) {
-        const anchors = handler.getAnchors(shape);
-        const anchor = anchors.find((a) => a.position === connector.startAnchor);
-        if (anchor) {
+      if (handler.getAnchors || handler.resolveAnchor) {
+        if (anchorOnShape(handler, shape, connector.startAnchor)) {
           startStatus = 'connected';
         } else {
           startStatus = 'missing-anchor';
@@ -188,10 +189,8 @@ export function checkConnectorHealth(
       endStatus = 'connected'; // Handler not yet loaded — assume connected
     } else {
       const handler = shapeRegistry.getHandler(shape.type);
-      if (handler.getAnchors) {
-        const anchors = handler.getAnchors(shape);
-        const anchor = anchors.find((a) => a.position === connector.endAnchor);
-        if (anchor) {
+      if (handler.getAnchors || handler.resolveAnchor) {
+        if (anchorOnShape(handler, shape, connector.endAnchor)) {
           endStatus = 'connected';
         } else {
           endStatus = 'missing-anchor';
@@ -739,6 +738,10 @@ export function clipConnectorEndpoints(
   shapes: Record<string, Shape>
 ): Vec2[] {
   if (points.length < 2) return points;
+  // A connector from a shape back to itself (a sequence self-message) is placed
+  // by its anchors and loops outward: clipping each end toward the other, on the
+  // same shape, would move them to its far edges.
+  if (shape.startShapeId && shape.startShapeId === shape.endShapeId) return points;
   let result = points;
 
   if (shape.startShapeId) {
@@ -1544,6 +1547,34 @@ export function chooseConnectorAnchors(
   return dy >= 0
     ? { startAnchor: 'bottom', endAnchor: 'top' }
     : { startAnchor: 'top', endAnchor: 'bottom' };
+}
+
+/**
+ * The anchors a rebuild gives a connector between two shapes: the sides facing
+ * each other (`chooseConnectorAnchors`), except that an anchor naming a place
+ * on its shape keeps its place and only turns to face the other shape: an ERD
+ * attribute's row (`attr-3-left` becomes `attr-3-right`), a height down a
+ * sequence lifeline or activation bar (`lifeline-y120-right`). A place with no
+ * side (`lifeline-y120`) is kept as it is. A rebuild used to replace them with
+ * plain sides, so a connector lost the row it was attached to.
+ */
+export function reseatConnectorAnchors(
+  connector: Pick<ConnectorShape, 'startAnchor' | 'endAnchor'>,
+  startShape: Shape,
+  endShape: Shape
+): { startAnchor: AnchorPosition; endAnchor: AnchorPosition } | null {
+  const chosen = chooseConnectorAnchors(startShape, endShape);
+  if (!chosen) return null;
+  const rightward = endShape.x - startShape.x >= 0;
+  const reseat = (current: AnchorPosition, side: AnchorPosition, facing: 'left' | 'right'): AnchorPosition => {
+    if (isStandardAnchorPosition(current)) return side;
+    const place = /^(.+)-(?:left|right)$/.exec(current);
+    return place ? `${place[1]}-${facing}` : current;
+  };
+  return {
+    startAnchor: reseat(connector.startAnchor, chosen.startAnchor, rightward ? 'right' : 'left'),
+    endAnchor: reseat(connector.endAnchor, chosen.endAnchor, rightward ? 'left' : 'right'),
+  };
 }
 
 /**
