@@ -9,6 +9,8 @@ import { resolve } from 'node:path';
 import { mermaidAdapter } from './mermaidAdapter';
 import type { ConnectorShape, LibraryShape } from '../../Shape';
 import type { UMLClassMember } from '../../library/umlClassShapes';
+import { classContentOf, fitClassBox, layoutClassBox } from '../../library/umlClassLayout';
+import { measureFontText } from '../../label/fontMeasure';
 
 const EXAMPLE = readFileSync(resolve(process.cwd(), 'src/shapes/import/adapters/__fixtures__/example-class.mermaid'), 'utf8');
 
@@ -72,14 +74,15 @@ describe('the example class diagram', () => {
     expect(d.warnings?.some((w) => w.kind === 'class-unread')).toBe(false);
   });
 
-  it('gives every member a row in its compartment, and keeps classes apart', async () => {
+  it('gives every member a row at full size, and keeps classes apart', async () => {
     const d = await load(EXAMPLE);
     for (const c of d.classes) {
-      const p = c.customProperties as unknown as Props;
-      const compartment = c.height / 3;
-      const memberFont = Math.min(11, compartment * 0.35);
-      const rows = Math.max(p.attributes.length, p.methods.length);
-      expect(5 + rows * memberFont * 1.3).toBeLessThanOrEqual(compartment - 5);
+      // The class box's own layout (DSK-300): at full size, every member has a row.
+      expect(layoutClassBox(classContentOf(c)!, c.height).scale).toBe(1);
+      expect(c.width).toBeGreaterThanOrEqual(fitClassBox(classContentOf(c)!, measureFontText).width);
+      // Never smaller than a new class from the palette.
+      expect(c.width).toBeGreaterThanOrEqual(160);
+      expect(c.height).toBeGreaterThanOrEqual(120);
     }
     const box = (s: LibraryShape) => ({ minX: s.x - s.width / 2, maxX: s.x + s.width / 2, minY: s.y - s.height / 2, maxY: s.y + s.height / 2 });
     for (const a of d.classes)

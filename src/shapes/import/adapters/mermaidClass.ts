@@ -16,6 +16,8 @@ import { nearestEdgeAnchor, type AnchorBox } from '../connectorBinding';
 import { Vec2 } from '../../../math/Vec2';
 import { umlClassShape, type UMLClassMember } from '../../library/umlClassShapes';
 import { createLibraryShapeHandler } from '../../library/LibraryShapeHandler';
+import { classContentOf, fitClassBox } from '../../library/umlClassLayout';
+import { measureFontText } from '../../label/fontMeasure';
 
 interface MerClass {
   id: string;
@@ -86,16 +88,25 @@ function parseMember(raw: string): { member: UMLClassMember; method: boolean } |
   return { member: { name, type: parts.join(' '), visibility, isStatic }, method: false };
 }
 
-const lineOf = (m: UMLClassMember) => `${m.visibility} ${m.name}${m.type ? `: ${m.type}` : ''}`;
-
-/** The UML class's size: three equal compartments, each with room for the longer member list. */
+/**
+ * The UML class's size: what the class box needs for its name and members
+ * (DSK-300's layout), and never less than a new class from the palette.
+ */
 function sizeOf(c: MerClass): { width: number; height: number } {
-  const rows = Math.max(c.attributes.length, c.methods.length);
-  // The renderer's 11px members at 1.3 line height, inset 5 at each end.
-  const compartment = Math.max(40, Math.ceil(rows * 14.3 + 12));
-  const longest = Math.max(0, ...[...c.attributes, ...c.methods].map((m) => lineOf(m).length));
-  const width = Math.max(160, Math.ceil(longest * 6.5 + 24), Math.ceil(c.title.length * 9 + 24));
-  return { width, height: compartment * 3 };
+  const content = classContentOf({
+    type: umlClassShape.type,
+    customProperties: {
+      className: c.title,
+      attributes: c.attributes,
+      methods: c.methods,
+      ...(c.stereotype ? { stereotype: c.stereotype } : {}),
+    },
+  })!;
+  const fit = fitClassBox(content, measureFontText);
+  return {
+    width: Math.max(umlClassShape.metadata.defaultWidth ?? 0, fit.width),
+    height: Math.max(umlClassShape.metadata.defaultHeight ?? 0, fit.height),
+  };
 }
 
 export function importMermaidClass(lines: string[]): ImportResult {

@@ -25,6 +25,7 @@ import { AUTO_COLOR } from '../../engine/ContrastResolver';
 import type { ShapeDefinition, LibraryShapeDefinition, LocalBox } from './ShapeLibraryTypes';
 import { localToWorld, worldToLocal, getWorldCorners } from '../utils/localSpace';
 import { renderLabel } from '../label/renderLabel';
+import { measureFontText } from '../label/fontMeasure';
 import { LIBRARY_LABEL_SPEC } from '../label/specs';
 import type { LabelSpec, LabelOverflow } from '../label/LabelSpec';
 import {
@@ -67,20 +68,8 @@ function getHitTestContext(): CanvasRenderingContext2D {
   return hitTestCanvas;
 }
 
-/**
- * The width of text in a CSS font, for the bounds of text drawn outside a
- * shape. Where there's no canvas (tests), an estimate: 0.6 of the size per
- * character.
- */
-function measureOutsideText(text: string, font: string): number {
-  const ctx = getHitTestContext() as CanvasRenderingContext2D | null;
-  if (ctx && typeof ctx.measureText === 'function') {
-    ctx.font = font;
-    return ctx.measureText(text).width;
-  }
-  const size = Number(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? 10);
-  return text.length * size * 0.6;
-}
+/** The width of text in a CSS font, for the bounds of text drawn outside a shape. */
+const measureOutsideText = measureFontText;
 
 /**
  * Create a ShapeHandler from a ShapeDefinition.
