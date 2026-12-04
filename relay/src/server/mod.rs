@@ -1938,16 +1938,23 @@ impl ServerState {
             // seen in the last few minutes, it's a drawing being undone: still
             // backed up, but not reported.
             let mut fresh_wipe: Option<usize> = None;
+            // What tripped the guard, for the Sentry fingerprint.
+            let mut kinds: Vec<&str> = Vec::new();
             if let Ok(prior_json) = self.doc_store.get_document(ws, doc_id) {
                 let prior = total_shape_count(&prior_json);
                 let prior_ids = shape_ids_in_json(&prior_json);
                 let now = std::time::Instant::now();
-                handle.note_prior_shapes(&prior_ids, now);
+                // First sightings come from the live document, never the
+                // stored body: a shape only ever saved as JSON (a REST save
+                // onto an open document) was never live here, so wiping it is
+                // reported.
+                handle.note_live_shapes(now);
                 if suspicious_zeroing(prior, handle.shape_count()) {
                     if handle.all_shapes_fresh(&prior_ids, now, FRESH_SHAPE_WINDOW) {
                         fresh_wipe = Some(prior);
                     } else {
                         reason = Some(format!("prior {prior} shapes → 0"));
+                        kinds.push("shapes");
                     }
                 }
             }
@@ -1970,15 +1977,17 @@ impl ServerState {
                         Some(shapes) => format!("{shapes}; {msg}"),
                         None => msg,
                     });
+                    kinds.push("prose");
                 }
             }
 
             if let Some(reason) = reason {
                 self.snapshot_zeroing_reports.fetch_add(1, Ordering::Relaxed);
-                // One Sentry issue for these, whichever document (DSK-306).
+                // One Sentry issue per kind of wipe, whichever document (DSK-306).
+                let kind = kinds.join("+");
                 sentry::with_scope(
                     |scope| {
-                        scope.set_fingerprint(Some(&["relay-snapshot-would-zero"]));
+                        scope.set_fingerprint(Some(&["relay-snapshot-would-zero", kind.as_str()]));
                         scope.set_tag("workspace", ws.as_str());
                         scope.set_tag("doc", doc_id.as_str());
                     },
@@ -1991,17 +2000,20 @@ impl ServerState {
                         )
                     },
                 );
-                self.doc_store.push_recovery_point(ws, doc_id);
-                self.version_points.fetch_add(1, Ordering::Relaxed);
+                if self.doc_store.push_recovery_point(ws, doc_id) {
+                    self.version_points.fetch_add(1, Ordering::Relaxed);
+                }
             } else if let Some(prior) = fresh_wipe {
                 log::info!(
-                    "snapshot empties {}/{} of {prior} shapes, all first seen in the last ten \
+                    "snapshot empties {}/{} of {prior} shapes, all first seen in the last {} \
                      minutes (a drawing undone); backing up the prior state to the recovery store first",
                     ws.as_str(),
                     doc_id.as_str(),
+                    FRESH_SHAPE_WINDOW.as_secs() / 60,
                 );
-                self.doc_store.push_recovery_point(ws, doc_id);
-                self.version_points.fetch_add(1, Ordering::Relaxed);
+                if self.doc_store.push_recovery_point(ws, doc_id) {
+                    self.version_points.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }
 
@@ -3270,7 +3282,7 @@ async fn metrics_handler(State(state): State<Arc<ServerState>>, headers: HeaderM
          # HELP relay_version_points_total Recovery points captured this process (periodic + session-end + poison guard).\n\
          # TYPE relay_version_points_total counter\n\
          relay_version_points_total {version_points}\n\
-         # HELP relay_snapshot_zeroing_reports_total Snapshots that would empty a document of shapes older than a few minutes, or of prose, and were reported (backed up first).\n\
+         # HELP relay_snapshot_zeroing_reports_total Snapshots reported for emptying a document of shapes older than a few minutes, or of prose (a backup of the prior sidecar is attempted first).\n\
          # TYPE relay_snapshot_zeroing_reports_total counter\n\
          relay_snapshot_zeroing_reports_total {snapshot_zeroing_reports}\n",
         version = crate::build_info::VERSION,
@@ -5336,6 +5348,89 @@ mod tests {
         state.snapshot_doc(&ws, &doc_id, &handle);
         assert_eq!(state.doc_store().list_recovery_points(&ws, &doc_id).len(), versions + 1, "backed up");
         assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
+    }
+
+    /// A one-page body for `id` holding `shapes`.
+    fn body_with_shapes(id: &str, shapes: &[&str]) -> serde_json::Value {
+        let map: serde_json::Map<String, serde_json::Value> = shapes.iter().map(|s| (s.to_string(), shape_json(s))).collect();
+        serde_json::json!({
+            "id": id, "name": "Draft", "pageOrder": ["p1"], "activePageId": "p1",
+            "pages": { "p1": { "id": "p1", "shapes": map, "shapeOrder": shapes } }
+        })
+    }
+
+    /// DSK-306: shapes only ever saved as JSON (another device's REST save
+    /// onto an open document) were never live here: wiping them is reported,
+    /// the only trace of the loss.
+    #[tokio::test]
+    async fn shapes_only_ever_saved_as_json_are_reported_when_wiped() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "rest-doc", &[]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        state.doc_store().save_document(&ws, body_with_shapes("rest-doc", &["s1", "s2"])).unwrap();
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
+    }
+
+    /// DSK-306: shapes a restore puts back count as older (the restore notes
+    /// them so after its overlay), so emptying the page soon after is still
+    /// reported.
+    #[tokio::test]
+    async fn shapes_put_back_by_a_restore_count_as_older() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "restored-doc", &[]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        handle.overlay_json(&body_with_shapes("restored-doc", &["s1"]));
+        handle.note_live_shapes_older();
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle); // the restored shape is saved
+        handle.delete_shapes("p1", &["s1".to_string()]).unwrap();
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
+    }
+
+    /// DSK-306: shapes the sidecar held when the document was loaded, though
+    /// its JSON didn't yet (a crash between the two writes), count as older.
+    #[tokio::test]
+    async fn shapes_loaded_from_the_sidecar_count_as_older() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("crash-doc".to_string()).unwrap();
+        let empty = body_with_shapes("crash-doc", &[]);
+        state.doc_store().save_document(&ws, empty.clone()).unwrap();
+        let version = state.doc_store().get_metadata(&ws, &doc_id).and_then(|m| m.server_version).unwrap_or(0);
+        let sidecar = crate::sync::DocRegistry::new()
+            .ensure(&ws, &doc_id, &body_with_shapes("crash-doc", &["s1", "s2"]), None, false)
+            .encode_binary(version);
+        state.doc_store().persist_ydoc_binary(&ws, &doc_id, &sidecar).unwrap();
+        let handle = state.sync_registry().ensure(&ws, &doc_id, &empty, Some(&sidecar), true);
+        assert_eq!(handle.shape_count(), 2, "the sidecar's shapes are live");
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle); // the JSON catches up
+        handle.delete_shapes("p1", &["s1".to_string(), "s2".to_string()]).unwrap();
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
+    }
+
+    /// A document only ever saved as JSON has no sidecar for the guard to
+    /// keep (the gap recorded on DSK-306): its wipe is reported, and no
+    /// version is counted for a backup that wasn't written.
+    #[tokio::test]
+    async fn a_wipe_with_no_sidecar_is_reported_and_counts_no_version() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "json-doc", &["s1"]).await;
+        handle.delete_shapes("p1", &["s1".to_string()]).unwrap();
+        handle.mark_dirty();
+        let points = state.version_points.load(Ordering::Relaxed);
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
+        assert_eq!(state.version_points.load(Ordering::Relaxed), points, "nothing written, nothing counted");
+        assert!(state.doc_store().list_recovery_points(&ws, &doc_id).is_empty());
     }
 
     // AU-3 (JP-300): the live-session recheck flags a revoked or expired token.

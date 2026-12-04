@@ -1223,8 +1223,9 @@ impl DocumentStore {
     /// and just before a suspicious N→0 zeroing snapshot overwrites it.
     /// Best-effort: a missing source or any IO error is logged, never fatal.
     /// Retains the newest `recovery_ring` points.
-    pub fn push_recovery_point(&self, ws: &WorkspaceId, doc_id: &DocId) {
-        self.push_point(ws, doc_id, false);
+    /// Whether a point was written: there's nothing to keep without a sidecar.
+    pub fn push_recovery_point(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+        self.push_point(ws, doc_id, false)
     }
 
     /// Copy the current sidecar into the ring as a new point; `on_demand`
