@@ -38,9 +38,9 @@ function makeStubClient(overrides: Partial<RelayClient> = {}): {
       calls.push({ method: 'transferDocumentOwnership', args: [id, newOwnerId, newOwnerName] });
       return { success: true };
     },
-    async listRecoveryPoints(id: string) {
-      calls.push({ method: 'listRecoveryPoints', args: [id] });
-      return [{ id: 'p1', createdAt: 1, serverVersion: 2, sizeBytes: 3 }];
+    async listRecovery(id: string) {
+      calls.push({ method: 'listRecovery', args: [id] });
+      return { points: [{ id: 'p1', createdAt: 1, serverVersion: 2, sizeBytes: 3 }], restoreInPlace: true };
     },
     async getRecoveryPointContent(id: string, pointId: string) {
       calls.push({ method: 'getRecoveryPointContent', args: [id, pointId] });
@@ -131,8 +131,10 @@ describe('RestDocumentProvider', () => {
     const { client, calls } = makeStubClient();
     const provider = new RestDocumentProvider(client);
 
-    const points = await provider.listRecoveryPoints('doc-1');
-    expect(points[0]?.id).toBe('p1');
+    const listing = await provider.listRecovery('doc-1');
+    expect(listing.points[0]?.id).toBe('p1');
+    // How the relay restores (DSK-43) passes through as the client read it.
+    expect(listing.restoreInPlace).toBe(true);
 
     const content = await provider.getRecoveryPointContent('doc-1', 'p1');
     expect(content.id).toBe('doc-1');
@@ -141,7 +143,7 @@ describe('RestDocumentProvider', () => {
     expect(restored).toEqual({ newDocId: 'doc-new', serverVersion: 1 });
 
     expect(calls.map((c) => c.method)).toEqual([
-      'listRecoveryPoints',
+      'listRecovery',
       'getRecoveryPointContent',
       'restoreRecoveryPoint',
     ]);

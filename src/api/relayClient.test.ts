@@ -145,6 +145,28 @@ describe('RelayClient', () => {
     });
   });
 
+  describe('recovery listing (DSK-43)', () => {
+    const POINT = { id: '1000-v3', createdAt: 1000, serverVersion: 3, sizeBytes: 10 };
+
+    it('reads the points and whether the relay restores in place', async () => {
+      const client = new RelayClient({ baseUrl: 'http://r', token: 'T', fetchImpl: script.fetch });
+      script.pushJson({ recoveryPoints: [POINT], restoreInPlace: true });
+      expect(await client.listRecovery('doc 1')).toEqual({ points: [POINT], restoreInPlace: true });
+      expect(script.calls[0]?.url).toBe('http://r/api/docs/doc%201/recovery');
+      expect(script.calls[0]?.headers['authorization']).toBe('Bearer T');
+    });
+
+    it('takes an older relay’s silence, or anything but true, as a restore as a new copy', async () => {
+      const client = new RelayClient({ baseUrl: 'http://r', token: 'T', fetchImpl: script.fetch });
+      script.pushJson({ recoveryPoints: [POINT] });
+      script.pushJson({ recoveryPoints: [POINT], restoreInPlace: 'true' });
+      script.pushJson({});
+      expect(await client.listRecovery('d')).toEqual({ points: [POINT], restoreInPlace: false });
+      expect(await client.listRecovery('d')).toEqual({ points: [POINT], restoreInPlace: false });
+      expect(await client.listRecovery('d')).toEqual({ points: [], restoreInPlace: false });
+    });
+  });
+
   describe('documents', () => {
     it('listDocuments sends Bearer + returns documents array', async () => {
       const client = new RelayClient({ baseUrl: 'http://r', token: 'T', fetchImpl: script.fetch });

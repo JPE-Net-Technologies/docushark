@@ -199,6 +199,18 @@ export interface RelayRecoveryPoint {
   sizeBytes: number;
 }
 
+/** A document's recovery points, and how its relay restores one (DSK-43). */
+export interface RecoveryListing {
+  /** Newest first. */
+  points: RelayRecoveryPoint[];
+  /**
+   * True when the relay restores a version into the same document, as ordinary
+   * edits (DSK-43). Older relays leave the flag out: they restore a version as
+   * a new document that retires this one (JP-183, JP-375).
+   */
+  restoreInPlace: boolean;
+}
+
 /** Relay ack for `POST /api/docs/:id/publish` (JP-464). The object keys are
  *  handed verbatim to the control plane's share-link row — this client never
  *  interprets them. `null` keys = filesystem-backend relay (self-host). */
@@ -213,7 +225,12 @@ export interface RelayPublishAck {
 /** Relay ack for a recovery restore (JP-183). JP-470 adds the publish-carry
  *  report: when the retired source was published, the relay moved the FROZEN
  *  artifact to `newDocId` and returns the new object keys (`null` keys =
- *  filesystem-backend relay, mirroring `RelayPublishAck`). */
+ *  filesystem-backend relay, mirroring `RelayPublishAck`).
+ *
+ *  A relay that restores in place (DSK-43) answers with the document's own id
+ *  as `newDocId`. When the document is published it still reports
+ *  `publishCarried` with the current keys, for older editors: they revoke the
+ *  share link whenever nothing was carried. */
 export interface RestoreRecoveryAck {
   newDocId: string;
   serverVersion: number;
@@ -349,14 +366,17 @@ export class RelayClient {
     );
   }
 
-  /** List a document's recovery points (JP-183), newest first. */
-  async listRecoveryPoints(docId: string): Promise<RelayRecoveryPoint[]> {
-    const { recoveryPoints } = await this.requestJson<{ recoveryPoints: RelayRecoveryPoint[] }>(
-      'GET',
-      `/api/docs/${encodeURIComponent(docId)}/recovery`,
-      { auth: true },
-    );
-    return recoveryPoints ?? [];
+  /**
+   * List a document's recovery points (JP-183), newest first, with how this
+   * relay restores one (DSK-43). Only a literal `restoreInPlace: true` counts:
+   * an older relay leaves the field out.
+   */
+  async listRecovery(docId: string): Promise<RecoveryListing> {
+    const { recoveryPoints, restoreInPlace } = await this.requestJson<{
+      recoveryPoints?: RelayRecoveryPoint[];
+      restoreInPlace?: unknown;
+    }>('GET', `/api/docs/${encodeURIComponent(docId)}/recovery`, { auth: true });
+    return { points: recoveryPoints ?? [], restoreInPlace: restoreInPlace === true };
   }
 
   /**
@@ -372,8 +392,10 @@ export class RelayClient {
   }
 
   /**
-   * Restore a recovery point (JP-183). The relay writes it as a NEW document
-   * and tombstones the source id; returns the new doc id.
+   * Restore a recovery point (JP-183). Older relays write it as a NEW document
+   * and tombstone the source id, returning the new doc id. A relay that
+   * restores in place (DSK-43, `RecoveryListing.restoreInPlace`) writes it into
+   * the same document and returns that document's own id.
    *
    * JP-470: when the source was published, the relay carries the FROZEN
    * artifact to the new id and reports the carry here — `publishCarried` plus
