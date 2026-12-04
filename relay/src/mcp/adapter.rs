@@ -1539,11 +1539,23 @@ mod tests {
     }
 
     #[test]
+    fn basic_shapes_and_frames_are_made_as_the_editor_makes_them() {
+        let note = dsl_to_shape_json(&library_dsl(json!({"kind": "library", "type": "sticky-note"})), "n1");
+        assert_eq!(note["type"], json!("sticky-note"));
+        assert_eq!(note["fill"], json!("#fde68a"));
+        assert_eq!((note["width"].clone(), note["height"].clone()), (json!(160.0), json!(160.0)));
+        let frame = dsl_to_shape_json(&library_dsl(json!({"kind": "library", "type": "frame"})), "f1");
+        assert_eq!(frame["type"], json!("frame"));
+        assert_eq!(frame["stroke"], json!("#94a3b8"));
+        assert_eq!((frame["width"].clone(), frame["height"].clone()), (json!(480.0), json!(320.0)));
+    }
+
+    #[test]
     fn library_shape_needs_a_known_type() {
         let missing = library_dsl(json!({"kind": "library"}));
         assert!(dsl_error(&missing).unwrap().contains("needs a 'type'"));
-        let unknown = library_dsl(json!({"kind": "library", "type": "polygon"}));
-        assert!(dsl_error(&unknown).unwrap().contains("'polygon' is not a library shape type"));
+        let unknown = library_dsl(json!({"kind": "library", "type": "teapot"}));
+        assert!(dsl_error(&unknown).unwrap().contains("'teapot' is not a library shape type"));
         let rect = library_dsl(json!({"kind": "rectangle"}));
         assert!(dsl_error(&rect).is_none());
     }
