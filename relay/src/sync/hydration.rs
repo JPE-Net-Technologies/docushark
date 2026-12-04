@@ -420,6 +420,22 @@ pub fn total_shape_count(doc_json: &Value) -> usize {
         .unwrap_or(0)
 }
 
+/// The id of every shape in the document body, across all its pages
+/// (DSK-306), as [`total_shape_count`] counts them.
+pub fn shape_ids_in_json(doc_json: &Value) -> std::collections::HashSet<String> {
+    doc_json
+        .get("pages")
+        .and_then(Value::as_object)
+        .map(|pages| {
+            pages
+                .values()
+                .filter_map(|page| page.get("shapes").and_then(Value::as_object))
+                .flat_map(|shapes| shapes.keys().cloned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Convert a `serde_json::Value` into a yrs `Any`. Shapes are stored as whole
 /// `Any` values (matching the JS side), so this preserves nested objects and
 /// arrays. JSON numbers become `f64` — Yjs has no plain integer type, and the
@@ -446,7 +462,7 @@ pub(crate) fn json_to_any(value: &Value) -> Any {
 
 #[cfg(test)]
 mod tests {
-    use super::{json_references_to_ydoc, json_to_ydoc, total_shape_count};
+    use super::{json_references_to_ydoc, json_to_ydoc, shape_ids_in_json, total_shape_count};
     use serde_json::{json, Value};
     use yrs::{Any, Array, Doc, Map, Transact};
 
@@ -481,6 +497,21 @@ mod tests {
         let metadata = doc.get_or_insert_map("metadata");
         let txn = doc.transact();
         assert!(metadata.get(&txn, "tags").is_none(), "absent body tags seed nothing");
+    }
+
+    /// DSK-306: every shape id, across pages; nothing from a malformed body.
+    #[test]
+    fn shape_ids_in_json_collects_every_page() {
+        let doc = serde_json::json!({ "pages": {
+            "p1": { "shapes": { "a": {}, "b": {} } },
+            "p2": { "shapes": { "c": {} } },
+            "p3": { "noShapes": true }
+        } });
+        let mut ids: Vec<String> = shape_ids_in_json(&doc).into_iter().collect();
+        ids.sort();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert!(shape_ids_in_json(&serde_json::json!({ "pages": 3 })).is_empty());
+        assert!(shape_ids_in_json(&serde_json::json!({})).is_empty());
     }
 
     #[test]

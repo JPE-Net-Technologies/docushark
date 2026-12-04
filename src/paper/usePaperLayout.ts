@@ -10,6 +10,8 @@
  *   `fitPages` makes every page one page tall on screen. It runs again in the
  *   next frame after any edit or size change, so the sheets keep up with the
  *   text between layouts.
+ * - On a screen narrower than a page (a tablet in Split View, DSK-303) the
+ *   sheets are zoomed to fit its width, so no part of a page is out of reach.
  *
  * The paginator (and jsPDF with it) loads only when Paper Mode is first on.
  */
@@ -30,7 +32,18 @@ import type { PdfLayout } from '../utils/pdfExport/paginate';
 import type { PDFRichTextPage } from '../utils/pdfExportUtils';
 import { collectPdfPages, type PageJsonCache } from './collectPdfPages';
 import { resolvePageSetup, usePageSetting } from './pageSetup';
-import { firstChangedBlock, fitPages, paperGeometry, paperOptions, paperPagesFor } from './paperLayout';
+import {
+  firstChangedBlock,
+  fitPages,
+  paperGeometry,
+  paperOptions,
+  paperPagesFor,
+  paperWidthPx,
+  watchPaperZoom,
+} from './paperLayout';
+
+/** Marks the no-op transaction sent after the sheets' zoom changes (DSK-303). */
+export const PAPER_ZOOMED = 'paperZoomed';
 
 /** How long typing pauses before the pages are laid out again. */
 export const PAPER_LAYOUT_DELAY_MS = 300;
@@ -180,6 +193,16 @@ export function usePaperLayout(editor: Editor | null, active: boolean, options: 
     editor.on('transaction', onTransaction);
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(refit);
     resize?.observe(view.dom);
+
+    // Zoom the sheets to the room across the desk, as it changes.
+    const scroller = view.dom.closest<HTMLElement>('.tiptap-editor');
+    // After a zoom change the pages fit again, and a no-op transaction lets
+    // what's placed from the text (the caret, a selection, the bubble) redraw.
+    const zoomed = () => {
+      refit();
+      if (!editor.isDestroyed) view.dispatch(view.state.tr.setMeta(PAPER_ZOOMED, true).setMeta('addToHistory', false));
+    };
+    const stopZoom = scroller ? watchPaperZoom(column, scroller, paperWidthPx(options), zoomed) : () => {};
     const stopFonts = onFontLoad(refit);
     void layOut();
 
@@ -190,6 +213,7 @@ export function usePaperLayout(editor: Editor | null, active: boolean, options: 
       editor.off('transaction', onTransaction);
       stopPages();
       resize?.disconnect();
+      stopZoom();
       stopFonts();
       overlay.remove();
       clearPaperVariables(column);

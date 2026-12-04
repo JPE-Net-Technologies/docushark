@@ -157,12 +157,13 @@ pub struct RevisionCheck<'a> {
     pub empty_fallback: &'a str,
 }
 
-pub use hydration::total_shape_count;
+pub use hydration::{shape_ids_in_json, total_shape_count};
 pub use protocol::{SyncError, SyncOutcome};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use yrs::types::Attrs;
@@ -199,6 +200,28 @@ fn doc_shape_count(doc: &Doc) -> usize {
         .sum()
 }
 
+/// The id of every shape in the live `Y.Doc`, across all pages (DSK-306), as
+/// [`doc_shape_count`] counts them.
+fn doc_shape_ids(doc: &Doc) -> HashSet<String> {
+    let names: Vec<String> = {
+        let txn = doc.transact();
+        txn.root_refs()
+            .map(|(name, _)| name)
+            .filter(|name| name.starts_with("shapes:"))
+            .map(String::from)
+            .collect()
+    };
+    let mut ids = HashSet::new();
+    for name in &names {
+        // The handle before the txn: `get_or_insert_*` inside one deadlocks.
+        let map = doc.get_or_insert_map(name.as_str());
+        let txn = doc.transact();
+        ids.reserve(map.len(&txn) as usize);
+        ids.extend(map.keys(&txn).map(str::to_string));
+    }
+    ids
+}
+
 /// True when a snapshot would drop a resident doc from N>0 shapes to 0 — the
 /// signature of a tombstone poisoning (and, indistinguishably at the relay, a
 /// genuine select-all+delete). JP-180 backs the prior state up into the
@@ -207,6 +230,10 @@ fn doc_shape_count(doc: &Doc) -> usize {
 pub fn suspicious_zeroing(prior: usize, current: usize) -> bool {
     prior > 0 && current == 0
 }
+
+/// DSK-306: how long after a shape is first seen emptying the page of it
+/// still counts as the drawing being undone rather than a loss.
+pub const FRESH_SHAPE_WINDOW: Duration = Duration::from_secs(10 * 60);
 
 /// Count the `prose:<pageId>` roots that currently hold content (JP-189). Prose
 /// pages bind to Tiptap's `Collaboration` extension as `Y.XmlFragment`s named
@@ -325,6 +352,10 @@ pub struct DocHandle {
     /// sweeper persists it. Gates the relay's JSON snapshots so unchanged docs
     /// aren't rewritten.
     dirty: AtomicBool,
+    /// DSK-306: when each shape id was first seen in this live document
+    /// (`None`: older, there when it was loaded or put back by a restore).
+    /// A shape only ever saved as JSON is never in it.
+    shapes_first_seen: Mutex<HashMap<String, Option<Instant>>>,
 }
 
 impl DocHandle {
@@ -365,6 +396,7 @@ impl DocHandle {
             // so the sidecar is re-stamped with the bumped serverVersion —
             // otherwise every future hydrate re-runs the overlay forever.
             dirty: AtomicBool::new(poison_healed || stale_overlay),
+            shapes_first_seen: Mutex::new(HashMap::new()),
         };
         if stale_overlay {
             handle.overlay_json(doc_json);
@@ -373,6 +405,8 @@ impl DocHandle {
             // trim diff; healing last leaves a single body either way.
             heal_doubled_prose_in(&handle.doc);
         }
+        // DSK-306: what the document held when it was loaded counts as older.
+        handle.note_live_shapes_older();
         handle
     }
 
@@ -505,6 +539,42 @@ impl DocHandle {
         doc_shape_count(&self.doc)
     }
 
+    /// DSK-306: note the shapes the live document holds now. One not seen
+    /// before is first seen `now`.
+    pub fn note_live_shapes(&self, now: Instant) {
+        let live = doc_shape_ids(&self.doc);
+        let mut seen = self.shapes_first_seen.lock().unwrap_or_else(|e| e.into_inner());
+        for id in live {
+            if !seen.contains_key(&id) {
+                seen.insert(id, Some(now));
+            }
+        }
+    }
+
+    /// DSK-306: take every shape the live document holds now as older: what
+    /// it held when loaded, or what a restore put back, so emptying a page of
+    /// them is reported.
+    pub fn note_live_shapes_older(&self) {
+        let live = doc_shape_ids(&self.doc);
+        let mut seen = self.shapes_first_seen.lock().unwrap_or_else(|e| e.into_inner());
+        seen.reserve(live.len());
+        for id in live {
+            seen.insert(id, None);
+        }
+    }
+
+    /// DSK-306: whether every shape in `prior` was first seen in this live
+    /// document within `window` of `now`, so emptying the page of them is the
+    /// drawing being undone. An older shape, or one never live here (only
+    /// ever saved as JSON), isn't fresh.
+    pub fn all_shapes_fresh(&self, prior: &HashSet<String>, now: Instant, window: Duration) -> bool {
+        let seen = self.shapes_first_seen.lock().unwrap_or_else(|e| e.into_inner());
+        !prior.is_empty()
+            && prior
+                .iter()
+                .all(|id| matches!(seen.get(id), Some(Some(at)) if now.saturating_duration_since(*at) <= window))
+    }
+
     /// Number of non-empty `prose:*` pages currently in the live `Y.Doc`. Used
     /// by the JP-189 persist guard to detect a multi-page prose zeroing before
     /// it's written to disk.
@@ -604,11 +674,14 @@ impl DocHandle {
     /// as the restored doc's sidecar. The handle is born clean (never persisted
     /// as a live doc — it's a one-shot reconstruction helper).
     pub fn from_decoded(doc: Doc, page_id: Option<String>) -> Self {
-        Self {
+        let handle = Self {
             doc,
             page_id,
             dirty: AtomicBool::new(false),
-        }
+            shapes_first_seen: Mutex::new(HashMap::new()),
+        };
+        handle.note_live_shapes_older();
+        handle
     }
 
     /// Build a restore helper handle from a binary `.ydoc` sidecar blob (JP-183):
@@ -2339,7 +2412,7 @@ impl DocRegistry {
 mod tests {
     use super::{
         binary, collapse_doubled_prose, hydration, prose_html, protocol, DocHandle, DocRegistry,
-        TransactionMut, XmlFragmentRef,
+        TransactionMut, XmlFragmentRef, FRESH_SHAPE_WINDOW,
     };
     use serde_json::json;
     use std::sync::atomic::Ordering;
@@ -3138,6 +3211,40 @@ mod tests {
         // bare empty `shapes:p1` root the JSON path would have populated.)
         assert_eq!(handle.shape_count(), 0, "served empty binary");
         assert!(!handle.take_dirty(), "no heal when guard is off");
+    }
+
+    /// DSK-306: shapes first seen in the live document are fresh for ten
+    /// minutes; ones it held when loaded, or put back as older, aren't, and
+    /// neither is one never live here.
+    #[test]
+    fn shapes_drawn_live_are_fresh_for_ten_minutes() {
+        use std::collections::HashSet;
+        use std::time::{Duration, Instant};
+        let doc = yrs::Doc::new();
+        {
+            let shapes = doc.get_or_insert_map("shapes:p1");
+            let mut txn = doc.transact_mut();
+            shapes.insert(&mut txn, "old", Any::from("x"));
+        }
+        let handle = DocHandle::from_decoded(doc, Some("p1".into()));
+        let ids = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        let shape = |id: &str| (id.to_string(), json!({ "id": id, "type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10 }));
+        let t0 = Instant::now();
+        assert!(!handle.all_shapes_fresh(&ids(&["old"]), t0, FRESH_SHAPE_WINDOW), "held when loaded");
+        handle.insert_shapes("p1", &[shape("new")]).unwrap();
+        handle.note_live_shapes(t0);
+        assert!(handle.all_shapes_fresh(&ids(&["new"]), t0 + Duration::from_secs(60), FRESH_SHAPE_WINDOW));
+        assert!(handle.all_shapes_fresh(&ids(&["new"]), t0 + FRESH_SHAPE_WINDOW, FRESH_SHAPE_WINDOW), "up to the window");
+        assert!(!handle.all_shapes_fresh(&ids(&["new"]), t0 + FRESH_SHAPE_WINDOW + Duration::from_secs(1), FRESH_SHAPE_WINDOW), "past it");
+        assert!(!handle.all_shapes_fresh(&ids(&["old", "new"]), t0, FRESH_SHAPE_WINDOW), "mixed");
+        assert!(!handle.all_shapes_fresh(&ids(&["saved-only"]), t0, FRESH_SHAPE_WINDOW), "never live here");
+        assert!(!handle.all_shapes_fresh(&ids(&[]), t0, FRESH_SHAPE_WINDOW), "nothing to wipe");
+        // A shape keeps the time it was first seen.
+        handle.note_live_shapes(t0 + Duration::from_secs(500));
+        assert!(!handle.all_shapes_fresh(&ids(&["new"]), t0 + FRESH_SHAPE_WINDOW + Duration::from_secs(1), FRESH_SHAPE_WINDOW));
+        // A restore puts what's live back as older.
+        handle.note_live_shapes_older();
+        assert!(!handle.all_shapes_fresh(&ids(&["new"]), t0 + Duration::from_secs(60), FRESH_SHAPE_WINDOW), "put back by a restore");
     }
 
     #[test]
