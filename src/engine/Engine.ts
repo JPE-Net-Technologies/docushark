@@ -24,6 +24,7 @@ import { updateConnectorEndpoints } from '../shapes/Connector';
 import { calculateConnectorWaypoints } from './OrthogonalRouter';
 import { collectChangedShapes, isConnectorAffected } from './connectorReroute';
 import { useDocumentStore } from '../store/documentStore';
+import { useSettingsStore } from '../store/settingsStore';
 import { useSessionStore, ToolType } from '../store/sessionStore';
 import { markHistory, pushHistory, rollbackHistory } from '../store/historyStore';
 import { dispatchKey } from './CommandRegistry';
@@ -267,7 +268,9 @@ export class Engine {
       (event) => this.handlePointerEvent(event),
       (event) => this.handleKeyEvent(event),
       (event, screenPoint, _worldPoint) => this.handleWheel(event, screenPoint),
-      (clientX, clientY) => this.handleLongPress(clientX, clientY)
+      (clientX, clientY) => this.handleLongPress(clientX, clientY),
+      // Read at each press, so a change in Settings applies to the next touch.
+      { twoFingerWait: () => useSettingsStore.getState().twoFingerWaitMs }
     );
 
     // Subscribe to stores

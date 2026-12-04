@@ -39,6 +39,16 @@ export const DEFAULT_CONNECTOR_STYLE: ConnectorDrawStyle = {
 };
 
 /**
+ * How long a touch press waits for a second finger by default (DSK-304): long
+ * enough that two fingers put down together count as two, short enough that a
+ * tap or a drag doesn't feel it (neither waits it out: a lift or a move ends it).
+ */
+export const DEFAULT_TWO_FINGER_WAIT_MS = 120;
+
+/** The longest wait: under the long press (500 ms), so the menu still opens after it. */
+export const MAX_TWO_FINGER_WAIT_MS = 400;
+
+/**
  * Settings state.
  */
 export interface SettingsState {
@@ -64,6 +74,12 @@ export interface SettingsState {
   gridOpacity: number;
   /** Animation duration for camera transitions in ms (0 = instant) */
   animationDuration: number;
+  /**
+   * On a touch screen, how long a press waits for a second finger before it
+   * selects or drags, in ms (DSK-304): two fingers pan and pinch instead. 0
+   * doesn't wait.
+   */
+  twoFingerWaitMs: number;
 }
 
 /**
@@ -103,6 +119,8 @@ export interface SettingsActions {
   setGridOpacity: (opacity: number) => void;
   /** Set animation duration for camera transitions */
   setAnimationDuration: (duration: number) => void;
+  /** Set how long a touch waits for a second finger (clamped to 0–400 ms). */
+  setTwoFingerWait: (ms: number) => void;
   /** Reset all settings to defaults */
   resetSettings: () => void;
 }
@@ -151,6 +169,7 @@ const initialState: SettingsState = {
   layerClickFocusShape: false,
   gridOpacity: 100,
   animationDuration: 300,
+  twoFingerWaitMs: DEFAULT_TWO_FINGER_WAIT_MS,
 };
 
 /**
@@ -243,6 +262,10 @@ export const useSettingsStore = create<SettingsState & SettingsActions>()(
         set({ animationDuration: Math.max(0, Math.min(2000, duration)) });
       },
 
+      setTwoFingerWait: (ms: number) => {
+        set({ twoFingerWaitMs: Math.round(Math.max(0, Math.min(MAX_TWO_FINGER_WAIT_MS, ms))) });
+      },
+
       resetSettings: () => {
         set(initialState);
       },
@@ -265,6 +288,7 @@ export const useSettingsStore = create<SettingsState & SettingsActions>()(
         layerClickFocusShape: state.layerClickFocusShape,
         gridOpacity: state.gridOpacity,
         animationDuration: state.animationDuration,
+        twoFingerWaitMs: state.twoFingerWaitMs,
       }),
     }
   )
