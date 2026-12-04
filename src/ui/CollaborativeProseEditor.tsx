@@ -23,6 +23,7 @@
  */
 
 import { PaperModeExtension } from '../tiptap/PaperModeExtension';
+import { AgentProseHighlights } from '../tiptap/AgentProseHighlights';
 import { useEffect } from 'react';
 import { useEditor } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
@@ -106,6 +107,8 @@ export function CollaborativeProseEditor({
         ...collaborationCursor,
         // Paper Mode's page breaks: view-only decorations (DSK-48).
         PaperModeExtension,
+        // Prose an agent just wrote, tinted until seen (DSK-14): view-only too.
+        AgentProseHighlights.configure({ ydoc, pageId }),
       ],
       editable: !readOnly,
       // Build the editor in a commit-phase effect, not during render. Tiptap's
