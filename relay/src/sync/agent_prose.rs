@@ -192,7 +192,7 @@ fn changes_with(before_html: &str, after_html: &str, moved: Option<&HashSet<Stri
             // same as before once ids are set aside: a move to where the block
             // already was. (Comparing only the order of blocks isn't enough:
             // indenting, outdenting or changing lists keeps it.)
-            if !same_but_ids(before_html, after_html) {
+            if !moved.is_empty() && !same_but_ids(before_html, after_html) {
                 for &(_, id) in &kept {
                     if moved.contains(id) {
                         out.stamped.push(id.to_string());
