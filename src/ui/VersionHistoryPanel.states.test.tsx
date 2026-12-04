@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import type { DiagramDocument } from '../types/Document';
 
 const provider = vi.hoisted(() => ({
-  listRecoveryPoints: vi.fn(),
+  listRecovery: vi.fn(),
   captureRecoveryPoint: vi.fn(async (): Promise<undefined> => undefined),
   getRecoveryPointContent: vi.fn(),
   restoreRecoveryPoint: vi.fn(),
@@ -78,7 +78,7 @@ const messages = () => useNotificationStore.getState().notifications.map((n) => 
 beforeEach(() => {
   vi.clearAllMocks();
   useNotificationStore.setState({ notifications: [] });
-  provider.listRecoveryPoints.mockResolvedValue([POINT]);
+  provider.listRecovery.mockResolvedValue({ points: [POINT], restoreInPlace: false });
   provider.getRecoveryPointContent.mockResolvedValue(createDocument('Plan', 'doc-1', 'p1'));
   provider.getDocument.mockResolvedValue(createDocument('Plan', 'doc-1', 'p1'));
 });
@@ -171,7 +171,7 @@ describe('pages', () => {
 
 describe('errors', () => {
   it('say what went wrong loading the list, in words, with Retry', async () => {
-    provider.listRecoveryPoints.mockRejectedValueOnce(new RelayError(503, '/recovery', 'upstream connect error 503'));
+    provider.listRecovery.mockRejectedValueOnce(new RelayError(503, '/recovery', 'upstream connect error 503'));
     renderPanel();
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('The server had a problem. Try again in a moment.');
@@ -239,14 +239,14 @@ describe('describeVersionError', () => {
 
 describe('announcements', () => {
   it('announce loading, and keep the open version in a live region while it loads', async () => {
-    let listed: (points: unknown[]) => void = () => {};
-    provider.listRecoveryPoints.mockImplementationOnce(() => new Promise((resolve) => (listed = resolve)));
+    let listed: (listing: unknown) => void = () => {};
+    provider.listRecovery.mockImplementationOnce(() => new Promise((resolve) => (listed = resolve)));
     renderPanel();
     expect(screen.getByRole('status').textContent).toBe('Loading versions…');
     // The list is asked for once the capture has settled.
     await act(async () => {});
-    expect(provider.listRecoveryPoints).toHaveBeenCalled();
-    await act(async () => listed([POINT]));
+    expect(provider.listRecovery).toHaveBeenCalled();
+    await act(async () => listed({ points: [POINT], restoreInPlace: false }));
 
     fireEvent.click(await screen.findByRole('button', { name: /v3/ }));
     const region = document.querySelector('.version-history__detail');
@@ -260,16 +260,16 @@ describe('announcements', () => {
 
 describe('late answers', () => {
   it('are dropped when the panel has moved on to another document', async () => {
-    let late: (points: unknown[]) => void = () => {};
-    provider.listRecoveryPoints
+    let late: (listing: unknown) => void = () => {};
+    provider.listRecovery
       .mockImplementationOnce(() => new Promise((resolve) => (late = resolve)))
-      .mockResolvedValueOnce([{ ...POINT, id: '2000-v7', serverVersion: 7 }]);
+      .mockResolvedValueOnce({ points: [{ ...POINT, id: '2000-v7', serverVersion: 7 }], restoreInPlace: false });
     const { rerender } = renderPanel('doc-1');
     await act(async () => {});
     rerender(<VersionHistoryPanel docId="doc-2" docName="Other" onClose={vi.fn()} />);
     expect(await screen.findByRole('button', { name: /v7/ })).toBeTruthy();
 
-    await act(async () => late([POINT]));
+    await act(async () => late({ points: [POINT], restoreInPlace: false }));
     expect(screen.queryByRole('button', { name: /v3/ })).toBeNull();
     expect(screen.getByRole('button', { name: /v7/ })).toBeTruthy();
   });
