@@ -6,6 +6,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Editor } from '@tiptap/core';
+import { TextSelection } from '@tiptap/pm/state';
+import { ySyncPluginKey } from 'y-prosemirror';
 import StarterKit from '@tiptap/starter-kit';
 import * as Y from 'yjs';
 import { BlockId } from './BlockIdExtension';
@@ -120,6 +122,18 @@ describe('seeing them', () => {
     await flush();
     expect(tinted()).toEqual(['blk-c']);
     expect(useAgentSeenStore.getState().seen[proseSeenKey('blk-b')]).toBe(T0);
+  });
+
+  it("isn't done by the cursor y-prosemirror puts back after a remote change", async () => {
+    make({ 'blk-b': T0 });
+    focused = true;
+    // A collaborator's (or the agent's) change lands and y-prosemirror restores
+    // the cursor, here inside blk-b, in its own transaction: nobody here moved it.
+    const tr = editor!.state.tr.setSelection(TextSelection.create(editor!.state.doc, inside('blk-b')));
+    editor!.view.dispatch(tr.setMeta(ySyncPluginKey, { isChangeOrigin: true }));
+    await flush();
+    expect(tinted()).toEqual(['blk-b']);
+    expect(useAgentSeenStore.getState().seen[proseSeenKey('blk-b')]).toBeUndefined();
   });
 
   it("isn't done by a cursor nobody put there (the editor unfocused)", async () => {

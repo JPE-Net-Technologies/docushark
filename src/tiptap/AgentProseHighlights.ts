@@ -14,6 +14,7 @@ import type { Node as PmNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { ySyncPluginKey } from 'y-prosemirror';
 import type * as Y from 'yjs';
 import { AGENT_FADE_STEP_MS, fadeAlpha } from '../engine/agentHighlights';
 import { useAgentSeenStore } from '../store/agentSeenStore';
@@ -52,9 +53,15 @@ interface Highlights {
   decorations: DecorationSet;
   /** Block id → its stamp, for the blocks tinted now. */
   active: Map<string, number>;
+  /**
+   * Whether the latest transaction was this editor's own. y-prosemirror
+   * applies a remote change, and puts the cursor back after it, in a
+   * transaction of its own: that move isn't anyone's here.
+   */
+  local: boolean;
 }
 
-const EMPTY: Highlights = { decorations: DecorationSet.empty, active: new Map() };
+const EMPTY: Highlights = { decorations: DecorationSet.empty, active: new Map(), local: false };
 
 function tag(): HTMLElement {
   const el = document.createElement('span');
@@ -93,7 +100,7 @@ function highlights(doc: PmNode, stamps: Record<string, number>, now: number): H
     }
     return false; // a text block holds only inline content
   });
-  return { decorations: DecorationSet.create(doc, decorations), active };
+  return { decorations: DecorationSet.create(doc, decorations), active, local: false };
 }
 
 const key = new PluginKey<Highlights>('agentProseHighlights');
@@ -115,10 +122,13 @@ export const AgentProseHighlights = Extension.create<AgentProseHighlightsOptions
         key,
         state: {
           init: (_, state) => work(state.doc),
-          apply: (tr, old) =>
-            tr.docChanged || tr.getMeta(REFRESH)
-              ? work(tr.doc)
-              : { ...old, decorations: old.decorations.map(tr.mapping, tr.doc) },
+          apply: (tr, old) => {
+            const next =
+              tr.docChanged || tr.getMeta(REFRESH)
+                ? work(tr.doc)
+                : { ...old, decorations: old.decorations.map(tr.mapping, tr.doc) };
+            return { ...next, local: !tr.getMeta(ySyncPluginKey) };
+          },
         },
         props: {
           decorations: (state) => key.getState(state)?.decorations ?? DecorationSet.empty,
@@ -146,8 +156,10 @@ export const AgentProseHighlights = Extension.create<AgentProseHighlightsOptions
           return {
             update(updated, previous) {
               keepFading(updated);
-              // The cursor in a tinted block, put there by someone here, marks it seen.
+              // The cursor in a tinted block, put there by someone here, marks it
+              // seen: not one y-prosemirror put back after a remote change.
               if (!updated.hasFocus() || updated.state.selection.eq(previous.selection)) return;
+              if (!key.getState(updated.state)?.local) return;
               const block = updated.state.selection.$head.parent;
               const id = block.attrs['id'] as string | null | undefined;
               const at = id ? key.getState(updated.state)?.active.get(id) : undefined;
