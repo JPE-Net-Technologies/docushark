@@ -986,6 +986,10 @@ impl DocHandle {
         // stale-sidecar hydrate would miss a settings change written through
         // REST or MCP while the document was closed.
         settings::overlay_settings_from_json(doc_json, &self.doc);
+
+        // ---- agent prose stamps (container: doc_json["agentProse"], DSK-14) ----
+        // Stamps written while the document was closed live only in the JSON.
+        agent_prose::overlay_agent_prose_from_json(doc_json, &self.doc);
     }
 
     /// Page ids for every non-empty root named `<prefix><id>` — the overlay's

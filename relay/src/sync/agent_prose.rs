@@ -249,6 +249,41 @@ pub fn json_agent_prose_to_ydoc(doc_json: &Value, doc: &Doc) {
     }
 }
 
+/// Make the `agentProse` map equal a document body's `agentProse` object, as
+/// ordinary edits: the stale-sidecar overlay (JP-468) and an in-place restore
+/// (DSK-43). Without it, stamps an agent wrote to a closed document were lost
+/// when it reopened, because the seed above never touches a populated map and
+/// the first flush wrote the sidecar's older stamps back over the JSON.
+/// Compare-first per page: a changed or new page is written, a page the body
+/// lacks is removed. A body with no `agentProse` object carries no opinion.
+pub fn overlay_agent_prose_from_json(doc_json: &Value, doc: &Doc) {
+    let Some(stored) = doc_json.get(AGENT_PROSE).and_then(Value::as_object) else {
+        return;
+    };
+    // Grab the handle before opening a txn (`get_or_insert_*` inside one deadlocks).
+    let map = doc.get_or_insert_map(AGENT_PROSE);
+    let live = {
+        let txn = doc.transact();
+        any_to_json(&map.to_json(&txn))
+    };
+    let live = live.as_object().cloned().unwrap_or_default();
+    let changed: Vec<(&String, &Value)> = stored
+        .iter()
+        .filter(|(page_id, stamps)| stamps.is_object() && live.get(*page_id) != Some(*stamps))
+        .collect();
+    let removed: Vec<&String> = live.keys().filter(|page_id| !stored.contains_key(*page_id)).collect();
+    if changed.is_empty() && removed.is_empty() {
+        return;
+    }
+    let mut txn = doc.transact_mut();
+    for (page_id, stamps) in changed {
+        map.insert(&mut txn, page_id.as_str(), json_to_any(stamps));
+    }
+    for page_id in removed {
+        map.remove(&mut txn, page_id.as_str());
+    }
+}
+
 /// Project the live `agentProse` map into `json["agentProse"]`. Never adds
 /// the field to a document that never had stamps.
 pub fn project_agent_prose_into(doc: &Doc, json: &mut Value) {
@@ -422,5 +457,54 @@ mod tests {
         json_agent_prose_to_ydoc(&json!({ "agentProse": { "p1": { "a": 1 } } }), &doc);
         json_agent_prose_to_ydoc(&json!({ "agentProse": { "p1": { "stale": 9 } } }), &doc);
         assert_eq!(Value::Object(page_stamps(&doc, "p1")), json!({ "a": 1 }));
+    }
+
+    #[test]
+    fn the_overlay_takes_newer_stamps_and_drops_pages_the_body_lacks() {
+        let doc = Doc::new();
+        json_agent_prose_to_ydoc(&json!({ "agentProse": { "p1": { "a": 1 }, "p2": { "x": 1 } } }), &doc);
+        overlay_agent_prose_from_json(&json!({ "agentProse": { "p1": { "a": 1, "b": 2 } } }), &doc);
+        let mut out = json!({ "agentProse": {} });
+        project_agent_prose_into(&doc, &mut out);
+        assert_eq!(out["agentProse"], json!({ "p1": { "a": 1, "b": 2 } }));
+    }
+
+    #[test]
+    fn the_overlay_takes_a_body_without_stamps_as_no_opinion_and_rewrites_nothing_equal() {
+        use yrs::ReadTxn;
+        let doc = Doc::new();
+        let body = json!({ "agentProse": { "p1": { "a": 1 } } });
+        json_agent_prose_to_ydoc(&body, &doc);
+        let before = doc.transact().state_vector();
+        overlay_agent_prose_from_json(&json!({ "name": "Doc" }), &doc);
+        overlay_agent_prose_from_json(&body, &doc);
+        assert_eq!(doc.transact().state_vector(), before, "no edit");
+    }
+
+    /// The review's probe (DSK-14): stamps written while the document was
+    /// closed are in its JSON only. Reopening it (a hydrate from the older
+    /// sidecar) keeps them, and the flush doesn't write the older ones back.
+    #[test]
+    fn stamps_written_while_closed_survive_the_reopen() {
+        use crate::server::protocol::{DocId, WorkspaceId};
+        let then = Doc::new();
+        json_agent_prose_to_ydoc(&json!({ "agentProse": { "rt1": { "blk-a": 1 } } }), &then);
+        let sidecar = super::super::DocHandle::from_decoded(then, Some("p1".to_string())).encode_binary(1);
+        let body = json!({
+            "id": "d", "serverVersion": 2, "name": "Doc", "activePageId": "p1", "pageOrder": ["p1"],
+            "pages": { "p1": { "id": "p1", "shapes": {}, "shapeOrder": [] } },
+            "agentProse": { "rt1": { "blk-a": 1, "blk-b": 2 } }
+        });
+        let ws = WorkspaceId::from_configured("ws").expect("workspace");
+        let id = DocId::from_body_id("d".to_string()).expect("doc id");
+        let handle = super::super::DocRegistry::new().ensure(&ws, &id, &body, Some(&sidecar), false);
+        assert_eq!(
+            Value::Object(page_stamps(&handle.doc, "rt1")),
+            json!({ "blk-a": 1, "blk-b": 2 }),
+            "the reopened document holds the stamps written while it was closed"
+        );
+        let mut flushed = body.clone();
+        assert!(handle.flatten_into(&mut flushed));
+        assert_eq!(flushed["agentProse"]["rt1"], json!({ "blk-a": 1, "blk-b": 2 }), "and the flush keeps them");
     }
 }
