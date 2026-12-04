@@ -162,10 +162,18 @@ interface SheetEnd {
 export function fitPages(root: HTMLElement, overlay: HTMLElement, geometry: PaperGeometry): void {
   const column = root.parentElement;
   if (!column) return;
-  const origin = column.getBoundingClientRect().top;
+  const box = column.getBoundingClientRect();
+  const origin = box.top;
+  // Boxes are measured in screen pixels, while the room and the overlay are
+  // set in the column's own. They differ when the sheets are zoomed to fit a
+  // narrow screen (DSK-303), by the zoom. The column's own width is its CSS
+  // width: offsetWidth rounds to whole pixels, which an A4 sheet isn't, and
+  // the error would add up page by page.
+  const own = parseFloat(getComputedStyle(column).width);
+  const scale = box.width > 0 && own > 0 ? box.width / own : 1;
   const style = getComputedStyle(root);
   // Where page 1's content starts, then each next page's, as laid out now.
-  let start = root.getBoundingClientRect().top - origin + (parseFloat(style.paddingTop) || 0);
+  let start = (root.getBoundingClientRect().top - origin) / scale + (parseFloat(style.paddingTop) || 0);
   // How far what follows moves once the new room is set.
   let shift = 0;
   const ends: SheetEnd[] = [];
@@ -177,7 +185,7 @@ export function fitPages(root: HTMLElement, overlay: HTMLElement, geometry: Pape
     if (index === undefined) continue;
     const variable = `--paper-space-${index}`;
     const current = parseFloat(column.style.getPropertyValue(variable)) || 0;
-    const top = end.getBoundingClientRect().top - origin;
+    const top = (end.getBoundingClientRect().top - origin) / scale;
     const used = top - start;
     const room = Math.max(0, geometry.content - used);
     if (Math.abs(room - current) > 0.01) writes.push([variable, room]);
@@ -192,6 +200,116 @@ export function fitPages(root: HTMLElement, overlay: HTMLElement, geometry: Pape
 
   for (const [variable, room] of writes) column.style.setProperty(variable, `${room}px`);
   drawSheetEnds(overlay, ends, geometry);
+}
+
+/** The smallest the sheets are zoomed to on a narrow screen. */
+export const PAPER_MIN_ZOOM = 0.5;
+
+/** The page's width in CSS px. */
+export function paperWidthPx(options: PDFExportOptions): number {
+  return getPageDimensions(options.pageSize, options.orientation).width * PX_PER_MM;
+}
+
+/**
+ * The zoom to set on the sheets so a page fits `available` px across, or
+ * null to keep `current` (DSK-303). The sheets are scaled rather than
+ * narrowed, so lines still wrap where the PDF's do. Where the page fits the
+ * zoom is 1, so a desktop never changes; it never goes below PAPER_MIN_ZOOM.
+ * Only a tiny growth is let pass (it would just jitter during a resize): a
+ * shrink always applies, so the sheets never stay wider than the room, and a
+ * page that fits always gets back to full size.
+ */
+export function nextPaperZoom(available: number, pageWidth: number, current: number): number | null {
+  const zoom = available > 0 && pageWidth > 0 && available < pageWidth ? Math.max(PAPER_MIN_ZOOM, available / pageWidth) : 1;
+  if (zoom === current) return null;
+  if (zoom === 1 || zoom < current) return zoom;
+  return zoom - current < 0.005 ? null : zoom;
+}
+
+/**
+ * Whether this engine reports a zoomed element's boxes in screen pixels, as
+ * current engines do. WebKit before Safari 26.4 reported them unzoomed, which
+ * would put the caret, menus and taps off by the zoom: there the sheets
+ * aren't zoomed (they scroll sideways instead). An engine with no layout to
+ * measure (tests) counts as zooming.
+ */
+export function zoomScalesBoxes(): boolean {
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:absolute;top:-9999px;width:100px;height:10px;zoom:0.5;visibility:hidden';
+  document.body.append(probe);
+  const width = probe.getBoundingClientRect().width;
+  probe.remove();
+  return width === 0 || Math.abs(width - 50) < 1;
+}
+
+/**
+ * The room across `scroller` for the sheets: its box less borders, padding
+ * and a classic vertical scrollbar's width (0 where scrollbars overlay the
+ * content, as on a tablet). Counting the scrollbar whether or not it shows
+ * keeps the zoom from flipping as the sheets' height brings it and takes it
+ * away.
+ */
+export function roomAcross(scroller: HTMLElement, scrollbar: number): number {
+  const style = getComputedStyle(scroller);
+  const sides = (a: string, b: string) => (parseFloat(a) || 0) + (parseFloat(b) || 0);
+  return (
+    scroller.offsetWidth -
+    sides(style.borderLeftWidth, style.borderRightWidth) -
+    sides(style.paddingLeft, style.paddingRight) -
+    scrollbar
+  );
+}
+
+/** The width a classic vertical scrollbar takes here: 0 where scrollbars overlay the content. */
+export function classicScrollbarWidth(): number {
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:absolute;top:-9999px;width:100px;height:100px;overflow:scroll;visibility:hidden';
+  document.body.append(probe);
+  const width = Math.max(0, probe.offsetWidth - probe.clientWidth);
+  probe.remove();
+  return width;
+}
+
+/**
+ * Keep the sheets in `column` zoomed to fit the room across `scroller` as it
+ * resizes (`--paper-zoom`, which paper-mode.css applies as `zoom`), calling
+ * `onChange` after each change (the pages are fitted again). Returns the
+ * cleanup, which takes the zoom off.
+ */
+export function watchPaperZoom(column: HTMLElement, scroller: HTMLElement, pageWidth: number, onChange: () => void): () => void {
+  if (!zoomScalesBoxes()) return () => {};
+  const scrollbar = classicScrollbarWidth();
+  let zoom = 1;
+  const fit = () => {
+    const next = nextPaperZoom(roomAcross(scroller, scrollbar), pageWidth, zoom);
+    if (next === null) return;
+    const applied = Math.round(next * 1000) / 1000;
+    // Keep the reading position: the sheets rescale around the column's top,
+    // so whatever is scrolled past moves by the same factor, in whole pixels
+    // (WebKit truncates a fraction, and the place would creep up). A reader at
+    // the end stays at the end.
+    const top = column.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    const into = scroller.scrollTop - top;
+    const bottom = scroller.scrollHeight - scroller.clientHeight;
+    // A reader still at the top isn't at the end, even of a page that barely scrolls.
+    const atEnd = bottom > 0 && scroller.scrollTop > 0 && scroller.scrollTop >= bottom - 1;
+    const previous = zoom === 1 ? 1 : Math.round(zoom * 1000) / 1000;
+    zoom = next;
+    if (zoom === 1) column.style.removeProperty('--paper-zoom');
+    else column.style.setProperty('--paper-zoom', String(applied));
+    if (atEnd) scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    else if (into > 0) scroller.scrollTop = Math.round(top + (into * (zoom === 1 ? 1 : applied)) / previous);
+    onChange();
+  };
+  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+  // The border box: a horizontal scrollbar the old zoom brings, and this fit
+  // takes away, doesn't change it, so the observer doesn't loop.
+  observer?.observe(scroller, { box: 'border-box' });
+  fit();
+  return () => {
+    observer?.disconnect();
+    column.style.removeProperty('--paper-zoom');
+  };
 }
 
 /** The gaps and footers, reusing the overlay's elements. */

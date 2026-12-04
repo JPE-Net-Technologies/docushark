@@ -55,6 +55,10 @@
   position: relative;
   flex: none;
   width: var(--paper-width);
+  /* Below a page's width (a tablet in Split View), the sheets are scaled to
+     fit rather than narrowed, so lines still wrap where the PDF's do
+     (DSK-303, watchPaperZoom). */
+  zoom: var(--paper-zoom, 1);
   min-height: 0;
   margin: 0 auto;
   background: var(--paper-sheet);

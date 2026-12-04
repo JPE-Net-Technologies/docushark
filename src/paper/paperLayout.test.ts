@@ -2,7 +2,7 @@
  * Paper Mode's layout helpers (DSK-48): the options, which breaks fall in the
  * page being edited, their footers, and fitting the sheets on screen.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { sharedProseExtensions } from '../ui/TiptapEditor';
@@ -20,6 +20,12 @@ import {
   printedPageNumber,
   prosePageSpan,
   type PaperGeometry,
+  nextPaperZoom,
+  paperWidthPx,
+  PAPER_MIN_ZOOM,
+  roomAcross,
+  watchPaperZoom,
+  zoomScalesBoxes,
 } from './paperLayout';
 
 const base: PDFExportOptions = { ...DEFAULT_PDF_OPTIONS, showPageNumbers: true, pageNumberFormat: 'x-of-y' };
@@ -236,5 +242,258 @@ describe('fitPages', () => {
     fitPages(root, overlay, geometry);
     expect(set).not.toHaveBeenCalled();
     expect(overlay.children[2]?.getAttribute('style')).toContain('1184px');
+  });
+});
+
+describe('fitPages on a zoomed column (DSK-303)', () => {
+  const geometry: PaperGeometry = { content: 500, foot: 50, band: 24, head: 40, marginBottom: 40 };
+
+  /** The first test's column, `width` CSS px wide, with every box measured on screen at `zoom`. */
+  const build = (zoom: number, width = 816) => {
+    const column = document.createElement('div');
+    const root = document.createElement('div');
+    root.style.paddingTop = '40px';
+    const overlay = document.createElement('div');
+    column.append(root, overlay);
+    const room = (index: string) => parseFloat(column.style.getPropertyValue(`--paper-space-${index}`)) || 0;
+    const end = (className: string, index: string, foot: string) => {
+      const element = document.createElement('span');
+      element.className = className;
+      element.dataset['paperIndex'] = index;
+      element.dataset['paperFoot'] = foot;
+      return element;
+    };
+    const widget = end('paper-gap', '0', 'Page 1 of 2');
+    const last = end('paper-gap paper-gap-last', 'last', 'Page 2 of 2');
+    root.append(widget, last);
+    const box = (element: HTMLElement, top: () => number, width = 0) => {
+      element.getBoundingClientRect = () => ({ top: top() * zoom + 100, bottom: 0, left: 0, right: 0, width: width * zoom, height: 0, x: 0, y: 0, toJSON: () => ({}) });
+      element.getClientRects = () => [element.getBoundingClientRect()] as unknown as DOMRectList;
+    };
+    // offsetWidth rounds to whole pixels; the column's CSS width doesn't.
+    column.style.width = `${width}px`;
+    Object.defineProperty(column, 'offsetWidth', { value: Math.round(width) });
+    box(column, () => 0, width);
+    box(root, () => 0);
+    box(widget, () => 500);
+    box(last, () => 900 + room('0'));
+    return { column, root, overlay };
+  };
+
+  it('sets the same room and draws the same gaps as unzoomed: the column scales them', () => {
+    const plain = build(1);
+    fitPages(plain.root, plain.overlay, geometry);
+    const zoomed = build(0.8);
+    fitPages(zoomed.root, zoomed.overlay, geometry);
+    expect(zoomed.column.style.getPropertyValue('--paper-space-0')).toBe('40px');
+    expect(zoomed.column.style.getPropertyValue('--paper-space-0')).toBe(plain.column.style.getPropertyValue('--paper-space-0'));
+    expect(zoomed.column.style.getPropertyValue('--paper-space-last')).toBe(plain.column.style.getPropertyValue('--paper-space-last'));
+    const tops = (overlay: HTMLElement) => [...overlay.children].map((child) => (child as HTMLElement).style.top);
+    expect(tops(zoomed.overlay)).toEqual(tops(plain.overlay));
+  });
+
+  it("measures an A4 sheet by its CSS width, not offsetWidth's whole pixels, zoomed or not", () => {
+    const a4 = 793.7007874015749; // 210 mm
+    for (const zoom of [1, 0.8]) {
+      const plain = build(1);
+      fitPages(plain.root, plain.overlay, geometry);
+      const sheet = build(zoom, a4);
+      fitPages(sheet.root, sheet.overlay, geometry);
+      expect(sheet.column.style.getPropertyValue('--paper-space-0')).toBe(plain.column.style.getPropertyValue('--paper-space-0'));
+      expect(sheet.column.style.getPropertyValue('--paper-space-last')).toBe(plain.column.style.getPropertyValue('--paper-space-last'));
+    }
+  });
+});
+
+describe('zooming the sheets to fit (DSK-303)', () => {
+  const letter = 816;
+
+  it('gives the page in CSS px', () => {
+    expect(paperWidthPx({ ...DEFAULT_PDF_OPTIONS, pageSize: 'letter', orientation: 'portrait' })).toBeCloseTo(letter, 0);
+  });
+
+  it('never zooms where the page fits, so a desktop never changes', () => {
+    expect(nextPaperZoom(1200, letter, 1)).toBeNull();
+    expect(nextPaperZoom(letter, letter, 1)).toBeNull();
+  });
+
+  it('shrinks the sheets to the room there is, and grows them back', () => {
+    expect(nextPaperZoom(652, letter, 1)).toBeCloseTo(0.799, 3);
+    expect(nextPaperZoom(1200, letter, 0.799)).toBe(1);
+    expect(nextPaperZoom(700, letter, 0.799)).toBeCloseTo(0.858, 3);
+  });
+
+  it('never shrinks them below the floor', () => {
+    expect(nextPaperZoom(100, letter, 1)).toBe(PAPER_MIN_ZOOM);
+  });
+
+  it('ignores only a tiny growth: a shrink always applies, and a page that fits snaps to full size', () => {
+    expect(nextPaperZoom(653, letter, 0.8)).toBeNull();
+    expect(nextPaperZoom(651, letter, 0.8)).toBeCloseTo(651 / letter, 4);
+    expect(nextPaperZoom(1200, letter, 0.997)).toBe(1);
+    expect(nextPaperZoom(816, letter, 0.999)).toBe(1);
+  });
+
+  it('measures the room across the desk whether or not a scrollbar shows', () => {
+    const scroller = document.createElement('div');
+    scroller.style.padding = '0 24px';
+    scroller.style.borderLeft = '1px solid';
+    scroller.style.borderRight = '1px solid';
+    Object.defineProperty(scroller, 'offsetWidth', { value: 700 });
+    Object.defineProperty(scroller, 'clientWidth', { value: 683, configurable: true });
+    document.body.append(scroller);
+    expect(roomAcross(scroller, 15)).toBe(700 - 2 - 48 - 15);
+    Object.defineProperty(scroller, 'clientWidth', { value: 698 });
+    expect(roomAcross(scroller, 15)).toBe(700 - 2 - 48 - 15);
+    expect(roomAcross(scroller, 0)).toBe(650);
+    scroller.remove();
+  });
+});
+
+describe('watchPaperZoom (DSK-303)', () => {
+  let resized: (() => void) | null = null;
+  let observed: Element | null = null;
+  let observedBox: string | undefined;
+  beforeEach(() => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resized = callback;
+        }
+        observe(target: Element, options?: { box?: string }) {
+          observed = target;
+          observedBox = options?.box;
+        }
+        disconnect() {
+          resized = null;
+        }
+      }
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const setup = (width: number) => {
+    const scroller = document.createElement('div');
+    const column = document.createElement('div');
+    scroller.append(column);
+    let current = width;
+    Object.defineProperty(scroller, 'offsetWidth', { get: () => current });
+    const onChange = vi.fn();
+    return { scroller, column, onChange, resize: (next: number) => { current = next; resized?.(); } };
+  };
+
+  it('zooms the sheets on a narrow screen, follows a resize, and fits the pages again each time', () => {
+    const { scroller, column, onChange, resize } = setup(652);
+    const stop = watchPaperZoom(column, scroller, 816, onChange);
+    expect(observed).toBe(scroller);
+    // The border box: an overflow scrollbar the zoom then removes doesn't re-trigger it.
+    expect(observedBox).toBe('border-box');
+    expect(column.style.getPropertyValue('--paper-zoom')).toBe('0.799');
+    resize(1200);
+    expect(column.style.getPropertyValue('--paper-zoom')).toBe('');
+    expect(onChange).toHaveBeenCalledTimes(2);
+    resize(1300);
+    expect(onChange).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
+  it("doesn't zoom where the engine reports a zoomed element's boxes unscaled (WebKit before Safari 26.4)", () => {
+    const real = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      return { top: 0, bottom: 0, left: 0, right: 0, width: 100, height: 10, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    };
+    try {
+      expect(zoomScalesBoxes()).toBe(false);
+      const { scroller, column, onChange } = setup(652);
+      const stop = watchPaperZoom(column, scroller, 816, onChange);
+      expect(column.style.getPropertyValue('--paper-zoom')).toBe('');
+      expect(onChange).not.toHaveBeenCalled();
+      stop();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = real;
+    }
+    expect(zoomScalesBoxes()).toBe(true);
+  });
+
+  it('keeps the reading position: what was scrolled past rescales with the sheets', () => {
+    const { scroller, column, onChange, resize } = setup(1200);
+    let scrolled = 0;
+    Object.defineProperty(scroller, 'scrollTop', { get: () => scrolled, set: (v: number) => (scrolled = v) });
+    const rect = (top: number) => ({ top, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    scroller.getBoundingClientRect = () => rect(0);
+    column.getBoundingClientRect = () => rect(24 - scrolled); // the column starts 24 px into the scroller
+    const stop = watchPaperZoom(column, scroller, 816, onChange);
+    scrolled = 24 + 1000; // 1,000 px into the sheets at full size
+    resize(652); // zoom 0.799
+    expect(scrolled).toBeCloseTo(24 + 1000 * 0.799, 0);
+    resize(1200); // back to full size
+    expect(scrolled).toBeCloseTo(24 + 1000, 0);
+    scrolled = 10; // above the sheets: left alone
+    resize(652);
+    expect(scrolled).toBe(10);
+    stop();
+  });
+
+  it('sets whole pixels (WebKit truncates a fraction, and the place would creep up)', () => {
+    const { scroller, column, onChange, resize } = setup(1200);
+    let scrolled = 0;
+    Object.defineProperty(scroller, 'scrollTop', { get: () => scrolled, set: (v: number) => (scrolled = v) });
+    const rect = (top: number) => ({ top, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    scroller.getBoundingClientRect = () => rect(0);
+    column.getBoundingClientRect = () => rect(24 - scrolled);
+    const stop = watchPaperZoom(column, scroller, 816, onChange);
+    scrolled = 24 + 1001;
+    resize(652);
+    expect(Number.isInteger(scrolled)).toBe(true);
+    expect(scrolled).toBe(Math.round(24 + 1001 * 0.799));
+    stop();
+  });
+
+  it('leaves a reader at the top of a short document at the top', () => {
+    const { scroller, column, onChange, resize } = setup(652);
+    let scrolled = 0;
+    let height = 901; // a range of 1 px: not really scrollable
+    Object.defineProperty(scroller, 'scrollTop', { get: () => scrolled, set: (v: number) => (scrolled = Math.max(0, Math.min(v, height - 900))) });
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => height });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => 900 });
+    const rect = (top: number) => ({ top, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    scroller.getBoundingClientRect = () => rect(0);
+    column.getBoundingClientRect = () => rect(24 - scrolled);
+    const stop = watchPaperZoom(column, scroller, 816, onChange);
+    height = 1100; // widening makes it scrollable
+    resize(1200);
+    expect(scrolled).toBe(0);
+    stop();
+  });
+
+  it('keeps a reader at the end at the end', () => {
+    const { scroller, column, onChange, resize } = setup(652);
+    let scrolled = 0;
+    const zoomNow = () => parseFloat(column.style.getPropertyValue('--paper-zoom')) || 1;
+    Object.defineProperty(scroller, 'scrollTop', { get: () => scrolled, set: (v: number) => (scrolled = Math.min(v, scroller.scrollHeight - 900)) });
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => Math.round(24 + 5000 * zoomNow()) });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => 900 });
+    const rect = (top: number) => ({ top, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    scroller.getBoundingClientRect = () => rect(0);
+    column.getBoundingClientRect = () => rect(24 - scrolled);
+    const stop = watchPaperZoom(column, scroller, 816, onChange); // zoom 0.799
+    scrolled = scroller.scrollHeight - 900; // at the end
+    resize(1200); // back to full size: the sheets grow
+    expect(scrolled).toBe(scroller.scrollHeight - 900);
+    stop();
+  });
+
+  it('leaves a wide screen alone, and its cleanup takes the zoom off', () => {
+    const wide = setup(1200);
+    const stopWide = watchPaperZoom(wide.column, wide.scroller, 816, wide.onChange);
+    expect(wide.column.style.getPropertyValue('--paper-zoom')).toBe('');
+    expect(wide.onChange).not.toHaveBeenCalled();
+    stopWide();
+    const narrow = setup(652);
+    const stop = watchPaperZoom(narrow.column, narrow.scroller, 816, narrow.onChange);
+    stop();
+    expect(narrow.column.style.getPropertyValue('--paper-zoom')).toBe('');
+    expect(resized).toBeNull();
   });
 });
