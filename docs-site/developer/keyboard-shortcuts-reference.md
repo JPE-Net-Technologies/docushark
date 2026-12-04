@@ -15,6 +15,7 @@ The complete list. For the shortcuts most people actually use day to day — and
 | Rectangle | `R` |
 | Ellipse | `O` |
 | Line | `L` |
+| Pen | `P` |
 | Connector | `C` |
 | Text | `T` |
 | Hand (pan) | `H` |

@@ -246,6 +246,7 @@ toolManager.register(new StampTool());
 | Rectangle | `RectangleTool` | `R` | Draw rectangles |
 | Ellipse | `EllipseTool` | `O` | Draw ellipses |
 | Line | `LineTool` | `L` | Draw straight lines |
+| Pen | `PenTool` | `P` | Draw freehand strokes |
 | Text | `TextTool` | `T` | Place text blocks |
 | Connector | `ConnectorTool` | `C` | Draw connectors between shapes |
 | Library Shape | `LibraryShapeTool` | — | Place shapes from shape libraries |

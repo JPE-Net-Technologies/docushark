@@ -11,6 +11,7 @@ import { SelectTool } from './tools/SelectTool';
 import { RectangleTool } from './tools/RectangleTool';
 import { EllipseTool } from './tools/EllipseTool';
 import { LineTool } from './tools/LineTool';
+import { PenTool } from './tools/PenTool';
 import { TextTool } from './tools/TextTool';
 import { ConnectorTool } from './tools/ConnectorTool';
 import { LibraryShapeTool } from './tools/LibraryShapeTool';
@@ -542,6 +543,7 @@ export class Engine {
     this.toolManager.register(new RectangleTool());
     this.toolManager.register(new EllipseTool());
     this.toolManager.register(new LineTool());
+    this.toolManager.register(new PenTool());
     this.toolManager.register(new TextTool());
     this.toolManager.register(new ConnectorTool());
 
