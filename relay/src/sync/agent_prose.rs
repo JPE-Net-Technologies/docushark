@@ -107,8 +107,28 @@ fn longest_increasing(seq: &[usize]) -> HashSet<usize> {
     keep
 }
 
-/// What changed between a page's HTML before a write and after it.
+/// The ids of the id-bearing leaves in `html`: for a move, the ones it moved.
+pub fn leaf_ids(html: &str) -> HashSet<String> {
+    leaves(html).into_iter().filter_map(|(id, _)| id).collect()
+}
+
+/// What changed between a page's HTML before a write and after it. A block
+/// that kept its id and content but changed places is taken as moved when it
+/// falls outside the longest run still in order: a guess, for writes that
+/// can't say what they moved.
 pub fn changes(before_html: &str, after_html: &str) -> ProseChanges {
+    changes_with(before_html, after_html, None)
+}
+
+/// [`changes`] for a write that knows which blocks it moved (`move_block`,
+/// `restructure_outline`): exactly those count as moved. The guess can't tell
+/// which of two swapped neighbours moved, nor a big section moved below a
+/// small one from the small one moved above it.
+pub fn changes_moving(before_html: &str, after_html: &str, moved: &HashSet<String>) -> ProseChanges {
+    changes_with(before_html, after_html, Some(moved))
+}
+
+fn changes_with(before_html: &str, after_html: &str, moved: Option<&HashSet<String>>) -> ProseChanges {
     let before = leaves(before_html);
     let after = leaves(after_html);
     let after_ids: HashSet<&str> = after.iter().filter_map(|(id, _)| id.as_deref()).collect();
@@ -148,13 +168,24 @@ pub fn changes(before_html: &str, after_html: &str) -> ProseChanges {
             },
         }
     }
-    // Moved: the kept blocks out of their old order. The longest run still in
-    // order stayed put; the rest were moved.
-    let order: Vec<usize> = kept.iter().map(|&(position, _)| position).collect();
-    let stayed = longest_increasing(&order);
-    for (i, &(_, id)) in kept.iter().enumerate() {
-        if !stayed.contains(&i) {
-            out.stamped.push(id.to_string());
+    // Moved: what the write says it moved, or else the kept blocks out of
+    // their old order, taking the longest run still in order as staying put.
+    match moved {
+        Some(moved) => {
+            for &(_, id) in &kept {
+                if moved.contains(id) {
+                    out.stamped.push(id.to_string());
+                }
+            }
+        }
+        None => {
+            let order: Vec<usize> = kept.iter().map(|&(position, _)| position).collect();
+            let stayed = longest_increasing(&order);
+            for (i, &(_, id)) in kept.iter().enumerate() {
+                if !stayed.contains(&i) {
+                    out.stamped.push(id.to_string());
+                }
+            }
         }
     }
     let mut removed: HashSet<&str> = HashSet::new();
@@ -506,5 +537,19 @@ mod tests {
         let mut flushed = body.clone();
         assert!(handle.flatten_into(&mut flushed));
         assert_eq!(flushed["agentProse"]["rt1"], json!({ "blk-a": 1, "blk-b": 2 }), "and the flush keeps them");
+    }
+
+    #[test]
+    fn a_write_that_names_what_it_moved_stamps_exactly_that() {
+        let before = r#"<p id="a">A</p><p id="b">B</p><p id="c">C</p>"#;
+        let after = r#"<p id="b">B</p><p id="a">A</p><p id="c">C</p>"#;
+        // Either neighbour could have moved: the write says A did.
+        let moved: HashSet<String> = ["a".to_string()].into_iter().collect();
+        assert_eq!(stamped(&changes_moving(before, after, &moved)), ["a"]);
+        // A write that moved nothing stamps nothing for the order.
+        assert!(changes_moving(before, after, &HashSet::new()).stamped.is_empty());
+        // And `leaf_ids` reads what a moved fragment held.
+        assert_eq!(leaf_ids(r#"<ul><li><p id="x">X</p></li><li><p id="y">Y</p></li></ul>"#),
+            ["x".to_string(), "y".to_string()].into_iter().collect::<HashSet<_>>());
     }
 }

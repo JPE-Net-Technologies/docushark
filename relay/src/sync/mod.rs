@@ -44,7 +44,7 @@ mod restore_contract_tests;
 /// (the MCP cold path for a non-resident document). See [`prose_block`].
 pub use prose_block::replace_block_in_html;
 pub use prose_block::{
-    delete_block_in_html, insert_block_in_html, insert_block_in_html_with_ids, move_block_in_html,
+    delete_block_in_html, insert_block_in_html, insert_block_in_html_with_ids, move_block_in_html, moved_unit_html,
     replace_block_in_html_with_ids, InsertSide, TargetSpec,
 };
 pub use prose_ids::{collect_block_ids, collect_citations, fill_block_ids};

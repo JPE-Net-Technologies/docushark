@@ -3618,7 +3618,7 @@ fn set_prose(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         )?);
     }
 
-    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before);
+    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before, None);
 
     let mut result = json!({"pageId": parsed.page_id, "ok": true});
     if let Some(revision) = revision {
@@ -3684,7 +3684,7 @@ fn insert_block(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
     let target = target_spec(&parsed.id, &parsed.anchor, "anchor")?;
     let before = current_prose_html(ctx, &parsed.doc_id, &parsed.page_id);
     let ids = write_insert_block_live_or_json(ctx, &parsed.doc_id, &parsed.page_id, target, side, &html)?;
-    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before);
+    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before, None);
     // DSK-67: name each fix's block by the id the insert gave it.
     crate::sync::name_fix_blocks(&mut fixes, &html, &ids);
 
@@ -3721,7 +3721,7 @@ fn delete_block(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
     let target = target_spec(&parsed.id, &parsed.anchor, "anchor")?;
     let before = current_prose_html(ctx, &parsed.doc_id, &parsed.page_id);
     write_delete_block_live_or_json(ctx, &parsed.doc_id, &parsed.page_id, target)?;
-    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before);
+    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before, None);
     Ok(ToolOutcome {
         result: json!({"pageId": parsed.page_id, "ok": true}),
         changed_doc_id: Some(parsed.doc_id),
@@ -3763,8 +3763,13 @@ fn move_block(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let source = target_spec(&parsed.id, &parsed.anchor, "anchor")?;
     let dest = target_spec(&parsed.target_id, &parsed.target_anchor, "targetAnchor")?;
     let before = current_prose_html(ctx, &parsed.doc_id, &parsed.page_id);
+    // What the move lifts, resolved as the move resolves it: the stamp marks
+    // exactly that (DSK-14), where a guess could pick a swapped neighbour.
+    let moved = crate::sync::moved_unit_html(&before, source)
+        .map(|html| crate::sync::agent_prose::leaf_ids(&html))
+        .ok();
     write_move_block_live_or_json(ctx, &parsed.doc_id, &parsed.page_id, source, dest, side)?;
-    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before);
+    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before, moved.as_ref());
     Ok(ToolOutcome {
         result: json!({"pageId": parsed.page_id, "ok": true}),
         changed_doc_id: Some(parsed.doc_id),
@@ -4283,7 +4288,7 @@ fn insert_section(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String
             Ok((new_html, (summary, pos)))
         },
     )?;
-    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before);
+    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before, None);
 
     let section = summary[pos].clone();
     let mut result = json!({
@@ -4340,6 +4345,8 @@ fn restructure_outline(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, S
     let mut fixes = Vec::new();
     // The page as the edit read it, for the stamp (DSK-14).
     let mut before = String::new();
+    // The section a move moved, for the stamp: a promote or demote moves nothing.
+    let mut moved_html = String::new();
     let (revision, (summary, affected)) = modify_prose_page(
         ctx,
         &parsed.doc_id,
@@ -4347,6 +4354,7 @@ fn restructure_outline(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, S
         parsed.expected_revision.as_deref(),
         |current| {
             before = current.to_string();
+            moved_html.clear();
             fixes.clear();
             let mut outline = Outline::parse(current);
             let index =
@@ -4380,6 +4388,7 @@ fn restructure_outline(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, S
                             .min(outline.sections.len() - 1)
                     };
                     let section = outline.sections.remove(index);
+                    moved_html = section.to_html();
                     outline.sections.insert(to, section);
                     to
                 }
@@ -4391,7 +4400,8 @@ fn restructure_outline(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, S
             Ok((new_html, (summary, affected)))
         },
     )?;
-    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before);
+    let moved = crate::sync::agent_prose::leaf_ids(&moved_html);
+    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before, Some(&moved));
 
     let section = summary[affected].clone();
     let mut result = json!({
@@ -4603,7 +4613,7 @@ fn edit_table(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
             Ok((new_html, (grid, outcome.fixes)))
         },
     )?;
-    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before);
+    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before, None);
 
     let mut result = json!({
         "pageId": parsed.page_id,
@@ -5152,9 +5162,19 @@ const STAMP_UNCHANGED: &str = "agent prose stamps unchanged";
 /// it is now, for the editor to highlight until they're seen. Best effort:
 /// the write has landed, so a failed stamp is logged, never returned. An
 /// edit someone makes between the write and this read is stamped with it.
-fn stamp_agent_prose(ctx: &ToolContext, doc_id: &DocId, page_id: &str, before: &str) {
+fn stamp_agent_prose(
+    ctx: &ToolContext,
+    doc_id: &DocId,
+    page_id: &str,
+    before: &str,
+    moved: Option<&std::collections::HashSet<String>>,
+) {
     let after = current_prose_html(ctx, doc_id, page_id);
-    let changes = crate::sync::agent_prose::changes(before, &after);
+    // A write that knows what it moved says so; the others leave it to a guess.
+    let changes = match moved {
+        Some(moved) => crate::sync::agent_prose::changes_moving(before, &after, moved),
+        None => crate::sync::agent_prose::changes(before, &after),
+    };
     if changes.is_empty() {
         return;
     }
@@ -12611,13 +12631,18 @@ mod tests {
 
         /// Run `check` on a page holding PAGE, cold, then live.
         fn each_mode(check: impl Fn(&Fixture, &str, Option<&DocHandle>)) {
+            each_mode_with(PAGE, check)
+        }
+
+        /// Run `check` on a page holding `content`, cold, then live.
+        fn each_mode_with(content: &str, check: impl Fn(&Fixture, &str, Option<&DocHandle>)) {
             for live in [false, true] {
                 let dir = TempDir::new().unwrap();
                 let f = seed(&dir.path().to_path_buf());
                 let added = dispatch(
                     &f.ctx(true),
                     "docushark_add_prose_page",
-                    &json!({"docId": "doc1", "content": PAGE, "format": "html"}),
+                    &json!({"docId": "doc1", "content": content, "format": "html"}),
                 )
                 .unwrap();
                 let page = added.result["id"].as_str().unwrap().to_string();
@@ -12675,6 +12700,34 @@ mod tests {
                 run(f, "docushark_move_block", json!({"docId": "doc1", "pageId": page,
                     "id": "blk-aaaaaaaaaa", "targetId": "blk-cccccccccc", "side": "after"}));
                 assert_eq!(stamps(f, page, live), ["blk-aaaaaaaaaa"]);
+            });
+        }
+
+        /// [A, B, C] to [B, A, C]: either neighbour could have moved, and the
+        /// longest-run guess picked B. The move says A did.
+        #[test]
+        fn moving_a_block_past_its_neighbour_stamps_the_block_that_moved() {
+            each_mode(|f, page, live| {
+                run(f, "docushark_move_block", json!({"docId": "doc1", "pageId": page,
+                    "id": "blk-aaaaaaaaaa", "targetId": "blk-bbbbbbbbbb", "side": "after"}));
+                assert_eq!(stamps(f, page, live), ["blk-aaaaaaaaaa"]);
+            });
+        }
+
+        /// A big section moved below a small one: the guess took the small one,
+        /// the shorter run, as having moved.
+        #[test]
+        fn moving_a_big_section_below_a_small_one_stamps_the_big_one() {
+            const SECTIONS: &str = "<h2 id=\"blk-hhhhhhhhhh\">Big</h2>\
+                <p id=\"blk-oooooooooo\">one</p><p id=\"blk-tttttttttt\">two</p><p id=\"blk-rrrrrrrrrr\">three</p>\
+                <h2 id=\"blk-ssssssssss\">Small</h2><p id=\"blk-ffffffffff\">four</p>";
+            each_mode_with(SECTIONS, |f, page, live| {
+                run(f, "docushark_restructure_outline", json!({"docId": "doc1", "pageId": page,
+                    "op": "move", "id": "blk-hhhhhhhhhh", "toId": "blk-ssssssssss"}));
+                assert_eq!(
+                    stamps(f, page, live),
+                    ["blk-hhhhhhhhhh", "blk-oooooooooo", "blk-rrrrrrrrrr", "blk-tttttttttt"]
+                );
             });
         }
 
