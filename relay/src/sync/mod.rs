@@ -992,6 +992,13 @@ impl DocHandle {
         agent_prose::overlay_agent_prose_from_json(doc_json, &self.doc);
     }
 
+    /// DSK-14: drop every agent prose stamp. A restore of a version that has
+    /// none calls it: stamps describe the content they were written against,
+    /// and the restore replaced that content.
+    pub(crate) fn clear_agent_prose(&self) {
+        agent_prose::clear_agent_prose(&self.doc);
+    }
+
     /// Page ids for every non-empty root named `<prefix><id>` — the overlay's
     /// orphan scan (surfaces the JSON no longer knows). Non-mutating.
     fn named_page_roots(&self, prefix: &str) -> Vec<String> {

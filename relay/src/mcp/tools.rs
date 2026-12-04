@@ -3593,7 +3593,7 @@ fn set_prose(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         // (connected editors see it immediately), else JSON. Ids are filled
         // unless this write would become the deterministic first seed (JP-338;
         // see fill_ids_for_page_write).
-        let written = fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &html);
+        let written = fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &html, &before);
         // DSK-67: each fix names its block's id in the HTML written.
         fixes = crate::sync::validate_prose_write(&html, &written);
         let html = written;
@@ -4282,7 +4282,7 @@ fn insert_section(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String
                 },
             );
             let new_html =
-                fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &outline.to_html());
+                fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &outline.to_html(), current);
             // Summarise AFTER the fill, so the new heading's id reaches the caller.
             let summary = outline_summary(&Outline::parse(&new_html));
             Ok((new_html, (summary, pos)))
@@ -4394,7 +4394,7 @@ fn restructure_outline(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, S
                 }
             };
             let new_html =
-                fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &outline.to_html());
+                fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &outline.to_html(), current);
             // Summarise AFTER the fill, so back-filled heading ids reach the caller.
             let summary = outline_summary(&Outline::parse(&new_html));
             Ok((new_html, (summary, affected)))
@@ -4603,7 +4603,7 @@ fn edit_table(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
             let outcome =
                 crate::sync::edit_table_in_html_lazy(current, &sel, || parse_table_op(&parsed))?;
             let new_html =
-                fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &outcome.html);
+                fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &outcome.html, current);
             // Re-grid AFTER the fill so back-filled cell ids reach the caller (the
             // restructure_outline convention); the index is stable across the fill.
             let grid = crate::sync::table_grid_in_html(
@@ -5300,7 +5300,7 @@ fn mint_block_id() -> String {
 /// emptiness race (fragment cleared between the probe and `replace_prose`'s
 /// own check) degrades to the pre-existing crash-window class — a seed of
 /// different *content* — never to same-content divergence.
-fn fill_ids_for_page_write(ctx: &ToolContext, doc_id: &DocId, page_id: &str, html: &str) -> String {
+fn fill_ids_for_page_write(ctx: &ToolContext, doc_id: &DocId, page_id: &str, html: &str, previous: &str) -> String {
     if let Some(handle) = resident_handle(ctx, doc_id) {
         if handle.prose_html(page_id).is_none() {
             return html.to_string();
@@ -5308,9 +5308,9 @@ fn fill_ids_for_page_write(ctx: &ToolContext, doc_id: &DocId, page_id: &str, htm
     }
     // A block the rewrite leaves unchanged keeps its id (DSK-14): its links
     // and its "seen" record stay good, and only what changed is stamped.
-    let previous = current_prose_html(ctx, doc_id, page_id);
+    // `previous` is the page as the caller read it: no second read.
     let mut mint = mint_block_id;
-    crate::sync::fill_block_ids_reusing(html, &previous, &std::collections::HashSet::new(), &mut mint)
+    crate::sync::fill_block_ids_reusing(html, previous, &std::collections::HashSet::new(), &mut mint)
 }
 
 /// Anchored, block-level prose write (JP-239): replace only the block(s) matching
@@ -12693,6 +12693,24 @@ mod tests {
             });
         }
 
+        /// The review's case at the tool level: an id-less rewrite without the
+        /// first of two same-named sections stamps nothing, and the surviving
+        /// heading keeps its own id (links to it still work).
+        #[test]
+        fn an_id_less_rewrite_keeps_repeated_headings_on_their_own_ids() {
+            const REPEATED: &str = "<h2 id=\"blk-nnnnnnnnn1\">Notes</h2><p id=\"blk-aaaaaaaaa1\">a</p>\
+                <h2 id=\"blk-pppppppppp\">Plan</h2><p id=\"blk-bbbbbbbbb1\">b</p>\
+                <h2 id=\"blk-nnnnnnnnn2\">Notes</h2><p id=\"blk-ccccccccc1\">c</p>";
+            each_mode_with(REPEATED, |f, page, live| {
+                run(f, "docushark_set_prose", json!({"docId": "doc1", "pageId": page,
+                    "content": "<h2>Plan</h2><p>b</p><h2>Notes</h2><p>c</p>", "format": "html"}));
+                let content = current_prose_html(&f.ctx(true), &DocId::from_http_path("doc1".into()).unwrap(), page);
+                assert!(content.contains("id=\"blk-nnnnnnnnn2\">Notes"), "{content}");
+                assert!(!content.contains("blk-nnnnnnnnn1"), "{content}");
+                assert!(stamps(f, page, live).is_empty(), "nothing changed: {:?}", stamps(f, page, live));
+            });
+        }
+
         #[test]
         fn a_whole_page_write_stamps_only_what_changed() {
             each_mode(|f, page, live| {
@@ -12734,6 +12752,16 @@ mod tests {
                 run(f, "docushark_move_block", json!({"docId": "doc1", "pageId": page,
                     "id": "blk-aaaaaaaaaa", "targetId": "blk-bbbbbbbbbb", "side": "after"}));
                 assert_eq!(stamps(f, page, live), ["blk-aaaaaaaaaa"]);
+            });
+        }
+
+        /// Moving B "after A" when it already follows A changes nothing.
+        #[test]
+        fn a_move_to_where_the_block_already_was_stamps_nothing() {
+            each_mode(|f, page, live| {
+                run(f, "docushark_move_block", json!({"docId": "doc1", "pageId": page,
+                    "id": "blk-bbbbbbbbbb", "targetId": "blk-aaaaaaaaaa", "side": "after"}));
+                assert!(stamps(f, page, live).is_empty(), "{:?}", stamps(f, page, live));
             });
         }
 

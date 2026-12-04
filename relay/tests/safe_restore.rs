@@ -9,7 +9,8 @@
 //!   restores at once restore once;
 //! - a tab still holding the old state can't save over the restore;
 //! - a document nobody had open is unloaded again, and reopens restored;
-//! - a restore over the document size ceiling changes nothing.
+//! - a restore over the document size ceiling changes nothing;
+//! - agent prose stamps (DSK-14) are the version's: none if it had none.
 
 use std::sync::Arc;
 
@@ -415,4 +416,93 @@ async fn a_restore_over_the_size_ceiling_changes_nothing() {
     let after = h.doc("doc-draft").await;
     assert_eq!(after["serverVersion"], before["serverVersion"], "nothing was saved");
     assert_eq!(after["pages"], before["pages"], "nothing changed");
+}
+
+/// Milliseconds since the epoch: a stamp's time.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// `body` with agent prose stamps on page `p1`.
+fn stamped(body: &Value, stamps: Value) -> Value {
+    let mut body = body.clone();
+    body["agentProse"] = json!({ "p1": stamps });
+    body
+}
+
+/// Restore `point` into `doc-draft`, whose live state (today's sidecar) holds
+/// `live_stamps` while its stored body, saved by a client, holds none. Returns
+/// what the next session starts from: the sidecar flattened over the stored
+/// body, which `snapshot_doc` also re-flattened.
+async fn restore_over_live_stamps(h: &Harness, point: &str, live_stamps: Value) -> (Value, Value) {
+    let now = body_with("doc-draft", "now-shape", "Now, serif");
+    let (ws, doc) = Harness::ids("doc-draft");
+    h.store()
+        .await
+        .persist_ydoc_binary(&ws, &doc, &sidecar_of(&stamped(&now, live_stamps)))
+        .expect("persist today's sidecar");
+    assert!(h.save("doc-draft", &now, None).await.is_success(), "today's body saved");
+
+    let (status, ack) = h.restore("doc-draft", point).await;
+    assert_eq!(status, StatusCode::OK, "restore failed: {ack}");
+    let store = h.store().await;
+    let stored = store.get_document(&ws, &doc).expect("stored body");
+    let bytes = store.load_ydoc_binary(&ws, &doc).expect("a sidecar");
+    let mut next = stored.clone();
+    let handle = docushark_relay::sync::DocHandle::from_sidecar_bytes(&bytes, Some("p1".to_string()))
+        .expect("the sidecar decodes");
+    assert!(handle.flatten_into(&mut next), "the sidecar flattens");
+    (stored, next)
+}
+
+/// The stamps in `body`, `{}` when it has none.
+fn stamps_in(body: &Value) -> Value {
+    body.get("agentProse").cloned().unwrap_or_else(|| json!({}))
+}
+
+/// Stamps describe the content they were written against. A version with
+/// none clears today's, here stamps the live document holds that no save has
+/// written to the stored body yet: they'd otherwise mark restored blocks as
+/// an agent's changes.
+#[tokio::test]
+async fn a_restore_clears_stamps_the_version_does_not_have() {
+    let h = Harness::start().await;
+    h.put_doc("doc-draft").await;
+    let then = body_with("doc-draft", "then-shape", "Then, serif");
+    let point = h.seed_version_of("doc-draft", &sidecar_of(&then)).await;
+
+    // The setup holds: today's sidecar carries the stamp.
+    let probe = sidecar_of(&stamped(&then, json!({ "blk-aaaaaaaaaa": now_ms() })));
+    let mut seen = then.clone();
+    docushark_relay::sync::DocHandle::from_sidecar_bytes(&probe, Some("p1".to_string()))
+        .expect("decodes")
+        .flatten_into(&mut seen);
+    assert!(seen["agentProse"]["p1"].get("blk-aaaaaaaaaa").is_some(), "a sidecar keeps stamps: {seen}");
+
+    let (stored, next) =
+        restore_over_live_stamps(&h, &point, json!({ "blk-aaaaaaaaaa": now_ms() })).await;
+    assert_eq!(stamps_in(&stored), json!({}), "the stored body has no stamps: {stored}");
+    assert_eq!(stamps_in(&next), json!({}), "nor does the next session: {next}");
+}
+
+/// A version's own stamps come back with it, over today's.
+#[tokio::test]
+async fn a_restore_brings_back_the_versions_stamps() {
+    let h = Harness::start().await;
+    h.put_doc("doc-draft").await;
+    let at = now_ms();
+    let then = stamped(
+        &body_with("doc-draft", "then-shape", "Then, serif"),
+        json!({ "blk-then000000": at }),
+    );
+    let point = h.seed_version_of("doc-draft", &sidecar_of(&then)).await;
+
+    let (stored, next) =
+        restore_over_live_stamps(&h, &point, json!({ "blk-now0000000": at + 1 })).await;
+    let expected = json!({ "p1": { "blk-then000000": at } });
+    assert_eq!(stamps_in(&stored), expected, "the stored body has the version's stamps: {stored}");
+    assert_eq!(stamps_in(&next), expected, "and so does the next session: {next}");
 }

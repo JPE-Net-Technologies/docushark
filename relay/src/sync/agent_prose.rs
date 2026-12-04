@@ -170,9 +170,24 @@ fn changes_with(before_html: &str, after_html: &str, moved: Option<&HashSet<Stri
     // their old order, taking the longest run still in order as staying put.
     match moved {
         Some(moved) => {
-            for &(_, id) in &kept {
+            // A block the write moved counts only if it changed places among
+            // the blocks that stayed: a move to where it already was moves
+            // nothing.
+            let mut stayed: Vec<usize> = kept
+                .iter()
+                .filter(|(_, id)| !moved.contains(*id))
+                .map(|&(position, _)| position)
+                .collect();
+            stayed.sort_unstable();
+            let mut stayed_before_here = 0usize;
+            for &(position, id) in &kept {
                 if moved.contains(id) {
-                    out.stamped.push(id.to_string());
+                    let stayed_before_then = stayed.partition_point(|&p| p < position);
+                    if stayed_before_then != stayed_before_here {
+                        out.stamped.push(id.to_string());
+                    }
+                } else {
+                    stayed_before_here += 1;
                 }
             }
         }
@@ -311,6 +326,13 @@ pub fn overlay_agent_prose_from_json(doc_json: &Value, doc: &Doc) {
     for page_id in removed {
         map.remove(&mut txn, page_id.as_str());
     }
+}
+
+/// Remove every stamp, in one transaction (none when there are none).
+pub fn clear_agent_prose(doc: &Doc) {
+    let mut cleared = serde_json::Map::new();
+    cleared.insert(AGENT_PROSE.to_string(), Value::Object(serde_json::Map::new()));
+    overlay_agent_prose_from_json(&Value::Object(cleared), doc);
 }
 
 /// Project the live `agentProse` map into `json["agentProse"]`. Never adds
@@ -549,5 +571,16 @@ mod tests {
         // And `leaf_ids` reads what a moved fragment held.
         assert_eq!(leaf_ids(r#"<ul><li><p id="x">X</p></li><li><p id="y">Y</p></li></ul>"#),
             ["x".to_string(), "y".to_string()].into_iter().collect::<HashSet<_>>());
+    }
+
+    #[test]
+    fn a_move_to_where_the_block_already_was_stamps_nothing() {
+        let page = r#"<p id="a">A</p><p id="b">B</p><p id="c">C</p>"#;
+        let moved: HashSet<String> = ["b".to_string()].into_iter().collect();
+        assert!(changes_moving(page, page, &moved).is_empty());
+        // A section moved as a whole: every block of it counts.
+        let after = r#"<p id="c">C</p><p id="a">A</p><p id="b">B</p>"#;
+        let section: HashSet<String> = ["a".to_string(), "b".to_string()].into_iter().collect();
+        assert_eq!(stamped(&changes_moving(page, after, &section)), ["a", "b"]);
     }
 }

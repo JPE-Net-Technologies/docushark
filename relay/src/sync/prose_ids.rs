@@ -10,7 +10,7 @@
 //! into an empty fragment) is the tool layer's gate, documented at its
 //! `fill_ids_for_page_write`.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use yrs::{Doc, Transact};
 
@@ -144,11 +144,20 @@ pub(crate) fn leaf_fingerprint(node: &PmNode) -> String {
     format!("{bare:?}")
 }
 
+/// The most content pairs the in-order match compares: the changed middle of
+/// the old leaves × that of the new (their unchanged start and end are matched
+/// directly). Past it, the middle's leaves get fresh ids, as they did before
+/// reuse, rather than spend the memory.
+const REUSE_MATCH_CELLS: usize = 4_000_000;
+
 /// [`fill_block_ids`] for a whole-page rewrite: an id-less block whose content
-/// is unchanged from a block of `previous_html` gets that block's id back, in
-/// order, instead of a fresh one. Its links and its "seen" record keep working
-/// (DSK-14). Only ids the new content doesn't use itself, and that aren't
-/// `taken`, come back; everything else is minted as before.
+/// is unchanged from a block of `previous_html` gets that block's id back
+/// instead of a fresh one, so its links and its "seen" record keep working
+/// (DSK-14). Old and new are matched in order (the longest common run of
+/// content), so repeated content keeps its own ids: when an earlier copy goes,
+/// a later one doesn't take its id. Only ids the new content doesn't use
+/// itself, and that aren't `taken`, come back; everything else is minted as
+/// before.
 pub fn fill_block_ids_reusing(
     html: &str,
     previous_html: &str,
@@ -160,11 +169,30 @@ pub fn fill_block_ids_reusing(
     for b in &blocks {
         collect_leaf_ids(b, &mut used);
     }
-    let mut reusable: HashMap<String, VecDeque<String>> = HashMap::new();
-    for b in &prose_parse::html_to_blocks(previous_html) {
-        collect_reusable(b, &used, taken, &mut reusable);
+    // The leaves that will need an id, in order, as `fill_node` decides.
+    let mut needing: Vec<String> = Vec::new();
+    let mut kept: HashSet<String> = HashSet::new();
+    for b in &blocks {
+        collect_needing(b, taken, &mut kept, &mut needing);
     }
-    let mut reuse = |node: &PmNode| reusable.get_mut(&leaf_fingerprint(node)).and_then(VecDeque::pop_front);
+    // The old page's leaves whose ids may come back, in order.
+    let mut old: Vec<(String, String)> = Vec::new();
+    for b in &prose_parse::html_to_blocks(previous_html) {
+        collect_reusable(b, &used, taken, &mut old);
+    }
+    let mut assigned: Vec<Option<String>> = vec![None; needing.len()];
+    let old_prints: Vec<&str> = old.iter().map(|(print, _)| print.as_str()).collect();
+    let new_prints: Vec<&str> = needing.iter().map(String::as_str).collect();
+    for (o, n) in in_order_matches(&old_prints, &new_prints) {
+        assigned[n] = Some(old[o].1.clone());
+    }
+    // `fill_node` asks once per leaf that needs an id, in the same order.
+    let mut next = 0usize;
+    let mut reuse = |_: &PmNode| {
+        let id = assigned.get(next).cloned().flatten();
+        next += 1;
+        id
+    };
     let mut seen: HashSet<String> = HashSet::new();
     let mut changed = false;
     for b in blocks.iter_mut() {
@@ -174,6 +202,66 @@ pub fn fill_block_ids_reusing(
         return html.to_string();
     }
     blocks_to_html(&blocks)
+}
+
+/// The pairs `(i, j)` of one longest sequence of equal items common to `a`
+/// and `b`, in order. The unchanged start and end pair up directly (always
+/// part of some longest sequence), so a small edit to a long page stays cheap;
+/// the changed middle goes through the classic longest-common-subsequence
+/// table, unless that would compare more than [`REUSE_MATCH_CELLS`] pairs.
+fn in_order_matches<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(usize, usize)> {
+    let (n, m) = (a.len(), b.len());
+    let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let mut out: Vec<(usize, usize)> = (0..start).map(|k| (k, k)).collect();
+    let (a_mid, b_mid) = (&a[start..n - end], &b[start..m - end]);
+    if !a_mid.is_empty() && !b_mid.is_empty() && a_mid.len().saturating_mul(b_mid.len()) <= REUSE_MATCH_CELLS {
+        // Equal content as equal numbers, so the table compares numbers.
+        let mut codes: HashMap<&'a str, u32> = HashMap::new();
+        let mut encode = |items: &[&'a str]| -> Vec<u32> {
+            items
+                .iter()
+                .map(|item| {
+                    let next = codes.len() as u32;
+                    *codes.entry(*item).or_insert(next)
+                })
+                .collect()
+        };
+        let (a_codes, b_codes) = (encode(a_mid), encode(b_mid));
+        out.extend(common_subsequence(&a_codes, &b_codes).into_iter().map(|(i, j)| (start + i, start + j)));
+    }
+    out.extend((0..end).map(|k| (n - end + k, m - end + k)));
+    out
+}
+
+/// The pairs `(i, j)` of one longest common subsequence of `a` and `b`.
+fn common_subsequence(a: &[u32], b: &[u32]) -> Vec<(usize, usize)> {
+    let (n, m) = (a.len(), b.len());
+    let width = m + 1;
+    let mut table = vec![0u32; (n + 1) * width];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            table[i * width + j] = if a[i] == b[j] {
+                table[(i + 1) * width + j + 1] + 1
+            } else {
+                table[(i + 1) * width + j].max(table[i * width + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::new();
+    while i < n && j < m {
+        if a[i] == b[j] {
+            out.push((i, j));
+            i += 1;
+            j += 1;
+        } else if table[(i + 1) * width + j] >= table[i * width + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
 }
 
 /// The non-empty ids of the leaves under `node`.
@@ -191,18 +279,32 @@ fn collect_leaf_ids(node: &PmNode, out: &mut HashSet<String>) {
     }
 }
 
-/// The ids under `node` a rewrite may hand back: keyed by content, in order,
-/// and only those the new content doesn't use and that aren't `taken`.
-fn collect_reusable(
-    node: &PmNode,
-    used: &HashSet<String>,
-    taken: &HashSet<String>,
-    out: &mut HashMap<String, VecDeque<String>>,
-) {
+/// The content of each leaf under `node` that [`fill_node`] will give an id
+/// (its id is missing, empty, `taken`, or an earlier leaf's), in order.
+fn collect_needing(node: &PmNode, taken: &HashSet<String>, kept: &mut HashSet<String>, out: &mut Vec<String>) {
+    if TEXT_LEAVES.contains(&node.node_type.as_str()) {
+        let current = node.attrs.iter().find(|(k, _)| k == "id").map(|(_, v)| v.as_str()).unwrap_or_default();
+        if !current.is_empty() && !taken.contains(current) && !kept.contains(current) {
+            kept.insert(current.to_string());
+        } else {
+            out.push(leaf_fingerprint(node));
+        }
+        return;
+    }
+    for c in &node.children {
+        if let PmChild::Node(n) = c {
+            collect_needing(n, taken, kept, out);
+        }
+    }
+}
+
+/// The leaves under `node` whose ids a rewrite may hand back, in order, as
+/// (content, id): only ids the new content doesn't use and that aren't `taken`.
+fn collect_reusable(node: &PmNode, used: &HashSet<String>, taken: &HashSet<String>, out: &mut Vec<(String, String)>) {
     if TEXT_LEAVES.contains(&node.node_type.as_str()) {
         if let Some((_, id)) = node.attrs.iter().find(|(k, v)| k == "id" && !v.is_empty()) {
             if !used.contains(id) && !taken.contains(id) {
-                out.entry(leaf_fingerprint(node)).or_default().push_back(id.clone());
+                out.push((leaf_fingerprint(node), id.clone()));
             }
         }
         return;
@@ -429,5 +531,88 @@ mod tests {
         let mut mint = counter();
         let out = fill_block_ids_reusing("<p>same</p><p>same</p>", previous, &HashSet::new(), &mut mint);
         assert_eq!(ids_in(&out), ["blk-a", "blk-test-0001"], "{out}");
+    }
+
+    /// The review's case: with an earlier copy of repeated content gone, a
+    /// later copy keeps its own id, not the earlier one's.
+    #[test]
+    fn repeated_content_keeps_its_own_ids_when_an_earlier_copy_goes() {
+        let previous = r#"<h2 id="n1">Notes</h2><p id="a">a</p><h2 id="p">Plan</h2><p id="b">b</p><h2 id="n2">Notes</h2><p id="c">c</p>"#;
+        let mut mint = counter();
+        let out = fill_block_ids_reusing("<h2>Plan</h2><p>b</p><h2>Notes</h2><p>c</p>", previous, &HashSet::new(), &mut mint);
+        assert_eq!(ids_in(&out), ["p", "b", "n2", "c"], "{out}");
+    }
+
+    #[test]
+    fn identical_cells_keep_their_own_ids_when_a_row_goes() {
+        let previous = r#"<p id="ra">Alpha</p><p id="ya">Yes</p><p id="rb">Beta</p><p id="yb">Yes</p><p id="rg">Gamma</p><p id="yg">Yes</p>"#;
+        let mut mint = counter();
+        let out = fill_block_ids_reusing("<p>Beta</p><p>Yes</p><p>Gamma</p><p>Yes</p>", previous, &HashSet::new(), &mut mint);
+        assert_eq!(ids_in(&out), ["rb", "yb", "rg", "yg"], "{out}");
+    }
+
+    #[test]
+    fn blank_spacers_keep_their_own_ids() {
+        let previous = r#"<p id="x">x</p><p id="e1"></p><p id="y">y</p><p id="e2"></p>"#;
+        let mut mint = counter();
+        let out = fill_block_ids_reusing("<p></p><p>y</p><p></p>", previous, &HashSet::new(), &mut mint);
+        assert_eq!(ids_in(&out), ["e1", "y", "e2"], "{out}");
+    }
+
+    /// A long page with one paragraph changed: every other block keeps its id,
+    /// however long the page and wherever the change (the unchanged start and
+    /// end match directly; either alone would leave a middle over the cap).
+    #[test]
+    fn a_long_page_with_one_change_keeps_every_other_id() {
+        let previous: String = (0..3000).map(|i| format!(r#"<p id="b{i}">para {i}</p>"#)).collect();
+        for changed in [10, 1500, 2990] {
+            let html: String = (0..3000)
+                .map(|i| if i == changed { "<p>rewritten</p>".to_string() } else { format!("<p>para {i}</p>") })
+                .collect();
+            let mut mint = counter();
+            let out = fill_block_ids_reusing(&html, &previous, &HashSet::new(), &mut mint);
+            let ids = ids_in(&out);
+            assert_eq!(ids.len(), 3000);
+            for (i, id) in ids.iter().enumerate() {
+                if i == changed {
+                    assert_eq!(id, "blk-test-0001", "the changed paragraph gets a fresh id");
+                } else {
+                    assert_eq!(id, &format!("b{i}"), "paragraph {i} keeps its id (change at {changed})");
+                }
+            }
+        }
+    }
+
+    /// Past the comparison cap the changed middle gets fresh ids (the
+    /// behaviour before reuse), while its unchanged start and end keep theirs.
+    /// (Uncapped, one reversed block would match and keep its id.)
+    #[test]
+    fn a_middle_too_big_to_match_gets_fresh_ids() {
+        let n = 2100; // 2100 × 2100 middle pairs, over the cap
+        assert!(n * n > REUSE_MATCH_CELLS);
+        let previous: String = std::iter::once(r#"<p id="first">first</p>"#.to_string())
+            .chain((0..n).map(|i| format!(r#"<p id="o{i}">x {i}</p>"#)))
+            .chain(std::iter::once(r#"<p id="last">last</p>"#.to_string()))
+            .collect();
+        let html: String = std::iter::once("<p>first</p>".to_string())
+            .chain((0..n).rev().map(|i| format!("<p>x {i}</p>"))) // matchable, reversed
+            .chain(std::iter::once("<p>last</p>".to_string()))
+            .collect();
+        let mut mint = counter();
+        let out = fill_block_ids_reusing(&html, &previous, &HashSet::new(), &mut mint);
+        let ids = ids_in(&out);
+        assert_eq!(ids.first().map(String::as_str), Some("first"));
+        assert_eq!(ids.last().map(String::as_str), Some("last"));
+        assert!(ids[1..=n].iter().all(|id| id.starts_with("blk-test-")), "the middle is minted");
+    }
+
+    /// Matched in order: the middle's table pairs repeated content with its
+    /// own copy even when the start and end differ.
+    #[test]
+    fn the_middle_matches_repeated_content_in_order() {
+        let previous = r#"<p id="s">start</p><p id="y1">Yes</p><p id="g">gone</p><p id="y2">Yes</p><p id="e">end</p>"#;
+        let mut mint = counter();
+        let out = fill_block_ids_reusing("<p>new start</p><p>Yes</p><p>Yes</p><p>new end</p>", previous, &HashSet::new(), &mut mint);
+        assert_eq!(ids_in(&out), ["blk-test-0001", "y1", "y2", "blk-test-0002"], "{out}");
     }
 }

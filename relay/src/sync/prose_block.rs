@@ -534,8 +534,6 @@ fn reparse_unit(html: &str, wrap: Option<&str>) -> Option<PmNode> {
     }
 }
 
-/// [`move_block_in_fragment`] on a page's HTML without a live `Doc` — the MCP cold
-/// path, the structural-move analog of [`replace_block_in_html`].
 /// The HTML of the unit `source` resolves to in `current_html`: what
 /// [`move_block_in_fragment`] lifts and moves (a top-level block, or a list
 /// item with its subtree). The agent-prose stamp (DSK-14) uses it to stamp
@@ -557,6 +555,8 @@ pub fn moved_unit_html(current_html: &str, source: TargetSpec<'_>) -> Result<Str
     Ok(prose_html::element_to_html(&el, &txn))
 }
 
+/// [`move_block_in_fragment`] on a page's HTML without a live `Doc` — the MCP cold
+/// path, the structural-move analog of [`replace_block_in_html`].
 pub fn move_block_in_html(
     current_html: &str,
     source: TargetSpec<'_>,
