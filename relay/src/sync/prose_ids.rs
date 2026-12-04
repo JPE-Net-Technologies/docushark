@@ -295,9 +295,10 @@ fn match_in_order<'a>(a: &[&'a str], b: &[&'a str], caps: MatchCaps, depth: usiz
 /// found once on each side, kept in one increasing chain, anchors it. Each gap
 /// between anchors is then matched as a whole middle is: its own unchanged
 /// ends, the table, the edit search, or a further split. With nothing to
-/// anchor on, or past [`SPLIT_DEPTH`], it pairs greedily in order. Every pair
-/// stays in order, so nothing crosses: an anchor that moved costs ids only
-/// inside its gap.
+/// anchor on, or past [`SPLIT_DEPTH`], it pairs greedily in order. And when
+/// pairing the whole middle greedily keeps more blocks, that wins: a lone
+/// anchor that moved splits a long repeated run in the wrong place. Either
+/// way every pair stays in order, so nothing crosses.
 fn split_at_anchors<'a>(
     a: &[&'a str],
     b: &[&'a str],
@@ -306,9 +307,10 @@ fn split_at_anchors<'a>(
     caps: MatchCaps,
     depth: usize,
 ) -> Vec<(usize, usize)> {
+    let greedy = greedy_in_order(a_codes, b_codes);
     let anchors = if depth < SPLIT_DEPTH { unique_anchors(a, b) } else { Vec::new() };
     if anchors.is_empty() {
-        return greedy_in_order(a_codes, b_codes);
+        return greedy;
     }
     let mut out = Vec::new();
     let (mut from_a, mut from_b) = (0, 0);
@@ -320,7 +322,11 @@ fn split_at_anchors<'a>(
     }
     let (pairs, _) = match_in_order(&a[from_a..], &b[from_b..], caps, depth + 1);
     out.extend(pairs.into_iter().map(|(x, y)| (from_a + x, from_b + y)));
-    out
+    if greedy.len() > out.len() {
+        greedy
+    } else {
+        out
+    }
 }
 
 /// The pairs `(i, j)` of content that appears exactly once in `a` and once in
@@ -1195,5 +1201,34 @@ mod tests {
         assert_eq!(increasing_chain(&[3, 0, 1, 5, 2, 4]), [1, 2, 4, 5]);
         assert_eq!(increasing_chain(&[]), Vec::<usize>::new());
         assert_eq!(increasing_chain(&[2, 2]).len(), 1, "strictly");
+    }
+
+    /// The seventh review's case: past both limits, a lone unique block moved
+    /// into the middle of a long repeated run. Anchoring on it would pair the
+    /// run's second half with its first; pairing greedily keeps every block,
+    /// so that wins, and the moved block is stamped.
+    #[test]
+    fn past_both_limits_a_lone_moved_anchor_keeps_the_run_in_place() {
+        let previous: String = (0..600)
+            .map(|i| format!(r#"<p id="p{i}">Para {i}</p>"#))
+            .chain(std::iter::once(r#"<p id="u">Unique</p>"#.to_string()))
+            .chain((0..1100).map(|i| format!(r#"<p id="y{i}">Yes</p><p id="n{i}">No</p>"#)))
+            .collect();
+        let html: String = (0..600)
+            .map(|i| format!("<p>Rewritten {i}</p>"))
+            .chain((0..550).map(|_| "<p>Yes</p><p>No</p>".to_string()))
+            .chain(std::iter::once("<p>Unique</p>".to_string()))
+            .chain((550..1100).map(|_| "<p>Yes</p><p>No</p>".to_string()))
+            .chain(std::iter::once("<p>Added</p>".to_string()))
+            .collect();
+        let mut mint = counter();
+        let out = fill_block_ids_reusing(&html, &previous, &HashSet::new(), &mut mint);
+        let ids = ids_in(&out);
+        for i in 0..550 {
+            assert_eq!((ids[600 + 2 * i].as_str(), ids[601 + 2 * i].as_str()), (format!("y{i}").as_str(), format!("n{i}").as_str()));
+        }
+        assert_eq!(ids[1700], "u");
+        assert_eq!((ids[1701].as_str(), ids[1702].as_str()), ("y550", "n550"));
+        assert_eq!(stamped_after(&previous, &out), 602, "600 rewritten, Unique moved, Added");
     }
 }
