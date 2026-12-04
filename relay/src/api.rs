@@ -310,20 +310,6 @@ pub(crate) fn blob_read_allowed(
     })
 }
 
-/// A restored copy's name (DSK-272): the original's, marked "(Restored)" once.
-/// Restoring a copy that was itself restored keeps a single mark rather than
-/// stacking them ("X (Restored) (Restored)").
-pub(crate) fn restored_name(base: &str) -> String {
-    let mut name = base.trim_end();
-    while let Some(stripped) = name.strip_suffix("(Restored)") {
-        name = stripped.trim_end();
-    }
-    if name.is_empty() {
-        name = "Document";
-    }
-    format!("{name} (Restored)")
-}
-
 /// Build the authorization principal for an authenticated REST caller.
 ///
 /// Replaces the previous `role_str` stringification. Two different spellings of
@@ -1504,142 +1490,20 @@ async fn list_recovery_handler(
         return permission_error_response(&e);
     }
     let points = state.doc_store().list_recovery_points(&ws, &doc_id);
-    (StatusCode::OK, Json(json!({ "recoveryPoints": points }))).into_response()
+    // DSK-43: says how a restore goes, so the editor can say so before it
+    // starts. Older relays leave it out: they restore as a new document.
+    (StatusCode::OK, Json(json!({ "recoveryPoints": points, "restoreInPlace": true }))).into_response()
 }
 
-/// `POST /api/docs/:id/recovery/:pointId/restore` — restore a recovery point as
-/// a **new document** (JP-183), then delete + tombstone the source id. A fresh
-/// id sidesteps the stale-sidecar hydration hazard and gives connected clients a
-/// clean break: the source's `Deleted` broadcast kicks them (they strand their
-/// pre-restore copy to Trash via JP-375), and the new doc surfaces via `Created`.
-/// Owner-gated, since it deletes the source. Returns `{ newDocId, serverVersion }`.
-/// What `carry_publish_forward` moved: the new artifact/manifest object keys
-/// (`None` on the filesystem backend, like `PublishAck`) and the carried
-/// entry's byte count. Reported in the restore ack so clients can follow the
-/// publication to the new id.
-struct PublishCarryOutcome {
-    artifact_key: Option<String>,
-    manifest_key: Option<String>,
-    bytes: u64,
-}
-
-/// A doc's frozen public artifact (or manifest) as last published: the local
-/// `public/` file when present, the object store on a cold machine — the
-/// registry mirror restores entries, never artifact bytes, so a recycled
-/// machine has the entry but not the file.
-async fn read_frozen_public_bytes(
-    state: &ServerState,
-    ws: &WorkspaceId,
-    doc_id: &DocId,
-    suffix: &str,
-) -> Option<String> {
-    let path = if suffix == "manifest.json" {
-        state.doc_store().public_manifest_path(ws, doc_id)
-    } else {
-        state.doc_store().public_doc_path(ws, doc_id)
-    };
-    if let Ok(s) = std::fs::read_to_string(&path) {
-        return Some(s);
-    }
-    let s3 = state.s3_backend()?;
-    match s3.get_object_at(&s3.doc_public_key(ws, doc_id, suffix)).await {
-        Ok(Some(bytes)) => String::from_utf8(bytes).ok(),
-        Ok(None) => None,
-        Err(e) => {
-            log::warn!(
-                "restore: fetch frozen {} for {}/{} failed: {}",
-                suffix,
-                ws.as_str(),
-                doc_id.as_str(),
-                e
-            );
-            None
-        }
-    }
-}
-
-/// JP-470: move a published document's FROZEN artifact from `old_id` to
-/// `new_id` — byte-for-byte, entry unchanged — so a restore doesn't end the
-/// publication. Upload order mirrors publish (object store first, registry
-/// second: the registry never records an artifact readers can't fetch). The
-/// registry mirror PUT is deliberately left to the retirement teardown that
-/// immediately follows, which uploads it once with both the new entry and the
-/// old removal. Returns `None` when the source wasn't published or any step
-/// failed — teardown then simply ends the publication, and an explicit
-/// republish under the new id starts a fresh one.
-async fn carry_publish_forward(
-    state: &ServerState,
-    ws: &WorkspaceId,
-    old_id: &DocId,
-    new_id: &DocId,
-) -> Option<PublishCarryOutcome> {
-    state.ensure_workspace_published_local(ws).await;
-    let entry = state.doc_store().published_entry(ws, old_id)?;
-
-    let artifact = read_frozen_public_bytes(state, ws, old_id, "json").await;
-    let manifest = read_frozen_public_bytes(state, ws, old_id, "manifest.json").await;
-    let (Some(artifact), Some(manifest)) = (artifact, manifest) else {
-        log::warn!(
-            "restore: publish carry skipped for {}/{} — frozen artifact unreadable",
-            ws.as_str(),
-            old_id.as_str()
-        );
-        return None;
-    };
-
-    let (artifact_key, manifest_key) = match state.s3_backend() {
-        Some(s3) => {
-            let a_key = s3.doc_public_key(ws, new_id, "json");
-            let m_key = s3.doc_public_key(ws, new_id, "manifest.json");
-            for (key, body) in [(&a_key, &artifact), (&m_key, &manifest)] {
-                if let Err(e) =
-                    s3.put_object_at(key, body.clone().into_bytes(), "application/json").await
-                {
-                    log::warn!("restore: publish carry PUT failed for {}: {}", key, e);
-                    return None;
-                }
-            }
-            (Some(a_key), Some(m_key))
-        }
-        None => (None, None),
-    };
-
-    let bytes = entry.bytes;
-    if let Err(e) = state.doc_store().set_published(ws, new_id, entry, &artifact, &manifest) {
-        log::warn!(
-            "restore: publish carry registry write failed for {}/{}: {}",
-            ws.as_str(),
-            new_id.as_str(),
-            e
-        );
-        return None;
-    }
-    // DSK-296: the carried copy lists the same files, so the new document
-    // holds them before the retirement that follows lets the old one go. Its
-    // manifest says what it lists; the old record covers an unreadable one.
-    let listed = serde_json::from_str::<serde_json::Value>(&manifest)
-        .ok()
-        .and_then(|m| crate::server::publish::manifest_blob_hashes(&m))
-        .or_else(|| state.blob_store().published_refs_of(ws, old_id.as_str()));
-    if let Some(hashes) = listed {
-        if let Err(e) = state.blob_store().set_published_refs(ws, new_id.as_str(), hashes) {
-            log::warn!(
-                "restore: holding {}/{}'s carried published files failed: {}",
-                ws.as_str(),
-                new_id.as_str(),
-                e
-            );
-        }
-    }
-    log::info!(
-        "restore: publication carried {}/{} -> {}",
-        ws.as_str(),
-        old_id.as_str(),
-        new_id.as_str()
-    );
-    Some(PublishCarryOutcome { artifact_key, manifest_key, bytes })
-}
-
+/// `POST /api/docs/:id/recovery/:pointId/restore` — restore a recovery point
+/// in place (DSK-43): the document becomes the version as ordinary edits to
+/// its own `Y.Doc`, under the same id. (JP-183 minted a new document and
+/// retired this one.) Open editors converge on it like on any edit, and a tab
+/// still holding the old state can't save over it, because the save moves
+/// `serverVersion` on. The version list says restores go in place
+/// (`restoreInPlace`). Owner-gated. Returns `{ newDocId: <this id>,
+/// serverVersion, publishCarried, … }`, the shape older editors read (see
+/// [`commit_restore_in_place`]).
 async fn restore_recovery_handler(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
@@ -1660,17 +1524,18 @@ async fn restore_recovery_handler(
     state.ensure_blob_bookkeeping(&ws).await;
 
     // DSK-270: a retry of a restore this person just finished (a dropped
-    // connection, a double click) returns the first result. The original is
-    // already retired by then, so this comes before the lookup below.
+    // connection, a double click) returns the first result, rather than
+    // restoring again and capturing another "before-restore" version.
     if let Some(body) = state.recent_restore(&ws, &doc_id, &point_id, &claims.sub) {
         return (StatusCode::OK, Json(body)).into_response();
     }
 
-    // Don't leak existence across tenants: 404 if the source isn't in this ws.
-    let Some(source) = state.doc_store().get_metadata(&ws, &doc_id) else {
+    // Don't leak existence across tenants: 404 if the document isn't in this ws.
+    if state.doc_store().get_metadata(&ws, &doc_id).is_none() {
         return (StatusCode::NOT_FOUND, ApiError::body("document not found")).into_response();
-    };
-    // Restore deletes the source doc → require delete-level (owner) permission.
+    }
+    // A restore rewrites the document for everyone who has it: owner-level
+    // (delete) permission, as before (DSK-43 keeps the gate).
     if let Err(e) = check_delete_permission(
         state.doc_store(),
         &ws,
@@ -1681,8 +1546,7 @@ async fn restore_recovery_handler(
         return permission_error_response(&e);
     }
 
-    // DSK-270: one restore of a document at a time. A second one, while the
-    // first runs, would make another copy and race it to retire the original.
+    // DSK-270: one restore of a document at a time.
     let Some(slot) = state.begin_restore(&ws, &doc_id) else {
         return (
             StatusCode::CONFLICT,
@@ -1691,79 +1555,39 @@ async fn restore_recovery_handler(
             .into_response();
     };
 
-    // Reconstruct the restored content from the recovery point.
-    let (mut json, handle) = match reconstruct_recovery_point(&state, &ws, &doc_id, &point_id) {
+    // The restored body: today's, with the version's CRDT state flattened over
+    // it (the DSK-16 contract, pinned by sync/restore_contract_tests.rs).
+    let (mut restored, _version) = match reconstruct_recovery_point(&state, &ws, &doc_id, &point_id) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
 
-    // DSK-270: keep what the document holds now as its newest version before
-    // anything is retired. Edits made since Version history was opened (by
-    // anyone) are flushed from a live session and captured, and the ring
-    // copied below carries them into the restored document's history.
+    // DSK-270: keep what the document holds now as its newest version first,
+    // so the restore can itself be undone from Version history. Edits made
+    // since Version history was opened (by anyone) are flushed from a live
+    // session and captured.
     if let Some(live) = state.sync_registry().get(&ws, &doc_id) {
         state.snapshot_doc(&ws, &doc_id, &live);
     }
     state.capture_version_point(&ws, &doc_id, "before-restore");
 
-    // Re-id into a fresh document (the source id is retired below).
-    let new_id = format!("doc-{}", nanoid::nanoid!(12));
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    if let Some(obj) = json.as_object_mut() {
-        let base = obj.get("name").and_then(Value::as_str).unwrap_or("Document").to_string();
-        obj.insert("id".into(), json!(new_id));
-        obj.insert("name".into(), json!(restored_name(&base)));
-        obj.insert("createdAt".into(), json!(now));
+    if let Some(obj) = restored.as_object_mut() {
         obj.insert("modifiedAt".into(), json!(now));
-        obj.remove("serverVersion"); // the save assigns v1
-        // The restored copy has the original's owner, so restoring someone's
-        // document doesn't hand it to whoever pressed the button (JP-457). An
-        // original with no owner (a legacy document every member can open)
-        // gives an unowned copy (DSK-270, R8): restoring must not take it away
-        // from the others, any more than writing it does, and the original's
-        // id is retired, so the legacy set doesn't grow.
-        match &source.owner_id {
-            Some(owner) => {
-                obj.insert("ownerId".into(), json!(owner));
-            }
-            None => {
-                obj.remove("ownerId");
-            }
-        }
     }
-    let new_doc_id = match DocId::from_body_id(new_id.clone()) {
-        Ok(d) => d,
-        Err(e) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(format!("mint id: {e}")))
-                .into_response()
-        }
-    };
-    let sidecar = handle.encode_binary(1);
     let max_doc_bytes = state.resolve_limits(limits).max_doc_bytes;
     let user = claims.sub.clone();
 
     // DSK-270: from the first write on, the restore runs to its end even if
-    // the request is dropped (a closed tab, a timeout), so it can't stop
-    // halfway with both documents live. The slot is freed when it finishes.
+    // the request is dropped (a closed tab, a timeout). The slot is freed when
+    // it finishes.
     let task_state = Arc::clone(&state);
     let committed = tokio::spawn(async move {
         let _slot = slot;
-        commit_restore(
-            &task_state,
-            &ws,
-            &doc_id,
-            &new_doc_id,
-            &new_id,
-            json,
-            &sidecar,
-            max_doc_bytes,
-            &user,
-            &point_id,
-        )
-        .await
+        commit_restore_in_place(&task_state, &ws, &doc_id, restored, max_doc_bytes, &user, &point_id).await
     })
     .await;
     match committed {
@@ -1772,40 +1596,62 @@ async fn restore_recovery_handler(
     }
 }
 
-/// Whether a document's index entry and body are both still present.
-fn original_intact(state: &ServerState, ws: &WorkspaceId, doc_id: &DocId) -> bool {
-    state.doc_store().get_metadata(ws, doc_id).is_some() && state.doc_store().has_local_body(ws, doc_id)
-}
-
-/// The writing half of a restore (DSK-270): save the restored copy, give it
-/// the original's history, retire the original, and tell everyone. Every step
-/// whose failure matters is checked; if the original can't be retired, the
-/// copy is removed again and the original is left as it was.
-#[allow(clippy::too_many_arguments)]
-async fn commit_restore(
+/// The writing half of a restore (DSK-43): the document becomes the version,
+/// as ordinary edits to its own `Y.Doc`. It keeps its id, so its share link,
+/// bookmarks and MCP references keep working, and every open editor converges
+/// on the version as on any edit. Nothing is retired, tombstoned or sent to
+/// anyone's Trash.
+async fn commit_restore_in_place(
     state: &Arc<ServerState>,
     ws: &WorkspaceId,
     doc_id: &DocId,
-    new_doc_id: &DocId,
-    new_id: &str,
-    json: Value,
-    sidecar: &[u8],
+    restored: Value,
     max_doc_bytes: Option<u64>,
     user: &str,
     point_id: &str,
 ) -> axum::response::Response {
-    // Blob refs the restored doc references — registered after the save and
-    // before releasing the source's, so blobs shared by both stay alive.
-    let new_refs = save_blob_refs(&json);
+    // The per-document size ceiling, measured as the save measures it, and
+    // checked before anything changes: the edits below reach open editors at
+    // once. The workspace quota deliberately isn't applied (JP-443): recovery
+    // must stay possible in an over-quota workspace.
+    if let Some(max) = max_doc_bytes.filter(|max| *max > 0) {
+        let size = serde_json::to_string_pretty(&restored).map_or(0, |s| s.len() as u64);
+        if size > max {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(DocTooLargeBody { error_code: "DOC_TOO_LARGE", size_bytes: size, max_bytes: max }),
+            )
+                .into_response();
+        }
+    }
 
-    // JP-443: restore replaces the source (deleted just below), so its net
-    // storage growth is ~0 — the workspace quota is deliberately NOT applied
-    // here (recovery must stay possible for an over-quota workspace). The
-    // per-document size ceiling still holds: a restored point can't exceed
-    // what a fresh write of the same bytes would be allowed.
+    let Ok(current) = state.doc_store().get_document(ws, doc_id) else {
+        return (StatusCode::NOT_FOUND, ApiError::body("document not found")).into_response();
+    };
+    // The resident handle, or one hydrated now, through the registry: a client
+    // that joins meanwhile shares it instead of hydrating the old state.
+    let was_resident = state.sync_registry().get(ws, doc_id).is_some();
+    let sidecar = if state.binary_persistence() {
+        state.doc_store().load_ydoc_binary(ws, doc_id)
+    } else {
+        None
+    };
+    let handle = state.sync_registry().ensure(ws, doc_id, &current, sidecar.as_deref(), state.poison_guard());
+
+    // Peers get everything the overlay changed as one update.
+    let since = handle.state_vector();
+    handle.overlay_json(&restored);
+    handle.mark_dirty();
+    state.broadcast_doc_update(ws, doc_id, handle.framed_update_since(&since));
+
+    // Saved as a client's save is: the stored body moves to a new
+    // serverVersion, so a tab still holding the old one can't save over the
+    // restore (its next save is refused as a version conflict), and document
+    // lists hear of the change.
     let gate = DocSaveGate { quota_bytes: None, blob_bytes: 0, max_doc_bytes };
-    match state.doc_store().save_document_with_expected_version(ws, json, None, Some(&gate)) {
-        Ok(SaveOutcome::Created { .. }) | Ok(SaveOutcome::Updated { .. }) => {}
+    let refs = save_blob_refs(&restored);
+    let version = match state.doc_store().save_document_with_expected_version(ws, restored, None, Some(&gate)) {
+        Ok(SaveOutcome::Updated { version }) => version,
         Ok(SaveOutcome::DocTooLarge { size, max }) => {
             return (
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -1818,107 +1664,50 @@ async fn commit_restore(
                 .into_response()
         }
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response(),
+    };
+    state.emit_doc_event(ws, doc_id, DocEventType::Updated, Some(user.to_string()));
+    if let Err(e) = state.blob_store().sync_doc_refs(ws, doc_id.as_str(), refs) {
+        log::warn!("restore: sync blob refs for {}/{}: {e}", ws.as_str(), doc_id.as_str());
+    }
+    // The sidecar, tagged with the new version so the next hydrate doesn't
+    // take it for stale, and the stored body re-flattened from the handle (it
+    // may already hold a peer's edit made since the overlay).
+    state.snapshot_doc(ws, doc_id, &handle);
+    // A document nobody had open goes cold again.
+    if !was_resident {
+        state.evict_restored_if_unused(ws, doc_id).await;
     }
 
-    // Seed the new doc's binary sidecar from the recovery Y.Doc (CRDT fidelity),
-    // tagged at the new doc's version (1).
-    if let Err(e) = state.doc_store().persist_ydoc_binary(ws, new_doc_id, sidecar) {
-        log::warn!("restore: persist new sidecar {}/{}: {}", ws.as_str(), new_doc_id.as_str(), e);
+    // The ack keeps the shape older editors read. `newDocId` is this
+    // document's own id, and a published document reports its publication as
+    // carried, with its current keys: an older editor revokes the share link
+    // whenever nothing was carried, and otherwise refreshes its share row in
+    // place. A newer editor sees the same id and does neither.
+    let mut body = json!({
+        "newDocId": doc_id.as_str(),
+        "serverVersion": version,
+        "publishCarried": false,
+    });
+    state.ensure_workspace_published_local(ws).await;
+    if let Some(entry) = state.doc_store().published_entry(ws, doc_id) {
+        let (artifact_key, manifest_key) = match state.s3_backend() {
+            Some(s3) => (
+                Some(s3.doc_public_key(ws, doc_id, "json")),
+                Some(s3.doc_public_key(ws, doc_id, "manifest.json")),
+            ),
+            None => (None, None),
+        };
+        body["publishCarried"] = json!(true);
+        body["publishArtifactKey"] = json!(artifact_key);
+        body["publishManifestKey"] = json!(manifest_key);
+        body["publishBytes"] = json!(entry.bytes);
     }
-    // Inherit the source's recovery ring before the source (and its ring) is
-    // deleted. It holds the version captured just before the restore.
-    state.doc_store().copy_recovery_ring(ws, doc_id, new_doc_id);
-
-    // Blob accounting: register the new doc's refs, then release the source's.
-    if let Err(e) = state.blob_store().sync_doc_refs(ws, new_doc_id.as_str(), new_refs) {
-        log::warn!("restore: sync new-doc blob refs: {e}");
-    }
-
-    // JP-470: publish follows the document. If the source is published, carry
-    // the FROZEN artifact to the new id before retirement tears the old one
-    // down — never a re-projection: the recovery point can hold since-publish
-    // edits the owner never exposed (the divergence the `stale` flag reports),
-    // could newly exceed the artifact ceiling, and would leak the "(Restored)"
-    // title onto the public page. Entry timestamps and bytes move unchanged,
-    // so the meter is net-neutral and status correctly reads stale until an
-    // explicit republish swaps the public content.
-    let publish_carry = carry_publish_forward(state, ws, doc_id, new_doc_id).await;
-
-    // Retire the source: delete + tombstone (the store records the tombstone),
-    // then the shared post-delete seam — publish teardown for the OLD id,
-    // Deleted broadcast (so connected clients strand their pre-restore copy to
-    // Trash and leave, no merge-back), blob-ref release — then Created so the
-    // new doc surfaces in browsers.
-    // DSK-269: the readers of the source are worked out from its metadata,
-    // which the delete removes, so it is read first.
-    let former = state.doc_store().get_metadata(ws, doc_id);
-    match state.doc_store().delete_document(ws, doc_id) {
-        Ok(true) => {}
-        // A delete can fail after it has removed the original's files (its
-        // index write comes last). Then the copy is all that's left: keep it
-        // and finish retiring the original rather than lose both.
-        Err(e) if !original_intact(state, ws, doc_id) => {
-            log::warn!(
-                "restore: retiring {}/{} failed partway ({e}); keeping the copy {}",
-                ws.as_str(),
-                doc_id.as_str(),
-                new_doc_id.as_str()
-            );
-        }
-        outcome => {
-            // DSK-270: the original couldn't be retired, so the restore is
-            // undone: the copy goes and the original stays as it was.
-            let reason = match outcome {
-                Err(e) => e,
-                _ => "the original was already gone".to_string(),
-            };
-            log::warn!(
-                "restore: retiring {}/{} failed ({reason}); removing the copy {}",
-                ws.as_str(),
-                doc_id.as_str(),
-                new_doc_id.as_str()
-            );
-            if publish_carry.is_some() {
-                if let Err(e) = state.teardown_publish(ws, new_doc_id).await {
-                    log::warn!("restore rollback: publish teardown for {}: {e}", new_doc_id.as_str());
-                }
-            }
-            if let Err(e) = state.doc_store().delete_document(ws, new_doc_id) {
-                log::warn!("restore rollback: delete {}: {e}", new_doc_id.as_str());
-            }
-            if let Err(e) = state.blob_store().release_doc_refs(ws, new_doc_id.as_str()) {
-                log::warn!("restore rollback: blob refs for {}: {e}", new_doc_id.as_str());
-            }
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ApiError::body("restore failed: the original couldn't be retired, so nothing was changed"),
-            )
-                .into_response();
-        }
-    }
-    // DSK-270: unload the original, so a session still open on it can't write
-    // files for an id that no longer exists.
-    state.sync_registry().evict(ws, doc_id);
-    state.after_doc_deleted(ws, doc_id, Some(user.to_string()), former).await;
-    state.emit_doc_event(ws, new_doc_id, DocEventType::Created, Some(user.to_string()));
-
     log::info!(
-        "recovery point restored {}/{} point {} -> new doc {}",
+        "recovery point restored in place {}/{} point {}",
         ws.as_str(),
         doc_id.as_str(),
-        point_id,
-        new_id
+        point_id
     );
-    let mut body = json!({
-        "newDocId": new_id,
-        "serverVersion": 1,
-        "publishCarried": publish_carry.is_some(),
-    });
-    if let Some(carry) = publish_carry {
-        body["publishArtifactKey"] = json!(carry.artifact_key);
-        body["publishManifestKey"] = json!(carry.manifest_key);
-        body["publishBytes"] = json!(carry.bytes);
-    }
     state.remember_restore(ws, doc_id, point_id, user, body.clone());
     (StatusCode::OK, Json(body)).into_response()
 }
@@ -3433,16 +3222,6 @@ mod blob_ref_fixture_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_restored_name_is_marked_once() {
-        assert_eq!(restored_name("Plan"), "Plan (Restored)");
-        assert_eq!(restored_name("Plan (Restored)"), "Plan (Restored)");
-        assert_eq!(restored_name("Plan (Restored) (Restored) "), "Plan (Restored)");
-        assert_eq!(restored_name("(Restored)"), "Document (Restored)");
-        // Only a trailing mark is the restore's; one inside the name is the name's.
-        assert_eq!(restored_name("(Restored) notes"), "(Restored) notes (Restored)");
-    }
 
     #[test]
     fn blob_hash_validation_accepts_sha256_and_rejects_path_tricks() {

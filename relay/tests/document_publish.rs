@@ -675,8 +675,10 @@ async fn document_delete_ends_the_publication_and_frees_the_meter() {
     );
 }
 
+/// DSK-43: a restore keeps the document's id, so its publication stays where
+/// it is, byte for byte, and readers never see the restored content.
 #[tokio::test]
-async fn restore_carries_the_frozen_publication_to_the_new_id() {
+async fn an_in_place_restore_leaves_the_publication_as_it_was() {
     let h = Harness::start().await;
     let doc = "carry-doc";
     assert!(h
@@ -729,41 +731,33 @@ async fn restore_carries_the_frozen_publication_to_the_new_id() {
     };
     let old_doc_bytes = doc_disk(doc);
 
+    let entries_before = h.published_registry()["entries"].clone();
+
     let restored = h.restore_point("user-owner", doc, &point).await;
-    let new_id = restored["newDocId"].as_str().expect("newDocId").to_string();
-    assert_ne!(new_id, doc);
+    assert_eq!(restored["newDocId"], json!(doc), "the document keeps its id");
+    // Reported as carried, with the current keys, for older editors: they
+    // revoke the share link whenever nothing was carried.
     assert_eq!(restored["publishCarried"], json!(true));
     assert_eq!(restored["publishBytes"].as_u64().unwrap(), published_bytes);
     // Filesystem backend: keys are null, exactly like `PublishAck`.
     assert!(restored["publishArtifactKey"].is_null());
 
-    // The public artifact moved BYTE-FOR-BYTE: readers keep seeing what was
-    // published, never the restored (post-publish) content.
-    let carried = std::fs::read_to_string(h.artifact_path(&new_id)).expect("carried artifact");
-    assert_eq!(carried, frozen, "artifact must be the frozen bytes, not a re-projection");
-    assert_eq!(
-        std::fs::read_to_string(h.manifest_path(&new_id)).expect("carried manifest"),
-        frozen_manifest
-    );
-    assert!(!carried.contains("secret-v2"), "post-publish content must not leak");
-    assert!(!h.artifact_path(doc).exists(), "old id's artifact torn down");
-    assert!(!h.manifest_path(doc).exists());
-    let entries = h.published_registry()["entries"].as_object().cloned().unwrap();
-    assert_eq!(entries.keys().collect::<Vec<_>>(), vec![&new_id], "entry moved, not duplicated");
+    // Readers keep seeing what was published, never the restored content.
+    let artifact = std::fs::read_to_string(h.artifact_path(doc)).expect("artifact");
+    assert_eq!(artifact, frozen, "the artifact is untouched");
+    assert_eq!(std::fs::read_to_string(h.manifest_path(doc)).expect("manifest"), frozen_manifest);
+    assert!(!artifact.contains("secret-v2"), "post-publish content must not leak");
+    assert_eq!(h.published_registry()["entries"], entries_before, "the registry entry is untouched");
 
-    // Meter: the carry MOVES the artifact bytes. The only legitimate delta
-    // across a restore is the document body itself (the flattened recovery
-    // point replaces the source body); the published contribution nets to
-    // exactly zero.
+    // Meter: only the document body changed.
     assert_eq!(
         h.usage_storage_bytes("user-owner").await,
-        usage_before + doc_disk(&new_id) - old_doc_bytes,
-        "publish contribution must be net-zero across restore"
+        usage_before + doc_disk(doc) - old_doc_bytes,
+        "the publication's bytes are unchanged across a restore"
     );
 
-    // Status on the successor: published, and STALE — the artifact still
-    // reflects pre-restore content; an explicit republish is what swaps it.
-    let status = h.publish_status("user-owner", WorkspaceRole::Owner, &new_id).await;
+    // Still published, and stale: the artifact reflects what was published.
+    let status = h.publish_status("user-owner", WorkspaceRole::Owner, doc).await;
     assert_eq!(status["published"], json!(true));
     assert_eq!(status["stale"], json!(true));
     assert_eq!(status["bytes"].as_u64().unwrap(), published_bytes);

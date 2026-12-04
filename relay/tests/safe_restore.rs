@@ -1,10 +1,15 @@
-//! A safe restore (DSK-270).
+//! A safe restore (DSK-270), in place (DSK-43).
 //!
-//! Restoring a version makes a new document from it and retires the original.
-//! These tests pin what makes that safe: what the original held at the time
-//! of the restore is kept as a version of the new document; a retry returns the
-//! first result instead of making another copy; two restores at once make one
-//! copy; and if the original can't be retired, nothing changes.
+//! Restoring a version writes it into the same document, as ordinary edits.
+//! These tests pin what makes that safe:
+//! - the document keeps its id, and gets the version's content back;
+//! - what it held at the time of the restore is kept as a version, so a
+//!   restore can be undone;
+//! - a retry returns the first result instead of restoring again, and two
+//!   restores at once restore once;
+//! - a tab still holding the old state can't save over the restore;
+//! - a document nobody had open is unloaded again, and reopens restored;
+//! - a restore over the document size ceiling changes nothing.
 
 use std::sync::Arc;
 
@@ -140,6 +145,71 @@ impl Harness {
             .map(|docs| docs.iter().filter_map(|d| d["name"].as_str().map(str::to_string)).collect())
             .unwrap_or_default()
     }
+
+    /// The stored document body.
+    async fn doc(&self, id: &str) -> Value {
+        let body: Value = reqwest::Client::new()
+            .get(format!("{}/api/docs/{}", self.base, id))
+            .bearer_auth(self.token())
+            .send()
+            .await
+            .expect("get doc")
+            .json()
+            .await
+            .expect("doc json");
+        match body.get("document") {
+            Some(doc) => doc.clone(),
+            None => body,
+        }
+    }
+
+    /// Save `body` as a client does, expecting the stored version when given.
+    async fn save(&self, id: &str, body: &Value, expected: Option<u64>) -> StatusCode {
+        let mut url = format!("{}/api/docs/{}", self.base, id);
+        if let Some(version) = expected {
+            url.push_str(&format!("?expectedVersion={version}"));
+        }
+        reqwest::Client::new()
+            .put(url)
+            .bearer_auth(self.token())
+            .json(body)
+            .send()
+            .await
+            .expect("save")
+            .status()
+    }
+
+    /// Lay down `sidecar` as a version and return its id.
+    async fn seed_version_of(&self, id: &str, sidecar: &[u8]) -> String {
+        let (ws, doc) = Self::ids(id);
+        let store = self.store().await;
+        store.persist_ydoc_binary(&ws, &doc, sidecar).expect("persist sidecar");
+        store.push_recovery_point(&ws, &doc);
+        store
+            .list_recovery_points(&ws, &doc)
+            .first()
+            .map(|p| p.id.clone())
+            .expect("a version to restore")
+    }
+}
+
+/// A document body with one shape on page `p1` and a document font.
+fn body_with(id: &str, shape: &str, font: &str) -> Value {
+    json!({
+        "id": id, "name": "Draft", "pageOrder": ["p1"], "activePageId": "p1",
+        "pages": { "p1": {
+            "id": "p1",
+            "shapes": { shape: { "id": shape, "type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10 } },
+            "shapeOrder": [shape]
+        } },
+        "settings": { "font": font }
+    })
+}
+
+/// The sidecar a session on `body` would persist: `body` hydrated, encoded.
+fn sidecar_of(body: &Value) -> Vec<u8> {
+    let (ws, doc) = Harness::ids("doc-version");
+    docushark_relay::sync::DocRegistry::new().ensure(&ws, &doc, body, None, false).encode_binary(1)
 }
 
 /// A sidecar with one page `p1`; `text` makes its bytes differ.
@@ -154,12 +224,38 @@ fn sidecar(text: Option<&str>) -> Vec<u8> {
     docushark_relay::sync::DocHandle::from_decoded(doc, Some("p1".to_string())).encode_binary(1)
 }
 
-/// What the document held when it was restored becomes a version of the new
-/// document. Here the original's latest state (edits saved since the version
-/// being restored was taken, with no version of their own yet) must be among
-/// the restored document's versions. Before DSK-270 it was lost.
+/// The document keeps its id and gets the version's content back: here a
+/// shape and the document font, over today's. Nothing else appears.
 #[tokio::test]
-async fn a_restore_keeps_what_the_original_held_as_a_version() {
+async fn a_restore_brings_the_version_back_into_the_same_document() {
+    let h = Harness::start().await;
+    h.put_doc("doc-draft").await;
+    let then = body_with("doc-draft", "then-shape", "Then, serif");
+    let point = h.seed_version_of("doc-draft", &sidecar_of(&then)).await;
+    // Today: a session persisted its state since, and the body was saved.
+    let now = body_with("doc-draft", "now-shape", "Now, serif");
+    let (ws, id) = Harness::ids("doc-draft");
+    h.store().await.persist_ydoc_binary(&ws, &id, &sidecar_of(&now)).expect("persist today's sidecar");
+    assert!(h.save("doc-draft", &now, None).await.is_success(), "today's content saved");
+
+    let (status, ack) = h.restore("doc-draft", &point).await;
+    assert_eq!(status, StatusCode::OK, "restore failed: {ack}");
+    assert_eq!(ack["newDocId"], "doc-draft", "the document keeps its id");
+
+    let doc = h.doc("doc-draft").await;
+    let shapes = &doc["pages"]["p1"]["shapes"];
+    assert!(shapes.get("then-shape").is_some(), "the version's shape is back: {shapes}");
+    assert!(shapes.get("now-shape").is_none(), "today's shape is gone: {shapes}");
+    assert_eq!(doc["settings"]["font"], "Then, serif", "the version's settings are back");
+    assert_eq!(doc["name"], "Draft", "the name stays");
+    assert_eq!(h.names().await, vec!["Draft".to_string()], "no second document");
+}
+
+/// What the document held at the restore is kept as one of its versions, so
+/// the restore can be undone. Here its latest state (edits saved since the
+/// version was taken, with no version of their own yet) must be among them.
+#[tokio::test]
+async fn a_restore_keeps_what_the_document_held_as_a_version() {
     let h = Harness::start().await;
     h.put_doc("doc-draft").await;
     let point = h.seed_version("doc-draft").await;
@@ -171,20 +267,18 @@ async fn a_restore_keeps_what_the_original_held_as_a_version() {
 
     let (status, body) = h.restore("doc-draft", &point).await;
     assert_eq!(status, StatusCode::OK, "restore failed: {body}");
-    let new_id = body["newDocId"].as_str().expect("newDocId").to_string();
+    assert_eq!(body["newDocId"], "doc-draft", "restored in place");
 
     let store = h.store().await;
-    let (_, new_doc) = Harness::ids(&new_id);
     let kept = store
-        .list_recovery_points(&ws, &new_doc)
+        .list_recovery_points(&ws, &doc)
         .iter()
-        .any(|p| store.read_recovery_point(&ws, &new_doc, &p.id).as_deref() == Some(latest.as_slice()));
-    assert!(kept, "the original's latest state is a version of the restored document");
+        .any(|p| store.read_recovery_point(&ws, &doc, &p.id).as_deref() == Some(latest.as_slice()));
+    assert!(kept, "the document's latest state is one of its versions");
 }
 
 /// A retry (a dropped connection, a double click) returns the first result
-/// and makes no second copy. Before DSK-270 the original was gone by then, so
-/// a retry answered 404 and the person couldn't tell the restore had worked.
+/// and doesn't restore again.
 #[tokio::test]
 async fn a_retried_restore_returns_the_first_result() {
     let h = Harness::start().await;
@@ -193,57 +287,132 @@ async fn a_retried_restore_returns_the_first_result() {
 
     let (first_status, first) = h.restore("doc-draft", &point).await;
     assert_eq!(first_status, StatusCode::OK, "restore failed: {first}");
+    let after_first = h.doc("doc-draft").await["serverVersion"].clone();
     let (again_status, again) = h.restore("doc-draft", &point).await;
     assert_eq!(again_status, StatusCode::OK, "retry answered {again_status}: {again}");
-    assert_eq!(again["newDocId"], first["newDocId"], "the retry returns the first copy");
-
-    let restored = h.names().await.into_iter().filter(|n| n.ends_with("(Restored)")).count();
-    assert_eq!(restored, 1, "one restored document");
+    assert_eq!(again, first, "the retry returns the first result");
+    assert_eq!(h.doc("doc-draft").await["serverVersion"], after_first, "and doesn't restore again");
 }
 
-/// Two restores of a document at once make one copy. The other is refused
+/// Two restores of a document at once restore it once. The other is refused
 /// while the first runs (409), or, if it arrives after, returns its result.
 #[tokio::test]
-async fn two_restores_at_once_make_one_copy() {
+async fn two_restores_at_once_restore_once() {
     let h = Harness::start().await;
     h.put_doc("doc-draft").await;
     let point = h.seed_version("doc-draft").await;
+    let before = h.doc("doc-draft").await["serverVersion"].as_u64().expect("a version");
 
     let (a, b) = tokio::join!(h.restore("doc-draft", &point), h.restore("doc-draft", &point));
-    let mut copies = Vec::new();
+    let mut restored = 0;
     for (status, body) in [&a, &b] {
         match *status {
-            StatusCode::OK => copies.push(body["newDocId"].clone()),
+            StatusCode::OK => {
+                assert_eq!(body["newDocId"], "doc-draft", "in place: {body}");
+                restored += 1;
+            }
             StatusCode::CONFLICT => {}
             other => panic!("unexpected answer {other}: {body}"),
         }
     }
-    assert!(!copies.is_empty(), "one of them restored");
-    assert!(copies.windows(2).all(|w| w[0] == w[1]), "both name the same copy: {copies:?}");
-    let restored = h.names().await.into_iter().filter(|n| n.ends_with("(Restored)")).count();
-    assert_eq!(restored, 1, "one restored document");
+    assert!(restored >= 1, "one of them restored");
+    assert_eq!(
+        h.doc("doc-draft").await["serverVersion"].as_u64(),
+        Some(before + 1),
+        "the document was restored once"
+    );
+    assert_eq!(h.names().await, vec!["Draft".to_string()], "one document");
 }
 
-/// If the original can't be retired, the restore is undone: the copy is
-/// removed and the original stays. Before DSK-270 a failed delete was ignored
-/// and both documents stayed live.
+/// A tab still holding the document as it was can't save over the restore:
+/// the restore moved the stored version on, so that save is refused.
 #[tokio::test]
-async fn a_restore_whose_original_cant_be_retired_changes_nothing() {
+async fn a_save_from_before_the_restore_is_refused() {
     let h = Harness::start().await;
     h.put_doc("doc-draft").await;
     let point = h.seed_version("doc-draft").await;
+    let before = h.doc("doc-draft").await["serverVersion"].as_u64().expect("a version");
+
+    let (status, ack) = h.restore("doc-draft", &point).await;
+    assert_eq!(status, StatusCode::OK, "restore failed: {ack}");
+    assert!(ack["serverVersion"].as_u64() > Some(before), "the restore moved the version on: {ack}");
+
+    let stale = body_with("doc-draft", "stale-shape", "Stale, serif");
+    assert_eq!(h.save("doc-draft", &stale, Some(before)).await, StatusCode::CONFLICT);
+    let shapes = h.doc("doc-draft").await["pages"]["p1"]["shapes"].clone();
+    assert!(shapes.get("stale-shape").is_none(), "the stale save didn't land: {shapes}");
+}
+
+/// The version list says restores go in place, so the editor can say so
+/// before one starts.
+#[tokio::test]
+async fn the_version_list_says_restores_go_in_place() {
+    let h = Harness::start().await;
+    h.put_doc("doc-draft").await;
+    h.seed_version("doc-draft").await;
+    let body: Value = reqwest::Client::new()
+        .get(format!("{}/api/docs/doc-draft/recovery", h.base))
+        .bearer_auth(h.token())
+        .send()
+        .await
+        .expect("list versions")
+        .json()
+        .await
+        .expect("versions json");
+    assert_eq!(body["restoreInPlace"], true, "{body}");
+}
+
+/// A document nobody had open is loaded for the restore and unloaded after,
+/// and the state it saved is the restored one: the next session starts there.
+#[tokio::test]
+async fn a_document_nobody_had_open_reopens_restored() {
+    let h = Harness::start().await;
+    h.put_doc("doc-draft").await;
+    let point = h.seed_version_of("doc-draft", &sidecar_of(&body_with("doc-draft", "then-shape", "Then, serif"))).await;
+    // Today: a session persisted its state since, and the body was saved.
+    let now = body_with("doc-draft", "now-shape", "Now, serif");
     let (ws, doc) = Harness::ids("doc-draft");
-    h.store().await.fail_next_delete(&ws, &doc);
+    h.store().await.persist_ydoc_binary(&ws, &doc, &sidecar_of(&now)).expect("persist today's sidecar");
+    assert!(h.save("doc-draft", &now, None).await.is_success());
 
-    let (status, body) = h.restore("doc-draft", &point).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "the restore reports failure: {body}");
+    let (status, ack) = h.restore("doc-draft", &point).await;
+    assert_eq!(status, StatusCode::OK, "restore failed: {ack}");
+    assert!(h.server.sync_registry_handle().await.get(&ws, &doc).is_none(), "unloaded again");
 
-    let names = h.names().await;
-    assert!(names.iter().any(|n| n == "Draft"), "the original is still there: {names:?}");
-    assert!(!names.iter().any(|n| n.ends_with("(Restored)")), "no copy is left behind: {names:?}");
-    assert!(h.store().await.get_metadata(&ws, &doc).is_some(), "the original is intact");
+    // What the next session starts from: the sidecar, flattened as the relay does.
+    let store = h.store().await;
+    let bytes = store.load_ydoc_binary(&ws, &doc).expect("a sidecar");
+    let mut body = store.get_document(&ws, &doc).expect("stored body");
+    let handle = docushark_relay::sync::DocHandle::from_sidecar_bytes(&bytes, Some("p1".to_string()))
+        .expect("the sidecar decodes");
+    assert!(handle.flatten_into(&mut body), "the sidecar flattens");
+    let shapes = &body["pages"]["p1"]["shapes"];
+    assert!(shapes.get("then-shape").is_some(), "the sidecar holds the version's shape: {shapes}");
+    assert!(shapes.get("now-shape").is_none(), "and not today's: {shapes}");
+    assert_eq!(body["settings"]["font"], "Then, serif", "and the version's settings");
+}
 
-    // A later restore works, now that nothing is in the way.
-    let (status, body) = h.restore("doc-draft", &point).await;
-    assert_eq!(status, StatusCode::OK, "a later restore works: {body}");
+/// A restore over the document size ceiling is refused before anything
+/// changes. Open editors would otherwise get edits the save then refused.
+#[tokio::test]
+async fn a_restore_over_the_size_ceiling_changes_nothing() {
+    let h = Harness::start().await;
+    h.put_doc("doc-draft").await;
+    let point = h.seed_version("doc-draft").await;
+    let before = h.doc("doc-draft").await;
+
+    let small = h.issuer.mint_with_max_doc_bytes("alice", WS, WorkspaceRole::Owner, Some(50));
+    let resp = reqwest::Client::new()
+        .post(format!("{}/api/docs/doc-draft/recovery/{}/restore", h.base, point))
+        .bearer_auth(small)
+        .send()
+        .await
+        .expect("restore");
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    // Refused before the document was even loaded, so no editor got an edit.
+    let (ws, doc) = Harness::ids("doc-draft");
+    assert!(h.server.sync_registry_handle().await.get(&ws, &doc).is_none(), "never loaded");
+    let after = h.doc("doc-draft").await;
+    assert_eq!(after["serverVersion"], before["serverVersion"], "nothing was saved");
+    assert_eq!(after["pages"], before["pages"], "nothing changed");
 }
