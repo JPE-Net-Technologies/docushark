@@ -24,7 +24,7 @@ export interface CanvasLayoutOptions {
   gap?: number;
 }
 
-interface Rect {
+export interface Rect {
   minX: number;
   minY: number;
   maxX: number;
@@ -64,7 +64,7 @@ export function isFrameShape(shape: Shape): boolean {
  * searched ring by ring on a grid of `step`, nearest first. Past the search
  * radius, below everything.
  */
-function nearestFree(box: Rect, obstacles: Rect[], gap: number): { dx: number; dy: number } {
+export function nearestFree(box: Rect, obstacles: Rect[], gap: number): { dx: number; dy: number } {
   const fits = (dx: number, dy: number) => obstacles.every((o) => !crowds(shifted(box, dx, dy), o, gap));
   if (fits(0, 0)) return { dx: 0, dy: 0 };
   const step = gap;
