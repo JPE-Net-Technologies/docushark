@@ -450,6 +450,23 @@ describe('watchPaperZoom (DSK-303)', () => {
     stop();
   });
 
+  it('leaves a reader at the top of a short document at the top', () => {
+    const { scroller, column, onChange, resize } = setup(652);
+    let scrolled = 0;
+    let height = 901; // a range of 1 px: not really scrollable
+    Object.defineProperty(scroller, 'scrollTop', { get: () => scrolled, set: (v: number) => (scrolled = Math.max(0, Math.min(v, height - 900))) });
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => height });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => 900 });
+    const rect = (top: number) => ({ top, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    scroller.getBoundingClientRect = () => rect(0);
+    column.getBoundingClientRect = () => rect(24 - scrolled);
+    const stop = watchPaperZoom(column, scroller, 816, onChange);
+    height = 1100; // widening makes it scrollable
+    resize(1200);
+    expect(scrolled).toBe(0);
+    stop();
+  });
+
   it('keeps a reader at the end at the end', () => {
     const { scroller, column, onChange, resize } = setup(652);
     let scrolled = 0;

@@ -291,7 +291,8 @@ export function watchPaperZoom(column: HTMLElement, scroller: HTMLElement, pageW
     const top = column.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
     const into = scroller.scrollTop - top;
     const bottom = scroller.scrollHeight - scroller.clientHeight;
-    const atEnd = bottom > 0 && scroller.scrollTop >= bottom - 1;
+    // A reader still at the top isn't at the end, even of a page that barely scrolls.
+    const atEnd = bottom > 0 && scroller.scrollTop > 0 && scroller.scrollTop >= bottom - 1;
     const previous = zoom === 1 ? 1 : Math.round(zoom * 1000) / 1000;
     zoom = next;
     if (zoom === 1) column.style.removeProperty('--paper-zoom');
