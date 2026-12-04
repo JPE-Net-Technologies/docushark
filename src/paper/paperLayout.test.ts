@@ -353,6 +353,7 @@ describe('zooming the sheets to fit (DSK-303)', () => {
 describe('watchPaperZoom (DSK-303)', () => {
   let resized: (() => void) | null = null;
   let observed: Element | null = null;
+  let observedBox: string | undefined;
   beforeEach(() => {
     vi.stubGlobal(
       'ResizeObserver',
@@ -360,8 +361,9 @@ describe('watchPaperZoom (DSK-303)', () => {
         constructor(callback: () => void) {
           resized = callback;
         }
-        observe(target: Element) {
+        observe(target: Element, options?: { box?: string }) {
           observed = target;
+          observedBox = options?.box;
         }
         disconnect() {
           resized = null;
@@ -385,6 +387,8 @@ describe('watchPaperZoom (DSK-303)', () => {
     const { scroller, column, onChange, resize } = setup(652);
     const stop = watchPaperZoom(column, scroller, 816, onChange);
     expect(observed).toBe(scroller);
+    // The border box: an overflow scrollbar the zoom then removes doesn't re-trigger it.
+    expect(observedBox).toBe('border-box');
     expect(column.style.getPropertyValue('--paper-zoom')).toBe('0.799');
     resize(1200);
     expect(column.style.getPropertyValue('--paper-zoom')).toBe('');
@@ -428,6 +432,38 @@ describe('watchPaperZoom (DSK-303)', () => {
     scrolled = 10; // above the sheets: left alone
     resize(652);
     expect(scrolled).toBe(10);
+    stop();
+  });
+
+  it('sets whole pixels (WebKit truncates a fraction, and the place would creep up)', () => {
+    const { scroller, column, onChange, resize } = setup(1200);
+    let scrolled = 0;
+    Object.defineProperty(scroller, 'scrollTop', { get: () => scrolled, set: (v: number) => (scrolled = v) });
+    const rect = (top: number) => ({ top, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    scroller.getBoundingClientRect = () => rect(0);
+    column.getBoundingClientRect = () => rect(24 - scrolled);
+    const stop = watchPaperZoom(column, scroller, 816, onChange);
+    scrolled = 24 + 1001;
+    resize(652);
+    expect(Number.isInteger(scrolled)).toBe(true);
+    expect(scrolled).toBe(Math.round(24 + 1001 * 0.799));
+    stop();
+  });
+
+  it('keeps a reader at the end at the end', () => {
+    const { scroller, column, onChange, resize } = setup(652);
+    let scrolled = 0;
+    const zoomNow = () => parseFloat(column.style.getPropertyValue('--paper-zoom')) || 1;
+    Object.defineProperty(scroller, 'scrollTop', { get: () => scrolled, set: (v: number) => (scrolled = Math.min(v, scroller.scrollHeight - 900)) });
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => Math.round(24 + 5000 * zoomNow()) });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => 900 });
+    const rect = (top: number) => ({ top, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    scroller.getBoundingClientRect = () => rect(0);
+    column.getBoundingClientRect = () => rect(24 - scrolled);
+    const stop = watchPaperZoom(column, scroller, 816, onChange); // zoom 0.799
+    scrolled = scroller.scrollHeight - 900; // at the end
+    resize(1200); // back to full size: the sheets grow
+    expect(scrolled).toBe(scroller.scrollHeight - 900);
     stop();
   });
 

@@ -285,18 +285,25 @@ export function watchPaperZoom(column: HTMLElement, scroller: HTMLElement, pageW
     if (next === null) return;
     const applied = Math.round(next * 1000) / 1000;
     // Keep the reading position: the sheets rescale around the column's top,
-    // so whatever is scrolled past moves by the same factor.
+    // so whatever is scrolled past moves by the same factor, in whole pixels
+    // (WebKit truncates a fraction, and the place would creep up). A reader at
+    // the end stays at the end.
     const top = column.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
     const into = scroller.scrollTop - top;
+    const bottom = scroller.scrollHeight - scroller.clientHeight;
+    const atEnd = bottom > 0 && scroller.scrollTop >= bottom - 1;
     const previous = zoom === 1 ? 1 : Math.round(zoom * 1000) / 1000;
     zoom = next;
     if (zoom === 1) column.style.removeProperty('--paper-zoom');
     else column.style.setProperty('--paper-zoom', String(applied));
-    if (into > 0) scroller.scrollTop = top + (into * (zoom === 1 ? 1 : applied)) / previous;
+    if (atEnd) scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    else if (into > 0) scroller.scrollTop = Math.round(top + (into * (zoom === 1 ? 1 : applied)) / previous);
     onChange();
   };
   const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
-  observer?.observe(scroller);
+  // The border box: a horizontal scrollbar the old zoom brings, and this fit
+  // takes away, doesn't change it, so the observer doesn't loop.
+  observer?.observe(scroller, { box: 'border-box' });
   fit();
   return () => {
     observer?.disconnect();
