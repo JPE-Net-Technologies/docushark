@@ -98,6 +98,8 @@ Each document keeps its own reference library, and citations in the text stay li
 
 **Cite a source.** Type `@` and pick from the document's references; keep typing to filter by author, title or year. The citation is linked rather than typed, so it updates with the reference and the citation style.
 
+**Cite several sources at once.** In the `@` list, press **Shift+Enter**, or click a reference's **+**, to add it and keep choosing. The ones you've added show above the list, and clicking one takes it out. **Enter** inserts one citation of them all, such as (Lee, 2021; Smith, 2020). APA lists them by author; the other styles keep the order you chose.
+
 **Add references:**
 
 - **Paste a DOI** (`10.xxxx/…` or a `doi.org` link) anywhere in your writing. DocuShark looks it up, adds the reference, and turns what you pasted into a citation. If the lookup is slow, the pasted text stays until it finishes, and a reference you already have isn't added twice.

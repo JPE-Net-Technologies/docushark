@@ -146,8 +146,12 @@ export const CitationInline = Node.create<CitationOptions>({
       let refId = node.attrs['refId'] as string;
       let locator = node.attrs['locator'] as string | null;
       let items = node.attrs['items'] as string | null;
+      let label = (node.attrs['label'] as string) ?? '';
+      // What this build formats: the one reference, or every reference of a
+      // cluster that holds nothing else. `null` for a cluster it can't format.
+      let cited: string[] | null = items ? plainClusterRefIds(items) : [refId];
       let renderToken = 0;
-      let lastItem: CSLItem | undefined;
+      let lastResolved: Array<CSLItem | undefined> = [];
       let lastStyle: CitationStyle | undefined;
 
       const applyAttrs = () => {
@@ -159,36 +163,41 @@ export const CitationInline = Node.create<CitationOptions>({
       // Persist the formatted text into the node's `label` attr so the HTML
       // projection (getHTML → PDF / MCP / offline) is self-contained. Deferred +
       // re-validated by `scheduleProjectionWriteBack` (never "dispatch during
-      // dispatch") — the refId identity guard stops a stale pos writing a label
-      // onto a different citation. See the invariant in proseProjection.ts.
-      const writeBackLabel = (label: string) => {
+      // dispatch"). The identity guard stops a stale pos writing a label onto
+      // another citation: the same references, as they were when formatted, so
+      // a cluster's label never lands on a citation of its first reference
+      // alone. See the invariant in proseProjection.ts.
+      const writeBackLabel = (text: string, formatted: { refId: string; items: string | null }) => {
         scheduleProjectionWriteBack({
           editor,
           getPos,
           nodeName: this.name,
-          identity: (n) => n.attrs['refId'] === refId,
-          attrs: { label },
+          identity: (n) => n.attrs['refId'] === formatted.refId && n.attrs['items'] === formatted.items,
+          attrs: { label: text },
         });
       };
 
       const render = () => {
         const state = useReferenceStore.getState();
-        const item = state.getReference(refId);
         const style = state.activeStyle;
-        lastItem = item;
         lastStyle = style;
 
-        // A cluster from a newer build: this one can't format it, and
-        // formatting `refId` alone would overwrite the cluster's cached label
-        // with one reference's (DSK-235). Show the cached label as it is.
-        if (items) {
+        // A cluster this build can't format (a page, a prefix, a field it
+        // doesn't know): formatting its references alone would drop those and
+        // overwrite the label (DSK-235). Show the cached label as it is.
+        if (!cited) {
           renderToken++;
           dom.removeAttribute('title');
-          if (!dom.textContent) dom.textContent = (node.attrs['label'] as string) || '[…]';
+          if (!dom.textContent) dom.textContent = label || '[…]';
           return;
         }
 
-        if (!item) {
+        const resolved = cited.map((id) => state.getReference(id));
+        lastResolved = resolved;
+        const references = resolved.filter((item): item is CSLItem => item !== undefined);
+        if (references.length < resolved.length) {
+          // A format still running would paint over this.
+          renderToken++;
           // Missing refs show no hover card, so the native title is the only
           // hint — keep it.
           dom.title = 'Missing reference';
@@ -201,17 +210,18 @@ export const CitationInline = Node.create<CitationOptions>({
         // leaving `title` set would fire BOTH (a native tooltip over our card).
         dom.removeAttribute('title');
         const token = ++renderToken;
+        const formatted = { refId, items };
         if (!dom.textContent || dom.textContent === '[?]') dom.textContent = '…';
         void getFormat()
-          .then(({ formatCitation }) => formatCitation([item], style, 'html'))
+          .then(({ formatCitation }) => formatCitation(references, style, 'html'))
           .then((html) => {
             if (token !== renderToken) return; // a newer render superseded this
             // Same rule as the bibliography: the formatter escapes reference
             // metadata, but "the formatter is trusted" is a property that has to
             // be re-verified on every dependency bump, and one rule for every
             // innerHTML write is cheaper to keep true than four exceptions.
-            dom.innerHTML = sanitizeBibliographyHtml(html || escapeHtml(inlineFallback(item)));
-            writeBackLabel(dom.textContent ?? '');
+            dom.innerHTML = sanitizeBibliographyHtml(html || escapeHtml(inlineFallback(references)));
+            writeBackLabel(dom.textContent ?? '', formatted);
           })
           .catch((err) => {
             if (token !== renderToken) return;
@@ -220,7 +230,7 @@ export const CitationInline = Node.create<CitationOptions>({
             // rather than the bare refId (a DOI for DOI-resolved refs). Don't
             // cache this fallback as the label — it's not the real formatted cite.
             console.error('[citations] inline citation render failed:', err);
-            dom.textContent = inlineFallback(item);
+            dom.textContent = inlineFallback(references);
           });
       };
 
@@ -248,9 +258,8 @@ export const CitationInline = Node.create<CitationOptions>({
       dom.addEventListener('mouseleave', onLeave);
 
       const unsubscribe = useReferenceStore.subscribe((state) => {
-        if (state.getReference(refId) !== lastItem || state.activeStyle !== lastStyle) {
-          render();
-        }
+        const changed = cited?.some((id, i) => state.getReference(id) !== lastResolved[i]) ?? false;
+        if (changed || state.activeStyle !== lastStyle) render();
       });
 
       return {
@@ -260,6 +269,12 @@ export const CitationInline = Node.create<CitationOptions>({
           const newRefId = updatedNode.attrs['refId'] as string;
           const newLocator = updatedNode.attrs['locator'] as string | null;
           const newItems = updatedNode.attrs['items'] as string | null;
+          label = (updatedNode.attrs['label'] as string) ?? '';
+          if (newRefId !== refId || newItems !== items) {
+            // Another citation now: what's painted describes the old one.
+            dom.textContent = label;
+            cited = newItems ? plainClusterRefIds(newItems) : [newRefId];
+          }
           if (newRefId !== refId || newLocator !== locator || newItems !== items) {
             refId = newRefId;
             locator = newLocator;
@@ -267,12 +282,13 @@ export const CitationInline = Node.create<CitationOptions>({
             applyAttrs();
             render();
           }
-          // A cluster shows the label the newer build wrote. That build
-          // re-labels it without touching `items` (another style, renumbering),
-          // so follow the label on every update, not only when `items` changes.
-          if (items) {
-            const label = (updatedNode.attrs['label'] as string) || '[…]';
-            if (dom.textContent !== label) dom.textContent = label;
+          // A cluster this build can't format shows the label a newer build
+          // wrote. That build re-labels it without touching `items` (another
+          // style, renumbering), so follow the label on every update, not only
+          // when `items` changes.
+          if (!cited) {
+            const shown = label || '[…]';
+            if (dom.textContent !== shown) dom.textContent = shown;
           }
           return true;
         },
@@ -328,6 +344,43 @@ export function citedRefIdsOf(attrs: Record<string, unknown>): string[] {
   return ids;
 }
 
+/**
+ * The refIds of a cluster this build can format: each item names a reference
+ * and holds nothing else. `null` for anything else, malformed or carrying a
+ * locator, a prefix, a suffix, a suppressed author or a field this build doesn't
+ * know, so the caller keeps the label it came with rather than drop them.
+ */
+export function plainClusterRefIds(items: string): string[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(items);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) return null;
+  const ids: string[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') return null;
+    const { refId, ...rest } = item as Record<string, unknown>;
+    if (typeof refId !== 'string' || !refId || Object.keys(rest).length > 0) return null;
+    ids.push(refId);
+  }
+  return ids;
+}
+
+/**
+ * The attributes of a new citation of `refIds`, in order: one reference is a
+ * plain citation, several are a cluster in `items`, with `refId` repeating the
+ * first so a build without clusters still shows a citation.
+ */
+export function citationAttrsFor(refIds: string[]): { refId: string; locator: null; items: string | null } {
+  return {
+    refId: refIds[0] ?? '',
+    locator: null,
+    items: refIds.length > 1 ? JSON.stringify(refIds.map((refId) => ({ refId }))) : null,
+  };
+}
+
 /** Collect the set of refIds actually cited (via inline citations) in `doc`. */
 function collectCitedRefIds(doc: PMNode): Set<string> {
   const cited = new Set<string>();
@@ -345,19 +398,22 @@ function escapeHtml(s: string): string {
 
 /**
  * Dependency-free in-text fallback (no `@citation-js`/CSL): a compact
- * `(Family, year)`. Used when the lazy format chunk is unavailable so an inline
+ * `(Family, year)`, or `(Family, year; Family, year)` for a cluster. Used when the lazy format chunk is unavailable so an inline
  * citation degrades to something readable instead of the bare refId — which, for
  * DOI-resolved refs, is a DOI string (the "displays DOI URIs" symptom when the
  * format chunk is served with the wrong MIME type / fails to import).
  */
-function inlineFallback(item: CSLItem): string {
-  const author = item.author?.[0];
-  const name = author?.family ?? author?.literal;
-  const year = item.issued?.['date-parts']?.[0]?.[0];
-  if (name && year) return `(${name}, ${year})`;
-  if (name) return `(${name})`;
-  if (year) return `(${year})`;
-  return `[${item.id}]`;
+function inlineFallback(items: CSLItem[]): string {
+  const parts = items.map((item) => {
+    const author = item.author?.[0];
+    const name = author?.family ?? author?.literal;
+    const year = item.issued?.['date-parts']?.[0]?.[0];
+    if (name && year) return `${name}, ${year}`;
+    return name ?? (year ? String(year) : '');
+  });
+  if (items.length === 1) return parts[0] ? `(${parts[0]})` : `[${items[0]!.id}]`;
+  // A cluster: each reference in order, its id when it names no author or year.
+  return `(${parts.map((part, i) => part || items[i]!.id).join('; ')})`;
 }
 
 /**
