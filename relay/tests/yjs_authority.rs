@@ -1962,12 +1962,12 @@ async fn tombstoned_recreate_is_410_until_owner_override() {
     relay.server.stop().await.expect("stop");
 }
 
-/// JP-183: restoring a recovery point creates a NEW document carrying the
-/// recovered shapes, then deletes + tombstones the source id. Exercises the full
-/// HTTP restore over a real relay, with a deterministically-seeded recovery
-/// point (binary sidecar → recovery ring).
+/// DSK-43: restoring a recovery point puts its content back into the SAME
+/// document, which stays live: nothing is deleted or tombstoned. Exercises the
+/// full HTTP restore over a real relay, with a deterministically-seeded
+/// recovery point (binary sidecar → recovery ring).
 #[tokio::test]
-async fn restore_recovery_point_creates_new_doc_and_tombstones_source() {
+async fn restore_recovery_point_restores_in_place_without_a_tombstone() {
     let relay = start_relay().await;
     let token = relay.issuer.mint("alice", "default", WorkspaceRole::Owner);
 
@@ -2018,7 +2018,7 @@ async fn restore_recovery_point_creates_new_doc_and_tombstones_source() {
         .expect("point id")
         .to_string();
 
-    // Restore → a fresh doc id.
+    // Restore → the same id.
     let resp = reqwest::Client::new()
         .post(format!(
             "{}/api/docs/doc-rec/recovery/{point_id}/restore",
@@ -2030,44 +2030,34 @@ async fn restore_recovery_point_creates_new_doc_and_tombstones_source() {
         .expect("restore");
     assert!(resp.status().is_success(), "restore failed: {}", resp.status());
     let restore: Value = resp.json().await.expect("restore json");
-    let new_id = restore["newDocId"].as_str().expect("newDocId").to_string();
-    assert_ne!(new_id, "doc-rec", "restore mints a fresh id");
+    assert_eq!(restore["newDocId"], "doc-rec", "the document keeps its id");
 
-    // The new doc carries the recovered shape.
-    let new_doc: Value = reqwest::Client::new()
-        .get(format!("{}/api/docs/{new_id}", relay.http))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .expect("get new")
-        .json()
-        .await
-        .expect("new json");
-    assert!(
-        new_doc["pages"]["p1"]["shapes"]["s1"].is_object(),
-        "restored doc should carry the recovered shape: {new_doc}"
-    );
-
-    // The source id is gone and tombstoned: a read answers 410, as a
-    // re-create does (DSK-269: "deleted", which 404 can't say).
-    let src_status = reqwest::Client::new()
+    // The document carries the recovered shape.
+    let doc: Value = reqwest::Client::new()
         .get(format!("{}/api/docs/doc-rec", relay.http))
         .bearer_auth(&token)
         .send()
         .await
-        .expect("get src")
-        .status();
-    assert_eq!(src_status.as_u16(), 410, "source doc should be deleted");
+        .expect("get doc")
+        .json()
+        .await
+        .expect("doc json");
+    assert!(
+        doc["pages"]["p1"]["shapes"]["s1"].is_object(),
+        "the restored document should carry the recovered shape: {doc}"
+    );
 
-    let recreate = put_doc_status(
+    // Nothing was retired: a later save to the id is an ordinary save, where a
+    // tombstone would answer 410.
+    let save = put_doc_status(
         &relay.http,
         &token,
-        json!({"id":"doc-rec","name":"X","pageOrder":["p1"],"activePageId":"p1",
+        json!({"id":"doc-rec","name":"Recoverable","pageOrder":["p1"],"activePageId":"p1",
                "pages":{"p1":{"id":"p1","shapes":{},"shapeOrder":[]}}}),
         "",
     )
     .await;
-    assert_eq!(recreate.as_u16(), 410, "source id should be tombstoned");
+    assert!(save.is_success(), "the document is still live: {save}");
 
     relay.server.stop().await.expect("stop");
 }

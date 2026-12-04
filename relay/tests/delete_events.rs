@@ -195,6 +195,44 @@ async fn deletions_heard(ws: &mut Socket, doc_id: &str, deadline: tokio::time::I
     }
 }
 
+/// What one socket heard about a document before a deadline.
+#[derive(Debug, Default, PartialEq)]
+struct Heard {
+    deleted: usize,
+    updated: usize,
+    sync_updates: usize,
+}
+
+async fn heard_about(ws: &mut Socket, doc_id: &str, deadline: tokio::time::Instant) -> Heard {
+    let mut got = Heard::default();
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return got;
+        }
+        match tokio::time::timeout(remaining, ws.next()).await {
+            Ok(Some(Ok(WsMessage::Binary(data)))) => match data.first() {
+                Some(&MESSAGE_DOC_EVENT) => {
+                    let event: Value = serde_json::from_slice(&data[1..]).unwrap_or_else(|_| json!({}));
+                    if event["docId"] == doc_id {
+                        if event["eventType"] == "deleted" {
+                            got.deleted += 1;
+                        }
+                        if event["eventType"] == "updated" {
+                            got.updated += 1;
+                        }
+                    }
+                }
+                // A sync message whose first varint is 2 is an update.
+                Some(&MESSAGE_SYNC) if data.get(1) == Some(&2) => got.sync_updates += 1,
+                _ => {}
+            },
+            Ok(Some(Ok(_))) => continue,
+            _ => return got,
+        }
+    }
+}
+
 /// Read Carol's and Bob's sockets over the same window, at once: reading one
 /// after the other would leave the second no time, and pass by never looking.
 async fn who_heard(carol: &mut Socket, bob: &mut Socket, doc_id: &str) -> (usize, usize) {
@@ -266,10 +304,11 @@ async fn an_agents_delete_reaches_the_documents_readers_and_no_one_else() {
     assert_eq!(to_bob, 0, "a member who couldn't read the document must not hear of it");
 }
 
-/// A restore makes a new document from an earlier version and retires the old
-/// one: whoever has the old one open must hear that it's gone.
+/// A restore puts an earlier version back into the same document (DSK-43), so
+/// nobody hears that it's gone. Whoever has it open gets the change as one
+/// edit, and its readers' document lists hear that it changed.
 #[tokio::test]
-async fn a_restore_tells_the_old_documents_readers_that_it_is_gone() {
+async fn a_restore_in_place_reaches_readers_as_a_change_not_a_deletion() {
     let h = Harness::start().await;
     h.put_doc("alice", "doc-draft", "Draft").await;
     h.share("alice", "doc-draft", &[("carol", "view"), ("dave", "view")]).await;
@@ -316,17 +355,27 @@ async fn a_restore_tells_the_old_documents_readers_that_it_is_gone() {
         .await
         .expect("restore");
     let status = restored.status();
-    assert!(status.is_success(), "restore failed: {status}: {}", restored.text().await.unwrap_or_default());
+    let ack: Value = restored.json().await.expect("restore ack");
+    assert!(status.is_success(), "restore failed: {status}: {ack}");
+    assert_eq!(ack["newDocId"], "doc-draft", "the document keeps its id");
 
     let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
     let (to_carol, to_dave, to_bob) = tokio::join!(
-        deletions_heard(&mut carol, "doc-draft", deadline),
-        deletions_heard(&mut dave, "doc-draft", deadline),
-        deletions_heard(&mut bob, "doc-draft", deadline),
+        heard_about(&mut carol, "doc-draft", deadline),
+        heard_about(&mut dave, "doc-draft", deadline),
+        heard_about(&mut bob, "doc-draft", deadline),
     );
-    assert_eq!(to_carol, 1, "a reader with the old document open must hear that it's gone");
-    assert_eq!(to_dave, 1, "a reader with only the library open must hear it too");
-    assert_eq!(to_bob, 0, "a member who couldn't read the document must not hear of it");
+    assert_eq!(
+        to_carol,
+        Heard { deleted: 0, updated: 1, sync_updates: 1 },
+        "a reader with the document open gets the change as one edit, and nothing says it's gone"
+    );
+    assert_eq!(
+        to_dave,
+        Heard { deleted: 0, updated: 1, sync_updates: 0 },
+        "a reader with only the library open hears that it changed"
+    );
+    assert_eq!(to_bob, Heard::default(), "a member who couldn't read the document hears nothing");
 }
 
 /// An editor still joined to a document deleted from elsewhere keeps sending
