@@ -142,3 +142,17 @@ describe('auto-layout canvas', () => {
     expect([...computeCanvasLayout(shapes)]).toEqual([...computeCanvasLayout(shapes)]);
   });
 });
+
+// DSK-302: the page-wide layout keeps its rule (DSK-298) that frames, and
+// anything touching one, stay put; so a frame's shapes never leave it.
+describe('auto-layout canvas and frames (DSK-238)', () => {
+  it("leaves a frame and the diagram inside it where they are", async () => {
+    await import('./registerBuiltInShapes');
+    const { FRAME_TYPE } = await import('./library/frameShape');
+    const f = { ...shapeRegistry.getHandler(FRAME_TYPE).create(new Vec2(0, 0), 'F'), width: 600, height: 400 } as Shape;
+    const shapes = page(f, ...chain('in', -50, -50), node('out1', 1200, 0), node('out2', 1500, 300), conn('oc', 'out1', 'out2'), conn('io', 'in1', 'out1'));
+    const at = computeCanvasLayout(shapes);
+    for (const id of ['F', 'in1', 'in2', 'in3', 'out1', 'out2']) expect(at.has(id)).toBe(false);
+  });
+});
+

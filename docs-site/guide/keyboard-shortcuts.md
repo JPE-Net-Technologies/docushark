@@ -77,7 +77,7 @@ More typing shortcuts, such as `#` for a heading, are in [Write](./write#formatt
 | Action | Shortcut |
 |---|---|
 | Select, Pan | `V`, `H` |
-| Rectangle, Ellipse, Line | `R`, `O`, `L` |
+| Rectangle, Ellipse, Line, Pen | `R`, `O`, `L`, `P` |
 | Connector, Text | `C`, `T` |
 | Select all / delete | `Ctrl+A` / `Delete` or `Backspace` |
 | Copy / paste | `Ctrl+C` / `Ctrl+V` |

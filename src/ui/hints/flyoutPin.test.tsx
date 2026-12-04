@@ -13,7 +13,7 @@ import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
 import { useSessionStore } from '../../store/sessionStore';
 import { HintToast } from './HintToast';
 import { PropertyPanel } from '../PropertyPanel';
-import { pinHintId, resetFlyoutUses, useNoteFlyoutUse } from './flyoutUse';
+import { noteFlyoutUse, pinHintId, resetFlyoutUses, useNoteFlyoutUse } from './flyoutUse';
 
 const hints = () => useHintStore.getState();
 const pinned = (mode: LayoutMode, panel: PanelId) =>
@@ -171,6 +171,61 @@ describe('the pin suggestion', () => {
     showPanel();
     fireEvent.click(rail());
     fireEvent.click(rail());
+    expect(hints().current).toBeNull();
+  });
+});
+
+// DSK-301: only a fly-out in Designer or Technician can be pinned. Relaxed's
+// Properties is an overlay that follows the selection and never docks, so an
+// offer there pinned nothing.
+describe('where pinning means nothing', () => {
+  it("isn't offered for Relaxed's selection overlay, however often it's resized", () => {
+    act(() => useUIPreferencesStore.getState().setDefaultLayout('relaxed'));
+    render(
+      <>
+        <FlyoutPanel
+          panelId="properties"
+          label="Properties"
+          icon={<span>P</span>}
+          side="right"
+          showRail={false}
+          expandOnSelection
+          onDismiss={() => {}}
+        >
+          <Resizer />
+        </FlyoutPanel>
+        <HintToast />
+      </>,
+    );
+    act(() => useSessionStore.getState().select(['shape-1']));
+    const resize = screen.getByRole('button', { name: 'resize' });
+    fireEvent.click(resize);
+    fireEvent.click(resize);
+    fireEvent.click(resize);
+    expect(hints().current).toBeNull();
+    expect(pinned('relaxed', 'properties')).toBe(false);
+  });
+
+  it("gives a railless panel's contents nothing to count, in any layout", () => {
+    function Probe() {
+      return <span>{useNoteFlyoutUse() ? 'counts' : 'silent'}</span>;
+    }
+    render(
+      <FlyoutPanel panelId="properties" label="Properties" icon={<span>P</span>} side="right" showRail={false} expandOnSelection>
+        <Probe />
+      </FlyoutPanel>,
+    );
+    act(() => useSessionStore.getState().select(['shape-1']));
+    expect(screen.getByText('silent')).not.toBeNull();
+  });
+
+  it('never offers outside the fly-out layouts', () => {
+    for (const mode of ['relaxed', 'power'] as const) {
+      noteFlyoutUse(mode, 'properties', 'Properties');
+      noteFlyoutUse(mode, 'properties', 'Properties');
+      noteFlyoutUse(mode, 'layers', 'Layers');
+      noteFlyoutUse(mode, 'layers', 'Layers');
+    }
     expect(hints().current).toBeNull();
   });
 });

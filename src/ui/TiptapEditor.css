@@ -537,6 +537,12 @@
   white-space: nowrap;
 }
 
+/* A citation of several references (DSK-239) may wrap: on one unbreakable
+   line it overflows a phone and widens a table cell. */
+.tiptap-editor .ProseMirror .citation-inline[data-cluster] {
+  white-space: normal;
+}
+
 .tiptap-editor .ProseMirror .citation-inline:hover {
   background-color: var(--bg-tertiary);
 }

@@ -82,4 +82,29 @@ describe('bibliography fallback when the formatter yields nothing', () => {
     editor.destroy();
     element.remove();
   });
+
+  it('a cluster degrades to each reference by author and year, in order', async () => {
+    useReferenceStore.getState().addReference(smith);
+    useReferenceStore.getState().addReference({
+      id: 'untitled',
+      type: 'book',
+      title: 'No author here',
+    });
+    const element = document.createElement('div');
+    document.body.appendChild(element);
+    const items = JSON.stringify([{ refId: 'smith2020' }, { refId: 'untitled' }]).replace(/"/g, '&quot;');
+    const editor = new Editor({
+      element,
+      extensions,
+      content: `<p><span data-citation data-ref-id="smith2020" data-items="${items}"></span></p>`,
+    });
+
+    const cite = () => element.querySelector('.citation-inline');
+    await waitFor(() => (cite()?.textContent ?? '').includes('Smith'));
+    // A reference with no author or year shows its id.
+    expect(cite()?.textContent).toBe('(Smith, 2020; untitled)');
+
+    editor.destroy();
+    element.remove();
+  });
 });

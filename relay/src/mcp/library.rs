@@ -1,5 +1,6 @@
-//! Library shapes an agent may create by type (DSK-237): flowchart, UML, ERD
-//! and the rest, with `kind: "library"`, `type` and `props`.
+//! Library shapes an agent may create by type (DSK-237): flowchart, UML, ERD,
+//! the basic shapes, frames and the rest, with `kind: "library"`, `type` and
+//! `props`.
 //!
 //! The catalogue is generated from the editor's own shape definitions by
 //! `scripts/gen-library-catalog.ts` (a vitest drift check keeps the two in
@@ -102,7 +103,11 @@ mod tests {
         assert!(shapes().len() > 40);
         let diamond = find("diamond").expect("diamond is a flowchart shape");
         assert_eq!(diamond.defaults.get("type"), Some(&json!("diamond")));
-        assert!(find("polygon").is_none(), "basic shapes wait for the production editor");
+        for basic in ["polygon", "star", "block-arrow", "callout", "cylinder", "cloud", "sticky-note", "frame"] {
+            let entry = find(basic).unwrap_or_else(|| panic!("{basic} is in the catalogue"));
+            assert_eq!(entry.defaults.get("type"), Some(&json!(basic)));
+        }
+        // The core shapes aren't library shapes.
         assert!(find("rectangle").is_none());
     }
 

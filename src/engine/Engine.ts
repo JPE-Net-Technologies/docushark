@@ -11,6 +11,7 @@ import { SelectTool } from './tools/SelectTool';
 import { RectangleTool } from './tools/RectangleTool';
 import { EllipseTool } from './tools/EllipseTool';
 import { LineTool } from './tools/LineTool';
+import { PenTool } from './tools/PenTool';
 import { TextTool } from './tools/TextTool';
 import { ConnectorTool } from './tools/ConnectorTool';
 import { LibraryShapeTool } from './tools/LibraryShapeTool';
@@ -24,6 +25,7 @@ import { updateConnectorEndpoints } from '../shapes/Connector';
 import { calculateConnectorWaypoints } from './OrthogonalRouter';
 import { collectChangedShapes, isConnectorAffected } from './connectorReroute';
 import { useDocumentStore } from '../store/documentStore';
+import { useSettingsStore } from '../store/settingsStore';
 import { useSessionStore, ToolType } from '../store/sessionStore';
 import { markHistory, pushHistory, rollbackHistory } from '../store/historyStore';
 import { dispatchKey } from './CommandRegistry';
@@ -267,7 +269,9 @@ export class Engine {
       (event) => this.handlePointerEvent(event),
       (event) => this.handleKeyEvent(event),
       (event, screenPoint, _worldPoint) => this.handleWheel(event, screenPoint),
-      (clientX, clientY) => this.handleLongPress(clientX, clientY)
+      (clientX, clientY) => this.handleLongPress(clientX, clientY),
+      // Read at each press, so a change in Settings applies to the next touch.
+      { twoFingerWait: () => useSettingsStore.getState().twoFingerWaitMs }
     );
 
     // Subscribe to stores
@@ -539,6 +543,7 @@ export class Engine {
     this.toolManager.register(new RectangleTool());
     this.toolManager.register(new EllipseTool());
     this.toolManager.register(new LineTool());
+    this.toolManager.register(new PenTool());
     this.toolManager.register(new TextTool());
     this.toolManager.register(new ConnectorTool());
 

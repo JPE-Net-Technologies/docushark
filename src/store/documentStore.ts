@@ -9,6 +9,7 @@ import { SpatialIndex } from '../engine/SpatialIndex';
 import { resolveDrawOrder, wouldCreateCycle, wouldExceedMaxDepth, findParentGroup } from '../shapes/GroupHierarchy';
 import { computeAutoLayout, computeRadialLayout, type AutoLayoutOptions, type RadialLayoutOptions } from '../shapes/autoLayout';
 import { computeCanvasLayout, type CanvasLayoutOptions } from '../shapes/canvasLayout';
+import { layoutWithFrames } from '../shapes/frameLayout';
 import { runWithProvenance } from './writeProvenance';
 
 /**
@@ -241,12 +242,26 @@ function recoverConnectorRouting(
 function placeLaidOutShapes(
   state: { shapes: Record<string, Shape> },
   positions: Map<string, { x: number; y: number }>,
+  offsets: Map<string, { dx: number; dy: number }> = new Map(),
 ): void {
   for (const [id, pos] of positions) {
     const shape = state.shapes[id];
     if (shape) {
       shape.x = pos.x;
       shape.y = pos.y;
+    }
+  }
+  // What rides in a moved frame (DSK-302) moves as a nudge moves it: its
+  // position, and a line's or connector's other end.
+  for (const [id, { dx, dy }] of offsets) {
+    const shape = state.shapes[id];
+    if (!shape) continue;
+    shape.x += dx;
+    shape.y += dy;
+    if ('x2' in shape && 'y2' in shape) {
+      const ends = shape as { x2: number; y2: number };
+      ends.x2 += dx;
+      ends.y2 += dy;
     }
   }
   const connectors = Object.values(state.shapes).filter(
@@ -789,16 +804,28 @@ export const useDocumentStore = create<DocumentState & DocumentActions>()(
       });
     },
 
+    // A frame and what it holds move as one block (DSK-302): see `layoutWithFrames`.
     autoLayoutShapes: (ids: string[], options?: AutoLayoutOptions) => {
-      const positions = computeAutoLayout(ids, get().shapes, options);
-      if (positions.size === 0) return;
-      set((state) => placeLaidOutShapes(state, positions));
+      const { shapes, shapeOrder } = get();
+      const laid = layoutWithFrames(ids, shapes, shapeOrder, (nodes, endpointOf) =>
+        computeAutoLayout(nodes, shapes, { ...options, endpointOf }),
+      );
+      if (laid.positions.size === 0) return;
+      set((state) => placeLaidOutShapes(state, laid.positions, laid.offsets));
     },
 
     radialLayoutShapes: (ids: string[], options?: RadialLayoutOptions) => {
-      const positions = computeRadialLayout(ids, get().shapes, options);
-      if (positions.size === 0) return;
-      set((state) => placeLaidOutShapes(state, positions));
+      const { shapes, shapeOrder } = get();
+      const laid = layoutWithFrames(
+        ids,
+        shapes,
+        shapeOrder,
+        (nodes, endpointOf, root) =>
+          computeRadialLayout(nodes, shapes, root !== undefined ? { root, endpointOf } : { endpointOf }),
+        options?.root,
+      );
+      if (laid.positions.size === 0) return;
+      set((state) => placeLaidOutShapes(state, laid.positions, laid.offsets));
     },
 
     layoutCanvasShapes: (options?: CanvasLayoutOptions) => {

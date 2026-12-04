@@ -16,6 +16,7 @@ import {
   Square,
   Circle,
   Slash,
+  PenLine,
   Spline,
   Type,
   RefreshCw,
@@ -70,6 +71,7 @@ const TOOLS: ToolDef[] = [
   { type: 'rectangle', name: 'Rectangle', Icon: Square, shortcut: 'R' },
   { type: 'ellipse', name: 'Ellipse', Icon: Circle, shortcut: 'O' },
   { type: 'line', name: 'Line', Icon: Slash, shortcut: 'L' },
+  { type: 'pen', name: 'Pen', Icon: PenLine, shortcut: 'P' },
   { type: 'connector', name: 'Connector', Icon: Spline, shortcut: 'C' },
   { type: 'text', name: 'Text', Icon: Type, shortcut: 'T' },
 ];

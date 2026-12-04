@@ -20,6 +20,8 @@ Canvas pages are for diagrams: a flowchart, an architecture, a data model, a seq
 
 The **Pan** tool (`H`) lets you drag the view without selecting anything. On some Linux systems a trackpad pinch doesn't zoom; `Q` and `E` always do.
 
+On a touch screen, drag two fingers to pan and pinch to zoom. They never select the shape under them: a press waits a moment for a second finger before it selects. If two-finger gestures still select, raise **Two-finger wait** in [Settings → General](./make-it-yours#settings).
+
 The zoom controls sit at the canvas's bottom right. **−** and **+** step the zoom, clicking the percentage returns to 100%, and **Zoom to fit** frames every shape. Press and hold the percentage to see the whole diagram, and let go to return to where you were.
 
 The **minimap** button beside them shows the whole page in miniature. Drag the outlined box to move the view, click elsewhere on the minimap to glide there, or scroll over it to zoom. It's most useful on large diagrams.
@@ -37,6 +39,7 @@ The tool row above the canvas holds the tools. Rest the pointer on one for its n
 | **Rectangle** | `R` | Drag to draw. Hold `Shift` for a square. |
 | **Ellipse** | `O` | Drag to draw. Hold `Shift` for a circle. |
 | **Line** | `L` | Drag from start to end. |
+| **Pen** | `P` | Draw freehand. See [Draw freehand](#pen). |
 | **Connector** | `C` | Drag from one shape to another. See [Connectors](#connectors). |
 | **Text** | `T` | Click where the text should go, and type. |
 | **Shape library** | | Pick from basic shapes, flowchart, UML, ERD and other shapes. See [Shape libraries](#shape-libraries). |
@@ -44,6 +47,12 @@ The tool row above the canvas holds the tools. Rest the pointer on one for its n
 | **Embed files** | | Add files to the canvas. See [Write → Files](./write#files). |
 
 Right-click empty canvas, or press and hold it on a touch screen, for **Paste here**, **Add text here** and **Add shape here** (a rectangle, an ellipse or a diamond), plus **Undo**, **Redo**, **Select all**, **Zoom to fit** and **Zoom to 100%**.
+
+## Draw freehand {#pen}
+
+Press `P`, or choose the **Pen**, and draw: each stroke is written when you lift. With a stylus, pressing harder draws a thicker line; with a mouse or a finger, drawing faster draws a thinner one. The Pen stays on for the next stroke until you pick another tool.
+
+Each stroke is one shape: select it by clicking its line, then move, resize, rotate or delete it, and **Undo** takes back one stroke at a time. Its ink is **Automatic** to start, so it reads on a light or a dark canvas, and Properties changes the ink, the opacity and the **Thickness**.
 
 ## Select, move and arrange {#arrange}
 
@@ -53,7 +62,7 @@ Right-click empty canvas, or press and hold it on a touch screen, for **Paste he
 - **Copy and paste** with `Ctrl+C` and `Ctrl+V`; a pasted copy lands slightly offset so you can see it.
 - **Group** shapes with `Ctrl+G` and ungroup them with `Ctrl+Shift+G`, or right-click. Groups can hold groups. Double-click a group to work on a shape inside it; the status bar shows **In group**, and its **×** takes you back out. To put a shape into an existing group, right-click it in the **Layers** panel and choose **Add to Group**. To move several, select them and right-click one of them.
 - **Align and distribute:** select two or more shapes, and Properties shows buttons to line them up by their edges or centres, or space them evenly. The same actions are in the command palette (`Ctrl+K`).
-- **Tidy a diagram** in one step: select a shape, press `Ctrl+Shift+A` to select everything connected to it, then `Ctrl+Shift+L` to lay it out from top to bottom. **Auto-layout selection (left to right)** is in the command palette, and so is **Auto-layout selection (radial)** for a mind map or a hub with spokes: select the shape that belongs in the middle and its connected shapes go on rings around it. With several shapes selected, the most-connected one goes in the middle. To tidy a whole page, **Auto-layout canvas** (in the command palette, or right-click an empty spot on the canvas) lays out every connected diagram and keeps them apart. Lone shapes, frames such as swimlanes and whatever is drawn on them, groups and locked shapes stay where they are.
+- **Tidy a diagram** in one step: select a shape, press `Ctrl+Shift+A` to select everything connected to it, then `Ctrl+Shift+L` to lay it out from top to bottom. **Auto-layout selection (left to right)** is in the command palette, and so is **Auto-layout selection (radial)** for a mind map or a hub with spokes: select the shape that belongs in the middle and its connected shapes go on rings around it. With several shapes selected, the most-connected one goes in the middle. A [frame](#frames) moves with everything in it, so a layout never moves a shape into or out of one: arranging a shape inside a frame with shapes outside it moves the whole frame, and shapes all inside one frame are arranged inside it, or stay put if they don't fit. To tidy only what a frame holds, select the frame with its shapes, as dragging a box around it does. To tidy a whole page, **Auto-layout canvas** (in the command palette, or right-click an empty spot on the canvas) lays out every connected diagram and keeps them apart. Lone shapes, frames such as swimlanes and whatever is drawn on them, groups and locked shapes stay where they are.
 - **Stacking:** right-click a shape and choose **Bring to Front** or **Send to Back**, or drag it in the **Layers** panel. The list shows the front first, and a line marks where a dragged row will land: drop on a row's upper half to put it above that row, on its lower half to put it below, or on the middle of a group's row to put it in the group, in front. To move several, select them and drag one: they move together, keeping their order. Dragging near the top or bottom of the list scrolls it. On a touch screen, drag a row by its grip, the dotted mark at its start.
 - **Layers** lists every shape on the page, front to back. In Designer, Technician and Power it's a tab beside **Properties**; **Show layers** in the command palette opens it in any layout. Select a shape on the canvas and the list shows its row, opening the groups it's in. On the tab, right-click a row and choose **Show properties** to edit that shape.
 

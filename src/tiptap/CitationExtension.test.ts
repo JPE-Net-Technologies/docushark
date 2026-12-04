@@ -6,10 +6,10 @@
  * Covers the schema round-trip (sync `renderHTML`/`parseHTML`) and the live,
  * store-reactive `nodeView` rendering (async, real citation-js + bundled CSL).
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
-import { CitationInline, Bibliography, citedRefIdsOf } from './CitationExtension';
+import { CitationInline, Bibliography, citedRefIdsOf, plainClusterRefIds } from './CitationExtension';
 import { useReferenceStore } from '../store/referenceStore';
 import type { CSLItem } from '../types/Citation';
 
@@ -104,6 +104,22 @@ describe('citation nodeView (live, store-reactive)', () => {
     const cite = () => element.querySelector('.citation-inline');
     await waitFor(() => (cite()?.textContent ?? '') === '[?]');
     expect(cite()?.textContent).toBe('[?]');
+
+    editor.destroy();
+    element.remove();
+  });
+
+  it('drops a format still running when its reference is removed', async () => {
+    useReferenceStore.getState().addReference(smith);
+    const { editor, element } = makeEditor();
+    editor.commands.setCitation('smith2020');
+    // Removed before the formatter answers.
+    useReferenceStore.getState().removeReference('smith2020');
+    const cite = () => element.querySelector('.citation-inline');
+
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(cite()?.textContent).toBe('[?]');
+    expect(editor.getHTML()).not.toContain('data-label');
 
     editor.destroy();
     element.remove();
@@ -442,20 +458,37 @@ describe('a citation written by a newer build (DSK-235)', () => {
     expect(citedRefIdsOf({ refId: '', items: null })).toEqual([]);
   });
 
-  it('keeps a cluster and its cached label rather than formatting its first reference', async () => {
+  it('formats only a cluster that holds nothing but references', () => {
+    expect(plainClusterRefIds(JSON.stringify([{ refId: 'a' }, { refId: 'b' }]))).toEqual(['a', 'b']);
+    expect(plainClusterRefIds(JSON.stringify([{ refId: 'a' }]))).toEqual(['a']);
+    for (const items of [
+      'not json',
+      '{"refId":"a"}',
+      '[]',
+      '[null]',
+      '["a"]',
+      '[{"refId":""}]',
+      '[{"refId":7}]',
+      '[{"refId":"a"},{"refId":"b","locator":"4"}]',
+      '[{"refId":"a","aFieldFromLater":true}]',
+    ]) {
+      expect(plainClusterRefIds(items), items).toBeNull();
+    }
+  });
+
+  it('formats a cluster from all its references, never from its first alone', async () => {
     useReferenceStore.getState().addReference(smith);
     useReferenceStore.getState().addReference(lamport);
     const { editor, element } = makeEditor();
     editor.commands.setContent(`<p>${cluster} and <span data-citation data-ref-id="smith2020"></span></p>`);
 
-    // The plain citation proves formatting ran; the cluster must not have been
-    // re-formatted from smith2020 alone.
     const cites = () => element.querySelectorAll('.citation-inline');
-    await waitFor(() => (cites()[1]?.textContent ?? '').includes('Smith'));
-    expect(cites()[0]?.textContent).toBe('[1, 2]');
-    const html = editor.getHTML();
-    expect(html).toContain('data-label="[1, 2]"');
-    expect(html).toContain('data-items="[{&quot;refId&quot;:&quot;smith2020&quot;},{&quot;refId&quot;:&quot;lamport1994&quot;}]"');
+    await waitFor(() => (cites()[0]?.textContent ?? '').includes('Lamport') && (cites()[1]?.textContent ?? '').includes('Smith'));
+    // APA orders a cluster by author.
+    expect(cites()[0]?.textContent).toBe('(Lamport, 1994; Smith, 2020)');
+    expect(cites()[1]?.textContent).toBe('(Smith, 2020)');
+    await waitFor(() => editor.getHTML().includes('data-label="(Lamport, 1994; Smith, 2020)"'));
+    expect(editor.getHTML()).toContain('data-items="[{&quot;refId&quot;:&quot;smith2020&quot;},{&quot;refId&quot;:&quot;lamport1994&quot;}]"');
 
     editor.destroy();
     element.remove();
@@ -476,14 +509,15 @@ describe('a citation written by a newer build (DSK-235)', () => {
     element.remove();
   });
 
-  it('stops formatting a citation that becomes a cluster while it is on screen', async () => {
+  it('formats a citation that becomes a cluster as the cluster, once every reference is there', async () => {
     useReferenceStore.getState().addReference(smith);
     const { editor, element } = makeEditor();
     editor.commands.setCitation('smith2020');
-    const cite = () => element.querySelector('.citation-inline');
+    const cite = () => element.querySelector<HTMLElement>('.citation-inline');
     await waitFor(() => (cite()?.textContent ?? '').includes('Smith'));
 
-    // A newer build turns it into a cluster (as a remote change would).
+    // Someone makes it a cluster (as a remote change would), citing a
+    // reference this library doesn't have yet.
     let pos = -1;
     editor.state.doc.descendants((node, at) => {
       if (node.type.name === 'citationInline') pos = at;
@@ -491,47 +525,167 @@ describe('a citation written by a newer build (DSK-235)', () => {
     const items = JSON.stringify([{ refId: 'smith2020' }, { refId: 'lamport1994' }]);
     const attrs = { ...editor.state.doc.nodeAt(pos)!.attrs, items, label: '[1, 2]' };
     editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, attrs));
-    expect(cite()?.textContent).toBe('[1, 2]');
-
-    // A reference change re-renders citations; the cluster must stay as written.
-    useReferenceStore.getState().addReference(lamport);
+    // One reference short, it shows the label it came with.
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(cite()?.textContent).toBe('[1, 2]');
+    expect(cite()?.title).toBe('Missing reference');
     expect(editor.getHTML()).toContain('data-label="[1, 2]"');
+
+    // With the reference added, it formats the whole cluster.
+    useReferenceStore.getState().addReference(lamport);
+    await waitFor(() => cite()?.textContent === '(Lamport, 1994; Smith, 2020)');
+    expect(cite()?.hasAttribute('title')).toBe(false);
+    await waitFor(() => editor.getHTML().includes('data-label="(Lamport, 1994; Smith, 2020)"'));
 
     editor.destroy();
     element.remove();
   });
 
-  it('shows the label a newer build gives a cluster, and formats a plain citation itself', async () => {
+  it('shows the label a newer build gives a cluster with a page or a prefix, and formats the rest itself', async () => {
     useReferenceStore.getState().addReference(smith);
     useReferenceStore.getState().addReference(lamport);
     const { editor, element } = makeEditor();
-    editor.commands.setContent(`<p>${cluster} and <span data-citation data-ref-id="smith2020"></span></p>`);
+    // This build can't format a page number in a cluster yet.
+    const paged =
+      '<span data-citation data-ref-id="smith2020" data-label="[1, p. 4; 2]" ' +
+      'data-items="[{&quot;refId&quot;:&quot;smith2020&quot;,&quot;locator&quot;:&quot;4&quot;},{&quot;refId&quot;:&quot;lamport1994&quot;}]">[1, p. 4; 2]</span>';
+    editor.commands.setContent(`<p>${paged} and ${cluster} and <span data-citation data-ref-id="smith2020"></span></p>`);
     const cites = () => element.querySelectorAll('.citation-inline');
-    await waitFor(() => (cites()[1]?.textContent ?? '').includes('Smith'));
-    const formatted = cites()[1]?.textContent;
+    await waitFor(() => (cites()[1]?.textContent ?? '').includes('Lamport') && (cites()[2]?.textContent ?? '').includes('Smith'));
+    expect(cites()[0]?.textContent).toBe('[1, p. 4; 2]');
+    const formatted = [cites()[1]?.textContent, cites()[2]?.textContent];
 
-    // A newer build re-labels both (another style), as a remote change would.
-    // The cluster's items stay as they were.
+    // A newer build re-labels all three (another style), as a remote change
+    // would. The clusters' items stay as they were.
     const positions: number[] = [];
     editor.state.doc.descendants((node, at) => {
       if (node.type.name === 'citationInline') positions.push(at);
     });
     const relabel: Array<[number, string]> = [
-      [positions[0]!, '(Smith 2020; Lamport 1994)'],
+      [positions[0]!, '(Smith 2020, 4; Lamport 1994)'],
       [positions[1]!, 'written elsewhere'],
+      [positions[2]!, 'written elsewhere too'],
     ];
     let tr = editor.state.tr;
     for (const [pos, label] of relabel) tr = tr.setNodeMarkup(pos, undefined, { ...tr.doc.nodeAt(pos)!.attrs, label });
     editor.view.dispatch(tr);
 
-    expect(cites()[0]?.textContent).toBe('(Smith 2020; Lamport 1994)');
-    // This build formats a plain citation from its reference, not its label.
-    expect(cites()[1]?.textContent).toBe(formatted);
+    expect(cites()[0]?.textContent).toBe('(Smith 2020, 4; Lamport 1994)');
+    // This build formats a plain cluster and a plain citation from their
+    // references, not from their labels.
+    expect([cites()[1]?.textContent, cites()[2]?.textContent]).toEqual(formatted);
 
     editor.destroy();
     element.remove();
+  });
+
+  it('drops a format still running when the citation becomes a cluster with a page', async () => {
+    useReferenceStore.getState().addReference(smith);
+    useReferenceStore.getState().addReference(lamport);
+    const { editor, element } = makeEditor();
+    editor.commands.setCitation('smith2020');
+    // Changed before the formatter answers, as a remote change could.
+    let pos = -1;
+    editor.state.doc.descendants((node, at) => {
+      if (node.type.name === 'citationInline') pos = at;
+    });
+    const items = JSON.stringify([{ refId: 'smith2020', locator: '4' }, { refId: 'lamport1994' }]);
+    const attrs = { ...editor.state.doc.nodeAt(pos)!.attrs, items, label: '[1, p. 4; 2]' };
+    editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, attrs));
+    const cite = () => element.querySelector('.citation-inline');
+
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(cite()?.textContent).toBe('[1, p. 4; 2]');
+    expect(editor.getHTML()).toContain('data-label="[1, p. 4; 2]"');
+
+    editor.destroy();
+    element.remove();
+  });
+
+  it('keeps the cached label of a cluster with a locator, prefix, suffix or suppressed author', async () => {
+    useReferenceStore.getState().addReference(smith);
+    useReferenceStore.getState().addReference(lamport);
+    const extras = [{ locator: '12' }, { prefix: 'see' }, { suffix: 'and others' }, { suppressAuthor: true }];
+    const spans = extras.map((extra, i) => {
+      const items = JSON.stringify([{ refId: 'smith2020', ...extra }, { refId: 'lamport1994' }]).replace(/"/g, '&quot;');
+      return `<span data-citation data-ref-id="smith2020" data-label="kept ${i}" data-items="${items}">kept ${i}</span>`;
+    });
+    const { editor, element } = makeEditor();
+    editor.commands.setContent(`<p>${spans.join(' ')} <span data-citation data-ref-id="lamport1994"></span></p>`);
+    const cites = () => Array.from(element.querySelectorAll('.citation-inline'));
+    // The plain citation proves formatting ran.
+    await waitFor(() => (cites()[4]?.textContent ?? '').includes('Lamport'));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(cites().slice(0, 4).map((el) => el.textContent)).toEqual(['kept 0', 'kept 1', 'kept 2', 'kept 3']);
+    for (let i = 0; i < 4; i++) expect(editor.getHTML()).toContain(`data-label="kept ${i}"`);
+
+    editor.destroy();
+    element.remove();
+  });
+
+  it('shows [?] for a cluster with a missing reference and nothing cached', async () => {
+    useReferenceStore.getState().addReference(smith);
+    const { editor, element } = makeEditor();
+    const items = JSON.stringify([{ refId: 'smith2020' }, { refId: 'gone' }]).replace(/"/g, '&quot;');
+    editor.commands.setContent(`<p><span data-citation data-ref-id="smith2020" data-items="${items}"></span></p>`);
+    const cite = () => element.querySelector<HTMLElement>('.citation-inline');
+
+    await waitFor(() => cite()?.textContent === '[?]');
+    expect(cite()?.title).toBe('Missing reference');
+
+    editor.destroy();
+    element.remove();
+  });
+
+  it('re-formats a cluster when the style changes', async () => {
+    useReferenceStore.getState().addReference(smith);
+    useReferenceStore.getState().addReference(lamport);
+    const { editor, element } = makeEditor();
+    editor.commands.setContent(`<p>${cluster}</p>`);
+    const cite = () => element.querySelector('.citation-inline');
+    await waitFor(() => cite()?.textContent === '(Lamport, 1994; Smith, 2020)');
+
+    useReferenceStore.getState().setStyle('chicago');
+    // Chicago keeps the order the writer gave.
+    await waitFor(() => cite()?.textContent === '(Smith 2020; Lamport 1994)');
+    await waitFor(() => editor.getHTML().includes('data-label="(Smith 2020; Lamport 1994)"'));
+
+    editor.destroy();
+    element.remove();
+  });
+
+  it("never writes a cluster's label onto another citation of its first reference", async () => {
+    useReferenceStore.getState().addReference(smith);
+    useReferenceStore.getState().addReference(lamport);
+    // Hold the label write-backs so the document can change underneath one.
+    const held: Array<() => void> = [];
+    const spy = vi.spyOn(globalThis, 'queueMicrotask').mockImplementation((task) => {
+      held.push(task);
+    });
+    try {
+      const { editor, element } = makeEditor();
+      editor.commands.setContent(`<p>${cluster.replace(' data-label="[1, 2]"', '').replace('>[1, 2]<', '><')}</p>`);
+      const cite = () => element.querySelector('.citation-inline');
+      await waitFor(() => cite()?.textContent === '(Lamport, 1994; Smith, 2020)');
+      expect(held.length).toBeGreaterThan(0);
+
+      // Meanwhile the cluster becomes a citation of smith2020 alone.
+      let pos = -1;
+      editor.state.doc.descendants((node, at) => {
+        if (node.type.name === 'citationInline') pos = at;
+      });
+      const attrs = { ...editor.state.doc.nodeAt(pos)!.attrs, items: null, label: '' };
+      editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, attrs));
+      for (const task of held.splice(0)) task();
+
+      expect(editor.getHTML()).not.toContain('Lamport');
+
+      editor.destroy();
+      element.remove();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('shows no hover card for a cluster of several references', async () => {

@@ -99,6 +99,15 @@ export const LONG_PRESS_SLOP = 4;
  */
 export type LongPressCallback = (clientX: number, clientY: number) => boolean;
 
+export interface InputHandlerOptions {
+  /**
+   * How long a touch press waits for a second finger before the tool sees it,
+   * in ms (DSK-304), read at each press. A second finger within it makes the
+   * gesture a pinch or pan that the tool never sees. 0, or none, doesn't wait.
+   */
+  twoFingerWait?: () => number;
+}
+
 /**
  * InputHandler normalizes all input events (pointer, keyboard, wheel) into
  * a consistent format for the engine to consume.
@@ -160,6 +169,18 @@ export class InputHandler {
   // Presses that became a long press: the rest of each is swallowed.
   private consumedPointers: Set<number> = new Set();
 
+  // A touch press held back while a second finger may still come (DSK-304).
+  private twoFingerWait: () => number;
+  private heldPress: {
+    pointerId: number;
+    start: Vec2;
+    event: NormalizedPointerEvent;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+  // Fingers of a pinch whose press the tool never saw: the rest of each, the
+  // moves and the lift, isn't the tool's either.
+  private unseenPointers: Set<number> = new Set();
+
   // Pinch-zoom gesture state
   private pinchStartDistance: number = 0;
   private pinchStartZoom: number = 1;
@@ -177,7 +198,8 @@ export class InputHandler {
     onPointerEvent: PointerEventCallback,
     onKeyEvent: KeyEventCallback,
     onWheelEvent: WheelEventCallback,
-    onLongPress?: LongPressCallback
+    onLongPress?: LongPressCallback,
+    options: InputHandlerOptions = {}
   ) {
     this.canvas = canvas;
     this.camera = camera;
@@ -185,6 +207,7 @@ export class InputHandler {
     this.onKeyEvent = onKeyEvent;
     this.onWheelEvent = onWheelEvent;
     this.onLongPress = onLongPress;
+    this.twoFingerWait = options.twoFingerWait ?? (() => 0);
 
     // Bind event handlers
     this.boundPointerDown = this.handlePointerDown.bind(this);
@@ -208,6 +231,7 @@ export class InputHandler {
     if (this.destroyed) return;
     this.destroyed = true;
     this.cancelLongPress();
+    this.dropHeldPress();
 
     // Release any captured pointers
     for (const pointerId of this.capturedPointers) {
@@ -287,6 +311,13 @@ export class InputHandler {
     // Detect pinch-zoom start (2 fingers)
     if (this.activePointers.size === 2) {
       this.cancelLongPress();
+      // The first finger's press, still held back, began this pinch: the tool
+      // never sees it, nor the rest of either finger (DSK-304).
+      const held = this.dropHeldPress();
+      if (held !== null) {
+        this.unseenPointers.add(held);
+        this.unseenPointers.add(e.pointerId);
+      }
       this.startPinchGesture();
       return;
     }
@@ -295,7 +326,18 @@ export class InputHandler {
     this.canvas.focus();
 
     const normalized = this.normalizePointerEvent(e, 'down');
-    this.onPointerEvent(normalized);
+    // A lone touch waits for a second finger (DSK-304); anything else goes at once.
+    const wait = e.pointerType === 'touch' && this.activePointers.size === 1 ? this.twoFingerWait() : 0;
+    if (wait > 0) {
+      this.heldPress = {
+        pointerId: e.pointerId,
+        start: screenPoint,
+        event: normalized,
+        timer: setTimeout(() => this.releaseHeldPress(), wait),
+      };
+    } else {
+      this.onPointerEvent(normalized);
+    }
 
     // A finger or pen may be held to open the canvas's menu (DSK-287).
     this.cancelLongPress();
@@ -333,6 +375,15 @@ export class InputHandler {
       return;
     }
 
+    if (this.unseenPointers.has(e.pointerId)) return;
+
+    // A held press that moves past a tap is a drag: the tool gets the press
+    // now, then the move. Until then its moves wait with it.
+    if (this.heldPress?.pointerId === e.pointerId) {
+      if (screenPoint.distanceTo(this.heldPress.start) <= LONG_PRESS_SLOP) return;
+      this.releaseHeldPress();
+    }
+
     // Skip normal event forwarding during multi-touch
     if (this.activePointers.size > 1) return;
 
@@ -354,6 +405,7 @@ export class InputHandler {
     // menu, whose lift isn't a click (DSK-287).
     if (this.pendingLongPress?.pointerId === e.pointerId) this.cancelLongPress();
     if (this.consumedPointers.delete(e.pointerId)) return;
+    const unseen = this.unseenPointers.delete(e.pointerId);
 
     // End pinch gesture
     if (this.isPinching) {
@@ -363,6 +415,10 @@ export class InputHandler {
       }
       return;
     }
+    if (unseen) return;
+
+    // Lifted while still held: a tap. The tool gets the press, then the lift.
+    if (this.heldPress?.pointerId === e.pointerId) this.releaseHeldPress();
 
     const normalized = this.normalizePointerEvent(e, 'up');
     this.onPointerEvent(normalized);
@@ -380,11 +436,19 @@ export class InputHandler {
 
     if (this.pendingLongPress?.pointerId === e.pointerId) this.cancelLongPress();
     if (this.consumedPointers.delete(e.pointerId)) return;
+    const unseen = this.unseenPointers.delete(e.pointerId);
 
     // End pinch gesture
     if (this.isPinching && this.activePointers.size < 2) {
       this.isPinching = false;
       this.pinchLastMidpoint = null;
+      return;
+    }
+    if (unseen) return;
+
+    // Cancelled while still held: the tool never saw it, so it has nothing to end.
+    if (this.heldPress?.pointerId === e.pointerId) {
+      this.dropHeldPress();
       return;
     }
 
@@ -403,6 +467,8 @@ export class InputHandler {
     this.pendingLongPress = null;
     if (!held || this.destroyed || !this.onLongPress) return;
     if (this.activePointers.size !== 1 || !this.activePointers.has(held.pointerId)) return;
+    // The menu opens as it always has, after the tool has the press (DSK-304).
+    if (this.heldPress?.pointerId === held.pointerId) this.releaseHeldPress();
     if (this.onLongPress(held.clientX, held.clientY)) this.consumedPointers.add(held.pointerId);
   }
 
@@ -410,6 +476,24 @@ export class InputHandler {
   private cancelLongPress(): void {
     if (this.pendingLongPress) clearTimeout(this.pendingLongPress.timer);
     this.pendingLongPress = null;
+  }
+
+  /** Hand the touch press held for a second finger to the tool (DSK-304). */
+  private releaseHeldPress(): void {
+    const held = this.heldPress;
+    if (!held) return;
+    clearTimeout(held.timer);
+    this.heldPress = null;
+    this.onPointerEvent(held.event);
+  }
+
+  /** Forget the touch press held for a second finger; returns its pointer, if any. */
+  private dropHeldPress(): number | null {
+    const held = this.heldPress;
+    if (!held) return null;
+    clearTimeout(held.timer);
+    this.heldPress = null;
+    return held.pointerId;
   }
 
   /**

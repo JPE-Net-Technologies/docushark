@@ -42,8 +42,8 @@ import { getTrashItem, type TrashOrigin } from '../storage/TrashStorage';
 import type { BlobSyncProgress, BlobSyncResult } from '../collaboration/BlobSyncService';
 import { RelayError } from '../api/relayClient';
 import type {
+  RecoveryListing,
   RelayCollectionDef,
-  RelayRecoveryPoint,
   RelayStyleProfileDef,
   RelayUsage,
   RestoreRecoveryAck,
@@ -474,10 +474,12 @@ export interface DocumentProvider {
   getUsage?(): Promise<RelayUsage>;
   /**
    * Document recovery (JP-183). Optional so non-REST providers opt out. List a
-   * doc's recovery points, fetch one's content (non-destructive, for
-   * download-to-local), or restore one (→ a new doc id; tombstones the source).
+   * doc's recovery points (and whether its relay restores in place, DSK-43),
+   * fetch one's content (non-destructive, for download-to-local), or restore
+   * one: as a new doc id that retires the source, or in place under the same
+   * id.
    */
-  listRecoveryPoints?(docId: string): Promise<RelayRecoveryPoint[]>;
+  listRecovery?(docId: string): Promise<RecoveryListing>;
   /** Capture a recovery point now (JP-428) — best-effort freshness for the panel. */
   captureRecoveryPoint?(docId: string): Promise<{ captured: boolean }>;
   getRecoveryPointContent?(docId: string, pointId: string): Promise<DiagramDocument>;
