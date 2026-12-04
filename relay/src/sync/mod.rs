@@ -216,6 +216,7 @@ fn doc_shape_ids(doc: &Doc) -> HashSet<String> {
         // The handle before the txn: `get_or_insert_*` inside one deadlocks.
         let map = doc.get_or_insert_map(name.as_str());
         let txn = doc.transact();
+        ids.reserve(map.len(&txn) as usize);
         ids.extend(map.keys(&txn).map(str::to_string));
     }
     ids
@@ -556,6 +557,7 @@ impl DocHandle {
     pub fn note_live_shapes_older(&self) {
         let live = doc_shape_ids(&self.doc);
         let mut seen = self.shapes_first_seen.lock().unwrap_or_else(|e| e.into_inner());
+        seen.reserve(live.len());
         for id in live {
             seen.insert(id, None);
         }

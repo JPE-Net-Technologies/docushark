@@ -1601,7 +1601,7 @@ async fn restore_recovery_handler(
 /// bookmarks and MCP references keep working, and every open editor converges
 /// on the version as on any edit. Nothing is retired, tombstoned or sent to
 /// anyone's Trash.
-async fn commit_restore_in_place(
+pub(crate) async fn commit_restore_in_place(
     state: &Arc<ServerState>,
     ws: &WorkspaceId,
     doc_id: &DocId,

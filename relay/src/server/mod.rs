@@ -644,6 +644,11 @@ pub struct ServerState {
     /// older than [`FRESH_SHAPE_WINDOW`], or of prose (DSK-306). Read by
     /// `/metrics` as `relay_snapshot_zeroing_reports_total`.
     snapshot_zeroing_reports: AtomicU64,
+    /// Snapshots that emptied a document of shapes all first seen in the last
+    /// few minutes (a drawing undone): backed up, not reported (DSK-306). A
+    /// client fault that empties young documents shows here. Read by
+    /// `/metrics` as `relay_snapshot_quiet_wipes_total`.
+    snapshot_quiet_wipes: AtomicU64,
     /// Restores running now, by workspace and document id (DSK-270): a second
     /// restore of a document while one runs is refused.
     restores_in_flight: std::sync::Mutex<HashSet<(String, String)>>,
@@ -850,6 +855,7 @@ impl ServerState {
             version_interval_secs,
             version_points: AtomicU64::new(0),
             snapshot_zeroing_reports: AtomicU64::new(0),
+            snapshot_quiet_wipes: AtomicU64::new(0),
             restores_in_flight: std::sync::Mutex::new(HashSet::new()),
             recent_restores: std::sync::Mutex::new(HashMap::new()),
             doc_over_cap_snapshots: AtomicU64::new(0),
@@ -1940,15 +1946,14 @@ impl ServerState {
             let mut fresh_wipe: Option<usize> = None;
             // What tripped the guard, for the Sentry fingerprint.
             let mut kinds: Vec<&str> = Vec::new();
+            // First sightings come from the live document, never the stored
+            // body: a shape only ever saved as JSON (a REST save onto an open
+            // document) was never live here, so wiping it is reported.
+            let now = std::time::Instant::now();
+            handle.note_live_shapes(now);
             if let Ok(prior_json) = self.doc_store.get_document(ws, doc_id) {
                 let prior = total_shape_count(&prior_json);
                 let prior_ids = shape_ids_in_json(&prior_json);
-                let now = std::time::Instant::now();
-                // First sightings come from the live document, never the
-                // stored body: a shape only ever saved as JSON (a REST save
-                // onto an open document) was never live here, so wiping it is
-                // reported.
-                handle.note_live_shapes(now);
                 if suspicious_zeroing(prior, handle.shape_count()) {
                     if handle.all_shapes_fresh(&prior_ids, now, FRESH_SHAPE_WINDOW) {
                         fresh_wipe = Some(prior);
@@ -2004,6 +2009,7 @@ impl ServerState {
                     self.version_points.fetch_add(1, Ordering::Relaxed);
                 }
             } else if let Some(prior) = fresh_wipe {
+                self.snapshot_quiet_wipes.fetch_add(1, Ordering::Relaxed);
                 log::info!(
                     "snapshot empties {}/{} of {prior} shapes, all first seen in the last {} \
                      minutes (a drawing undone); backing up the prior state to the recovery store first",
@@ -3203,6 +3209,7 @@ async fn metrics_handler(State(state): State<Arc<ServerState>>, headers: HeaderM
     let state_request_rejections = state.state_request_rejections.load(Ordering::Relaxed);
     let version_points = state.version_points.load(Ordering::Relaxed);
     let snapshot_zeroing_reports = state.snapshot_zeroing_reports.load(Ordering::Relaxed);
+    let snapshot_quiet_wipes = state.snapshot_quiet_wipes.load(Ordering::Relaxed);
     // JP-443: the document half of the storage meter (recorded serialized-JSON
     // bytes, from the durable index — survives eviction) + the on-volume cache
     // footprint (json + ydoc sidecar + recovery points for locally-present
@@ -3284,7 +3291,10 @@ async fn metrics_handler(State(state): State<Arc<ServerState>>, headers: HeaderM
          relay_version_points_total {version_points}\n\
          # HELP relay_snapshot_zeroing_reports_total Snapshots reported for emptying a document of shapes older than a few minutes, or of prose (a backup of the prior sidecar is attempted first).\n\
          # TYPE relay_snapshot_zeroing_reports_total counter\n\
-         relay_snapshot_zeroing_reports_total {snapshot_zeroing_reports}\n",
+         relay_snapshot_zeroing_reports_total {snapshot_zeroing_reports}\n\
+         # HELP relay_snapshot_quiet_wipes_total Snapshots that emptied a document of shapes all first seen in the last few minutes (a drawing undone): backed up, not reported.\n\
+         # TYPE relay_snapshot_quiet_wipes_total counter\n\
+         relay_snapshot_quiet_wipes_total {snapshot_quiet_wipes}\n",
         version = crate::build_info::VERSION,
         commit = crate::build_info::GIT_SHA,
         panics = state.panic_count(),
@@ -5329,6 +5339,7 @@ mod tests {
         state.snapshot_doc(&ws, &doc_id, &handle); // and undone
         assert_eq!(state.doc_store().list_recovery_points(&ws, &doc_id).len(), versions + 1, "backed up");
         assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 0, "not reported");
+        assert_eq!(state.snapshot_quiet_wipes.load(Ordering::Relaxed), 1, "counted as a quiet wipe");
     }
 
     /// DSK-306: emptying a page of shapes that were there when the document
@@ -5414,6 +5425,32 @@ mod tests {
         handle.delete_shapes("p1", &["s1".to_string(), "s2".to_string()]).unwrap();
         handle.mark_dirty();
         state.snapshot_doc(&ws, &doc_id, &handle);
+        assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
+    }
+
+    /// DSK-306, through the real restore: what an in-place restore puts back
+    /// counts as older, so emptying it soon after is reported.
+    #[tokio::test]
+    async fn a_page_emptied_after_a_real_restore_is_reported() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "restore-doc", &[]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        let response = crate::api::commit_restore_in_place(
+            &state,
+            &ws,
+            &doc_id,
+            body_with_shapes("restore-doc", &["s1"]),
+            None,
+            "tester",
+            "point-1",
+        )
+        .await;
+        assert!(response.status().is_success(), "restored: {}", response.status());
+        let live = state.sync_registry().get(&ws, &doc_id).expect("still resident");
+        live.delete_shapes("p1", &["s1".to_string()]).unwrap();
+        live.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &live);
         assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
     }
 
