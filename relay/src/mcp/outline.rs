@@ -43,6 +43,13 @@ impl Section {
     fn heading_html(&self) -> String {
         format!("<h{0}{1}>{2}</h{0}>", self.level, self.attrs_html, self.inner_html)
     }
+
+    /// The section as HTML: its heading and the content up to the next one.
+    pub(crate) fn to_html(&self) -> String {
+        let mut out = self.heading_html();
+        out.push_str(&self.body_html);
+        out
+    }
 }
 
 /// A parsed prose page: leading content plus its flat sections.

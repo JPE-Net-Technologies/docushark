@@ -3572,6 +3572,7 @@ fn set_prose(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     // JP-328: report what the structural gate healed, so the author sees it.
     let mut fixes = crate::sync::validate_prose_html(&html);
 
+    let before = current_prose_html(ctx, &parsed.doc_id, &parsed.page_id);
     let mut revision = None;
     if targeted {
         // JP-239: anchored, block-level replace — only the matched block(s)
@@ -3592,7 +3593,7 @@ fn set_prose(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         // (connected editors see it immediately), else JSON. Ids are filled
         // unless this write would become the deterministic first seed (JP-338;
         // see fill_ids_for_page_write).
-        let written = fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &html);
+        let written = fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &html, &before);
         // DSK-67: each fix names its block's id in the HTML written.
         fixes = crate::sync::validate_prose_write(&html, &written);
         let html = written;
@@ -3616,6 +3617,8 @@ fn set_prose(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
             check,
         )?);
     }
+
+    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before, None);
 
     let mut result = json!({"pageId": parsed.page_id, "ok": true});
     if let Some(revision) = revision {
@@ -3679,7 +3682,9 @@ fn insert_block(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
         Some(other) => return Err(format!("ERR_INVALID_ARGS: Invalid side {other:?}: expected \"before\" or \"after\"")),
     };
     let target = target_spec(&parsed.id, &parsed.anchor, "anchor")?;
+    let before = current_prose_html(ctx, &parsed.doc_id, &parsed.page_id);
     let ids = write_insert_block_live_or_json(ctx, &parsed.doc_id, &parsed.page_id, target, side, &html)?;
+    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before, None);
     // DSK-67: name each fix's block by the id the insert gave it.
     crate::sync::name_fix_blocks(&mut fixes, &html, &ids);
 
@@ -3714,7 +3719,9 @@ fn delete_block(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
         serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
     let target = target_spec(&parsed.id, &parsed.anchor, "anchor")?;
+    let before = current_prose_html(ctx, &parsed.doc_id, &parsed.page_id);
     write_delete_block_live_or_json(ctx, &parsed.doc_id, &parsed.page_id, target)?;
+    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before, None);
     Ok(ToolOutcome {
         result: json!({"pageId": parsed.page_id, "ok": true}),
         changed_doc_id: Some(parsed.doc_id),
@@ -3755,7 +3762,14 @@ fn move_block(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     };
     let source = target_spec(&parsed.id, &parsed.anchor, "anchor")?;
     let dest = target_spec(&parsed.target_id, &parsed.target_anchor, "targetAnchor")?;
+    let before = current_prose_html(ctx, &parsed.doc_id, &parsed.page_id);
+    // What the move lifts, resolved as the move resolves it: the stamp marks
+    // exactly that (DSK-14), where a guess could pick a swapped neighbour.
+    let moved = crate::sync::moved_unit_html(&before, source)
+        .map(|html| crate::sync::agent_prose::leaf_ids(&html))
+        .ok();
     write_move_block_live_or_json(ctx, &parsed.doc_id, &parsed.page_id, source, dest, side)?;
+    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before, moved.as_ref());
     Ok(ToolOutcome {
         result: json!({"pageId": parsed.page_id, "ok": true}),
         changed_doc_id: Some(parsed.doc_id),
@@ -4225,12 +4239,15 @@ fn insert_section(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String
     // Read the current page content (live if resident, else JSON), apply the
     // insert, then write the whole page back live-or-JSON (JP-238) — conditioned
     // on the revision read, so nothing written in between is lost (JP-513).
+    // The page as the edit read it, for the stamp (DSK-14).
+    let mut before = String::new();
     let (revision, (summary, pos)) = modify_prose_page(
         ctx,
         &parsed.doc_id,
         &parsed.page_id,
         parsed.expected_revision.as_deref(),
         |current| {
+            before = current.to_string();
             let mut outline = Outline::parse(current);
             let len = outline.sections.len();
             let pos = if parsed.after_id.is_some() {
@@ -4265,12 +4282,13 @@ fn insert_section(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String
                 },
             );
             let new_html =
-                fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &outline.to_html());
+                fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &outline.to_html(), current);
             // Summarise AFTER the fill, so the new heading's id reaches the caller.
             let summary = outline_summary(&Outline::parse(&new_html));
             Ok((new_html, (summary, pos)))
         },
     )?;
+    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before, None);
 
     let section = summary[pos].clone();
     let mut result = json!({
@@ -4325,12 +4343,18 @@ fn restructure_outline(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, S
     // write the whole page back live-or-JSON (JP-238) — conditioned on the
     // revision read, so nothing written in between is lost (JP-513).
     let mut fixes = Vec::new();
+    // The page as the edit read it, for the stamp (DSK-14).
+    let mut before = String::new();
+    // The section a move moved, for the stamp: a promote or demote moves nothing.
+    let mut moved_html = String::new();
     let (revision, (summary, affected)) = modify_prose_page(
         ctx,
         &parsed.doc_id,
         &parsed.page_id,
         parsed.expected_revision.as_deref(),
         |current| {
+            before = current.to_string();
+            moved_html.clear();
             fixes.clear();
             let mut outline = Outline::parse(current);
             let index =
@@ -4364,17 +4388,20 @@ fn restructure_outline(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, S
                             .min(outline.sections.len() - 1)
                     };
                     let section = outline.sections.remove(index);
+                    moved_html = section.to_html();
                     outline.sections.insert(to, section);
                     to
                 }
             };
             let new_html =
-                fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &outline.to_html());
+                fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &outline.to_html(), current);
             // Summarise AFTER the fill, so back-filled heading ids reach the caller.
             let summary = outline_summary(&Outline::parse(&new_html));
             Ok((new_html, (summary, affected)))
         },
     )?;
+    let moved = crate::sync::agent_prose::leaf_ids(&moved_html);
+    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before, Some(&moved));
 
     let section = summary[affected].clone();
     let mut result = json!({
@@ -4562,18 +4589,21 @@ fn edit_table(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
 
     // Conditioned on the revision read, so nothing written in between is lost
     // (JP-513).
+    // The page as the edit read it, for the stamp (DSK-14).
+    let mut before = String::new();
     let (revision, (grid, fixes)) = modify_prose_page(
         ctx,
         &parsed.doc_id,
         &parsed.page_id,
         parsed.expected_revision.as_deref(),
         |current| {
+            before = current.to_string();
             // The target first (DSK-68): content outside any table is refused
             // as that, not as a missing op parameter.
             let outcome =
                 crate::sync::edit_table_in_html_lazy(current, &sel, || parse_table_op(&parsed))?;
             let new_html =
-                fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &outcome.html);
+                fill_ids_for_page_write(ctx, &parsed.doc_id, &parsed.page_id, &outcome.html, current);
             // Re-grid AFTER the fill so back-filled cell ids reach the caller (the
             // restructure_outline convention); the index is stable across the fill.
             let grid = crate::sync::table_grid_in_html(
@@ -4583,6 +4613,7 @@ fn edit_table(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
             Ok((new_html, (grid, outcome.fixes)))
         },
     )?;
+    stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before, None);
 
     let mut result = json!({
         "pageId": parsed.page_id,
@@ -5108,6 +5139,66 @@ fn write_prose_page_checked(
     Ok(crate::sync::prose_revision(html))
 }
 
+/// A prose page's HTML as it stands: the live fragment when the document is
+/// open, else its stored JSON; empty when it can't be read. For stamping
+/// (DSK-14), where a failed read must never fail the write.
+fn current_prose_html(ctx: &ToolContext, doc_id: &DocId, page_id: &str) -> String {
+    if let Some(handle) = resident_handle(ctx, doc_id) {
+        if let Some(html) = handle.prose_html(page_id) {
+            return html;
+        }
+    }
+    fetch_doc(ctx, doc_id)
+        .ok()
+        .and_then(|(doc, _)| read_prose_content(&doc, page_id).ok())
+        .unwrap_or_default()
+}
+
+/// A stamp write that changed nothing: no save, and no error.
+const STAMP_UNCHANGED: &str = "agent prose stamps unchanged";
+
+/// Stamp what an MCP prose write changed on `page_id` (DSK-14): the blocks it
+/// created, changed or moved, read from the page as it was (`before`) and as
+/// it is now, for the editor to highlight until they're seen. Best effort:
+/// the write has landed, so a failed stamp is logged, never returned. An
+/// edit someone makes between the write and this read is stamped with it.
+fn stamp_agent_prose(
+    ctx: &ToolContext,
+    doc_id: &DocId,
+    page_id: &str,
+    before: &str,
+    moved: Option<&std::collections::HashSet<String>>,
+) {
+    let after = current_prose_html(ctx, doc_id, page_id);
+    // A write that knows what it moved says so; the others leave it to a guess.
+    let changes = match moved {
+        Some(moved) => crate::sync::agent_prose::changes_moving(before, &after, moved),
+        None => crate::sync::agent_prose::changes(before, &after),
+    };
+    if changes.is_empty() {
+        return;
+    }
+    let now = now_ms();
+    if let Some(handle) = resident_handle(ctx, doc_id) {
+        if let Some(framed) = handle.stamp_agent_prose(page_id, &changes, now) {
+            ctx.broadcast_update(doc_id, framed);
+        }
+        return;
+    }
+    let stamped = mutate_with_retry(ctx, doc_id, |doc| {
+        if crate::sync::agent_prose::stamp_json(doc, page_id, &changes, now) {
+            Ok(())
+        } else {
+            Err(STAMP_UNCHANGED.to_string())
+        }
+    });
+    match stamped {
+        Ok(()) => {}
+        Err(e) if e == STAMP_UNCHANGED => {}
+        Err(e) => log::warn!("agent prose stamp failed ({} page {page_id}): {e}", doc_id.as_str()),
+    }
+}
+
 /// Attempts for a structural whole-page edit whose page changed between its
 /// own read and its write (JP-513); each attempt re-reads and recomputes.
 const MODIFY_PAGE_ATTEMPTS: usize = 3;
@@ -5209,14 +5300,17 @@ fn mint_block_id() -> String {
 /// emptiness race (fragment cleared between the probe and `replace_prose`'s
 /// own check) degrades to the pre-existing crash-window class — a seed of
 /// different *content* — never to same-content divergence.
-fn fill_ids_for_page_write(ctx: &ToolContext, doc_id: &DocId, page_id: &str, html: &str) -> String {
+fn fill_ids_for_page_write(ctx: &ToolContext, doc_id: &DocId, page_id: &str, html: &str, previous: &str) -> String {
     if let Some(handle) = resident_handle(ctx, doc_id) {
         if handle.prose_html(page_id).is_none() {
             return html.to_string();
         }
     }
+    // A block the rewrite leaves unchanged keeps its id (DSK-14): its links
+    // and its "seen" record stay good, and only what changed is stamped.
+    // `previous` is the page as the caller read it: no second read.
     let mut mint = mint_block_id;
-    crate::sync::fill_block_ids(html, &std::collections::HashSet::new(), &mut mint)
+    crate::sync::fill_block_ids_reusing(html, previous, &std::collections::HashSet::new(), &mut mint)
 }
 
 /// Anchored, block-level prose write (JP-239): replace only the block(s) matching
@@ -12512,5 +12606,298 @@ mod tests {
         let head = &lifelines["shapes"].as_array().unwrap().iter().find(|s| s["type"] == json!("seq-lifeline")).unwrap()["props"];
         assert!(head.as_array().unwrap().iter().any(|p| p["key"] == json!("headType") && p["options"].is_array()));
     }
-}
 
+    // DSK-14: every MCP prose write stamps the blocks it changed, on a
+    // document an editor has open (live) and on one nobody has (cold).
+    mod agent_prose_stamps {
+        use super::*;
+
+        const PAGE: &str = "<p id=\"blk-aaaaaaaaaa\">alpha</p>\
+            <p id=\"blk-bbbbbbbbbb\">beta</p>\
+            <p id=\"blk-cccccccccc\">gamma</p>";
+
+        /// The stamps on `page`, as stored, or as the live document holds them.
+        fn stamps(f: &Fixture, page: &str, live: Option<&DocHandle>) -> Vec<String> {
+            let ws = WorkspaceId::single_tenant();
+            let id = DocId::from_http_path("doc1".to_string()).unwrap();
+            let mut doc = f.relay.get_document(&ws, &id).unwrap();
+            if let Some(handle) = live {
+                handle.flatten_into(&mut doc);
+            }
+            let mut ids: Vec<String> = doc["agentProse"][page]
+                .as_object()
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default();
+            ids.sort();
+            ids
+        }
+
+        /// Run `check` on a page holding PAGE, cold, then live.
+        fn each_mode(check: impl Fn(&Fixture, &str, Option<&DocHandle>)) {
+            each_mode_with(PAGE, check)
+        }
+
+        /// Run `check` on a page holding `content`, cold, then live.
+        fn each_mode_with(content: &str, check: impl Fn(&Fixture, &str, Option<&DocHandle>)) {
+            for live in [false, true] {
+                let dir = TempDir::new().unwrap();
+                let f = seed(&dir.path().to_path_buf());
+                let added = dispatch(
+                    &f.ctx(true),
+                    "docushark_add_prose_page",
+                    &json!({"docId": "doc1", "content": content, "format": "html"}),
+                )
+                .unwrap();
+                let page = added.result["id"].as_str().unwrap().to_string();
+                let handle = live.then(|| f.make_resident("doc1"));
+                assert!(stamps(&f, &page, handle.as_deref()).is_empty(), "a new page starts unstamped");
+                check(&f, &page, handle.as_deref());
+            }
+        }
+
+        fn run(f: &Fixture, tool: &str, args: Value) {
+            dispatch(&f.ctx(true), tool, &args).unwrap_or_else(|e| panic!("{tool}: {e}"));
+        }
+
+        #[test]
+        fn set_prose_by_id_stamps_that_block() {
+            each_mode(|f, page, live| {
+                let before = f.broadcasts().len();
+                run(f, "docushark_set_prose", json!({"docId": "doc1", "pageId": page,
+                    "id": "blk-bbbbbbbbbb", "content": "<p>beta, rewritten</p>", "format": "html"}));
+                assert_eq!(stamps(f, page, live), ["blk-bbbbbbbbbb"]);
+                if live.is_some() {
+                    // The write's delta, then the stamp's: open editors get both.
+                    assert_eq!(f.broadcasts().len() - before, 2);
+                }
+            });
+        }
+
+        /// The review's case: a block someone has seen must not light up again
+        /// because a rewrite left it unchanged. It keeps its id, so its stamp
+        /// and this device's seen record still match.
+        #[test]
+        fn an_id_less_rewrite_keeps_unchanged_blocks_ids_and_their_stamps() {
+            each_mode(|f, page, live| {
+                run(f, "docushark_set_prose", json!({"docId": "doc1", "pageId": page,
+                    "id": "blk-bbbbbbbbbb", "content": "<p>beta, rewritten</p>", "format": "html"}));
+                run(f, "docushark_set_prose", json!({"docId": "doc1", "pageId": page,
+                    "content": "<p>alpha</p><p>beta, rewritten</p><p>gamma, changed</p>", "format": "html"}));
+                let content = current_prose_html(&f.ctx(true), &DocId::from_http_path("doc1".into()).unwrap(), page);
+                assert!(content.contains("id=\"blk-aaaaaaaaaa\">alpha"), "{content}");
+                assert!(content.contains("id=\"blk-bbbbbbbbbb\">beta, rewritten"), "{content}");
+                let got = stamps(f, page, live);
+                assert!(got.contains(&"blk-bbbbbbbbbb".to_string()), "B keeps its stamp under its own id: {got:?}");
+                assert!(!got.contains(&"blk-aaaaaaaaaa".to_string()), "A wasn't touched: {got:?}");
+                assert_eq!(got.len(), 2, "B, and the changed gamma: {got:?}");
+            });
+        }
+
+        /// The review's case at the tool level: an id-less rewrite without the
+        /// first of two same-named sections stamps nothing, and the surviving
+        /// heading keeps its own id (links to it still work).
+        #[test]
+        fn an_id_less_rewrite_keeps_repeated_headings_on_their_own_ids() {
+            const REPEATED: &str = "<h2 id=\"blk-nnnnnnnnn1\">Notes</h2><p id=\"blk-aaaaaaaaa1\">a</p>\
+                <h2 id=\"blk-pppppppppp\">Plan</h2><p id=\"blk-bbbbbbbbb1\">b</p>\
+                <h2 id=\"blk-nnnnnnnnn2\">Notes</h2><p id=\"blk-ccccccccc1\">c</p>";
+            each_mode_with(REPEATED, |f, page, live| {
+                run(f, "docushark_set_prose", json!({"docId": "doc1", "pageId": page,
+                    "content": "<h2>Plan</h2><p>b</p><h2>Notes</h2><p>c</p>", "format": "html"}));
+                let content = current_prose_html(&f.ctx(true), &DocId::from_http_path("doc1".into()).unwrap(), page);
+                assert!(content.contains("id=\"blk-nnnnnnnnn2\">Notes"), "{content}");
+                assert!(!content.contains("blk-nnnnnnnnn1"), "{content}");
+                assert!(stamps(f, page, live).is_empty(), "nothing changed: {:?}", stamps(f, page, live));
+            });
+        }
+
+        #[test]
+        fn a_whole_page_write_stamps_only_what_changed() {
+            each_mode(|f, page, live| {
+                // No ids sent: unchanged blocks get their ids back, so only the new text counts.
+                run(f, "docushark_set_prose", json!({"docId": "doc1", "pageId": page,
+                    "content": "<p>alpha</p><p>beta, rewritten</p><p>gamma</p>", "format": "html"}));
+                let got = stamps(f, page, live);
+                assert_eq!(got.len(), 1, "only the changed block: {got:?}");
+                let content = current_prose_html(&f.ctx(true), &DocId::from_http_path("doc1".into()).unwrap(), page);
+                assert!(content.contains(&format!("id=\"{}\">beta, rewritten", got[0])), "{content}");
+            });
+        }
+
+        #[test]
+        fn insert_block_stamps_the_new_block() {
+            each_mode(|f, page, live| {
+                run(f, "docushark_insert_block", json!({"docId": "doc1", "pageId": page,
+                    "id": "blk-aaaaaaaaaa", "content": "<p>inserted</p>", "format": "html"}));
+                let got = stamps(f, page, live);
+                assert_eq!(got.len(), 1, "{got:?}");
+                assert!(!["blk-aaaaaaaaaa", "blk-bbbbbbbbbb", "blk-cccccccccc"].contains(&got[0].as_str()));
+            });
+        }
+
+        #[test]
+        fn move_block_stamps_the_moved_block() {
+            each_mode(|f, page, live| {
+                run(f, "docushark_move_block", json!({"docId": "doc1", "pageId": page,
+                    "id": "blk-aaaaaaaaaa", "targetId": "blk-cccccccccc", "side": "after"}));
+                assert_eq!(stamps(f, page, live), ["blk-aaaaaaaaaa"]);
+            });
+        }
+
+        /// [A, B, C] to [B, A, C]: either neighbour could have moved, and the
+        /// longest-run guess picked B. The move says A did.
+        #[test]
+        fn moving_a_block_past_its_neighbour_stamps_the_block_that_moved() {
+            each_mode(|f, page, live| {
+                run(f, "docushark_move_block", json!({"docId": "doc1", "pageId": page,
+                    "id": "blk-aaaaaaaaaa", "targetId": "blk-bbbbbbbbbb", "side": "after"}));
+                assert_eq!(stamps(f, page, live), ["blk-aaaaaaaaaa"]);
+            });
+        }
+
+        /// The third review's case: an id-less rewrite that reorders blocks.
+        /// The moved block keeps its id (links to it keep working) and is
+        /// stamped as moved.
+        #[test]
+        fn an_id_less_reorder_keeps_the_moved_blocks_id_and_stamps_it() {
+            each_mode(|f, page, live| {
+                run(f, "docushark_set_prose", json!({"docId": "doc1", "pageId": page,
+                    "content": "<p>gamma</p><p>alpha</p><p>beta</p>", "format": "html"}));
+                let content = current_prose_html(&f.ctx(true), &DocId::from_http_path("doc1".into()).unwrap(), page);
+                assert!(content.contains("id=\"blk-cccccccccc\">gamma"), "{content}");
+                assert_eq!(stamps(f, page, live), ["blk-cccccccccc"]);
+            });
+        }
+
+        /// Indenting a list item leaves the order of blocks as it was, but it
+        /// moves the item: it's stamped.
+        #[test]
+        fn indenting_a_list_item_stamps_it() {
+            let content = "<ul><li><p id=\"blk-aaaaaaaaaa\">A</p>\
+                <ul><li><p id=\"blk-xxxxxxxxxx\">X</p></li></ul></li>\
+                <li><p id=\"blk-bbbbbbbbbb\">B</p></li></ul>";
+            each_mode_with(content, |f, page, live| {
+                run(f, "docushark_move_block", json!({"docId": "doc1", "pageId": page,
+                    "id": "blk-bbbbbbbbbb", "targetId": "blk-xxxxxxxxxx", "side": "after"}));
+                let html = current_prose_html(&f.ctx(true), &DocId::from_http_path("doc1".into()).unwrap(), page);
+                assert_eq!(html.matches("<ul").count(), 2, "B now sits in the inner list: {html}");
+                assert!(!html.contains("</ul></li><li><p id=\"blk-bbbbbbbbbb\""), "not where it was: {html}");
+                assert_eq!(stamps(f, page, live), ["blk-bbbbbbbbbb"]);
+            });
+        }
+
+        /// Moving B "after A" when it already follows A changes nothing.
+        #[test]
+        fn a_move_to_where_the_block_already_was_stamps_nothing() {
+            each_mode(|f, page, live| {
+                run(f, "docushark_move_block", json!({"docId": "doc1", "pageId": page,
+                    "id": "blk-bbbbbbbbbb", "targetId": "blk-aaaaaaaaaa", "side": "after"}));
+                assert!(stamps(f, page, live).is_empty(), "{:?}", stamps(f, page, live));
+            });
+        }
+
+        /// A big section moved below a small one: the guess took the small one,
+        /// the shorter run, as having moved.
+        #[test]
+        fn moving_a_big_section_below_a_small_one_stamps_the_big_one() {
+            const SECTIONS: &str = "<h2 id=\"blk-hhhhhhhhhh\">Big</h2>\
+                <p id=\"blk-oooooooooo\">one</p><p id=\"blk-tttttttttt\">two</p><p id=\"blk-rrrrrrrrrr\">three</p>\
+                <h2 id=\"blk-ssssssssss\">Small</h2><p id=\"blk-ffffffffff\">four</p>";
+            each_mode_with(SECTIONS, |f, page, live| {
+                run(f, "docushark_restructure_outline", json!({"docId": "doc1", "pageId": page,
+                    "op": "move", "id": "blk-hhhhhhhhhh", "toId": "blk-ssssssssss"}));
+                assert_eq!(
+                    stamps(f, page, live),
+                    ["blk-hhhhhhhhhh", "blk-oooooooooo", "blk-rrrrrrrrrr", "blk-tttttttttt"]
+                );
+            });
+        }
+
+        #[test]
+        fn delete_block_removes_its_stamp() {
+            each_mode(|f, page, live| {
+                run(f, "docushark_set_prose", json!({"docId": "doc1", "pageId": page,
+                    "id": "blk-bbbbbbbbbb", "content": "<p>beta, rewritten</p>", "format": "html"}));
+                run(f, "docushark_set_prose", json!({"docId": "doc1", "pageId": page,
+                    "id": "blk-cccccccccc", "content": "<p>gamma, rewritten</p>", "format": "html"}));
+                run(f, "docushark_delete_block", json!({"docId": "doc1", "pageId": page, "id": "blk-bbbbbbbbbb"}));
+                assert_eq!(stamps(f, page, live), ["blk-cccccccccc"]);
+            });
+        }
+
+        #[test]
+        fn insert_section_stamps_the_heading_and_its_body() {
+            each_mode(|f, page, live| {
+                run(f, "docushark_insert_section", json!({"docId": "doc1", "pageId": page,
+                    "level": 2, "title": "Added", "body": "Body text."}));
+                let got = stamps(f, page, live);
+                assert_eq!(got.len(), 2, "heading and body: {got:?}");
+            });
+        }
+
+        #[test]
+        fn a_write_that_changes_nothing_stamps_nothing() {
+            each_mode(|f, page, live| {
+                let before = f.broadcasts().len();
+                run(f, "docushark_set_prose", json!({"docId": "doc1", "pageId": page,
+                    "id": "blk-bbbbbbbbbb", "content": "<p>beta</p>", "format": "html"}));
+                assert!(stamps(f, page, live).is_empty());
+                if live.is_some() {
+                    // The write's own delta, if any, but no stamp delta.
+                    assert!(f.broadcasts().len() - before <= 1);
+                }
+            });
+        }
+
+        #[test]
+        fn deleting_a_block_nobody_stamped_writes_no_stamp() {
+            each_mode(|f, page, live| {
+                let before = f.broadcasts().len();
+                run(f, "docushark_delete_block", json!({"docId": "doc1", "pageId": page, "id": "blk-bbbbbbbbbb"}));
+                assert!(stamps(f, page, live).is_empty());
+                if live.is_some() {
+                    // The delete's own delta only: no empty stamp write.
+                    assert_eq!(f.broadcasts().len() - before, 1);
+                }
+            });
+        }
+
+        #[test]
+        fn edit_table_stamps_the_cells_it_adds() {
+            for live in [false, true] {
+                let dir = TempDir::new().unwrap();
+                let f = seed(&dir.path().to_path_buf());
+                let page = seed_table_page(&f);
+                let handle = live.then(|| f.make_resident("doc1"));
+                let earlier = stamps(&f, &page, handle.as_deref());
+                run(&f, "docushark_edit_table", json!({"docId": "doc1", "pageId": page,
+                    "op": "addRow", "row": 1, "side": "after"}));
+                let now = stamps(&f, &page, handle.as_deref());
+                let added: Vec<&String> = now.iter().filter(|id| !earlier.contains(id)).collect();
+                assert_eq!(added.len(), 2, "the new row's two cells (live: {live}): {now:?} vs {earlier:?}");
+            }
+        }
+
+        #[test]
+        fn restructure_outline_stamps_the_section_it_moves() {
+            for live in [false, true] {
+                let dir = TempDir::new().unwrap();
+                let f = seed(&dir.path().to_path_buf());
+                let added = dispatch(&f.ctx(true), "docushark_add_prose_page", &json!({"docId": "doc1",
+                    "format": "html",
+                    "content": "<h2 id=\"blk-h1aaaaaaaa\">One</h2><p id=\"blk-p1aaaaaaaa\">first</p>\
+                                <h2 id=\"blk-h2aaaaaaaa\">Two</h2><p id=\"blk-p2aaaaaaaa\">second</p>"}))
+                .unwrap();
+                let page = added.result["id"].as_str().unwrap().to_string();
+                let handle = live.then(|| f.make_resident("doc1"));
+                run(&f, "docushark_restructure_outline", json!({"docId": "doc1", "pageId": page,
+                    "op": "move", "index": 1, "toIndex": 0}));
+                assert_eq!(
+                    stamps(&f, &page, handle.as_deref()),
+                    ["blk-h2aaaaaaaa", "blk-p2aaaaaaaa"],
+                    "the section moved, heading and body (live: {live})"
+                );
+            }
+        }
+    }
+}

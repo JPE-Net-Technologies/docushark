@@ -534,6 +534,27 @@ fn reparse_unit(html: &str, wrap: Option<&str>) -> Option<PmNode> {
     }
 }
 
+/// The HTML of the unit `source` resolves to in `current_html`: what
+/// [`move_block_in_fragment`] lifts and moves (a top-level block, or a list
+/// item with its subtree). The agent-prose stamp (DSK-14) uses it to stamp
+/// exactly what a move moved.
+pub fn moved_unit_html(current_html: &str, source: TargetSpec<'_>) -> Result<String, String> {
+    let doc = Doc::new();
+    let frag = doc.get_or_insert_xml_fragment("prose:scratch");
+    let mut txn = doc.transact_mut();
+    for node in &prose_parse::html_to_blocks(current_html) {
+        build_prose_node(&frag, &mut txn, node);
+    }
+    let targets = collect_targets(&frag, &txn);
+    let leaf = resolve_spec(&targets, source, "anchor")?.path.clone();
+    let unit = resolve_structural_unit(&frag, &txn, &leaf);
+    let mut path = unit.parent_path.clone();
+    path.push(unit.index);
+    let el = descend(&frag, &txn, &path)
+        .ok_or_else(|| "ERR_MOVE_SOURCE_GONE: source block could not be read".to_string())?;
+    Ok(prose_html::element_to_html(&el, &txn))
+}
+
 /// [`move_block_in_fragment`] on a page's HTML without a live `Doc` — the MCP cold
 /// path, the structural-move analog of [`replace_block_in_html`].
 pub fn move_block_in_html(
