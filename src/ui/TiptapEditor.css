@@ -937,3 +937,33 @@
   color: var(--text-secondary);
   font-size: 0.85em;
 }
+
+/* Prose an agent just wrote (DSK-14): tinted until the cursor goes in it,
+   fading out (`--agent-alpha`, 1 → 0), in the canvas highlight's violet. The
+   tag sits above the run's first block without moving any text, so Paper
+   Mode's page breaks don't shift. */
+.tiptap-editor .ProseMirror .agent-prose-changed {
+  position: relative;
+  border-radius: 3px;
+  background: rgba(139, 92, 246, calc(0.12 * var(--agent-alpha, 1)));
+  box-shadow: inset 3px 0 0 rgba(139, 92, 246, var(--agent-alpha, 1));
+}
+
+.tiptap-editor .ProseMirror .agent-prose-tag {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform: translateY(-100%);
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #7c3aed;
+  color: #fff;
+  font-family: var(--font-ui, system-ui, sans-serif);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  opacity: var(--agent-alpha, 1);
+  pointer-events: none;
+  user-select: none;
+}
