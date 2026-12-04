@@ -1309,12 +1309,12 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_list_shapes",
             hints: ToolHints::READ,
             description:
-                "Discover the library shapes you can add by type: flowchart, UML (use case, class, sequence, activity) and ERD. Returns {type, name, category, width, height, description, props} entries and the categories; each prop is {key, type, min?, max?, options?}. Add one with add_shape/add_shapes: kind \"library\", type, and props for its settings. Filter with `query` (substring over type, name and description) and/or `category`. Read-only.",
+                "Discover the library shapes you can add by type: flowchart, UML (use case, class, sequence, activity), ERD, and the basic shapes and frames (polygon, star, block arrow, callout, cylinder, cloud, sticky note, frame). Returns {type, name, category, width, height, description, props} entries and the categories; each prop is {key, type, min?, max?, options?}. Add one with add_shape/add_shapes: kind \"library\", type, and props for its settings. Filter with `query` (substring over type, name and description) and/or `category`. Read-only.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "Case-insensitive substring matched against type, name and description (e.g. \"decision\", \"lifeline\")."},
-                    "category": {"type": "string", "description": "Restrict to one category: flowchart, uml-usecase, erd, uml-class, uml-sequence, uml-activity."}
+                    "category": {"type": "string", "description": "Restrict to one category: flowchart, uml-usecase, erd, uml-class, uml-sequence, uml-activity, basic (which holds frames too)."}
                 },
                 "additionalProperties": false
             }),
@@ -1403,7 +1403,7 @@ fn dsl_shape_schema_inline() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "kind": {"type": "string", "enum": ["rectangle", "ellipse", "text", "connector", "library"], "description": "What to draw. A connector joins two existing shapes named by startShapeId and endShapeId. \"library\" adds a flowchart, UML or ERD shape named by `type` (docushark_list_shapes lists them)."},
+            "kind": {"type": "string", "enum": ["rectangle", "ellipse", "text", "connector", "library"], "description": "What to draw. A connector joins two existing shapes named by startShapeId and endShapeId. \"library\" adds a flowchart, UML, ERD or basic shape, or a frame, named by `type` (docushark_list_shapes lists them)."},
             "type": {"type": "string", "description": "Library-only. The shape type, e.g. \"diamond\" or \"seq-lifeline\", from docushark_list_shapes. Width and height default to the type's own."},
             "props": {"type": "object", "description": "Library-only. The type's settings, keyed as docushark_list_shapes names them (e.g. {\"headType\": \"actor\"}). Unknown keys and unaccepted values are dropped and reported in fixes."},
             "x": {"type": "number", "description": "Centre x in canvas units. Shapes are positioned by their centre, not their top-left corner."},

@@ -287,21 +287,27 @@ export function UnifiedToolbar({
     if (toolsOpen) refreshIfNothingConnected(activeWorkspaceId());
   }, [toolsOpen]);
 
-  // Restoring from inside the open doc: the relay tombstones the source id and
-  // the Deleted broadcast carries OUR user id, so the self-initiated guard
-  // deliberately does nothing locally — navigate to the restored copy
-  // explicitly (the handleOpen pattern), or fall back to the Documents surface
-  // so the user is never left sitting in the dead doc.
+  // Restoring from inside the open doc. As a new document (older relays): the
+  // relay tombstones the source id and the Deleted broadcast carries OUR user
+  // id, so the self-initiated guard deliberately does nothing locally —
+  // navigate to the restored copy explicitly (the handleOpen pattern), or fall
+  // back to the Documents surface so the user is never left sitting in the dead
+  // doc. In place (DSK-43): the panel calls this, with the same id, only when
+  // this session isn't live and must reload the document to see the change.
   const handleRestored = useCallback(
-    async (newDocId: string) => {
+    async (docId: string, how: { inPlace: boolean }) => {
       try {
-        const doc = await useRelayDocumentStore.getState().loadRelayDocument(newDocId);
+        const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId);
         usePersistenceStore.getState().loadRemoteDocument(doc);
       } catch (error) {
         console.error('Failed to open restored document:', error);
         useNotificationStore
           .getState()
-          .error('Restored, but the new copy could not be opened — find it in Documents.');
+          .error(
+            how.inPlace
+              ? 'Restored, but this document could not be reloaded. Reopen it from Documents.'
+              : 'Restored, but the new copy could not be opened — find it in Documents.',
+          );
         onOpenDocuments?.();
       }
     },

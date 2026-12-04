@@ -33,6 +33,18 @@ import { useIconPresetStore } from '../store/iconPresetStore';
 import { useCustomShapeLibraryStore } from '../store/customShapeLibraryStore';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 
+
+/**
+ * Every setting the store saves, by its own `partialize`: a backup takes what
+ * the device keeps, so a setting added later is backed up with no second list
+ * to keep in step.
+ */
+function savedSettings(): unknown {
+  const { partialize } = useSettingsStore.persist.getOptions();
+  const state = useSettingsStore.getState();
+  return partialize ? partialize(state) : state;
+}
+
 /** localStorage key for tracking last backup timestamp. */
 const LAST_BACKUP_KEY = 'docushark-last-backup';
 
@@ -74,15 +86,7 @@ export async function estimateBackupSize(
   }
 
   if (options.includeSettings) {
-    const { lastConnector, defaultStyleProfileId, showStaticProperties,
-      hideDefaultStyleProfiles, saveIconStyleToProfile, saveLabelStyleToProfile,
-      showMinimap, showSelectionBar, layerClickFocusShape, gridOpacity, animationDuration,
-    } = useSettingsStore.getState();
-    breakdown.settings = new Blob([JSON.stringify({
-      lastConnector, defaultStyleProfileId, showStaticProperties,
-      hideDefaultStyleProfiles, saveIconStyleToProfile, saveLabelStyleToProfile,
-      showMinimap, showSelectionBar, layerClickFocusShape, gridOpacity, animationDuration,
-    })]).size;
+    breakdown.settings = new Blob([JSON.stringify(savedSettings())]).size;
   }
 
   if (options.includeStyleProfiles) {
@@ -233,15 +237,7 @@ export async function createBackup(
 
   // ── Settings ────────────────────────────────────────────────────────
   if (options.includeSettings) {
-    const { lastConnector, defaultStyleProfileId, showStaticProperties,
-      hideDefaultStyleProfiles, saveIconStyleToProfile, saveLabelStyleToProfile,
-      showMinimap, showSelectionBar, layerClickFocusShape, gridOpacity, animationDuration,
-    } = useSettingsStore.getState();
-    const settingsData = encodeJSON({
-      lastConnector, defaultStyleProfileId, showStaticProperties,
-      hideDefaultStyleProfiles, saveIconStyleToProfile, saveLabelStyleToProfile,
-      showMinimap, showSelectionBar, layerClickFocusShape, gridOpacity, animationDuration,
-    });
+    const settingsData = encodeJSON(savedSettings());
     const settingsPath = 'settings.json';
     entries.push({ path: settingsPath, data: settingsData });
     checksums[settingsPath] = await computeChecksum(settingsData);

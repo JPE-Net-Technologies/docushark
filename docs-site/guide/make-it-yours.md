@@ -78,7 +78,7 @@ Settings opens over your document; **Close** or `Esc` puts it away. Its tabs:
 
 | Tab | What's there |
 |---|---|
-| **General** | The default style profile for new shapes, and switches for read-only properties in Properties, hiding the built-in style profiles, the [selection bar](./draw#style), the minimap, and moving the view to a shape you click in Layers. **Onboarding hints** are the short tips DocuShark shows the first times you use the canvas, its panels and the command palette, and its offer to pin a fly-out you keep opening: turn them off here, or show the ones you dismissed again. **Reset settings** restores this tab. |
+| **General** | The default style profile for new shapes, and switches for read-only properties in Properties, hiding the built-in style profiles, the [selection bar](./draw#style), the minimap, and moving the view to a shape you click in Layers. **Two-finger wait**, for touch screens, is how long a press on the canvas waits for a second finger before it selects, so panning and pinching don't select what's under your fingers. **Onboarding hints** are the short tips DocuShark shows the first times you use the canvas, its panels and the command palette, and its offer to pin a fly-out you keep opening: turn them off here, or show the ones you dismissed again. **Reset settings** restores this tab. |
 | **Appearance** | [Theme, writing, interface and layouts](#appearance). |
 | **Style Profiles** | What a new [style profile](#style-profiles) captures. |
 | **Backup & Restore** | Save all your documents, profiles and preferences to one file, and restore from it. See [Export and import](./export-import#backup). |

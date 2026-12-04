@@ -9,9 +9,11 @@
  * counts, word counts, delta vs the current document). Two actions per
  * version:
  *
- *  - **Restore** — POST the recovery point back to the relay. The relay writes
- *    it as a NEW document and tombstones the source id (JP-375); the caller
- *    navigates via `onRestored`. Non-trivial, so it confirms first.
+ *  - **Restore** — POST the recovery point back to the relay. Older relays
+ *    write it as a NEW document and tombstone the source id (JP-375), and the
+ *    caller opens the new one via `onRestored`. A relay that restores in place
+ *    (DSK-43) writes it into this document as ordinary edits, under the same
+ *    id. Non-trivial, so it confirms first.
  *  - **Save to local** — fetch the version's content (non-destructive) and
  *    adopt it as a fresh LOCAL document, so you keep a copy without touching
  *    the cloud doc.
@@ -40,6 +42,7 @@ import {
 } from '../utils/versionSummary';
 import { firstHeadingInHtml, pageLabel } from './pages/pageLabel';
 import { RelayError, type RelayRecoveryPoint } from '../api/relayClient';
+import { isCollabContentDoc } from '../collaboration/collaborationStore';
 import { repointShareLink, stashPendingRepoint } from '../share/publishFlow';
 import { webClient } from '../api/webClient';
 import { ModalShell } from './components/ModalShell';
@@ -53,11 +56,14 @@ interface VersionHistoryPanelProps {
   /** Close the panel. */
   onClose: () => void;
   /**
-   * Called after a successful restore with the new document id, to open it.
+   * Called after a successful restore that needs a document (re)loaded: with
+   * the new copy's id, to open it, after a restore as a new document; or with
+   * this document's own id, to reload it, after an in-place restore (DSK-43)
+   * in a session that isn't live (a live one gets the change from the relay).
    * The panel stays open, as "Restoring…", until this settles (DSK-272).
    */
-  onRestored?: (newDocId: string) => void | Promise<void>;
-  /** A restore has started: its document is about to be retired (DSK-272). */
+  onRestored?: (docId: string, how: { inPlace: boolean }) => void | Promise<void>;
+  /** A restore has started: its document is about to be retired or rewritten (DSK-272, DSK-43). */
   onRestoreStart?: () => void;
   /** A restore has ended, opened or failed. */
   onRestoreEnd?: () => void;
@@ -66,6 +72,25 @@ interface VersionHistoryPanelProps {
 /** Why Restore isn't offered here, shown in its place (DSK-272). */
 export const RESTORE_OWNERS_ONLY =
   "Only the document's owner or a workspace owner can restore a version. Save to local makes a copy of your own.";
+
+/**
+ * What a restore does, said before it starts. What comes back is the DSK-16
+ * contract, pinned by relay/src/sync/restore_contract_tests.rs: the version's
+ * pages and their content, references, fields and document settings; the rest
+ * is the document's as it is now.
+ *
+ * As a new document (older relays): everyone else's copy goes to their Trash,
+ * which is said (DSK-273); it used to say they keep it.
+ */
+export const RESTORE_AS_NEW_COPY_DETAILS =
+  "The version becomes a new document that takes this one's place, with its pages, writing, diagrams, references, fields and document settings as they were. Its tags, collection, whiteboard notes and PDF settings stay as they are now. Anyone else with this document open, or with a copy on their device, is told, and their copy goes to their Trash.";
+
+/** In place (DSK-43): the same document changes, for everyone, and can be changed back. */
+export const RESTORE_IN_PLACE_DETAILS =
+  "The document's pages, writing, diagrams, references, fields and document settings go back to how they were then. Its name, tags, collection, whiteboard notes and PDF settings stay as they are now. Anyone with it open sees the change. Its current state is saved in Version history first, so you can go back to it.";
+
+/** Said once an in-place restore is done (DSK-43). */
+export const RESTORED_IN_PLACE = 'Version restored. The state it replaced is saved in Version history.';
 
 /**
  * Build the local-document copy of a version's content (JP-428): runs the
@@ -190,6 +215,9 @@ export function VersionHistoryPanel({
   onRestoreEnd,
 }: VersionHistoryPanelProps) {
   const [points, setPoints] = useState<RelayRecoveryPoint[] | null>(null);
+  // How this relay restores, read with the list (DSK-43): in place, or (older
+  // relays, which don't say) as a new document that retires this one.
+  const [restoreInPlace, setRestoreInPlace] = useState(false);
   // Restoring: the panel stays, saying so, until the new copy opens (DSK-272).
   const [restoring, setRestoring] = useState(false);
   // Restore is offered to those who can use it: the owner, or a workspace
@@ -213,7 +241,7 @@ export function VersionHistoryPanel({
 
   const load = useCallback(() => {
     const provider = getDocProvider();
-    if (!provider?.listRecoveryPoints) {
+    if (!provider?.listRecovery) {
       setError(CLOUD_ONLY);
       setPoints([]);
       return;
@@ -242,9 +270,11 @@ export function VersionHistoryPanel({
         // Delta is a nicety — the list still renders without it.
       });
     void fresh
-      .then(() => provider.listRecoveryPoints!(docId))
-      .then((p) => {
-        if (isLatest()) setPoints(p);
+      .then(() => provider.listRecovery!(docId))
+      .then((listing) => {
+        if (!isLatest()) return;
+        setPoints(listing.points);
+        setRestoreInPlace(listing.restoreInPlace);
       })
       .catch((e) => {
         if (!isLatest()) return;
@@ -306,13 +336,7 @@ export function VersionHistoryPanel({
       const ok = await confirmDialog({
         title: 'Restore this version?',
         message: `Restore "${docName}" to its state from ${formatTimestamp(point.createdAt)}.`,
-        // Says what happens to everyone else's copy, which goes to their Trash
-        // (DSK-273): it used to say they keep it. And what comes back (DSK-16,
-        // pinned by relay/src/sync/restore_contract_tests.rs): the version's
-        // pages and their content, references, fields and document settings;
-        // everything else is the document's as it is now.
-        details:
-          "The version becomes a new document that takes this one's place, with its pages, writing, diagrams, references, fields and document settings as they were. Its tags, collection, whiteboard notes and PDF settings stay as they are now. Anyone else with this document open, or with a copy on their device, is told, and their copy goes to their Trash.",
+        details: restoreInPlace ? RESTORE_IN_PLACE_DETAILS : RESTORE_AS_NEW_COPY_DETAILS,
         confirmLabel: 'Restore',
         danger: true,
       });
@@ -323,6 +347,20 @@ export function VersionHistoryPanel({
       try {
         const ack = await provider.restoreRecoveryPoint(docId, point.id);
         const { newDocId } = ack;
+        if (newDocId === docId) {
+          // DSK-43: restored in place, as ordinary edits to this document. Its
+          // id and share link stay, so there is nothing to repoint, revoke or
+          // open. (The ack still reports the publish state, but that is for
+          // older editors, which revoke the link when nothing was carried.) A
+          // live session gets the change from the relay as a sync frame, and
+          // loading a REST snapshot into it would fight the CRDT that owns its
+          // content (isCollabContentDoc). Any other session reloads it.
+          await useRelayDocumentStore.getState().fetchDocumentList().catch(() => {});
+          if (!isCollabContentDoc(docId)) await onRestored?.(docId, { inPlace: true });
+          useNotificationStore.getState().success(RESTORED_IN_PLACE);
+          onClose();
+          return;
+        }
         // JP-470: the relay carried the frozen publish artifact to the new id
         // (or tore it down). Mirror that on the control plane: move the share
         // row so the public URL keeps working, or darken it when there is
@@ -353,7 +391,7 @@ export function VersionHistoryPanel({
         await useRelayDocumentStore.getState().fetchDocumentList().catch(() => {});
         // Open the new copy before the panel goes, so it never closes onto the
         // retired document (DSK-272).
-        await onRestored?.(newDocId);
+        await onRestored?.(newDocId, { inPlace: false });
         useNotificationStore.getState().success('Document restored as a new copy.');
         onClose();
       } catch (e) {
@@ -364,7 +402,7 @@ export function VersionHistoryPanel({
         onRestoreEnd?.();
       }
     },
-    [docId, docName, onClose, onRestored, onRestoreStart, onRestoreEnd],
+    [docId, docName, onClose, onRestored, onRestoreStart, onRestoreEnd, restoreInPlace],
   );
 
   const handleSaveLocal = useCallback(

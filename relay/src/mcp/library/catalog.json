@@ -1,5 +1,5 @@
 {
- "count": 53,
+ "count": 61,
  "shapes": [
   {
    "type": "diamond",
@@ -1445,6 +1445,216 @@
     "strokeWidth": 2
    },
    "description": "Activity parameter node (input/output)"
+  },
+  {
+   "type": "polygon",
+   "name": "Polygon",
+   "category": "basic",
+   "width": 120,
+   "height": 104,
+   "props": [
+    {
+     "key": "sides",
+     "type": "number",
+     "min": 3,
+     "max": 12
+    }
+   ],
+   "defaults": {
+    "type": "polygon",
+    "width": 120,
+    "height": 104,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "A regular polygon: a triangle, a hexagon, any number of sides from 3 to 12"
+  },
+  {
+   "type": "star",
+   "name": "Star",
+   "category": "basic",
+   "width": 120,
+   "height": 114,
+   "props": [
+    {
+     "key": "points",
+     "type": "number",
+     "min": 3,
+     "max": 12
+    },
+    {
+     "key": "innerRadius",
+     "type": "number",
+     "min": 0.1,
+     "max": 0.9
+    }
+   ],
+   "defaults": {
+    "type": "star",
+    "width": 120,
+    "height": 114,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "A star with 3 to 12 points and an adjustable inner radius"
+  },
+  {
+   "type": "block-arrow",
+   "name": "Block Arrow",
+   "category": "basic",
+   "width": 160,
+   "height": 80,
+   "props": [
+    {
+     "key": "direction",
+     "type": "select",
+     "options": [
+      "right",
+      "left",
+      "up",
+      "down",
+      "left-right",
+      "up-down"
+     ]
+    }
+   ],
+   "defaults": {
+    "type": "block-arrow",
+    "width": 160,
+    "height": 80,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "A wide arrow pointing right, left, up or down, or both ways"
+  },
+  {
+   "type": "callout",
+   "name": "Callout",
+   "category": "basic",
+   "width": 160,
+   "height": 90,
+   "props": [],
+   "defaults": {
+    "type": "callout",
+    "width": 160,
+    "height": 90,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "A speech bubble; drag the handle at the tip of its tail to point it anywhere"
+  },
+  {
+   "type": "cylinder",
+   "name": "Cylinder",
+   "category": "basic",
+   "width": 100,
+   "height": 120,
+   "props": [],
+   "defaults": {
+    "type": "cylinder",
+    "width": 100,
+    "height": 120,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "A cylinder, as for a database or storage"
+  },
+  {
+   "type": "cloud",
+   "name": "Cloud",
+   "category": "basic",
+   "width": 160,
+   "height": 100,
+   "props": [],
+   "defaults": {
+    "type": "cloud",
+    "width": 160,
+    "height": 100,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "A cloud, as for the internet or a hosted service"
+  },
+  {
+   "type": "sticky-note",
+   "name": "Sticky Note",
+   "category": "basic",
+   "width": 160,
+   "height": 160,
+   "props": [],
+   "defaults": {
+    "type": "sticky-note",
+    "width": 160,
+    "height": 160,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#fde68a",
+    "stroke": null,
+    "strokeWidth": 1,
+    "labelOverflow": "squeeze-into",
+    "labelColor": "auto"
+   },
+   "description": "A note on the canvas, with a soft shadow; its text shrinks to fit"
+  },
+  {
+   "type": "frame",
+   "name": "Frame",
+   "category": "basic",
+   "width": 480,
+   "height": 320,
+   "props": [],
+   "defaults": {
+    "type": "frame",
+    "width": 480,
+    "height": 320,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": null,
+    "stroke": "#94a3b8",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "A titled region: moving it moves what is inside it, and the command palette finds it by its title"
   }
  ]
 }

@@ -14,7 +14,7 @@ import type {
   RelayClient,
   RelayCollectionDef,
   RelayStyleProfileDef,
-  RelayRecoveryPoint,
+  RecoveryListing,
   RelayUsage,
   RestoreRecoveryAck,
 } from './relayClient';
@@ -87,8 +87,8 @@ export class RestDocumentProvider {
 
   // ---- Document recovery (JP-183) ----
 
-  async listRecoveryPoints(docId: string): Promise<RelayRecoveryPoint[]> {
-    return this.client.listRecoveryPoints(docId);
+  async listRecovery(docId: string): Promise<RecoveryListing> {
+    return this.client.listRecovery(docId);
   }
 
   async captureRecoveryPoint(docId: string): Promise<{ captured: boolean }> {

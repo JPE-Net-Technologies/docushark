@@ -14,11 +14,13 @@ describe('library catalogue', () => {
     expect(committed).toEqual(await buildLibraryCatalog());
   });
 
-  it('holds only shapes the production editor reads, each with a size', async () => {
+  it('holds the libraries the production editor reads, basic shapes and frames included, each with a size', async () => {
     const { shapes } = await buildLibraryCatalog();
     const types = new Set(shapes.map((s) => s.type));
     expect(types.has('diamond') || types.has('decision')).toBe(true);
-    for (const held of ['polygon', 'star', 'sticky-note', 'frame']) expect(types.has(held)).toBe(false);
+    for (const basic of ['polygon', 'star', 'block-arrow', 'callout', 'cylinder', 'cloud', 'sticky-note', 'frame']) {
+      expect(types.has(basic), basic).toBe(true);
+    }
     expect(types.size).toBe(shapes.length);
     for (const s of shapes) expect(s.width > 0 && s.height > 0).toBe(true);
   });

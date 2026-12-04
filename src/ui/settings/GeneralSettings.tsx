@@ -16,12 +16,12 @@
  */
 
 import { useMemo } from 'react';
-import { Crosshair, Eye, EyeOff, Lightbulb, Map, MousePointer2, Palette, RotateCcw, Shapes, Monitor } from 'lucide-react';
+import { Crosshair, Eye, EyeOff, Hand, Lightbulb, Map, MousePointer2, Palette, RotateCcw, Shapes, Monitor } from 'lucide-react';
 import { useHintStore } from '../../store/hintStore';
-import { useSettingsStore } from '../../store/settingsStore';
+import { MAX_TWO_FINGER_WAIT_MS, useSettingsStore } from '../../store/settingsStore';
 import { useStyleProfileStore } from '../../store/styleProfileStore';
 import { RichSelect, type RichSelectItem } from '../components/RichSelect';
-import { ActionTile, CustomTile, TileGroup, ToggleTile } from '../tiles/Tile';
+import { ActionTile, CustomTile, FillTile, TileGroup, ToggleTile } from '../tiles/Tile';
 import { confirmDialog } from '../confirm/confirmStore';
 import './GeneralSettings.css';
 
@@ -38,6 +38,8 @@ export function GeneralSettings() {
   const setShowSelectionBar = useSettingsStore((state) => state.setShowSelectionBar);
   const layerClickFocusShape = useSettingsStore((state) => state.layerClickFocusShape);
   const setLayerClickFocusShape = useSettingsStore((state) => state.setLayerClickFocusShape);
+  const twoFingerWaitMs = useSettingsStore((state) => state.twoFingerWaitMs);
+  const setTwoFingerWait = useSettingsStore((state) => state.setTwoFingerWait);
   const resetSettings = useSettingsStore((state) => state.resetSettings);
   const hintsDisabled = useHintStore((state) => state.hintsDisabled);
   const setHintsDisabled = useHintStore((state) => state.setHintsDisabled);
@@ -125,6 +127,20 @@ export function GeneralSettings() {
           checked={layerClickFocusShape}
           onCheckedChange={setLayerClickFocusShape}
           hint="Pan the camera to a shape when you click it in the Layers panel."
+        />
+      </TileGroup>
+
+      <TileGroup title="Touch" icon={Hand}>
+        <FillTile
+          icon={Hand}
+          label="Two-finger wait"
+          value={twoFingerWaitMs}
+          onValueChange={setTwoFingerWait}
+          min={0}
+          max={MAX_TWO_FINGER_WAIT_MS}
+          step={10}
+          unit="ms"
+          hint="On a touch screen, a press on the canvas waits this long for a second finger, so panning or pinching with two fingers doesn't select what's under them. Raise it if it still does; 0 doesn't wait."
         />
       </TileGroup>
 

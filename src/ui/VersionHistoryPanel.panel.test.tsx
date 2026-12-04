@@ -1,14 +1,18 @@
 /**
  * The version history panel (DSK-272): Restore for those who can use it,
  * "Restoring…" until the restored copy opens, and Save to local through the
- * local index with the version's own images.
+ * local index with the version's own images. DSK-43: a relay that restores in
+ * place says so with the list, and its ack carries the document's own id.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { DiagramDocument } from '../types/Document';
 
+/** Whether doc-1 is live: owned by an active collaboration session's CRDT. */
+const collab = vi.hoisted(() => ({ live: false }));
+
 const provider = vi.hoisted(() => ({
-  listRecoveryPoints: vi.fn(),
+  listRecovery: vi.fn(),
   captureRecoveryPoint: vi.fn(async () => undefined),
   getRecoveryPointContent: vi.fn(),
   restoreRecoveryPoint: vi.fn(),
@@ -23,8 +27,22 @@ vi.mock('../store/relayDocumentStore', () => ({
 vi.mock('./confirm/confirmStore', () => ({ confirmDialog: vi.fn(async () => true) }));
 vi.mock('../share/publishFlow', () => ({ repointShareLink: vi.fn(), stashPendingRepoint: vi.fn() }));
 vi.mock('../api/webClient', () => ({ webClient: { revokeShareLink: vi.fn(async () => undefined) } }));
+vi.mock('../collaboration/collaborationStore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../collaboration/collaborationStore')>()),
+  isCollabContentDoc: (docId: string) => collab.live && docId === 'doc-1',
+}));
 
-import { RESTORE_OWNERS_ONLY, VersionHistoryPanel } from './VersionHistoryPanel';
+import {
+  RESTORE_AS_NEW_COPY_DETAILS,
+  RESTORE_IN_PLACE_DETAILS,
+  RESTORE_OWNERS_ONLY,
+  RESTORED_IN_PLACE,
+  VersionHistoryPanel,
+} from './VersionHistoryPanel';
+import { confirmDialog } from './confirm/confirmStore';
+import { repointShareLink } from '../share/publishFlow';
+import { webClient } from '../api/webClient';
+import { useNotificationStore } from '../store/notificationStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { useUserStore } from '../store/userStore';
 import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
@@ -58,9 +76,13 @@ function asRemote(permission: 'owner' | 'editor', role: string) {
   useUserStore.setState({ currentUser: { id: 'u-me', username: 'me', displayName: 'Me', role } });
 }
 
+const messages = () => useNotificationStore.getState().notifications.map((n) => n.message);
+
 beforeEach(() => {
   vi.clearAllMocks();
-  provider.listRecoveryPoints.mockResolvedValue([POINT]);
+  collab.live = false;
+  useNotificationStore.setState({ notifications: [] });
+  provider.listRecovery.mockResolvedValue({ points: [POINT], restoreInPlace: false });
   provider.getRecoveryPointContent.mockResolvedValue(versionContent());
   provider.getDocument.mockResolvedValue(createDocument('Plan', 'doc-1', 'p1'));
 });
@@ -111,7 +133,7 @@ describe('Restore', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
     });
     expect(onRestoreStart).toHaveBeenCalled();
-    expect(onRestored).toHaveBeenCalledWith('doc-2');
+    expect(onRestored).toHaveBeenCalledWith('doc-2', { inPlace: false });
     expect(screen.getByRole('status').textContent).toContain('Restoring');
     expect(onClose).not.toHaveBeenCalled();
 
@@ -130,6 +152,89 @@ describe('Restore', () => {
     expect(onRestoreEnd).toHaveBeenCalled();
     expect(screen.queryByRole('status')).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('Restore in place (DSK-43)', () => {
+  /** What an in-place relay answers for a published document: the publish fields are for older editors. */
+  const PUBLISHED_IN_PLACE_ACK = {
+    newDocId: 'doc-1',
+    serverVersion: 9,
+    publishCarried: true,
+    publishArtifactKey: 'artifact-key',
+    publishManifestKey: 'manifest-key',
+    publishBytes: 10,
+  };
+
+  async function restore(props: Partial<Parameters<typeof VersionHistoryPanel>[0]> = {}) {
+    const opened = await openVersion(props);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
+    });
+    return opened;
+  }
+
+  it('says, before a restore as a new copy, that everyone else’s copy goes to their Trash', async () => {
+    asRemote('owner', 'member');
+    provider.restoreRecoveryPoint.mockResolvedValue({ newDocId: 'doc-2', serverVersion: 1 });
+    await restore({ onRestored: vi.fn() });
+    expect(vi.mocked(confirmDialog)).toHaveBeenCalledWith(
+      expect.objectContaining({ details: RESTORE_AS_NEW_COPY_DETAILS }),
+    );
+  });
+
+  it('says, before an in-place restore, that this document changes for everyone and its current state is kept', async () => {
+    asRemote('owner', 'member');
+    provider.listRecovery.mockResolvedValue({ points: [POINT], restoreInPlace: true });
+    provider.restoreRecoveryPoint.mockResolvedValue(PUBLISHED_IN_PLACE_ACK);
+    await restore();
+    expect(vi.mocked(confirmDialog)).toHaveBeenCalledWith(
+      expect.objectContaining({ details: RESTORE_IN_PLACE_DETAILS }),
+    );
+  });
+
+  it('in a live session: leaves the share link alone, opens nothing, and closes', async () => {
+    asRemote('owner', 'member');
+    collab.live = true;
+    provider.listRecovery.mockResolvedValue({ points: [POINT], restoreInPlace: true });
+    provider.restoreRecoveryPoint.mockResolvedValue(PUBLISHED_IN_PLACE_ACK);
+    const onRestored = vi.fn();
+    const { onClose } = await restore({ onRestored });
+
+    expect(vi.mocked(repointShareLink)).not.toHaveBeenCalled();
+    expect(vi.mocked(webClient.revokeShareLink)).not.toHaveBeenCalled();
+    // The relay's sync frame brings the change; a REST reload would fight the CRDT.
+    expect(onRestored).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalled();
+    expect(messages()).toContain(RESTORED_IN_PLACE);
+  });
+
+  it('in a session that isn’t live: reloads this document, then closes', async () => {
+    asRemote('owner', 'member');
+    provider.listRecovery.mockResolvedValue({ points: [POINT], restoreInPlace: true });
+    provider.restoreRecoveryPoint.mockResolvedValue({ newDocId: 'doc-1', serverVersion: 9 });
+    let reloaded: () => void = () => {};
+    const onRestored = vi.fn(() => new Promise<void>((resolve) => (reloaded = resolve)));
+    const { onClose } = await restore({ onRestored });
+
+    expect(onRestored).toHaveBeenCalledWith('doc-1', { inPlace: true });
+    expect(vi.mocked(webClient.revokeShareLink)).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => reloaded());
+    expect(onClose).toHaveBeenCalled();
+    expect(messages()).toContain(RESTORED_IN_PLACE);
+  });
+
+  it('follows the ack, not the list: a new id is still opened as a new copy', async () => {
+    asRemote('owner', 'member');
+    provider.listRecovery.mockResolvedValue({ points: [POINT], restoreInPlace: true });
+    provider.restoreRecoveryPoint.mockResolvedValue({ newDocId: 'doc-2', serverVersion: 1 });
+    const onRestored = vi.fn();
+    await restore({ onRestored });
+    expect(onRestored).toHaveBeenCalledWith('doc-2', { inPlace: false });
+    // Nothing was carried, so the retired id's link is darkened, as before.
+    expect(vi.mocked(webClient.revokeShareLink)).toHaveBeenCalledWith('doc-1');
+    expect(messages()).not.toContain(RESTORED_IN_PLACE);
   });
 });
 

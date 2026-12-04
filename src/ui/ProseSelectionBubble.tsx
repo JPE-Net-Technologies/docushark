@@ -19,6 +19,7 @@ import { TextSelection, type EditorState } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { useTiptapEditor } from './TiptapEditorContext';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
+import { useBreakpoint } from './layout/useBreakpoint';
 import { formatCombo } from '../engine/keybindings';
 import { InsertLinkDialog } from './InsertLinkDialog';
 import { BUBBLE_SECTIONS, bubbleEntries, labelOn, tipOn, type FormatUi } from './formatCatalogue';
@@ -29,6 +30,19 @@ import './ProseSelectionBubble.css';
 
 /** The bubble's one-press highlight: the highlight palette's first tint (declared with its button in the catalogue). */
 export { BUBBLE_HIGHLIGHT } from './formatCatalogue';
+
+/**
+ * Where the bubble may sit before it flips below the selection. With a mouse,
+ * inside the editor: on the first lines it flips below rather than cover the
+ * ribbon. On a touch screen, inside the screen (DSK-305): there the system's
+ * own edit menu (iOS's Copy, Paste…) sits beside the selection too, and the
+ * two met only where the bubble flipped below, on the first line. So it stays
+ * above, as on every other line, unless the selection is at the very top.
+ */
+export function bubbleFlipBoundary(touch: boolean, dom: Element): Element | 'clippingParents' {
+  if (touch) return 'clippingParents';
+  return dom.closest('.tiptap-editor') ?? 'clippingParents';
+}
 
 interface BubbleContext {
   editor: Editor;
@@ -59,6 +73,7 @@ export function ProseSelectionBubble() {
   const enabled = useUIPreferencesStore((s) => s.appearancePrefs.selectionBubble);
   const [showLinkDialog, setShowLinkDialog] = useState(false);
   const [, rerender] = useState(0);
+  const { isTouch } = useBreakpoint();
 
   // The buttons show what the selection already has.
   useEffect(() => {
@@ -95,9 +110,8 @@ export function ProseSelectionBubble() {
           placement: 'top',
           maxWidth: 'none',
           appendTo: () => document.body,
-          // Flip below the selection rather than cover the ribbon on the first lines.
           popperOptions: {
-            modifiers: [{ name: 'flip', options: { boundary: editor.view.dom.closest('.tiptap-editor') ?? 'clippingParents' } }],
+            modifiers: [{ name: 'flip', options: { boundary: bubbleFlipBoundary(isTouch, editor.view.dom) } }],
           },
         }}
       >
