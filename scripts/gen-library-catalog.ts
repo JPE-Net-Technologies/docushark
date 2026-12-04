@@ -4,8 +4,8 @@
  * name, category, default size and the settings (custom properties) it takes,
  * read from the editor's own definitions so the relay and editor can't drift.
  *
- * Only libraries the production editor reads go in (readers before writers):
- * the basic shapes and frames join once the editor that draws them is in
+ * Only libraries the production editor reads go in (readers before writers).
+ * The basic shapes and frames joined once the editor that draws them reached
  * production.
  *
  * Run: bun run scripts/gen-library-catalog.ts. The drift test
@@ -21,6 +21,8 @@ import { erdShapes } from '../src/shapes/library/erdShapes';
 import { umlClassShapes } from '../src/shapes/library/umlClassShapes';
 import { sequenceDiagramShapes } from '../src/shapes/library/sequenceDiagramShapes';
 import { activityDiagramShapes } from '../src/shapes/library/activityDiagramShapes';
+import { basicShapes } from '../src/shapes/library/basicShapes';
+import { frameShape } from '../src/shapes/library/frameShape';
 
 const CUSTOM = 'customProperties.';
 
@@ -57,6 +59,8 @@ export const CATALOG_LIBRARIES: LibraryShapeDefinition[][] = [
   umlClassShapes,
   sequenceDiagramShapes,
   activityDiagramShapes,
+  basicShapes,
+  [frameShape],
 ];
 
 type CreateHandler = typeof import('../src/shapes/library/LibraryShapeHandler').createShapeHandler;

@@ -61,5 +61,9 @@ all positioning and routing — your job is to model the description as a graph 
   `list_shapes` lists the types (`query: "decision"`), their default sizes and
   the `props` each takes; an unknown or unaccepted prop is dropped and reported
   in `fixes`.
+- **Frames:** to group part of a diagram under a title, add a frame
+  (`kind: "library"`, `type: "frame"`, its title as `text`) and place shapes
+  inside its bounds. Page reads give each shape inside a frame that frame's id
+  as `frame`; in the editor, moving the frame moves what's inside it.
 - If the description is really two diagrams (e.g. a high-level map + a detailed
   sequence), make two and put each on its own canvas page for legibility.
