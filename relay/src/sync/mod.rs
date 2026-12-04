@@ -17,6 +17,7 @@
 //! Every decode/apply/encode is a short, fully synchronous critical section —
 //! a transaction is **never** held across an `.await`.
 
+pub(crate) mod agent_prose;
 mod binary;
 mod decode_guard;
 mod flatten;
@@ -43,10 +44,10 @@ mod restore_contract_tests;
 /// (the MCP cold path for a non-resident document). See [`prose_block`].
 pub use prose_block::replace_block_in_html;
 pub use prose_block::{
-    delete_block_in_html, insert_block_in_html, insert_block_in_html_with_ids, move_block_in_html,
+    delete_block_in_html, insert_block_in_html, insert_block_in_html_with_ids, move_block_in_html, moved_unit_html,
     replace_block_in_html_with_ids, InsertSide, TargetSpec,
 };
-pub use prose_ids::{collect_block_ids, collect_citations, fill_block_ids};
+pub use prose_ids::{collect_block_ids, collect_citations, fill_block_ids, fill_block_ids_reusing};
 pub use prose_table::{
     edit_table_in_html, edit_table_in_html_lazy, table_grid_in_html, GridView, Side as TableSide, TableEditOutcome,
     TableOp, TableSel,
@@ -429,6 +430,8 @@ impl DocHandle {
                                 hydration::json_fields_to_ydoc(doc_json, &doc);
                                 // DSK-246: and for the document settings.
                                 settings::json_settings_to_ydoc(doc_json, &doc);
+                                // DSK-14: and the agent's prose stamps.
+                                agent_prose::json_agent_prose_to_ydoc(doc_json, &doc);
                                 // JP-339: same backstop for the prose page list
                                 // (an older sidecar with no `prosePages` map gets
                                 // it backfilled from `richTextPages`; idempotent).
@@ -477,6 +480,8 @@ impl DocHandle {
         hydration::json_fields_to_ydoc(doc_json, &doc);
         // DSK-246: and the document settings, every key.
         settings::json_settings_to_ydoc(doc_json, &doc);
+        // DSK-14: and which prose blocks an agent wrote, and when.
+        agent_prose::json_agent_prose_to_ydoc(doc_json, &doc);
         // JP-339: seed the prose page LIST (tab metadata) so MCP/editor tab edits
         // converge per item and surface live — removing the reload that triggered
         // the JP-338 dup. Metadata only; content stays in the `prose:<id>` seed.
@@ -676,6 +681,8 @@ impl DocHandle {
         flatten::project_fields_into(&self.doc, json);
         // DSK-246: and the document settings, every key (known or not).
         settings::project_settings_into(&self.doc, json);
+        // DSK-14: and the agent's prose stamps.
+        agent_prose::project_agent_prose_into(&self.doc, json);
         // JP-339: re-assert the prose page LIST from the authoritative Y.Doc.
         // After `project_prose_into` (content overlay) so content is preserved and
         // only tab metadata/order is merged; prunes pages deleted in the Y.Doc.
@@ -979,6 +986,17 @@ impl DocHandle {
         // stale-sidecar hydrate would miss a settings change written through
         // REST or MCP while the document was closed.
         settings::overlay_settings_from_json(doc_json, &self.doc);
+
+        // ---- agent prose stamps (container: doc_json["agentProse"], DSK-14) ----
+        // Stamps written while the document was closed live only in the JSON.
+        agent_prose::overlay_agent_prose_from_json(doc_json, &self.doc);
+    }
+
+    /// DSK-14: drop every agent prose stamp. A restore of a version that has
+    /// none calls it: stamps describe the content they were written against,
+    /// and the restore replaced that content.
+    pub(crate) fn clear_agent_prose(&self) {
+        agent_prose::clear_agent_prose(&self.doc);
     }
 
     /// Page ids for every non-empty root named `<prefix><id>` — the overlay's
@@ -1544,6 +1562,35 @@ impl DocHandle {
         drop(txn);
         self.dirty.store(true, Ordering::Relaxed);
         protocol::frame_update(update)
+    }
+
+    /// Stamp what an MCP prose write changed on `page_id` (DSK-14): the
+    /// page's entry in the `agentProse` map, with `changes` applied at `now`.
+    /// Returns the framed delta to broadcast, or None when nothing changed;
+    /// marks dirty.
+    pub fn stamp_agent_prose(
+        &self,
+        page_id: &str,
+        changes: &agent_prose::ProseChanges,
+        now: u64,
+    ) -> Option<Vec<u8>> {
+        let current = agent_prose::page_stamps(&self.doc, page_id);
+        let next = agent_prose::apply(&current, changes, now);
+        if next == current {
+            return None;
+        }
+        let map = self.doc.get_or_insert_map(agent_prose::AGENT_PROSE);
+        let mut txn = self.doc.transact_mut();
+        let before = txn.before_state().clone();
+        if next.is_empty() {
+            map.remove(&mut txn, page_id);
+        } else {
+            map.insert(&mut txn, page_id.to_string(), hydration::json_to_any(&Value::Object(next)));
+        }
+        let update = txn.encode_state_as_update_v1(&before);
+        drop(txn);
+        self.dirty.store(true, Ordering::Relaxed);
+        Some(protocol::frame_update(update))
     }
 
     /// Remove one prose page from `prosePages` + `prosePageOrder` (a tab delete).

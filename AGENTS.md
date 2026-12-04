@@ -188,7 +188,11 @@ relay the source of truth (removing whole-document last-write-wins) — it is a
 **behavior** change only: the wire frames are unchanged lib0-v1 sync bodies and
 `PROTOCOL_VERSION` does **not** move. The relay Y.Doc's shared types
 (`shapes` map, `shapeOrder` array, `metadata` and `settings` maps) must keep mirroring
-`src/collaboration/YjsDocument.ts`. **Persistence (JP-36):** the relay flattens
+`src/collaboration/YjsDocument.ts`. One root only the relay writes: the
+`agentProse` map (`relay/src/sync/agent_prose.rs`, DSK-14), page id → { block id
+→ ms }, the prose blocks an MCP write created, changed or moved, for the editor
+to highlight until they're seen. It's flattened to the JSON's `agentProse`, read
+from the page before and after each write, and older builds ignore it. **Persistence (JP-36):** the relay flattens
 each dirty Y.Doc back to its JSON snapshot on a configurable interval
 (`[sync] snapshot_interval_secs`, default 10), on last-client eviction, and on
 graceful shutdown (SIGINT/SIGTERM) — keeping `serverVersion` and emitting no

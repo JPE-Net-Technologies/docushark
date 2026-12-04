@@ -1641,6 +1641,15 @@ async fn commit_restore_in_place(
     // Peers get everything the overlay changed as one update.
     let since = handle.state_vector();
     handle.overlay_json(&restored);
+    // DSK-14: the restored body has no agent prose stamps only when neither
+    // the version nor today's stored body had any. The live document can
+    // still hold stamps an agent wrote since the last save; they describe
+    // content the restore replaced, so they go too (the overlay keeps stamps
+    // a body doesn't mention, for a body saved by an editor that never sends
+    // them).
+    if restored.get(crate::sync::agent_prose::AGENT_PROSE).is_none() {
+        handle.clear_agent_prose();
+    }
     handle.mark_dirty();
     state.broadcast_doc_update(ws, doc_id, handle.framed_update_since(&since));
 

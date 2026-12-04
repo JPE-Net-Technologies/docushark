@@ -35,7 +35,15 @@ export const AGENT_BATCH_GAP_MS = 1000;
  */
 export function agentHighlightAlpha(shape: object, now: number, seenAt: number | undefined): number {
   const at = agentWriteAt(shape);
-  if (at === null) return 0;
+  return at === null ? 0 : fadeAlpha(at, now, seenAt);
+}
+
+/**
+ * How strongly to highlight an agent write made at `at`, at `now`: 1 just
+ * after, fading to 0 over AGENT_HIGHLIGHT_MS; 0 once seen (`seenAt`, the time
+ * of the write seen). Shapes and prose blocks fade alike.
+ */
+export function fadeAlpha(at: number, now: number, seenAt: number | undefined): number {
   if (seenAt !== undefined && seenAt >= at) return 0;
   // The relay's clock ahead of ours counts as just now.
   const age = Math.max(0, now - at);
