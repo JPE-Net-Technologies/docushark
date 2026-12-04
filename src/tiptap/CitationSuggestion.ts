@@ -41,7 +41,11 @@ interface SuggestionState {
   to: number;
   /** The query typed after `@` (may be empty). */
   query: string;
-  /** Highlighted row index into the filtered results. */
+  /**
+   * Highlighted row index into the filtered results; -1 for none. Nothing is
+   * highlighted once references are picked and nothing is typed (see
+   * `startIndex`), until the user types or uses the arrows.
+   */
   index: number;
   /** True once the user dismissed (Escape) this token — stays closed until it changes. */
   closed: boolean;
@@ -91,6 +95,16 @@ function listReferences(): CSLItem[] {
   return useReferenceStore.getState().listReferences();
 }
 
+/**
+ * The highlight a token starts with: the first row, except once references are
+ * picked and nothing is typed. Then nothing is highlighted, so Enter inserts
+ * exactly the picked references: the first row would be the library's first
+ * entry, which nobody chose.
+ */
+function startIndex(query: string, picked: string[]): number {
+  return query === '' && picked.length > 0 ? -1 : 0;
+}
+
 /** The references currently offered for `state` (empty when inactive). */
 function resultsFor(state: SuggestionState): CSLItem[] {
   if (state.from === null || state.closed) return [];
@@ -105,7 +119,8 @@ function resultsFor(state: SuggestionState): CSLItem[] {
  */
 export function commitActiveSuggestion(view: EditorView, refId?: string): boolean {
   const state = citationSuggestionKey.getState(view.state);
-  if (!state || state.from === null) return false;
+  // A document you can only view never gets a citation from here.
+  if (!view.editable || !state || state.from === null) return false;
   const citation = view.state.schema.nodes['citationInline'];
   if (!citation) return false;
 
@@ -129,7 +144,7 @@ export function commitActiveSuggestion(view: EditorView, refId?: string): boolea
  */
 export function pickSuggestion(view: EditorView, refId?: string): boolean {
   const state = citationSuggestionKey.getState(view.state);
-  if (!state || state.from === null) return false;
+  if (!view.editable || !state || state.from === null) return false;
   const chosen = refId ?? resultsFor(state)[state.index]?.id;
   if (!chosen) return false;
 
@@ -165,7 +180,8 @@ function tokenAt(tr: Transaction, value: SuggestionState, newState: EditorState)
   const moved = value.from === null ? null : tr.mapping.mapResult(value.from);
   const same = moved !== null && (moved.deleted ? value.query === match.query : moved.pos === from);
   if (same && value.query === match.query) return { ...value, from, to };
-  return { from, to, query: match.query, index: 0, closed: false, picked: same ? value.picked : [] };
+  const picked = same ? value.picked : [];
+  return { from, to, query: match.query, index: startIndex(match.query, picked), closed: false, picked };
 }
 
 function citationSuggestionPlugin(): Plugin<SuggestionState> {
@@ -180,6 +196,8 @@ function citationSuggestionPlugin(): Plugin<SuggestionState> {
           if (value.from === null) return value;
           const len = resultsFor(value).length;
           if (len === 0) return value;
+          // From no highlight, down goes to the first row and up to the last.
+          if (value.index < 0) return { ...value, index: meta.dir === 1 ? 0 : len - 1 };
           return { ...value, index: (value.index + meta.dir + len) % len };
         }
         if (meta?.type === 'close') {
@@ -191,7 +209,9 @@ function citationSuggestionPlugin(): Plugin<SuggestionState> {
         if (meta?.type === 'pick') {
           const { refId } = meta;
           const picked = next.picked.includes(refId) ? next.picked.filter((id) => id !== refId) : [...next.picked, refId];
-          return { ...next, picked };
+          // Adding cleared the query, so nothing is highlighted now; taking one
+          // out keeps whatever was typed, and its highlight.
+          return { ...next, picked, index: next.query === '' ? startIndex('', picked) : next.index };
         }
         return next;
       },
@@ -253,7 +273,8 @@ class SuggestionPopup {
   update(): void {
     const state = citationSuggestionKey.getState(this.view.state);
     const results = state ? resultsFor(state) : [];
-    if (!state || state.from === null || (results.length === 0 && state.picked.length === 0)) {
+    // Never offered in a document you can only view: its buttons would edit it.
+    if (!this.view.editable || !state || state.from === null || (results.length === 0 && state.picked.length === 0)) {
       this.hide();
       return;
     }
@@ -290,7 +311,8 @@ class SuggestionPopup {
       add.type = 'button';
       add.className = 'citation-suggest-add';
       add.setAttribute('aria-pressed', String(isPicked));
-      add.setAttribute('aria-label', isPicked ? 'Take out of this citation' : 'Add to this citation');
+      // A toggle keeps one name and says its state with aria-pressed.
+      add.setAttribute('aria-label', `Add ${referenceShortLabel(ref)} to this citation`);
       add.title = isPicked ? 'Take out of this citation' : 'Add to this citation (Shift+Enter)';
       add.textContent = isPicked ? '\u2713' : '+';
       add.addEventListener('click', () => pickSuggestion(this.view, ref.id));

@@ -17,7 +17,9 @@ import {
   commitActiveSuggestion,
   matchCitationTrigger,
   filterReferences,
+  pickSuggestion,
 } from './CitationSuggestion';
+import { referenceShortLabel } from '../services/citations/preview';
 import { useReferenceStore } from '../store/referenceStore';
 import { extensions as appExtensions } from '../ui/TiptapEditor';
 import type { CSLItem } from '../types/Citation';
@@ -241,9 +243,13 @@ describe('citing several references at once', () => {
     const editor = await appEditor();
     editor.commands.insertContent('@smi');
     press(editor, 'Enter', { shiftKey: true });
-    // The query is gone, so Smith heads the list again, highlighted.
+    // The query is gone and nothing is highlighted, so Shift+Enter changes nothing.
     press(editor, 'Enter', { shiftKey: true });
+    expect(picker(editor).picked).toEqual(['smith2020']);
 
+    // Smith heads the list: the arrow highlights it, and Shift+Enter takes it out.
+    press(editor, 'ArrowDown');
+    press(editor, 'Enter', { shiftKey: true });
     expect(picker(editor).picked).toEqual([]);
     expect(editor.getText()).toBe('@');
   });
@@ -442,6 +448,109 @@ describe('citing several references at once', () => {
     expect(picker(editor).picked).toEqual([]);
     expect(editor.getText()).toBe('@do');
     expect(popup().querySelectorAll('.citation-suggest-chip')).toHaveLength(0);
+  });
+
+  // Smith is the library's first entry: after a pick, the empty query lists it
+  // first, and highlighting it would cite a reference nobody chose.
+  it('after a pick nothing is highlighted, so Enter inserts exactly what was picked', async () => {
+    const editor = await appEditor();
+    editor.commands.insertContent('see @doe');
+    press(editor, 'Enter', { shiftKey: true });
+
+    expect(picker(editor).index).toBe(-1);
+    expect(popup().querySelector('.citation-suggest-item.is-active')).toBeNull();
+    press(editor, 'Enter');
+    expect(citations(editor)).toEqual([expect.objectContaining({ refId: 'doe2019', items: null })]);
+  });
+
+  it('typing after a pick highlights a match, and erasing it leaves nothing highlighted again', async () => {
+    const editor = await appEditor();
+    editor.commands.insertContent('see @doe');
+    press(editor, 'Enter', { shiftKey: true });
+    editor.commands.insertContent('sm');
+    expect(picker(editor).index).toBe(0);
+
+    const caret = editor.state.selection.from;
+    editor.commands.deleteRange({ from: caret - 2, to: caret });
+    expect(picker(editor).index).toBe(-1);
+    press(editor, 'Enter');
+    expect(citations(editor)).toEqual([expect.objectContaining({ refId: 'doe2019', items: null })]);
+  });
+
+  it('the arrows step in from no highlight: down to the first row, up to the last', async () => {
+    const editor = await appEditor();
+    editor.commands.insertContent('see @doe');
+    press(editor, 'Enter', { shiftKey: true });
+    press(editor, 'ArrowUp');
+    expect(picker(editor).index).toBe(1);
+
+    const other = await appEditor();
+    other.commands.insertContent('see @doe');
+    press(other, 'Enter', { shiftKey: true });
+    press(other, 'ArrowDown');
+    expect(picker(other).index).toBe(0);
+    // Now Enter adds the highlighted row to the picked one.
+    press(other, 'Enter');
+    const [cite] = citations(other);
+    expect(JSON.parse(cite!['items'] as string)).toEqual([{ refId: 'doe2019' }, { refId: 'smith2020' }]);
+  });
+
+  it('a fresh @ still highlights the first row, so Enter cites one reference at once', async () => {
+    const editor = await appEditor();
+    editor.commands.insertContent('see @');
+    expect(picker(editor).index).toBe(0);
+    press(editor, 'Enter');
+    expect(citations(editor)).toEqual([expect.objectContaining({ refId: 'smith2020', items: null })]);
+  });
+
+  it('taking the last pick out of an empty query highlights the first row again', async () => {
+    const editor = await appEditor();
+    editor.commands.insertContent('see @doe');
+    press(editor, 'Enter', { shiftKey: true });
+    popup().querySelector<HTMLButtonElement>('.citation-suggest-chip')!.click();
+    expect(picker(editor).picked).toEqual([]);
+    expect(picker(editor).index).toBe(0);
+  });
+
+  it("each add button names its reference, and keeps that name when it's pressed", async () => {
+    const editor = await appEditor();
+    editor.commands.insertContent('see @');
+    const add = () => rows()[1]!.querySelector<HTMLButtonElement>('.citation-suggest-add')!;
+    const name = `Add ${referenceShortLabel(doe)} to this citation`;
+    expect(add().getAttribute('aria-label')).toBe(name);
+    expect(add().getAttribute('aria-pressed')).toBe('false');
+
+    add().click();
+    expect(add().getAttribute('aria-label')).toBe(name);
+    expect(add().getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('stays shut, and edits nothing, in a document you can only view', async () => {
+    const editor = await appEditor();
+    editor.commands.insertContent('see @smi');
+    expect(popup().style.display).toBe('block');
+
+    editor.setEditable(false);
+    expect(popup().style.display).toBe('none');
+    expect(press(editor, 'Enter').defaultPrevented).toBe(false);
+    expect(commitActiveSuggestion(editor.view, 'smith2020')).toBe(false);
+    expect(pickSuggestion(editor.view, 'doe2019')).toBe(false);
+    expect(citations(editor)).toHaveLength(0);
+    expect(editor.getText()).toBe('see @smi');
+  });
+
+  it('lets a cluster wrap, and keeps a single citation on one line', async () => {
+    const editor = await appEditor();
+    editor.commands.insertContent('see @smi');
+    press(editor, 'Enter', { shiftKey: true });
+    editor.commands.insertContent('doe');
+    press(editor, 'Enter');
+    editor.commands.insertContent(' and @smi');
+    press(editor, 'Enter');
+
+    const [cluster, single] = Array.from(editor.view.dom.querySelectorAll('.citation-inline'));
+    expect(cluster!.hasAttribute('data-cluster')).toBe(true);
+    expect(single!.hasAttribute('data-cluster')).toBe(false);
   });
 
   it('gives the editor its focus back after a button in the popup', async () => {

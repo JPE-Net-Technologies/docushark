@@ -158,6 +158,10 @@ export const CitationInline = Node.create<CitationOptions>({
         dom.setAttribute('data-ref-id', refId);
         if (locator) dom.setAttribute('data-locator', locator);
         else dom.removeAttribute('data-locator');
+        // A cluster may wrap (TiptapEditor.css): several references on one
+        // unbreakable line overflow a phone or widen a table cell.
+        if (items) dom.setAttribute('data-cluster', '');
+        else dom.removeAttribute('data-cluster');
       };
 
       // Persist the formatted text into the node's `label` attr so the HTML
