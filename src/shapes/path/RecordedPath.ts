@@ -47,6 +47,11 @@ export function withPathRecording<T>(draw: () => T): T {
   }
 }
 
+/** Whether paths built now record their commands (an export is drawing). */
+export function isRecordingPaths(): boolean {
+  return recording > 0;
+}
+
 export class RecordedPath extends NativePath2D {
   /** The commands, when built inside `withPathRecording`; null otherwise. */
   readonly commands: PathCommand[] | null = recording > 0 ? [] : null;

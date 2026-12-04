@@ -39,6 +39,7 @@ The tool row above the canvas holds the tools. Rest the pointer on one for its n
 | **Rectangle** | `R` | Drag to draw. Hold `Shift` for a square. |
 | **Ellipse** | `O` | Drag to draw. Hold `Shift` for a circle. |
 | **Line** | `L` | Drag from start to end. |
+| **Pen** | `P` | Draw freehand. See [Draw freehand](#pen). |
 | **Connector** | `C` | Drag from one shape to another. See [Connectors](#connectors). |
 | **Text** | `T` | Click where the text should go, and type. |
 | **Shape library** | | Pick from basic shapes, flowchart, UML, ERD and other shapes. See [Shape libraries](#shape-libraries). |
@@ -46,6 +47,12 @@ The tool row above the canvas holds the tools. Rest the pointer on one for its n
 | **Embed files** | | Add files to the canvas. See [Write → Files](./write#files). |
 
 Right-click empty canvas, or press and hold it on a touch screen, for **Paste here**, **Add text here** and **Add shape here** (a rectangle, an ellipse or a diamond), plus **Undo**, **Redo**, **Select all**, **Zoom to fit** and **Zoom to 100%**.
+
+## Draw freehand {#pen}
+
+Press `P`, or choose the **Pen**, and draw: each stroke is written when you lift. With a stylus, pressing harder draws a thicker line; with a mouse or a finger, drawing faster draws a thinner one. The Pen stays on for the next stroke until you pick another tool.
+
+Each stroke is one shape: select it by clicking its line, then move, resize, rotate or delete it, and **Undo** takes back one stroke at a time. Its ink is **Automatic** to start, so it reads on a light or a dark canvas, and Properties changes the ink, the opacity and the **Thickness**.
 
 ## Select, move and arrange {#arrange}
 

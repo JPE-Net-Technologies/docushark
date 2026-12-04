@@ -339,7 +339,7 @@ impl DocHandle {
     /// lineage (mid-word splices in the flatten, doubled blocks, duplicate
     /// block ids). Instead the stale binary stays the lineage base and the
     /// newer JSON is reconciled onto it as ordinary CRDT edits
-    /// ([`Self::overlay_stale_json`]) — the same rule the `/ydoc` endpoint
+    /// ([`Self::overlay_json`]) — the same rule the `/ydoc` endpoint
     /// already states for reads: JSON hydration mints fresh client ids the
     /// relay won't reproduce.
     ///
@@ -366,7 +366,7 @@ impl DocHandle {
             dirty: AtomicBool::new(poison_healed || stale_overlay),
         };
         if stale_overlay {
-            handle.overlay_stale_json(doc_json);
+            handle.overlay_json(doc_json);
             // Heal AFTER the overlay: a JSON body persisted doubled (the
             // JP-338 signature) would re-double a clean binary through the
             // trim diff; healing last leaves a single body either way.
@@ -579,6 +579,19 @@ impl DocHandle {
         binary::encode_snapshot(server_version, &self.doc)
     }
 
+    /// What this document holds now, to diff against later: restoring a
+    /// version in place (DSK-43) takes it before the overlay, then sends peers
+    /// everything since as one update.
+    pub(crate) fn state_vector(&self) -> yrs::StateVector {
+        self.doc.transact().state_vector()
+    }
+
+    /// Everything this document gained since `since`, as one framed sync update
+    /// for its peers.
+    pub(crate) fn framed_update_since(&self, since: &yrs::StateVector) -> Vec<u8> {
+        protocol::frame_update(self.doc.transact().encode_diff_v1(since))
+    }
+
     /// Wrap an already-decoded `Doc` (JP-183 restore) without hydrating from
     /// JSON. `page_id` is the divergence sentinel `flatten_into` checks against
     /// the target body — pass the body's `activePageId`. Used to flatten a
@@ -675,11 +688,14 @@ impl DocHandle {
     }
 
     /// JP-468: reconcile a NEWER JSON body onto this (binary-hydrated) lineage
-    /// as ordinary CRDT edits — the stale-sidecar overlay. Runs only from
-    /// [`Self::hydrate`], before the handle is published by the registry, so no
-    /// peer can observe pre-overlay state; every broadcast frame the reused
-    /// write methods return is deliberately dropped (there is nobody to send
-    /// it to yet).
+    /// as ordinary CRDT edits — the stale-sidecar overlay. Every broadcast
+    /// frame the reused write methods return is deliberately dropped. Two
+    /// callers:
+    /// - [`Self::hydrate`], before the handle is published by the registry, so
+    ///   no peer can observe pre-overlay state (there is nobody to send to);
+    /// - restoring a version in place (DSK-43), on the resident handle: the
+    ///   caller takes a state vector first and sends peers ONE update with
+    ///   everything since, rather than a frame per write.
     ///
     /// JSON-wins semantics mirror the old stale-path JSON rebuild exactly,
     /// with two deliberate rules from the design review:
@@ -694,7 +710,7 @@ impl DocHandle {
     /// unchanged page is a byte-equal zero-diff no-op; a changed page splices
     /// only the changed window ON the existing lineage — which is the whole
     /// point: no fresh client id ever touches a page that has history.
-    fn overlay_stale_json(&self, doc_json: &Value) {
+    pub(crate) fn overlay_json(&self, doc_json: &Value) {
         // ---- metadata: title / updatedAt / tags (compare-first, churn-free) ----
         {
             let metadata = self.doc.get_or_insert_map("metadata");
@@ -957,6 +973,12 @@ impl DocHandle {
                 let _ = self.set_canvas_page_order(&target);
             }
         }
+
+        // ---- document settings (container: doc_json["settings"], DSK-246) ----
+        // Without this a restore would leave today's settings, and a
+        // stale-sidecar hydrate would miss a settings change written through
+        // REST or MCP while the document was closed.
+        settings::overlay_settings_from_json(doc_json, &self.doc);
     }
 
     /// Page ids for every non-empty root named `<prefix><id>` — the overlay's

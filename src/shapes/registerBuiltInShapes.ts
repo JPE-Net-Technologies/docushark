@@ -24,6 +24,7 @@ import './Text';
 import './Connector';
 import './Group';
 import './FileShape';
+import './PenStroke';
 
 import { useShapeLibraryStore } from '../store/shapeLibraryStore';
 import { flowchartShapes } from './library/flowchartShapes';
