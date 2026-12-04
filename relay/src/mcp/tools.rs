@@ -12755,6 +12755,37 @@ mod tests {
             });
         }
 
+        /// The third review's case: an id-less rewrite that reorders blocks.
+        /// The moved block keeps its id (links to it keep working) and is
+        /// stamped as moved.
+        #[test]
+        fn an_id_less_reorder_keeps_the_moved_blocks_id_and_stamps_it() {
+            each_mode(|f, page, live| {
+                run(f, "docushark_set_prose", json!({"docId": "doc1", "pageId": page,
+                    "content": "<p>gamma</p><p>alpha</p><p>beta</p>", "format": "html"}));
+                let content = current_prose_html(&f.ctx(true), &DocId::from_http_path("doc1".into()).unwrap(), page);
+                assert!(content.contains("id=\"blk-cccccccccc\">gamma"), "{content}");
+                assert_eq!(stamps(f, page, live), ["blk-cccccccccc"]);
+            });
+        }
+
+        /// Indenting a list item leaves the order of blocks as it was, but it
+        /// moves the item: it's stamped.
+        #[test]
+        fn indenting_a_list_item_stamps_it() {
+            let content = "<ul><li><p id=\"blk-aaaaaaaaaa\">A</p>\
+                <ul><li><p id=\"blk-xxxxxxxxxx\">X</p></li></ul></li>\
+                <li><p id=\"blk-bbbbbbbbbb\">B</p></li></ul>";
+            each_mode_with(content, |f, page, live| {
+                run(f, "docushark_move_block", json!({"docId": "doc1", "pageId": page,
+                    "id": "blk-bbbbbbbbbb", "targetId": "blk-xxxxxxxxxx", "side": "after"}));
+                let html = current_prose_html(&f.ctx(true), &DocId::from_http_path("doc1".into()).unwrap(), page);
+                assert_eq!(html.matches("<ul").count(), 2, "B now sits in the inner list: {html}");
+                assert!(!html.contains("</ul></li><li><p id=\"blk-bbbbbbbbbb\""), "not where it was: {html}");
+                assert_eq!(stamps(f, page, live), ["blk-bbbbbbbbbb"]);
+            });
+        }
+
         /// Moving B "after A" when it already follows A changes nothing.
         #[test]
         fn a_move_to_where_the_block_already_was_stamps_nothing() {

@@ -10,7 +10,7 @@
 //! into an empty fragment) is the tool layer's gate, documented at its
 //! `fill_ids_for_page_write`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use yrs::{Doc, Transact};
 
@@ -146,18 +146,20 @@ pub(crate) fn leaf_fingerprint(node: &PmNode) -> String {
 
 /// The most content pairs the in-order match compares: the changed middle of
 /// the old leaves × that of the new (their unchanged start and end are matched
-/// directly). Past it, the middle's leaves get fresh ids, as they did before
-/// reuse, rather than spend the memory.
+/// directly). Past it, the middle is left to matching by content alone, which
+/// keeps unchanged blocks' ids but can swap those of repeated content, rather
+/// than spend the memory.
 const REUSE_MATCH_CELLS: usize = 4_000_000;
 
 /// [`fill_block_ids`] for a whole-page rewrite: an id-less block whose content
 /// is unchanged from a block of `previous_html` gets that block's id back
 /// instead of a fresh one, so its links and its "seen" record keep working
-/// (DSK-14). Old and new are matched in order (the longest common run of
+/// (DSK-14). Old and new are matched in order first (the longest common run of
 /// content), so repeated content keeps its own ids: when an earlier copy goes,
-/// a later one doesn't take its id. Only ids the new content doesn't use
-/// itself, and that aren't `taken`, come back; everything else is minted as
-/// before.
+/// a later one doesn't take its id. A block that moved falls outside that run,
+/// so what's left is then matched by content, first come, first served. Only
+/// ids the new content doesn't use itself, and that aren't `taken`, come back;
+/// everything else is minted as before.
 pub fn fill_block_ids_reusing(
     html: &str,
     previous_html: &str,
@@ -183,8 +185,25 @@ pub fn fill_block_ids_reusing(
     let mut assigned: Vec<Option<String>> = vec![None; needing.len()];
     let old_prints: Vec<&str> = old.iter().map(|(print, _)| print.as_str()).collect();
     let new_prints: Vec<&str> = needing.iter().map(String::as_str).collect();
+    let mut matched = vec![false; old.len()];
     for (o, n) in in_order_matches(&old_prints, &new_prints) {
         assigned[n] = Some(old[o].1.clone());
+        matched[o] = true;
+    }
+    // Then what that left (a block that moved, or a middle past the cap): an
+    // old id with the same content, first come, first served.
+    let mut left: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    for (o, print) in old_prints.iter().enumerate() {
+        if !matched[o] {
+            left.entry(print).or_default().push_back(o);
+        }
+    }
+    for (n, slot) in assigned.iter_mut().enumerate() {
+        if slot.is_none() {
+            if let Some(o) = left.get_mut(new_prints[n]).and_then(VecDeque::pop_front) {
+                *slot = Some(old[o].1.clone());
+            }
+        }
     }
     // `fill_node` asks once per leaf that needs an id, in the same order.
     let mut next = 0usize;
@@ -208,7 +227,8 @@ pub fn fill_block_ids_reusing(
 /// and `b`, in order. The unchanged start and end pair up directly (always
 /// part of some longest sequence), so a small edit to a long page stays cheap;
 /// the changed middle goes through the classic longest-common-subsequence
-/// table, unless that would compare more than [`REUSE_MATCH_CELLS`] pairs.
+/// table, unless that would compare more than [`REUSE_MATCH_CELLS`] pairs
+/// (the caller matches what's left by content).
 fn in_order_matches<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(usize, usize)> {
     let (n, m) = (a.len(), b.len());
     let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
@@ -583,27 +603,53 @@ mod tests {
         }
     }
 
-    /// Past the comparison cap the changed middle gets fresh ids (the
-    /// behaviour before reuse), while its unchanged start and end keep theirs.
-    /// (Uncapped, one reversed block would match and keep its id.)
+    /// The third review's case: a block that moved in an id-less rewrite
+    /// keeps its id (in-order matching alone leaves it out).
     #[test]
-    fn a_middle_too_big_to_match_gets_fresh_ids() {
-        let n = 2100; // 2100 × 2100 middle pairs, over the cap
+    fn a_reordered_block_keeps_its_id() {
+        let previous = r#"<p id="a">alpha</p><p id="b">beta</p><p id="c">gamma</p>"#;
+        let mut mint = counter();
+        let out = fill_block_ids_reusing("<p>gamma</p><p>alpha</p><p>beta</p>", previous, &HashSet::new(), &mut mint);
+        assert_eq!(ids_in(&out), ["c", "a", "b"], "{out}");
+    }
+
+    /// The third review's case: past the comparison cap (here its first and
+    /// last blocks changed, so nothing trims), blocks are still matched by
+    /// content, and every unchanged one keeps its id.
+    #[test]
+    fn past_the_cap_unchanged_blocks_keep_their_ids() {
+        let n = 2010; // 2010 × 2010 pairs, over the cap
         assert!(n * n > REUSE_MATCH_CELLS);
-        let previous: String = std::iter::once(r#"<p id="first">first</p>"#.to_string())
-            .chain((0..n).map(|i| format!(r#"<p id="o{i}">x {i}</p>"#)))
-            .chain(std::iter::once(r#"<p id="last">last</p>"#.to_string()))
-            .collect();
-        let html: String = std::iter::once("<p>first</p>".to_string())
-            .chain((0..n).rev().map(|i| format!("<p>x {i}</p>"))) // matchable, reversed
-            .chain(std::iter::once("<p>last</p>".to_string()))
+        let previous: String = (0..n).map(|i| format!(r#"<p id="b{i}">para {i}</p>"#)).collect();
+        let html: String = (0..n)
+            .map(|i| if i == 0 || i == n - 1 { format!("<p>changed {i}</p>") } else { format!("<p>para {i}</p>") })
             .collect();
         let mut mint = counter();
         let out = fill_block_ids_reusing(&html, &previous, &HashSet::new(), &mut mint);
         let ids = ids_in(&out);
-        assert_eq!(ids.first().map(String::as_str), Some("first"));
-        assert_eq!(ids.last().map(String::as_str), Some("last"));
-        assert!(ids[1..=n].iter().all(|id| id.starts_with("blk-test-")), "the middle is minted");
+        assert_eq!(ids.len(), n);
+        assert!(ids[0].starts_with("blk-test-") && ids[n - 1].starts_with("blk-test-"), "the changed ends are new");
+        for (i, id) in ids.iter().enumerate().take(n - 1).skip(1) {
+            assert_eq!(id, &format!("b{i}"), "paragraph {i} keeps its id");
+        }
+    }
+
+    /// The in-order table is skipped past the cap: only the unchanged start
+    /// and end pair up (the rest is left to matching by content).
+    #[test]
+    fn the_in_order_table_is_skipped_past_the_cap() {
+        let n = 2100;
+        assert!(n * n > REUSE_MATCH_CELLS);
+        let middle: Vec<String> = (0..n).map(|i| format!("x {i}")).collect();
+        let a: Vec<&str> = std::iter::once("start")
+            .chain(middle.iter().map(String::as_str))
+            .chain(std::iter::once("end"))
+            .collect();
+        let b: Vec<&str> = std::iter::once("start")
+            .chain(middle.iter().rev().map(String::as_str))
+            .chain(std::iter::once("end"))
+            .collect();
+        assert_eq!(in_order_matches(&a, &b), [(0, 0), (n + 1, n + 1)]);
     }
 
     /// Matched in order: the middle's table pairs repeated content with its

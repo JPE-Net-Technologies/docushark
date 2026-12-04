@@ -80,6 +80,24 @@ fn leaves(html: &str) -> Vec<(Option<String>, String)> {
     out
 }
 
+/// Whether two pages hold the same blocks, in the same structure, once ids
+/// are set aside (a write may name blocks that had none).
+fn same_but_ids(a_html: &str, b_html: &str) -> bool {
+    fn strip(node: &mut PmNode) {
+        node.attrs.retain(|(k, _)| k != "id");
+        for child in &mut node.children {
+            if let PmChild::Node(n) = child {
+                strip(n);
+            }
+        }
+    }
+    let mut a = prose_parse::html_to_blocks(a_html);
+    let mut b = prose_parse::html_to_blocks(b_html);
+    a.iter_mut().for_each(strip);
+    b.iter_mut().for_each(strip);
+    a == b
+}
+
 /// Positions in `seq` of one longest increasing subsequence (patience sort).
 fn longest_increasing(seq: &[usize]) -> HashSet<usize> {
     // tails[k] = index into seq of the smallest tail of an increasing run of length k + 1.
@@ -170,24 +188,15 @@ fn changes_with(before_html: &str, after_html: &str, moved: Option<&HashSet<Stri
     // their old order, taking the longest run still in order as staying put.
     match moved {
         Some(moved) => {
-            // A block the write moved counts only if it changed places among
-            // the blocks that stayed: a move to where it already was moves
-            // nothing.
-            let mut stayed: Vec<usize> = kept
-                .iter()
-                .filter(|(_, id)| !moved.contains(*id))
-                .map(|&(position, _)| position)
-                .collect();
-            stayed.sort_unstable();
-            let mut stayed_before_here = 0usize;
-            for &(position, id) in &kept {
-                if moved.contains(id) {
-                    let stayed_before_then = stayed.partition_point(|&p| p < position);
-                    if stayed_before_then != stayed_before_here {
+            // Every block the write moved is stamped, unless the page is the
+            // same as before once ids are set aside: a move to where the block
+            // already was. (Comparing only the order of blocks isn't enough:
+            // indenting, outdenting or changing lists keeps it.)
+            if !same_but_ids(before_html, after_html) {
+                for &(_, id) in &kept {
+                    if moved.contains(id) {
                         out.stamped.push(id.to_string());
                     }
-                } else {
-                    stayed_before_here += 1;
                 }
             }
         }
@@ -582,5 +591,30 @@ mod tests {
         let after = r#"<p id="c">C</p><p id="a">A</p><p id="b">B</p>"#;
         let section: HashSet<String> = ["a".to_string(), "b".to_string()].into_iter().collect();
         assert_eq!(stamped(&changes_moving(page, after, &section)), ["a", "b"]);
+    }
+
+    /// The third review's cases: moves that leave the order of the blocks as
+    /// it was (indenting, outdenting, changing lists) or that pass blocks
+    /// without ids are still moves.
+    #[test]
+    fn a_move_that_keeps_the_order_of_blocks_is_still_a_move() {
+        let moved = |id: &str| -> HashSet<String> { [id.to_string()].into_iter().collect() };
+        let nested = r#"<ul><li><p id="a">A</p><ul><li><p id="x">X</p></li></ul></li><li><p id="b">B</p></li></ul>"#;
+        let indented = r#"<ul><li><p id="a">A</p><ul><li><p id="x">X</p></li><li><p id="b">B</p></li></ul></li></ul>"#;
+        assert_eq!(stamped(&changes_moving(nested, indented, &moved("b"))), ["b"], "indent");
+        let outdented = r#"<ul><li><p id="a">A</p></li><li><p id="x">X</p></li><li><p id="b">B</p></li></ul>"#;
+        assert_eq!(stamped(&changes_moving(nested, outdented, &moved("x"))), ["x"], "outdent");
+        let two_lists = r#"<ul><li><p id="a">A</p></li><li><p id="b">B</p></li></ul><ol><li><p id="c">C</p></li></ol>"#;
+        let hopped = r#"<ul><li><p id="a">A</p></li></ul><ol><li><p id="b">B</p></li><li><p id="c">C</p></li></ol>"#;
+        assert_eq!(stamped(&changes_moving(two_lists, hopped, &moved("b"))), ["b"], "list hop");
+        let unnamed = r#"<p id="a">A</p><p>B</p><p>C</p>"#;
+        let past = r#"<p>B</p><p>C</p><p id="a">A</p>"#;
+        assert_eq!(stamped(&changes_moving(unnamed, past, &moved("a"))), ["a"], "past blocks without ids");
+        // A write that only names blocks that had no id moved nothing.
+        let named = r#"<p id="a">A</p><p id="n1">B</p><p id="n2">C</p>"#;
+        assert!(changes_moving(unnamed, named, &moved("a")).stamped.is_empty(), "ids aside, the same page");
+        let unnamed_list = r#"<ul><li><p>B</p></li></ul><p id="a">A</p>"#;
+        let named_list = r#"<ul><li><p id="n1">B</p></li></ul><p id="a">A</p>"#;
+        assert!(changes_moving(unnamed_list, named_list, &moved("a")).stamped.is_empty(), "inside lists too");
     }
 }
