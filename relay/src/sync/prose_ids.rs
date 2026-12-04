@@ -10,7 +10,7 @@
 //! into an empty fragment) is the tool layer's gate, documented at its
 //! `fill_ids_for_page_write`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use yrs::{Doc, Transact};
 
@@ -134,6 +134,86 @@ pub fn fill_block_ids(
     blocks_to_html(&blocks)
 }
 
+/// A leaf's content without its id: its type, other attributes, text and
+/// marks. Two leaves with equal fingerprints hold the same content. The
+/// agent-prose stamp (DSK-14) compares leaves by it too, so a block that
+/// gets its id back here reads as unchanged there.
+pub(crate) fn leaf_fingerprint(node: &PmNode) -> String {
+    let mut bare = node.clone();
+    bare.attrs.retain(|(k, _)| k != "id");
+    format!("{bare:?}")
+}
+
+/// [`fill_block_ids`] for a whole-page rewrite: an id-less block whose content
+/// is unchanged from a block of `previous_html` gets that block's id back, in
+/// order, instead of a fresh one. Its links and its "seen" record keep working
+/// (DSK-14). Only ids the new content doesn't use itself, and that aren't
+/// `taken`, come back; everything else is minted as before.
+pub fn fill_block_ids_reusing(
+    html: &str,
+    previous_html: &str,
+    taken: &HashSet<String>,
+    mint: &mut dyn FnMut() -> String,
+) -> String {
+    let mut blocks = prose_parse::html_to_blocks(html);
+    let mut used: HashSet<String> = HashSet::new();
+    for b in &blocks {
+        collect_leaf_ids(b, &mut used);
+    }
+    let mut reusable: HashMap<String, VecDeque<String>> = HashMap::new();
+    for b in &prose_parse::html_to_blocks(previous_html) {
+        collect_reusable(b, &used, taken, &mut reusable);
+    }
+    let mut reuse = |node: &PmNode| reusable.get_mut(&leaf_fingerprint(node)).and_then(VecDeque::pop_front);
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut changed = false;
+    for b in blocks.iter_mut() {
+        fill_node(b, taken, &mut seen, &mut reuse, mint, &mut changed);
+    }
+    if !changed {
+        return html.to_string();
+    }
+    blocks_to_html(&blocks)
+}
+
+/// The non-empty ids of the leaves under `node`.
+fn collect_leaf_ids(node: &PmNode, out: &mut HashSet<String>) {
+    if TEXT_LEAVES.contains(&node.node_type.as_str()) {
+        if let Some((_, id)) = node.attrs.iter().find(|(k, v)| k == "id" && !v.is_empty()) {
+            out.insert(id.clone());
+        }
+        return;
+    }
+    for c in &node.children {
+        if let PmChild::Node(n) = c {
+            collect_leaf_ids(n, out);
+        }
+    }
+}
+
+/// The ids under `node` a rewrite may hand back: keyed by content, in order,
+/// and only those the new content doesn't use and that aren't `taken`.
+fn collect_reusable(
+    node: &PmNode,
+    used: &HashSet<String>,
+    taken: &HashSet<String>,
+    out: &mut HashMap<String, VecDeque<String>>,
+) {
+    if TEXT_LEAVES.contains(&node.node_type.as_str()) {
+        if let Some((_, id)) = node.attrs.iter().find(|(k, v)| k == "id" && !v.is_empty()) {
+            if !used.contains(id) && !taken.contains(id) {
+                out.entry(leaf_fingerprint(node)).or_default().push_back(id.clone());
+            }
+        }
+        return;
+    }
+    for c in &node.children {
+        if let PmChild::Node(n) = c {
+            collect_reusable(n, used, taken, out);
+        }
+    }
+}
+
 /// The parsed-tree form of [`fill_block_ids`] — used inside the anchored write
 /// ops (`prose_block`), where the replaced span's ids are known and excluded
 /// from `taken` so pasted-back content keeps its own block's id. Returns
@@ -145,8 +225,9 @@ pub(super) fn fill_blocks(
 ) -> bool {
     let mut seen: HashSet<String> = HashSet::new();
     let mut changed = false;
+    let mut no_reuse = |_: &PmNode| None;
     for b in blocks.iter_mut() {
-        fill_node(b, taken, &mut seen, mint, &mut changed);
+        fill_node(b, taken, &mut seen, &mut no_reuse, mint, &mut changed);
     }
     changed
 }
@@ -155,6 +236,7 @@ fn fill_node(
     node: &mut PmNode,
     taken: &HashSet<String>,
     seen: &mut HashSet<String>,
+    reuse: &mut dyn FnMut(&PmNode) -> Option<String>,
     mint: &mut dyn FnMut() -> String,
     changed: &mut bool,
 ) {
@@ -164,7 +246,11 @@ fn fill_node(
         if !current.is_empty() && !taken.contains(current) && !seen.contains(current) {
             seen.insert(current.to_string());
         } else {
-            let id = mint();
+            // An id this content already used, or one taken elsewhere, never
+            // comes back.
+            let id = reuse(node)
+                .filter(|id| !seen.contains(id) && !taken.contains(id))
+                .unwrap_or_else(|| mint());
             seen.insert(id.clone());
             match idx {
                 Some(i) => node.attrs[i].1 = id,
@@ -176,7 +262,7 @@ fn fill_node(
     }
     for c in &mut node.children {
         if let PmChild::Node(n) = c {
-            fill_node(n, taken, seen, mint, changed);
+            fill_node(n, taken, seen, reuse, mint, changed);
         }
     }
 }
@@ -288,5 +374,60 @@ mod tests {
         );
         assert!(out.contains("<p id=\"blk-test-0001\">quoted</p>"), "nested leaf unfilled: {out}");
         assert!(out.contains("<pre id=\"blk-test-0002\">"), "empty id not replaced: {out}");
+    }
+
+    /// The ids under `html`'s leaves, in order.
+    fn ids_in(html: &str) -> Vec<String> {
+        collect_block_ids(html)
+    }
+
+    #[test]
+    fn a_rewrite_gives_unchanged_blocks_their_ids_back() {
+        let previous = r#"<p id="blk-a">one</p><p id="blk-b">two</p><p id="blk-c">three</p>"#;
+        let rewrite = "<p>one</p><p>two, changed</p><p>three</p>";
+        let mut mint = counter();
+        let out = fill_block_ids_reusing(rewrite, previous, &HashSet::new(), &mut mint);
+        assert_eq!(ids_in(&out), ["blk-a", "blk-test-0001", "blk-c"], "{out}");
+    }
+
+    #[test]
+    fn repeated_blocks_take_the_old_ids_in_order_and_never_twice() {
+        let previous = r#"<p id="blk-a">same</p><p id="blk-b">same</p>"#;
+        let mut mint = counter();
+        let out = fill_block_ids_reusing("<p>same</p><p>same</p><p>same</p>", previous, &HashSet::new(), &mut mint);
+        assert_eq!(ids_in(&out), ["blk-a", "blk-b", "blk-test-0001"], "{out}");
+    }
+
+    #[test]
+    fn an_id_the_new_content_keeps_or_one_taken_elsewhere_is_not_handed_out() {
+        let previous = r#"<p id="blk-a">one</p><p id="blk-b">two</p>"#;
+        // The rewrite keeps blk-a on other content: "one" mustn't get it too.
+        let mut mint = counter();
+        let out = fill_block_ids_reusing(r#"<p id="blk-a">new</p><p>one</p>"#, previous, &HashSet::new(), &mut mint);
+        assert_eq!(ids_in(&out), ["blk-a", "blk-test-0001"], "{out}");
+        // blk-b is taken elsewhere on the page.
+        let taken: HashSet<String> = ["blk-b".to_string()].into_iter().collect();
+        let mut mint = counter();
+        let out = fill_block_ids_reusing("<p>two</p>", previous, &taken, &mut mint);
+        assert_eq!(ids_in(&out), ["blk-test-0001"], "{out}");
+    }
+
+    /// The rewrite names blk-a for a later block: an earlier id-less block
+    /// with blk-a's old content mustn't take it first.
+    #[test]
+    fn an_id_the_new_content_names_later_is_not_handed_to_an_earlier_block() {
+        let previous = r#"<p id="blk-a">one</p>"#;
+        let mut mint = counter();
+        let out = fill_block_ids_reusing(r#"<p>one</p><p id="blk-a">new</p>"#, previous, &HashSet::new(), &mut mint);
+        assert_eq!(ids_in(&out), ["blk-test-0001", "blk-a"], "{out}");
+    }
+
+    /// A page that held an id twice (a corrupt state) still hands it out once.
+    #[test]
+    fn a_page_that_held_an_id_twice_hands_it_out_once() {
+        let previous = r#"<p id="blk-a">same</p><p id="blk-a">same</p>"#;
+        let mut mint = counter();
+        let out = fill_block_ids_reusing("<p>same</p><p>same</p>", previous, &HashSet::new(), &mut mint);
+        assert_eq!(ids_in(&out), ["blk-a", "blk-test-0001"], "{out}");
     }
 }

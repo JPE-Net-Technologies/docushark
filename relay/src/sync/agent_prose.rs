@@ -64,9 +64,7 @@ fn leaves(html: &str) -> Vec<(Option<String>, String)> {
                 .filter(|v| !v.is_empty());
             // The parser reads attributes in the schema's order, whatever the
             // HTML's, so equal content prints alike from either source.
-            let mut bare = node.clone();
-            bare.attrs.retain(|(k, _)| k != "id");
-            out.push((id, format!("{bare:?}")));
+            out.push((id, super::prose_ids::leaf_fingerprint(node)));
             return; // a leaf holds only inline content
         }
         for child in &node.children {

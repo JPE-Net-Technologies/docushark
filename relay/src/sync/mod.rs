@@ -47,7 +47,7 @@ pub use prose_block::{
     delete_block_in_html, insert_block_in_html, insert_block_in_html_with_ids, move_block_in_html, moved_unit_html,
     replace_block_in_html_with_ids, InsertSide, TargetSpec,
 };
-pub use prose_ids::{collect_block_ids, collect_citations, fill_block_ids};
+pub use prose_ids::{collect_block_ids, collect_citations, fill_block_ids, fill_block_ids_reusing};
 pub use prose_table::{
     edit_table_in_html, edit_table_in_html_lazy, table_grid_in_html, GridView, Side as TableSide, TableEditOutcome,
     TableOp, TableSel,

@@ -5306,8 +5306,11 @@ fn fill_ids_for_page_write(ctx: &ToolContext, doc_id: &DocId, page_id: &str, htm
             return html.to_string();
         }
     }
+    // A block the rewrite leaves unchanged keeps its id (DSK-14): its links
+    // and its "seen" record stay good, and only what changed is stamped.
+    let previous = current_prose_html(ctx, doc_id, page_id);
     let mut mint = mint_block_id;
-    crate::sync::fill_block_ids(html, &std::collections::HashSet::new(), &mut mint)
+    crate::sync::fill_block_ids_reusing(html, &previous, &std::collections::HashSet::new(), &mut mint)
 }
 
 /// Anchored, block-level prose write (JP-239): replace only the block(s) matching
@@ -12670,10 +12673,30 @@ mod tests {
             });
         }
 
+        /// The review's case: a block someone has seen must not light up again
+        /// because a rewrite left it unchanged. It keeps its id, so its stamp
+        /// and this device's seen record still match.
+        #[test]
+        fn an_id_less_rewrite_keeps_unchanged_blocks_ids_and_their_stamps() {
+            each_mode(|f, page, live| {
+                run(f, "docushark_set_prose", json!({"docId": "doc1", "pageId": page,
+                    "id": "blk-bbbbbbbbbb", "content": "<p>beta, rewritten</p>", "format": "html"}));
+                run(f, "docushark_set_prose", json!({"docId": "doc1", "pageId": page,
+                    "content": "<p>alpha</p><p>beta, rewritten</p><p>gamma, changed</p>", "format": "html"}));
+                let content = current_prose_html(&f.ctx(true), &DocId::from_http_path("doc1".into()).unwrap(), page);
+                assert!(content.contains("id=\"blk-aaaaaaaaaa\">alpha"), "{content}");
+                assert!(content.contains("id=\"blk-bbbbbbbbbb\">beta, rewritten"), "{content}");
+                let got = stamps(f, page, live);
+                assert!(got.contains(&"blk-bbbbbbbbbb".to_string()), "B keeps its stamp under its own id: {got:?}");
+                assert!(!got.contains(&"blk-aaaaaaaaaa".to_string()), "A wasn't touched: {got:?}");
+                assert_eq!(got.len(), 2, "B, and the changed gamma: {got:?}");
+            });
+        }
+
         #[test]
         fn a_whole_page_write_stamps_only_what_changed() {
             each_mode(|f, page, live| {
-                // No ids sent, so every block gets a fresh one: only the new text counts.
+                // No ids sent: unchanged blocks get their ids back, so only the new text counts.
                 run(f, "docushark_set_prose", json!({"docId": "doc1", "pageId": page,
                     "content": "<p>alpha</p><p>beta, rewritten</p><p>gamma</p>", "format": "html"}));
                 let got = stamps(f, page, live);
