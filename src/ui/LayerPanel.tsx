@@ -20,6 +20,7 @@ import { followPointerDrag } from './pointerDrag';
 import { RowGrip, ROW_GRIP_HOST } from './components/RowGrip';
 import { groupsHolding, groupsToJoin, layerListKey, planLayerDrop, shapesToMove } from './layerGroups';
 import { findParentGroup } from '../shapes/GroupHierarchy';
+import { PanelUnpinButton } from './layout/PanelUnpinButton';
 
 /**
  * Drop zone type for layer reordering.
@@ -956,7 +957,12 @@ export function LayerPanel({ embedded = false, heading = false, onShowProperties
     if (embedded) {
       return (
         <div className="layer-panel layer-panel--embedded">
-          {heading && <div className="layer-panel-header layer-panel-header--static">Layers</div>}
+          {heading && (
+            <div className="layer-panel-header layer-panel-header--static">
+              <span>Layers</span>
+              <PanelUnpinButton panelId="layers" label="Layers" />
+            </div>
+          )}
           <div className="layer-panel-empty">No shapes on this page</div>
         </div>
       );
@@ -1019,6 +1025,7 @@ export function LayerPanel({ embedded = false, heading = false, onShowProperties
       {embedded && heading && (
         <div className="layer-panel-header layer-panel-header--static">
           <span>Layers ({displayOrder.length})</span>
+          <PanelUnpinButton panelId="layers" label="Layers" />
         </div>
       )}
       {!embedded && (

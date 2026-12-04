@@ -82,6 +82,7 @@ import { mirrorPageMenuEntries, pageMenuEntries, type PageMoveOptions } from './
 import { useProsePageHeadings } from './pages/useProsePageHeadings';
 import { proseGroupMenu } from './pages/pageGroups';
 import { duplicateWritingPage } from './pages/duplicateWritingPage';
+import { PanelUnpinButton } from './layout/PanelUnpinButton';
 import './NavigatorPanel.css';
 
 /** Width of one guide column. Also the twisty's box, so a branch toggle costs
@@ -116,6 +117,12 @@ export interface NavigatorPanelProps {
   variant?: 'panel' | 'sheet';
   /** A page was chosen, so a sheet can close. */
   onPick?: () => void;
+  /**
+   * Docked beside the page, rather than flying out or laid over it: pinned
+   * there, its header offers Unpin (DSK-301). Over the page, unpinning would
+   * change nothing you can see.
+   */
+  docked?: boolean;
 }
 
 interface RowMenuTarget {
@@ -125,7 +132,7 @@ interface RowMenuTarget {
   y: number;
 }
 
-export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProps = {}) {
+export function NavigatorPanel({ variant = 'panel', onPick, docked = false }: NavigatorPanelProps = {}) {
   const { pages, pageOrder, activePageId, movePages, renamePage, setPageColor } = useRichTextPagesStore();
   const readOnly = useActiveDocReadOnly();
   const asSheet = variant === 'sheet';
@@ -583,6 +590,7 @@ export function NavigatorPanel({ variant = 'panel', onPick }: NavigatorPanelProp
           >
             <Icon icon={PanelTop} size={14} />
           </button>
+          {docked && <PanelUnpinButton panelId="navigator" label="Pages" />}
         </div>
       )}
 

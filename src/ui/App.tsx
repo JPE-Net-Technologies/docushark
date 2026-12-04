@@ -685,7 +685,7 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
                   </FlyoutPanel>
                 ) : (
                   <DockedPanel panelId="navigator" side="left" defaultWidth={300} minWidth={240}>
-                    <NavigatorPanel />
+                    <NavigatorPanel docked />
                   </DockedPanel>
                 )}
               </ErrorBoundary>
@@ -797,7 +797,7 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
                   </FlyoutPanel>
                 ) : (
                   <DockedPanel panelId="navigator" side="right" defaultWidth={300} minWidth={240}>
-                    <NavigatorPanel />
+                    <NavigatorPanel docked />
                   </DockedPanel>
                 )}
               </ErrorBoundary>

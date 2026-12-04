@@ -56,7 +56,7 @@ export function hintDefinition(id: HintId): HintDefinition {
     const layout = target ? `your ${LAYOUT_LABELS[target.mode]} layout` : 'this layout';
     return {
       title: `Pin ${label} to ${layout}?`,
-      message: () => "Pinned, it stays open beside the canvas in this layout. Its menu's Unpin puts it back.",
+      message: () => 'Pinned, it stays open beside the canvas in this layout. The unpin button in its header puts it back.',
       action: {
         label: 'Pin it',
         run: () => {

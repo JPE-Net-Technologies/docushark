@@ -171,3 +171,23 @@ describe('the Pages sidebar (DSK-263)', () => {
     spy.mockRestore();
   });
 });
+
+// DSK-301: pinned in Designer or Technician, the sidebar docks; its header
+// then offers Unpin, which a touch screen can reach (the right-click menu can't).
+describe('pinned in a fly-out layout', () => {
+  it('offers Unpin in its header, which puts it back', () => {
+    act(() => {
+      useUIPreferencesStore.getState().setDefaultLayout('technician');
+      useUIPreferencesStore.getState().togglePinFor('technician', 'navigator');
+    });
+    // Laid over the page (a narrow window), unpinning would change nothing you can see.
+    const over = render(<NavigatorPanel />);
+    expect(screen.queryByRole('button', { name: 'Unpin Pages' })).toBeNull();
+    over.unmount();
+    render(<NavigatorPanel docked />);
+    const button = screen.getByRole('button', { name: 'Unpin Pages' });
+    expect(button.closest('.navigator-panel-head')).not.toBeNull();
+    fireEvent.click(button);
+    expect(useUIPreferencesStore.getState().layout.modeOverrides.technician.navigator?.pinned).toBe(false);
+  });
+});

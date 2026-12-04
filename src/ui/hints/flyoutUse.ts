@@ -6,6 +6,7 @@
  */
 import { createContext, useContext } from 'react';
 import type { LayoutMode, PanelId } from '../layout/types';
+import { isFlyoutLayout } from '../layout/modes';
 import { useHintStore, type HintId } from '../../store/hintStore';
 import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
 
@@ -25,8 +26,14 @@ export interface PinTarget {
 }
 let pinTarget: PinTarget | null = null;
 
-/** A fly-out opened by hand or resized: count it, and suggest pinning the second time. */
+/**
+ * A fly-out opened by hand or resized: count it, and suggest pinning the second
+ * time. Only Designer and Technician have fly-outs to pin: elsewhere a panel
+ * docks, or (Properties in Relaxed) follows the selection and never docks, so
+ * an offer there would pin nothing (DSK-301).
+ */
 export function noteFlyoutUse(mode: LayoutMode, panel: PanelId, label: string): void {
+  if (!isFlyoutLayout(mode)) return;
   const key = `${mode}:${panel}`;
   const count = (uses.get(key) ?? 0) + 1;
   uses.set(key, count);

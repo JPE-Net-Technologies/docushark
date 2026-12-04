@@ -25,7 +25,11 @@ vi.mock('./PropertyPanel', () => ({
   ),
 }));
 vi.mock('./LayerPanel', () => ({ LayerPanel: () => <div data-testid="layers" /> }));
-vi.mock('./NavigatorPanel', () => ({ NavigatorPanel: () => <div data-testid="navigator" /> }));
+vi.mock('./NavigatorPanel', () => ({
+  NavigatorPanel: ({ docked }: { docked?: boolean }) => (
+    <div data-testid="navigator" data-docked={docked ? 'true' : undefined} />
+  ),
+}));
 vi.mock('./UnifiedToolbar', () => ({ UnifiedToolbar: () => null }));
 vi.mock('./CanvasToolbar', () => ({ CanvasToolbar: () => null }));
 vi.mock('./StatusBar', () => ({ StatusBar: () => null }));
@@ -223,5 +227,29 @@ describe('App layout regions (DSK-52)', () => {
       expect(page.querySelector('[data-testid="document-editor"]')).toBeNull();
       expect(order(page)[0]).toBe('canvas');
     });
+  });
+});
+
+describe('the Pages sidebar docked (DSK-301)', () => {
+  beforeAll(() => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+  });
+
+  beforeEach(() => {
+    useUIPreferencesStore.setState(initialPreferences, true);
+    useSessionStore.setState(initialSession, true);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('is told it is docked, so a pinned one can offer Unpin', async () => {
+    const page = await renderIn('technician', { show: ['navigator'], pin: ['navigator'] });
+    const sidebar = page.querySelector('[data-testid="navigator"]');
+    expect(sidebar).not.toBeNull();
+    expect(sidebar!.getAttribute('data-docked')).toBe('true');
+    expect(sidebar!.closest('.docked-panel')).not.toBeNull();
   });
 });
