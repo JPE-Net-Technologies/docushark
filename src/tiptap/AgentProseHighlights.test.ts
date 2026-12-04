@@ -5,8 +5,8 @@
  * ten minutes as a shape's highlight. View-only: never in the document.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Editor } from '@tiptap/core';
-import { TextSelection } from '@tiptap/pm/state';
+import { Editor, Extension, type AnyExtension } from '@tiptap/core';
+import { Plugin, TextSelection } from '@tiptap/pm/state';
 import { ySyncPluginKey } from 'y-prosemirror';
 import StarterKit from '@tiptap/starter-kit';
 import * as Y from 'yjs';
@@ -24,12 +24,17 @@ let focused = false;
 const PAGE =
   '<p id="blk-a">Alpha</p><p id="blk-b">Beta</p><p id="blk-c">Gamma</p><p id="blk-d">Delta</p>';
 
-function make(stamps: Record<string, number> | null, html = PAGE, pageId = 'p1'): Editor {
+function make(
+  stamps: Record<string, number> | null,
+  html = PAGE,
+  pageId = 'p1',
+  extra: AnyExtension[] = [],
+): Editor {
   ydoc = new Y.Doc();
   if (stamps) ydoc.getMap(AGENT_PROSE_MAP).set('p1', stamps);
   editor = new Editor({
     element: document.createElement('div'),
-    extensions: [StarterKit, BlockId, AgentProseHighlights.configure({ ydoc, pageId, now: () => clock })],
+    extensions: [StarterKit, BlockId, AgentProseHighlights.configure({ ydoc, pageId, now: () => clock }), ...extra],
     content: html,
   });
   // jsdom can't focus a contenteditable; whether a person is in the text is the browser's business.
@@ -134,6 +139,37 @@ describe('seeing them', () => {
     await flush();
     expect(tinted()).toEqual(['blk-b']);
     expect(useAgentSeenStore.getState().seen[proseSeenKey('blk-b')]).toBeUndefined();
+  });
+
+  // Link's autolink and prosemirror-tables' fixTables append transactions of
+  // their own; this one appends one whenever the selection is set.
+  const appendsToSelections = Extension.create({
+    name: 'appendsToSelections',
+    addProseMirrorPlugins: () => [
+      new Plugin({
+        appendTransaction: (trs, _old, state) =>
+          trs.some((t) => t.selectionSet) ? state.tr.setMeta('appendedByTest', true) : null,
+      }),
+    ],
+  });
+
+  it("isn't done when a plugin appends to y-prosemirror's change", async () => {
+    make({ 'blk-b': T0 }, PAGE, 'p1', [appendsToSelections]);
+    focused = true;
+    const tr = editor!.state.tr.setSelection(TextSelection.create(editor!.state.doc, inside('blk-b')));
+    editor!.view.dispatch(tr.setMeta(ySyncPluginKey, { isChangeOrigin: true }));
+    await flush();
+    expect(tinted()).toEqual(['blk-b']);
+    expect(useAgentSeenStore.getState().seen[proseSeenKey('blk-b')]).toBeUndefined();
+  });
+
+  it('is still done when a plugin appends to a change made here', async () => {
+    make({ 'blk-b': T0 }, PAGE, 'p1', [appendsToSelections]);
+    focused = true;
+    editor!.commands.setTextSelection(inside('blk-b'));
+    await flush();
+    expect(tinted()).toEqual([]);
+    expect(useAgentSeenStore.getState().seen[proseSeenKey('blk-b')]).toBe(T0);
   });
 
   it("isn't done by a cursor nobody put there (the editor unfocused)", async () => {

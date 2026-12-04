@@ -11,7 +11,7 @@
  */
 import { Extension } from '@tiptap/core';
 import type { Node as PmNode } from '@tiptap/pm/model';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { ySyncPluginKey } from 'y-prosemirror';
@@ -127,7 +127,10 @@ export const AgentProseHighlights = Extension.create<AgentProseHighlightsOptions
               tr.docChanged || tr.getMeta(REFRESH)
                 ? work(tr.doc)
                 : { ...old, decorations: old.decorations.map(tr.mapping, tr.doc) };
-            return { ...next, local: !tr.getMeta(ySyncPluginKey) };
+            // Remote: y-prosemirror's own transaction, or one another plugin
+            // appended to it (Link's autolink, prosemirror-tables' fixTables).
+            const root = (tr.getMeta('appendedTransaction') as Transaction | undefined) ?? tr;
+            return { ...next, local: !root.getMeta(ySyncPluginKey) };
           },
         },
         props: {
