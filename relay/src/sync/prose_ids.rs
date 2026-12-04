@@ -153,6 +153,9 @@ const REUSE_MATCH_CELLS: usize = 4_000_000;
 /// big for the table. Its memory grows with their square: about 4 MB here.
 const REUSE_MAX_EDITS: usize = 1_000;
 
+/// How many times a middle past both limits is split, gap within gap.
+const SPLIT_DEPTH: usize = 16;
+
 /// The limits of the in-order match (tests use small ones).
 #[derive(Clone, Copy)]
 struct MatchCaps {
@@ -247,9 +250,14 @@ fn fill_block_ids_reusing_within(
 /// goes through the classic longest-common-subsequence table when it fits
 /// `caps.cells`, or else through an edit search (Myers) when it takes at most
 /// `caps.edits` insertions and deletions: both find a longest sequence. Past
-/// both, it's paired greedily in order: never out of order, but it may miss
-/// matches.
+/// both, it's split at content found once on each side ([`split_at_anchors`]):
+/// in order, but not necessarily longest.
 fn in_order_matches_within<'a>(a: &[&'a str], b: &[&'a str], caps: MatchCaps) -> (Vec<(usize, usize)>, bool) {
+    match_in_order(a, b, caps, 0)
+}
+
+/// [`in_order_matches_within`], `depth` splits down.
+fn match_in_order<'a>(a: &[&'a str], b: &[&'a str], caps: MatchCaps, depth: usize) -> (Vec<(usize, usize)>, bool) {
     let (n, m) = (a.len(), b.len());
     let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
@@ -275,12 +283,92 @@ fn in_order_matches_within<'a>(a: &[&'a str], b: &[&'a str], caps: MatchCaps) ->
             pairs
         } else {
             exact = false;
-            greedy_in_order(&a_codes, &b_codes)
+            split_at_anchors(a_mid, b_mid, &a_codes, &b_codes, caps, depth)
         };
         out.extend(middle.into_iter().map(|(i, j)| (start + i, start + j)));
     }
     out.extend((0..end).map(|k| (n - end + k, m - end + k)));
     (out, exact)
+}
+
+/// The pairs for a middle too big and too changed to match exactly. Content
+/// found once on each side, kept in one increasing chain, anchors it. Each gap
+/// between anchors is then matched as a whole middle is: its own unchanged
+/// ends, the table, the edit search, or a further split. With nothing to
+/// anchor on, or past [`SPLIT_DEPTH`], it pairs greedily in order. Every pair
+/// stays in order, so nothing crosses: an anchor that moved costs ids only
+/// inside its gap.
+fn split_at_anchors<'a>(
+    a: &[&'a str],
+    b: &[&'a str],
+    a_codes: &[u32],
+    b_codes: &[u32],
+    caps: MatchCaps,
+    depth: usize,
+) -> Vec<(usize, usize)> {
+    let anchors = if depth < SPLIT_DEPTH { unique_anchors(a, b) } else { Vec::new() };
+    if anchors.is_empty() {
+        return greedy_in_order(a_codes, b_codes);
+    }
+    let mut out = Vec::new();
+    let (mut from_a, mut from_b) = (0, 0);
+    for (i, j) in anchors {
+        let (pairs, _) = match_in_order(&a[from_a..i], &b[from_b..j], caps, depth + 1);
+        out.extend(pairs.into_iter().map(|(x, y)| (from_a + x, from_b + y)));
+        out.push((i, j));
+        (from_a, from_b) = (i + 1, j + 1);
+    }
+    let (pairs, _) = match_in_order(&a[from_a..], &b[from_b..], caps, depth + 1);
+    out.extend(pairs.into_iter().map(|(x, y)| (from_a + x, from_b + y)));
+    out
+}
+
+/// The pairs `(i, j)` of content that appears exactly once in `a` and once in
+/// `b`, keeping one longest run of them in the same order on both sides.
+fn unique_anchors(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
+    // Content -> (times in a, where in a, times in b, where in b).
+    let mut seen: HashMap<&str, (u32, usize, u32, usize)> = HashMap::new();
+    for (i, item) in a.iter().enumerate() {
+        let entry = seen.entry(*item).or_insert((0, i, 0, 0));
+        entry.0 += 1;
+    }
+    for (j, item) in b.iter().enumerate() {
+        if let Some(entry) = seen.get_mut(item) {
+            entry.2 += 1;
+            entry.3 = j;
+        }
+    }
+    let mut pairs: Vec<(usize, usize)> =
+        seen.values().filter(|e| e.0 == 1 && e.2 == 1).map(|e| (e.1, e.3)).collect();
+    pairs.sort_unstable();
+    let in_b: Vec<usize> = pairs.iter().map(|&(_, j)| j).collect();
+    increasing_chain(&in_b).into_iter().map(|k| pairs[k]).collect()
+}
+
+/// Positions in `seq` of one longest strictly increasing run, in order
+/// (patience sorting).
+fn increasing_chain(seq: &[usize]) -> Vec<usize> {
+    let mut tails: Vec<usize> = Vec::new();
+    let mut prev: Vec<Option<usize>> = vec![None; seq.len()];
+    for (i, &value) in seq.iter().enumerate() {
+        let at = tails.partition_point(|&t| seq[t] < value);
+        if at > 0 {
+            prev[i] = Some(tails[at - 1]);
+        }
+        if at == tails.len() {
+            tails.push(i);
+        } else {
+            tails[at] = i;
+        }
+    }
+    let mut chain = Vec::new();
+    let mut cursor = tails.last().copied();
+    while let Some(i) = cursor {
+        chain.push(i);
+        cursor = prev[i];
+    }
+    chain.reverse();
+    chain
 }
 
 /// Pair new leaves `news` with old leaves `olds` of the same content, first
@@ -1051,5 +1139,61 @@ mod tests {
         let mut mint = counter();
         let out = fill_block_ids_reusing_within("<p>A</p><p>B</p><p>Y</p><p>Y</p>", previous, &HashSet::new(), &mut mint, tiny);
         assert_eq!(ids_in(&out), ["a", "b", "blk-test-0001", "blk-test-0002"], "{out}");
+    }
+
+    /// The sixth review's case: past both limits (600 paragraphs rewritten,
+    /// so more than 1,000 edits, on a page past the table's cap), an 800-row
+    /// table of labels and "Yes" cells gains a row at the top. Every unchanged
+    /// cell keeps its own id, and only the 603 changed blocks are stamped.
+    #[test]
+    fn past_both_limits_a_long_table_keeps_its_ids() {
+        let previous: String = (0..600)
+            .map(|i| format!(r#"<p id="p{i}">Para {i}</p>"#))
+            .chain((0..800).map(|k| format!(r#"<p id="l{k}">Label {k}</p><p id="y{k}">Yes</p>"#)))
+            .chain(std::iter::once(r#"<p id="z">Last</p>"#.to_string()))
+            .collect();
+        let html: String = (0..600)
+            .map(|i| format!("<p>Rewritten {i}</p>"))
+            .chain(std::iter::once("<p>Label new</p><p>Yes</p>".to_string()))
+            .chain((0..800).map(|k| format!("<p>Label {k}</p><p>Yes</p>")))
+            .chain(std::iter::once("<p>Last, changed</p>".to_string()))
+            .collect();
+        let mut mint = counter();
+        let out = fill_block_ids_reusing(&html, &previous, &HashSet::new(), &mut mint);
+        let ids = ids_in(&out);
+        for k in 0..800 {
+            assert_eq!((ids[602 + 2 * k].as_str(), ids[603 + 2 * k].as_str()), (format!("l{k}").as_str(), format!("y{k}").as_str()), "row {k}");
+        }
+        assert_eq!(stamped_after(&previous, &out), 603, "600 rewritten, the new row's two cells, the last paragraph");
+    }
+
+    /// Past both limits, unique content that swapped places can't anchor
+    /// both ways: pairs stay in order (one of the two keeps its id).
+    #[test]
+    fn past_both_limits_crossing_unique_content_stays_in_order() {
+        let tiny = MatchCaps { cells: 1, edits: 1 };
+        let previous = r#"<p id="p">P</p><p id="q">Q</p><p id="z">Z</p>"#;
+        let mut mint = counter();
+        let out = fill_block_ids_reusing_within("<p>Q</p><p>P</p><p>W</p>", previous, &HashSet::new(), &mut mint, tiny);
+        let ids = ids_in(&out);
+        assert_eq!(ids.len(), 3);
+        assert!(ids.contains(&"p".to_string()) && ids.contains(&"q".to_string()), "both move or keep their ids: {ids:?}");
+        assert!(ids[2].starts_with("blk-test-"), "W is new");
+    }
+
+    /// Anchors appear exactly once on each side.
+    #[test]
+    fn anchors_are_content_found_once_on_each_side() {
+        assert_eq!(unique_anchors(&["x", "x", "u"], &["x", "u"]), [(2, 1)]);
+        assert_eq!(unique_anchors(&["u", "x"], &["x", "x", "u"]), [(0, 2)]);
+        assert_eq!(unique_anchors(&["p", "q"], &["q", "p"]).len(), 1, "crossing: one stays");
+    }
+
+    /// One longest strictly increasing run, in order.
+    #[test]
+    fn increasing_chain_keeps_one_longest_run_in_order() {
+        assert_eq!(increasing_chain(&[3, 0, 1, 5, 2, 4]), [1, 2, 4, 5]);
+        assert_eq!(increasing_chain(&[]), Vec::<usize>::new());
+        assert_eq!(increasing_chain(&[2, 2]).len(), 1, "strictly");
     }
 }
