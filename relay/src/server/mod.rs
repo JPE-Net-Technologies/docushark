@@ -1768,18 +1768,40 @@ impl ServerState {
         &self.sync_registry
     }
 
+    /// Whether a connected client is joined to `(ws, doc_id)`.
+    async fn doc_in_use(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+        let clients = self.clients.read().await;
+        clients
+            .values()
+            .any(|c| &c.current_workspace_id == ws && c.current_doc_id.as_ref() == Some(doc_id))
+    }
+
+    /// Send a framed sync update to the clients joined to `(ws, doc_id)`:
+    /// restoring a version in place (DSK-43) reaches open editors as one edit.
+    pub(crate) fn broadcast_doc_update(&self, ws: &WorkspaceId, doc_id: &DocId, framed: Vec<u8>) {
+        self.broadcast_to_doc(ws, doc_id, framed, None);
+    }
+
+    /// Drop the handle an in-place restore (DSK-43) hydrated for a document
+    /// nobody had open, as the last participant leaving does, but without the
+    /// session-end version: the restore captured its own "before-restore"
+    /// version, and a second point would only spend a slot of the history. A
+    /// client that joined meanwhile keeps the handle.
+    pub(crate) async fn evict_restored_if_unused(&self, ws: &WorkspaceId, doc_id: &DocId) {
+        if !self.doc_in_use(ws, doc_id).await {
+            if let Some(handle) = self.sync_registry.get(ws, doc_id) {
+                self.snapshot_doc(ws, doc_id, &handle);
+            }
+            self.sync_registry.evict(ws, doc_id);
+        }
+    }
+
     /// Evict the authoritative Y.Doc for `(ws, doc_id)` if no currently
     /// connected client is still joined to it. Called from the disconnect
     /// path and on a doc switch, so a doc's handle is dropped as soon as its
     /// last participant leaves.
     async fn evict_doc_if_unused(&self, ws: &WorkspaceId, doc_id: &DocId) {
-        let still_used = {
-            let clients = self.clients.read().await;
-            clients
-                .values()
-                .any(|c| &c.current_workspace_id == ws && c.current_doc_id.as_ref() == Some(doc_id))
-        };
-        if !still_used {
+        if !self.doc_in_use(ws, doc_id).await {
             // JP-36: flush any unsaved edits to JSON before the handle drops.
             if let Some(handle) = self.sync_registry.get(ws, doc_id) {
                 self.snapshot_doc(ws, doc_id, &handle);

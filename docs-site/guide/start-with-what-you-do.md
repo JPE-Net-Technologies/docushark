@@ -52,5 +52,5 @@ For documents an AI agent reads and writes with you, through MCP, the open stand
 
 1. **Connect your agent** in a few minutes: Claude, ChatGPT, Cursor or another MCP client. See [Share and collaborate → Connect an AI agent](./share#connect-an-ai-agent).
 2. **Ask for real documents.** An agent can create documents, write and restructure prose, build diagrams, add references and set fields. It writes to your workspace documents, and can read your local ones without changing them.
-3. **Work alongside it.** What the agent writes appears in the open document as it writes, like any collaborator's edits. Undo takes back only your own changes; to go back further, [version history](./organize#history-and-trash) can restore an earlier version, as a new document in the original's place.
+3. **Work alongside it.** What the agent writes appears in the open document as it writes, like any collaborator's edits. Undo takes back only your own changes; to go back further, [version history](./organize#history-and-trash) can restore an earlier version, in place.
 4. **Give it a head start.** A template with [fields](./write#fields) lets an agent fill in a document from a prompt, and ready-made recipes cover jobs such as an architecture RFC or turning notes into an outline. See [AI agents and recipes](/developer/mcp-agent-recipes).
