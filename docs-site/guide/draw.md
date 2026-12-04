@@ -20,6 +20,8 @@ Canvas pages are for diagrams: a flowchart, an architecture, a data model, a seq
 
 The **Pan** tool (`H`) lets you drag the view without selecting anything. On some Linux systems a trackpad pinch doesn't zoom; `Q` and `E` always do.
 
+On a touch screen, drag two fingers to pan and pinch to zoom. They never select the shape under them: a press waits a moment for a second finger before it selects. If two-finger gestures still select, raise **Two-finger wait** in [Settings → General](./make-it-yours#settings).
+
 The zoom controls sit at the canvas's bottom right. **−** and **+** step the zoom, clicking the percentage returns to 100%, and **Zoom to fit** frames every shape. Press and hold the percentage to see the whole diagram, and let go to return to where you were.
 
 The **minimap** button beside them shows the whole page in miniature. Drag the outlined box to move the view, click elsewhere on the minimap to glide there, or scroll over it to zoom. It's most useful on large diagrams.
