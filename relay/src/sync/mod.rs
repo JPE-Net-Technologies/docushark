@@ -156,12 +156,13 @@ pub struct RevisionCheck<'a> {
     pub empty_fallback: &'a str,
 }
 
-pub use hydration::total_shape_count;
+pub use hydration::{shape_ids_in_json, total_shape_count};
 pub use protocol::{SyncError, SyncOutcome};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use yrs::types::Attrs;
@@ -206,6 +207,10 @@ fn doc_shape_count(doc: &Doc) -> usize {
 pub fn suspicious_zeroing(prior: usize, current: usize) -> bool {
     prior > 0 && current == 0
 }
+
+/// DSK-306: how long after a shape is first seen emptying the page of it
+/// still counts as the drawing being undone rather than a loss.
+pub const FRESH_SHAPE_WINDOW: Duration = Duration::from_secs(10 * 60);
 
 /// Count the `prose:<pageId>` roots that currently hold content (JP-189). Prose
 /// pages bind to Tiptap's `Collaboration` extension as `Y.XmlFragment`s named
@@ -324,6 +329,10 @@ pub struct DocHandle {
     /// sweeper persists it. Gates the relay's JSON snapshots so unchanged docs
     /// aren't rewritten.
     dirty: AtomicBool,
+    /// DSK-306: when each shape id was first seen in a stored body this
+    /// residency (`None`: already there when it began). Unset until the first
+    /// snapshot.
+    shapes_first_seen: Mutex<Option<HashMap<String, Option<Instant>>>>,
 }
 
 impl DocHandle {
@@ -364,6 +373,7 @@ impl DocHandle {
             // so the sidecar is re-stamped with the bumped serverVersion —
             // otherwise every future hydrate re-runs the overlay forever.
             dirty: AtomicBool::new(poison_healed || stale_overlay),
+            shapes_first_seen: Mutex::new(None),
         };
         if stale_overlay {
             handle.overlay_json(doc_json);
@@ -500,6 +510,33 @@ impl DocHandle {
         doc_shape_count(&self.doc)
     }
 
+    /// DSK-306: note the shapes a snapshot is about to replace (`prior`, the
+    /// stored body's). One not noted before is first seen `now`. The first
+    /// note of a residency takes every one as older than the residency.
+    pub fn note_prior_shapes(&self, prior: &HashSet<String>, now: Instant) {
+        let mut seen = self.shapes_first_seen.lock().unwrap_or_else(|e| e.into_inner());
+        match seen.as_mut() {
+            None => *seen = Some(prior.iter().map(|id| (id.clone(), None)).collect()),
+            Some(map) => {
+                for id in prior {
+                    map.entry(id.clone()).or_insert(Some(now));
+                }
+            }
+        }
+    }
+
+    /// DSK-306: whether every shape in `prior` was first seen within `window`
+    /// of `now`, so emptying the page of them is the drawing being undone.
+    /// A shape older than the residency, or never noted, isn't fresh.
+    pub fn all_shapes_fresh(&self, prior: &HashSet<String>, now: Instant, window: Duration) -> bool {
+        let seen = self.shapes_first_seen.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(map) = seen.as_ref() else { return false };
+        !prior.is_empty()
+            && prior
+                .iter()
+                .all(|id| matches!(map.get(id), Some(Some(at)) if now.saturating_duration_since(*at) <= window))
+    }
+
     /// Number of non-empty `prose:*` pages currently in the live `Y.Doc`. Used
     /// by the JP-189 persist guard to detect a multi-page prose zeroing before
     /// it's written to disk.
@@ -603,6 +640,7 @@ impl DocHandle {
             doc,
             page_id,
             dirty: AtomicBool::new(false),
+            shapes_first_seen: Mutex::new(None),
         }
     }
 
@@ -2292,7 +2330,7 @@ impl DocRegistry {
 mod tests {
     use super::{
         binary, collapse_doubled_prose, hydration, prose_html, protocol, DocHandle, DocRegistry,
-        TransactionMut, XmlFragmentRef,
+        TransactionMut, XmlFragmentRef, FRESH_SHAPE_WINDOW,
     };
     use serde_json::json;
     use std::sync::atomic::Ordering;
@@ -3091,6 +3129,31 @@ mod tests {
         // bare empty `shapes:p1` root the JSON path would have populated.)
         assert_eq!(handle.shape_count(), 0, "served empty binary");
         assert!(!handle.take_dirty(), "no heal when guard is off");
+    }
+
+    /// DSK-306: shapes first seen in a stored body this residency are fresh
+    /// for ten minutes; ones there when it began, or never noted, aren't.
+    #[test]
+    fn shapes_drawn_this_residency_are_fresh_for_ten_minutes() {
+        use std::collections::HashSet;
+        use std::time::{Duration, Instant};
+        let handle = DocHandle::from_decoded(yrs::Doc::new(), Some("p1".into()));
+        let ids = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        let t0 = Instant::now();
+        assert!(!handle.all_shapes_fresh(&ids(&["s"]), t0, FRESH_SHAPE_WINDOW), "nothing noted yet");
+        handle.note_prior_shapes(&ids(&["old"]), t0); // the residency's first snapshot
+        assert!(!handle.all_shapes_fresh(&ids(&["old"]), t0, FRESH_SHAPE_WINDOW), "there before");
+        let t1 = t0 + Duration::from_secs(5);
+        handle.note_prior_shapes(&ids(&["old", "new"]), t1);
+        assert!(handle.all_shapes_fresh(&ids(&["new"]), t1 + Duration::from_secs(60), FRESH_SHAPE_WINDOW));
+        assert!(handle.all_shapes_fresh(&ids(&["new"]), t1 + FRESH_SHAPE_WINDOW, FRESH_SHAPE_WINDOW), "up to the window");
+        assert!(!handle.all_shapes_fresh(&ids(&["old", "new"]), t1, FRESH_SHAPE_WINDOW), "mixed");
+        assert!(!handle.all_shapes_fresh(&ids(&["new"]), t1 + FRESH_SHAPE_WINDOW + Duration::from_secs(1), FRESH_SHAPE_WINDOW), "past it");
+        assert!(!handle.all_shapes_fresh(&ids(&["never"]), t1, FRESH_SHAPE_WINDOW), "never noted");
+        assert!(!handle.all_shapes_fresh(&ids(&[]), t1, FRESH_SHAPE_WINDOW), "nothing to wipe");
+        // A shape keeps the time it was first seen.
+        handle.note_prior_shapes(&ids(&["new"]), t1 + Duration::from_secs(500));
+        assert!(!handle.all_shapes_fresh(&ids(&["new"]), t1 + FRESH_SHAPE_WINDOW + Duration::from_secs(1), FRESH_SHAPE_WINDOW));
     }
 
     #[test]
