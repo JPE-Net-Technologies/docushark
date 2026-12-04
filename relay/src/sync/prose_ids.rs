@@ -11,7 +11,6 @@
 //! `fill_ids_for_page_write`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ops::Range;
 
 use yrs::{Doc, Transact};
 
@@ -145,14 +144,23 @@ pub(crate) fn leaf_fingerprint(node: &PmNode) -> String {
     format!("{bare:?}")
 }
 
-/// The most content pairs the in-order table compares: the changed middle of
-/// the old leaves × that of the new (their unchanged start and end are matched
-/// directly). A middle past it is split at content that appears once on each
-/// side, and each piece is matched the same way.
+/// The most content pairs the longest-common-subsequence table compares: the
+/// changed middle of the old leaves × that of the new (their unchanged start
+/// and end pair up directly).
 const REUSE_MATCH_CELLS: usize = 4_000_000;
 
-/// How many times a middle past the cap is split, piece within piece.
-const SPLIT_DEPTH: usize = 16;
+/// The most insertions and deletions the edit search walks for a middle too
+/// big for the table. Its memory grows with their square: about 4 MB here.
+const REUSE_MAX_EDITS: usize = 1_000;
+
+/// The limits of the in-order match (tests use small ones).
+#[derive(Clone, Copy)]
+struct MatchCaps {
+    cells: usize,
+    edits: usize,
+}
+
+const MATCH_CAPS: MatchCaps = MatchCaps { cells: REUSE_MATCH_CELLS, edits: REUSE_MAX_EDITS };
 
 /// [`fill_block_ids`] for a whole-page rewrite: an id-less block whose content
 /// is unchanged from a block of `previous_html` gets that block's id back
@@ -169,16 +177,16 @@ pub fn fill_block_ids_reusing(
     taken: &HashSet<String>,
     mint: &mut dyn FnMut() -> String,
 ) -> String {
-    fill_block_ids_reusing_within(html, previous_html, taken, mint, REUSE_MATCH_CELLS)
+    fill_block_ids_reusing_within(html, previous_html, taken, mint, MATCH_CAPS)
 }
 
-/// [`fill_block_ids_reusing`] with the in-order table capped at `cells` pairs.
+/// [`fill_block_ids_reusing`] within the given limits.
 fn fill_block_ids_reusing_within(
     html: &str,
     previous_html: &str,
     taken: &HashSet<String>,
     mint: &mut dyn FnMut() -> String,
-    cells: usize,
+    caps: MatchCaps,
 ) -> String {
     let mut blocks = prose_parse::html_to_blocks(html);
     let mut used: HashSet<String> = HashSet::new();
@@ -200,31 +208,19 @@ fn fill_block_ids_reusing_within(
     let old_prints: Vec<&str> = old.iter().map(|(print, _)| print.as_str()).collect();
     let new_prints: Vec<&str> = needing.iter().map(String::as_str).collect();
     let mut matched = vec![false; old.len()];
-    let (pairs, unsplit) = in_order_matches_within(&old_prints, &new_prints, cells);
+    let (pairs, exact) = in_order_matches_within(&old_prints, &new_prints, caps);
     for (o, n) in pairs {
         assigned[n] = Some(old[o].1.clone());
         matched[o] = true;
     }
-    // Then what that left, by content. Inside a piece too big to match in
-    // order, with nothing to split it at, only content left over as often on
-    // each side pairs up: left over in different numbers it's ambiguous
-    // (which copy went?), and pairing it would shuffle ids along the piece,
-    // so those blocks get fresh ids. Everywhere else what's left moved, and
-    // pairs first come, first served.
-    let mut in_unsplit_old = vec![false; old.len()];
-    let mut in_unsplit_new = vec![false; needing.len()];
-    let mut handed: Vec<(usize, usize)> = Vec::new();
-    for (olds, news) in &unsplit {
-        olds.clone().for_each(|o| in_unsplit_old[o] = true);
-        news.clone().for_each(|n| in_unsplit_new[n] = true);
-        let olds: Vec<usize> = olds.clone().filter(|&o| !matched[o]).collect();
-        let news: Vec<usize> = news.clone().filter(|&n| assigned[n].is_none()).collect();
-        handed.extend(pair_by_content(&olds, &news, &old_prints, &new_prints, true));
-    }
-    let olds: Vec<usize> = (0..old.len()).filter(|&o| !matched[o] && !in_unsplit_old[o]).collect();
-    let news: Vec<usize> = (0..needing.len()).filter(|&n| assigned[n].is_none() && !in_unsplit_new[n]).collect();
-    handed.extend(pair_by_content(&olds, &news, &old_prints, &new_prints, false));
-    for (o, n) in handed {
+    // Then what that left, by content: blocks that moved, first come, first
+    // served. When the page was too big and too changed to match exactly, the
+    // in-order pairs are only a greedy guess, and repeated content left over
+    // may belong anywhere along the run: then only content left over once on
+    // each side pairs up, so ids are never shuffled along the page.
+    let olds: Vec<usize> = (0..old.len()).filter(|&o| !matched[o]).collect();
+    let news: Vec<usize> = (0..needing.len()).filter(|&n| assigned[n].is_none()).collect();
+    for (o, n) in pair_by_content(&olds, &news, &old_prints, &new_prints, !exact) {
         assigned[n] = Some(old[o].1.clone());
     }
     // `fill_node` asks once per leaf that needs an id, in the same order.
@@ -245,45 +241,68 @@ fn fill_block_ids_reusing_within(
     blocks_to_html(&blocks)
 }
 
-/// Ranges of `a` and of `b`: a piece too big to match in order, with nothing
-/// to split it at.
-type Unsplit = Vec<(Range<usize>, Range<usize>)>;
-
-/// The pairs `(i, j)` of equal items of `a` and `b`, in order on both sides
-/// (one longest such sequence while the table fits the cap), and the pieces
-/// left unmatched because they were too big and couldn't be split.
-fn in_order_matches<'a>(a: &[&'a str], b: &[&'a str]) -> (Vec<(usize, usize)>, Unsplit) {
-    in_order_matches_within(a, b, REUSE_MATCH_CELLS)
-}
-
-/// [`in_order_matches`] with the table capped at `cells` pairs.
-fn in_order_matches_within<'a>(a: &[&'a str], b: &[&'a str], cells: usize) -> (Vec<(usize, usize)>, Unsplit) {
-    let mut out = Vec::new();
-    let mut unsplit = Vec::new();
-    match_in_order(a, b, (0, 0), cells, 0, &mut out, &mut unsplit);
-    (out, unsplit)
+/// The pairs `(i, j)` of equal items of `a` and `b`, in order on both sides,
+/// and whether they are one longest such sequence. The unchanged start and end
+/// pair up directly (always part of some longest sequence). The changed middle
+/// goes through the classic longest-common-subsequence table when it fits
+/// `caps.cells`, or else through an edit search (Myers) when it takes at most
+/// `caps.edits` insertions and deletions: both find a longest sequence. Past
+/// both, it's paired greedily in order: never out of order, but it may miss
+/// matches.
+fn in_order_matches_within<'a>(a: &[&'a str], b: &[&'a str], caps: MatchCaps) -> (Vec<(usize, usize)>, bool) {
+    let (n, m) = (a.len(), b.len());
+    let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let mut out: Vec<(usize, usize)> = (0..start).map(|k| (k, k)).collect();
+    let (a_mid, b_mid) = (&a[start..n - end], &b[start..m - end]);
+    let mut exact = true;
+    if !a_mid.is_empty() && !b_mid.is_empty() {
+        // Equal content as equal numbers, so the searches compare numbers.
+        let mut codes: HashMap<&'a str, u32> = HashMap::new();
+        let mut encode = |items: &[&'a str]| -> Vec<u32> {
+            items
+                .iter()
+                .map(|item| {
+                    let next = codes.len() as u32;
+                    *codes.entry(*item).or_insert(next)
+                })
+                .collect()
+        };
+        let (a_codes, b_codes) = (encode(a_mid), encode(b_mid));
+        let middle = if a_mid.len().saturating_mul(b_mid.len()) <= caps.cells {
+            common_subsequence(&a_codes, &b_codes)
+        } else if let Some(pairs) = edit_path(&a_codes, &b_codes, caps.edits) {
+            pairs
+        } else {
+            exact = false;
+            greedy_in_order(&a_codes, &b_codes)
+        };
+        out.extend(middle.into_iter().map(|(i, j)| (start + i, start + j)));
+    }
+    out.extend((0..end).map(|k| (n - end + k, m - end + k)));
+    (out, exact)
 }
 
 /// Pair new leaves `news` with old leaves `olds` of the same content, first
-/// come, first served, as `(old, new)`. When `strict`, only content found as
-/// often among `olds` as among `news` pairs up.
+/// come, first served, as `(old, new)`. When `once_only`, only content left
+/// over exactly once on each side pairs up.
 fn pair_by_content(
     olds: &[usize],
     news: &[usize],
     old_prints: &[&str],
     new_prints: &[&str],
-    strict: bool,
+    once_only: bool,
 ) -> Vec<(usize, usize)> {
     let mut left: HashMap<&str, VecDeque<usize>> = HashMap::new();
     for &o in olds {
         left.entry(old_prints[o]).or_default().push_back(o);
     }
-    if strict {
+    if once_only {
         let mut wanted: HashMap<&str, usize> = HashMap::new();
         for &n in news {
             *wanted.entry(new_prints[n]).or_default() += 1;
         }
-        left.retain(|print, olds| wanted.get(print) == Some(&olds.len()));
+        left.retain(|print, olds| olds.len() == 1 && wanted.get(print) == Some(&1));
     }
     let mut out = Vec::new();
     for &n in news {
@@ -294,110 +313,89 @@ fn pair_by_content(
     out
 }
 
-/// Match `a` against `b` (found at `at` in the whole) into `out`. The
-/// unchanged start and end pair up directly (always part of some longest
-/// sequence), so a small edit to a long page stays cheap. The changed middle
-/// goes through the classic longest-common-subsequence table; one too big for
-/// it is split at content that appears exactly once on each side, kept in the
-/// same order on both (as `git diff --patience` does), and each piece between
-/// is matched the same way. A piece with nothing to split at (or past the
-/// split depth) goes into `unsplit`, for the caller's matching by content.
-fn match_in_order<'a>(
-    a: &[&'a str],
-    b: &[&'a str],
-    at: (usize, usize),
-    cells: usize,
-    depth: usize,
-    out: &mut Vec<(usize, usize)>,
-    unsplit: &mut Unsplit,
-) {
-    let (n, m) = (a.len(), b.len());
-    let start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
-    out.extend((0..start).map(|k| (at.0 + k, at.1 + k)));
-    let (a_mid, b_mid) = (&a[start..n - end], &b[start..m - end]);
-    let mid = (at.0 + start, at.1 + start);
-    if !a_mid.is_empty() && !b_mid.is_empty() {
-        if a_mid.len().saturating_mul(b_mid.len()) <= cells {
-            // Equal content as equal numbers, so the table compares numbers.
-            let mut codes: HashMap<&'a str, u32> = HashMap::new();
-            let mut encode = |items: &[&'a str]| -> Vec<u32> {
-                items
-                    .iter()
-                    .map(|item| {
-                        let next = codes.len() as u32;
-                        *codes.entry(*item).or_insert(next)
-                    })
-                    .collect()
-            };
-            let (a_codes, b_codes) = (encode(a_mid), encode(b_mid));
-            out.extend(common_subsequence(&a_codes, &b_codes).into_iter().map(|(i, j)| (mid.0 + i, mid.1 + j)));
-        } else {
-            let anchors = if depth < SPLIT_DEPTH { unique_anchors(a_mid, b_mid) } else { Vec::new() };
-            if anchors.is_empty() {
-                unsplit.push((mid.0..mid.0 + a_mid.len(), mid.1..mid.1 + b_mid.len()));
-            } else {
-                let (mut from_a, mut from_b) = (0, 0);
-                for (i, j) in anchors {
-                    let piece = (mid.0 + from_a, mid.1 + from_b);
-                    match_in_order(&a_mid[from_a..i], &b_mid[from_b..j], piece, cells, depth + 1, out, unsplit);
-                    out.push((mid.0 + i, mid.1 + j));
-                    (from_a, from_b) = (i + 1, j + 1);
-                }
-                let piece = (mid.0 + from_a, mid.1 + from_b);
-                match_in_order(&a_mid[from_a..], &b_mid[from_b..], piece, cells, depth + 1, out, unsplit);
+/// The pairs `(i, j)` of one longest common subsequence of `a` and `b`, found
+/// along a shortest edit script (Myers' O((N+M)·D) search), or `None` when that
+/// takes more than `max_edits` insertions and deletions.
+fn edit_path(a: &[u32], b: &[u32], max_edits: usize) -> Option<Vec<(usize, usize)>> {
+    let (n, m) = (a.len() as isize, b.len() as isize);
+    let max_d = max_edits.min(a.len() + b.len()) as isize;
+    // v[k + off]: the furthest x reached on diagonal k = x - y.
+    let off = max_d + 1;
+    let mut v = vec![0isize; (2 * max_d + 3) as usize];
+    // Each step's furthest x on diagonals -d, -d + 2, ..., d, for the walk back.
+    let mut trace: Vec<Vec<isize>> = Vec::new();
+    for d in 0..=max_d {
+        let mut row = Vec::with_capacity((d + 1) as usize);
+        for k in (-d..=d).step_by(2) {
+            let i = (k + off) as usize;
+            let mut x = if k == -d || (k != d && v[i - 1] < v[i + 1]) { v[i + 1] } else { v[i - 1] + 1 };
+            let mut y = x - k;
+            while x < n && y < m && a[x as usize] == b[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            v[i] = x;
+            row.push(x);
+            if x >= n && y >= m {
+                trace.push(row);
+                return Some(walk_back(&trace, n, m));
+            }
+        }
+        trace.push(row);
+    }
+    None
+}
+
+/// The matched pairs along the path [`edit_path`] found, from `(n, m)` back.
+fn walk_back(trace: &[Vec<isize>], n: isize, m: isize) -> Vec<(usize, usize)> {
+    let at = |row: &[isize], d: isize, k: isize| row[((k + d) / 2) as usize];
+    let mut pairs = Vec::new();
+    let (mut x, mut y) = (n, m);
+    for d in (1..trace.len() as isize).rev() {
+        let k = x - y;
+        let prev = &trace[(d - 1) as usize];
+        let down = k == -d || (k != d && at(prev, d - 1, k - 1) < at(prev, d - 1, k + 1));
+        let prev_k = if down { k + 1 } else { k - 1 };
+        let prev_x = at(prev, d - 1, prev_k);
+        let prev_y = prev_x - prev_k;
+        // Back along this step's run of matches to where its edit landed.
+        let (from_x, from_y) = if down { (prev_x, prev_y + 1) } else { (prev_x + 1, prev_y) };
+        while x > from_x && y > from_y {
+            x -= 1;
+            y -= 1;
+            pairs.push((x as usize, y as usize));
+        }
+        (x, y) = (prev_x, prev_y);
+    }
+    // The first run of matches, from (0, 0).
+    while x > 0 && y > 0 {
+        x -= 1;
+        y -= 1;
+        pairs.push((x as usize, y as usize));
+    }
+    pairs.reverse();
+    pairs
+}
+
+/// Pairs of equal items, in order on both sides: each item of `b` takes the
+/// next item of `a` with the same content after the last pair. Never out of
+/// order, though it may miss matches.
+fn greedy_in_order(a: &[u32], b: &[u32]) -> Vec<(usize, usize)> {
+    let mut where_in_a: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (i, &code) in a.iter().enumerate() {
+        where_in_a.entry(code).or_default().push(i);
+    }
+    let mut out = Vec::new();
+    let mut next = 0usize;
+    for (j, code) in b.iter().enumerate() {
+        if let Some(places) = where_in_a.get(code) {
+            if let Some(&i) = places.get(places.partition_point(|&i| i < next)) {
+                out.push((i, j));
+                next = i + 1;
             }
         }
     }
-    out.extend((0..end).map(|k| (at.0 + n - end + k, at.1 + m - end + k)));
-}
-
-/// The pairs `(i, j)` of content that appears exactly once in `a` and once in
-/// `b`, keeping one longest run of them in the same order on both sides.
-fn unique_anchors(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
-    // Content -> (times in a, where in a, times in b, where in b).
-    let mut seen: HashMap<&str, (u32, usize, u32, usize)> = HashMap::new();
-    for (i, item) in a.iter().enumerate() {
-        let entry = seen.entry(*item).or_insert((0, i, 0, 0));
-        entry.0 += 1;
-    }
-    for (j, item) in b.iter().enumerate() {
-        if let Some(entry) = seen.get_mut(item) {
-            entry.2 += 1;
-            entry.3 = j;
-        }
-    }
-    let mut pairs: Vec<(usize, usize)> =
-        seen.values().filter(|e| e.0 == 1 && e.2 == 1).map(|e| (e.1, e.3)).collect();
-    pairs.sort_unstable();
-    let in_b: Vec<usize> = pairs.iter().map(|&(_, j)| j).collect();
-    increasing_chain(&in_b).into_iter().map(|k| pairs[k]).collect()
-}
-
-/// Positions in `seq` of one longest strictly increasing run, in order
-/// (patience sorting).
-fn increasing_chain(seq: &[usize]) -> Vec<usize> {
-    let mut tails: Vec<usize> = Vec::new();
-    let mut prev: Vec<Option<usize>> = vec![None; seq.len()];
-    for (i, &value) in seq.iter().enumerate() {
-        let at = tails.partition_point(|&t| seq[t] < value);
-        if at > 0 {
-            prev[i] = Some(tails[at - 1]);
-        }
-        if at == tails.len() {
-            tails.push(i);
-        } else {
-            tails[at] = i;
-        }
-    }
-    let mut chain = Vec::new();
-    let mut cursor = tails.last().copied();
-    while let Some(i) = cursor {
-        chain.push(i);
-        cursor = prev[i];
-    }
-    chain.reverse();
-    chain
+    out
 }
 
 /// The pairs `(i, j)` of one longest common subsequence of `a` and `b`.
@@ -873,32 +871,79 @@ mod tests {
         assert_eq!(ids_in(&out), ["y1", "y2", "a", "b", "c"], "{out}");
     }
 
-    /// Ambiguous content held back inside a piece that couldn't be split
-    /// stays there: a copy added elsewhere doesn't take one of its ids. (A
-    /// cap of one pair makes every piece of more than one block too big.)
+    /// Matched in order: the middle's table pairs repeated content with its
+    /// own copy even when the start and end differ.
     #[test]
-    fn ambiguous_content_held_back_in_an_unsplit_piece_stays_there() {
-        let previous = r#"<p id="h">Head</p><p id="y1">Y</p><p id="n1">N</p><p id="y2">Y</p><p id="n2">N</p><p id="y3">Y</p><p id="x">X</p><p id="m">Mid</p><p id="t">Tail</p>"#;
-        let html = "<p>Head</p><p>W</p><p>N</p><p>Y</p><p>N</p><p>Y</p><p>Mid</p><p>Y</p><p>Tail</p>";
+    fn the_middle_matches_repeated_content_in_order() {
+        let previous = r#"<p id="s">start</p><p id="y1">Yes</p><p id="g">gone</p><p id="y2">Yes</p><p id="e">end</p>"#;
         let mut mint = counter();
-        let out = fill_block_ids_reusing_within(html, previous, &HashSet::new(), &mut mint, 1);
-        let ids = ids_in(&out);
-        let fresh = |id: &String| id.starts_with("blk-test-");
-        assert_eq!((ids[0].as_str(), ids[2].as_str(), ids[4].as_str(), ids[6].as_str(), ids[8].as_str()),
-                   ("h", "n1", "n2", "m", "t"), "{out}");
-        assert!(fresh(&ids[1]) && fresh(&ids[3]) && fresh(&ids[5]), "W, and Ys left over 3 to 2: fresh, {out}");
-        assert!(fresh(&ids[7]), "the Y added after Mid doesn't take an id held back in the piece: {out}");
+        let out = fill_block_ids_reusing("<p>new start</p><p>Yes</p><p>Yes</p><p>new end</p>", previous, &HashSet::new(), &mut mint);
+        assert_eq!(ids_in(&out), ["blk-test-0001", "y1", "y2", "blk-test-0002"], "{out}");
     }
 
-    /// Past the cap with nothing unique to anchor on, repeated content left
-    /// over in different numbers is ambiguous (which copy went?): it gets
-    /// fresh ids rather than shuffled ones, so nothing lights up as moved.
+    /// A small deterministic generator for the property tests.
+    fn xorshift(seed: &mut u64) -> u64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *seed
+    }
+
+    fn random_codes(seed: &mut u64, alphabet: u64, max_len: u64) -> Vec<u32> {
+        let len = xorshift(seed) % (max_len + 1);
+        (0..len).map(|_| (xorshift(seed) % alphabet) as u32).collect()
+    }
+
+    /// Valid pairs: equal items, increasing on both sides.
+    fn assert_in_order(a: &[u32], b: &[u32], pairs: &[(usize, usize)]) {
+        for w in pairs.windows(2) {
+            assert!(w[0].0 < w[1].0 && w[0].1 < w[1].1, "out of order: {pairs:?}");
+        }
+        for &(i, j) in pairs {
+            assert_eq!(a[i], b[j], "unequal pair ({i}, {j})");
+        }
+    }
+
+    /// The edit search finds a longest common subsequence, as the table does,
+    /// and gives up exactly when that takes more edits than allowed.
     #[test]
-    fn past_the_cap_ambiguous_repeated_content_is_not_shuffled() {
+    fn edit_path_finds_a_longest_common_subsequence() {
+        let mut seed = 0x2545_f491_4f6c_dd1d;
+        for _ in 0..3000 {
+            let alphabet = 1 + xorshift(&mut seed) % 4;
+            let a = random_codes(&mut seed, alphabet, 14);
+            let b = random_codes(&mut seed, alphabet, 14);
+            let longest = common_subsequence(&a, &b).len();
+            let pairs = edit_path(&a, &b, 64).expect("28 edits at most");
+            assert_in_order(&a, &b, &pairs);
+            assert_eq!(pairs.len(), longest, "a = {a:?}, b = {b:?}");
+            let edits = a.len() + b.len() - 2 * longest;
+            assert!(edit_path(&a, &b, edits).is_some(), "found within {edits} edits");
+            if edits > 0 {
+                assert!(edit_path(&a, &b, edits - 1).is_none(), "not within {}", edits - 1);
+            }
+        }
+    }
+
+    /// The greedy pairing never crosses and only pairs equal content.
+    #[test]
+    fn greedy_in_order_never_crosses() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..3000 {
+            let alphabet = 1 + xorshift(&mut seed) % 4;
+            let a = random_codes(&mut seed, alphabet, 20);
+            let b = random_codes(&mut seed, alphabet, 20);
+            assert_in_order(&a, &b, &greedy_in_order(&a, &b));
+        }
+        assert_eq!(greedy_in_order(&[0, 1, 0, 1], &[1, 0, 1, 0]), [(1, 0), (2, 1), (3, 2)]);
+    }
+
+    /// An all-repeated page past the table's cap, its first Yes gone and its
+    /// last No changed: the edit search keeps every other id in place.
+    #[test]
+    fn past_the_cap_an_all_repeated_page_keeps_its_ids() {
         let pairs = 1100; // 2,200 blocks, every one repeated
-        let previous: String = (0..pairs)
-            .map(|i| format!(r#"<p id="y{i}">Yes</p><p id="n{i}">No</p>"#))
-            .collect();
+        let previous: String = (0..pairs).map(|i| format!(r#"<p id="y{i}">Yes</p><p id="n{i}">No</p>"#)).collect();
         let html: String = (0..pairs)
             .map(|i| {
                 let yes = if i == 0 { "" } else { "<p>Yes</p>" };
@@ -908,54 +953,103 @@ mod tests {
             .collect();
         let mut mint = counter();
         let out = fill_block_ids_reusing(&html, &previous, &HashSet::new(), &mut mint);
-        assert_eq!(ids_in(&out).len(), 2 * pairs - 1);
-        assert_eq!(stamped_after(&previous, &out), 1, "only Maybe, the one change");
+        let ids = ids_in(&out);
+        let mut expected: Vec<String> = Vec::new();
+        for i in 0..pairs {
+            if i > 0 {
+                expected.push(format!("y{i}"));
+            }
+            expected.push(if i == pairs - 1 { "new".into() } else { format!("n{i}") });
+        }
+        assert_eq!(ids.len(), expected.len());
+        for (at, (got, want)) in ids.iter().zip(&expected).enumerate() {
+            if want == "new" {
+                assert!(got.starts_with("blk-test-"), "block {at}: a fresh id, got {got}");
+            } else {
+                assert_eq!(got, want, "block {at} keeps its own id");
+            }
+        }
+        assert_eq!(stamped_after(&previous, &out), 1, "only Maybe");
     }
 
-    /// Under the cap the table finds a longest in-order run; past it the
-    /// middle is split at content found once on each side. Here that's U,
-    /// and the repeated Ys around it can't stay in order with it.
+    /// The fifth review's cases, past the table's cap: a long run of repeated
+    /// pairs with a unique block moved into its middle and one line added, a
+    /// copy deleted at the start and another added at the end, and two flips
+    /// far apart. Each stamps only what changed.
     #[test]
-    fn past_the_cap_the_middle_is_split_at_unique_content() {
-        let a = ["Y", "Y", "Y", "U"];
-        let b = ["U", "Y", "Y", "Y"];
-        assert_eq!(in_order_matches_within(&a, &b, 16).0, [(0, 1), (1, 2), (2, 3)], "4 × 4 fits a cap of 16");
-        assert_eq!(in_order_matches_within(&a, &b, 15).0, [(3, 0)], "past the cap: split at U");
-        // Pieces between anchors are matched in turn: here U1, t and U2
-        // anchor, and the piece between t and U2 matches its r.
-        let a = ["S", "U1", "r", "t", "r", "U2", "E1"];
-        let b = ["S2", "U1", "t", "r", "U2", "E2"];
-        assert_eq!(in_order_matches_within(&a, &b, 1).0, [(1, 1), (3, 2), (4, 3), (5, 4)]);
-        // Unique content that swapped places: only one of the two can anchor.
-        assert_eq!(in_order_matches_within(&["P", "Q", "z"], &["Q", "P", "w"], 1).0, [(1, 0)]);
-        // Nothing found once on each side: the piece is reported unsplit.
-        let (pairs, unsplit) = in_order_matches_within(&["Y", "N", "Y"], &["N", "Y", "N"], 1);
-        assert!(pairs.is_empty());
-        assert_eq!(unsplit, [(0..3, 0..3)]);
-    }
-
-    /// Anchors appear exactly once on each side.
-    #[test]
-    fn anchors_are_content_found_once_on_each_side() {
-        assert_eq!(unique_anchors(&["x", "x", "u"], &["x", "u"]), [(2, 1)]);
-        assert_eq!(unique_anchors(&["u", "x"], &["x", "x", "u"]), Vec::<(usize, usize)>::new().into_iter().chain([(0, 2)]).collect::<Vec<_>>());
-    }
-
-    /// The chain under the split: one longest strictly increasing run.
-    #[test]
-    fn increasing_chain_keeps_one_longest_run_in_order() {
-        assert_eq!(increasing_chain(&[3, 0, 1, 5, 2, 4]), [1, 2, 4, 5]);
-        assert_eq!(increasing_chain(&[]), Vec::<usize>::new());
-        assert_eq!(increasing_chain(&[2, 2]).len(), 1, "strictly");
-    }
-
-    /// Matched in order: the middle's table pairs repeated content with its
-    /// own copy even when the start and end differ.
-    #[test]
-    fn the_middle_matches_repeated_content_in_order() {
-        let previous = r#"<p id="s">start</p><p id="y1">Yes</p><p id="g">gone</p><p id="y2">Yes</p><p id="e">end</p>"#;
+    fn past_the_cap_few_edits_shuffle_nothing() {
+        let run = |from: usize, to: usize| -> String { (from..to).map(|_| "<p>Yes</p><p>No</p>").collect() };
+        let ids_run = |from: usize, to: usize| -> String {
+            (from..to).map(|i| format!(r#"<p id="y{i}">Yes</p><p id="n{i}">No</p>"#)).collect()
+        };
+        // A unique block moved to the middle, a line added at the end.
+        let previous = format!(r#"<p id="u">Unique</p>{}"#, ids_run(0, 1100));
+        let html = format!("{}<p>Unique</p>{}<p>Added</p>", run(0, 550), run(550, 1100));
         let mut mint = counter();
-        let out = fill_block_ids_reusing("<p>new start</p><p>Yes</p><p>Yes</p><p>new end</p>", previous, &HashSet::new(), &mut mint);
-        assert_eq!(ids_in(&out), ["blk-test-0001", "y1", "y2", "blk-test-0002"], "{out}");
+        let out = fill_block_ids_reusing(&html, &previous, &HashSet::new(), &mut mint);
+        let ids = ids_in(&out);
+        assert_eq!((ids[0].as_str(), ids[1].as_str(), ids[1100].as_str(), ids[1101].as_str()), ("y0", "n0", "u", "y550"));
+        assert_eq!(stamped_after(&previous, &out), 2, "Unique moved, Added new");
+        // A copy deleted at the start, another added at the end.
+        let previous = ids_run(0, 1100);
+        let html = format!("<p>No</p>{}<p>Yes</p>", run(1, 1100));
+        let mut mint = counter();
+        let out = fill_block_ids_reusing(&html, &previous, &HashSet::new(), &mut mint);
+        let ids = ids_in(&out);
+        assert_eq!((ids[0].as_str(), ids[1].as_str(), ids[2].as_str()), ("n0", "y1", "n1"));
+        assert_eq!(stamped_after(&previous, &out), 1, "the added Yes");
+        // Two flips far apart.
+        let previous = ids_run(0, 1100);
+        let html: String = (0..1100)
+            .map(|i| match i {
+                100 => "<p>No</p><p>No</p>",
+                1000 => "<p>Yes</p><p>Yes</p>",
+                _ => "<p>Yes</p><p>No</p>",
+            })
+            .collect();
+        let mut mint = counter();
+        let out = fill_block_ids_reusing(&html, &previous, &HashSet::new(), &mut mint);
+        // (Between the flips, keeping each pair's ids and slipping them by one
+        // pair are equally long matches of identical content; either is fine.)
+        assert_eq!(stamped_after(&previous, &out), 2, "the two flipped blocks");
+    }
+
+    /// Past the table's cap, the last block of a long repeated run moved to
+    /// the front: the edit search keeps every other id and the move is
+    /// stamped. (Pairing greedily would jump to the end and lose them all.)
+    #[test]
+    fn past_the_cap_a_block_moved_to_the_front_keeps_the_run_in_place() {
+        let previous: String = (0..1100)
+            .map(|i| format!(r#"<p id="y{i}">Yes</p><p id="n{i}">No</p>"#))
+            .chain(std::iter::once(r#"<p id="z">Last</p>"#.to_string()))
+            .collect();
+        let html: String = std::iter::once("<p>Last</p>".to_string())
+            .chain((0..1100).map(|_| "<p>Yes</p><p>No</p>".to_string()))
+            .collect();
+        let mut mint = counter();
+        let out = fill_block_ids_reusing(&html, &previous, &HashSet::new(), &mut mint);
+        let ids = ids_in(&out);
+        assert_eq!(ids[0], "z");
+        for i in 0..1100 {
+            assert_eq!((ids[1 + 2 * i].as_str(), ids[2 + 2 * i].as_str()), (format!("y{i}").as_str(), format!("n{i}").as_str()));
+        }
+        assert_eq!(stamped_after(&previous, &out), 1, "the moved block");
+    }
+
+    /// Past both limits (tiny ones here), the middle pairs greedily in order,
+    /// a block that moved still pairs when its content is left over once on
+    /// each side, and repeated content left over doesn't pair at all.
+    #[test]
+    fn past_both_limits_pairs_stay_in_order() {
+        let tiny = MatchCaps { cells: 1, edits: 1 };
+        let previous = r#"<p id="a">A</p><p id="b">B</p><p id="y1">Y</p><p id="y2">Y</p><p id="c">C</p><p id="d">D</p>"#;
+        let mut mint = counter();
+        let out = fill_block_ids_reusing_within("<p>D2</p><p>B</p><p>Y</p><p>Y</p><p>C</p><p>A</p>", previous, &HashSet::new(), &mut mint, tiny);
+        assert_eq!(ids_in(&out), ["blk-test-0001", "b", "y1", "y2", "c", "a"], "{out}");
+        assert_eq!(stamped_after(previous, &out), 2, "D2 new, A moved");
+        let previous = r#"<p id="y1">Y</p><p id="y2">Y</p><p id="a">A</p><p id="b">B</p>"#;
+        let mut mint = counter();
+        let out = fill_block_ids_reusing_within("<p>A</p><p>B</p><p>Y</p><p>Y</p>", previous, &HashSet::new(), &mut mint, tiny);
+        assert_eq!(ids_in(&out), ["a", "b", "blk-test-0001", "blk-test-0002"], "{out}");
     }
 }
