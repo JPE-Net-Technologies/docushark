@@ -60,8 +60,28 @@
 }
 
 .property-panel-header-title {
+  /* Takes the room, so the header's buttons (collapse all, unpin) sit together at its end. */
+  flex: 1 1 auto;
   font-weight: var(--font-weight-semibold);
   font-size: var(--font-size-md);
+}
+
+/* Docked with Layers as a tab (DSK-26): the tab row, then Unpin when the panel
+ * was pinned (DSK-301). The bar draws the row's edge and ground, so the tabs'
+ * underline still sits on it. */
+.property-panel-tab-bar {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  padding-right: var(--space-1);
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+}
+
+.property-panel-tab-bar > .side-panel-tabs--row {
+  flex: 1 1 auto;
+  border-bottom: none;
+  background: transparent;
 }
 
 .property-panel-collapse-all {

@@ -85,6 +85,7 @@ import './PropertyPanel.css';
 import { LayerPanel } from './LayerPanel';
 import { SharedPanelTabs, SIDE_PANEL_TABPANEL_ID, sidePanelTabElementId } from './layout/SidePanelTabs';
 import { EdgeResizeHandle } from './layout/EdgeResizeHandle';
+import { PanelUnpinButton } from './layout/PanelUnpinButton';
 import { RowGrip } from './components/RowGrip';
 
 /** Connector "Type" options for the icon'd radio (semantic marker style). */
@@ -1714,6 +1715,7 @@ function PropertyPanelBody({ layersTab = false }: { layersTab?: boolean }) {
         {!layersTab && (
           <div className="property-panel-header">
             <span className="property-panel-header-title">Properties</span>
+            <PanelUnpinButton panelId="properties" label="Properties" />
           </div>
         )}
         <div className="property-panel-empty">
@@ -1758,6 +1760,8 @@ function PropertyPanelBody({ layersTab = false }: { layersTab?: boolean }) {
         >
           {allExpanded ? <ChevronsDownUp size={15} strokeWidth={2} /> : <ChevronsUpDown size={15} strokeWidth={2} />}
         </button>
+        {/* With tabs, Unpin ends the tab row instead (PropertyPanelFrame). */}
+        {!layersTab && <PanelUnpinButton panelId="properties" label="Properties" />}
       </div>
 
       <StyleRow selectedShapes={selectedShapes} />
@@ -3219,7 +3223,14 @@ function PropertyPanelFrame({ className, layersTab = false, tabRowInHeader = fal
       />
       {layersTab ? (
         <>
-          {!tabRowInHeader && <SharedPanelTabs className="side-panel-tabs--row" />}
+          {/* Docked, the panel's first row: the tabs, then Unpin when it was
+              pinned (DSK-301), beside the tab list rather than in it. */}
+          {!tabRowInHeader && (
+            <div className="property-panel-tab-bar">
+              <SharedPanelTabs className="side-panel-tabs--row" />
+              <PanelUnpinButton panelId="properties" label="Properties and Layers" />
+            </div>
+          )}
           <div
             className="property-panel-tabpanel"
             role="tabpanel"
