@@ -7,8 +7,9 @@
  * smooth. While drawing, the stroke shows in the overlay; when the pen lifts,
  * it is simplified and written once, as one shape: one undo step and one
  * update to a shared document. The Pen stays on for the next stroke. A stroke
- * that ends without a lift (a new press, or another tool picked) is written as
- * far as it went; Escape drops it.
+ * whose lift never came (a pinch begun mid-stroke swallows it) is written as
+ * far as it went when the next press comes; Escape, or picking another tool,
+ * drops a stroke still open.
  */
 import { nanoid } from 'nanoid';
 import { BaseTool } from './Tool';
@@ -51,8 +52,9 @@ export class PenTool extends BaseTool {
   }
 
   override onDeactivate(ctx: ToolContext): void {
-    // Another tool picked mid-stroke: the stroke is written as far as it went.
-    if (this.pointerId !== null) this.finish(ctx);
+    // Dropped, not written: this also runs when the canvas goes away
+    // (ToolManager.destroy), and by then the store may hold another document.
+    this.reset();
     ctx.setCursor('default');
     ctx.setIsInteracting(false);
     ctx.requestRender();

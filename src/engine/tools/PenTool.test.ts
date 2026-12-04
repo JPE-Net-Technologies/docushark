@@ -172,16 +172,15 @@ describe('drawing with the Pen', () => {
     expect(calls.history).toEqual(['Draw', 'Draw']);
   });
 
-  it('writes the stroke as far as it went when another tool is picked', () => {
-    const { ctx, added } = canvas();
+  it('drops a stroke still open when the tool goes, which also happens when the canvas does', () => {
+    const { ctx, added, calls } = canvas();
     const tool = new PenTool();
     tool.onPointerDown(event(0, 0), ctx);
     tool.onPointerMove(event(30, 0), ctx);
     tool.onDeactivate(ctx);
-    expect(worldInk(added[0] as PenStrokeShape).map(([x, y]) => [x, y])).toEqual([[0, 0], [30, 0]]);
-    // Nothing open: picking another tool writes nothing.
-    tool.onDeactivate(ctx);
-    expect(added).toHaveLength(1);
+    tool.onPointerUp(event(30, 0), ctx);
+    expect(added).toHaveLength(0);
+    expect(calls.history).toEqual([]);
   });
 
   it('drops the stroke on Escape', () => {
