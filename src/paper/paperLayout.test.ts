@@ -25,6 +25,7 @@ import {
   PAPER_MIN_ZOOM,
   roomAcross,
   watchPaperZoom,
+  zoomScalesBoxes,
 } from './paperLayout';
 
 const base: PDFExportOptions = { ...DEFAULT_PDF_OPTIONS, showPageNumbers: true, pageNumberFormat: 'x-of-y' };
@@ -247,8 +248,8 @@ describe('fitPages', () => {
 describe('fitPages on a zoomed column (DSK-303)', () => {
   const geometry: PaperGeometry = { content: 500, foot: 50, band: 24, head: 40, marginBottom: 40 };
 
-  /** The first test's column, with every box measured on screen at `zoom`. */
-  const build = (zoom: number) => {
+  /** The first test's column, `width` CSS px wide, with every box measured on screen at `zoom`. */
+  const build = (zoom: number, width = 816) => {
     const column = document.createElement('div');
     const root = document.createElement('div');
     root.style.paddingTop = '40px';
@@ -269,8 +270,10 @@ describe('fitPages on a zoomed column (DSK-303)', () => {
       element.getBoundingClientRect = () => ({ top: top() * zoom + 100, bottom: 0, left: 0, right: 0, width: width * zoom, height: 0, x: 0, y: 0, toJSON: () => ({}) });
       element.getClientRects = () => [element.getBoundingClientRect()] as unknown as DOMRectList;
     };
-    Object.defineProperty(column, 'offsetWidth', { value: 816 });
-    box(column, () => 0, 816);
+    // offsetWidth rounds to whole pixels; the column's CSS width doesn't.
+    column.style.width = `${width}px`;
+    Object.defineProperty(column, 'offsetWidth', { value: Math.round(width) });
+    box(column, () => 0, width);
     box(root, () => 0);
     box(widget, () => 500);
     box(last, () => 900 + room('0'));
@@ -287,6 +290,18 @@ describe('fitPages on a zoomed column (DSK-303)', () => {
     expect(zoomed.column.style.getPropertyValue('--paper-space-last')).toBe(plain.column.style.getPropertyValue('--paper-space-last'));
     const tops = (overlay: HTMLElement) => [...overlay.children].map((child) => (child as HTMLElement).style.top);
     expect(tops(zoomed.overlay)).toEqual(tops(plain.overlay));
+  });
+
+  it("measures an A4 sheet by its CSS width, not offsetWidth's whole pixels, zoomed or not", () => {
+    const a4 = 793.7007874015749; // 210 mm
+    for (const zoom of [1, 0.8]) {
+      const plain = build(1);
+      fitPages(plain.root, plain.overlay, geometry);
+      const sheet = build(zoom, a4);
+      fitPages(sheet.root, sheet.overlay, geometry);
+      expect(sheet.column.style.getPropertyValue('--paper-space-0')).toBe(plain.column.style.getPropertyValue('--paper-space-0'));
+      expect(sheet.column.style.getPropertyValue('--paper-space-last')).toBe(plain.column.style.getPropertyValue('--paper-space-last'));
+    }
   });
 });
 
@@ -312,8 +327,11 @@ describe('zooming the sheets to fit (DSK-303)', () => {
     expect(nextPaperZoom(100, letter, 1)).toBe(PAPER_MIN_ZOOM);
   });
 
-  it('ignores a change too small to matter', () => {
-    expect(nextPaperZoom(652, letter, 0.8)).toBeNull();
+  it('ignores only a tiny growth: a shrink always applies, and a page that fits snaps to full size', () => {
+    expect(nextPaperZoom(653, letter, 0.8)).toBeNull();
+    expect(nextPaperZoom(651, letter, 0.8)).toBeCloseTo(651 / letter, 4);
+    expect(nextPaperZoom(1200, letter, 0.997)).toBe(1);
+    expect(nextPaperZoom(816, letter, 0.999)).toBe(1);
   });
 
   it('measures the room across the desk whether or not a scrollbar shows', () => {
@@ -373,6 +391,43 @@ describe('watchPaperZoom (DSK-303)', () => {
     expect(onChange).toHaveBeenCalledTimes(2);
     resize(1300);
     expect(onChange).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
+  it("doesn't zoom where the engine reports a zoomed element's boxes unscaled (WebKit before Safari 26.4)", () => {
+    const real = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      return { top: 0, bottom: 0, left: 0, right: 0, width: 100, height: 10, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    };
+    try {
+      expect(zoomScalesBoxes()).toBe(false);
+      const { scroller, column, onChange } = setup(652);
+      const stop = watchPaperZoom(column, scroller, 816, onChange);
+      expect(column.style.getPropertyValue('--paper-zoom')).toBe('');
+      expect(onChange).not.toHaveBeenCalled();
+      stop();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = real;
+    }
+    expect(zoomScalesBoxes()).toBe(true);
+  });
+
+  it('keeps the reading position: what was scrolled past rescales with the sheets', () => {
+    const { scroller, column, onChange, resize } = setup(1200);
+    let scrolled = 0;
+    Object.defineProperty(scroller, 'scrollTop', { get: () => scrolled, set: (v: number) => (scrolled = v) });
+    const rect = (top: number) => ({ top, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    scroller.getBoundingClientRect = () => rect(0);
+    column.getBoundingClientRect = () => rect(24 - scrolled); // the column starts 24 px into the scroller
+    const stop = watchPaperZoom(column, scroller, 816, onChange);
+    scrolled = 24 + 1000; // 1,000 px into the sheets at full size
+    resize(652); // zoom 0.799
+    expect(scrolled).toBeCloseTo(24 + 1000 * 0.799, 0);
+    resize(1200); // back to full size
+    expect(scrolled).toBeCloseTo(24 + 1000, 0);
+    scrolled = 10; // above the sheets: left alone
+    resize(652);
+    expect(scrolled).toBe(10);
     stop();
   });
 

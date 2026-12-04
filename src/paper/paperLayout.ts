@@ -166,8 +166,11 @@ export function fitPages(root: HTMLElement, overlay: HTMLElement, geometry: Pape
   const origin = box.top;
   // Boxes are measured in screen pixels, while the room and the overlay are
   // set in the column's own. They differ when the sheets are zoomed to fit a
-  // narrow screen (DSK-303), by the zoom.
-  const scale = box.width > 0 && column.offsetWidth > 0 ? box.width / column.offsetWidth : 1;
+  // narrow screen (DSK-303), by the zoom. The column's own width is its CSS
+  // width: offsetWidth rounds to whole pixels, which an A4 sheet isn't, and
+  // the error would add up page by page.
+  const own = parseFloat(getComputedStyle(column).width);
+  const scale = box.width > 0 && own > 0 ? box.width / own : 1;
   const style = getComputedStyle(root);
   // Where page 1's content starts, then each next page's, as laid out now.
   let start = (root.getBoundingClientRect().top - origin) / scale + (parseFloat(style.paddingTop) || 0);
@@ -212,10 +215,31 @@ export function paperWidthPx(options: PDFExportOptions): number {
  * null to keep `current` (DSK-303). The sheets are scaled rather than
  * narrowed, so lines still wrap where the PDF's do. Where the page fits the
  * zoom is 1, so a desktop never changes; it never goes below PAPER_MIN_ZOOM.
+ * Only a tiny growth is let pass (it would just jitter during a resize): a
+ * shrink always applies, so the sheets never stay wider than the room, and a
+ * page that fits always gets back to full size.
  */
 export function nextPaperZoom(available: number, pageWidth: number, current: number): number | null {
   const zoom = available > 0 && pageWidth > 0 && available < pageWidth ? Math.max(PAPER_MIN_ZOOM, available / pageWidth) : 1;
-  return Math.abs(zoom - current) < 0.005 ? null : zoom;
+  if (zoom === current) return null;
+  if (zoom === 1 || zoom < current) return zoom;
+  return zoom - current < 0.005 ? null : zoom;
+}
+
+/**
+ * Whether this engine reports a zoomed element's boxes in screen pixels, as
+ * current engines do. WebKit before Safari 26.4 reported them unzoomed, which
+ * would put the caret, menus and taps off by the zoom: there the sheets
+ * aren't zoomed (they scroll sideways instead). An engine with no layout to
+ * measure (tests) counts as zooming.
+ */
+export function zoomScalesBoxes(): boolean {
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:absolute;top:-9999px;width:100px;height:10px;zoom:0.5;visibility:hidden';
+  document.body.append(probe);
+  const width = probe.getBoundingClientRect().width;
+  probe.remove();
+  return width === 0 || Math.abs(width - 50) < 1;
 }
 
 /**
@@ -253,14 +277,22 @@ export function classicScrollbarWidth(): number {
  * cleanup, which takes the zoom off.
  */
 export function watchPaperZoom(column: HTMLElement, scroller: HTMLElement, pageWidth: number, onChange: () => void): () => void {
+  if (!zoomScalesBoxes()) return () => {};
   const scrollbar = classicScrollbarWidth();
   let zoom = 1;
   const fit = () => {
     const next = nextPaperZoom(roomAcross(scroller, scrollbar), pageWidth, zoom);
     if (next === null) return;
+    const applied = Math.round(next * 1000) / 1000;
+    // Keep the reading position: the sheets rescale around the column's top,
+    // so whatever is scrolled past moves by the same factor.
+    const top = column.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    const into = scroller.scrollTop - top;
+    const previous = zoom === 1 ? 1 : Math.round(zoom * 1000) / 1000;
     zoom = next;
     if (zoom === 1) column.style.removeProperty('--paper-zoom');
-    else column.style.setProperty('--paper-zoom', String(Math.round(zoom * 1000) / 1000));
+    else column.style.setProperty('--paper-zoom', String(applied));
+    if (into > 0) scroller.scrollTop = top + (into * (zoom === 1 ? 1 : applied)) / previous;
     onChange();
   };
   const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);

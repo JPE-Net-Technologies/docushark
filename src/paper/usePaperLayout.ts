@@ -42,6 +42,9 @@ import {
   watchPaperZoom,
 } from './paperLayout';
 
+/** Marks the no-op transaction sent after the sheets' zoom changes (DSK-303). */
+export const PAPER_ZOOMED = 'paperZoomed';
+
 /** How long typing pauses before the pages are laid out again. */
 export const PAPER_LAYOUT_DELAY_MS = 300;
 
@@ -193,7 +196,13 @@ export function usePaperLayout(editor: Editor | null, active: boolean, options: 
 
     // Zoom the sheets to the room across the desk, as it changes.
     const scroller = view.dom.closest<HTMLElement>('.tiptap-editor');
-    const stopZoom = scroller ? watchPaperZoom(column, scroller, paperWidthPx(options), refit) : () => {};
+    // After a zoom change the pages fit again, and a no-op transaction lets
+    // what's placed from the text (the caret, a selection, the bubble) redraw.
+    const zoomed = () => {
+      refit();
+      if (!editor.isDestroyed) view.dispatch(view.state.tr.setMeta(PAPER_ZOOMED, true).setMeta('addToHistory', false));
+    };
+    const stopZoom = scroller ? watchPaperZoom(column, scroller, paperWidthPx(options), zoomed) : () => {};
     const stopFonts = onFontLoad(refit);
     void layOut();
 
