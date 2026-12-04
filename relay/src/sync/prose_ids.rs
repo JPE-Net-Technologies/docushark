@@ -156,6 +156,11 @@ const REUSE_MAX_EDITS: usize = 1_000;
 /// How many times a middle past both limits is split, gap within gap.
 const SPLIT_DEPTH: usize = 16;
 
+/// How far an anchor's two gaps may lean in opposite directions (more new
+/// blocks than old on one side, more old than new on the other) before it's
+/// taken for a block that moved across its neighbours' content.
+const MOVED_ANCHOR_LEAN: usize = 8;
+
 /// The limits of the in-order match (tests use small ones).
 #[derive(Clone, Copy)]
 struct MatchCaps {
@@ -294,11 +299,11 @@ fn match_in_order<'a>(a: &[&'a str], b: &[&'a str], caps: MatchCaps, depth: usiz
 /// The pairs for a middle too big and too changed to match exactly. Content
 /// found once on each side, kept in one increasing chain, anchors it. Each gap
 /// between anchors is then matched as a whole middle is: its own unchanged
-/// ends, the table, the edit search, or a further split. With nothing to
-/// anchor on, or past [`SPLIT_DEPTH`], it pairs greedily in order. And when
-/// pairing the whole middle greedily keeps more blocks, that wins: a lone
-/// anchor that moved splits a long repeated run in the wrong place. Either
-/// way every pair stays in order, so nothing crosses.
+/// ends, the table, the edit search, or a further split. An anchor that looks
+/// moved ([`drop_moved_anchors`]) is left out, since it would split a run in
+/// the wrong place. With nothing to anchor on, or past [`SPLIT_DEPTH`], the
+/// middle pairs greedily in order. Every pair stays in order, so nothing
+/// crosses.
 fn split_at_anchors<'a>(
     a: &[&'a str],
     b: &[&'a str],
@@ -307,10 +312,13 @@ fn split_at_anchors<'a>(
     caps: MatchCaps,
     depth: usize,
 ) -> Vec<(usize, usize)> {
-    let greedy = greedy_in_order(a_codes, b_codes);
-    let anchors = if depth < SPLIT_DEPTH { unique_anchors(a, b) } else { Vec::new() };
+    let anchors = if depth < SPLIT_DEPTH {
+        drop_moved_anchors(unique_anchors(a, b), a.len(), b.len())
+    } else {
+        Vec::new()
+    };
     if anchors.is_empty() {
-        return greedy;
+        return greedy_in_order(a_codes, b_codes);
     }
     let mut out = Vec::new();
     let (mut from_a, mut from_b) = (0, 0);
@@ -322,11 +330,32 @@ fn split_at_anchors<'a>(
     }
     let (pairs, _) = match_in_order(&a[from_a..], &b[from_b..], caps, depth + 1);
     out.extend(pairs.into_iter().map(|(x, y)| (from_a + x, from_b + y)));
-    if greedy.len() > out.len() {
-        greedy
-    } else {
-        out
+    out
+}
+
+/// `anchors` (in order, within sides of `a_len` and `b_len` items) without the
+/// ones that look moved: a block that moved across its neighbours' content
+/// leaves its gap before leaning one way (many more new blocks than old, say)
+/// and its gap after leaning the other, by [`MOVED_ANCHOR_LEAN`] or more. An
+/// edit beside an anchor leans one gap only. Gaps are measured against the
+/// anchors around it as found.
+fn drop_moved_anchors(anchors: Vec<(usize, usize)>, a_len: usize, b_len: usize) -> Vec<(usize, usize)> {
+    let lean = MOVED_ANCHOR_LEAN as isize;
+    let count = anchors.len();
+    let mut kept = Vec::with_capacity(count);
+    for k in 0..count {
+        let (i, j) = anchors[k];
+        let (from_a, from_b) = if k == 0 { (0, 0) } else { (anchors[k - 1].0 + 1, anchors[k - 1].1 + 1) };
+        let (to_a, to_b) = if k + 1 == count { (a_len, b_len) } else { anchors[k + 1] };
+        // Old blocks less new ones, before the anchor and after it.
+        let before = (i - from_a) as isize - (j - from_b) as isize;
+        let after = (to_a - i - 1) as isize - (to_b - j - 1) as isize;
+        let moved = (before <= -lean && after >= lean) || (before >= lean && after <= -lean);
+        if !moved {
+            kept.push((i, j));
+        }
     }
+    kept
 }
 
 /// The pairs `(i, j)` of content that appears exactly once in `a` and once in
@@ -1230,5 +1259,57 @@ mod tests {
         assert_eq!(ids[1700], "u");
         assert_eq!((ids[1701].as_str(), ids[1702].as_str()), ("y550", "n550"));
         assert_eq!(stamped_after(&previous, &out), 602, "600 rewritten, Unique moved, Added");
+    }
+
+    /// The eighth review's case: both earlier triggers on one page, past both
+    /// limits. The table keeps its anchors (its gaps are balanced); the moved
+    /// unique block doesn't (its gaps lean opposite ways), so the repeated run
+    /// matches exactly. Every row keeps its ids, and only real changes are
+    /// stamped.
+    #[test]
+    fn past_both_limits_a_table_and_a_moved_anchor_on_one_page() {
+        let previous: String = (0..600)
+            .map(|i| format!(r#"<p id="p{i}">Para {i}</p>"#))
+            .chain((0..800).map(|k| format!(r#"<p id="l{k}">Label {k}</p><p id="c{k}">Yes</p>"#)))
+            .chain(std::iter::once(r#"<p id="u">Unique</p>"#.to_string()))
+            .chain((0..1100).map(|i| format!(r#"<p id="y{i}">Yes</p><p id="n{i}">No</p>"#)))
+            .collect();
+        let html: String = (0..600)
+            .map(|i| format!("<p>Rewritten {i}</p>"))
+            .chain(std::iter::once("<p>Label new</p><p>Yes</p>".to_string()))
+            .chain((0..800).map(|k| format!("<p>Label {k}</p><p>Yes</p>")))
+            .chain((0..550).map(|_| "<p>Yes</p><p>No</p>".to_string()))
+            .chain(std::iter::once("<p>Unique</p>".to_string()))
+            .chain((550..1100).map(|_| "<p>Yes</p><p>No</p>".to_string()))
+            .chain(std::iter::once("<p>Added</p>".to_string()))
+            .collect();
+        let mut mint = counter();
+        let out = fill_block_ids_reusing(&html, &previous, &HashSet::new(), &mut mint);
+        let ids = ids_in(&out);
+        for k in 0..800 {
+            assert_eq!((ids[602 + 2 * k].as_str(), ids[603 + 2 * k].as_str()), (format!("l{k}").as_str(), format!("c{k}").as_str()), "row {k}");
+        }
+        let run = 602 + 1600;
+        for i in 0..550 {
+            assert_eq!((ids[run + 2 * i].as_str(), ids[run + 1 + 2 * i].as_str()), (format!("y{i}").as_str(), format!("n{i}").as_str()));
+        }
+        assert_eq!(ids[run + 1100], "u");
+        assert_eq!(stamped_after(&previous, &out), 604, "600 rewritten, the new row's two cells, Unique moved, Added");
+    }
+
+    /// An anchor is dropped only when its gaps lean opposite ways by the
+    /// threshold: an insertion beside it leans one gap only.
+    #[test]
+    fn only_anchors_whose_gaps_lean_opposite_ways_are_dropped() {
+        // One anchor at (0, 20): before it 0 old vs 20 new; after it 30 old vs 10 new.
+        assert!(drop_moved_anchors(vec![(0, 20)], 31, 31).is_empty(), "moved");
+        // Insertions before it only: before leans, after doesn't.
+        assert_eq!(drop_moved_anchors(vec![(0, 20)], 11, 31), [(0, 20)]);
+        // Leaning both the same way (more new on both sides): kept.
+        assert_eq!(drop_moved_anchors(vec![(5, 20)], 10, 40), [(5, 20)]);
+        // Under the threshold: kept.
+        assert_eq!(drop_moved_anchors(vec![(3, 10)], 17, 17), [(3, 10)]);
+        // Balanced neighbours keep each other.
+        assert_eq!(drop_moved_anchors(vec![(1, 1), (3, 3), (5, 5)], 7, 7), [(1, 1), (3, 3), (5, 5)]);
     }
 }
