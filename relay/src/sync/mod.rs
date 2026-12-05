@@ -262,6 +262,43 @@ fn doc_prose_count(doc: &Doc) -> usize {
         .count()
 }
 
+/// A binary sidecar of a document body, hydrated as the relay hydrates one and
+/// tagged with `server_version` (DSK-307): what the empty-page guard keeps of a
+/// document only ever saved as JSON, which has no sidecar to copy.
+pub fn sidecar_from_body(body: &Value, server_version: u64) -> Vec<u8> {
+    let (doc, _, _) = DocHandle::hydrate_doc(body, None, false);
+    binary::encode_snapshot(server_version, &doc)
+}
+
+/// Whether a binary sidecar holds what the document's stored body does
+/// (DSK-307), or `None` when it doesn't read back as a document at all. It
+/// doesn't when it's behind the body, a JSON write it never saw (the version
+/// tag hydration checks, JP-468), or lacks a shape the body lists, as a
+/// poisoned sidecar the hydrate rejected does. A copy of such a sidecar is no
+/// version of the body, so the empty-page guard keeps the body as well.
+pub fn sidecar_holds_body(bytes: &[u8], body: &Value) -> Option<bool> {
+    let (_, update) = binary::decode_header(bytes)?;
+    let doc = binary::doc_from_update(update).ok()?;
+    if sidecar_behind_body(bytes, body) {
+        return Some(false);
+    }
+    let ids = doc_shape_ids(&doc);
+    Some(hydration::shape_ids_in_json(body).iter().all(|id| ids.contains(id)))
+}
+
+/// Whether a sidecar is behind its document's stored body (DSK-307): tagged
+/// with an older version than the body's, so a JSON write landed that it
+/// never saw, the check hydration makes (JP-468). One whose header doesn't
+/// read isn't behind; it isn't a sidecar at all.
+pub fn sidecar_behind_body(bytes: &[u8], body: &Value) -> bool {
+    let Some((bin_version, _)) = binary::decode_header(bytes) else {
+        return false;
+    };
+    body.get("serverVersion")
+        .and_then(Value::as_u64)
+        .is_some_and(|version| bin_version < version)
+}
+
 /// Non-empty `prose:*` page count of a document body, hydrated as the relay
 /// hydrates one (DSK-311): the writing pages a restore puts in place. A
 /// restore's own snapshot measures against this, not the live handle after its
@@ -273,8 +310,8 @@ pub fn prose_count_in_body(body: &Value) -> usize {
 
 /// Non-empty `prose:*` page count of a binary `Y.Doc` sidecar (JP-189), or
 /// `None` if the blob can't be decoded. Used to read the *prior* persisted prose
-/// state — unlike shapes, prose has no JSON reference (the relay only flattens
-/// shapes), so the comparison baseline is the previous binary sidecar.
+/// state: the previous sidecar is the comparison baseline where there is one
+/// (a document only ever saved as JSON is measured from its body, DSK-307).
 pub fn prose_count_in_binary(bytes: &[u8]) -> Option<usize> {
     let (_version, update) = binary::decode_header(bytes)?;
     let doc = binary::doc_from_update(update).ok()?;
