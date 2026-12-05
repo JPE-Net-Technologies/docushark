@@ -481,11 +481,13 @@ export class SyncStateManager {
    * workspace document became an offline copy until a reload, and their
    * Trash only removed the offline copy, while it said it moved them to the
    * Trash. Leaving keeps the document list (JP-190), and it stays live.
+   * `leave` must be synchronous: only what it does before returning is
+   * covered.
    */
-  keepingWorkspaceSession<T>(leave: () => T): T {
+  keepingWorkspaceSession(leave: () => void): void {
     this.sessionKeepingLeaves += 1;
     try {
-      return leave();
+      leave();
     } finally {
       this.sessionKeepingLeaves -= 1;
     }
