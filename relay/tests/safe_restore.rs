@@ -344,6 +344,43 @@ async fn opening_version_history_on_a_document_never_opened_saves_it() {
     assert_eq!(h.store().await.list_recovery_points(&ws, &doc).len(), 1);
 }
 
+/// DSK-309: opening Version history saves the state as an on-demand version.
+/// A restore made straight after, with no edit between, finds that state
+/// already saved and so used to save nothing; the next opening replaced the
+/// on-demand version, and the state the restore replaced was gone. It must
+/// stay a version, so the restore can be undone.
+#[tokio::test]
+async fn a_restore_right_after_the_panel_opens_keeps_what_it_replaced() {
+    let h = Harness::start().await;
+    h.put_doc("doc-draft").await;
+    let point = h.seed_version("doc-draft").await;
+
+    let (ws, doc) = Harness::ids("doc-draft");
+    let today = sidecar_of(&body_with("doc-draft", "today-shape", "Now, serif"));
+    h.store().await.persist_ydoc_binary(&ws, &doc, &today).expect("persist today");
+
+    assert!(h.capture("doc-draft").await, "the panel's capture saves today");
+    let (status, body) = h.restore("doc-draft", &point).await;
+    assert_eq!(status, StatusCode::OK, "restore failed: {body}");
+    // The panel opens again, on the restored state.
+    h.capture("doc-draft").await;
+
+    // Compared by what a version holds: the capture opens and flushes the
+    // closed document first (DSK-311), which re-encodes it.
+    let store = h.store().await;
+    let kept = store.list_recovery_points(&ws, &doc).iter().any(|p| {
+        let bytes = store.read_recovery_point(&ws, &doc, &p.id).expect("a version");
+        let mut held = json!({
+            "id": "doc-draft", "name": "Draft", "pageOrder": ["p1"], "activePageId": "p1",
+            "pages": { "p1": { "id": "p1", "shapes": {}, "shapeOrder": [] } }
+        });
+        let handle = docushark_relay::sync::DocHandle::from_sidecar_bytes(&bytes, Some("p1".to_string()))
+            .expect("the version decodes");
+        handle.flatten_into(&mut held) && held["pages"]["p1"]["shapes"].get("today-shape").is_some()
+    });
+    assert!(kept, "the state the restore replaced is still a version");
+}
+
 /// A retry (a dropped connection, a double click) returns the first result
 /// and doesn't restore again.
 #[tokio::test]
