@@ -29,7 +29,7 @@ import { useCollaborationStore } from './collaborationStore';
 import { UnifiedSyncProvider } from './UnifiedSyncProvider';
 import { registerOpenDocumentIdSource } from './openDocumentSource';
 import { getSyncStateManager, resetSyncStateManager } from './SyncStateManager';
-import { encodeMessage, MESSAGE_AUTH_RESPONSE } from './protocol';
+import { encodeMessage, MESSAGE_AUTH_RESPONSE, MESSAGE_HEARTBEAT } from './protocol';
 import { useConnectionStore } from '../store/connectionStore';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { __resetForTests as resetTokenRefresh } from '../api/tokenRefresh';
@@ -44,6 +44,7 @@ class FakeWebSocket {
   static all: FakeWebSocket[] = [];
   readyState = 0;
   binaryType = 'blob';
+  closeCalls: unknown[][] = [];
   onopen: ((e: Event) => void) | null = null;
   onclose: ((e: CloseEvent) => void) | null = null;
   onmessage: ((e: MessageEvent) => void) | null = null;
@@ -54,8 +55,9 @@ class FakeWebSocket {
   send() {
     if (this.readyState !== 1) throw new Error('not open');
   }
-  close() {
-    this.readyState = 2;
+  close(...args: unknown[]) {
+    this.closeCalls.push(args);
+    if (this.readyState < 2) this.readyState = 2;
   }
   open() {
     this.readyState = 1;
@@ -68,11 +70,15 @@ class FakeWebSocket {
       }),
     );
   }
+  /** The relay's answer to a heartbeat. */
+  pong() {
+    this.onmessage?.(new MessageEvent('message', { data: new Uint8Array([MESSAGE_HEARTBEAT]).buffer }));
+  }
   /** The browser's queued events after `close()`: for a socket that was still connecting, an error first. */
-  deliverCloseEvents(withError: boolean) {
+  deliverCloseEvents(withError: boolean, code = 1006) {
     this.readyState = 3;
     if (withError) this.onerror?.(new Event('error'));
-    this.onclose?.({ code: 1006, reason: '', wasClean: false } as CloseEvent);
+    this.onclose?.({ code, reason: '', wasClean: false } as CloseEvent);
   }
 }
 
@@ -110,6 +116,9 @@ const types = () => {
 };
 
 const realWebSocket = globalThis.WebSocket;
+/** Every connection status the store passed through. */
+let statuses: string[] = [];
+let unsubscribe: (() => void) | null = null;
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
@@ -121,9 +130,14 @@ beforeEach(async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   resetSyncStateManager();
   await getSyncStateManager().initialize();
+  statuses = [];
+  unsubscribe = useConnectionStore.subscribe((s, p) => {
+    if (s.status !== p.status) statuses.push(s.status);
+  });
 });
 
 afterEach(() => {
+  unsubscribe?.();
   useCollaborationStore.getState().stopSession();
   resetSyncStateManager();
   resetTokenRefresh();
@@ -141,12 +155,33 @@ describe('a socket left behind stays quiet (DSK-312)', () => {
     const socket = lastSocket();
 
     useCollaborationStore.getState().leaveDocument();
+    statuses = [];
     socket.deliverCloseEvents(true);
     await vi.advanceTimersByTimeAsync(60_000);
 
     expect(FakeWebSocket.all).toHaveLength(1);
+    expect(statuses).toEqual([]);
     expect(useConnectionStore.getState().status).toBe('disconnected');
     expect(useCollaborationStore.getState().connectionStatus).toBe('disconnected');
+  });
+
+  it('after Cancel during a reconnect attempt: no more retries', async () => {
+    startSession();
+    lastSocket().open();
+    lastSocket().authenticate();
+    lastSocket().deliverCloseEvents(true); // the connection drops
+    await vi.advanceTimersByTimeAsync(1500); // the first retry
+    expect(FakeWebSocket.all).toHaveLength(2);
+    const attempt = lastSocket();
+
+    useCollaborationStore.getState().cancelReconnect();
+    statuses = [];
+    attempt.deliverCloseEvents(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    expect(FakeWebSocket.all).toHaveLength(2);
+    expect(statuses).toEqual([]);
+    expect(useConnectionStore.getState().status).toBe('disconnected');
   });
 
   it('after a leave of a signed-in session, with an error in its close events', async () => {
@@ -181,6 +216,35 @@ describe('a socket left behind stays quiet (DSK-312)', () => {
     await vi.advanceTimersByTimeAsync(60_000);
 
     expect(FakeWebSocket.all).toHaveLength(1);
+  });
+
+  it('while a socket dropped for going offline still reconnects', async () => {
+    startSession();
+    lastSocket().open();
+    lastSocket().authenticate();
+    const socket = lastSocket();
+
+    useCollaborationStore.getState().handleNetworkOffline();
+    expect(socket.closeCalls).toEqual([[4001, 'network offline']]);
+    socket.deliverCloseEvents(false, 4001);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(FakeWebSocket.all.length).toBeGreaterThan(1);
+  });
+
+  it('and so does one dropped for a missed heartbeat', async () => {
+    startSession();
+    lastSocket().open();
+    lastSocket().authenticate();
+    const socket = lastSocket();
+    await vi.advanceTimersByTimeAsync(15_000); // a heartbeat
+    socket.pong(); // the relay answers heartbeats
+    await vi.advanceTimersByTimeAsync(20_000); // the next goes unanswered
+    expect(socket.closeCalls).toEqual([[4000, 'heartbeat timeout']]);
+    socket.deliverCloseEvents(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(FakeWebSocket.all.length).toBeGreaterThan(1);
   });
 
   it('while a socket that drops on its own still reconnects', async () => {
