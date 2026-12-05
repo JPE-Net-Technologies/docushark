@@ -15,6 +15,7 @@ import { useDocumentBrowserModel } from './useDocumentBrowserModel';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { usePersistenceStore, saveDocumentToStorage } from '../../store/persistenceStore';
 import { useRelayDocumentStore } from '../../store/relayDocumentStore';
+import { useConnectionStore } from '../../store/connectionStore';
 import { useNotificationStore } from '../../store/notificationStore';
 import { useConfirmStore } from '../confirm/confirmStore';
 import { getDocumentMetadata, type DiagramDocument } from '../../types/Document';
@@ -57,6 +58,8 @@ describe('useDocumentBrowserModel — delete + rename policy (JP-385)', () => {
     useDocumentRegistry.setState({ entries: {} });
     useNotificationStore.getState().dismissAll();
     useConfirmStore.setState({ current: null, queue: [] });
+    useRelayDocumentStore.setState({ authenticated: false });
+    useConnectionStore.getState().reset();
   });
 
   it('soft-deletes a local doc with no confirm and an Undo toast', async () => {
@@ -79,7 +82,10 @@ describe('useDocumentBrowserModel — delete + rename policy (JP-385)', () => {
 
   it('confirms before deleting a workspace doc, and cancels cleanly', async () => {
     const trashMock = vi.fn().mockResolvedValue(undefined);
-    useRelayDocumentStore.setState({ trashRelayDocument: trashMock });
+    // Signed in: without a session a workspace doc isn't deleted at all
+    // (useDocumentBrowserModel.trashOffline.test.tsx).
+    useRelayDocumentStore.setState({ trashRelayDocument: trashMock, authenticated: true });
+    useConnectionStore.getState().setToken('tok', Date.now() + 60 * 60 * 1000);
     const remoteDoc = makeDoc('r1', 'Relay Doc');
     useDocumentRegistry
       .getState()

@@ -594,27 +594,37 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   // Soft delete → Trash, no confirm/toast — shared by the per-card and bulk
   // paths (which own their own confirmation policy). Relay docs hard-delete on
   // the relay (no relay-side soft-delete yet — JP-294) but the deleter keeps a
-  // recoverable stranded copy in their own Trash. Local/cached docs move to
-  // the local Trash.
+  // recoverable stranded copy in their own Trash. Local docs move to the local
+  // Trash. Returns whether the document was deleted, so callers report only
+  // what happened.
+  //
+  // A workspace document, live or an offline copy, is deleted on the relay or
+  // not at all: an offline copy dropped from this device came back with the
+  // next list. Callers refuse without a session, with a message; a delete
+  // tried anyway fails at the relay, and is reported as not done.
   const performDelete = useCallback(
-    async (docId: string) => {
+    async (docId: string): Promise<boolean> => {
       const entry = entries[docId];
-      if (!entry) return;
+      if (!entry) return false;
       const record = entry.record;
-      if (record.type === 'remote') {
+      if (isSyncedDocument(record)) {
         try {
           await trashRelayDocument(docId);
         } catch (error) {
           console.error('Failed to delete relay document:', error);
+          // The document is still there: keep its local writing cache, which
+          // may hold edits not yet synced.
+          return false;
         }
         // Purge the doc's local prose CRDT room so its y-indexeddb DB doesn't
         // linger forever (leaveDocument keeps room data on disk; nothing else
         // cleans it on delete) and can't stale-merge if the id is ever reused.
         // Best-effort: a no-op if the doc is currently open (its room is locked).
         await purgeLocalDocRoom(docId);
-      } else {
-        deleteDocument(docId);
+        return true;
       }
+      deleteDocument(docId);
+      return true;
     },
     [entries, trashRelayDocument, deleteDocument]
   );
@@ -628,20 +638,25 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       const entry = entries[docId];
       if (!entry) return;
       const record = entry.record;
-      if (record.type === 'remote') {
+      const { useNotificationStore } = await import('../../store/notificationStore');
+      if (isSyncedDocument(record)) {
+        if (!signedIn) {
+          useNotificationStore.getState().warning(needsConnectionMessage(record.name));
+          return;
+        }
         const ok = await confirmDialog({
           title: `Delete “${record.name}”?`,
           message: 'It’s removed from the workspace for everyone.',
-          details: signedIn
-            ? 'A recoverable copy is kept in your Trash.'
-            : 'You’re offline — it moves to your Trash now and leaves the workspace once you reconnect.',
+          details: 'A recoverable copy is kept in your Trash.',
           confirmLabel: 'Delete',
           danger: true,
         });
         if (!ok) return;
       }
-      await performDelete(docId);
-      const { useNotificationStore } = await import('../../store/notificationStore');
+      if (!(await performDelete(docId))) {
+        useNotificationStore.getState().error(notDeletedMessage(record.name));
+        return;
+      }
       if (record.type === 'local') {
         useNotificationStore.getState().success(`“${record.name}” moved to Trash`, {
           actionLabel: 'Undo',
@@ -658,30 +673,36 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
           },
           duration: 8000,
         });
-      } else if (record.type === 'remote') {
+      } else {
         useNotificationStore
           .getState()
           .success(`“${record.name}” removed — a recoverable copy is in your Trash`);
-      } else {
-        useNotificationStore.getState().success(`“${record.name}” moved to Trash`);
       }
     },
     [entries, performDelete, signedIn]
   );
 
   // Permanent delete → bypass the Trash. Relay docs hard-delete on the relay
-  // and keep NO local copy (other editors still strand it). Local/cached docs
-  // are hard-removed and their blobs released.
+  // and keep NO local copy (other editors still strand it). Local docs are
+  // hard-removed and their blobs released. A workspace document, live or an
+  // offline copy, needs a session, as for the Trash.
   const handlePermanentDelete = useCallback(
     async (docId: string) => {
       const entry = entries[docId];
       if (!entry) return;
       const record = entry.record;
-      if (record.type === 'remote') {
+      if (isSyncedDocument(record)) {
+        const { useNotificationStore } = await import('../../store/notificationStore');
+        if (!signedIn) {
+          useNotificationStore.getState().warning(needsConnectionMessage(record.name));
+          return;
+        }
         try {
           await deleteFromHost(docId);
         } catch (error) {
           console.error('Failed to permanently delete relay document:', error);
+          useNotificationStore.getState().error(notDeletedMessage(record.name));
+          return;
         }
         await purgeLocalDocRoom(docId);
       } else {
@@ -692,7 +713,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       // the relay copy is already deleted above.
       useCollectionStore.getState().assignDocument(docId, null);
     },
-    [entries, deleteFromHost, permanentlyDeleteDocument]
+    [entries, deleteFromHost, permanentlyDeleteDocument, signedIn]
   );
 
   // Rename any listed document. The open doc renames through the live editor
@@ -1078,13 +1099,30 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       return canDelete(entry.record, currentUser?.id, currentUser?.role);
     });
     if (deletable.length === 0) return;
-    const hasRelay = deletable.some((id) => entries[id]?.record.type === 'remote');
-    const n = deletable.length;
-    const detail = hasRelay
-      ? signedIn
+    const { useNotificationStore } = await import('../../store/notificationStore');
+    // Without a session the workspace documents stay: nothing would carry
+    // their delete to the relay. The rest go, and the dialog says which stay.
+    const inWorkspace = deletable.filter((id) => isSyncedDocument(entries[id]!.record));
+    const toDelete = signedIn ? deletable : deletable.filter((id) => !inWorkspace.includes(id));
+    if (toDelete.length === 0) {
+      useNotificationStore
+        .getState()
+        .warning(
+          'The selected documents are in the workspace, so deleting them needs a connection. Try again once you’re back online.',
+        );
+      return;
+    }
+    const staying = deletable.length - toDelete.length;
+    const detail = !signedIn
+      ? staying > 0
+        ? staying === 1
+          ? 'The workspace document in the selection stays until you’re back online: deleting it needs a connection.'
+          : `The ${staying} workspace documents in the selection stay until you’re back online: deleting them needs a connection.`
+        : undefined
+      : inWorkspace.length > 0
         ? 'Cloud documents are removed from the workspace for everyone; a recoverable copy is kept in your Trash.'
-        : 'You’re offline — cloud documents move to your Trash now and leave the workspace once you reconnect.'
-      : undefined;
+        : undefined;
+    const n = toDelete.length;
     const ok = await confirmDialog({
       title: `Delete ${n} document${n === 1 ? '' : 's'}?`,
       message: 'They’ll be moved to Trash and removed after 7 days.',
@@ -1095,13 +1133,23 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     if (!ok) return;
     // performDelete, not handleDelete — this dialog already confirmed the
     // whole batch (no per-doc re-confirm) and one summary toast beats N.
-    for (const id of deletable) {
-      await performDelete(id);
+    let deleted = 0;
+    for (const id of toDelete) {
+      if (await performDelete(id)) deleted++;
     }
-    const { useNotificationStore } = await import('../../store/notificationStore');
-    useNotificationStore
-      .getState()
-      .success(`${n} document${n === 1 ? '' : 's'} moved to Trash`);
+    const failed = n - deleted;
+    if (deleted > 0) {
+      useNotificationStore
+        .getState()
+        .success(`${deleted} document${deleted === 1 ? '' : 's'} moved to Trash`);
+    }
+    if (failed > 0) {
+      useNotificationStore
+        .getState()
+        .error(
+          `${failed} document${failed === 1 ? ' wasn’t' : 's weren’t'} deleted. Check your connection and try again.`,
+        );
+    }
     clearSelection();
   }, [selectedIds, entries, currentUser, performDelete, clearSelection, signedIn]);
 
@@ -1366,12 +1414,23 @@ function managesWorkspace(userRole?: string): boolean {
   return userRole === 'owner' || userRole === 'admin';
 }
 
+/** Why a workspace document wasn't deleted: there's no session to delete it with. */
+function needsConnectionMessage(name: string): string {
+  return `“${name}” is in the workspace, so deleting it needs a connection. Try again once you’re back online.`;
+}
+
+/** A delete the relay didn't carry out. */
+function notDeletedMessage(name: string): string {
+  return `“${name}” wasn’t deleted. Check your connection and try again.`;
+}
+
 /** Check if user can delete a document */
 export function canDelete(record: DocumentRecord, _userId?: string, userRole?: string): boolean {
   if (record.type === 'local') return true;
-  if (record.type === 'remote' && record.permission === 'owner') return true;
-  if (record.type === 'remote' && managesWorkspace(userRole)) return true;
-  if (record.type === 'cached') return true;
+  // An offline copy is the workspace document's: the same people may delete
+  // it, and only with a session (`handleDelete`).
+  if (isSyncedDocument(record) && record.permission === 'owner') return true;
+  if (isSyncedDocument(record) && managesWorkspace(userRole)) return true;
   return false;
 }
 

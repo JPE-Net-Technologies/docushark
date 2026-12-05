@@ -121,9 +121,11 @@ describe('friendlyTransferError', () => {
 });
 
 describe('permission gates', () => {
-  it('canDelete: local + cached always; remote only owner/admin', () => {
+  it('canDelete: local always; a workspace doc, live or an offline copy, only owner/admin', () => {
     expect(canDelete(rec({ type: 'local' }))).toBe(true);
-    expect(canDelete(rec({ type: 'cached' }))).toBe(true);
+    expect(canDelete(rec({ type: 'cached', permission: 'owner' }))).toBe(true);
+    expect(canDelete(rec({ type: 'cached', permission: 'editor' }))).toBe(false);
+    expect(canDelete(rec({ type: 'cached', permission: 'editor' }), 'u', 'owner')).toBe(true);
     expect(canDelete(rec({ type: 'remote', permission: 'owner' }))).toBe(true);
     expect(canDelete(rec({ type: 'remote', permission: 'editor' }))).toBe(false);
     expect(canDelete(rec({ type: 'remote', permission: 'editor' }), 'u', 'admin')).toBe(true);
