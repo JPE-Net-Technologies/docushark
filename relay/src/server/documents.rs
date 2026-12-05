@@ -1265,12 +1265,31 @@ impl DocumentStore {
         self.push_point(ws, doc_id, false)
     }
 
+    /// Keep `bytes`, a sidecar built from the document's stored body, as a new
+    /// ordinary version (DSK-307): what the empty-page guard keeps of a
+    /// document only ever saved as JSON, which has no sidecar to copy.
+    /// Returns whether a point was written.
+    pub fn push_recovery_point_bytes(&self, ws: &WorkspaceId, doc_id: &DocId, bytes: &[u8]) -> bool {
+        self.push_point_from(ws, doc_id, false, Some(bytes))
+    }
+
+    /// Whether the document has a binary sidecar on disk (DSK-307).
+    pub fn has_ydoc_binary(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+        self.ydoc_path(ws, doc_id).exists()
+    }
+
     /// Copy the current sidecar into the ring as a new point; `on_demand`
     /// marks it as a capture someone asked for (DSK-270). Returns whether a
     /// point was written.
     fn push_point(&self, ws: &WorkspaceId, doc_id: &DocId, on_demand: bool) -> bool {
+        self.push_point_from(ws, doc_id, on_demand, None)
+    }
+
+    /// [`Self::push_point`] from `bytes` when given, rather than a copy of
+    /// the current sidecar (DSK-307).
+    fn push_point_from(&self, ws: &WorkspaceId, doc_id: &DocId, on_demand: bool, bytes: Option<&[u8]>) -> bool {
         let src = self.ydoc_path(ws, doc_id);
-        if !src.exists() {
+        if bytes.is_none() && !src.exists() {
             return false; // nothing persisted yet — nothing to back up
         }
         let Some(dir) = self.recovery_dir(ws, doc_id) else {
@@ -1309,7 +1328,11 @@ impl DocumentStore {
             ts += 1;
             dest = dir.join(format!("{ts}-v{version}.ydoc"));
         }
-        if let Err(e) = std::fs::copy(&src, &dest) {
+        let written = match bytes {
+            Some(bytes) => std::fs::write(&dest, bytes),
+            None => std::fs::copy(&src, &dest).map(|_| ()),
+        };
+        if let Err(e) = written {
             log::warn!(
                 "recovery point copy failed {}/{}: {}",
                 ws.as_str(),
@@ -4236,6 +4259,38 @@ mod tests {
         assert_eq!(store.capture_if_changed(&ws, &doc_id), CaptureOutcome::Kept);
         assert_eq!(store.capture_if_changed(&ws, &doc_id), CaptureOutcome::Unchanged, "kept once");
         assert_eq!(store.list_recovery_points(&ws, &doc_id).len(), 2);
+    }
+
+    /// DSK-307: a version from given bytes, for a document with no sidecar,
+    /// is kept and reported like any other, and pruned with the ring.
+    #[test]
+    fn a_version_from_bytes_is_kept_like_any_other() {
+        let dir = tempdir().unwrap();
+        let mut store = DocumentStore::new(dir.path().to_path_buf());
+        store.set_recovery_ring(2);
+        let events = Arc::new(RingEvents::default());
+        store.set_version_observer(events.clone());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("json-only-doc".to_string()).unwrap();
+        store
+            .save_document(&ws, serde_json::json!({"id": "json-only-doc", "name": "J", "pages": {}}))
+            .unwrap();
+        assert!(!store.has_ydoc_binary(&ws, &doc_id));
+        assert!(!store.push_recovery_point(&ws, &doc_id), "no sidecar to copy");
+
+        assert!(store.push_recovery_point_bytes(&ws, &doc_id, b"from-the-body"));
+        let points = store.list_recovery_points(&ws, &doc_id);
+        assert_eq!(points.len(), 1);
+        assert_eq!(store.read_recovery_point(&ws, &doc_id, &points[0].id).as_deref(), Some(&b"from-the-body"[..]));
+        assert!(!store.has_ydoc_binary(&ws, &doc_id), "the sidecar isn't written");
+        assert_eq!(
+            events.0.lock().unwrap().as_slice(),
+            [format!("added json-only-doc {} from-the-body", points[0].id)]
+        );
+
+        assert!(store.push_recovery_point_bytes(&ws, &doc_id, b"two"));
+        assert!(store.push_recovery_point_bytes(&ws, &doc_id, b"three"));
+        assert_eq!(store.list_recovery_points(&ws, &doc_id).len(), 2, "pruned with the ring");
     }
 
     /// DSK-311: a version a restore is reading stays in a full ring, and isn't

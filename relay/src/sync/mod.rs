@@ -262,6 +262,14 @@ fn doc_prose_count(doc: &Doc) -> usize {
         .count()
 }
 
+/// A binary sidecar of a document body, hydrated as the relay hydrates one and
+/// tagged with `server_version` (DSK-307): what the empty-page guard keeps of a
+/// document only ever saved as JSON, which has no sidecar to copy.
+pub fn sidecar_from_body(body: &Value, server_version: u64) -> Vec<u8> {
+    let (doc, _, _) = DocHandle::hydrate_doc(body, None, false);
+    binary::encode_snapshot(server_version, &doc)
+}
+
 /// Non-empty `prose:*` page count of a document body, hydrated as the relay
 /// hydrates one (DSK-311): the writing pages a restore puts in place. A
 /// restore's own snapshot measures against this, not the live handle after its

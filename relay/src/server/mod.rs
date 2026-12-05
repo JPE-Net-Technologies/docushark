@@ -2176,9 +2176,10 @@ impl ServerState {
             // document) was never live here, so wiping it is reported.
             let now = std::time::Instant::now();
             handle.note_live_shapes(now);
-            if let Ok(prior_json) = self.doc_store.get_document(ws, doc_id) {
-                let prior = total_shape_count(&prior_json);
-                let prior_ids = shape_ids_in_json(&prior_json);
+            let prior_json = self.doc_store.get_document(ws, doc_id).ok();
+            if let Some(prior_json) = prior_json.as_ref() {
+                let prior = total_shape_count(prior_json);
+                let prior_ids = shape_ids_in_json(prior_json);
                 if suspicious_zeroing(prior, handle.shape_count()) {
                     if handle.all_shapes_fresh(&prior_ids, now, FRESH_SHAPE_WINDOW) {
                         fresh_wipe = Some(prior);
@@ -2234,7 +2235,7 @@ impl ServerState {
                         )
                     },
                 );
-                if self.doc_store.push_recovery_point(ws, doc_id) {
+                if self.back_up_before_wipe(ws, doc_id, prior_json.as_ref()) {
                     self.version_points.fetch_add(1, Ordering::Relaxed);
                 }
             } else if let Some(prior) = fresh_wipe {
@@ -2246,7 +2247,7 @@ impl ServerState {
                     doc_id.as_str(),
                     FRESH_SHAPE_WINDOW.as_secs() / 60,
                 );
-                if self.doc_store.push_recovery_point(ws, doc_id) {
+                if self.back_up_before_wipe(ws, doc_id, prior_json.as_ref()) {
                     self.version_points.fetch_add(1, Ordering::Relaxed);
                 }
             }
@@ -2381,6 +2382,32 @@ impl ServerState {
                 );
             }
         }
+    }
+
+    /// Keep the state a snapshot is about to empty as a version (JP-180): a
+    /// copy of the sidecar or, for a document only ever saved as JSON, which
+    /// has none, its stored body (DSK-307). Before, such a document kept
+    /// nothing, and the flatten then overwrote its only copy. Returns whether a
+    /// version was kept.
+    fn back_up_before_wipe(&self, ws: &WorkspaceId, doc_id: &DocId, prior_json: Option<&serde_json::Value>) -> bool {
+        if self.doc_store.push_recovery_point(ws, doc_id) {
+            return true;
+        }
+        // A sidecar that's there but couldn't be copied isn't this case, and
+        // without binary persistence no document has one.
+        if !self.binary_persistence || self.doc_store.has_ydoc_binary(ws, doc_id) {
+            return false;
+        }
+        let Some(body) = prior_json else {
+            return false;
+        };
+        let version = self
+            .doc_store
+            .get_metadata(ws, doc_id)
+            .and_then(|m| m.server_version)
+            .unwrap_or(0);
+        self.doc_store
+            .push_recovery_point_bytes(ws, doc_id, &crate::sync::sidecar_from_body(body, version))
     }
 
     /// Snapshot every resident dirty doc (JP-36). Driven by the graceful
@@ -6400,20 +6427,44 @@ mod tests {
         drop(slot);
     }
 
-    /// A document only ever saved as JSON has no sidecar for the guard to
-    /// keep (the gap recorded on DSK-306): its wipe is reported, and no
-    /// version is counted for a backup that wasn't written.
+    /// DSK-307: a document only ever saved as JSON has no sidecar for the
+    /// guard to copy. Its wipe is reported, and its stored body is kept as the
+    /// version instead, and counted. Before, nothing was kept, and the flatten
+    /// then overwrote the only copy.
     #[tokio::test]
-    async fn a_wipe_with_no_sidecar_is_reported_and_counts_no_version() {
+    async fn a_wipe_with_no_sidecar_keeps_the_stored_body_as_a_version() {
         let state = test_server_state_with(TenancyConfig::default(), false).await;
         let (ws, doc_id, handle) = resident_doc_with(&state, "json-doc", &["s1"]).await;
+        assert!(!state.doc_store().has_ydoc_binary(&ws, &doc_id), "only ever saved as JSON");
         handle.delete_shapes("p1", &["s1".to_string()]).unwrap();
         handle.mark_dirty();
         let points = state.version_points.load(Ordering::Relaxed);
         state.snapshot_doc(&ws, &doc_id, &handle);
         assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
-        assert_eq!(state.version_points.load(Ordering::Relaxed), points, "nothing written, nothing counted");
-        assert!(state.doc_store().list_recovery_points(&ws, &doc_id).is_empty());
+        assert_eq!(state.version_points.load(Ordering::Relaxed), points + 1, "kept, and counted");
+        assert_eq!(versions_with_shape(&state, &ws, &doc_id, "s1"), 1, "the version holds the shape");
+        assert!(state.doc_store().get_document(&ws, &doc_id).unwrap()["pages"]["p1"]["shapes"].get("s1").is_none(), "the wipe still went through");
+    }
+
+    /// DSK-307: a document with a sidecar keeps the sidecar's copy, as
+    /// before, not a version built from its body.
+    #[tokio::test]
+    async fn a_wipe_with_a_sidecar_keeps_the_sidecar() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "sidecar-doc", &["s1"]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        let sidecar = state.doc_store().load_ydoc_binary(&ws, &doc_id).expect("a sidecar");
+        handle.delete_shapes("p1", &["s1".to_string()]).unwrap();
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        let points = state.doc_store().list_recovery_points(&ws, &doc_id);
+        assert_eq!(points.len(), 1);
+        assert_eq!(
+            state.doc_store().read_recovery_point(&ws, &doc_id, &points[0].id).unwrap(),
+            sidecar,
+            "a copy of the sidecar"
+        );
     }
 
     // AU-3 (JP-300): the live-session recheck flags a revoked or expired token.
