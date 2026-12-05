@@ -524,9 +524,15 @@ function DocumentCardImpl({
   );
 
   // Permanent delete bypasses the Trash — always behind a styled danger
-  // confirm, matching the bulk-delete dialog in the browser model.
+  // confirm, matching the bulk-delete dialog in the browser model. A workspace
+  // document's comes from the model, after it checks the delete can be made
+  // from here (asking first, then refusing, was the wrong order).
   const handlePermanentDelete = useCallback(async () => {
     if (!onPermanentDelete) return;
+    if (record.type !== 'local') {
+      void onPermanentDelete(record.id);
+      return;
+    }
     const ok = await confirmDialog({
       title: `Delete “${record.name}” permanently?`,
       message: 'This bypasses the Trash and cannot be undone.',
@@ -534,7 +540,7 @@ function DocumentCardImpl({
       danger: true,
     });
     if (ok) void onPermanentDelete(record.id);
-  }, [onPermanentDelete, record.id, record.name]);
+  }, [onPermanentDelete, record.id, record.name, record.type]);
 
   const handleMakeOffline = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();

@@ -345,7 +345,8 @@ export interface PersistenceActions {
   /** Load a document by ID */
   loadDocument: (id: string) => boolean;
   /** Delete a document by ID (soft delete → moves it to the Trash). */
-  deleteDocument: (id: string) => void;
+  /** Move a document to the Trash. False when the Trash had no room to keep it: nothing was deleted. */
+  deleteDocument: (id: string) => boolean;
   /** Permanently delete a document, bypassing the Trash and releasing blobs. */
   permanentlyDeleteDocument: (id: string) => void;
   /**
@@ -1178,10 +1179,12 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         }
 
         const doc = loadDocumentFromStorage(id);
-        if (doc) {
-          // Snapshot into the trash, then drop the active copy. (No blob
-          // decrement — the trashed copy still references them.)
-          useTrashStore.getState().trashLocal(doc);
+        // Snapshot into the trash, then drop the active copy. (No blob
+        // decrement — the trashed copy still references them.) If the Trash
+        // can't keep it (storage full), nothing is deleted: dropping the
+        // active copy then lost the document outright.
+        if (doc && !useTrashStore.getState().trashLocal(doc)) {
+          return false;
         }
 
         // Drop the active localStorage copy + index entry. The trash keeps its
@@ -1199,6 +1202,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         if (deletingOpen) {
           get().newDocument(undefined, { discardOpen: true });
         }
+        return true;
       },
 
       // Permanently delete a document, bypassing the Trash (JP-292). Releases

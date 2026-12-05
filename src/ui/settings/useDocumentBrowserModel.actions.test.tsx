@@ -14,7 +14,7 @@ import { renderHook, act, waitFor, cleanup } from '@testing-library/react';
 import { useDocumentBrowserModel } from './useDocumentBrowserModel';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { usePersistenceStore, saveDocumentToStorage } from '../../store/persistenceStore';
-import { useRelayDocumentStore } from '../../store/relayDocumentStore';
+import { useRelayDocumentStore, type DocumentProvider } from '../../store/relayDocumentStore';
 import { useConnectionStore } from '../../store/connectionStore';
 import { useNotificationStore } from '../../store/notificationStore';
 import { useConfirmStore } from '../confirm/confirmStore';
@@ -59,6 +59,7 @@ describe('useDocumentBrowserModel — delete + rename policy (JP-385)', () => {
     useNotificationStore.getState().dismissAll();
     useConfirmStore.setState({ current: null, queue: [] });
     useRelayDocumentStore.setState({ authenticated: false });
+    useRelayDocumentStore.getState().setProvider(null);
     useConnectionStore.getState().reset();
   });
 
@@ -86,6 +87,7 @@ describe('useDocumentBrowserModel — delete + rename policy (JP-385)', () => {
     // (useDocumentBrowserModel.trashOffline.test.tsx).
     useRelayDocumentStore.setState({ trashRelayDocument: trashMock, authenticated: true });
     useConnectionStore.getState().setToken('tok', Date.now() + 60 * 60 * 1000);
+    useRelayDocumentStore.getState().setProvider({} as DocumentProvider);
     const remoteDoc = makeDoc('r1', 'Relay Doc');
     useDocumentRegistry
       .getState()

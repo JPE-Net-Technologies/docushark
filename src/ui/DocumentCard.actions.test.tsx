@@ -95,6 +95,26 @@ describe('DocumentCard — actions', () => {
     expect(onDelete).toHaveBeenCalledWith('l1');
   });
 
+  it("a workspace document's permanent delete skips the card's confirm: the model checks, then asks", () => {
+    const onPermanentDelete = vi.fn();
+    const cached = {
+      ...record,
+      type: 'cached' as const,
+      relayId: 'relay-a:9876',
+      workspaceId: 'ws-1',
+      originalDocId: 'l1',
+      cachedAt: 0,
+      pendingChanges: 0,
+      permission: 'owner' as const,
+    };
+    render(<DocumentCard record={cached} onPermanentDelete={onPermanentDelete} />);
+
+    openOverflow();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete permanently…' }));
+    expect(confirmMock).not.toHaveBeenCalled();
+    expect(onPermanentDelete).toHaveBeenCalledWith('l1');
+  });
+
   it('permanent delete goes through the danger confirm and only fires on OK', async () => {
     const onPermanentDelete = vi.fn();
     confirmMock.mockResolvedValueOnce(false);
