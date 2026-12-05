@@ -24,12 +24,15 @@ import {
   useConnectionStore,
   useIsRelayAuthenticated,
   useRelaySessionUsable,
+  relaySessionUsable,
 } from '../../store/connectionStore';
 import {
   useRelayDocumentStore,
   useIsCloudSignedIn,
   isCloudSignedIn,
+  getDocProvider,
 } from '../../store/relayDocumentStore';
+import { RelayError } from '../../api/relayClient';
 import { ensureCollabSessionForDoc } from '../../collaboration/ensureCollabSession';
 import {
   computeOfflineStatus,
@@ -594,27 +597,40 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   // Soft delete → Trash, no confirm/toast — shared by the per-card and bulk
   // paths (which own their own confirmation policy). Relay docs hard-delete on
   // the relay (no relay-side soft-delete yet — JP-294) but the deleter keeps a
-  // recoverable stranded copy in their own Trash. Local/cached docs move to
-  // the local Trash.
+  // recoverable stranded copy in their own Trash. Local docs move to the local
+  // Trash. Returns whether the document was deleted, so callers report only
+  // what happened.
+  //
+  // A workspace document, live or an offline copy, is deleted on the relay or
+  // not at all: an offline copy dropped from this device came back with the
+  // next list. Callers check `workspaceDeleteBlocked` first, with a message. A
+  // delete that fails says why (`DeleteRefusal`): nothing is reported as done
+  // that wasn't.
+  //
+  // Returns why the document wasn't deleted, or null when it was.
   const performDelete = useCallback(
-    async (docId: string) => {
+    async (docId: string): Promise<DeleteRefusal | null> => {
       const entry = entries[docId];
-      if (!entry) return;
+      if (!entry) return 'failed';
       const record = entry.record;
-      if (record.type === 'remote') {
+      if (isSyncedDocument(record)) {
         try {
           await trashRelayDocument(docId);
         } catch (error) {
           console.error('Failed to delete relay document:', error);
+          // The document is still there: keep its local writing cache, which
+          // may hold edits not yet synced.
+          return refusalOf(error);
         }
         // Purge the doc's local prose CRDT room so its y-indexeddb DB doesn't
         // linger forever (leaveDocument keeps room data on disk; nothing else
         // cleans it on delete) and can't stale-merge if the id is ever reused.
         // Best-effort: a no-op if the doc is currently open (its room is locked).
         await purgeLocalDocRoom(docId);
-      } else {
-        deleteDocument(docId);
+        return null;
       }
+      // The Trash had no room to keep it (storage full): nothing was deleted.
+      return deleteDocument(docId) ? null : 'no-room';
     },
     [entries, trashRelayDocument, deleteDocument]
   );
@@ -628,20 +644,29 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       const entry = entries[docId];
       if (!entry) return;
       const record = entry.record;
-      if (record.type === 'remote') {
+      const { useNotificationStore } = await import('../../store/notificationStore');
+      if (isSyncedDocument(record)) {
+        const blocked = workspaceDeleteBlocked();
+        if (blocked) {
+          reportRefusal(record.name, blocked);
+          return;
+        }
         const ok = await confirmDialog({
           title: `Delete “${record.name}”?`,
           message: 'It’s removed from the workspace for everyone.',
-          details: signedIn
-            ? 'A recoverable copy is kept in your Trash.'
-            : 'You’re offline — it moves to your Trash now and leaves the workspace once you reconnect.',
+          details: 'A recoverable copy is kept in your Trash.',
           confirmLabel: 'Delete',
           danger: true,
         });
         if (!ok) return;
       }
-      await performDelete(docId);
-      const { useNotificationStore } = await import('../../store/notificationStore');
+      const refusal = await performDelete(docId);
+      if (refusal) {
+        reportRefusal(record.name, refusal);
+        // Deleted, or not found, elsewhere: the list catches up.
+        if (refusal === 'gone' || refusal === 'not-found') refreshAfterRefusal(fetchDocumentList);
+        return;
+      }
       if (record.type === 'local') {
         useNotificationStore.getState().success(`“${record.name}” moved to Trash`, {
           actionLabel: 'Undo',
@@ -658,30 +683,46 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
           },
           duration: 8000,
         });
-      } else if (record.type === 'remote') {
+      } else {
         useNotificationStore
           .getState()
           .success(`“${record.name}” removed — a recoverable copy is in your Trash`);
-      } else {
-        useNotificationStore.getState().success(`“${record.name}” moved to Trash`);
       }
     },
-    [entries, performDelete, signedIn]
+    [entries, performDelete, fetchDocumentList]
   );
 
   // Permanent delete → bypass the Trash. Relay docs hard-delete on the relay
-  // and keep NO local copy (other editors still strand it). Local/cached docs
-  // are hard-removed and their blobs released.
+  // and keep NO local copy (other editors still strand it). Local docs are
+  // hard-removed and their blobs released; the card asked first. A workspace
+  // document, live or an offline copy, is checked as for the Trash before
+  // anything is asked, and asked about here.
   const handlePermanentDelete = useCallback(
     async (docId: string) => {
       const entry = entries[docId];
       if (!entry) return;
       const record = entry.record;
-      if (record.type === 'remote') {
+      if (isSyncedDocument(record)) {
+        const blocked = workspaceDeleteBlocked();
+        if (blocked) {
+          reportRefusal(record.name, blocked);
+          return;
+        }
+        const ok = await confirmDialog({
+          title: `Delete “${record.name}” permanently?`,
+          message: 'It’s removed from the workspace for everyone, and no copy is kept in your Trash. This cannot be undone.',
+          confirmLabel: 'Delete permanently',
+          danger: true,
+        });
+        if (!ok) return;
         try {
           await deleteFromHost(docId);
         } catch (error) {
           console.error('Failed to permanently delete relay document:', error);
+          const refusal = refusalOf(error);
+          reportRefusal(record.name, refusal);
+          if (refusal === 'gone' || refusal === 'not-found') refreshAfterRefusal(fetchDocumentList);
+          return;
         }
         await purgeLocalDocRoom(docId);
       } else {
@@ -692,7 +733,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       // the relay copy is already deleted above.
       useCollectionStore.getState().assignDocument(docId, null);
     },
-    [entries, deleteFromHost, permanentlyDeleteDocument]
+    [entries, deleteFromHost, permanentlyDeleteDocument, fetchDocumentList]
   );
 
   // Rename any listed document. The open doc renames through the live editor
@@ -1078,13 +1119,23 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       return canDelete(entry.record, currentUser?.id, currentUser?.role);
     });
     if (deletable.length === 0) return;
-    const hasRelay = deletable.some((id) => entries[id]?.record.type === 'remote');
-    const n = deletable.length;
-    const detail = hasRelay
-      ? signedIn
+    const { useNotificationStore } = await import('../../store/notificationStore');
+    // Workspace documents that can't be deleted from here now stay, and the
+    // dialog says why; the rest go.
+    const inWorkspace = deletable.filter((id) => isSyncedDocument(entries[id]!.record));
+    const blocked = inWorkspace.length > 0 ? workspaceDeleteBlocked() : null;
+    const toDelete = blocked ? deletable.filter((id) => !inWorkspace.includes(id)) : deletable;
+    if (blocked && toDelete.length === 0) {
+      if (inWorkspace.length === 1) reportRefusal(entries[inWorkspace[0]!]!.record.name, blocked);
+      else useNotificationStore.getState().warning(selectionBlockedMessage(blocked));
+      return;
+    }
+    const detail = blocked
+      ? stayingMessage(inWorkspace.length, blocked)
+      : inWorkspace.length > 0
         ? 'Cloud documents are removed from the workspace for everyone; a recoverable copy is kept in your Trash.'
-        : 'You’re offline — cloud documents move to your Trash now and leave the workspace once you reconnect.'
-      : undefined;
+        : undefined;
+    const n = toDelete.length;
     const ok = await confirmDialog({
       title: `Delete ${n} document${n === 1 ? '' : 's'}?`,
       message: 'They’ll be moved to Trash and removed after 7 days.',
@@ -1095,15 +1146,47 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     if (!ok) return;
     // performDelete, not handleDelete — this dialog already confirmed the
     // whole batch (no per-doc re-confirm) and one summary toast beats N.
-    for (const id of deletable) {
-      await performDelete(id);
+    const failed: string[] = [];
+    const causes = new Set<DeleteRefusal>();
+    let gone = 0;
+    let refresh = false;
+    for (const id of toDelete) {
+      const refusal = await performDelete(id);
+      if (!refusal) continue;
+      if (refusal === 'gone' || refusal === 'not-found') refresh = true;
+      // Deleted elsewhere already: not a failure, and nothing to keep selected.
+      if (refusal === 'gone') {
+        gone++;
+        continue;
+      }
+      failed.push(id);
+      causes.add(refusal);
     }
-    const { useNotificationStore } = await import('../../store/notificationStore');
-    useNotificationStore
-      .getState()
-      .success(`${n} document${n === 1 ? '' : 's'} moved to Trash`);
-    clearSelection();
-  }, [selectedIds, entries, currentUser, performDelete, clearSelection, signedIn]);
+    const deleted = n - failed.length - gone;
+    if (deleted > 0) {
+      useNotificationStore
+        .getState()
+        .success(`${deleted} document${deleted === 1 ? '' : 's'} moved to Trash`);
+    }
+    if (gone > 0) {
+      useNotificationStore
+        .getState()
+        .info(`${gone} document${gone === 1 ? ' had' : 's had'} already been deleted from the workspace.`);
+    }
+    if (failed.length > 0) {
+      const one = failed.length === 1;
+      const cause = causes.size === 1 ? selectionFailureCause([...causes][0]!, one) : null;
+      useNotificationStore
+        .getState()
+        .error(
+          `${failed.length} document${one ? ' wasn’t' : 's weren’t'} deleted${cause ? `: ${cause}` : ''}. ${one ? 'It’s' : 'They’re'} still selected.`,
+        );
+    }
+    if (refresh) refreshAfterRefusal(fetchDocumentList);
+    // What wasn't deleted stays selected, to try again or look at.
+    if (failed.length > 0) setSelectedIds(new Set(failed));
+    else clearSelection();
+  }, [selectedIds, entries, currentUser, performDelete, clearSelection, fetchDocumentList]);
 
   const handleBulkExport = useCallback(async () => {
     const ids = Array.from(selectedIds);
@@ -1366,12 +1449,146 @@ function managesWorkspace(userRole?: string): boolean {
   return userRole === 'owner' || userRole === 'admin';
 }
 
+/**
+ * Why a document wasn't deleted. Before trying: no session (`signed-out`), no
+ * network (`offline`), or a session with nothing yet to reach the workspace
+ * with (`not-connected`). From the relay: the document's already gone (404),
+ * not this person's to delete (403), or the session lapsed (401); anything
+ * else is `failed`. Only a 410 says a document was deleted: the relay answers
+ * 404 for one it can't find just now, such as a cold index after a restart
+ * (`not-found`), and a client must not take that as deleted (DSK-269). A local document the Trash had no room to keep is
+ * `no-room`.
+ */
+export type DeleteRefusal =
+  | 'signed-out'
+  | 'offline'
+  | 'not-connected'
+  | 'gone'
+  | 'not-found'
+  | 'forbidden'
+  | 'session'
+  | 'failed'
+  | 'no-room';
+
+/**
+ * Why a workspace document can't be deleted from here now, before trying; null
+ * when it can be tried. A delete is a REST call: it needs the session's token
+ * and the provider, not the live socket, which a REST-only session lacks.
+ */
+export function workspaceDeleteBlocked(): DeleteRefusal | null {
+  if (!relaySessionUsable()) return 'signed-out';
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return 'offline';
+  // No provider: still being stood up, or dropped when the session ended (its
+  // token is kept until it expires), which is signed out.
+  if (!getDocProvider()) {
+    return useRelayDocumentStore.getState().authenticated ? 'not-connected' : 'signed-out';
+  }
+  return null;
+}
+
+/** What a failed relay delete stands for. */
+function refusalOf(error: unknown): DeleteRefusal {
+  if (error instanceof RelayError) {
+    if (error.status === 410) return 'gone';
+    if (error.status === 404) return 'not-found';
+    if (error.status === 403) return 'forbidden';
+    if (error.status === 401) return 'session';
+  }
+  return 'failed';
+}
+
+/** What to say about one document that wasn't deleted. */
+export function refusalMessage(name: string, refusal: DeleteRefusal): string {
+  switch (refusal) {
+    case 'signed-out':
+      return `“${name}” is in the workspace: sign in to delete it.`;
+    case 'offline':
+      return `“${name}” is in the workspace, so deleting it needs a connection. Try again once you’re back online.`;
+    case 'not-connected':
+      return `“${name}” is in the workspace, which isn’t connected yet. Try again in a moment.`;
+    case 'gone':
+      return `“${name}” was already deleted from the workspace.`;
+    case 'not-found':
+      return `“${name}” couldn’t be found in the workspace just now. Try again in a moment.`;
+    case 'forbidden':
+      return `The workspace refused to delete “${name}”: you may not have permission.`;
+    case 'session':
+      return `“${name}” wasn’t deleted: your session needed renewing. Try again.`;
+    case 'no-room':
+      return `“${name}” wasn’t deleted: there’s no room on this device to keep it in the Trash.`;
+    case 'failed':
+      return `“${name}” wasn’t deleted. Check your connection and try again.`;
+  }
+}
+
+/** Say why one document wasn't deleted: a warning when it wasn't tried, an error when it failed. */
+function reportRefusal(name: string, refusal: DeleteRefusal): void {
+  void import('../../store/notificationStore').then(({ useNotificationStore }) => {
+    const notify = useNotificationStore.getState();
+    const message = refusalMessage(name, refusal);
+    if (refusal === 'gone') notify.info(message);
+    else if (refusal === 'signed-out' || refusal === 'offline' || refusal === 'not-connected') notify.warning(message);
+    else notify.error(message);
+  });
+}
+
+/** Bring the list up to date after a refusal that says it may be stale; a failure here is the list's own to report. */
+function refreshAfterRefusal(fetchDocumentList: () => Promise<void>): void {
+  void fetchDocumentList().catch(() => undefined);
+}
+
+/** Why the documents of a selection weren't deleted, when they share one cause. */
+function selectionFailureCause(refusal: DeleteRefusal, one: boolean): string | null {
+  const them = one ? 'it' : 'them';
+  switch (refusal) {
+    case 'forbidden':
+      return 'the workspace refused, and you may not have permission';
+    case 'session':
+      return 'your session needed renewing; try again';
+    case 'no-room':
+      return `there’s no room on this device to keep ${them} in the Trash`;
+    case 'not-found':
+      return `${one ? 'it' : 'they'} couldn’t be found in the workspace just now; try again in a moment`;
+    case 'failed':
+      return 'check your connection and try again';
+    default:
+      return null;
+  }
+}
+
+/** Why a selection of workspace documents can't be deleted from here now. */
+function selectionBlockedMessage(blocked: DeleteRefusal): string {
+  switch (blocked) {
+    case 'signed-out':
+      return 'The selected documents are in the workspace: sign in to delete them.';
+    case 'offline':
+      return 'The selected documents are in the workspace, so deleting them needs a connection. Try again once you’re back online.';
+    default:
+      return 'The selected documents are in the workspace, which isn’t connected yet. Try again in a moment.';
+  }
+}
+
+/** The confirm's note on the workspace documents a selection leaves behind, and why. */
+function stayingMessage(count: number, blocked: DeleteRefusal): string {
+  const which = count === 1 ? 'The workspace document in the selection stays' : `The ${count} workspace documents in the selection stay`;
+  const them = count === 1 ? 'it' : 'them';
+  switch (blocked) {
+    case 'signed-out':
+      return `${which}: sign in to delete ${them}.`;
+    case 'offline':
+      return `${which} until you’re back online: deleting ${them} needs a connection.`;
+    default:
+      return `${which}: the workspace isn’t connected yet.`;
+  }
+}
+
 /** Check if user can delete a document */
 export function canDelete(record: DocumentRecord, _userId?: string, userRole?: string): boolean {
   if (record.type === 'local') return true;
-  if (record.type === 'remote' && record.permission === 'owner') return true;
-  if (record.type === 'remote' && managesWorkspace(userRole)) return true;
-  if (record.type === 'cached') return true;
+  // An offline copy is the workspace document's: the same people may delete
+  // it, and only with a session (`handleDelete`).
+  if (isSyncedDocument(record) && record.permission === 'owner') return true;
+  if (isSyncedDocument(record) && managesWorkspace(userRole)) return true;
   return false;
 }
 

@@ -1093,7 +1093,16 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
 
       try {
         await docProvider.deleteDocument(docId);
+      } catch (e) {
+        const error = e instanceof Error ? e.message : 'Failed to delete document';
+        set({ error });
+        throw e;
+      }
 
+      // The relay deleted it. What follows tidies this device, best-effort: a
+      // failure here (an IndexedDB request refused) isn't a failed delete, and
+      // reporting it as one also kept the Trash copy from being stashed.
+      try {
         // Remove from local state
         set((state) => {
           const relayDocuments = { ...state.relayDocuments };
@@ -1116,9 +1125,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // Remove from persistent offline cache
         await RelayDocumentCache.remove(activeWorkspaceId(), docId);
       } catch (e) {
-        const error = e instanceof Error ? e.message : 'Failed to delete document';
-        set({ error });
-        throw e;
+        console.error('Deleted on the relay, but tidying this device failed:', docId, e);
       }
     },
 

@@ -12,8 +12,9 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const h = vi.hoisted(() => ({ kept: true }));
 vi.mock('../storage/TrashStorage', () => ({
-  moveToTrash: vi.fn(),
+  moveToTrash: vi.fn(() => h.kept),
   getTrashItems: vi.fn(() => []),
   getTrashedBlobReferences: vi.fn(() => new Set<string>()),
   recoverFromTrash: vi.fn(),
@@ -57,6 +58,7 @@ function seedAssignedDoc(): string {
 describe('trashStore drops collection enrollment (JP-418)', () => {
   beforeEach(() => {
     useCollectionStore.getState().reset();
+    h.kept = true;
   });
 
   it('trashLocal clears the doc assignment', () => {
@@ -66,6 +68,13 @@ describe('trashStore drops collection enrollment (JP-418)', () => {
     // The collection's member count (derived from assignments) drops to 0.
     const count = Object.values(useCollectionStore.getState().assignments).filter((c) => c === cid).length;
     expect(count).toBe(0);
+  });
+
+  it('trashLocal keeps the assignment, and says so, when the Trash had no room to keep the document', () => {
+    const cid = seedAssignedDoc();
+    h.kept = false;
+    expect(useTrashStore.getState().trashLocal(makeDoc())).toBe(false);
+    expect(useCollectionStore.getState().assignments[DOC_ID]).toBe(cid);
   });
 
   it('trashStranded clears the doc assignment', () => {

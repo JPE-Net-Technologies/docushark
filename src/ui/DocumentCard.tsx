@@ -498,16 +498,18 @@ function DocumentCardImpl({
   );
 
   // The always-visible row/card Trash button is one misclick from trashing a
-  // doc (JP-444) — guard it with a confirm. Remote docs skip the local confirm
-  // because the model already shows its shared-impact dialog (don't stack
-  // two); the overflow menu's "Move to Trash" stays one-step, since opening
-  // the menu is already a deliberate second click.
+  // doc (JP-444) — guard it with a confirm. Workspace docs, live or an
+  // offline copy, skip the local confirm: the model shows its shared-impact
+  // dialog, or says why it can't delete one without a session (don't stack
+  // two, and an offline copy never reached the Trash this one promised). The
+  // overflow menu's "Move to Trash" stays one-step, since opening the menu is
+  // already a deliberate second click.
   const handleTrashClick = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation();
       if (!onDelete) return;
       void (async () => {
-        if (record.type !== 'remote') {
+        if (record.type === 'local') {
           const ok = await confirmDialog({
             title: `Move “${record.name}” to Trash?`,
             message: 'You can restore it from the Trash later.',
@@ -522,9 +524,15 @@ function DocumentCardImpl({
   );
 
   // Permanent delete bypasses the Trash — always behind a styled danger
-  // confirm, matching the bulk-delete dialog in the browser model.
+  // confirm, matching the bulk-delete dialog in the browser model. A workspace
+  // document's comes from the model, after it checks the delete can be made
+  // from here (asking first, then refusing, was the wrong order).
   const handlePermanentDelete = useCallback(async () => {
     if (!onPermanentDelete) return;
+    if (record.type !== 'local') {
+      void onPermanentDelete(record.id);
+      return;
+    }
     const ok = await confirmDialog({
       title: `Delete “${record.name}” permanently?`,
       message: 'This bypasses the Trash and cannot be undone.',
@@ -532,7 +540,7 @@ function DocumentCardImpl({
       danger: true,
     });
     if (ok) void onPermanentDelete(record.id);
-  }, [onPermanentDelete, record.id, record.name]);
+  }, [onPermanentDelete, record.id, record.name, record.type]);
 
   const handleMakeOffline = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();

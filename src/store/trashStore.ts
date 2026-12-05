@@ -104,7 +104,8 @@ interface TrashActions {
   refresh: () => void;
 
   /** Soft-delete a personal document into the trash (category 2). */
-  trashLocal: (doc: DiagramDocument) => void;
+  /** False when the Trash had no room to keep it. */
+  trashLocal: (doc: DiagramDocument) => boolean;
 
   /**
    * Strand a relay document into the trash (category 3): it was hard-deleted on
@@ -138,15 +139,17 @@ export const useTrashStore = create<TrashState & TrashActions>((set, get) => ({
   refresh: () => set({ items: getTrashItems() }),
 
   trashLocal: (doc) => {
-    moveToTrash(doc, getDocumentMetadata(doc), undefined, {
+    const kept = moveToTrash(doc, getDocumentMetadata(doc), undefined, {
       kind: 'local',
       blobReferences: collectBlobReferences(doc),
     });
+    if (!kept) return false;
     get().refresh();
     // Trashing removes the doc from the active set, so drop its collection
     // enrollment too — otherwise the collection keeps counting it as a member
     // (JP-418). Restore brings it back Unassigned.
     useCollectionStore.getState().assignDocument(doc.id, null);
+    return true;
   },
 
   trashStranded: (doc, origin) => {
