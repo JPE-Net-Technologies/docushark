@@ -235,12 +235,44 @@ describe('the agent-changes setting', () => {
     expect(tinted()).toEqual(['blk-b']);
   });
 
-  it('off, a cursor in the block marks nothing seen', async () => {
+  it('off, a cursor in the block still marks it seen, as selecting a shape does', async () => {
     useSettingsStore.getState().setShowAgentHighlights(false);
     make({ 'blk-b': T0 });
     focused = true;
     editor!.commands.setTextSelection(inside('blk-b'));
     await flush();
-    expect(useAgentSeenStore.getState().seen).toEqual({});
+    expect(useAgentSeenStore.getState().seen[proseSeenKey('blk-b')]).toBe(T0);
+  });
+
+  it("off, a block the person rewrites isn't tagged Agent once the marks are back on", async () => {
+    useSettingsStore.getState().setShowAgentHighlights(false);
+    make({ 'blk-b': T0 });
+    focused = true;
+    editor!.commands.setTextSelection(inside('blk-b'));
+    editor!.commands.insertContent('My own words ');
+    await flush();
+
+    useSettingsStore.getState().setShowAgentHighlights(true);
+    await flush();
+    expect(tinted()).toEqual([]);
+    expect(tags()).toEqual([]);
+  });
+
+  it('stops listening to the setting when the editor goes', () => {
+    const unsubscribed = vi.fn();
+    const subscribe = useSettingsStore.subscribe;
+    const spy = vi.spyOn(useSettingsStore, 'subscribe').mockImplementation((listener) => {
+      const unsubscribe = subscribe(listener);
+      return () => {
+        unsubscribed();
+        unsubscribe();
+      };
+    });
+    make({ 'blk-b': T0 });
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    editor!.destroy();
+    editor = undefined;
+    expect(unsubscribed).toHaveBeenCalledTimes(1);
   });
 });

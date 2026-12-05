@@ -84,7 +84,8 @@ describe('the agent-changes setting (DSK-14)', () => {
 
   it('turns the marks on what an agent changed off, and on again', () => {
     render(<AppearanceSettings />);
-    const toggle = screen.getByRole('switch', { name: 'Agent changes' });
+    // Named for what it does: "Agent changes" alone sounded like letting agents change things.
+    const toggle = screen.getByRole('switch', { name: 'Highlight agent changes' });
     expect(toggle.getAttribute('aria-checked')).toBe('true');
 
     fireEvent.click(toggle);

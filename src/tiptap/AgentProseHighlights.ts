@@ -9,7 +9,9 @@
  * View-only decorations: never in the document, so never in its HTML, an export
  * or a copy. A page in a document nobody shares has no stamps, so nothing shows.
  * Nothing shows either with the setting off (Appearance, `showAgentHighlights`),
- * as on the canvas.
+ * as on the canvas, which also follows its rule there: what the person visits is
+ * still marked seen, and only the drawing stops. Otherwise a block rewritten
+ * while the marks were off came back tagged "Agent" when they were turned on.
  */
 import { Extension } from '@tiptap/core';
 import type { Node as PmNode } from '@tiptap/pm/model';
@@ -118,8 +120,12 @@ export const AgentProseHighlights = Extension.create<AgentProseHighlightsOptions
   addProseMirrorPlugins() {
     const { ydoc, pageId, now } = this.options;
     if (!ydoc || !pageId) return [];
-    const work = (doc: PmNode) =>
-      useSettingsStore.getState().showAgentHighlights ? highlights(doc, pageStamps(ydoc, pageId), now()) : EMPTY;
+    const work = (doc: PmNode): Highlights => {
+      const worked = highlights(doc, pageStamps(ydoc, pageId), now());
+      return useSettingsStore.getState().showAgentHighlights
+        ? worked
+        : { ...worked, decorations: DecorationSet.empty };
+    };
 
     return [
       new Plugin<Highlights>({

@@ -438,10 +438,10 @@ export function AppearanceSettings() {
 
         <ToggleTile
           icon={Bot}
-          label="Agent changes"
+          label="Highlight agent changes"
           checked={showAgentHighlights}
           onCheckedChange={setShowAgentHighlights}
-          hint="Marks what an AI agent added or changed, on the canvas and in writing, until you select it or click into it. Marks fade after 10 minutes."
+          hint="Marks what an AI agent added or changed, on the canvas and in writing, until you select it or click into it. Marks fade out over 10 minutes."
         />
 
         <SegmentedTile
