@@ -2192,15 +2192,22 @@ impl ServerState {
 
             // Prose (JP-189): ≥2 prose pages emptied at once — structurally
             // impossible from a real edit (you can only clear one focused
-            // editor). The baseline is the prior *binary* sidecar; for a
-            // document only ever saved as JSON, which has none, its stored body
-            // (DSK-307: before, such a document's prose was never checked);
-            // and for a restore's own snapshot, what the restore put in place
+            // editor). The baseline is the prior *binary* sidecar. The stored
+            // body stands in for one that can't serve (DSK-307): none, for a
+            // document only ever saved as JSON, whose prose was never checked;
+            // or one behind a JSON write it never saw (an agent writing pages
+            // while the document was closed), which doesn't have them. For a
+            // restore's own snapshot, it's what the restore put in place
             // (DSK-311).
             let prior_prose = match prose_baseline {
                 ProseBaseline::Sidecar => self
                     .doc_store
                     .load_ydoc_binary(ws, doc_id)
+                    .filter(|bytes| {
+                        !prior_json
+                            .as_ref()
+                            .is_some_and(|body| crate::sync::sidecar_behind_body(bytes, body))
+                    })
                     .and_then(|b| prose_count_in_binary(&b))
                     .or_else(|| {
                         // Without binary persistence no document has a
@@ -6557,6 +6564,41 @@ mod tests {
         let version = state.doc_store().get_metadata(ws, doc_id).and_then(|m| m.server_version).unwrap_or(0);
         let bytes = crate::sync::DocRegistry::new().ensure(ws, doc_id, &body, None, false).encode_binary(version);
         state.doc_store().persist_ydoc_binary(ws, doc_id, &bytes).unwrap();
+    }
+
+    /// DSK-307: two writing pages an agent wrote while the document was
+    /// closed, emptied once it's open and before the next sweep. The sidecar is
+    /// readable but behind that write, so it doesn't have them: the check
+    /// measures against the body, reports the wipe, and the body is kept.
+    /// Before, the stale sidecar was the baseline, and nothing was kept.
+    #[tokio::test]
+    async fn a_prose_wipe_over_a_sidecar_behind_the_body_is_caught_and_kept() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("behind-prose-doc".to_string()).unwrap();
+        // Opened once with no writing, so its sidecar has none.
+        let body = prose_body("behind-prose-doc", &[]);
+        state.doc_store().save_document(&ws, body.clone()).unwrap();
+        let handle = state.sync_registry().ensure(&ws, &doc_id, &body, None, true);
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        state.sync_registry().evict(&ws, &doc_id);
+        drop(handle);
+        // An agent writes two pages while it's closed.
+        let mut cold = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        cold["richTextPages"] = prose_body("behind-prose-doc", &[("pa", "Alpha"), ("pb", "Beta")])["richTextPages"].clone();
+        state.doc_store().save_document_with_expected_version(&ws, cold, None, None).unwrap();
+        let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        let sidecar = state.doc_store().load_ydoc_binary(&ws, &doc_id).expect("a sidecar");
+        let handle = state.sync_registry().ensure(&ws, &doc_id, &stored, Some(&sidecar), true);
+        assert_eq!(handle.prose_count(), 2, "opened with the agent's pages");
+
+        let _ = handle.clear_prose("pa");
+        let _ = handle.clear_prose("pb");
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
+        assert_eq!(versions_with_prose(&state, &ws, &doc_id, "pa", "Alpha"), 1, "a version holds the writing");
     }
 
     /// DSK-307: a poisoned sidecar, empty where the body has shapes (the

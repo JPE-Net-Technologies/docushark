@@ -1274,6 +1274,7 @@ impl DocumentStore {
     }
 
     /// Whether the document has a binary sidecar on disk (DSK-307).
+    #[cfg(test)]
     pub fn has_ydoc_binary(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
         self.ydoc_path(ws, doc_id).exists()
     }

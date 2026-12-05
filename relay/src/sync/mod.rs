@@ -277,14 +277,26 @@ pub fn sidecar_from_body(body: &Value, server_version: u64) -> Vec<u8> {
 /// poisoned sidecar the hydrate rejected does. A copy of such a sidecar is no
 /// version of the body, so the empty-page guard keeps the body as well.
 pub fn sidecar_holds_body(bytes: &[u8], body: &Value) -> Option<bool> {
-    let (bin_version, update) = binary::decode_header(bytes)?;
+    let (_, update) = binary::decode_header(bytes)?;
     let doc = binary::doc_from_update(update).ok()?;
-    let body_version = body.get("serverVersion").and_then(Value::as_u64);
-    if body_version.is_some_and(|version| bin_version < version) {
+    if sidecar_behind_body(bytes, body) {
         return Some(false);
     }
     let ids = doc_shape_ids(&doc);
     Some(hydration::shape_ids_in_json(body).iter().all(|id| ids.contains(id)))
+}
+
+/// Whether a sidecar is behind its document's stored body (DSK-307): tagged
+/// with an older version than the body's, so a JSON write landed that it
+/// never saw, the check hydration makes (JP-468). One whose header doesn't
+/// read isn't behind; it isn't a sidecar at all.
+pub fn sidecar_behind_body(bytes: &[u8], body: &Value) -> bool {
+    let Some((bin_version, _)) = binary::decode_header(bytes) else {
+        return false;
+    };
+    body.get("serverVersion")
+        .and_then(Value::as_u64)
+        .is_some_and(|version| bin_version < version)
 }
 
 /// Non-empty `prose:*` page count of a document body, hydrated as the relay
