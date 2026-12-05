@@ -17,6 +17,8 @@ import { useUserStore } from './userStore';
 import { useRichTextPagesStore } from './richTextPagesStore';
 import { VersionConflictError } from '../api/relayClient';
 import type { DiagramDocument } from '../types/Document';
+import { getActiveDocumentRecord, useDocumentRegistry } from './documentRegistry';
+import { shareBlock } from '../services/shareActions';
 
 type ListDocsFn = () => Promise<unknown[]>;
 type GetDocFn = (docId: string) => Promise<DiagramDocument>;
@@ -203,6 +205,28 @@ describe('newWorkspaceDocument (DSK-195)', () => {
 
     expect(result.ok).toBe(true);
     expect(provider.saveDocument).toHaveBeenCalledTimes(1);
+  });
+
+  // DSK-308: creating it swaps its local entry for the workspace one, and
+  // dropping the local entry cleared the active document. Nothing set it
+  // again, so everything that asks which document is open saw none: Share
+  // said "Open a document to share it." and Version history left Tools.
+  it('is the open document as far as sharing and the commands can tell', async () => {
+    const provider = installProvider();
+    // The workspace lists what it was given, as the relay does.
+    provider.listDocuments.mockImplementation(async () => {
+      const calls = provider.saveDocument.mock.calls;
+      const saved = calls[calls.length - 1]?.[0];
+      return saved ? [{ ...saved, pageCount: 1, isRelayDocument: true }] : [];
+    });
+
+    const result = await usePersistenceStore.getState().newWorkspaceDocument();
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(useDocumentRegistry.getState().activeDocumentId).toBe(result.docId);
+    expect(getActiveDocumentRecord()?.type).toBe('remote');
+    expect(shareBlock()).toBeNull();
   });
 
   it('leaves a fresh local document, and creates nothing, without a connection', async () => {
