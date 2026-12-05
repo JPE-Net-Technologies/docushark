@@ -152,6 +152,23 @@ function offlineBadge(status: OfflineStatus | undefined): OfflineBadge {
   }
 }
 
+/**
+ * The menu's label for a document's offline copy: what choosing it does, or,
+ * while the copy is being saved, how far it has got.
+ */
+export function offlineMenuLabel(
+  status: OfflineStatus | undefined,
+  progress: OfflineProgress | null | undefined,
+): string {
+  if (progress != null) {
+    return progress.total > 0 ? `Saving offline… ${progress.done}/${progress.total}` : 'Saving offline…';
+  }
+  if (status?.state === 'partial') {
+    return `Finish saving offline (${status.present}/${status.total} files)`;
+  }
+  return 'Make available offline';
+}
+
 export function formatDate(timestamp: number): string {
   const date = new Date(timestamp);
   const now = new Date();
@@ -590,6 +607,26 @@ function DocumentCardImpl({
         icon: <Download size={16} aria-hidden="true" />,
         disabled: isMovingToPersonal,
         onSelect: () => void moveToPersonal(),
+      }),
+    );
+  }
+  // The offline copy (JP-281) from the menu too, on every device, where it has
+  // a label: the meta row's icon explains itself only in a tooltip, which a
+  // touch screen never shows. While it's saving, the entry reports progress
+  // (a copy starts only from a state that offers it, and keeps that state
+  // until it's done).
+  if (offlineActionable && onMakeAvailableOffline) {
+    menuEntries.push(
+      menuAction({
+        id: 'offline',
+        label: offlineMenuLabel(offlineStatus, offlineProgress),
+        icon: isCaching ? (
+          <Loader2 className="document-card__spin" size={16} aria-hidden="true" />
+        ) : (
+          <CloudDownload size={16} aria-hidden="true" />
+        ),
+        disabled: isCaching,
+        onSelect: () => onMakeAvailableOffline(record.id),
       }),
     );
   }
