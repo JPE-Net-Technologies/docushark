@@ -8,6 +8,10 @@
  *
  * View-only decorations: never in the document, so never in its HTML, an export
  * or a copy. A page in a document nobody shares has no stamps, so nothing shows.
+ * Nothing shows either with the setting off (Appearance, `showAgentHighlights`),
+ * as on the canvas, which also follows its rule there: what the person visits is
+ * still marked seen, and only the drawing stops. Otherwise a block rewritten
+ * while the marks were off came back tagged "Agent" when they were turned on.
  */
 import { Extension } from '@tiptap/core';
 import type { Node as PmNode } from '@tiptap/pm/model';
@@ -18,6 +22,7 @@ import { ySyncPluginKey } from 'y-prosemirror';
 import type * as Y from 'yjs';
 import { AGENT_FADE_STEP_MS, fadeAlpha } from '../engine/agentHighlights';
 import { useAgentSeenStore } from '../store/agentSeenStore';
+import { useSettingsStore } from '../store/settingsStore';
 import { BLOCK_ID_TYPES } from '../utils/blockIds';
 
 /** The Y.Doc map the relay stamps (`relay/src/sync/agent_prose.rs`). */
@@ -115,7 +120,12 @@ export const AgentProseHighlights = Extension.create<AgentProseHighlightsOptions
   addProseMirrorPlugins() {
     const { ydoc, pageId, now } = this.options;
     if (!ydoc || !pageId) return [];
-    const work = (doc: PmNode) => highlights(doc, pageStamps(ydoc, pageId), now());
+    const work = (doc: PmNode): Highlights => {
+      const worked = highlights(doc, pageStamps(ydoc, pageId), now());
+      return useSettingsStore.getState().showAgentHighlights
+        ? worked
+        : { ...worked, decorations: DecorationSet.empty };
+    };
 
     return [
       new Plugin<Highlights>({
@@ -154,6 +164,10 @@ export const AgentProseHighlights = Extension.create<AgentProseHighlightsOptions
           const stamps = ydoc.getMap(AGENT_PROSE_MAP);
           const onStamp = () => queueMicrotask(refresh);
           stamps.observe(onStamp);
+          // The setting turned on or off: show or clear the highlights now.
+          const unsubscribeSetting = useSettingsStore.subscribe((next, prev) => {
+            if (next.showAgentHighlights !== prev.showAgentHighlights) queueMicrotask(refresh);
+          });
           keepFading(view);
 
           return {
@@ -174,6 +188,7 @@ export const AgentProseHighlights = Extension.create<AgentProseHighlightsOptions
               destroyed = true;
               clearTimeout(timer);
               stamps.unobserve(onStamp);
+              unsubscribeSetting();
             },
           };
         },

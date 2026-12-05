@@ -78,3 +78,29 @@ describe('the selection bar setting (DSK-225)', () => {
     expect(saved.showSelectionBar).toBe(false);
   });
 });
+
+describe('the agent-changes setting (DSK-14)', () => {
+  it('is on by default', () => {
+    expect(useSettingsStore.getInitialState().showAgentHighlights).toBe(true);
+  });
+
+  it('is remembered', () => {
+    const saved = useSettingsStore.persist.getOptions().partialize!({
+      ...useSettingsStore.getState(),
+      showAgentHighlights: false,
+    }) as { showAgentHighlights: boolean };
+    expect(saved.showAgentHighlights).toBe(false);
+  });
+
+  it('stays on for settings saved before it existed', async () => {
+    localStorage.setItem(
+      'docushark-settings',
+      JSON.stringify({ state: { gridOpacity: 40 }, version: 2 }),
+    );
+    await useSettingsStore.persist.rehydrate();
+    expect(useSettingsStore.getState().gridOpacity).toBe(40);
+    expect(useSettingsStore.getState().showAgentHighlights).toBe(true);
+    localStorage.removeItem('docushark-settings');
+    useSettingsStore.getState().resetSettings();
+  });
+});

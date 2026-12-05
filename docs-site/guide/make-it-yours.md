@@ -48,6 +48,7 @@ The layout applies to the whole app, not one document, and changes you make to o
 
 - **Interface size** scales menus and panels from 90% to 125%, without changing the canvas or your diagrams.
 - **Grid opacity** sets how visible the canvas grid is.
+- **Highlight agent changes** marks what an AI agent added or changed, on the canvas and in writing, until you've seen it ([Share and collaborate](./share#connect-an-ai-agent)). Turn it off to work without the marks.
 - **Interface font:** **System** (your computer's own, the default) or **Inter**. A document's own font is chosen in the ribbon ([Write](./write#document-font)).
 - **Density:** **Compact**, **Normal** or **Spacious**.
 - **Motion:** **System** follows your device's accessibility setting; **Reduced** and **Full** override it.

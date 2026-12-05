@@ -19,6 +19,7 @@
 import { useState, type FormEvent } from 'react';
 import {
   AppWindow,
+  Bot,
   ClipboardPaste,
   Contrast,
   Grid3x3,
@@ -188,6 +189,8 @@ export function AppearanceSettings() {
   const setGlass = useUIPreferencesStore((s) => s.setGlass);
   const gridOpacity = useSettingsStore((s) => s.gridOpacity);
   const setGridOpacity = useSettingsStore((s) => s.setGridOpacity);
+  const showAgentHighlights = useSettingsStore((s) => s.showAgentHighlights);
+  const setShowAgentHighlights = useSettingsStore((s) => s.setShowAgentHighlights);
 
   const uiScalePercent = Math.round(uiScale * 100);
   const baseSwatch = BASE_SWATCHES[activeBase];
@@ -431,6 +434,14 @@ export function AppearanceSettings() {
           max={100}
           step={5}
           hint="0 hides the grid entirely."
+        />
+
+        <ToggleTile
+          icon={Bot}
+          label="Highlight agent changes"
+          checked={showAgentHighlights}
+          onCheckedChange={setShowAgentHighlights}
+          hint="Marks what an AI agent added or changed, on the canvas and in writing, until you select it or click into it. Marks fade out over 10 minutes."
         />
 
         <SegmentedTile

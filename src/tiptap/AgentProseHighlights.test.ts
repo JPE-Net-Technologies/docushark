@@ -13,6 +13,7 @@ import * as Y from 'yjs';
 import { BlockId } from './BlockIdExtension';
 import { AgentProseHighlights, AGENT_PROSE_MAP, proseSeenKey } from './AgentProseHighlights';
 import { useAgentSeenStore } from '../store/agentSeenStore';
+import { useSettingsStore } from '../store/settingsStore';
 import { AGENT_FADE_STEP_MS, AGENT_HIGHLIGHT_MS } from '../engine/agentHighlights';
 
 const T0 = 1_800_000_000_000;
@@ -71,6 +72,7 @@ afterEach(() => {
   editor?.destroy();
   editor = undefined;
   vi.useRealTimers();
+  useSettingsStore.getState().setShowAgentHighlights(true);
 });
 
 describe('blocks an agent wrote', () => {
@@ -209,5 +211,68 @@ describe('the document', () => {
     make({ 'blk-c': T0 });
     editor!.commands.insertContentAt(inside('blk-a'), 'More ');
     expect(tinted()).toEqual(['blk-c']);
+  });
+});
+
+describe('the agent-changes setting', () => {
+  it('off, nothing is tinted', () => {
+    useSettingsStore.getState().setShowAgentHighlights(false);
+    make({ 'blk-b': T0 });
+    expect(tinted()).toEqual([]);
+    expect(tags()).toEqual([]);
+  });
+
+  it('turned off and on, clears and shows them at once, with no edit here', async () => {
+    make({ 'blk-b': T0 });
+    expect(tinted()).toEqual(['blk-b']);
+
+    useSettingsStore.getState().setShowAgentHighlights(false);
+    await flush();
+    expect(tinted()).toEqual([]);
+
+    useSettingsStore.getState().setShowAgentHighlights(true);
+    await flush();
+    expect(tinted()).toEqual(['blk-b']);
+  });
+
+  it('off, a cursor in the block still marks it seen, as selecting a shape does', async () => {
+    useSettingsStore.getState().setShowAgentHighlights(false);
+    make({ 'blk-b': T0 });
+    focused = true;
+    editor!.commands.setTextSelection(inside('blk-b'));
+    await flush();
+    expect(useAgentSeenStore.getState().seen[proseSeenKey('blk-b')]).toBe(T0);
+  });
+
+  it("off, a block the person rewrites isn't tagged Agent once the marks are back on", async () => {
+    useSettingsStore.getState().setShowAgentHighlights(false);
+    make({ 'blk-b': T0 });
+    focused = true;
+    editor!.commands.setTextSelection(inside('blk-b'));
+    editor!.commands.insertContent('My own words ');
+    await flush();
+
+    useSettingsStore.getState().setShowAgentHighlights(true);
+    await flush();
+    expect(tinted()).toEqual([]);
+    expect(tags()).toEqual([]);
+  });
+
+  it('stops listening to the setting when the editor goes', () => {
+    const unsubscribed = vi.fn();
+    const subscribe = useSettingsStore.subscribe;
+    const spy = vi.spyOn(useSettingsStore, 'subscribe').mockImplementation((listener) => {
+      const unsubscribe = subscribe(listener);
+      return () => {
+        unsubscribed();
+        unsubscribe();
+      };
+    });
+    make({ 'blk-b': T0 });
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    editor!.destroy();
+    editor = undefined;
+    expect(unsubscribed).toHaveBeenCalledTimes(1);
   });
 });
