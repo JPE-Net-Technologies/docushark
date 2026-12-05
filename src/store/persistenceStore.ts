@@ -1669,6 +1669,13 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           // mirroring DocumentBrowser's proven promote path. [JP-174]
           useDocumentRegistry.getState().removeDocument(newId);
           await relayDocStore.fetchDocumentList();
+          // Dropping the local entry cleared the active document, and the list
+          // doesn't set it, so nothing could tell this one was open: Share
+          // said "Open a document to share it." and Version history left
+          // Tools (DSK-308). Name it again while it's still the one open.
+          if (get().currentDocumentId === newId) {
+            useDocumentRegistry.getState().setActiveDocument(newId);
+          }
           await ensureCollabSessionForDoc(newId);
 
           return { ok: true, docId: newId };
