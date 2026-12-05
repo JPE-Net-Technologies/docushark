@@ -72,14 +72,14 @@ import { importAsNewDocument } from '../../services/mirrorPageService';
 import { MirrorResourcePicker } from '../integrations/MirrorResourcePicker';
 import { ProviderIcon } from '../integrations/ProviderIcon';
 import { opener } from '../../platform/opener';
-import { blobStorage } from '../../storage/BlobStorage';
-import type { StorageStats } from '../../storage/BlobTypes';
+import { useDeviceStorageStore } from '../../store/deviceStorageStore';
 import {
   formatStorageSize,
   formatStoragePair,
   storagePercent,
 } from '../../utils/byteSize';
 import { CapacityRing, type CapacitySegment } from './CapacityRing';
+import { resolveShares, type StorageShares } from './storageShares';
 import { openCloudSignIn } from '../cloud/cloudSignInStore';
 import { DOCUMENTS_COMPACT_QUERY, SHORT_HEIGHT_QUERY, useMediaQuery } from '../layout/useMediaQuery';
 import { useElementWidth } from '../layout/useElementWidth';
@@ -287,46 +287,56 @@ export function DocumentsHome({
 
   const signedIn = isConnectedToHost || relaySessionUsable;
 
-  // Local IndexedDB storage usage for the sidebar foot. navigator.storage
-  // .estimate() returns 0 quota on WebKitGTK/Linux desktop — degrade to
-  // "used only" rather than showing a misleading 0%/full bar.
-  const [storage, setStorage] = useState<StorageStats | null>(null);
+  // What this device keeps, for the sidebar foot: the same measure as the
+  // Storage page's (DSK-310), so the two agree. It includes localStorage, where
+  // personal documents live, and states no allowance where the browser gives
+  // none (WebKitGTK), so the foot shows "used" only rather than a made-up bar.
+  // Keyed on `mainView`: images deleted on the Storage page show here on return.
+  const device = useDeviceStorageStore((s) => s.device);
   useEffect(() => {
-    let cancelled = false;
-    blobStorage
-      .getStorageStats()
-      .then((s) => {
-        if (!cancelled) setStorage(s);
-      })
-      .catch(() => {
-        /* best-effort; foot just hides the bar */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    const { measure, measureLater } = useDeviceStorageStore.getState();
+    void measure();
+    // And once more a while later: Firefox lowers its estimate late after a
+    // delete, such as emptying the Trash in the view just left.
+    measureLater();
+  }, [mainView]);
 
   // Cloud (relay) storage for the signed-in workspace — counts only, via the
   // same authed REST provider as document CRUD (`GET /api/v1/usage`). Distinct
   // from the local on-device cache above; surfaced as its own labelled meter.
   const [relayUsage, setRelayUsage] = useState<RelayUsage | null>(null);
+  // The last read failed (offline, say): the Storage page says so rather than
+  // calculating for ever (DSK-310).
+  const [relayUsageFailed, setRelayUsageFailed] = useState(false);
   // Keyed on `mainView` too (JP-443): returning from the storage view — where
   // a document may have been moved to personal or deleted to free space —
   // re-polls, so the meter (and the at-cap callout) reflects the freed bytes.
   useEffect(() => {
     if (!signedIn) {
       setRelayUsage(null);
+      setRelayUsageFailed(false);
       return;
     }
     let cancelled = false;
     const provider = getDocProvider();
+    // Signed in with nothing to ask (no provider yet): say so, rather than
+    // calculating for ever.
+    if (!provider?.getUsage) {
+      setRelayUsage(null);
+      setRelayUsageFailed(true);
+      return;
+    }
     void provider
-      ?.getUsage?.()
+      .getUsage()
       .then((u) => {
-        if (!cancelled) setRelayUsage(u);
+        if (cancelled) return;
+        setRelayUsage(u);
+        setRelayUsageFailed(false);
       })
       .catch(() => {
-        if (!cancelled) setRelayUsage(null);
+        if (cancelled) return;
+        setRelayUsage(null);
+        setRelayUsageFailed(true);
       });
     return () => {
       cancelled = true;
@@ -685,23 +695,23 @@ export function DocumentsHome({
                   scope="Cloud workspace"
                   used={relayUsage ? relayUsage.storageBytes : null}
                   quota={relayUsage ? relayUsage.storageQuota : null}
-                  pending={relayUsage === null}
+                  pending={relayUsage === null && !relayUsageFailed}
                   over={atCloudCap}
                   shares={resolveShares(relayUsage)}
                 />
                 <StorageFootnote
                   label="This device"
-                  used={storage ? storage.used : null}
-                  quota={storage && storage.available > 0 ? storage.available : null}
-                  pending={storage === null}
+                  used={device ? device.total : null}
+                  quota={device ? device.allowance : null}
+                  pending={device === null}
                 />
               </>
             ) : (
               <StorageHeadline
                 scope="This device"
-                used={storage ? storage.used : null}
-                quota={storage && storage.available > 0 ? storage.available : null}
-                pending={storage === null}
+                used={device ? device.total : null}
+                quota={device ? device.allowance : null}
+                pending={device === null}
               />
             )}
           </button>
@@ -776,7 +786,9 @@ export function DocumentsHome({
               </div>
             </header>
             <div className="dh-content dh-content--storage">
-              <StorageSettings />
+              <StorageSettings
+                workspace={signedIn ? { usage: relayUsage, failed: relayUsageFailed } : null}
+              />
             </div>
           </>
         ) : mainView === 'shapes' ? (
@@ -1034,30 +1046,6 @@ function ColumnHeader({
  * misleading full/empty track (e.g. WebKitGTK reports 0 local quota, and an
  * unlimited cloud quota reports null).
  */
-/** The three metered shares of a cloud workspace, when the relay reports them. */
-export interface StorageShares {
-  docBytes: number;
-  blobBytes: number;
-  configBytes: number;
-}
-
-/**
- * The share breakdown for the meter, or `null` when it can't be shown honestly.
- *
- * Requires every share to be present AND to actually sum to the headline
- * number. A relay that predates one of them reports a subset, and rendering a
- * partial split would draw segments that visibly fall short of the total the
- * label states — worse than no breakdown at all. The single-fill bar is the
- * correct fallback, not a bug.
- */
-export function resolveShares(usage: RelayUsage | null): StorageShares | null {
-  if (!usage) return null;
-  const { docBytes, blobBytes, configBytes } = usage;
-  if (typeof docBytes !== 'number' || typeof blobBytes !== 'number') return null;
-  const config = typeof configBytes === 'number' ? configBytes : 0;
-  if (docBytes + blobBytes + config !== usage.storageBytes) return null;
-  return { docBytes, blobBytes, configBytes: config };
-}
 
 /**
  * The rail's primary storage readout: a `CapacityRing` beside the scope and the
