@@ -112,6 +112,25 @@
   margin: 0;
 }
 
+/* The keeping's answer: one line mounted throughout, so it's announced when it
+   changes; empty, it takes no room in the column. */
+.storage-overview__status {
+  margin: 0;
+}
+
+.storage-overview__not-kept > .storage-overview__status:empty {
+  margin-top: calc(-1 * var(--space-2, 8px));
+}
+
+.storage-overview__status:focus {
+  outline: none;
+}
+
+.storage-overview__status:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
 /* The tools for the images and icons kept here, folded away (DSK-310). */
 .storage-advanced {
   border-top: 1px solid var(--border-color);
@@ -192,22 +211,6 @@
 
 .storage-stat-warning .storage-stat-value {
   color: var(--warning);
-}
-
-/* Progress bar */
-.storage-progress {
-  height: 6px;
-  background: var(--bg-tertiary);
-  border-radius: 3px;
-  margin-bottom: 16px;
-  overflow: hidden;
-}
-
-.storage-progress-bar {
-  height: 100%;
-  background: var(--color-primary);
-  border-radius: 3px;
-  transition: width 0.3s ease;
 }
 
 /* Actions */
@@ -538,10 +541,6 @@
 
 :root[data-theme='dark'] .storage-stat-value {
   color: var(--text-primary);
-}
-
-:root[data-theme='dark'] .storage-progress {
-  background: var(--bg-tertiary);
 }
 
 :root[data-theme='dark'] .storage-btn {

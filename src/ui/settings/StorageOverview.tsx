@@ -1,12 +1,12 @@
 /**
  * The top of the Storage page (DSK-310): what the cloud workspace and this
  * device hold, what uses the space, and whether the browser keeps this
- * device's data. The tools for the images and icons kept here sit below it.
+ * device's data. The tools for the files and icons kept here sit below it.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RelayUsage } from '../../api/relayClient';
-import type { DeviceStorage } from '../../storage/deviceStorage';
+import { isFirefox, type DeviceStorage } from '../../storage/deviceStorage';
 import { isTauri } from '../../tauri/commands';
 import { resolveShares } from '../home/storageShares';
 import { formatStorageSize, storagePercent } from '../../utils/byteSize';
@@ -57,9 +57,7 @@ export function WorkspaceStorage({ workspace }: { workspace: WorkspaceUsage }) {
         Cloud workspace
       </h4>
       {usage === null ? (
-        <p className="storage-overview__muted">
-          {workspace.failed ? "Couldn't be read just now. It needs a connection to the workspace." : 'Calculating…'}
-        </p>
+        <p className="storage-overview__muted">{workspace.failed ? "Couldn't be read just now." : 'Calculating…'}</p>
       ) : (
         <>
           <p className="storage-overview__total">{usedOf(usage.storageBytes, usage.storageQuota)}</p>
@@ -84,12 +82,12 @@ export function WorkspaceStorage({ workspace }: { workspace: WorkspaceUsage }) {
 
 /**
  * This device: what DocuShark keeps here, by kind, and whether the browser
- * keeps it. `device` is null while it's being measured. The allowance and the
- * keeping are the browser's; the desktop app has neither to report.
+ * keeps it. `device` is null while it's being measured. The measure states no
+ * allowance in the desktop app, and the keeping is the browser's, so neither
+ * shows there.
  */
 export function DeviceStorageSection({ device }: { device: DeviceStorage | null }) {
-  const inBrowser = !isTauri();
-  const allowance = inBrowser ? (device?.allowance ?? null) : null;
+  const allowance = device?.allowance ?? null;
   const percent = device ? storagePercent(device.total, allowance) : null;
   return (
     <section className="storage-overview__section" aria-labelledby="storage-overview-device">
@@ -105,12 +103,16 @@ export function DeviceStorageSection({ device }: { device: DeviceStorage | null 
               only says something once it's half used. */}
           {percent !== null && percent >= 50 && <Meter percent={percent} />}
           <dl className="storage-overview__parts">
-            <Part label="Personal documents, Trash and settings" bytes={device.localBytes} />
-            {/* As the Images tab counts them: the built-in icons come with the app
-                and take no space here. */}
             <Part
-              label={`Images (${device.imageCount})`}
-              hint="Including icons you uploaded"
+              label="Documents, Trash and settings"
+              hint="Personal documents, and copies of workspace documents opened here"
+              bytes={device.localBytes}
+            />
+            {/* As the Images tab below counts them: every stored file. The
+                built-in icons come with the app and take no space here. */}
+            <Part
+              label={`Files (${device.imageCount})`}
+              hint="Images, attachments and icons you uploaded"
               bytes={device.imageBytes}
             />
             <Part label="Offline copies, sync data and app files" bytes={device.otherBytes} />
@@ -123,7 +125,7 @@ export function DeviceStorageSection({ device }: { device: DeviceStorage | null 
           )}
         </>
       )}
-      {inBrowser && <KeptOnThisDevice />}
+      {!isTauri() && <KeptOnThisDevice />}
     </section>
   );
 }
@@ -131,16 +133,27 @@ export function DeviceStorageSection({ device }: { device: DeviceStorage | null 
 type Kept = 'unknown' | 'kept' | 'not-kept';
 
 /**
+ * How long "Asking…" holds before the button is offered again. Firefox asks
+ * the person, and a prompt dismissed unanswered may never settle.
+ */
+export const ASK_SETTLE_MS = 15_000;
+
+/**
  * Whether the browser keeps DocuShark's data on this device, with a way to ask
  * again (DSK-310). The app asks once at start-up, but the answer wasn't shown
  * anywhere, and a browser that hasn't agreed may clear the data under storage
  * pressure, or, in Safari, after a while without use.
+ *
+ * One status line is mounted throughout, so a screen reader hears its answer
+ * change; when the button goes, focus moves to it.
  */
 export function KeptOnThisDevice() {
   const storage = typeof navigator !== 'undefined' ? navigator.storage : undefined;
   const [kept, setKept] = useState<Kept>('unknown');
   const [asking, setAsking] = useState(false);
   const [refused, setRefused] = useState(false);
+  const status = useRef<HTMLParagraphElement>(null);
+  const focusStatus = useRef(false);
 
   useEffect(() => {
     if (typeof storage?.persisted !== 'function') return;
@@ -158,46 +171,57 @@ export function KeptOnThisDevice() {
     };
   }, [storage]);
 
+  useEffect(() => {
+    if (kept === 'kept' && focusStatus.current) {
+      focusStatus.current = false;
+      status.current?.focus();
+    }
+  }, [kept]);
+
   const ask = useCallback(async () => {
     if (typeof storage?.persist !== 'function') return;
     setAsking(true);
+    const settle = setTimeout(() => setAsking(false), ASK_SETTLE_MS);
     try {
       const granted = await storage.persist();
+      // The button goes when the browser agrees: put focus on the answer.
+      focusStatus.current = granted;
       setKept(granted ? 'kept' : 'not-kept');
       setRefused(!granted);
     } catch {
       setRefused(true);
     } finally {
+      clearTimeout(settle);
       setAsking(false);
     }
   }, [storage]);
 
   if (kept === 'unknown') return null;
-  if (kept === 'kept') {
-    return (
-      <p className="storage-overview__kept" role="status">
-        Kept on this device: the browser won't clear it to make room.
-      </p>
-    );
-  }
+  const answer =
+    kept === 'kept'
+      ? "Kept on this device: the browser won't clear it to make room."
+      : !refused
+        ? ''
+        : isFirefox()
+          ? 'Firefox keeps it only with your permission: allow “Store data in persistent storage” for this site, in the permissions beside the address bar.'
+          : 'The browser said no for now. Installing DocuShark as an app, or using it more often, usually changes that.';
   return (
-    <div className="storage-overview__not-kept">
-      <p>
-        The browser may clear what DocuShark keeps on this device when space runs low, or after a while
-        without use. Workspace documents stay in the cloud; personal documents, and edits not yet synced,
-        would be lost.
-      </p>
-      {typeof storage?.persist === 'function' && (
+    <div className={kept === 'kept' ? 'storage-overview__kept' : 'storage-overview__not-kept'}>
+      {kept === 'not-kept' && (
+        <p>
+          The browser may clear what DocuShark keeps on this device when space runs low, or after a while
+          without use. Workspace documents stay in the cloud; personal documents, and edits not yet synced,
+          would be lost.
+        </p>
+      )}
+      {kept === 'not-kept' && typeof storage?.persist === 'function' && (
         <button className="storage-btn" onClick={() => void ask()} disabled={asking}>
           {asking ? 'Asking…' : 'Ask the browser to keep it'}
         </button>
       )}
-      {refused && (
-        <p className="storage-overview__muted" role="status">
-          The browser said no for now. Installing DocuShark as an app, or using it more often, usually
-          changes that.
-        </p>
-      )}
+      <p ref={status} tabIndex={-1} role="status" className="storage-overview__status">
+        {answer}
+      </p>
     </div>
   );
 }

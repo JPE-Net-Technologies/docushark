@@ -4,13 +4,21 @@
  * device's data.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { RelayUsage } from '../../api/relayClient';
 import type { DeviceStorage } from '../../storage/deviceStorage';
 import { formatStorageSize } from '../../utils/byteSize';
-import { DeviceStorageSection, KeptOnThisDevice, WorkspaceStorage, usedOf } from './StorageOverview';
+import {
+  ASK_SETTLE_MS,
+  DeviceStorageSection,
+  KeptOnThisDevice,
+  WorkspaceStorage,
+  usedOf,
+} from './StorageOverview';
 
 const MB = 1024 * 1024;
+const FIREFOX = 'Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0';
+const CHROME = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36';
 
 function usage(overrides: Partial<RelayUsage> = {}): RelayUsage {
   return {
@@ -44,14 +52,18 @@ function part(section: HTMLElement, label: string | RegExp): string {
   return term.parentElement!.querySelector('dd')!.textContent!;
 }
 
-/** `navigator.storage` as the test says; `undefined` takes it away. */
-function storageApi(api: Partial<StorageManager> | undefined) {
-  vi.stubGlobal('navigator', { ...globalThis.navigator, storage: api });
+/** `navigator.storage` and the user agent as the test says; `undefined` takes the API away. */
+function storageApi(api: Partial<StorageManager> | undefined, userAgent = CHROME) {
+  vi.stubGlobal('navigator', { ...globalThis.navigator, userAgent, storage: api });
 }
+
+/** Let promise callbacks and React's re-render run. */
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   delete (window as unknown as Record<string, unknown>)['__TAURI_INTERNALS__'];
 });
 
@@ -80,7 +92,7 @@ describe('the cloud workspace (DSK-310)', () => {
 
     rerender(<WorkspaceStorage workspace={{ usage: null, failed: true }} />);
     expect(screen.queryByText('Calculating…')).toBeNull();
-    expect(screen.getByText(/Couldn't be read just now/)).toBeTruthy();
+    expect(screen.getByText("Couldn't be read just now.")).toBeTruthy();
   });
 
   it('states only what is used when there is no allowance', () => {
@@ -96,28 +108,41 @@ describe('this device (DSK-310)', () => {
     const section = screen.getByRole('region', { name: 'This device' });
 
     expect(within(section).getByText(usedOf(30 * MB, null))).toBeTruthy();
-    expect(part(section, 'Personal documents, Trash and settings')).toBe(formatStorageSize(3 * MB));
-    expect(part(section, /^Images \(4\)/)).toBe(formatStorageSize(7 * MB));
+    expect(part(section, /^Documents, Trash and settings/)).toBe(formatStorageSize(3 * MB));
+    expect(part(section, /^Files \(4\)/)).toBe(formatStorageSize(7 * MB));
     expect(part(section, 'Offline copies, sync data and app files')).toBe(formatStorageSize(20 * MB));
+  });
+
+  it('says what the first two parts hold beyond their names', () => {
+    storageApi(undefined);
+    render(<DeviceStorageSection device={device()} />);
+    expect(screen.getByText('Personal documents, and copies of workspace documents opened here')).toBeTruthy();
+    expect(screen.getByText('Images, attachments and icons you uploaded')).toBeTruthy();
   });
 
   it("names the browser's allowance as an allowance, not free disk space", () => {
     storageApi(undefined);
     render(<DeviceStorageSection device={device()} />);
     expect(
-      screen.getByText(/The browser lets DocuShark use up to .* here\. That is its allowance, not your free disk space\./),
+      screen.getByText(
+        `The browser lets DocuShark use up to ${formatStorageSize(2048 * MB)} here. That is its allowance, not your free disk space.`,
+      ),
     ).toBeTruthy();
-    expect(screen.getByText(new RegExp(formatStorageSize(2048 * MB)))).toBeTruthy();
   });
 
   it('draws a bar only once the allowance is half used', () => {
     storageApi(undefined);
-    const { container, rerender } = render(<DeviceStorageSection device={device()} />);
-    expect(container.querySelector('.storage-overview__meter')).toBeNull();
-
-    rerender(<DeviceStorageSection device={device({ total: 1500 * MB })} />);
-    const fill = container.querySelector<HTMLElement>('.storage-overview__meter-fill');
-    expect(fill?.style.width).toBe('73%');
+    const bar = (total: number) => {
+      const { container, unmount } = render(<DeviceStorageSection device={device({ total, allowance: 1000 })} />);
+      const fill = container.querySelector<HTMLElement>('.storage-overview__meter-fill');
+      const width = fill?.style.width ?? null;
+      unmount();
+      return width;
+    };
+    expect(bar(10)).toBeNull();
+    expect(bar(494)).toBeNull(); // 49%
+    expect(bar(500)).toBe('50%');
+    expect(bar(732)).toBe('73%');
   });
 
   it('says it is calculating until it is measured', () => {
@@ -126,13 +151,14 @@ describe('this device (DSK-310)', () => {
     expect(screen.getByText('Calculating…')).toBeTruthy();
   });
 
-  it("states no allowance and no keeping in the desktop app, which has neither", async () => {
+  it("in the desktop app, asks nothing about keeping, which is the browser's", async () => {
     (window as unknown as Record<string, unknown>)['__TAURI_INTERNALS__'] = {};
     const persisted = vi.fn(async () => false);
     storageApi({ persisted });
-    render(<DeviceStorageSection device={device()} />);
+    // The measure states no allowance there (deviceStorage.test.ts).
+    render(<DeviceStorageSection device={device({ allowance: null })} />);
 
-    await Promise.resolve();
+    await settle();
     expect(screen.queryByText(/allowance/)).toBeNull();
     expect(screen.queryByText(/may clear/)).toBeNull();
     expect(persisted).not.toHaveBeenCalled();
@@ -148,24 +174,44 @@ describe('whether the browser keeps it (DSK-310)', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
-  it('explains what may be lost, and asks again on request', async () => {
+  it('explains what may be lost, asks again on request, and moves focus to the answer as the button goes', async () => {
     const persist = vi.fn(async () => true);
     storageApi({ persisted: async () => false, persist });
     render(<KeptOnThisDevice />);
 
     expect(await screen.findByText(/The browser may clear what DocuShark keeps on this device/)).toBeTruthy();
+    const status = screen.getByRole('status');
+    expect(status.textContent).toBe('');
     fireEvent.click(screen.getByRole('button', { name: 'Ask the browser to keep it' }));
-    expect(await screen.findByText(/Kept on this device/)).toBeTruthy();
+    await settle();
+
     expect(persist).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button')).toBeNull();
+    // The same live region, announced as it changes, now holding the answer.
+    expect(screen.getByRole('status')).toBe(status);
+    expect(status.textContent).toMatch(/Kept on this device/);
+    expect(document.activeElement).toBe(status);
   });
 
-  it('says when the browser said no, and offers to ask again', async () => {
+  it('says when the browser said no, in the status region, and offers to ask again', async () => {
     storageApi({ persisted: async () => false, persist: async () => false });
     render(<KeptOnThisDevice />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Ask the browser to keep it' }));
-    expect(await screen.findByText(/The browser said no for now/)).toBeTruthy();
+    await settle();
+    expect(screen.getByRole('status').textContent).toMatch(/^The browser said no for now/);
     expect(screen.getByRole('button', { name: 'Ask the browser to keep it' })).toBeTruthy();
+  });
+
+  it("in Firefox, which asks the person, points to the site's permission rather than to installing the app", async () => {
+    storageApi({ persisted: async () => false, persist: async () => false }, FIREFOX);
+    render(<KeptOnThisDevice />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask the browser to keep it' }));
+    await settle();
+    const answer = screen.getByRole('status').textContent ?? '';
+    expect(answer).toMatch(/Store data in persistent storage/);
+    expect(answer).not.toMatch(/Installing DocuShark/);
   });
 
   it('treats a failed request as a no', async () => {
@@ -178,13 +224,28 @@ describe('whether the browser keeps it (DSK-310)', () => {
     render(<KeptOnThisDevice />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Ask the browser to keep it' }));
-    expect(await screen.findByText(/The browser said no for now/)).toBeTruthy();
+    await settle();
+    expect(screen.getByRole('status').textContent).toMatch(/^The browser said no for now/);
+  });
+
+  it('offers the button again if the browser never answers (a prompt dismissed unanswered)', async () => {
+    storageApi({ persisted: async () => false, persist: () => new Promise<boolean>(() => undefined) });
+    render(<KeptOnThisDevice />);
+    const button = await screen.findByRole('button', { name: 'Ask the browser to keep it' });
+
+    vi.useFakeTimers();
+    fireEvent.click(button);
+    expect(screen.getByRole('button', { name: 'Asking…' }).hasAttribute('disabled')).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ASK_SETTLE_MS);
+    });
+    expect(screen.getByRole('button', { name: 'Ask the browser to keep it' }).hasAttribute('disabled')).toBe(false);
   });
 
   it('says nothing where the browser cannot tell', async () => {
     storageApi(undefined);
     const { container } = render(<KeptOnThisDevice />);
-    await Promise.resolve();
+    await settle();
     expect(container.textContent).toBe('');
   });
 
@@ -195,8 +256,7 @@ describe('whether the browser keeps it (DSK-310)', () => {
       },
     });
     const { container } = render(<KeptOnThisDevice />);
-    await Promise.resolve();
-    await Promise.resolve();
+    await settle();
     expect(container.textContent).toBe('');
   });
 });

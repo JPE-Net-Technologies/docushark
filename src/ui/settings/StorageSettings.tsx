@@ -19,10 +19,10 @@ import { blobStorage } from '../../storage/BlobStorage';
 import { getTrashItems } from '../../storage/TrashStorage';
 import { BlobGarbageCollector } from '../../storage/BlobGarbageCollector';
 import type { BlobMetadata, GCStats } from '../../storage/BlobTypes';
-import { measureDeviceStorage, type DeviceStorage } from '../../storage/deviceStorage';
+import { useDeviceStorageStore } from '../../store/deviceStorageStore';
 import { useIconLibraryStore, initializeIconLibrary } from '../../store/iconLibraryStore';
 import type { IconMetadata } from '../../storage/IconTypes';
-import { formatFileSize } from '../../utils/byteSize';
+import { formatFileSize, formatStorageSize } from '../../utils/byteSize';
 import { usePersistenceStore, loadDocumentFromStorage } from '../../store/persistenceStore';
 import { deriveBlobReferences } from '../../storage/AssetBundler';
 import { useDocumentRegistry } from '../../store/documentRegistry';
@@ -35,6 +35,9 @@ import { DeviceStorageSection, WorkspaceStorage, type WorkspaceUsage } from './S
 import './StorageSettings.css';
 
 type TabId = 'images' | 'icons';
+
+/** When to measure the device again after a delete (DSK-310): Firefox's estimate lags it. */
+export const REMEASURE_AFTER_DELETE_MS = 15_000;
 
 /** A blob's owning documents + the sync state derived from them (JP-212). */
 interface BlobOwnership {
@@ -68,8 +71,20 @@ export interface StorageSettingsProps {
 export function StorageSettings({ workspace = null }: StorageSettingsProps = {}) {
   const [activeTab, setActiveTab] = useState<TabId>('images');
   const [blobs, setBlobs] = useState<BlobMetadata[]>([]);
-  // What this device keeps (DSK-310), measured again whenever the images are.
-  const [device, setDevice] = useState<DeviceStorage | null>(null);
+  // What this device keeps (DSK-310), measured again whenever the files are:
+  // one measure, shared with the storage card, so the two can't disagree.
+  const device = useDeviceStorageStore((s) => s.device);
+  // Firefox lowers its estimate a while after a file is deleted (seen at up
+  // to 13 s): measure once more after that.
+  const remeasureTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const remeasureLater = useCallback(() => {
+    clearTimeout(remeasureTimer.current);
+    remeasureTimer.current = setTimeout(
+      () => void useDeviceStorageStore.getState().measure(),
+      REMEASURE_AFTER_DELETE_MS,
+    );
+  }, []);
+  useEffect(() => () => clearTimeout(remeasureTimer.current), []);
   const [orphanedBlobs, setOrphanedBlobs] = useState<BlobMetadata[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isCollecting, setIsCollecting] = useState(false);
@@ -97,7 +112,7 @@ export function StorageSettings({ workspace = null }: StorageSettingsProps = {})
   const loadBlobData = async () => {
     setIsLoading(true);
     // On its own, so a failure below can't leave the overview calculating.
-    void measureDeviceStorage().then(setDevice);
+    void useDeviceStorageStore.getState().measure();
     try {
       const gc = new BlobGarbageCollector(blobStorage);
       const [blobList, orphaned] = await Promise.all([
@@ -222,6 +237,7 @@ export function StorageSettings({ workspace = null }: StorageSettingsProps = {})
       });
 
       await loadBlobData();
+      remeasureLater();
       setTimeout(() => setGcResult(null), 5000);
     } catch (error) {
       console.error('Cleanup failed:', error);
@@ -284,6 +300,7 @@ export function StorageSettings({ workspace = null }: StorageSettingsProps = {})
     try {
       await blobStorage.deleteBlob(blobId);
       await loadBlobData();
+      remeasureLater();
     } catch (error) {
       console.error('Failed to delete blob:', error);
       useNotificationStore.getState().error(`“${name}” was not deleted.`);
@@ -303,6 +320,7 @@ export function StorageSettings({ workspace = null }: StorageSettingsProps = {})
       await deleteIcon(iconId);
       // An icon's image is listed under Images too, and goes with it.
       await Promise.all([loadIconData2(), loadBlobData()]);
+      remeasureLater();
     } catch (error) {
       console.error('Failed to delete icon:', error);
       useNotificationStore.getState().error(`The icon “${name}” was not deleted.`);
@@ -390,7 +408,7 @@ export function StorageSettings({ workspace = null }: StorageSettingsProps = {})
           <div className="storage-stats">
             <div className="storage-stat-item">
               <span className="storage-stat-label">Images:</span>
-              <span className="storage-stat-value">{formatFileSize(imagesBytes)}</span>
+              <span className="storage-stat-value">{formatStorageSize(imagesBytes)}</span>
             </div>
             {orphanedBlobs.length > 0 && (
               <div className="storage-stat-item storage-stat-warning">

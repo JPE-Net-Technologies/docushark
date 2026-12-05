@@ -72,7 +72,7 @@ import { importAsNewDocument } from '../../services/mirrorPageService';
 import { MirrorResourcePicker } from '../integrations/MirrorResourcePicker';
 import { ProviderIcon } from '../integrations/ProviderIcon';
 import { opener } from '../../platform/opener';
-import { measureDeviceStorage, type DeviceStorage } from '../../storage/deviceStorage';
+import { useDeviceStorageStore } from '../../store/deviceStorageStore';
 import {
   formatStorageSize,
   formatStoragePair,
@@ -292,15 +292,9 @@ export function DocumentsHome({
   // personal documents live, and states no allowance where the browser gives
   // none (WebKitGTK), so the foot shows "used" only rather than a made-up bar.
   // Keyed on `mainView`: images deleted on the Storage page show here on return.
-  const [device, setDevice] = useState<DeviceStorage | null>(null);
+  const device = useDeviceStorageStore((s) => s.device);
   useEffect(() => {
-    let cancelled = false;
-    void measureDeviceStorage().then((d) => {
-      if (!cancelled) setDevice(d);
-    });
-    return () => {
-      cancelled = true;
-    };
+    void useDeviceStorageStore.getState().measure();
   }, [mainView]);
 
   // Cloud (relay) storage for the signed-in workspace — counts only, via the
@@ -321,8 +315,15 @@ export function DocumentsHome({
     }
     let cancelled = false;
     const provider = getDocProvider();
+    // Signed in with nothing to ask (no provider yet): say so, rather than
+    // calculating for ever.
+    if (!provider?.getUsage) {
+      setRelayUsage(null);
+      setRelayUsageFailed(true);
+      return;
+    }
     void provider
-      ?.getUsage?.()
+      .getUsage()
       .then((u) => {
         if (cancelled) return;
         setRelayUsage(u);

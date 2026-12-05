@@ -4,7 +4,7 @@
  * delete buttons (DSK-206).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { BlobMetadata } from '../../storage/BlobTypes';
 import type { IconMetadata } from '../../storage/IconTypes';
 
@@ -45,7 +45,8 @@ vi.mock('../../store/iconLibraryStore', () => ({
 }));
 vi.mock('../confirm/confirmStore', () => ({ confirmDialog: vi.fn(async () => true) }));
 
-import { StorageSettings } from './StorageSettings';
+import { REMEASURE_AFTER_DELETE_MS, StorageSettings } from './StorageSettings';
+import { useDeviceStorageStore } from '../../store/deviceStorageStore';
 import { confirmDialog } from '../confirm/confirmStore';
 import { useNotificationStore } from '../../store/notificationStore';
 import { formatFileSize } from '../../utils/byteSize';
@@ -81,6 +82,7 @@ beforeEach(() => {
   confirmMock.mockReset();
   confirmMock.mockImplementation(async () => true);
   useNotificationStore.getState().dismissAll();
+  useDeviceStorageStore.setState({ device: null });
   native = spyNative();
 });
 
@@ -221,8 +223,8 @@ describe('StorageSettings (DSK-206)', () => {
 });
 
 describe('the Storage page overview (DSK-310)', () => {
-  /** The overview's image count for this device, as the Images tab counts them. */
-  const deviceImages = (label: string) =>
+  /** The overview's file count for this device, as the Images tab counts them. */
+  const deviceFiles = (label: string) =>
     within(screen.getByRole('region', { name: 'This device' })).findByText(
       (_, el) => el?.tagName === 'DT' && (el.textContent ?? '').startsWith(label),
     );
@@ -234,7 +236,7 @@ describe('the Storage page overview (DSK-310)', () => {
     h.state.blobs = [blob('b1', 'photo.png', 2048)];
     render(<StorageSettings workspace={workspace} />);
     expect(screen.getByRole('region', { name: 'Cloud workspace' })).toBeTruthy();
-    expect(await deviceImages('Images (1)')).toBeTruthy();
+    expect(await deviceFiles('Files (1)')).toBeTruthy();
   });
 
   it('has no workspace section when signed out', () => {
@@ -257,9 +259,24 @@ describe('the Storage page overview (DSK-310)', () => {
       h.state.blobs = [];
     });
     render(<StorageSettings />);
-    expect(await deviceImages('Images (1)')).toBeTruthy();
+    expect(await deviceFiles('Files (1)')).toBeTruthy();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Delete photo.png' }));
-    expect(await deviceImages('Images (0)')).toBeTruthy();
+    expect(await deviceFiles('Files (0)')).toBeTruthy();
+  });
+
+  it('measures once more a while after a delete, once Firefox has caught up', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    h.state.blobs = [blob('b1', 'photo.png', 2048)];
+    render(<StorageSettings />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete photo.png' }));
+    await waitFor(() => expect(h.deleteBlob).toHaveBeenCalledWith('b1'));
+    const measure = vi.spyOn(useDeviceStorageStore.getState(), 'measure');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REMEASURE_AFTER_DELETE_MS);
+    });
+    expect(measure).toHaveBeenCalled();
+    vi.useRealTimers();
   });
 });
