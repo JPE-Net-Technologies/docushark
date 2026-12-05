@@ -663,8 +663,8 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       const refusal = await performDelete(docId);
       if (refusal) {
         reportRefusal(record.name, refusal);
-        // Already deleted by someone else: the list catches up.
-        if (refusal === 'gone') void fetchDocumentList();
+        // Deleted, or not found, elsewhere: the list catches up.
+        if (refusal === 'gone' || refusal === 'not-found') refreshAfterRefusal(fetchDocumentList);
         return;
       }
       if (record.type === 'local') {
@@ -721,7 +721,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
           console.error('Failed to permanently delete relay document:', error);
           const refusal = refusalOf(error);
           reportRefusal(record.name, refusal);
-          if (refusal === 'gone') void fetchDocumentList();
+          if (refusal === 'gone' || refusal === 'not-found') refreshAfterRefusal(fetchDocumentList);
           return;
         }
         await purgeLocalDocRoom(docId);
@@ -1147,26 +1147,42 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     // performDelete, not handleDelete — this dialog already confirmed the
     // whole batch (no per-doc re-confirm) and one summary toast beats N.
     const failed: string[] = [];
-    let anyGone = false;
+    const causes = new Set<DeleteRefusal>();
+    let gone = 0;
+    let refresh = false;
     for (const id of toDelete) {
       const refusal = await performDelete(id);
       if (!refusal) continue;
+      if (refusal === 'gone' || refusal === 'not-found') refresh = true;
+      // Deleted elsewhere already: not a failure, and nothing to keep selected.
+      if (refusal === 'gone') {
+        gone++;
+        continue;
+      }
       failed.push(id);
-      if (refusal === 'gone') anyGone = true;
+      causes.add(refusal);
     }
-    const deleted = n - failed.length;
+    const deleted = n - failed.length - gone;
     if (deleted > 0) {
       useNotificationStore
         .getState()
         .success(`${deleted} document${deleted === 1 ? '' : 's'} moved to Trash`);
     }
-    if (failed.length > 0) {
-      const one = failed.length === 1;
+    if (gone > 0) {
       useNotificationStore
         .getState()
-        .error(`${failed.length} document${one ? ' wasn’t' : 's weren’t'} deleted; ${one ? 'it’s' : 'they’re'} still selected.`);
+        .info(`${gone} document${gone === 1 ? ' had' : 's had'} already been deleted from the workspace.`);
     }
-    if (anyGone) void fetchDocumentList();
+    if (failed.length > 0) {
+      const one = failed.length === 1;
+      const cause = causes.size === 1 ? selectionFailureCause([...causes][0]!, one) : null;
+      useNotificationStore
+        .getState()
+        .error(
+          `${failed.length} document${one ? ' wasn’t' : 's weren’t'} deleted${cause ? `: ${cause}` : ''}. ${one ? 'It’s' : 'They’re'} still selected.`,
+        );
+    }
+    if (refresh) refreshAfterRefusal(fetchDocumentList);
     // What wasn't deleted stays selected, to try again or look at.
     if (failed.length > 0) setSelectedIds(new Set(failed));
     else clearSelection();
@@ -1438,7 +1454,9 @@ function managesWorkspace(userRole?: string): boolean {
  * network (`offline`), or a session with nothing yet to reach the workspace
  * with (`not-connected`). From the relay: the document's already gone (404),
  * not this person's to delete (403), or the session lapsed (401); anything
- * else is `failed`. A local document the Trash had no room to keep is
+ * else is `failed`. Only a 410 says a document was deleted: the relay answers
+ * 404 for one it can't find just now, such as a cold index after a restart
+ * (`not-found`), and a client must not take that as deleted (DSK-269). A local document the Trash had no room to keep is
  * `no-room`.
  */
 export type DeleteRefusal =
@@ -1446,6 +1464,7 @@ export type DeleteRefusal =
   | 'offline'
   | 'not-connected'
   | 'gone'
+  | 'not-found'
   | 'forbidden'
   | 'session'
   | 'failed'
@@ -1459,14 +1478,19 @@ export type DeleteRefusal =
 export function workspaceDeleteBlocked(): DeleteRefusal | null {
   if (!relaySessionUsable()) return 'signed-out';
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return 'offline';
-  if (!getDocProvider()) return 'not-connected';
+  // No provider: still being stood up, or dropped when the session ended (its
+  // token is kept until it expires), which is signed out.
+  if (!getDocProvider()) {
+    return useRelayDocumentStore.getState().authenticated ? 'not-connected' : 'signed-out';
+  }
   return null;
 }
 
 /** What a failed relay delete stands for. */
 function refusalOf(error: unknown): DeleteRefusal {
   if (error instanceof RelayError) {
-    if (error.status === 404) return 'gone';
+    if (error.status === 410) return 'gone';
+    if (error.status === 404) return 'not-found';
     if (error.status === 403) return 'forbidden';
     if (error.status === 401) return 'session';
   }
@@ -1484,10 +1508,12 @@ export function refusalMessage(name: string, refusal: DeleteRefusal): string {
       return `“${name}” is in the workspace, which isn’t connected yet. Try again in a moment.`;
     case 'gone':
       return `“${name}” was already deleted from the workspace.`;
+    case 'not-found':
+      return `“${name}” couldn’t be found in the workspace just now. Try again in a moment.`;
     case 'forbidden':
-      return `You don’t have permission to delete “${name}”.`;
+      return `The workspace refused to delete “${name}”: you may not have permission.`;
     case 'session':
-      return `“${name}” wasn’t deleted: your session has expired. Sign in again to delete it.`;
+      return `“${name}” wasn’t deleted: your session needed renewing. Try again.`;
     case 'no-room':
       return `“${name}” wasn’t deleted: there’s no room on this device to keep it in the Trash.`;
     case 'failed':
@@ -1504,6 +1530,30 @@ function reportRefusal(name: string, refusal: DeleteRefusal): void {
     else if (refusal === 'signed-out' || refusal === 'offline' || refusal === 'not-connected') notify.warning(message);
     else notify.error(message);
   });
+}
+
+/** Bring the list up to date after a refusal that says it may be stale; a failure here is the list's own to report. */
+function refreshAfterRefusal(fetchDocumentList: () => Promise<void>): void {
+  void fetchDocumentList().catch(() => undefined);
+}
+
+/** Why the documents of a selection weren't deleted, when they share one cause. */
+function selectionFailureCause(refusal: DeleteRefusal, one: boolean): string | null {
+  const them = one ? 'it' : 'them';
+  switch (refusal) {
+    case 'forbidden':
+      return 'the workspace refused, and you may not have permission';
+    case 'session':
+      return 'your session needed renewing; try again';
+    case 'no-room':
+      return `there’s no room on this device to keep ${them} in the Trash`;
+    case 'not-found':
+      return `${one ? 'it' : 'they'} couldn’t be found in the workspace just now; try again in a moment`;
+    case 'failed':
+      return 'check your connection and try again';
+    default:
+      return null;
+  }
 }
 
 /** Why a selection of workspace documents can't be deleted from here now. */

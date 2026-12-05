@@ -95,6 +95,27 @@ describe('DocumentCard — actions', () => {
     expect(onDelete).toHaveBeenCalledWith('l1');
   });
 
+  it("a live workspace document's permanent delete skips the card's confirm too", () => {
+    const onPermanentDelete = vi.fn();
+    const remote = {
+      ...record,
+      type: 'remote' as const,
+      relayId: 'relay-a:9876',
+      workspaceId: 'ws-1',
+      ownerId: 'u1',
+      ownerName: 'User',
+      permission: 'owner' as const,
+      syncState: 'synced' as const,
+      lastSyncedAt: 0,
+    };
+    render(<DocumentCard record={remote} onPermanentDelete={onPermanentDelete} />);
+
+    openOverflow();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete permanently…' }));
+    expect(confirmMock).not.toHaveBeenCalled();
+    expect(onPermanentDelete).toHaveBeenCalledWith('l1');
+  });
+
   it("a workspace document's permanent delete skips the card's confirm: the model checks, then asks", () => {
     const onPermanentDelete = vi.fn();
     const cached = {

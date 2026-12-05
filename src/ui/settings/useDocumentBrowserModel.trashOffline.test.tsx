@@ -198,6 +198,19 @@ describe('a workspace document that cannot be deleted from here now', () => {
     ]);
   });
 
+  it('after the session ended (its provider dropped, its token kept until it expires): says to sign in', async () => {
+    signIn();
+    useRelayDocumentStore.setState({ authenticated: false });
+    useRelayDocumentStore.getState().setProvider(null);
+    seedRemote('r1', 'Plan');
+    const { result } = renderHook(() => useDocumentBrowserModel());
+
+    await askingNothing(() => result.current.handleDelete('r1'));
+
+    expect(trash).not.toHaveBeenCalled();
+    expect(messages('warning')).toEqual(['“Plan” is in the workspace: sign in to delete it.']);
+  });
+
   it('with a session but nothing yet to reach the workspace with: says so', async () => {
     signIn();
     useRelayDocumentStore.getState().setProvider(null);
@@ -262,9 +275,11 @@ describe('a workspace document deleted over a REST session', () => {
 describe('a delete the relay refuses says why, and keeps the local writing cache', () => {
   const refusals: Array<[string, unknown, string, string]> = [
     ['a failure of the network or the relay', new Error('Network error'), 'error', '“Plan” wasn’t deleted. Check your connection and try again.'],
-    ['a document already deleted (404)', new RelayError(404, '/docs/r1', 'not found'), 'info', '“Plan” was already deleted from the workspace.'],
-    ['no permission (403)', new RelayError(403, '/docs/r1', 'forbidden'), 'error', 'You don’t have permission to delete “Plan”.'],
-    ['a lapsed session (401)', new RelayError(401, '/docs/r1', 'unauthorized'), 'error', '“Plan” wasn’t deleted: your session has expired. Sign in again to delete it.'],
+    ['a document already deleted (410)', new RelayError(410, '/docs/r1', 'gone'), 'info', '“Plan” was already deleted from the workspace.'],
+    // A 404 is the relay not finding it just now (a cold index after a restart): never "deleted" (DSK-269).
+    ['a document not found just now (404)', new RelayError(404, '/docs/r1', 'not found'), 'error', '“Plan” couldn’t be found in the workspace just now. Try again in a moment.'],
+    ['a refusal (403), which may be permission', new RelayError(403, '/docs/r1', 'forbidden'), 'error', 'The workspace refused to delete “Plan”: you may not have permission.'],
+    ['a session to renew (401)', new RelayError(401, '/docs/r1', 'unauthorized'), 'error', '“Plan” wasn’t deleted: your session needed renewing. Try again.'],
   ];
 
   for (const [what, error, severity, message] of refusals) {
@@ -284,15 +299,40 @@ describe('a delete the relay refuses says why, and keeps the local writing cache
     });
   }
 
-  it('one already deleted brings the list up to date', async () => {
+  for (const status of [410, 404]) {
+    it(`a ${status} brings the list up to date, and a list that fails then is the list's to report`, async () => {
+      signIn();
+      seedRemote('r1', 'Plan');
+      trash.mockRejectedValueOnce(new RelayError(status, '/docs/r1', 'refused'));
+      // A plain function, not vi.fn: vitest handles the promises its mocks
+      // return, which would hide a rejection left unhandled here.
+      let listed = 0;
+      useRelayDocumentStore.setState({
+        fetchDocumentList: () => {
+          listed++;
+          return Promise.reject(new Error('list failed'));
+        },
+      });
+      const { result } = renderHook(() => useDocumentBrowserModel());
+
+      await answering(true, () => result.current.handleDelete('r1'));
+      await settle();
+
+      expect(listed).toBe(1);
+    });
+  }
+
+  it('a permanent delete already made elsewhere brings the list up to date too', async () => {
     signIn();
     seedRemote('r1', 'Plan');
-    trash.mockRejectedValueOnce(new RelayError(404, '/docs/r1', 'not found'));
+    hardDelete.mockRejectedValueOnce(new RelayError(410, '/docs/r1', 'gone'));
     const { result } = renderHook(() => useDocumentBrowserModel());
 
-    await answering(true, () => result.current.handleDelete('r1'));
+    await answering(true, () => result.current.handlePermanentDelete('r1'));
+    await settle();
 
     expect(refreshList).toHaveBeenCalled();
+    expect(messages('info')).toEqual(['“Plan” was already deleted from the workspace.']);
   });
 
   it('a permanent delete asks after the checks, and a refused one keeps the cache and the collection', async () => {
@@ -424,9 +464,53 @@ describe('deleting a selection', () => {
 
     expect(asked?.title).toBe('Delete 2 documents?');
     expect(messages('success')).toEqual(['1 document moved to Trash']);
-    expect(messages('error')).toEqual(['1 document wasn’t deleted; it’s still selected.']);
+    expect(messages('error')).toEqual(['1 document wasn’t deleted: check your connection and try again. It’s still selected.']);
     expect(h.purge).toHaveBeenCalledTimes(1);
     expect([...result.current.selectedIds]).toEqual(['r2']);
+  });
+
+  it('signed in: names the cause the failures share, and none when they differ', async () => {
+    signIn();
+    seedRemote('r1', 'Plan');
+    seedRemote('r2', 'Spec');
+    seedRemote('r3', 'Notes');
+    trash.mockImplementation(async (id: string) => {
+      if (id === 'r1' || id === 'r2') throw new RelayError(403, `/docs/${id}`, 'forbidden');
+    });
+    const { result } = renderHook(() => useDocumentBrowserModel());
+    select(result, 'r1', 'r2', 'r3');
+
+    await answering(true, () => result.current.handleBulkDelete());
+    expect(messages('error')).toEqual([
+      '2 documents weren’t deleted: the workspace refused, and you may not have permission. They’re still selected.',
+    ]);
+
+    useNotificationStore.getState().dismissAll();
+    trash.mockImplementation(async (id: string) => {
+      if (id === 'r1') throw new RelayError(403, '/docs/r1', 'forbidden');
+      if (id === 'r2') throw new Error('Network error');
+    });
+    await answering(true, () => result.current.handleBulkDelete());
+    expect(messages('error')).toEqual(['2 documents weren’t deleted. They’re still selected.']);
+  });
+
+  it('signed in: one deleted elsewhere already is reported apart, not as a failure, and not kept selected', async () => {
+    signIn();
+    seedRemote('r1', 'Plan');
+    seedRemote('r2', 'Spec');
+    trash.mockImplementation(async (id: string) => {
+      if (id === 'r2') throw new RelayError(410, '/docs/r2', 'gone');
+    });
+    const { result } = renderHook(() => useDocumentBrowserModel());
+    select(result, 'r1', 'r2');
+
+    await answering(true, () => result.current.handleBulkDelete());
+
+    expect(messages('success')).toEqual(['1 document moved to Trash']);
+    expect(messages('info')).toEqual(['1 document had already been deleted from the workspace.']);
+    expect(messages('error')).toEqual([]);
+    expect([...result.current.selectedIds]).toEqual([]);
+    expect(refreshList).toHaveBeenCalled();
   });
 
   it('signed in, all deleted: the selection is cleared', async () => {
