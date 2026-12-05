@@ -52,7 +52,7 @@ function storageApi(api: Partial<StorageManager> | undefined) {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+  delete (window as unknown as Record<string, unknown>)['__TAURI_INTERNALS__'];
 });
 
 describe('the cloud workspace (DSK-310)', () => {
@@ -127,7 +127,7 @@ describe('this device (DSK-310)', () => {
   });
 
   it("states no allowance and no keeping in the desktop app, which has neither", async () => {
-    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    (window as unknown as Record<string, unknown>)['__TAURI_INTERNALS__'] = {};
     const persisted = vi.fn(async () => false);
     storageApi({ persisted });
     render(<DeviceStorageSection device={device()} />);
