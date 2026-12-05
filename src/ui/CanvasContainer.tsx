@@ -241,6 +241,18 @@ function CanvasContainerView({
   }, [gridOpacity]);
 
   /**
+   * Whether to mark what an agent changed (DSK-14), from settings.
+   */
+  const showAgentHighlights = useSettingsStore((state) => state.showAgentHighlights);
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+
+    engine.renderer.setOptions({ showAgentHighlights });
+    engine.requestRender();
+  }, [showAgentHighlights]);
+
+  /**
    * Subscribe to theme changes and update renderer colors.
    */
   useEffect(() => {

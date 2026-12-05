@@ -72,6 +72,11 @@ export interface SettingsState {
   layerClickFocusShape: boolean;
   /** Grid opacity (0-100, percentage) */
   gridOpacity: number;
+  /**
+   * Mark what an agent added or changed, on the canvas and in writing, until
+   * it's seen or fades (DSK-14). On by default.
+   */
+  showAgentHighlights: boolean;
   /** Animation duration for camera transitions in ms (0 = instant) */
   animationDuration: number;
   /**
@@ -117,6 +122,8 @@ export interface SettingsActions {
   setLayerClickFocusShape: (focus: boolean) => void;
   /** Set grid opacity */
   setGridOpacity: (opacity: number) => void;
+  /** Turn the marks on what an agent changed on or off (DSK-14). */
+  setShowAgentHighlights: (show: boolean) => void;
   /** Set animation duration for camera transitions */
   setAnimationDuration: (duration: number) => void;
   /** Set how long a touch waits for a second finger (clamped to 0–400 ms). */
@@ -168,6 +175,7 @@ const initialState: SettingsState = {
   showSelectionBar: true,
   layerClickFocusShape: false,
   gridOpacity: 100,
+  showAgentHighlights: true,
   animationDuration: 300,
   twoFingerWaitMs: DEFAULT_TWO_FINGER_WAIT_MS,
 };
@@ -258,6 +266,10 @@ export const useSettingsStore = create<SettingsState & SettingsActions>()(
         set({ gridOpacity: Math.max(0, Math.min(100, opacity)) });
       },
 
+      setShowAgentHighlights: (show: boolean) => {
+        set({ showAgentHighlights: show });
+      },
+
       setAnimationDuration: (duration: number) => {
         set({ animationDuration: Math.max(0, Math.min(2000, duration)) });
       },
@@ -287,6 +299,7 @@ export const useSettingsStore = create<SettingsState & SettingsActions>()(
         showSelectionBar: state.showSelectionBar,
         layerClickFocusShape: state.layerClickFocusShape,
         gridOpacity: state.gridOpacity,
+        showAgentHighlights: state.showAgentHighlights,
         animationDuration: state.animationDuration,
         twoFingerWaitMs: state.twoFingerWaitMs,
       }),
