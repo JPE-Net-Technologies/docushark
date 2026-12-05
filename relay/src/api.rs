@@ -1322,22 +1322,41 @@ fn reconstruct_recovery_point(
     doc_id: &DocId,
     point_id: &str,
 ) -> Result<(Value, crate::sync::DocHandle), axum::response::Response> {
+    let bytes = read_recovery_point_bytes(state, ws, doc_id, point_id)?;
+    reconstruct_from_recovery_bytes(state, ws, doc_id, &bytes)
+}
+
+/// A recovery point's bytes, by its validated id (JP-183).
+fn read_recovery_point_bytes(
+    state: &Arc<ServerState>,
+    ws: &WorkspaceId,
+    doc_id: &DocId,
+    point_id: &str,
+) -> Result<Vec<u8>, axum::response::Response> {
     if !is_valid_recovery_point_id(point_id) {
         return Err((StatusCode::BAD_REQUEST, ApiError::body("invalid recovery point id")).into_response());
     }
-    let bytes = state
+    state
         .doc_store()
         .read_recovery_point(ws, doc_id, point_id)
-        .ok_or_else(|| {
-            (StatusCode::NOT_FOUND, ApiError::body("recovery point not found")).into_response()
-        })?;
+        .ok_or_else(|| (StatusCode::NOT_FOUND, ApiError::body("recovery point not found")).into_response())
+}
+
+/// [`reconstruct_recovery_point`] from a recovery point's bytes, over the
+/// document's current body.
+fn reconstruct_from_recovery_bytes(
+    state: &Arc<ServerState>,
+    ws: &WorkspaceId,
+    doc_id: &DocId,
+    bytes: &[u8],
+) -> Result<(Value, crate::sync::DocHandle), axum::response::Response> {
     // Scaffold from the current body so non-CRDT metadata + page structure are
     // preserved; the recovery point only carries the CRDT shared types.
     let mut json = state.doc_store().get_document(ws, doc_id).map_err(|_| {
         (StatusCode::NOT_FOUND, ApiError::body("document not found")).into_response()
     })?;
     let page_id = json.get("activePageId").and_then(Value::as_str).map(str::to_string);
-    let handle = crate::sync::DocHandle::from_sidecar_bytes(&bytes, page_id).map_err(|e| {
+    let handle = crate::sync::DocHandle::from_sidecar_bytes(bytes, page_id).map_err(|e| {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
             ApiError::body(format!("recovery point is corrupt: {e}")),
@@ -1389,33 +1408,14 @@ async fn capture_recovery_handler(
     ) {
         return permission_error_response(&e);
     }
-    // Flush a resident doc's live state into the sidecar before copying it —
-    // otherwise the point captures the last persisted tick, not "now". The
-    // flush itself may capture (the periodic gate fires inside snapshot_doc),
-    // so `captured` is measured as "did a new point appear", not which
-    // mechanism wrote it.
-    let before = state
-        .doc_store()
-        .newest_recovery_point(&ws, &doc_id)
-        .map(|p| p.id);
-    // A closed document is opened from its stored body for this, which can
-    // hold writes made while it was closed that its sidecar doesn't (DSK-311),
-    // and closed again after.
-    let Some((_, was_resident)) = state.flush_for_version(&ws, &doc_id) else {
-        return (StatusCode::NOT_FOUND, ApiError::body("document not found")).into_response();
-    };
+    // A resident doc's live state is flushed into the sidecar before it's
+    // copied, or the point would hold the last persisted tick, not "now".
     // DSK-270: an on-demand point replaces the previous one and isn't counted
     // in the ring, so opening Version history again and again can't push
     // older versions out.
-    state.capture_on_demand_point(&ws, &doc_id);
-    if !was_resident {
-        state.evict_restored_if_unused(&ws, &doc_id).await;
-    }
-    let captured = state
-        .doc_store()
-        .newest_recovery_point(&ws, &doc_id)
-        .map(|p| p.id)
-        != before;
+    let Some(captured) = state.capture_on_open(&ws, &doc_id).await else {
+        return (StatusCode::NOT_FOUND, ApiError::body("document not found")).into_response();
+    };
     (StatusCode::OK, Json(serde_json::json!({ "captured": captured }))).into_response()
 }
 
@@ -1561,11 +1561,6 @@ async fn restore_recovery_handler(
             .into_response();
     };
 
-    // A version that can't be read changes nothing: checked before anything
-    // is flushed or kept.
-    if let Err(resp) = reconstruct_recovery_point(&state, &ws, &doc_id, &point_id) {
-        return resp;
-    }
     let max_doc_bytes = state.resolve_limits(limits).max_doc_bytes;
     let user = claims.sub.clone();
 
@@ -1596,6 +1591,22 @@ pub(crate) async fn restore_in_place(
     max_doc_bytes: Option<u64>,
     user: &str,
 ) -> axum::response::Response {
+    // DSK-311: the version stays in the history until the restore is done.
+    // The "before-restore" version below, or any other capture meanwhile,
+    // would otherwise push it out of a full ring: the restore would fail, and
+    // the files only that version refers to would be released while the
+    // restore puts them back.
+    let _restoring = state.doc_store().protect_point(ws, doc_id, point_id);
+    // A version that can't be read, or doesn't fit the document, changes
+    // nothing: checked before anything is flushed or kept.
+    let version = match read_recovery_point_bytes(state, ws, doc_id, point_id) {
+        Ok(bytes) => bytes,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = reconstruct_from_recovery_bytes(state, ws, doc_id, &version) {
+        return resp;
+    }
+
     // DSK-270: keep what the document holds now as its newest version first,
     // so the restore can itself be undone from Version history. An open
     // document's session is flushed; a closed one is opened from its stored
@@ -1604,13 +1615,14 @@ pub(crate) async fn restore_in_place(
     let Some((handle, was_resident)) = state.flush_for_version(ws, doc_id) else {
         return (StatusCode::NOT_FOUND, ApiError::body("document not found")).into_response();
     };
+    let kept = handle.state_vector();
     state.capture_version_point(ws, doc_id, "before-restore");
 
     // The restored body: today's, with the version's CRDT state flattened over
     // it (the DSK-16 contract, pinned by sync/restore_contract_tests.rs). Built
     // after the flush, so what a restore keeps as it is now (the name, the
     // tags) is today's, a rename made seconds ago included (DSK-311).
-    let mut restored = match reconstruct_recovery_point(state, ws, doc_id, point_id) {
+    let mut restored = match reconstruct_from_recovery_bytes(state, ws, doc_id, &version) {
         Ok((json, _version)) => json,
         Err(resp) => {
             if !was_resident {
@@ -1626,7 +1638,20 @@ pub(crate) async fn restore_in_place(
     if let Some(obj) = restored.as_object_mut() {
         obj.insert("modifiedAt".into(), json!(now));
     }
-    commit_restore_in_place(state, ws, doc_id, restored, max_doc_bytes, user, point_id, &handle, was_resident).await
+    let target = RestoreTarget { handle, was_resident, kept };
+    commit_restore_in_place(state, ws, doc_id, restored, max_doc_bytes, user, point_id, &target).await
+}
+
+/// The document a restore writes to (DSK-311).
+pub(crate) struct RestoreTarget {
+    /// Its handle: open, or opened for the restore.
+    pub(crate) handle: Arc<crate::sync::DocHandle>,
+    /// Whether it was open before the restore. One opened for it is closed
+    /// after, whatever the outcome.
+    pub(crate) was_resident: bool,
+    /// The state the restore's "before-restore" version holds: a client's edit
+    /// made since is kept in a version too, before the restore replaces it.
+    pub(crate) kept: yrs::StateVector,
 }
 
 /// The writing half of a restore (DSK-43): the document becomes the version,
@@ -1643,19 +1668,17 @@ pub(crate) async fn commit_restore_in_place(
     max_doc_bytes: Option<u64>,
     user: &str,
     point_id: &str,
-    handle: &Arc<crate::sync::DocHandle>,
-    was_resident: bool,
+    target: &RestoreTarget,
 ) -> axum::response::Response {
-    let response = commit_restore(state, ws, doc_id, restored, max_doc_bytes, user, point_id, handle).await;
+    let response = commit_restore(state, ws, doc_id, restored, max_doc_bytes, user, point_id, target).await;
     // A document nobody had open goes cold again, whatever the outcome.
-    if !was_resident {
+    if !target.was_resident {
         state.evict_restored_if_unused(ws, doc_id).await;
     }
     response
 }
 
-/// [`commit_restore_in_place`] on `handle`, the document's handle (open, or
-/// opened for the restore).
+/// [`commit_restore_in_place`] on the target's handle.
 #[allow(clippy::too_many_arguments)]
 async fn commit_restore(
     state: &Arc<ServerState>,
@@ -1665,8 +1688,9 @@ async fn commit_restore(
     max_doc_bytes: Option<u64>,
     user: &str,
     point_id: &str,
-    handle: &Arc<crate::sync::DocHandle>,
+    target: &RestoreTarget,
 ) -> axum::response::Response {
+    let handle = &target.handle;
     // The per-document size ceiling, measured as the save measures it, and
     // checked before anything changes: the edits below reach open editors at
     // once. The workspace quota deliberately isn't applied (JP-443): recovery
@@ -1689,6 +1713,11 @@ async fn commit_restore(
     // restore (its next save is refused as a version conflict).
     let gate = DocSaveGate { quota_bytes: None, blob_bytes: 0, max_doc_bytes };
     let refs = save_blob_refs(&restored);
+    let saved_from = state
+        .doc_store()
+        .get_metadata(ws, doc_id)
+        .and_then(|m| m.server_version)
+        .unwrap_or(0);
     let version = match state.doc_store().save_document_with_expected_version(ws, restored.clone(), None, Some(&gate)) {
         Ok(SaveOutcome::Updated { version }) => version,
         Ok(SaveOutcome::DocTooLarge { size, max }) => {
@@ -1705,9 +1734,17 @@ async fn commit_restore(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response(),
     };
 
+    // DSK-311: a client's edit that landed since the "before-restore" version
+    // (the save above is fsynced, so this window is the restore's longest) is
+    // kept in a version too, before the overlay replaces it.
+    state.keep_edits_since(ws, doc_id, handle, &target.kept, saved_from);
+
     // Peers get everything the overlay changed as one update.
     let since = handle.state_vector();
     handle.overlay_json(&restored);
+    // DSK-311: what the restore put in place is the guard's baseline for
+    // writing pages at its own snapshot below.
+    let restored_prose = handle.prose_count();
     // DSK-306: what the restore put back counts as older: emptying it soon
     // after is still reported.
     handle.note_live_shapes_older();
@@ -1732,10 +1769,12 @@ async fn commit_restore(
     // take it for stale, and the stored body re-flattened from the handle (it
     // may already hold a peer's edit made since the overlay). Marked dirty
     // again: anything else that snapshotted the document in this window took
-    // the flag, and this snapshot must still run (DSK-311). Without the
-    // empty-page guard: this is the restore, not a wipe (DSK-311).
+    // the flag, and this snapshot must still run (DSK-311). The empty-page
+    // guard measures writing pages against what the restore put in place, so
+    // the restore isn't reported as a wipe, while a client's wipe since still
+    // is (DSK-311).
     handle.mark_dirty();
-    state.snapshot_restored_doc(ws, doc_id, handle);
+    state.snapshot_restored_doc(ws, doc_id, handle, restored_prose);
 
     // The ack keeps the shape older editors read. `newDocId` is this
     // document's own id, and a published document reports its publication as
