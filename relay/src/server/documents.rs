@@ -1276,9 +1276,12 @@ impl DocumentStore {
             .and_then(|m| m.server_version)
             .unwrap_or(0);
         // Two captures inside the same millisecond at the same version would
-        // collide on the filename and silently overwrite — nudge forward.
+        // collide on the filename and silently overwrite — nudge forward. A
+        // name whose on-demand marker was left behind (a removal that failed)
+        // is taken too: the marker would make a new ordinary point on-demand,
+        // and the next opening of Version history would replace it (DSK-309).
         let mut dest = dir.join(format!("{ts}-v{version}.ydoc"));
-        while dest.exists() {
+        while dest.exists() || dest.with_extension(ON_DEMAND_MARKER).exists() {
             ts += 1;
             dest = dir.join(format!("{ts}-v{version}.ydoc"));
         }
@@ -4226,6 +4229,43 @@ mod tests {
         let regular = store.newest_regular_recovery_point(&ws, &doc_id).expect("an ordinary version");
         assert_ne!(regular.id, asked);
         assert_eq!(store.read_recovery_point(&ws, &doc_id, &regular.id).as_deref(), Some(&b"state-s"[..]));
+    }
+
+    /// DSK-309: an on-demand marker left behind (a removal that failed)
+    /// doesn't make a new ordinary version that lands on its name on-demand:
+    /// the name counts as taken.
+    #[test]
+    fn a_leftover_marker_doesnt_make_a_new_version_on_demand() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("leftover-doc".to_string()).unwrap();
+        store
+            .save_document(&ws, serde_json::json!({"id": "leftover-doc", "name": "L", "pages": {}}))
+            .unwrap();
+        store.persist_ydoc_binary(&ws, &doc_id, b"state-a").unwrap();
+        assert!(store.push_recovery_point(&ws, &doc_id));
+        // With the newest version ahead of the clock (here an hour), the next
+        // one is stamped one past it (R10), so its name is known.
+        let first = store.list_recovery_points(&ws, &doc_id)[0].clone();
+        let rdir = store.recovery_dir(&ws, &doc_id).unwrap();
+        let ahead = first.created_at + 3_600_000;
+        std::fs::rename(
+            rdir.join(format!("{}.ydoc", first.id)),
+            rdir.join(format!("{ahead}-v{}.ydoc", first.server_version)),
+        )
+        .unwrap();
+        let version = store.get_metadata(&ws, &doc_id).and_then(|m| m.server_version).unwrap_or(0);
+        std::fs::write(rdir.join(format!("{}-v{version}.{ON_DEMAND_MARKER}", ahead + 1)), b"").unwrap();
+
+        store.persist_ydoc_binary(&ws, &doc_id, b"state-b").unwrap();
+        assert!(store.push_recovery_point(&ws, &doc_id));
+        let newest = store.newest_regular_recovery_point(&ws, &doc_id).expect("an ordinary version");
+        assert_eq!(
+            store.read_recovery_point(&ws, &doc_id, &newest.id).as_deref(),
+            Some(&b"state-b"[..]),
+            "the new version is ordinary"
+        );
     }
 
     /// Records the version-ring events a store reports (DSK-271).
