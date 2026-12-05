@@ -2100,7 +2100,7 @@ impl ServerState {
     /// hydrated (a divergence sentinel — the body we'd flatten into is no longer
     /// the one we hydrated, so we skip rather than risk clobbering it).
     pub(crate) fn snapshot_doc(&self, ws: &WorkspaceId, doc_id: &DocId, handle: &Arc<DocHandle>) {
-        self.snapshot_doc_inner(ws, doc_id, handle, ProseBaseline::Sidecar);
+        self.snapshot_doc_inner(ws, doc_id, handle, ProseBaseline::Sidecar, false);
     }
 
     /// [`Self::snapshot_doc`] for the snapshot a restore makes of the state it
@@ -2119,15 +2119,30 @@ impl ServerState {
         handle: &Arc<DocHandle>,
         restored_prose: usize,
     ) {
-        self.snapshot_doc_inner(ws, doc_id, handle, ProseBaseline::Restored(restored_prose));
+        self.snapshot_doc_inner(ws, doc_id, handle, ProseBaseline::Restored(restored_prose), false);
     }
 
-    fn snapshot_doc_inner(&self, ws: &WorkspaceId, doc_id: &DocId, handle: &Arc<DocHandle>, prose_baseline: ProseBaseline) {
+    /// `leave_restores`: the interval sweeper's snapshot, which leaves a
+    /// document being restored to the restore (DSK-311), checked under the
+    /// document's snapshot lock. Checked only before it, a sweep that reached
+    /// the document just before a restore took it waited on the restore's
+    /// flush, then snapshotted inside the restore.
+    fn snapshot_doc_inner(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        handle: &Arc<DocHandle>,
+        prose_baseline: ProseBaseline,
+        leave_restores: bool,
+    ) {
         // One snapshot of a document at a time, from the dirty flag to the
         // last write (DSK-311): a restore's flush waits for a sweep already
         // under way, rather than finding the flag taken and its sidecar not
         // yet written.
         let _snapshotting = handle.snapshot_guard();
+        if leave_restores && self.restore_in_flight(ws, doc_id) {
+            return;
+        }
         if !handle.take_dirty() {
             return;
         }
@@ -2390,7 +2405,9 @@ impl ServerState {
             if self.restore_in_flight(&ws, &doc_id) {
                 continue;
             }
-            self.snapshot_doc(&ws, &doc_id, &handle);
+            // Checked again under the document's snapshot lock, which a
+            // restore that took the document meanwhile may hold.
+            self.snapshot_doc_inner(&ws, &doc_id, &handle, ProseBaseline::Sidecar, true);
         }
     }
 
@@ -6357,6 +6374,30 @@ mod tests {
         assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
         sweeper.join().unwrap();
         assert!(versions_with_shape(&state, &ws, &doc_id, "s-edit") > 0, "a version holds the edit");
+    }
+
+    /// 19. A sweep that reached a document just before a restore took it,
+    /// and then waited for the document's snapshot lock, leaves it to the
+    /// restore: whether a restore runs is checked again under the lock.
+    #[tokio::test]
+    async fn a_sweep_waiting_on_the_lock_leaves_the_document_to_a_restore() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "late-sweep-doc", &["s1"]).await;
+        handle.mark_dirty();
+        // A snapshot of the document under way: the restore's flush, say.
+        let under_way = handle.snapshot_guard();
+        let sweeper = {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || state.sweep_snapshots())
+        };
+        // The sweep passes its first check and waits on the lock; meanwhile
+        // the restore takes the document.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let slot = state.begin_restore(&ws, &doc_id).unwrap();
+        drop(under_way);
+        sweeper.join().unwrap();
+        assert!(handle.take_dirty(), "still dirty: the restore snapshots it");
+        drop(slot);
     }
 
     /// A document only ever saved as JSON has no sidecar for the guard to
