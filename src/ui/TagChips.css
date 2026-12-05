@@ -31,6 +31,19 @@
   filter: brightness(1.12);
 }
 
+/* A tag that filters the list is a button: on touch, one a fingertip can hit,
+   with room between neighbours so a tap lands on the tag that was meant. */
+@media (pointer: coarse) {
+  .tag-chips {
+    gap: 8px;
+  }
+  .tag-chips__chip--clickable {
+    padding: 7px 10px;
+    font-size: 11px;
+    border-radius: 14px;
+  }
+}
+
 .tag-chips__more {
   font-size: 10px;
   font-weight: 600;
