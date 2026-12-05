@@ -673,6 +673,11 @@ pub struct ServerState {
     /// of release builds. Phase 21.2.
     #[cfg(debug_assertions)]
     panic_tenant_trigger: Option<WorkspaceId>,
+    /// Tests only (DSK-311): called at named points inside a snapshot and a
+    /// restore ([`Self::at_window`]), so a test can land a client's edit in
+    /// the window a point names.
+    #[cfg(test)]
+    window_hook: std::sync::Mutex<Option<WindowHook>>,
     /// JP-232 cold-recovery once-gate. `blob_recovery_done` records the
     /// workspaces whose blob bookkeeping has been restored/rebuilt this process;
     /// `blob_recovery_locks` holds a per-workspace async mutex so concurrent
@@ -715,6 +720,10 @@ struct RecentRestore {
     /// the state vector can't see that.
     server_version: Option<u64>,
 }
+
+/// A test's hook at the named points of [`ServerState::at_window`] (DSK-311).
+#[cfg(test)]
+type WindowHook = Box<dyn FnMut(&str, &DocHandle) + Send>;
 
 /// What the empty-page guard measures writing pages against (DSK-311).
 #[derive(Clone, Copy)]
@@ -882,6 +891,8 @@ impl ServerState {
             enforce_private_docs,
             #[cfg(debug_assertions)]
             panic_tenant_trigger,
+            #[cfg(test)]
+            window_hook: std::sync::Mutex::new(None),
             blob_recovery_done: std::sync::Mutex::new(HashSet::new()),
             blob_recovery_locks: std::sync::Mutex::new(HashMap::new()),
             blob_upload_gate: Arc::new(tokio::sync::Semaphore::new(blob_upload_permits)),
@@ -1836,6 +1847,21 @@ impl ServerState {
         self.evict_restored_if_unused(ws, doc_id).await;
     }
 
+    /// A named point inside a snapshot or a restore, where a test can land a
+    /// client's edit (DSK-311). Does nothing outside tests.
+    #[cfg(test)]
+    pub(crate) fn at_window(&self, point: &str, handle: &DocHandle) {
+        let mut hook = self.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(hook) = hook.as_mut() {
+            hook(point, handle);
+        }
+    }
+
+    /// See the test build's [`Self::at_window`].
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub(crate) fn at_window(&self, _point: &str, _handle: &DocHandle) {}
+
     /// Wait until no restore of the document is running (DSK-311). A restore
     /// always ends, freeing its slot, whatever its outcome.
     async fn wait_for_restore(&self, ws: &WorkspaceId, doc_id: &DocId) {
@@ -1906,7 +1932,7 @@ impl ServerState {
         // A closed document is opened from its stored body for this, which can
         // hold writes made while it was closed that its sidecar doesn't
         // (DSK-311), and closed again after.
-        let (_, was_resident) = self.flush_for_version(ws, doc_id)?;
+        let (_, was_resident, _) = self.flush_for_version(ws, doc_id)?;
         self.capture_on_demand_point(ws, doc_id);
         if !was_resident {
             self.evict_captured_if_unused(ws, doc_id).await;
@@ -2251,6 +2277,9 @@ impl ServerState {
                     );
                 }
             }
+            // The stored body's write follows: an edit landing now is in
+            // neither the sidecar just written nor, maybe, the body.
+            self.at_window("after-sidecar-write", handle);
         }
 
         let Some(page) = handle.page_id() else { return };
@@ -2358,16 +2387,29 @@ impl ServerState {
     }
 
     /// Make a document's binary state current before a version is taken
-    /// (DSK-311), and return its handle and whether it was open. An open
-    /// document's session is flushed. A closed one is opened from its stored
-    /// body and flushed: writes made while it was closed (an agent writing to
-    /// it, a REST save) reach only the stored body, and a version copies the
-    /// sidecar, so without this a restore could replace them with no version
-    /// holding them. None when the document isn't there.
-    pub(crate) fn flush_for_version(&self, ws: &WorkspaceId, doc_id: &DocId) -> Option<(Arc<DocHandle>, bool)> {
+    /// (DSK-311), and return its handle, whether it was open, and its state
+    /// vector as the flush began. An open document's session is flushed. A
+    /// closed one is opened from its stored body and flushed: writes made
+    /// while it was closed (an agent writing to it, a REST save) reach only the
+    /// stored body, and a version copies the sidecar, so without this a
+    /// restore could replace them with no version holding them. None when the
+    /// document isn't there.
+    ///
+    /// The state vector is read before the sidecar is encoded, so a version
+    /// taken from that sidecar holds at least that state. A client's edit
+    /// landing later, during the fsynced write of the stored body that follows
+    /// the sidecar, moves the handle past it, which is how a restore knows to
+    /// keep that edit too ([`Self::keep_edits_since`]). Read after the flush,
+    /// the edit would count as kept, and no version would hold it.
+    pub(crate) fn flush_for_version(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+    ) -> Option<(Arc<DocHandle>, bool, yrs::StateVector)> {
         if let Some(handle) = self.sync_registry.get(ws, doc_id) {
+            let flushed = handle.state_vector();
             self.snapshot_doc(ws, doc_id, &handle);
-            return Some((handle, true));
+            return Some((handle, true, flushed));
         }
         let current = self.doc_store.get_document(ws, doc_id).ok()?;
         let sidecar = if self.binary_persistence {
@@ -2376,9 +2418,10 @@ impl ServerState {
             None
         };
         let handle = self.sync_registry.ensure(ws, doc_id, &current, sidecar.as_deref(), self.poison_guard);
+        let flushed = handle.state_vector();
         handle.mark_dirty();
         self.snapshot_doc(ws, doc_id, &handle);
-        Some((handle, false))
+        Some((handle, false, flushed))
     }
 
     /// JP-231: bound the doc volume to a working-set LRU cache. When the local
@@ -6206,6 +6249,72 @@ mod tests {
         let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
         assert!(stored["pages"]["p1"]["shapes"].get("s-peer").is_none(), "the stored body is untouched");
         assert!(versions_with_shape(&state, &ws, &doc_id, "s-peer") > 0, "a version holds the edit");
+    }
+
+    // DSK-311, third review: windows a test reaches through `at_window`.
+
+    /// 16. A client's edit landing while the restore's flush writes the
+    /// stored body, after the sidecar, is kept in a version: the restore
+    /// compares with the state as the flush began, which that sidecar holds.
+    #[tokio::test]
+    async fn an_edit_during_the_restores_flush_is_kept_in_a_version() {
+        for closed in [false, true] {
+            let state = test_server_state_with(TenancyConfig::default(), false).await;
+            let (ws, doc_id, handle) = resident_doc_with(&state, "flushing-doc", &["s-old"]).await;
+            handle.mark_dirty();
+            state.snapshot_doc(&ws, &doc_id, &handle);
+            assert!(state.doc_store().push_recovery_point(&ws, &doc_id));
+            let point = state.doc_store().newest_recovery_point(&ws, &doc_id).unwrap().id;
+            if closed {
+                state.evict_doc_if_unused(&ws, &doc_id).await;
+                write_while_closed(&state, &ws, &doc_id, "s-now");
+            } else {
+                handle.insert_shapes("p1", &[("s-now".to_string(), shape_json("s-now"))]).unwrap();
+            }
+            // The edit lands once, as the restore's flush has written its
+            // sidecar (a client joining the document opened for it, if closed).
+            let mut landed = false;
+            *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, h: &DocHandle| {
+                if at == "after-sidecar-write" && !landed {
+                    landed = true;
+                    h.insert_shapes("p1", &[("s-late".to_string(), shape_json("s-late"))]).unwrap();
+                }
+            }));
+
+            assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
+            let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+            assert!(stored["pages"]["p1"]["shapes"].get("s-late").is_none(), "closed {closed}: the restore replaced the edit");
+            assert!(versions_with_shape(&state, &ws, &doc_id, "s-late") > 0, "closed {closed}: and a version holds it");
+        }
+    }
+
+    /// 17. A client emptying two writing pages right after the restore's
+    /// overlay is reported: the guard's baseline is counted from the restored
+    /// body, which no client can change.
+    #[tokio::test]
+    async fn a_writing_page_wipe_right_after_a_restore_is_reported() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("pages-doc".to_string()).unwrap();
+        let then = prose_body("pages-doc", &[("pa", "Alpha"), ("pb", "Beta"), ("pc", "Gamma")]);
+        let now = prose_body("pages-doc", &[("pa", "Alpha 2"), ("pb", "Beta 2"), ("pc", "Gamma 2")]);
+        state.doc_store().save_document(&ws, now.clone()).unwrap();
+        let then_bin = crate::sync::DocRegistry::new().ensure(&ws, &doc_id, &then, None, false).encode_binary(1);
+        state.doc_store().persist_ydoc_binary(&ws, &doc_id, &then_bin).unwrap();
+        assert!(state.doc_store().push_recovery_point(&ws, &doc_id));
+        let point = state.doc_store().newest_recovery_point(&ws, &doc_id).unwrap().id;
+        let handle = state.sync_registry().ensure(&ws, &doc_id, &now, None, false);
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        *state.window_hook.lock().unwrap() = Some(Box::new(|at: &str, h: &DocHandle| {
+            if at == "after-overlay" {
+                let _ = h.clear_prose("pb");
+                let _ = h.clear_prose("pc");
+            }
+        }));
+
+        assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
+        assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
     }
 
     /// A document only ever saved as JSON has no sidecar for the guard to

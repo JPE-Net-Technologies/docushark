@@ -262,6 +262,15 @@ fn doc_prose_count(doc: &Doc) -> usize {
         .count()
 }
 
+/// Non-empty `prose:*` page count of a document body, hydrated as the relay
+/// hydrates one (DSK-311): the writing pages a restore puts in place. A
+/// restore's own snapshot measures against this, not the live handle after its
+/// overlay, which a client's wipe landing meanwhile would lower with it.
+pub fn prose_count_in_body(body: &Value) -> usize {
+    let (doc, _, _) = DocHandle::hydrate_doc(body, None, false);
+    doc_prose_count(&doc)
+}
+
 /// Non-empty `prose:*` page count of a binary `Y.Doc` sidecar (JP-189), or
 /// `None` if the blob can't be decoded. Used to read the *prior* persisted prose
 /// state — unlike shapes, prose has no JSON reference (the relay only flattens
@@ -3286,6 +3295,25 @@ mod tests {
         assert_eq!(super::doc_prose_count(&prose_doc(2, 1)), 2);
         assert_eq!(super::doc_prose_count(&prose_doc(0, 3)), 0);
         assert_eq!(super::doc_prose_count(&prose_doc(5, 0)), 5);
+    }
+
+    /// DSK-311: a body's writing pages that hold text, as hydrated, the
+    /// baseline of a restore's own snapshot.
+    #[test]
+    fn prose_count_in_body_counts_pages_with_text() {
+        let body = json!({
+            "id": "d", "name": "D", "pageOrder": ["p1"], "activePageId": "p1",
+            "pages": { "p1": { "id": "p1", "shapes": {}, "shapeOrder": [] } },
+            "richTextPages": {
+                "pages": {
+                    "pa": { "id": "pa", "name": "A", "order": 0, "content": "<p>Alpha</p>" },
+                    "pb": { "id": "pb", "name": "B", "order": 1, "content": "<p>Beta</p>" },
+                    "pc": { "id": "pc", "name": "C", "order": 2, "content": "" }
+                },
+                "pageOrder": ["pa", "pb", "pc"]
+            }
+        });
+        assert_eq!(super::prose_count_in_body(&body), 2);
     }
 
     #[test]

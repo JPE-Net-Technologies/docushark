@@ -1612,10 +1612,11 @@ pub(crate) async fn restore_in_place(
     // document's session is flushed; a closed one is opened from its stored
     // body, which can hold writes made while it was closed that its sidecar
     // doesn't (DSK-311).
-    let Some((handle, was_resident)) = state.flush_for_version(ws, doc_id) else {
+    // `kept` is the state as the flush began: what the "before-restore"
+    // version holds at least (see `flush_for_version`).
+    let Some((handle, was_resident, kept)) = state.flush_for_version(ws, doc_id) else {
         return (StatusCode::NOT_FOUND, ApiError::body("document not found")).into_response();
     };
-    let kept = handle.state_vector();
     state.capture_version_point(ws, doc_id, "before-restore");
 
     // The restored body: today's, with the version's CRDT state flattened over
@@ -1739,12 +1740,16 @@ async fn commit_restore(
     // kept in a version too, before the overlay replaces it.
     state.keep_edits_since(ws, doc_id, handle, &target.kept, saved_from);
 
+    // DSK-311: the writing pages the restore puts in place, counted from its
+    // body: the guard's baseline for writing pages at its own snapshot below.
+    // Counted on the live handle after the overlay, a client's wipe landing
+    // meanwhile would lower the baseline with it, and go unreported.
+    let restored_prose = crate::sync::prose_count_in_body(&restored);
+
     // Peers get everything the overlay changed as one update.
     let since = handle.state_vector();
     handle.overlay_json(&restored);
-    // DSK-311: what the restore put in place is the guard's baseline for
-    // writing pages at its own snapshot below.
-    let restored_prose = handle.prose_count();
+    state.at_window("after-overlay", handle);
     // DSK-306: what the restore put back counts as older: emptying it soon
     // after is still reported.
     handle.note_live_shapes_older();
