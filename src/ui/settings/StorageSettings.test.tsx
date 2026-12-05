@@ -4,7 +4,7 @@
  * delete buttons (DSK-206).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { BlobMetadata } from '../../storage/BlobTypes';
 import type { IconMetadata } from '../../storage/IconTypes';
 
@@ -217,5 +217,49 @@ describe('StorageSettings (DSK-206)', () => {
     });
     await waitFor(() => expect(messages('error')).toContain('The icon was not added: Invalid SVG'));
     expect(native.alert).not.toHaveBeenCalled();
+  });
+});
+
+describe('the Storage page overview (DSK-310)', () => {
+  /** The overview's image count for this device, as the Images tab counts them. */
+  const deviceImages = (label: string) =>
+    within(screen.getByRole('region', { name: 'This device' })).findByText(
+      (_, el) => el?.tagName === 'DT' && (el.textContent ?? '').startsWith(label),
+    );
+  const workspace = {
+    usage: { storageBytes: 10, storageQuota: 100, activeEditors: 0, editorLimit: null },
+  };
+
+  it('shows the cloud workspace when there is one, and this device always', async () => {
+    h.state.blobs = [blob('b1', 'photo.png', 2048)];
+    render(<StorageSettings workspace={workspace} />);
+    expect(screen.getByRole('region', { name: 'Cloud workspace' })).toBeTruthy();
+    expect(await deviceImages('Images (1)')).toBeTruthy();
+  });
+
+  it('has no workspace section when signed out', () => {
+    render(<StorageSettings />);
+    expect(screen.queryByRole('region', { name: 'Cloud workspace' })).toBeNull();
+    expect(screen.getByRole('region', { name: 'This device' })).toBeTruthy();
+  });
+
+  it('folds the image and icon tools away until asked for', () => {
+    const { container } = render(<StorageSettings />);
+    const details = container.querySelector<HTMLDetailsElement>('details.storage-advanced')!;
+    expect(details.open).toBe(false);
+    expect(within(details).getByText('Manage images and icons on this device').tagName).toBe('SUMMARY');
+    expect(within(details).getByRole('button', { name: /^Images/ })).toBeTruthy();
+  });
+
+  it('measures the device again after an image is deleted', async () => {
+    h.state.blobs = [blob('b1', 'photo.png', 2048)];
+    h.deleteBlob.mockImplementation(async () => {
+      h.state.blobs = [];
+    });
+    render(<StorageSettings />);
+    expect(await deviceImages('Images (1)')).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete photo.png' }));
+    expect(await deviceImages('Images (0)')).toBeTruthy();
   });
 });

@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { resolveShares } from './DocumentsHome';
+import { resolveShares } from './storageShares';
 import type { RelayUsage } from '../../api/relayClient';
 
 const base = { storageQuota: 1_000_000, activeEditors: 0, editorLimit: null };

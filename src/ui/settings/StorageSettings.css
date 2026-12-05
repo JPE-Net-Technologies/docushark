@@ -3,6 +3,137 @@
   padding: 4px 0;
 }
 
+/* Overview (DSK-310): the workspace and this device, side by side where
+   there's room and stacked on a phone, with no breakpoint to keep in step. */
+.storage-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: var(--space-3, 12px);
+  margin-bottom: var(--space-4, 16px);
+}
+
+.storage-overview__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+  padding: var(--space-3, 12px) var(--space-4, 16px);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md, 6px);
+}
+
+.storage-overview__title {
+  margin: 0;
+  font-size: var(--font-size-sm, 12px);
+  font-weight: var(--font-weight-semibold, 600);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.storage-overview__total {
+  margin: 0;
+  font-size: 18px;
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--text-primary);
+}
+
+.storage-overview__meter {
+  height: 6px;
+  background: var(--bg-tertiary);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.storage-overview__meter-fill {
+  height: 100%;
+  background: var(--color-primary);
+  border-radius: 3px;
+}
+
+.storage-overview__parts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5, 6px);
+  margin: 0;
+}
+
+.storage-overview__part {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+  font-size: 13px;
+}
+
+.storage-overview__part dt {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  color: var(--text-primary);
+}
+
+.storage-overview__part dd {
+  margin: 0;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.storage-overview__hint {
+  font-size: var(--font-size-sm, 12px);
+  color: var(--text-muted);
+}
+
+.storage-overview__muted,
+.storage-overview__kept {
+  margin: 0;
+  font-size: var(--font-size-sm, 12px);
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.storage-overview__not-kept {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2, 8px);
+  padding: var(--space-2, 8px) var(--space-3, 12px);
+  font-size: var(--font-size-sm, 12px);
+  line-height: 1.45;
+  color: var(--text-secondary);
+  border-left: 3px solid var(--warning);
+  background: var(--bg-primary);
+  border-radius: 0 var(--radius-md, 6px) var(--radius-md, 6px) 0;
+}
+
+.storage-overview__not-kept p {
+  margin: 0;
+}
+
+/* The tools for the images and icons kept here, folded away (DSK-310). */
+.storage-advanced {
+  border-top: 1px solid var(--border-color);
+  padding-top: var(--space-3, 12px);
+}
+
+.storage-advanced__summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  padding: var(--space-1, 4px) 0;
+}
+
+.storage-advanced__summary:hover {
+  color: var(--text-primary);
+}
+
+.storage-advanced[open] > .storage-advanced__summary {
+  margin-bottom: var(--space-3, 12px);
+}
+
 /* Tabs */
 .storage-tabs {
   display: flex;
