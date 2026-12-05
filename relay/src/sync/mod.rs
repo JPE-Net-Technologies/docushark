@@ -270,6 +270,23 @@ pub fn sidecar_from_body(body: &Value, server_version: u64) -> Vec<u8> {
     binary::encode_snapshot(server_version, &doc)
 }
 
+/// Whether a binary sidecar holds what the document's stored body does
+/// (DSK-307), or `None` when it doesn't read back as a document at all. It
+/// doesn't when it's behind the body, a JSON write it never saw (the version
+/// tag hydration checks, JP-468), or lacks a shape the body lists, as a
+/// poisoned sidecar the hydrate rejected does. A copy of such a sidecar is no
+/// version of the body, so the empty-page guard keeps the body as well.
+pub fn sidecar_holds_body(bytes: &[u8], body: &Value) -> Option<bool> {
+    let (bin_version, update) = binary::decode_header(bytes)?;
+    let doc = binary::doc_from_update(update).ok()?;
+    let body_version = body.get("serverVersion").and_then(Value::as_u64);
+    if body_version.is_some_and(|version| bin_version < version) {
+        return Some(false);
+    }
+    let ids = doc_shape_ids(&doc);
+    Some(hydration::shape_ids_in_json(body).iter().all(|id| ids.contains(id)))
+}
+
 /// Non-empty `prose:*` page count of a document body, hydrated as the relay
 /// hydrates one (DSK-311): the writing pages a restore puts in place. A
 /// restore's own snapshot measures against this, not the live handle after its
@@ -281,8 +298,8 @@ pub fn prose_count_in_body(body: &Value) -> usize {
 
 /// Non-empty `prose:*` page count of a binary `Y.Doc` sidecar (JP-189), or
 /// `None` if the blob can't be decoded. Used to read the *prior* persisted prose
-/// state — unlike shapes, prose has no JSON reference (the relay only flattens
-/// shapes), so the comparison baseline is the previous binary sidecar.
+/// state: the previous sidecar is the comparison baseline where there is one
+/// (a document only ever saved as JSON is measured from its body, DSK-307).
 pub fn prose_count_in_binary(bytes: &[u8]) -> Option<usize> {
     let (_version, update) = binary::decode_header(bytes)?;
     let doc = binary::doc_from_update(update).ok()?;

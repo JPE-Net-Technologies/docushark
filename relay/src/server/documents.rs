@@ -1265,10 +1265,10 @@ impl DocumentStore {
         self.push_point(ws, doc_id, false)
     }
 
-    /// Keep `bytes`, a sidecar built from the document's stored body, as a new
-    /// ordinary version (DSK-307): what the empty-page guard keeps of a
-    /// document only ever saved as JSON, which has no sidecar to copy.
-    /// Returns whether a point was written.
+    /// Keep `bytes`, a sidecar, as a new ordinary version (DSK-307): what the
+    /// empty-page guard keeps of a document about to be emptied, from the
+    /// sidecar it read or one built from the stored body. Nothing is written
+    /// for a document being deleted. Returns whether a point was written.
     pub fn push_recovery_point_bytes(&self, ws: &WorkspaceId, doc_id: &DocId, bytes: &[u8]) -> bool {
         self.push_point_from(ws, doc_id, false, Some(bytes))
     }
@@ -1291,6 +1291,13 @@ impl DocumentStore {
         let src = self.ydoc_path(ws, doc_id);
         if bytes.is_none() && !src.exists() {
             return false; // nothing persisted yet — nothing to back up
+        }
+        // A delete removes the body first and the versions after it, without
+        // the snapshot lock: a version written once the body is gone would
+        // make the folder again, with nothing left to remove it (DSK-307). A
+        // copy needs the sidecar, which goes next, so only bytes check.
+        if bytes.is_some() && !self.doc_path(ws, doc_id).exists() {
+            return false;
         }
         let Some(dir) = self.recovery_dir(ws, doc_id) else {
             return false;
@@ -4291,6 +4298,26 @@ mod tests {
         assert!(store.push_recovery_point_bytes(&ws, &doc_id, b"two"));
         assert!(store.push_recovery_point_bytes(&ws, &doc_id, b"three"));
         assert_eq!(store.list_recovery_points(&ws, &doc_id).len(), 2, "pruned with the ring");
+    }
+
+    /// DSK-307: no version from bytes for a document being deleted. A delete
+    /// removes the body first and the versions after, without the snapshot
+    /// lock; a version written between would make the folder again, with
+    /// nothing left to remove it.
+    #[test]
+    fn no_version_from_bytes_once_the_body_is_gone() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("going-doc".to_string()).unwrap();
+        store
+            .save_document(&ws, serde_json::json!({"id": "going-doc", "name": "G", "pages": {}}))
+            .unwrap();
+        // Mid-delete: the body is gone, the rest not yet.
+        std::fs::remove_file(store.doc_path(&ws, &doc_id)).unwrap();
+
+        assert!(!store.push_recovery_point_bytes(&ws, &doc_id, b"late"));
+        assert!(!store.recovery_dir(&ws, &doc_id).unwrap().exists(), "no folder made again");
     }
 
     /// DSK-311: a version a restore is reading stays in a full ring, and isn't
