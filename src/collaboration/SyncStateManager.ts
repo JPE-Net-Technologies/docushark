@@ -115,6 +115,12 @@ export class SyncStateManager {
   private persistedIds = new Set<string>();
   /** Storage writes run one at a time, each from the queue as it then is. */
   private persistChain: Promise<void> = Promise.resolve();
+  /**
+   * Leaves under way that keep the workspace session (DSK-308): their socket's
+   * "disconnected" isn't the workspace going offline. See
+   * `keepingWorkspaceSession`.
+   */
+  private sessionKeepingLeaves = 0;
 
   constructor(options: SyncStateManagerOptions = {}) {
     this.queue = getOfflineQueue();
@@ -462,9 +468,28 @@ export class SyncStateManager {
       }
     }
 
-    if (status === 'disconnected' && prevStatus === 'authenticated') {
+    if (status === 'disconnected' && prevStatus === 'authenticated' && this.sessionKeepingLeaves === 0) {
       // Connection lost - convert remote documents to cached
       this.handleDisconnection();
+    }
+  }
+
+  /**
+   * Run `leave`, which closes a shared document's socket while the workspace
+   * session carries on over REST (DSK-308). The socket reports
+   * "disconnected", which otherwise means the workspace went offline: every
+   * workspace document became an offline copy until a reload, and their
+   * Trash only removed the offline copy, while it said it moved them to the
+   * Trash. Leaving keeps the document list (JP-190), and it stays live.
+   * `leave` must be synchronous: only what it does before returning is
+   * covered.
+   */
+  keepingWorkspaceSession(leave: () => void): void {
+    this.sessionKeepingLeaves += 1;
+    try {
+      leave();
+    } finally {
+      this.sessionKeepingLeaves -= 1;
     }
   }
 

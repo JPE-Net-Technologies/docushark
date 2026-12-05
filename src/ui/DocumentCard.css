@@ -220,12 +220,14 @@
 }
 
 /* Actionable variant — the badge doubles as the "make available offline"
-   trigger when the doc isn't fully cached. Button reset + a subtle hover. */
+   trigger when the doc isn't fully cached. Button reset + a subtle hover. The
+   padding makes a 24px target around the 12px icon (WCAG 2.5.8), and the
+   margin gives the space back, so the row lays out as it did. */
 button.document-card__offline--action {
   border: none;
   background: transparent;
-  padding: 1px;
-  margin: 0;
+  padding: 6px;
+  margin: -5px;
   cursor: pointer;
   border-radius: 4px;
   transition: background 0.15s ease, color 0.15s ease;
@@ -706,6 +708,23 @@ button.document-card__offline--action:focus-visible {
   }
   .document-card__name-input {
     font-size: 16px;
+  }
+  /* The offline control is the meta row's one button: on touch, a tinted pill
+     a fingertip can hit (44px wide, 36px tall). Its margin keeps the row from
+     growing by the whole pill. The target isn't stretched any further: above
+     it is the document's name, and a tap there opens the document. */
+  button.document-card__offline--action {
+    min-width: 44px;
+    height: 36px;
+    padding: 0 12px;
+    margin: -4px 0;
+    justify-content: center;
+    border-radius: 18px;
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+  .document-card__offline svg {
+    width: 16px;
+    height: 16px;
   }
 }
 

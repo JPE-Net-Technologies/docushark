@@ -180,6 +180,21 @@ impl Harness {
             .status()
     }
 
+    /// Open Version history: the panel's capture, which saves the document's
+    /// state as an on-demand version. Returns whether it saved one.
+    async fn capture(&self, id: &str) -> bool {
+        let body: Value = reqwest::Client::new()
+            .post(format!("{}/api/docs/{}/recovery/capture", self.base, id))
+            .bearer_auth(self.token())
+            .send()
+            .await
+            .expect("capture")
+            .json()
+            .await
+            .expect("capture json");
+        body["captured"].as_bool().unwrap_or(false)
+    }
+
     /// Lay down `sidecar` as a version and return its id.
     async fn seed_version_of(&self, id: &str, sidecar: &[u8]) -> String {
         let (ws, doc) = Self::ids(id);
@@ -263,19 +278,107 @@ async fn a_restore_keeps_what_the_document_held_as_a_version() {
 
     // Edits after the version was taken: saved, not yet a version.
     let (ws, doc) = Harness::ids("doc-draft");
-    let latest = sidecar(Some("written after the panel opened"));
+    let latest = sidecar_of(&body_with("doc-draft", "latest-shape", "Now, serif"));
     h.store().await.persist_ydoc_binary(&ws, &doc, &latest).expect("persist latest");
 
     let (status, body) = h.restore("doc-draft", &point).await;
     assert_eq!(status, StatusCode::OK, "restore failed: {body}");
     assert_eq!(body["newDocId"], "doc-draft", "restored in place");
 
+    // Compared by what a version holds, not its bytes: a closed document is
+    // opened and flushed before the capture (DSK-311), which re-encodes it.
     let store = h.store().await;
-    let kept = store
-        .list_recovery_points(&ws, &doc)
-        .iter()
-        .any(|p| store.read_recovery_point(&ws, &doc, &p.id).as_deref() == Some(latest.as_slice()));
+    let kept = store.list_recovery_points(&ws, &doc).iter().any(|p| {
+        let bytes = store.read_recovery_point(&ws, &doc, &p.id).expect("a version");
+        let mut held = json!({
+            "id": "doc-draft", "name": "Draft", "pageOrder": ["p1"], "activePageId": "p1",
+            "pages": { "p1": { "id": "p1", "shapes": {}, "shapeOrder": [] } }
+        });
+        let handle = docushark_relay::sync::DocHandle::from_sidecar_bytes(&bytes, Some("p1".to_string()))
+            .expect("the version decodes");
+        handle.flatten_into(&mut held) && held["pages"]["p1"]["shapes"].get("latest-shape").is_some()
+    });
     assert!(kept, "the document's latest state is one of its versions");
+}
+
+/// DSK-311: opening Version history on a document nobody has open saves what
+/// it holds now, a write that reached only its stored body (an agent's, a REST
+/// save) included.
+#[tokio::test]
+async fn opening_version_history_keeps_a_write_made_while_closed() {
+    let h = Harness::start().await;
+    h.put_doc("doc-draft").await;
+    let then = body_with("doc-draft", "then-shape", "Then, serif");
+    h.seed_version_of("doc-draft", &sidecar_of(&then)).await;
+    let written = body_with("doc-draft", "written-while-closed", "Then, serif");
+    assert!(h.save("doc-draft", &written, None).await.is_success(), "written while closed");
+
+    assert!(h.capture("doc-draft").await, "the panel's capture saves the document's state");
+    let (ws, doc) = Harness::ids("doc-draft");
+    let store = h.store().await;
+    let newest = store.newest_recovery_point(&ws, &doc).expect("a version");
+    let bytes = store.read_recovery_point(&ws, &doc, &newest.id).expect("its bytes");
+    let mut held = h.doc("doc-draft").await;
+    let handle = docushark_relay::sync::DocHandle::from_sidecar_bytes(&bytes, Some("p1".to_string()))
+        .expect("the version decodes");
+    assert!(handle.flatten_into(&mut held), "the version flattens");
+    assert!(
+        held["pages"]["p1"]["shapes"].get("written-while-closed").is_some(),
+        "the version holds the write: {}",
+        held["pages"]["p1"]["shapes"]
+    );
+}
+
+/// DSK-311: a document only ever written as JSON (made by an agent, never
+/// opened) has no sidecar. Opening Version history on it opens it, writes its
+/// first sidecar and saves that as a version, rather than finding nothing to
+/// keep.
+#[tokio::test]
+async fn opening_version_history_on_a_document_never_opened_saves_it() {
+    let h = Harness::start().await;
+    h.put_doc("doc-draft").await;
+    let (ws, doc) = Harness::ids("doc-draft");
+    assert!(h.store().await.load_ydoc_binary(&ws, &doc).is_none(), "never opened: no sidecar");
+
+    assert!(h.capture("doc-draft").await, "a version of it is saved");
+    assert_eq!(h.store().await.list_recovery_points(&ws, &doc).len(), 1);
+}
+
+/// DSK-309: opening Version history saves the state as an on-demand version.
+/// A restore made straight after, with no edit between, finds that state
+/// already saved and so used to save nothing; the next opening replaced the
+/// on-demand version, and the state the restore replaced was gone. It must
+/// stay a version, so the restore can be undone.
+#[tokio::test]
+async fn a_restore_right_after_the_panel_opens_keeps_what_it_replaced() {
+    let h = Harness::start().await;
+    h.put_doc("doc-draft").await;
+    let point = h.seed_version("doc-draft").await;
+
+    let (ws, doc) = Harness::ids("doc-draft");
+    let today = sidecar_of(&body_with("doc-draft", "today-shape", "Now, serif"));
+    h.store().await.persist_ydoc_binary(&ws, &doc, &today).expect("persist today");
+
+    assert!(h.capture("doc-draft").await, "the panel's capture saves today");
+    let (status, body) = h.restore("doc-draft", &point).await;
+    assert_eq!(status, StatusCode::OK, "restore failed: {body}");
+    // The panel opens again, on the restored state.
+    h.capture("doc-draft").await;
+
+    // Compared by what a version holds: the capture opens and flushes the
+    // closed document first (DSK-311), which re-encodes it.
+    let store = h.store().await;
+    let kept = store.list_recovery_points(&ws, &doc).iter().any(|p| {
+        let bytes = store.read_recovery_point(&ws, &doc, &p.id).expect("a version");
+        let mut held = json!({
+            "id": "doc-draft", "name": "Draft", "pageOrder": ["p1"], "activePageId": "p1",
+            "pages": { "p1": { "id": "p1", "shapes": {}, "shapeOrder": [] } }
+        });
+        let handle = docushark_relay::sync::DocHandle::from_sidecar_bytes(&bytes, Some("p1".to_string()))
+            .expect("the version decodes");
+        handle.flatten_into(&mut held) && held["pages"]["p1"]["shapes"].get("today-shape").is_some()
+    });
+    assert!(kept, "the state the restore replaced is still a version");
 }
 
 /// A retry (a dropped connection, a double click) returns the first result

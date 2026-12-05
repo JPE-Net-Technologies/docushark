@@ -878,6 +878,15 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
 
       await fetchDocumentList();
 
+      // Dropping the local entry above cleared the active document when this
+      // is the one open, and the list doesn't set it, so nothing could tell it
+      // was open: Share said "Open a document to share it." for the document
+      // just moved so it could be shared (DSK-308). Read fresh: the transfer
+      // was awaited, and another document may have been opened meanwhile.
+      if (usePersistenceStore.getState().currentDocumentId === docId) {
+        useDocumentRegistry.getState().setActiveDocument(docId);
+      }
+
       // If the promoted doc is the one open in the editor and we have an
       // authenticated relay session, join it on the relay so edits sync
       // immediately (convert-in-place keeps the same id). This is what turns

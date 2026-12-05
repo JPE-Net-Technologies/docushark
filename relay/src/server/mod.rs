@@ -43,7 +43,7 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 use tower_http::cors::{Any, CorsLayer};
 
 use blobs::{BlobStore, SaveBlobError};
-use documents::{DocumentMetadata, DocumentStore, MirrorOp};
+use documents::{CaptureOutcome, DocumentMetadata, DocumentStore, MirrorOp};
 use governor::{
     clock::MonotonicClock, middleware::NoOpMiddleware, state::keyed::DefaultKeyedStateStore,
     Quota, RateLimiter,
@@ -673,6 +673,11 @@ pub struct ServerState {
     /// of release builds. Phase 21.2.
     #[cfg(debug_assertions)]
     panic_tenant_trigger: Option<WorkspaceId>,
+    /// Tests only (DSK-311): called at named points inside a snapshot and a
+    /// restore ([`Self::at_window`]), so a test can land a client's edit in
+    /// the window a point names.
+    #[cfg(test)]
+    window_hook: std::sync::Mutex<Option<WindowHook>>,
     /// JP-232 cold-recovery once-gate. `blob_recovery_done` records the
     /// workspaces whose blob bookkeeping has been restored/rebuilt this process;
     /// `blob_recovery_locks` holds a per-workspace async mutex so concurrent
@@ -696,14 +701,37 @@ pub struct ServerState {
     ingest_http_client: reqwest::Client,
 }
 
-/// How long a restore's result answers a retry of it (DSK-270).
-const RECENT_RESTORE_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+/// How long a restore's result answers a retry of it (DSK-270): a retry is a
+/// dropped connection or a double click, seconds later (DSK-311 shortened it
+/// from ten minutes).
+const RECENT_RESTORE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A finished restore, kept so a retry returns the same result (DSK-270).
 struct RecentRestore {
     at: std::time::Instant,
     user: String,
     body: serde_json::Value,
+    /// The live document's state vector after the restore, when it was open
+    /// (DSK-311): once it moves on, the remembered result no longer describes
+    /// the document, and restoring the version again restores it.
+    state_vector: Option<yrs::StateVector>,
+    /// The stored body's version after the restore (DSK-311): a write made
+    /// while the document is closed (an agent, a REST save) moves it on, and
+    /// the state vector can't see that.
+    server_version: Option<u64>,
+}
+
+/// A test's hook at the named points of [`ServerState::at_window`] (DSK-311).
+#[cfg(test)]
+type WindowHook = Box<dyn FnMut(&str, &DocHandle) + Send>;
+
+/// What the empty-page guard measures writing pages against (DSK-311).
+#[derive(Clone, Copy)]
+enum ProseBaseline {
+    /// The sidecar on disk: the state last saved.
+    Sidecar,
+    /// The writing pages holding text right after a restore's overlay.
+    Restored(usize),
 }
 
 /// A running restore of one document (DSK-270). While it lives, another
@@ -863,6 +891,8 @@ impl ServerState {
             enforce_private_docs,
             #[cfg(debug_assertions)]
             panic_tenant_trigger,
+            #[cfg(test)]
+            window_hook: std::sync::Mutex::new(None),
             blob_recovery_done: std::sync::Mutex::new(HashSet::new()),
             blob_recovery_locks: std::sync::Mutex::new(HashMap::new()),
             blob_upload_gate: Arc::new(tokio::sync::Semaphore::new(blob_upload_permits)),
@@ -1796,9 +1826,10 @@ impl ServerState {
 
     /// Drop the handle an in-place restore (DSK-43) hydrated for a document
     /// nobody had open, as the last participant leaving does, but without the
-    /// session-end version: the restore captured its own "before-restore"
-    /// version, and a second point would only spend a slot of the history. A
-    /// client that joined meanwhile keeps the handle.
+    /// session-end version: the restore took its own version, and a second
+    /// point would only spend a slot of the history. A client that joined
+    /// meanwhile keeps the handle. The restore calls this while it still holds
+    /// the document's restore slot.
     pub(crate) async fn evict_restored_if_unused(&self, ws: &WorkspaceId, doc_id: &DocId) {
         if !self.doc_in_use(ws, doc_id).await {
             if let Some(handle) = self.sync_registry.get(ws, doc_id) {
@@ -1808,11 +1839,119 @@ impl ServerState {
         }
     }
 
+    /// [`Self::evict_restored_if_unused`] for the handle opening Version
+    /// history hydrated (DSK-311), once any restore of the document is done: a
+    /// restore that started meanwhile may be using that handle.
+    async fn evict_captured_if_unused(&self, ws: &WorkspaceId, doc_id: &DocId) {
+        self.wait_for_restore(ws, doc_id).await;
+        self.evict_restored_if_unused(ws, doc_id).await;
+    }
+
+    /// A named point inside a snapshot or a restore, where a test can land a
+    /// client's edit (DSK-311). Does nothing outside tests.
+    #[cfg(test)]
+    pub(crate) fn at_window(&self, point: &str, handle: &DocHandle) {
+        let mut hook = self.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(hook) = hook.as_mut() {
+            hook(point, handle);
+        }
+    }
+
+    /// See the test build's [`Self::at_window`].
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub(crate) fn at_window(&self, _point: &str, _handle: &DocHandle) {}
+
+    /// Wait until no restore of the document is running (DSK-311). A restore
+    /// always ends, freeing its slot, whatever its outcome.
+    async fn wait_for_restore(&self, ws: &WorkspaceId, doc_id: &DocId) {
+        while self.restore_in_flight(ws, doc_id) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// How many restores are running (DSK-311).
+    fn restores_running(&self) -> usize {
+        self.restores_in_flight.lock().map(|running| running.len()).unwrap_or(0)
+    }
+
+    /// Wait, until `deadline` at the latest, for every restore running to
+    /// finish (DSK-311): the shutdown flush runs after them. Inside one, it
+    /// could save a half-restored document, or report the restore as a wipe.
+    /// Returns how many are still running.
+    pub(crate) async fn wait_for_restores(&self, deadline: tokio::time::Instant) -> usize {
+        while self.restores_running() > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        self.restores_running()
+    }
+
+    /// Keep what `handle` holds now as a version when it has moved on from
+    /// `kept`, the state the restore's "before-restore" version holds
+    /// (DSK-311): a client's edit landed in between, and the restore is about
+    /// to replace it. Called after the restore has saved its body, so only the
+    /// sidecar is written, from the handle and under `version`, the stored
+    /// version that state belongs to. The stored body isn't touched.
+    pub(crate) fn keep_edits_since(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        handle: &Arc<DocHandle>,
+        kept: &yrs::StateVector,
+        version: u64,
+    ) {
+        if !self.binary_persistence || handle.state_vector() == *kept {
+            return;
+        }
+        // Like any write of the sidecar, not alongside a snapshot.
+        let _snapshotting = handle.snapshot_guard();
+        if let Err(e) = self.doc_store.persist_ydoc_binary(ws, doc_id, &handle.encode_binary(version)) {
+            log::warn!(
+                "restore: keeping edits made during it failed for {}/{}: {}",
+                ws.as_str(),
+                doc_id.as_str(),
+                e
+            );
+            return;
+        }
+        self.capture_version_point(ws, doc_id, "before-restore");
+    }
+
+    /// What opening Version history does (JP-428, DSK-270): the document's
+    /// state now, kept as its on-demand version. Returns whether a new version
+    /// appeared, or None when the document isn't there. A document being
+    /// restored is left alone (DSK-311): the restore keeps its own
+    /// "before-restore" version, and a flush inside it could save a
+    /// half-restored document or report the restore as a wipe.
+    pub(crate) async fn capture_on_open(&self, ws: &WorkspaceId, doc_id: &DocId) -> Option<bool> {
+        if self.restore_in_flight(ws, doc_id) {
+            return Some(false);
+        }
+        // The flush itself may capture (the periodic gate fires inside
+        // snapshot_doc), so `captured` is measured as "did a new point
+        // appear", not which mechanism wrote it.
+        let before = self.doc_store.newest_recovery_point(ws, doc_id).map(|p| p.id);
+        // A closed document is opened from its stored body for this, which can
+        // hold writes made while it was closed that its sidecar doesn't
+        // (DSK-311), and closed again after.
+        let (_, was_resident, _) = self.flush_for_version(ws, doc_id)?;
+        self.capture_on_demand_point(ws, doc_id);
+        if !was_resident {
+            self.evict_captured_if_unused(ws, doc_id).await;
+        }
+        Some(self.doc_store.newest_recovery_point(ws, doc_id).map(|p| p.id) != before)
+    }
+
     /// Evict the authoritative Y.Doc for `(ws, doc_id)` if no currently
     /// connected client is still joined to it. Called from the disconnect
     /// path and on a doc switch, so a doc's handle is dropped as soon as its
-    /// last participant leaves.
+    /// last participant leaves. A restore of the document finishes first
+    /// (DSK-311): evicted in the middle, the restore would carry on with a
+    /// handle nobody else has. A client joining at once would load the state
+    /// from before the restore, never get its overlay, and put that state
+    /// back over the restore on its next flush.
     async fn evict_doc_if_unused(&self, ws: &WorkspaceId, doc_id: &DocId) {
+        self.wait_for_restore(ws, doc_id).await;
         if !self.doc_in_use(ws, doc_id).await {
             // JP-36: flush any unsaved edits to JSON before the handle drops.
             if let Some(handle) = self.sync_registry.get(ws, doc_id) {
@@ -1840,16 +1979,27 @@ impl ServerState {
         if !self.binary_persistence {
             return false;
         }
-        if self.doc_store.push_recovery_point_if_changed(ws, doc_id) {
-            self.version_points.fetch_add(1, Ordering::Relaxed);
-            log::info!(
-                "{trigger} recovery point captured for {}/{}",
-                ws.as_str(),
-                doc_id.as_str()
-            );
-            return true;
+        match self.doc_store.capture_if_changed(ws, doc_id) {
+            CaptureOutcome::Written => {
+                self.version_points.fetch_add(1, Ordering::Relaxed);
+                log::info!(
+                    "{trigger} recovery point captured for {}/{}",
+                    ws.as_str(),
+                    doc_id.as_str()
+                );
+                true
+            }
+            // DSK-309: no new point, so not counted as one.
+            CaptureOutcome::Kept => {
+                log::info!(
+                    "{trigger}: kept the on-demand recovery point of {}/{} as an ordinary one",
+                    ws.as_str(),
+                    doc_id.as_str()
+                );
+                true
+            }
+            CaptureOutcome::Unchanged => false,
         }
-        false
     }
 
     /// Capture an on-demand recovery point (DSK-270): one someone asked for,
@@ -1879,8 +2029,31 @@ impl ServerState {
         Some(RestoreSlot { state: Arc::clone(self), key })
     }
 
+    /// Whether a restore of `doc_id` is running (DSK-270, DSK-311).
+    pub(crate) fn restore_in_flight(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+        self.restores_in_flight
+            .lock()
+            .map(|running| running.contains(&(ws.as_str().to_string(), doc_id.as_str().to_string())))
+            .unwrap_or(false)
+    }
+
+    /// The live document's state vector, when it's open. Compared as a value:
+    /// its encoding follows a hash map's order.
+    fn live_state_vector(&self, ws: &WorkspaceId, doc_id: &DocId) -> Option<yrs::StateVector> {
+        self.sync_registry.get(ws, doc_id).map(|h| h.state_vector())
+    }
+
+    /// The stored body's version, if the document is there.
+    fn stored_version(&self, ws: &WorkspaceId, doc_id: &DocId) -> Option<u64> {
+        self.doc_store.get_metadata(ws, doc_id).and_then(|m| m.server_version)
+    }
+
     /// The result of a restore of this version that `user` finished recently,
-    /// if any (DSK-270).
+    /// if any (DSK-270): only while the document hasn't changed since
+    /// (DSK-311), so a retry gets the first result and a deliberate second
+    /// restore, after edits, restores. Changed means a live edit (the state
+    /// vector) or a write to the stored body (its version), which is how a
+    /// closed document changes.
     pub(crate) fn recent_restore(
         &self,
         ws: &WorkspaceId,
@@ -1888,13 +2061,19 @@ impl ServerState {
         point_id: &str,
         user: &str,
     ) -> Option<serde_json::Value> {
+        let live = self.live_state_vector(ws, doc_id);
+        let stored = self.stored_version(ws, doc_id);
         let mut recent = self.recent_restores.lock().ok()?;
         recent.retain(|_, r| r.at.elapsed() < RECENT_RESTORE_TTL);
         let key = (ws.as_str().to_string(), doc_id.as_str().to_string(), point_id.to_string());
-        recent.get(&key).filter(|r| r.user == user).map(|r| r.body.clone())
+        recent
+            .get(&key)
+            .filter(|r| r.user == user && r.server_version == stored && (live.is_none() || r.state_vector == live))
+            .map(|r| r.body.clone())
     }
 
-    /// Remember a finished restore's result for retries (DSK-270).
+    /// Remember a finished restore's result for retries (DSK-270), with the
+    /// state the document was left in.
     pub(crate) fn remember_restore(
         &self,
         ws: &WorkspaceId,
@@ -1903,11 +2082,13 @@ impl ServerState {
         user: &str,
         body: serde_json::Value,
     ) {
+        let state_vector = self.live_state_vector(ws, doc_id);
+        let server_version = self.stored_version(ws, doc_id);
         if let Ok(mut recent) = self.recent_restores.lock() {
             recent.retain(|_, r| r.at.elapsed() < RECENT_RESTORE_TTL);
             recent.insert(
                 (ws.as_str().to_string(), doc_id.as_str().to_string(), point_id.to_string()),
-                RecentRestore { at: std::time::Instant::now(), user: user.to_string(), body },
+                RecentRestore { at: std::time::Instant::now(), user: user.to_string(), body, state_vector, server_version },
             );
         }
     }
@@ -1919,9 +2100,53 @@ impl ServerState {
     /// hydrated (a divergence sentinel — the body we'd flatten into is no longer
     /// the one we hydrated, so we skip rather than risk clobbering it).
     pub(crate) fn snapshot_doc(&self, ws: &WorkspaceId, doc_id: &DocId, handle: &Arc<DocHandle>) {
+        self.snapshot_doc_inner(ws, doc_id, handle, ProseBaseline::Sidecar, false);
+    }
+
+    /// [`Self::snapshot_doc`] for the snapshot a restore makes of the state it
+    /// just put in place (DSK-311), with `restored_prose`, the writing pages
+    /// holding text right after its overlay, as the guard's baseline for
+    /// writing pages. Measured against the sidecar from before the restore, a
+    /// version without some of today's writing pages was reported as a wipe
+    /// and backed up twice. The canvas check is unchanged: its baseline is the
+    /// stored body, which the restore saved before its overlay, so a restore
+    /// emptying a canvas isn't reported, while a client wiping the restored
+    /// canvas before this snapshot still is.
+    pub(crate) fn snapshot_restored_doc(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        handle: &Arc<DocHandle>,
+        restored_prose: usize,
+    ) {
+        self.snapshot_doc_inner(ws, doc_id, handle, ProseBaseline::Restored(restored_prose), false);
+    }
+
+    /// `leave_restores`: the interval sweeper's snapshot, which leaves a
+    /// document being restored to the restore (DSK-311), checked under the
+    /// document's snapshot lock. Checked only before it, a sweep that reached
+    /// the document just before a restore took it waited on the restore's
+    /// flush, then snapshotted inside the restore.
+    fn snapshot_doc_inner(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        handle: &Arc<DocHandle>,
+        prose_baseline: ProseBaseline,
+        leave_restores: bool,
+    ) {
+        // One snapshot of a document at a time, from the dirty flag to the
+        // last write (DSK-311): a restore's flush waits for a sweep already
+        // under way, rather than finding the flag taken and its sidecar not
+        // yet written.
+        let _snapshotting = handle.snapshot_guard();
+        if leave_restores && self.restore_in_flight(ws, doc_id) {
+            return;
+        }
         if !handle.take_dirty() {
             return;
         }
+        self.at_window("after-take-dirty", handle);
         // A deleted document writes nothing (DSK-270): a session still open on
         // it would otherwise put a sidecar, and a version, back on disk for an
         // id that no longer exists, where nothing would ever remove them.
@@ -1967,12 +2192,16 @@ impl ServerState {
             // Prose (JP-189): ≥2 prose pages emptied at once — structurally
             // impossible from a real edit (you can only clear one focused
             // editor). Prose has no JSON reference (the relay flattens shapes
-            // only), so the baseline is the prior *binary* sidecar.
-            if let Some(prior_prose) = self
-                .doc_store
-                .load_ydoc_binary(ws, doc_id)
-                .and_then(|b| prose_count_in_binary(&b))
-            {
+            // only), so the baseline is the prior *binary* sidecar, or, for a
+            // restore's own snapshot, what the restore put in place (DSK-311).
+            let prior_prose = match prose_baseline {
+                ProseBaseline::Sidecar => self
+                    .doc_store
+                    .load_ydoc_binary(ws, doc_id)
+                    .and_then(|b| prose_count_in_binary(&b)),
+                ProseBaseline::Restored(count) => Some(count),
+            };
+            if let Some(prior_prose) = prior_prose {
                 let current_prose = handle.prose_count();
                 if suspicious_prose_zeroing(prior_prose, current_prose) {
                     let msg = format!(
@@ -2054,9 +2283,12 @@ impl ServerState {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(0);
+                // From the newest ordinary version: an on-demand one (opening
+                // Version history) is replaced by the next opening, so it
+                // mustn't hold periodic versions off (DSK-309).
                 let newest = self
                     .doc_store
-                    .newest_recovery_point(ws, doc_id)
+                    .newest_regular_recovery_point(ws, doc_id)
                     .map(|p| p.created_at);
                 if version_point_due(newest, now_ms, self.version_interval_secs) {
                     self.doc_store.push_recovery_point(ws, doc_id);
@@ -2068,6 +2300,9 @@ impl ServerState {
                     );
                 }
             }
+            // The stored body's write follows: an edit landing now is in
+            // neither the sidecar just written nor, maybe, the body.
+            self.at_window("after-sidecar-write", handle);
         }
 
         let Some(page) = handle.page_id() else { return };
@@ -2148,12 +2383,70 @@ impl ServerState {
         }
     }
 
-    /// Snapshot every resident dirty doc (JP-36). Driven by the interval
-    /// sweeper and the graceful-shutdown flush.
+    /// Snapshot every resident dirty doc (JP-36). Driven by the graceful
+    /// shutdown flush, which first waits a while for restores running to end
+    /// ([`Self::wait_for_restores`]); the interval sweeper uses
+    /// [`Self::sweep_snapshots`].
     pub(crate) fn snapshot_all(&self) {
         for ((ws, doc_id), handle) in self.sync_registry.entries() {
             self.snapshot_doc(&ws, &doc_id, &handle);
         }
+    }
+
+    /// The interval sweeper's pass (JP-36): every resident dirty doc but one
+    /// being restored, which stays dirty and is the restore's to snapshot
+    /// (DSK-311). A sweep inside a restore's window took the dirty flag, so
+    /// the restore's own snapshot did nothing: the sidecar kept the old version
+    /// tag while the stored body moved on, and the next hydrate could drop a
+    /// peer's edit made after the restore. It could also compare the
+    /// half-restored document with the stored body and report a wipe.
+    pub(crate) fn sweep_snapshots(&self) {
+        for ((ws, doc_id), handle) in self.sync_registry.entries() {
+            if self.restore_in_flight(&ws, &doc_id) {
+                continue;
+            }
+            // Checked again under the document's snapshot lock, which a
+            // restore that took the document meanwhile may hold.
+            self.snapshot_doc_inner(&ws, &doc_id, &handle, ProseBaseline::Sidecar, true);
+        }
+    }
+
+    /// Make a document's binary state current before a version is taken
+    /// (DSK-311), and return its handle, whether it was open, and its state
+    /// vector as the flush began. An open document's session is flushed. A
+    /// closed one is opened from its stored body and flushed: writes made
+    /// while it was closed (an agent writing to it, a REST save) reach only the
+    /// stored body, and a version copies the sidecar, so without this a
+    /// restore could replace them with no version holding them. None when the
+    /// document isn't there.
+    ///
+    /// The state vector is read before the sidecar is encoded, so a version
+    /// taken from that sidecar holds at least that state. A client's edit
+    /// landing later, during the fsynced write of the stored body that follows
+    /// the sidecar, moves the handle past it, which is how a restore knows to
+    /// keep that edit too ([`Self::keep_edits_since`]). Read after the flush,
+    /// the edit would count as kept, and no version would hold it.
+    pub(crate) fn flush_for_version(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+    ) -> Option<(Arc<DocHandle>, bool, yrs::StateVector)> {
+        if let Some(handle) = self.sync_registry.get(ws, doc_id) {
+            let flushed = handle.state_vector();
+            self.snapshot_doc(ws, doc_id, &handle);
+            return Some((handle, true, flushed));
+        }
+        let current = self.doc_store.get_document(ws, doc_id).ok()?;
+        let sidecar = if self.binary_persistence {
+            self.doc_store.load_ydoc_binary(ws, doc_id)
+        } else {
+            None
+        };
+        let handle = self.sync_registry.ensure(ws, doc_id, &current, sidecar.as_deref(), self.poison_guard);
+        let flushed = handle.state_vector();
+        handle.mark_dirty();
+        self.snapshot_doc(ws, doc_id, &handle);
+        Some((handle, false, flushed))
     }
 
     /// JP-231: bound the doc volume to a working-set LRU cache. When the local
@@ -2896,7 +3189,7 @@ impl WebSocketServer {
                     // Flatten dirty Y.Docs first (JP-36), then reclaim cold,
                     // R2-confirmed docs from the volume cache (JP-231).
                     if snapshot_interval_secs > 0 {
-                        sweeper_state.snapshot_all();
+                        sweeper_state.sweep_snapshots();
                     }
                     sweeper_state.evict_cold_docs_if_over_budget(doc_cache_max_bytes);
                     // JP-127 follow-up: reclaim deferred orphans whose grace has
@@ -3076,6 +3369,11 @@ impl WebSocketServer {
             }
             if state.client_count() > 0 {
                 log::warn!("{} connection(s) still open after the shutdown drain", state.client_count());
+            }
+            // DSK-311: then the restores running, within the same deadline.
+            let restoring = state.wait_for_restores(until).await;
+            if restoring > 0 {
+                log::warn!("{restoring} restore(s) still running at the shutdown flush");
             }
             state.snapshot_all();
             // JP-200: drain the R2 doc-mirror queue so a graceful shutdown flushes
@@ -5361,6 +5659,83 @@ mod tests {
         assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
     }
 
+    /// `test_server_state_with` with periodic versions on, every
+    /// `interval_secs`.
+    async fn test_server_state_with_versions(interval_secs: u64) -> Arc<ServerState> {
+        let temp_dir = tempfile::tempdir().unwrap().keep();
+        let tenancy = TenancyConfig::default();
+        let write_limiter = Arc::new(build_workspace_limiter(tenancy.limits.writes_per_sec, tenancy.limits.writes_burst));
+        Arc::new(ServerState::new(
+            temp_dir,
+            StorageConfig::default(),
+            test_auth_state(),
+            None,
+            "default".to_string(),
+            tenancy,
+            write_limiter,
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            false,
+            true,
+            true,
+            interval_secs,
+            20,
+            false,
+            #[cfg(debug_assertions)]
+            None,
+        ))
+    }
+
+    /// DSK-309: the periodic version counts its interval from the newest
+    /// ordinary version. An on-demand one is replaced by the next opening of
+    /// Version history, so opening it more often than the interval mustn't
+    /// hold periodic versions off.
+    #[tokio::test]
+    async fn an_on_demand_version_does_not_hold_off_the_periodic_one() {
+        let state = test_server_state_with_versions(600).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "periodic-doc", &["s1"]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle); // the first edit: a version at once
+        let store = state.doc_store();
+        let first = store.list_recovery_points(&ws, &doc_id);
+        assert_eq!(first.len(), 1, "the first edit's version");
+
+        // Age it past the interval: a version's name carries its time.
+        let dir = store.recovery_dir(&ws, &doc_id).unwrap();
+        let aged = first[0].created_at - 700_000;
+        std::fs::rename(
+            dir.join(format!("{}.ydoc", first[0].id)),
+            dir.join(format!("{aged}-v{}.ydoc", first[0].server_version)),
+        )
+        .unwrap();
+
+        // Version history opens on a changed state: an on-demand version, now.
+        store.persist_ydoc_binary(&ws, &doc_id, b"the state the panel saw").unwrap();
+        assert!(store.push_on_demand_point_if_changed(&ws, &doc_id));
+
+        // An edit: a periodic version is due, counted from the aged one.
+        handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        let newest = store.newest_regular_recovery_point(&ws, &doc_id).expect("an ordinary version");
+        assert!(newest.created_at > aged, "a periodic version was taken");
+    }
+
+    /// DSK-309: keeping the on-demand version writes no new version, so the
+    /// version metric doesn't count it.
+    #[tokio::test]
+    async fn keeping_the_on_demand_version_is_not_counted_as_a_new_one() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "counted-doc", &["s1"]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert!(state.doc_store().push_on_demand_point_if_changed(&ws, &doc_id));
+        let before = state.version_points.load(Ordering::Relaxed);
+
+        assert!(state.capture_version_point(&ws, &doc_id, "test"), "the state is kept");
+        assert_eq!(state.version_points.load(Ordering::Relaxed), before, "not counted as a new version");
+    }
+
     /// A one-page body for `id` holding `shapes`.
     fn body_with_shapes(id: &str, shapes: &[&str]) -> serde_json::Value {
         let map: serde_json::Map<String, serde_json::Value> = shapes.iter().map(|s| (s.to_string(), shape_json(s))).collect();
@@ -5436,6 +5811,7 @@ mod tests {
         let (ws, doc_id, handle) = resident_doc_with(&state, "restore-doc", &[]).await;
         handle.mark_dirty();
         state.snapshot_doc(&ws, &doc_id, &handle);
+        let target = crate::api::RestoreTarget { handle: handle.clone(), was_resident: true, kept: handle.state_vector() };
         let response = crate::api::commit_restore_in_place(
             &state,
             &ws,
@@ -5444,6 +5820,7 @@ mod tests {
             None,
             "tester",
             "point-1",
+            &target,
         )
         .await;
         assert!(response.status().is_success(), "restored: {}", response.status());
@@ -5452,6 +5829,575 @@ mod tests {
         live.mark_dirty();
         state.snapshot_doc(&ws, &doc_id, &live);
         assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
+    }
+
+    // DSK-311: restore in place, through `api::restore_in_place`: everything
+    // the restore handler does once it has checked the caller and taken the
+    // document's restore slot.
+
+    async fn restore_point(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId, point: &str) -> axum::http::StatusCode {
+        crate::api::restore_in_place(state, ws, doc_id, point, None, "alice").await.status()
+    }
+
+    /// How many of the document's versions hold shape `shape` on page `p1`.
+    fn versions_with_shape(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId, shape: &str) -> usize {
+        let store = state.doc_store();
+        store
+            .list_recovery_points(ws, doc_id)
+            .into_iter()
+            .filter(|p| {
+                let bytes = store.read_recovery_point(ws, doc_id, &p.id).expect("a version");
+                crate::sync::DocHandle::from_sidecar_bytes(&bytes, Some("p1".to_string()))
+                    .expect("the version decodes")
+                    .shapes_json("p1")
+                    .contains_key(shape)
+            })
+            .count()
+    }
+
+    /// A document holding `shapes`, with a version of that state, and closed.
+    async fn closed_doc_with_a_version(state: &Arc<ServerState>, id: &str, shapes: &[&str]) -> (WorkspaceId, DocId, String) {
+        let (ws, doc_id, handle) = resident_doc_with(state, id, shapes).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert!(state.doc_store().push_recovery_point(&ws, &doc_id));
+        let point = state.doc_store().newest_recovery_point(&ws, &doc_id).unwrap().id;
+        state.evict_doc_if_unused(&ws, &doc_id).await;
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "closed");
+        (ws, doc_id, point)
+    }
+
+    /// Add `shape` to the stored body only: a write made while the document
+    /// is closed (an agent writing to it, a REST save).
+    fn write_while_closed(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId, shape: &str) {
+        let mut body = state.doc_store().get_document(ws, doc_id).unwrap();
+        body["pages"]["p1"]["shapes"][shape] = shape_json(shape);
+        body["pages"]["p1"]["shapeOrder"].as_array_mut().unwrap().push(serde_json::json!(shape));
+        state.doc_store().save_document_with_expected_version(ws, body, None, None).unwrap();
+    }
+
+    /// 1. A write that reached only the stored body while nobody had the
+    /// document open is kept as a version before the restore replaces it, and
+    /// the document is closed again after.
+    #[tokio::test]
+    async fn a_restore_keeps_a_write_made_while_the_document_was_closed() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, point) = closed_doc_with_a_version(&state, "closed-doc", &["s-old"]).await;
+        write_while_closed(&state, &ws, &doc_id, "s-closed");
+
+        assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
+        assert!(versions_with_shape(&state, &ws, &doc_id, "s-closed") > 0, "a version holds the write");
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "closed again");
+    }
+
+    /// 2. The interval sweeper leaves a document being restored to the
+    /// restore: it stays dirty, and is swept again once the restore is done.
+    #[tokio::test]
+    async fn the_sweeper_leaves_a_restore_in_flight_to_the_restore() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "sweep-doc", &["s1"]).await;
+        handle.mark_dirty();
+        let slot = state.begin_restore(&ws, &doc_id).expect("the restore slot");
+        state.sweep_snapshots();
+        assert!(handle.take_dirty(), "still dirty: the restore snapshots it");
+
+        handle.mark_dirty();
+        drop(slot);
+        state.sweep_snapshots();
+        assert!(!handle.take_dirty(), "swept once the restore is done");
+    }
+
+    /// A body for `id` with one empty canvas page and the writing pages
+    /// `pages`, each holding one paragraph.
+    fn prose_body(id: &str, pages: &[(&str, &str)]) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        for (i, (pid, text)) in pages.iter().enumerate() {
+            map.insert(
+                pid.to_string(),
+                serde_json::json!({ "id": pid, "name": pid, "order": i, "content": format!("<p>{text}</p>") }),
+            );
+        }
+        serde_json::json!({
+            "id": id, "name": "Draft", "pageOrder": ["p1"], "activePageId": "p1",
+            "pages": { "p1": { "id": "p1", "shapes": {}, "shapeOrder": [] } },
+            "richTextPages": { "pages": map, "pageOrder": pages.iter().map(|(p, _)| p.to_string()).collect::<Vec<_>>() }
+        })
+    }
+
+    /// 3. A restore to a version from before two writing pages were added is
+    /// a restore, not a wipe: no report, and no backup beyond the version the
+    /// restore keeps of what it replaced.
+    #[tokio::test]
+    async fn a_restore_that_drops_writing_pages_is_not_reported() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("prose-doc".to_string()).unwrap();
+        let then = prose_body("prose-doc", &[("pa", "Alpha")]);
+        let now = prose_body("prose-doc", &[("pa", "Alpha"), ("pb", "Beta"), ("pc", "Gamma")]);
+        state.doc_store().save_document(&ws, now.clone()).unwrap();
+        let then_bin = crate::sync::DocRegistry::new().ensure(&ws, &doc_id, &then, None, false).encode_binary(1);
+        state.doc_store().persist_ydoc_binary(&ws, &doc_id, &then_bin).unwrap();
+        assert!(state.doc_store().push_recovery_point(&ws, &doc_id));
+        let point = state.doc_store().newest_recovery_point(&ws, &doc_id).unwrap().id;
+        let handle = state.sync_registry().ensure(&ws, &doc_id, &now, None, false);
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        let versions = state.doc_store().list_recovery_points(&ws, &doc_id).len();
+
+        assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
+        let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        let pages: Vec<&String> = stored["richTextPages"]["pages"].as_object().unwrap().keys().collect();
+        assert_eq!(pages, vec!["pa"], "the restore removed the later pages");
+        assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 0, "not reported as a wipe");
+        assert_eq!(
+            state.doc_store().list_recovery_points(&ws, &doc_id).len(),
+            versions + 1,
+            "one version: what the restore replaced"
+        );
+    }
+
+    /// 4. A restore whose save fails (a read-only or full volume) answers an
+    /// error and leaves the open document as it was: nothing reaches it, or
+    /// anyone's editor, before the restore is stored.
+    #[tokio::test]
+    async fn a_restore_whose_save_fails_leaves_the_document_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "failing-doc", &["s-old"]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert!(state.doc_store().push_recovery_point(&ws, &doc_id));
+        let point = state.doc_store().newest_recovery_point(&ws, &doc_id).unwrap().id;
+        handle.insert_shapes("p1", &[("s-now".to_string(), shape_json("s-now"))]).unwrap();
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+
+        let docs = state.doc_store().documents_dir().join("workspaces").join(ws.as_str()).join("docs");
+        std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let status = restore_point(&state, &ws, &doc_id, &point).await;
+        std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_ne!(status, axum::http::StatusCode::OK, "the save failed");
+        assert!(handle.shapes_json("p1").contains_key("s-now"), "the open document is as it was");
+    }
+
+    /// 5a. "Its name … stay as they are now": a rename the sweep hasn't
+    /// flushed yet is today's name, and the restore keeps it.
+    #[tokio::test]
+    async fn a_rename_not_yet_flushed_survives_a_restore() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "renamed-doc", &["s1"]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert!(state.doc_store().push_recovery_point(&ws, &doc_id));
+        let point = state.doc_store().newest_recovery_point(&ws, &doc_id).unwrap().id;
+        // A collaborator renames it (a CRDT rename) seconds before.
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let _ = handle.set_metadata_title("Renamed", now_ms);
+
+        assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
+        assert_eq!(state.doc_store().get_document(&ws, &doc_id).unwrap()["name"], "Renamed");
+    }
+
+    /// 5b. A restore's result answers a retry while the document is as the
+    /// restore left it; after edits, restoring the version again restores it.
+    #[tokio::test]
+    async fn a_restores_result_answers_only_an_unchanged_document() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "again-doc", &["s-old"]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert!(state.doc_store().push_recovery_point(&ws, &doc_id));
+        let point = state.doc_store().newest_recovery_point(&ws, &doc_id).unwrap().id;
+        assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
+        assert!(state.recent_restore(&ws, &doc_id, &point, "alice").is_some(), "a retry gets the first result");
+
+        handle.insert_shapes("p1", &[("s-after".to_string(), shape_json("s-after"))]).unwrap();
+        assert!(state.recent_restore(&ws, &doc_id, &point, "alice").is_none(), "after edits, it restores again");
+    }
+
+    // DSK-311, second review.
+
+    /// `test_server_state_with` keeping `ring` versions per document, with no
+    /// periodic ones.
+    async fn test_server_state_with_ring(ring: usize) -> Arc<ServerState> {
+        let temp_dir = tempfile::tempdir().unwrap().keep();
+        let tenancy = TenancyConfig::default();
+        let write_limiter = Arc::new(build_workspace_limiter(tenancy.limits.writes_per_sec, tenancy.limits.writes_burst));
+        Arc::new(ServerState::new(
+            temp_dir,
+            StorageConfig::default(),
+            test_auth_state(),
+            None,
+            "default".to_string(),
+            tenancy,
+            write_limiter,
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            false,
+            true,
+            true,
+            0,
+            ring,
+            false,
+            #[cfg(debug_assertions)]
+            None,
+        ))
+    }
+
+    fn version_ids(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId) -> Vec<String> {
+        state.doc_store().list_recovery_points(ws, doc_id).into_iter().map(|p| p.id).collect()
+    }
+
+    /// 6. Restoring the oldest version of a full history. The restore's
+    /// "before-restore" version pushed it out first: the restore failed, and
+    /// the version was gone. It's restored now, and stays a version until a
+    /// later one is taken.
+    #[tokio::test]
+    async fn restoring_the_oldest_version_of_a_full_history() {
+        let state = test_server_state_with_ring(2).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "ring-doc", &["s-a"]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert!(state.doc_store().push_recovery_point(&ws, &doc_id));
+        let oldest = state.doc_store().newest_recovery_point(&ws, &doc_id).unwrap().id;
+        handle.insert_shapes("p1", &[("s-b".to_string(), shape_json("s-b"))]).unwrap();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert!(state.doc_store().push_recovery_point(&ws, &doc_id), "the history is full");
+        handle.insert_shapes("p1", &[("s-c".to_string(), shape_json("s-c"))]).unwrap();
+
+        assert_eq!(restore_point(&state, &ws, &doc_id, &oldest).await, axum::http::StatusCode::OK);
+        let live: Vec<String> = handle.shapes_json("p1").keys().cloned().collect();
+        assert_eq!(live, vec!["s-a".to_string()], "the oldest version is in place");
+        assert!(version_ids(&state, &ws, &doc_id).contains(&oldest), "and still a version");
+        assert!(versions_with_shape(&state, &ws, &doc_id, "s-c") > 0, "what it replaced is a version");
+    }
+
+    /// 7. A version that isn't there changes nothing: no version is taken and
+    /// a closed document isn't opened, as the restore checks it first.
+    #[tokio::test]
+    async fn restoring_a_version_that_isnt_there_changes_nothing() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, point) = closed_doc_with_a_version(&state, "missing-doc", &["s-old"]).await;
+        write_while_closed(&state, &ws, &doc_id, "s-closed");
+        let missing = format!("{}9", point.split_once("-v").unwrap().0) + "-v1";
+
+        assert_eq!(restore_point(&state, &ws, &doc_id, &missing).await, axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(version_ids(&state, &ws, &doc_id), vec![point], "no version taken");
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "not opened");
+    }
+
+    /// 8. A restore that empties a canvas isn't reported as a wipe: the
+    /// canvas check measures against the stored body, which the restore saved
+    /// before putting the version in place.
+    #[tokio::test]
+    async fn a_restore_that_empties_a_canvas_is_not_reported() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("emptied-doc".to_string()).unwrap();
+        let now = body_with_shapes("emptied-doc", &["s1", "s2"]);
+        state.doc_store().save_document(&ws, now.clone()).unwrap();
+        let then = crate::sync::DocRegistry::new().ensure(&ws, &doc_id, &body_with_shapes("emptied-doc", &["gone"]), None, false);
+        then.delete_shapes("p1", &["gone".to_string()]).unwrap();
+        state.doc_store().persist_ydoc_binary(&ws, &doc_id, &then.encode_binary(1)).unwrap();
+        assert!(state.doc_store().push_recovery_point(&ws, &doc_id));
+        let point = state.doc_store().newest_recovery_point(&ws, &doc_id).unwrap().id;
+        let handle = state.sync_registry().ensure(&ws, &doc_id, &now, None, false);
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+
+        assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
+        assert!(handle.shapes_json("p1").is_empty(), "the canvas is empty, as the version was");
+        assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 0, "not reported");
+    }
+
+    /// 9. A client wiping the restored canvas before the restore's own
+    /// snapshot is reported: only the writing-page check measures against
+    /// what the restore put in place.
+    #[tokio::test]
+    async fn a_wipe_inside_a_restore_is_still_reported() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "wiped-doc", &["s-now"]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        // The restore saves the version's body, then puts it in place.
+        let restored = body_with_shapes("wiped-doc", &["r1", "r2"]);
+        state.doc_store().save_document_with_expected_version(&ws, restored.clone(), None, None).unwrap();
+        handle.overlay_json(&restored);
+        handle.note_live_shapes_older();
+        let restored_prose = handle.prose_count();
+        // A client wipes the restored canvas before the restore's snapshot.
+        handle.delete_shapes("p1", &["r1".to_string(), "r2".to_string()]).unwrap();
+        handle.mark_dirty();
+        state.snapshot_restored_doc(&ws, &doc_id, &handle, restored_prose);
+        assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
+    }
+
+    /// 10. Closing a document, as its last client leaves or after opening
+    /// Version history on it, waits for a restore of it to finish. Evicted in
+    /// the middle, the restore would carry on with a handle nobody else has,
+    /// and a client joining at once would put the old state back over it.
+    #[tokio::test]
+    async fn closing_a_document_waits_for_its_restore() {
+        for after_capture in [false, true] {
+            let state = test_server_state_with(TenancyConfig::default(), false).await;
+            let (ws, doc_id, _handle) = resident_doc_with(&state, "closing-doc", &["s1"]).await;
+            let slot = state.begin_restore(&ws, &doc_id).unwrap();
+            let closing = {
+                let (state, ws, doc_id) = (Arc::clone(&state), ws.clone(), doc_id.clone());
+                tokio::spawn(async move {
+                    if after_capture {
+                        state.evict_captured_if_unused(&ws, &doc_id).await;
+                    } else {
+                        state.evict_doc_if_unused(&ws, &doc_id).await;
+                    }
+                })
+            };
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert!(state.sync_registry().get(&ws, &doc_id).is_some(), "open while the restore runs");
+            drop(slot);
+            tokio::time::timeout(std::time::Duration::from_secs(5), closing).await.unwrap().unwrap();
+            assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "closed once it's done");
+        }
+    }
+
+    /// 11. Opening Version history while a restore runs saves nothing: the
+    /// restore keeps its own version, and a flush inside it could save a
+    /// half-restored document or report the restore as a wipe.
+    #[tokio::test]
+    async fn opening_version_history_during_a_restore_saves_nothing() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "busy-doc", &["s1"]).await;
+        handle.mark_dirty();
+        let slot = state.begin_restore(&ws, &doc_id).unwrap();
+        assert_eq!(state.capture_on_open(&ws, &doc_id).await, Some(false));
+        assert!(handle.take_dirty(), "not flushed: that's the restore's");
+        assert!(version_ids(&state, &ws, &doc_id).is_empty(), "no version");
+
+        drop(slot);
+        handle.mark_dirty();
+        assert_eq!(state.capture_on_open(&ws, &doc_id).await, Some(true), "once it's done, it saves");
+    }
+
+    /// 12. The shutdown flush waits for the restores running: until they end,
+    /// or its deadline.
+    #[tokio::test]
+    async fn the_shutdown_flush_waits_for_restores() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, _handle) = resident_doc_with(&state, "stopping-doc", &["s1"]).await;
+        let slot = state.begin_restore(&ws, &doc_id).unwrap();
+        let soon = tokio::time::Instant::now() + std::time::Duration::from_millis(50);
+        assert_eq!(state.wait_for_restores(soon).await, 1, "still running at the deadline");
+
+        let waiting = {
+            let state = Arc::clone(&state);
+            tokio::spawn(async move {
+                state.wait_for_restores(tokio::time::Instant::now() + std::time::Duration::from_secs(30)).await
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        drop(slot);
+        let left = tokio::time::timeout(std::time::Duration::from_secs(5), waiting).await.unwrap().unwrap();
+        assert_eq!(left, 0, "it returns as the restore ends");
+    }
+
+    /// 13. A restore's result isn't served for a document written to while
+    /// closed since (an agent, a REST save): the state vector can't see that
+    /// write, the stored version can. Restoring the version again restores it.
+    #[tokio::test]
+    async fn a_restores_result_isnt_served_after_a_write_made_while_closed() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, point) = closed_doc_with_a_version(&state, "cached-doc", &["s-old"]).await;
+        assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "closed again");
+        assert!(state.recent_restore(&ws, &doc_id, &point, "alice").is_some(), "a retry gets the first result");
+
+        write_while_closed(&state, &ws, &doc_id, "s-agent");
+        assert!(state.recent_restore(&ws, &doc_id, &point, "alice").is_none(), "after a write, it restores again");
+    }
+
+    /// 14. A client's edit landing after the restore's "before-restore"
+    /// version was taken, and before the restore replaces the document, is
+    /// kept in a version too.
+    #[tokio::test]
+    async fn an_edit_made_during_a_restore_is_kept_in_a_version() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "racing-doc", &["s-old"]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        // The restore's "before-restore" version, then a client's edit.
+        let kept = handle.state_vector();
+        assert!(state.capture_version_point(&ws, &doc_id, "before-restore"));
+        handle.insert_shapes("p1", &[("s-peer".to_string(), shape_json("s-peer"))]).unwrap();
+
+        let target = crate::api::RestoreTarget { handle: handle.clone(), was_resident: true, kept };
+        let response = crate::api::commit_restore_in_place(
+            &state,
+            &ws,
+            &doc_id,
+            body_with_shapes("racing-doc", &["s-version"]),
+            None,
+            "alice",
+            "point-1",
+            &target,
+        )
+        .await;
+        assert!(response.status().is_success(), "restored: {}", response.status());
+        assert!(!handle.shapes_json("p1").contains_key("s-peer"), "the restore replaced the edit");
+        assert!(versions_with_shape(&state, &ws, &doc_id, "s-peer") > 0, "and a version holds it");
+    }
+
+    /// 15. Keeping such an edit writes only the sidecar, under the stored
+    /// version the state belongs to: the restore has already saved its body,
+    /// which must not go back to the state it replaces. Nothing is kept when
+    /// nothing moved.
+    #[tokio::test]
+    async fn keeping_an_edit_made_during_a_restore_writes_only_the_sidecar() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "sidecar-doc", &["s-old"]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        let kept = handle.state_vector();
+        assert!(state.capture_version_point(&ws, &doc_id, "before-restore"));
+        let versions = version_ids(&state, &ws, &doc_id).len();
+
+        state.keep_edits_since(&ws, &doc_id, &handle, &kept, 7);
+        assert_eq!(version_ids(&state, &ws, &doc_id).len(), versions, "nothing moved: nothing kept");
+
+        handle.insert_shapes("p1", &[("s-peer".to_string(), shape_json("s-peer"))]).unwrap();
+        state.keep_edits_since(&ws, &doc_id, &handle, &kept, 7);
+        let sidecar = state.doc_store().load_ydoc_binary(&ws, &doc_id).unwrap();
+        assert_eq!(u64::from_le_bytes(sidecar[8..16].try_into().unwrap()), 7, "under the version given");
+        let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        assert!(stored["pages"]["p1"]["shapes"].get("s-peer").is_none(), "the stored body is untouched");
+        assert!(versions_with_shape(&state, &ws, &doc_id, "s-peer") > 0, "a version holds the edit");
+    }
+
+    // DSK-311, third review: windows a test reaches through `at_window`.
+
+    /// 16. A client's edit landing while the restore's flush writes the
+    /// stored body, after the sidecar, is kept in a version: the restore
+    /// compares with the state as the flush began, which that sidecar holds.
+    #[tokio::test]
+    async fn an_edit_during_the_restores_flush_is_kept_in_a_version() {
+        for closed in [false, true] {
+            let state = test_server_state_with(TenancyConfig::default(), false).await;
+            let (ws, doc_id, handle) = resident_doc_with(&state, "flushing-doc", &["s-old"]).await;
+            handle.mark_dirty();
+            state.snapshot_doc(&ws, &doc_id, &handle);
+            assert!(state.doc_store().push_recovery_point(&ws, &doc_id));
+            let point = state.doc_store().newest_recovery_point(&ws, &doc_id).unwrap().id;
+            if closed {
+                state.evict_doc_if_unused(&ws, &doc_id).await;
+                write_while_closed(&state, &ws, &doc_id, "s-now");
+            } else {
+                handle.insert_shapes("p1", &[("s-now".to_string(), shape_json("s-now"))]).unwrap();
+            }
+            // The edit lands once, as the restore's flush has written its
+            // sidecar (a client joining the document opened for it, if closed).
+            let mut landed = false;
+            *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, h: &DocHandle| {
+                if at == "after-sidecar-write" && !landed {
+                    landed = true;
+                    h.insert_shapes("p1", &[("s-late".to_string(), shape_json("s-late"))]).unwrap();
+                }
+            }));
+
+            assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
+            let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+            assert!(stored["pages"]["p1"]["shapes"].get("s-late").is_none(), "closed {closed}: the restore replaced the edit");
+            assert!(versions_with_shape(&state, &ws, &doc_id, "s-late") > 0, "closed {closed}: and a version holds it");
+        }
+    }
+
+    /// 17. A client emptying two writing pages right after the restore's
+    /// overlay is reported: the guard's baseline is counted from the restored
+    /// body, which no client can change.
+    #[tokio::test]
+    async fn a_writing_page_wipe_right_after_a_restore_is_reported() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("pages-doc".to_string()).unwrap();
+        let then = prose_body("pages-doc", &[("pa", "Alpha"), ("pb", "Beta"), ("pc", "Gamma")]);
+        let now = prose_body("pages-doc", &[("pa", "Alpha 2"), ("pb", "Beta 2"), ("pc", "Gamma 2")]);
+        state.doc_store().save_document(&ws, now.clone()).unwrap();
+        let then_bin = crate::sync::DocRegistry::new().ensure(&ws, &doc_id, &then, None, false).encode_binary(1);
+        state.doc_store().persist_ydoc_binary(&ws, &doc_id, &then_bin).unwrap();
+        assert!(state.doc_store().push_recovery_point(&ws, &doc_id));
+        let point = state.doc_store().newest_recovery_point(&ws, &doc_id).unwrap().id;
+        let handle = state.sync_registry().ensure(&ws, &doc_id, &now, None, false);
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        *state.window_hook.lock().unwrap() = Some(Box::new(|at: &str, h: &DocHandle| {
+            if at == "after-overlay" {
+                let _ = h.clear_prose("pb");
+                let _ = h.clear_prose("pc");
+            }
+        }));
+
+        assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
+        assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
+    }
+
+    /// 18. A restore that starts while a sweep is part-way through a snapshot
+    /// of the document (it has taken the dirty flag, and not yet written its
+    /// sidecar) waits for that snapshot: its "before-restore" version holds
+    /// the edit the sweep is writing, rather than an older sidecar.
+    #[tokio::test]
+    async fn a_restore_waits_for_a_snapshot_under_way() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "swept-doc", &["s-old"]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert!(state.doc_store().push_recovery_point(&ws, &doc_id));
+        let point = state.doc_store().newest_recovery_point(&ws, &doc_id).unwrap().id;
+        handle.insert_shapes("p1", &[("s-edit".to_string(), shape_json("s-edit"))]).unwrap();
+        // The sweep stops for a while once it has taken the dirty flag.
+        let (paused, sweep_paused) = std::sync::mpsc::channel();
+        let mut once = false;
+        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, _: &DocHandle| {
+            if at == "after-take-dirty" && !once {
+                once = true;
+                paused.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }));
+        let sweeper = {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || state.sweep_snapshots())
+        };
+        sweep_paused.recv().unwrap();
+
+        assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
+        sweeper.join().unwrap();
+        assert!(versions_with_shape(&state, &ws, &doc_id, "s-edit") > 0, "a version holds the edit");
+    }
+
+    /// 19. A sweep that reached a document just before a restore took it,
+    /// and then waited for the document's snapshot lock, leaves it to the
+    /// restore: whether a restore runs is checked again under the lock.
+    #[tokio::test]
+    async fn a_sweep_waiting_on_the_lock_leaves_the_document_to_a_restore() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "late-sweep-doc", &["s1"]).await;
+        handle.mark_dirty();
+        // A snapshot of the document under way: the restore's flush, say.
+        let under_way = handle.snapshot_guard();
+        let sweeper = {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || state.sweep_snapshots())
+        };
+        // The sweep passes its first check and waits on the lock; meanwhile
+        // the restore takes the document.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let slot = state.begin_restore(&ws, &doc_id).unwrap();
+        drop(under_way);
+        sweeper.join().unwrap();
+        assert!(handle.take_dirty(), "still dirty: the restore snapshots it");
+        drop(slot);
     }
 
     /// A document only ever saved as JSON has no sidecar for the guard to
