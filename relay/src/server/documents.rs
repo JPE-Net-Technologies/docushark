@@ -590,6 +590,29 @@ pub struct DocumentStore {
     /// Told when a document's kept versions change (DSK-271), so the blobs a
     /// kept version refers to are kept. `None` when nothing listens.
     version_observer: Option<Arc<dyn VersionRingObserver>>,
+    /// Versions a restore is reading, by workspace, document and version id,
+    /// with how many restores hold each (DSK-311). Pruning leaves them alone;
+    /// see [`Self::protect_point`].
+    protected_points: std::sync::Mutex<HashMap<(String, String, String), usize>>,
+}
+
+/// A version kept out of pruning while this is held (DSK-311). See
+/// [`DocumentStore::protect_point`].
+pub struct ProtectedPoint<'a> {
+    store: &'a DocumentStore,
+    key: (String, String, String),
+}
+
+impl Drop for ProtectedPoint<'_> {
+    fn drop(&mut self) {
+        let mut protected = self.store.protected_points.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(holders) = protected.get_mut(&self.key) {
+            *holders -= 1;
+            if *holders == 0 {
+                protected.remove(&self.key);
+            }
+        }
+    }
 }
 
 impl DocumentStore {
@@ -626,6 +649,7 @@ impl DocumentStore {
             #[cfg(feature = "test-helpers")]
             fail_deletes: std::sync::Mutex::new(std::collections::HashSet::new()),
             version_observer: None,
+            protected_points: std::sync::Mutex::new(HashMap::new()),
         };
 
         // Eagerly preload every workspace index (and collection registry) so
@@ -1313,6 +1337,29 @@ impl DocumentStore {
         true
     }
 
+    /// Keep version `point_id` of a document out of every prune until the
+    /// returned guard is dropped (DSK-311). A restore holds it on the version
+    /// it restores: the "before-restore" version it takes, or any other
+    /// capture meanwhile, could otherwise push that version out of a full
+    /// ring. The restore would fail, and the files only that version refers
+    /// to would be released, while the restore was putting them back.
+    pub fn protect_point(&self, ws: &WorkspaceId, doc_id: &DocId, point_id: &str) -> ProtectedPoint<'_> {
+        let key = (ws.as_str().to_string(), doc_id.as_str().to_string(), point_id.to_string());
+        let mut protected = self.protected_points.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *protected.entry(key.clone()).or_insert(0) += 1;
+        ProtectedPoint { store: self, key }
+    }
+
+    /// The ids of a document's versions a restore is reading (DSK-311).
+    fn protected_point_ids(&self, ws: &WorkspaceId, doc_id: &DocId) -> HashSet<String> {
+        let protected = self.protected_points.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        protected
+            .keys()
+            .filter(|(w, d, _)| w == ws.as_str() && d == doc_id.as_str())
+            .map(|(_, _, id)| id.clone())
+            .collect()
+    }
+
     /// Drop all but the newest `recovery_ring` recovery points in `dir`.
     /// Filenames lead with the millisecond timestamp, so a lexical sort is
     /// chronological. An on-demand point (DSK-270) isn't counted: at most one
@@ -1328,6 +1375,10 @@ impl DocumentStore {
             .filter(|p| p.extension().is_some_and(|x| x == "ydoc"))
             .collect();
         files.sort();
+        // A version a restore is reading is neither counted nor removed
+        // (DSK-311): the ring holds one more until the restore ends.
+        let protected = self.protected_point_ids(ws, doc_id);
+        files.retain(|p| point_id(p).is_none_or(|id| !protected.contains(&id)));
         let (on_demand, regular): (Vec<PathBuf>, Vec<PathBuf>) =
             files.into_iter().partition(|p| p.with_extension(ON_DEMAND_MARKER).exists());
         if regular.len() > self.recovery_ring {
@@ -4185,6 +4236,81 @@ mod tests {
         assert_eq!(store.capture_if_changed(&ws, &doc_id), CaptureOutcome::Kept);
         assert_eq!(store.capture_if_changed(&ws, &doc_id), CaptureOutcome::Unchanged, "kept once");
         assert_eq!(store.list_recovery_points(&ws, &doc_id).len(), 2);
+    }
+
+    /// DSK-311: a version a restore is reading stays in a full ring, and isn't
+    /// reported removed, however many versions are taken meanwhile; it doesn't
+    /// count, so it pushes no other version out early. Once released, it goes
+    /// as the oldest.
+    #[test]
+    fn a_version_being_restored_stays_in_a_full_ring() {
+        let dir = tempdir().unwrap();
+        let mut store = DocumentStore::new(dir.path().to_path_buf());
+        store.set_recovery_ring(3);
+        let events = Arc::new(RingEvents::default());
+        store.set_version_observer(events.clone());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("restoring-doc".to_string()).unwrap();
+        store
+            .save_document(&ws, serde_json::json!({"id": "restoring-doc", "name": "R", "pages": {}}))
+            .unwrap();
+        let push = |state: &[u8]| {
+            store.persist_ydoc_binary(&ws, &doc_id, state).unwrap();
+            assert!(store.push_recovery_point(&ws, &doc_id));
+            store.list_recovery_points(&ws, &doc_id)[0].id.clone()
+        };
+        let removed = || -> Vec<String> {
+            events.0.lock().unwrap().iter().filter(|e| e.starts_with("removed")).cloned().collect()
+        };
+        let r0 = push(b"r0");
+        let r1 = push(b"r1");
+        let r2 = push(b"r2");
+
+        let guard = store.protect_point(&ws, &doc_id, &r0);
+        let r3 = push(b"r3"); // the restore's "before-restore" version
+        let ids: Vec<String> = store.list_recovery_points(&ws, &doc_id).into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec![r3.clone(), r2.clone(), r1.clone(), r0.clone()], "nothing pushed out");
+        let r4 = push(b"r4");
+        let ids: Vec<String> = store.list_recovery_points(&ws, &doc_id).into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec![r4.clone(), r3.clone(), r2.clone(), r0.clone()], "the ring of three, and the protected one");
+        assert_eq!(removed(), vec![format!("removed restoring-doc {r1}")]);
+
+        drop(guard);
+        let r5 = push(b"r5");
+        let ids: Vec<String> = store.list_recovery_points(&ws, &doc_id).into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec![r5, r4, r3], "released, it goes as the oldest");
+        assert_eq!(removed().last().unwrap(), &format!("removed restoring-doc {r0},{r2}"));
+    }
+
+    /// DSK-311: an on-demand version a restore is reading (the one opening
+    /// Version history just took, a common choice) isn't replaced by the next
+    /// opening until the restore ends.
+    #[test]
+    fn an_on_demand_version_being_restored_is_not_replaced() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("asked-restore-doc".to_string()).unwrap();
+        store
+            .save_document(&ws, serde_json::json!({"id": "asked-restore-doc", "name": "A", "pages": {}}))
+            .unwrap();
+        store.persist_ydoc_binary(&ws, &doc_id, b"asked-1").unwrap();
+        assert!(store.push_on_demand_point_if_changed(&ws, &doc_id));
+        let asked = store.list_recovery_points(&ws, &doc_id)[0].id.clone();
+
+        let guard = store.protect_point(&ws, &doc_id, &asked);
+        store.persist_ydoc_binary(&ws, &doc_id, b"asked-2").unwrap();
+        assert!(store.push_on_demand_point_if_changed(&ws, &doc_id));
+        let ids: Vec<String> = store.list_recovery_points(&ws, &doc_id).into_iter().map(|p| p.id).collect();
+        assert_eq!(ids.len(), 2, "both kept while it's being restored: {ids:?}");
+        assert!(ids.contains(&asked));
+
+        drop(guard);
+        store.persist_ydoc_binary(&ws, &doc_id, b"asked-3").unwrap();
+        assert!(store.push_on_demand_point_if_changed(&ws, &doc_id));
+        let points = store.list_recovery_points(&ws, &doc_id);
+        assert_eq!(points.len(), 1, "one on-demand version again");
+        assert_eq!(points[0].size_bytes, b"asked-3".len() as u64);
     }
 
     /// DSK-309: with no sidecar there's no state to keep, so an on-demand

@@ -262,6 +262,15 @@ fn doc_prose_count(doc: &Doc) -> usize {
         .count()
 }
 
+/// Non-empty `prose:*` page count of a document body, hydrated as the relay
+/// hydrates one (DSK-311): the writing pages a restore puts in place. A
+/// restore's own snapshot measures against this, not the live handle after its
+/// overlay, which a client's wipe landing meanwhile would lower with it.
+pub fn prose_count_in_body(body: &Value) -> usize {
+    let (doc, _, _) = DocHandle::hydrate_doc(body, None, false);
+    doc_prose_count(&doc)
+}
+
 /// Non-empty `prose:*` page count of a binary `Y.Doc` sidecar (JP-189), or
 /// `None` if the blob can't be decoded. Used to read the *prior* persisted prose
 /// state — unlike shapes, prose has no JSON reference (the relay only flattens
@@ -356,6 +365,12 @@ pub struct DocHandle {
     /// (`None`: older, there when it was loaded or put back by a restore).
     /// A shape only ever saved as JSON is never in it.
     shapes_first_seen: Mutex<HashMap<String, Option<Instant>>>,
+    /// Held for the whole of a snapshot, from taking the dirty flag to the
+    /// last write (DSK-311): snapshots of one document never overlap. A sweep
+    /// that had taken the flag but not yet written its sidecar left a
+    /// restore's flush with nothing to write, and the restore kept an older
+    /// sidecar as its "before-restore" version, losing an edit.
+    snapshotting: Mutex<()>,
 }
 
 impl DocHandle {
@@ -397,6 +412,7 @@ impl DocHandle {
             // otherwise every future hydrate re-runs the overlay forever.
             dirty: AtomicBool::new(poison_healed || stale_overlay),
             shapes_first_seen: Mutex::new(HashMap::new()),
+            snapshotting: Mutex::new(()),
         };
         if stale_overlay {
             handle.overlay_json(doc_json);
@@ -679,6 +695,7 @@ impl DocHandle {
             page_id,
             dirty: AtomicBool::new(false),
             shapes_first_seen: Mutex::new(HashMap::new()),
+            snapshotting: Mutex::new(()),
         };
         handle.note_live_shapes_older();
         handle
@@ -721,6 +738,12 @@ impl DocHandle {
     /// during/after a snapshot re-sets `dirty`, so the next tick re-persists.
     pub fn take_dirty(&self) -> bool {
         self.dirty.swap(false, Ordering::Relaxed)
+    }
+
+    /// Hold for the whole of a snapshot of this document (DSK-311): another
+    /// snapshot of it waits until this one has written everything.
+    pub fn snapshot_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.snapshotting.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Re-mark dirty (used to retry after a failed snapshot write).
@@ -3286,6 +3309,25 @@ mod tests {
         assert_eq!(super::doc_prose_count(&prose_doc(2, 1)), 2);
         assert_eq!(super::doc_prose_count(&prose_doc(0, 3)), 0);
         assert_eq!(super::doc_prose_count(&prose_doc(5, 0)), 5);
+    }
+
+    /// DSK-311: a body's writing pages that hold text, as hydrated, the
+    /// baseline of a restore's own snapshot.
+    #[test]
+    fn prose_count_in_body_counts_pages_with_text() {
+        let body = json!({
+            "id": "d", "name": "D", "pageOrder": ["p1"], "activePageId": "p1",
+            "pages": { "p1": { "id": "p1", "shapes": {}, "shapeOrder": [] } },
+            "richTextPages": {
+                "pages": {
+                    "pa": { "id": "pa", "name": "A", "order": 0, "content": "<p>Alpha</p>" },
+                    "pb": { "id": "pb", "name": "B", "order": 1, "content": "<p>Beta</p>" },
+                    "pc": { "id": "pc", "name": "C", "order": 2, "content": "" }
+                },
+                "pageOrder": ["pa", "pb", "pc"]
+            }
+        });
+        assert_eq!(super::prose_count_in_body(&body), 2);
     }
 
     #[test]
