@@ -838,10 +838,16 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
       const { config } = get();
       const restBase = config?.serverUrl ? wsUrlToHttpOrigin(config.serverUrl) : null;
       const wasSignedIn = useRelayDocumentStore.getState().authenticated;
-      teardownSession(set, { preserveAuth: true });
+      // The teardown keeps the token (preserveAuth), so whether the session
+      // carries on is known before it.
       const token = useConnectionStore.getState().token;
       if (wasSignedIn && restBase && token && relaySessionUsable()) {
+        // DSK-308: the socket's close isn't the workspace going offline, so
+        // its documents stay live rather than becoming offline copies.
+        getSyncStateManager().keepingWorkspaceSession(() => teardownSession(set, { preserveAuth: true }));
         standUpRestProvider(restBase, token, { fetchList: false });
+      } else {
+        teardownSession(set, { preserveAuth: true });
       }
     },
 
