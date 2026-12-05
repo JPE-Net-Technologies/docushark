@@ -161,6 +161,8 @@ export class UnifiedSyncProvider {
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempts = 0;
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
+  /** Set by `destroy()`: the provider never connects again (DSK-312). */
+  private destroyed = false;
 
   /**
    * Liveness heartbeat (JP-237). A silently-dropped socket (wifi off, relay
@@ -250,7 +252,8 @@ export class UnifiedSyncProvider {
 
   /** Connect to the WebSocket server */
   connect(): void {
-    if (this.ws) {
+    // A destroyed provider never comes back (DSK-312).
+    if (this.ws || this.destroyed) {
       return;
     }
 
@@ -286,7 +289,18 @@ export class UnifiedSyncProvider {
     this.cancelResync();
 
     if (this.ws) {
-      this.ws.close();
+      // We're done with this socket, so its late events stay with it
+      // (DSK-312). A socket closed while still connecting fails: the browser
+      // fires `error`, then `close`. Still attached, the error set the status
+      // to `error` (signing the workspace's REST session out), and the close,
+      // no longer seeing `disconnected`, scheduled a reconnect that opened a
+      // new socket for the document just left.
+      const ws = this.ws;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      ws.close();
       this.ws = null;
     }
 
@@ -322,6 +336,7 @@ export class UnifiedSyncProvider {
 
   /** Destroy the provider and clean up */
   destroy(): void {
+    this.destroyed = true;
     this.disconnect();
 
     this.doc.off('update', this.handleDocumentUpdate);
@@ -909,7 +924,7 @@ export class UnifiedSyncProvider {
   private static readonly MAX_RECONNECT_DELAY = 30000;
 
   private scheduleReconnect(): void {
-    if (!this.options.autoReconnect) return;
+    if (!this.options.autoReconnect || this.destroyed) return;
     if (this.reconnectAttempts >= this.options.maxReconnectAttempts) {
       this.setStatus('error', 'Max reconnect attempts reached');
       return;
