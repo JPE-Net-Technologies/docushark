@@ -365,6 +365,12 @@ pub struct DocHandle {
     /// (`None`: older, there when it was loaded or put back by a restore).
     /// A shape only ever saved as JSON is never in it.
     shapes_first_seen: Mutex<HashMap<String, Option<Instant>>>,
+    /// Held for the whole of a snapshot, from taking the dirty flag to the
+    /// last write (DSK-311): snapshots of one document never overlap. A sweep
+    /// that had taken the flag but not yet written its sidecar left a
+    /// restore's flush with nothing to write, and the restore kept an older
+    /// sidecar as its "before-restore" version, losing an edit.
+    snapshotting: Mutex<()>,
 }
 
 impl DocHandle {
@@ -406,6 +412,7 @@ impl DocHandle {
             // otherwise every future hydrate re-runs the overlay forever.
             dirty: AtomicBool::new(poison_healed || stale_overlay),
             shapes_first_seen: Mutex::new(HashMap::new()),
+            snapshotting: Mutex::new(()),
         };
         if stale_overlay {
             handle.overlay_json(doc_json);
@@ -688,6 +695,7 @@ impl DocHandle {
             page_id,
             dirty: AtomicBool::new(false),
             shapes_first_seen: Mutex::new(HashMap::new()),
+            snapshotting: Mutex::new(()),
         };
         handle.note_live_shapes_older();
         handle
@@ -730,6 +738,12 @@ impl DocHandle {
     /// during/after a snapshot re-sets `dirty`, so the next tick re-persists.
     pub fn take_dirty(&self) -> bool {
         self.dirty.swap(false, Ordering::Relaxed)
+    }
+
+    /// Hold for the whole of a snapshot of this document (DSK-311): another
+    /// snapshot of it waits until this one has written everything.
+    pub fn snapshot_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.snapshotting.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Re-mark dirty (used to retry after a failed snapshot write).

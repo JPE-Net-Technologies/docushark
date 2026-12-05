@@ -1903,6 +1903,8 @@ impl ServerState {
         if !self.binary_persistence || handle.state_vector() == *kept {
             return;
         }
+        // Like any write of the sidecar, not alongside a snapshot.
+        let _snapshotting = handle.snapshot_guard();
         if let Err(e) = self.doc_store.persist_ydoc_binary(ws, doc_id, &handle.encode_binary(version)) {
             log::warn!(
                 "restore: keeping edits made during it failed for {}/{}: {}",
@@ -2121,9 +2123,15 @@ impl ServerState {
     }
 
     fn snapshot_doc_inner(&self, ws: &WorkspaceId, doc_id: &DocId, handle: &Arc<DocHandle>, prose_baseline: ProseBaseline) {
+        // One snapshot of a document at a time, from the dirty flag to the
+        // last write (DSK-311): a restore's flush waits for a sweep already
+        // under way, rather than finding the flag taken and its sidecar not
+        // yet written.
+        let _snapshotting = handle.snapshot_guard();
         if !handle.take_dirty() {
             return;
         }
+        self.at_window("after-take-dirty", handle);
         // A deleted document writes nothing (DSK-270): a session still open on
         // it would otherwise put a sidecar, and a version, back on disk for an
         // id that no longer exists, where nothing would ever remove them.
@@ -6315,6 +6323,40 @@ mod tests {
 
         assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
         assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
+    }
+
+    /// 18. A restore that starts while a sweep is part-way through a snapshot
+    /// of the document (it has taken the dirty flag, and not yet written its
+    /// sidecar) waits for that snapshot: its "before-restore" version holds
+    /// the edit the sweep is writing, rather than an older sidecar.
+    #[tokio::test]
+    async fn a_restore_waits_for_a_snapshot_under_way() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "swept-doc", &["s-old"]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert!(state.doc_store().push_recovery_point(&ws, &doc_id));
+        let point = state.doc_store().newest_recovery_point(&ws, &doc_id).unwrap().id;
+        handle.insert_shapes("p1", &[("s-edit".to_string(), shape_json("s-edit"))]).unwrap();
+        // The sweep stops for a while once it has taken the dirty flag.
+        let (paused, sweep_paused) = std::sync::mpsc::channel();
+        let mut once = false;
+        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, _: &DocHandle| {
+            if at == "after-take-dirty" && !once {
+                once = true;
+                paused.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }));
+        let sweeper = {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || state.sweep_snapshots())
+        };
+        sweep_paused.recv().unwrap();
+
+        assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
+        sweeper.join().unwrap();
+        assert!(versions_with_shape(&state, &ws, &doc_id, "s-edit") > 0, "a version holds the edit");
     }
 
     /// A document only ever saved as JSON has no sidecar for the guard to
