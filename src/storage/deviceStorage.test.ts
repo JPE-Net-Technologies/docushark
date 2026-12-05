@@ -37,13 +37,14 @@ function file(id: string, size: number): BlobMetadata {
   return { id, name: id, size, type: 'image/png', createdAt: 1, usageCount: 1 };
 }
 
-/** The browser: its user agent, and what `estimate()` returns (`null` takes the API away). */
-function browser(userAgent: string, estimate: StorageEstimate | Error | null) {
+/** The browser: its user agent, and what `estimate()` returns (`null` takes the API away; 'hangs' never answers). */
+function browser(userAgent: string, estimate: StorageEstimate | Error | null | 'hangs') {
   const storage =
     estimate === null
       ? undefined
       : {
           estimate: async () => {
+            if (estimate === 'hangs') return new Promise<StorageEstimate>(() => undefined);
             if (estimate instanceof Error) throw estimate;
             return estimate;
           },
@@ -150,6 +151,19 @@ describe('what DocuShark keeps on this device (DSK-310)', () => {
     expect(device).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
     expect(device).toMatchObject({ imageCount: 0, otherBytes: 900, total: 900 });
+  });
+
+  it('stops waiting for an estimate that never comes, too', async () => {
+    vi.useFakeTimers();
+    browser(CHROME, 'hangs');
+    h.files = [file('a', 70)];
+    let device: Awaited<ReturnType<typeof measureDeviceStorage>> | undefined;
+    void measureDeviceStorage().then((d) => {
+      device = d;
+    });
+
+    await vi.advanceTimersByTimeAsync(FILES_LIST_TIMEOUT_MS);
+    expect(device).toMatchObject({ allowance: null, imageBytes: 70, otherBytes: 0, total: 70 });
   });
 
   it('works without the storage API at all', async () => {

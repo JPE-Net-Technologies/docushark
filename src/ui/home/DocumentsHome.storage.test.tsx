@@ -95,6 +95,17 @@ describe('the storage card and the Storage page (DSK-310)', () => {
     expect(card().textContent).toContain(formatStorageSize(12 * MB));
   });
 
+  it('ask for one more measure a while after each view change, for Firefox, which lowers its estimate late', async () => {
+    const later = vi.spyOn(useDeviceStorageStore.getState(), 'measureLater');
+    render(<DocumentsHome onLeaveToEditor={() => {}} />);
+    await waitFor(() => expect(later).toHaveBeenCalledTimes(1));
+
+    openStoragePage();
+    await screen.findByRole('region', { name: 'This device' });
+    await waitFor(() => expect(later).toHaveBeenCalledTimes(2));
+    later.mockRestore();
+  });
+
   it('measure again on the way back from the page', async () => {
     render(<DocumentsHome onLeaveToEditor={() => {}} />);
     await waitFor(() => expect(card().textContent).toContain(formatStorageSize(17 * MB)));

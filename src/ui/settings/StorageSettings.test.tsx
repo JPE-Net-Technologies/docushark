@@ -45,8 +45,8 @@ vi.mock('../../store/iconLibraryStore', () => ({
 }));
 vi.mock('../confirm/confirmStore', () => ({ confirmDialog: vi.fn(async () => true) }));
 
-import { REMEASURE_AFTER_DELETE_MS, StorageSettings } from './StorageSettings';
-import { useDeviceStorageStore } from '../../store/deviceStorageStore';
+import { StorageSettings } from './StorageSettings';
+import { MEASURE_AGAIN_AFTER_MS, useDeviceStorageStore } from '../../store/deviceStorageStore';
 import { confirmDialog } from '../confirm/confirmStore';
 import { useNotificationStore } from '../../store/notificationStore';
 import { formatFileSize } from '../../utils/byteSize';
@@ -176,7 +176,7 @@ describe('StorageSettings (DSK-206)', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Icons/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Delete the icon Logo' }));
     await waitFor(() => expect(h.iconApi.deleteIcon).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole('button', { name: /^Images/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Files/ }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete logo.svg' })).toBeNull());
   });
 
@@ -193,7 +193,7 @@ describe('StorageSettings (DSK-206)', () => {
       target: { files: [new File(['<svg/>'], 'new.svg', { type: 'image/svg+xml' })] },
     });
     await waitFor(() => expect(h.iconApi.uploadIcon).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole('button', { name: /^Images/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Files/ }));
     expect(await screen.findByRole('button', { name: 'Delete new.svg' })).toBeTruthy();
   });
 
@@ -249,8 +249,8 @@ describe('the Storage page overview (DSK-310)', () => {
     const { container } = render(<StorageSettings />);
     const details = container.querySelector<HTMLDetailsElement>('details.storage-advanced')!;
     expect(details.open).toBe(false);
-    expect(within(details).getByText('Manage images and icons on this device').tagName).toBe('SUMMARY');
-    expect(within(details).getByRole('button', { name: /^Images/ })).toBeTruthy();
+    expect(within(details).getByText('Manage files and icons on this device').tagName).toBe('SUMMARY');
+    expect(within(details).getByRole('button', { name: /^Files/ })).toBeTruthy();
   });
 
   it('measures the device again after an image is deleted', async () => {
@@ -265,18 +265,28 @@ describe('the Storage page overview (DSK-310)', () => {
     expect(await deviceFiles('Files (0)')).toBeTruthy();
   });
 
-  it('measures once more a while after a delete, once Firefox has caught up', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    h.state.blobs = [blob('b1', 'photo.png', 2048)];
-    render(<StorageSettings />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete photo.png' }));
-    await waitFor(() => expect(h.deleteBlob).toHaveBeenCalledWith('b1'));
-    const measure = vi.spyOn(useDeviceStorageStore.getState(), 'measure');
+  for (const leave of [false, true]) {
+    it(`measures once more a while after a delete, once Firefox has caught up${leave ? ', even after leaving the page' : ''}`, async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        h.state.blobs = [blob('b1', 'photo.png', 2048)];
+        const { unmount } = render(<StorageSettings />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Delete photo.png' }));
+        await waitFor(() => expect(h.deleteBlob).toHaveBeenCalledWith('b1'));
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10);
+        });
+        const measured = vi.spyOn(useDeviceStorageStore.getState(), 'measure');
+        if (leave) unmount();
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(REMEASURE_AFTER_DELETE_MS);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(MEASURE_AGAIN_AFTER_MS);
+        });
+        expect(measured).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+      }
     });
-    expect(measure).toHaveBeenCalled();
-    vi.useRealTimers();
-  });
+  }
 });

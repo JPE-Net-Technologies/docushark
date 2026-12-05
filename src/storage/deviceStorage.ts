@@ -38,8 +38,24 @@ export interface DeviceStorage {
   total: number;
 }
 
-/** How long to wait for the stored files' list before counting none: a blocked database never answers. */
+/**
+ * How long to wait for the stored files' list, or the browser's estimate,
+ * before counting none: a blocked database never answers.
+ */
 export const FILES_LIST_TIMEOUT_MS = 3000;
+
+/** `promise`, or `fallback` if it hasn't settled in FILES_LIST_TIMEOUT_MS. */
+async function inTime<T>(promise: Promise<T>, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), FILES_LIST_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** The characters in this origin's localStorage, keys and values. Zero where it can't be read. */
 export function localStorageChars(storage: Storage | undefined = globalThis.localStorage): number {
@@ -83,21 +99,13 @@ async function browserEstimate(): Promise<{ usage: number; quota: number | null 
 }
 
 /** The stored files, or none if they can't be listed in time. */
-async function storedFiles(): Promise<BlobMetadata[]> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<BlobMetadata[]>((resolve) => {
-    timer = setTimeout(() => resolve([]), FILES_LIST_TIMEOUT_MS);
-  });
-  try {
-    return await Promise.race([blobStorage.listAllBlobs().catch(() => []), late]);
-  } finally {
-    clearTimeout(timer);
-  }
+function storedFiles(): Promise<BlobMetadata[]> {
+  return inTime(blobStorage.listAllBlobs().catch(() => []), []);
 }
 
 /** Measure what DocuShark keeps on this device. Never throws: what it can't read counts as nothing. */
 export async function measureDeviceStorage(): Promise<DeviceStorage> {
-  const [estimate, files] = await Promise.all([browserEstimate(), storedFiles()]);
+  const [estimate, files] = await Promise.all([inTime(browserEstimate(), { usage: 0, quota: null }), storedFiles()]);
   const chars = localStorageChars();
   const localBytes = chars * 2;
   const imageBytes = files.reduce((sum, file) => sum + (file.size > 0 ? file.size : 0), 0);

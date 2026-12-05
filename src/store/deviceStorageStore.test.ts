@@ -3,7 +3,7 @@
  * (DSK-310), so the two can't disagree; a measurement that lands after a
  * newer one started is dropped.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DeviceStorage } from '../storage/deviceStorage';
 
 const h = vi.hoisted(() => ({ pending: [] as Array<(d: DeviceStorage) => void> }));
@@ -15,7 +15,7 @@ vi.mock('../storage/deviceStorage', () => ({
     }),
 }));
 
-import { useDeviceStorageStore } from './deviceStorageStore';
+import { MEASURE_AGAIN_AFTER_MS, useDeviceStorageStore } from './deviceStorageStore';
 
 const device = (total: number): DeviceStorage => ({
   allowance: null,
@@ -29,6 +29,10 @@ const device = (total: number): DeviceStorage => ({
 beforeEach(() => {
   h.pending = [];
   useDeviceStorageStore.setState({ device: null });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('the device measure', () => {
@@ -47,5 +51,22 @@ describe('the device measure', () => {
     h.pending[0]!(device(10)); // the older, late
     await first;
     expect(useDeviceStorageStore.getState().device?.total).toBe(20);
+  });
+});
+
+describe('measuring once more later', () => {
+  it('measures once, after the wait, and a request meanwhile starts the wait over', async () => {
+    vi.useFakeTimers();
+    useDeviceStorageStore.getState().measureLater();
+    await vi.advanceTimersByTimeAsync(MEASURE_AGAIN_AFTER_MS - 1000);
+    useDeviceStorageStore.getState().measureLater();
+    await vi.advanceTimersByTimeAsync(MEASURE_AGAIN_AFTER_MS - 1);
+    expect(h.pending).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.pending).toHaveLength(1);
+    h.pending[0]!(device(5));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useDeviceStorageStore.getState().device?.total).toBe(5);
   });
 });

@@ -117,7 +117,9 @@ describe('this device (DSK-310)', () => {
     storageApi(undefined);
     render(<DeviceStorageSection device={device()} />);
     expect(screen.getByText('Personal documents, and copies of workspace documents opened here')).toBeTruthy();
-    expect(screen.getByText('Images, attachments and icons you uploaded')).toBeTruthy();
+    expect(
+      screen.getByText('Images and attachments, including workspace files kept for offline use, and icons you uploaded'),
+    ).toBeTruthy();
   });
 
   it("names the browser's allowance as an allowance, not free disk space", () => {
@@ -235,11 +237,52 @@ describe('whether the browser keeps it (DSK-310)', () => {
 
     vi.useFakeTimers();
     fireEvent.click(button);
-    expect(screen.getByRole('button', { name: 'Asking…' }).hasAttribute('disabled')).toBe(true);
+    // aria-disabled, so it keeps focus: a disabled button drops it to the page.
+    const asking = screen.getByRole('button', { name: 'Asking…' });
+    expect(asking.getAttribute('aria-disabled')).toBe('true');
+    expect(asking.hasAttribute('disabled')).toBe(false);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(ASK_SETTLE_MS);
     });
-    expect(screen.getByRole('button', { name: 'Ask the browser to keep it' }).hasAttribute('disabled')).toBe(false);
+    expect(screen.getByRole('button', { name: 'Ask the browser to keep it' }).getAttribute('aria-disabled')).toBe('false');
+  });
+
+  it('asks once while asking, and keeps focus on the button through a refusal', async () => {
+    const persist = vi.fn(async () => false);
+    storageApi({ persisted: async () => false, persist });
+    render(<KeptOnThisDevice />);
+    const button = await screen.findByRole('button', { name: 'Ask the browser to keep it' });
+    button.focus();
+
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await settle();
+    expect(persist).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('announces a second refusal too: the answer is cleared while asking again', async () => {
+    let answer!: (granted: boolean) => void;
+    storageApi({
+      persisted: async () => false,
+      persist: () =>
+        new Promise<boolean>((resolve) => {
+          answer = resolve;
+        }),
+    });
+    render(<KeptOnThisDevice />);
+    const button = await screen.findByRole('button', { name: 'Ask the browser to keep it' });
+    const status = screen.getByRole('status');
+
+    fireEvent.click(button);
+    await act(async () => answer(false));
+    expect(status.textContent).toMatch(/^The browser said no for now/);
+
+    fireEvent.click(button);
+    await settle();
+    expect(status.textContent).toBe('');
+    await act(async () => answer(false));
+    expect(status.textContent).toMatch(/^The browser said no for now/);
   });
 
   it('says nothing where the browser cannot tell', async () => {

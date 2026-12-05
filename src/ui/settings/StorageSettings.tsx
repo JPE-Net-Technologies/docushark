@@ -36,9 +36,6 @@ import './StorageSettings.css';
 
 type TabId = 'images' | 'icons';
 
-/** When to measure the device again after a delete (DSK-310): Firefox's estimate lags it. */
-export const REMEASURE_AFTER_DELETE_MS = 15_000;
-
 /** A blob's owning documents + the sync state derived from them (JP-212). */
 interface BlobOwnership {
   owners: { id: string; name: string }[];
@@ -73,18 +70,10 @@ export function StorageSettings({ workspace = null }: StorageSettingsProps = {})
   const [blobs, setBlobs] = useState<BlobMetadata[]>([]);
   // What this device keeps (DSK-310), measured again whenever the files are:
   // one measure, shared with the storage card, so the two can't disagree.
+  // After a delete it's measured once more a while later (the store's
+  // `measureLater`): Firefox lowers its estimate late.
   const device = useDeviceStorageStore((s) => s.device);
-  // Firefox lowers its estimate a while after a file is deleted (seen at up
-  // to 13 s): measure once more after that.
-  const remeasureTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const remeasureLater = useCallback(() => {
-    clearTimeout(remeasureTimer.current);
-    remeasureTimer.current = setTimeout(
-      () => void useDeviceStorageStore.getState().measure(),
-      REMEASURE_AFTER_DELETE_MS,
-    );
-  }, []);
-  useEffect(() => () => clearTimeout(remeasureTimer.current), []);
+  const remeasureLater = () => useDeviceStorageStore.getState().measureLater();
   const [orphanedBlobs, setOrphanedBlobs] = useState<BlobMetadata[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isCollecting, setIsCollecting] = useState(false);
@@ -382,7 +371,7 @@ export function StorageSettings({ workspace = null }: StorageSettingsProps = {})
       {/* The tools for the images and icons kept here, folded away (DSK-310):
           they were the whole page, and answered none of its questions. */}
       <details className="storage-advanced">
-        <summary className="storage-advanced__summary">Manage images and icons on this device</summary>
+        <summary className="storage-advanced__summary">Manage files and icons on this device</summary>
 
       {/* Tabs */}
       <div className="storage-tabs">
@@ -390,7 +379,7 @@ export function StorageSettings({ workspace = null }: StorageSettingsProps = {})
           className={`storage-tab ${activeTab === 'images' ? 'active' : ''}`}
           onClick={() => setActiveTab('images')}
         >
-          Images ({blobs.length})
+          Files ({blobs.length})
         </button>
         <button
           className={`storage-tab ${activeTab === 'icons' ? 'active' : ''}`}
@@ -407,7 +396,7 @@ export function StorageSettings({ workspace = null }: StorageSettingsProps = {})
               above has the device's total (DSK-310). */}
           <div className="storage-stats">
             <div className="storage-stat-item">
-              <span className="storage-stat-label">Images:</span>
+              <span className="storage-stat-label">Files:</span>
               <span className="storage-stat-value">{formatStorageSize(imagesBytes)}</span>
             </div>
             {orphanedBlobs.length > 0 && (
@@ -447,7 +436,7 @@ export function StorageSettings({ workspace = null }: StorageSettingsProps = {})
             {isLoading ? (
               <div className="storage-empty">Loading...</div>
             ) : blobs.length === 0 ? (
-              <div className="storage-empty">No images stored</div>
+              <div className="storage-empty">No files stored</div>
             ) : (
               <div className="storage-card-list">
                 {blobs.map((blob) => {

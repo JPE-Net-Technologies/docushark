@@ -108,11 +108,11 @@ export function DeviceStorageSection({ device }: { device: DeviceStorage | null 
               hint="Personal documents, and copies of workspace documents opened here"
               bytes={device.localBytes}
             />
-            {/* As the Images tab below counts them: every stored file. The
+            {/* As the Files tab below counts them: every stored file. The
                 built-in icons come with the app and take no space here. */}
             <Part
               label={`Files (${device.imageCount})`}
-              hint="Images, attachments and icons you uploaded"
+              hint="Images and attachments, including workspace files kept for offline use, and icons you uploaded"
               bytes={device.imageBytes}
             />
             <Part label="Offline copies, sync data and app files" bytes={device.otherBytes} />
@@ -181,6 +181,8 @@ export function KeptOnThisDevice() {
   const ask = useCallback(async () => {
     if (typeof storage?.persist !== 'function') return;
     setAsking(true);
+    // A fresh answer each time, so the same refusal twice is announced twice.
+    setRefused(false);
     const settle = setTimeout(() => setAsking(false), ASK_SETTLE_MS);
     try {
       const granted = await storage.persist();
@@ -214,8 +216,16 @@ export function KeptOnThisDevice() {
           would be lost.
         </p>
       )}
+      {/* aria-disabled, not disabled: a focused button that becomes disabled
+          drops focus to the page, so a keyboard user would lose their place. */}
       {kept === 'not-kept' && typeof storage?.persist === 'function' && (
-        <button className="storage-btn" onClick={() => void ask()} disabled={asking}>
+        <button
+          className="storage-btn"
+          onClick={() => {
+            if (!asking) void ask();
+          }}
+          aria-disabled={asking}
+        >
           {asking ? 'Asking…' : 'Ask the browser to keep it'}
         </button>
       )}

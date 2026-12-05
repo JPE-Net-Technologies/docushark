@@ -294,7 +294,11 @@ export function DocumentsHome({
   // Keyed on `mainView`: images deleted on the Storage page show here on return.
   const device = useDeviceStorageStore((s) => s.device);
   useEffect(() => {
-    void useDeviceStorageStore.getState().measure();
+    const { measure, measureLater } = useDeviceStorageStore.getState();
+    void measure();
+    // And once more a while later: Firefox lowers its estimate late after a
+    // delete, such as emptying the Trash in the view just left.
+    measureLater();
   }, [mainView]);
 
   // Cloud (relay) storage for the signed-in workspace — counts only, via the
