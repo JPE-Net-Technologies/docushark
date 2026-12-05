@@ -327,6 +327,19 @@ const DEFAULT_RECOVERY_RING: usize = 20;
 /// build parses.
 const ON_DEMAND_MARKER: &str = "ondemand";
 
+/// What an ordinary capture did (DSK-309).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureOutcome {
+    /// A new version was written.
+    Written,
+    /// The newest version already held the state and was an on-demand one: it
+    /// is now an ordinary version.
+    Kept,
+    /// Nothing to do: no sidecar, or the newest ordinary version already
+    /// holds the state.
+    Unchanged,
+}
+
 /// Remove a recovery point and its on-demand marker, if any. Best-effort.
 fn remove_point(ydoc: &std::path::Path) {
     let _ = std::fs::remove_file(ydoc);
@@ -1201,7 +1214,7 @@ impl DocumentStore {
     /// None for an id that isn't one plain path component (DSK-266): such an
     /// id names no folder of its own, so nothing reads, writes or removes
     /// version files for it.
-    fn recovery_dir(&self, ws: &WorkspaceId, doc_id: &DocId) -> Option<PathBuf> {
+    pub(crate) fn recovery_dir(&self, ws: &WorkspaceId, doc_id: &DocId) -> Option<PathBuf> {
         if !doc_id.is_plain_path_component() {
             log::warn!(
                 "refusing version files for unsafe doc id {}/{:?}",
@@ -1379,12 +1392,69 @@ impl DocumentStore {
     /// the newest existing point (JP-185 session-end capture). `serverVersion`
     /// can't discriminate here — quiet CRDT snapshots preserve it — so identity
     /// is checked on the bytes (size first, then content). Returns whether a
-    /// point was captured.
+    /// point now holds the state as an ordinary version.
+    ///
+    /// When the identical newest point is an on-demand one (opening Version
+    /// history saved it), it's made ordinary instead of skipped (DSK-309): the
+    /// next opening replaces an on-demand point, and the state this capture is
+    /// for (a session's end, what a restore is about to replace) would go.
     pub fn push_recovery_point_if_changed(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
-        if !self.sidecar_differs_from_newest_point(ws, doc_id) {
-            return false;
+        self.capture_if_changed(ws, doc_id) != CaptureOutcome::Unchanged
+    }
+
+    /// [`Self::push_recovery_point_if_changed`], saying what it did: a new
+    /// version written, the identical on-demand version kept as an ordinary
+    /// one, or nothing to do.
+    pub fn capture_if_changed(&self, ws: &WorkspaceId, doc_id: &DocId) -> CaptureOutcome {
+        if !self.ydoc_path(ws, doc_id).exists() {
+            return CaptureOutcome::Unchanged; // nothing persisted yet: nothing to keep
         }
-        self.push_point(ws, doc_id, false)
+        if self.sidecar_differs_from_newest_point(ws, doc_id) {
+            return self.written(self.push_point(ws, doc_id, false));
+        }
+        self.keep_newest_on_demand_point(ws, doc_id)
+    }
+
+    fn written(&self, wrote: bool) -> CaptureOutcome {
+        if wrote { CaptureOutcome::Written } else { CaptureOutcome::Unchanged }
+    }
+
+    /// Make the newest point an ordinary version when it's an on-demand one
+    /// (DSK-270, DSK-309): its marker goes, so the next on-demand capture can't
+    /// replace it, and it counts in the ring from now on, which is pruned as
+    /// for a new point. Its id and bytes don't change, so what the version
+    /// refers to stays recorded. If that can't be done (the marker won't go,
+    /// or a concurrent capture replaced the point meanwhile), the state is
+    /// written as a new ordinary version instead.
+    fn keep_newest_on_demand_point(&self, ws: &WorkspaceId, doc_id: &DocId) -> CaptureOutcome {
+        let (Some(newest), Some(dir)) = (self.newest_recovery_point(ws, doc_id), self.recovery_dir(ws, doc_id)) else {
+            return CaptureOutcome::Unchanged;
+        };
+        let marker = dir.join(format!("{}.{ON_DEMAND_MARKER}", newest.id));
+        if !marker.exists() {
+            return CaptureOutcome::Unchanged; // already an ordinary version
+        }
+        if let Err(e) = std::fs::remove_file(&marker) {
+            log::warn!("on-demand marker remove failed {}/{}: {}", ws.as_str(), doc_id.as_str(), e);
+        }
+        let point = dir.join(format!("{}.ydoc", newest.id));
+        if marker.exists() || !point.exists() {
+            return self.written(self.push_point(ws, doc_id, false));
+        }
+        self.prune_recovery_points(ws, doc_id, &dir);
+        CaptureOutcome::Kept
+    }
+
+    /// The newest ordinary version, passing over an on-demand one: what the
+    /// periodic capture measures its interval from (DSK-309). Measured from an
+    /// on-demand version, opening Version history more often than the
+    /// interval would hold periodic versions off indefinitely, while each
+    /// opening replaced the last.
+    pub fn newest_regular_recovery_point(&self, ws: &WorkspaceId, doc_id: &DocId) -> Option<RecoveryPoint> {
+        let dir = self.recovery_dir(ws, doc_id)?;
+        self.list_recovery_points(ws, doc_id)
+            .into_iter()
+            .find(|p| !dir.join(format!("{}.{ON_DEMAND_MARKER}", p.id)).exists())
     }
 
     /// Read one recovery point's raw binary `.ydoc` bytes by its filename stem
@@ -4045,6 +4115,117 @@ mod tests {
         assert_eq!(points.len(), 4);
         assert_eq!(points[0].size_bytes, b"asked-2".len() as u64, "the newest is the latest asked-for one");
         assert!(ring.iter().all(|id| points.iter().any(|p| &p.id == id)));
+    }
+
+    /// DSK-309: an ordinary capture (a restore's "before-restore", a session's
+    /// end) that finds its state already held by the on-demand version keeps
+    /// that version for good instead of skipping. The next opening of Version
+    /// history replaces an on-demand version, and the state would be lost.
+    #[test]
+    fn a_capture_equal_to_the_on_demand_version_keeps_it() {
+        let dir = tempdir().unwrap();
+        let mut store = DocumentStore::new(dir.path().to_path_buf());
+        store.set_recovery_ring(3);
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("kept-doc".to_string()).unwrap();
+        store
+            .save_document(&ws, serde_json::json!({"id": "kept-doc", "name": "K", "pages": {}}))
+            .unwrap();
+
+        // A full ring of three ordinary versions.
+        for i in 0..3u8 {
+            store.persist_ydoc_binary(&ws, &doc_id, &[b'r', i]).unwrap();
+            store.push_recovery_point(&ws, &doc_id);
+        }
+        let oldest = store.list_recovery_points(&ws, &doc_id).last().unwrap().id.clone();
+
+        // Version history opens on state S: an on-demand version.
+        store.persist_ydoc_binary(&ws, &doc_id, b"state-s").unwrap();
+        assert!(store.push_on_demand_point_if_changed(&ws, &doc_id));
+        let asked = store.list_recovery_points(&ws, &doc_id)[0].id.clone();
+
+        // An ordinary capture of the same state keeps that version, without a
+        // second copy, and it now counts in the ring: the oldest goes.
+        assert!(store.push_recovery_point_if_changed(&ws, &doc_id), "the state is kept for good");
+        let ids: Vec<String> = store.list_recovery_points(&ws, &doc_id).into_iter().map(|p| p.id).collect();
+        assert_eq!(ids.len(), 3, "one copy of the state, and the ring at its depth: {ids:?}");
+        assert!(ids.contains(&asked));
+        assert!(!ids.contains(&oldest), "the oldest ordinary version made room");
+
+        // The next opening, on a later state, no longer replaces it.
+        store.persist_ydoc_binary(&ws, &doc_id, b"state-t").unwrap();
+        assert!(store.push_on_demand_point_if_changed(&ws, &doc_id));
+        let ids: Vec<String> = store.list_recovery_points(&ws, &doc_id).into_iter().map(|p| p.id).collect();
+        assert!(ids.contains(&asked), "state S is still a version: {ids:?}");
+        assert_eq!(ids.len(), 4, "the ring of three, plus the newest on-demand version");
+    }
+
+    /// DSK-309: what an ordinary capture reports. Keeping the on-demand version
+    /// writes nothing new, so it's told apart from a written one (the metric
+    /// counts only written versions), and it happens once.
+    #[test]
+    fn an_ordinary_capture_says_what_it_did() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("said-doc".to_string()).unwrap();
+        store
+            .save_document(&ws, serde_json::json!({"id": "said-doc", "name": "S", "pages": {}}))
+            .unwrap();
+
+        store.persist_ydoc_binary(&ws, &doc_id, b"state-s").unwrap();
+        assert_eq!(store.capture_if_changed(&ws, &doc_id), CaptureOutcome::Written);
+        assert_eq!(store.capture_if_changed(&ws, &doc_id), CaptureOutcome::Unchanged, "an ordinary version holds it");
+
+        store.persist_ydoc_binary(&ws, &doc_id, b"state-t").unwrap();
+        assert!(store.push_on_demand_point_if_changed(&ws, &doc_id));
+        assert_eq!(store.capture_if_changed(&ws, &doc_id), CaptureOutcome::Kept);
+        assert_eq!(store.capture_if_changed(&ws, &doc_id), CaptureOutcome::Unchanged, "kept once");
+        assert_eq!(store.list_recovery_points(&ws, &doc_id).len(), 2);
+    }
+
+    /// DSK-309: with no sidecar there's no state to keep, so an on-demand
+    /// version isn't made ordinary.
+    #[test]
+    fn without_a_sidecar_an_on_demand_version_stays_one() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("bare-doc".to_string()).unwrap();
+        store
+            .save_document(&ws, serde_json::json!({"id": "bare-doc", "name": "B", "pages": {}}))
+            .unwrap();
+        store.persist_ydoc_binary(&ws, &doc_id, b"state-s").unwrap();
+        assert!(store.push_on_demand_point_if_changed(&ws, &doc_id));
+        std::fs::remove_file(store.ydoc_path(&ws, &doc_id)).unwrap();
+
+        assert_eq!(store.capture_if_changed(&ws, &doc_id), CaptureOutcome::Unchanged);
+        assert!(store.newest_regular_recovery_point(&ws, &doc_id).is_none(), "still an on-demand version");
+    }
+
+    /// DSK-309: when the on-demand version can't be made ordinary (here its
+    /// marker won't go), the state is written as a new ordinary version, so
+    /// it's kept either way.
+    #[test]
+    fn a_marker_that_wont_go_writes_the_state_anew() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("stuck-doc".to_string()).unwrap();
+        store
+            .save_document(&ws, serde_json::json!({"id": "stuck-doc", "name": "St", "pages": {}}))
+            .unwrap();
+        store.persist_ydoc_binary(&ws, &doc_id, b"state-s").unwrap();
+        assert!(store.push_on_demand_point_if_changed(&ws, &doc_id));
+        let asked = store.list_recovery_points(&ws, &doc_id)[0].id.clone();
+        let marker = store.recovery_dir(&ws, &doc_id).unwrap().join(format!("{asked}.{ON_DEMAND_MARKER}"));
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::create_dir(&marker).unwrap(); // removing a directory as a file fails
+
+        assert_eq!(store.capture_if_changed(&ws, &doc_id), CaptureOutcome::Written);
+        let regular = store.newest_regular_recovery_point(&ws, &doc_id).expect("an ordinary version");
+        assert_ne!(regular.id, asked);
+        assert_eq!(store.read_recovery_point(&ws, &doc_id, &regular.id).as_deref(), Some(&b"state-s"[..]));
     }
 
     /// Records the version-ring events a store reports (DSK-271).

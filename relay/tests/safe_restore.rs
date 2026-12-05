@@ -180,6 +180,21 @@ impl Harness {
             .status()
     }
 
+    /// Open Version history: the panel's capture, which saves the document's
+    /// state as an on-demand version. Returns whether it saved one.
+    async fn capture(&self, id: &str) -> bool {
+        let body: Value = reqwest::Client::new()
+            .post(format!("{}/api/docs/{}/recovery/capture", self.base, id))
+            .bearer_auth(self.token())
+            .send()
+            .await
+            .expect("capture")
+            .json()
+            .await
+            .expect("capture json");
+        body["captured"].as_bool().unwrap_or(false)
+    }
+
     /// Lay down `sidecar` as a version and return its id.
     async fn seed_version_of(&self, id: &str, sidecar: &[u8]) -> String {
         let (ws, doc) = Self::ids(id);
@@ -276,6 +291,35 @@ async fn a_restore_keeps_what_the_document_held_as_a_version() {
         .iter()
         .any(|p| store.read_recovery_point(&ws, &doc, &p.id).as_deref() == Some(latest.as_slice()));
     assert!(kept, "the document's latest state is one of its versions");
+}
+
+/// DSK-309: opening Version history saves the state as an on-demand version.
+/// A restore made straight after, with no edit between, finds that state
+/// already saved and so used to save nothing; the next opening replaced the
+/// on-demand version, and the state the restore replaced was gone. It must
+/// stay a version, so the restore can be undone.
+#[tokio::test]
+async fn a_restore_right_after_the_panel_opens_keeps_what_it_replaced() {
+    let h = Harness::start().await;
+    h.put_doc("doc-draft").await;
+    let point = h.seed_version("doc-draft").await;
+
+    let (ws, doc) = Harness::ids("doc-draft");
+    let today = sidecar(Some("today, before the restore"));
+    h.store().await.persist_ydoc_binary(&ws, &doc, &today).expect("persist today");
+
+    assert!(h.capture("doc-draft").await, "the panel's capture saves today");
+    let (status, body) = h.restore("doc-draft", &point).await;
+    assert_eq!(status, StatusCode::OK, "restore failed: {body}");
+    // The panel opens again, on the restored state.
+    h.capture("doc-draft").await;
+
+    let store = h.store().await;
+    let kept = store
+        .list_recovery_points(&ws, &doc)
+        .iter()
+        .any(|p| store.read_recovery_point(&ws, &doc, &p.id).as_deref() == Some(today.as_slice()));
+    assert!(kept, "the state the restore replaced is still a version");
 }
 
 /// A retry (a dropped connection, a double click) returns the first result

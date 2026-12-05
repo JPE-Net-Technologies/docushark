@@ -43,7 +43,7 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 use tower_http::cors::{Any, CorsLayer};
 
 use blobs::{BlobStore, SaveBlobError};
-use documents::{DocumentMetadata, DocumentStore, MirrorOp};
+use documents::{CaptureOutcome, DocumentMetadata, DocumentStore, MirrorOp};
 use governor::{
     clock::MonotonicClock, middleware::NoOpMiddleware, state::keyed::DefaultKeyedStateStore,
     Quota, RateLimiter,
@@ -1840,16 +1840,27 @@ impl ServerState {
         if !self.binary_persistence {
             return false;
         }
-        if self.doc_store.push_recovery_point_if_changed(ws, doc_id) {
-            self.version_points.fetch_add(1, Ordering::Relaxed);
-            log::info!(
-                "{trigger} recovery point captured for {}/{}",
-                ws.as_str(),
-                doc_id.as_str()
-            );
-            return true;
+        match self.doc_store.capture_if_changed(ws, doc_id) {
+            CaptureOutcome::Written => {
+                self.version_points.fetch_add(1, Ordering::Relaxed);
+                log::info!(
+                    "{trigger} recovery point captured for {}/{}",
+                    ws.as_str(),
+                    doc_id.as_str()
+                );
+                true
+            }
+            // DSK-309: no new point, so not counted as one.
+            CaptureOutcome::Kept => {
+                log::info!(
+                    "{trigger}: kept the on-demand recovery point of {}/{} as an ordinary one",
+                    ws.as_str(),
+                    doc_id.as_str()
+                );
+                true
+            }
+            CaptureOutcome::Unchanged => false,
         }
-        false
     }
 
     /// Capture an on-demand recovery point (DSK-270): one someone asked for,
@@ -2054,9 +2065,12 @@ impl ServerState {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(0);
+                // From the newest ordinary version: an on-demand one (opening
+                // Version history) is replaced by the next opening, so it
+                // mustn't hold periodic versions off (DSK-309).
                 let newest = self
                     .doc_store
-                    .newest_recovery_point(ws, doc_id)
+                    .newest_regular_recovery_point(ws, doc_id)
                     .map(|p| p.created_at);
                 if version_point_due(newest, now_ms, self.version_interval_secs) {
                     self.doc_store.push_recovery_point(ws, doc_id);
@@ -5359,6 +5373,83 @@ mod tests {
         state.snapshot_doc(&ws, &doc_id, &handle);
         assert_eq!(state.doc_store().list_recovery_points(&ws, &doc_id).len(), versions + 1, "backed up");
         assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
+    }
+
+    /// `test_server_state_with` with periodic versions on, every
+    /// `interval_secs`.
+    async fn test_server_state_with_versions(interval_secs: u64) -> Arc<ServerState> {
+        let temp_dir = tempfile::tempdir().unwrap().keep();
+        let tenancy = TenancyConfig::default();
+        let write_limiter = Arc::new(build_workspace_limiter(tenancy.limits.writes_per_sec, tenancy.limits.writes_burst));
+        Arc::new(ServerState::new(
+            temp_dir,
+            StorageConfig::default(),
+            test_auth_state(),
+            None,
+            "default".to_string(),
+            tenancy,
+            write_limiter,
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            false,
+            true,
+            true,
+            interval_secs,
+            20,
+            false,
+            #[cfg(debug_assertions)]
+            None,
+        ))
+    }
+
+    /// DSK-309: the periodic version counts its interval from the newest
+    /// ordinary version. An on-demand one is replaced by the next opening of
+    /// Version history, so opening it more often than the interval mustn't
+    /// hold periodic versions off.
+    #[tokio::test]
+    async fn an_on_demand_version_does_not_hold_off_the_periodic_one() {
+        let state = test_server_state_with_versions(600).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "periodic-doc", &["s1"]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle); // the first edit: a version at once
+        let store = state.doc_store();
+        let first = store.list_recovery_points(&ws, &doc_id);
+        assert_eq!(first.len(), 1, "the first edit's version");
+
+        // Age it past the interval: a version's name carries its time.
+        let dir = store.recovery_dir(&ws, &doc_id).unwrap();
+        let aged = first[0].created_at - 700_000;
+        std::fs::rename(
+            dir.join(format!("{}.ydoc", first[0].id)),
+            dir.join(format!("{aged}-v{}.ydoc", first[0].server_version)),
+        )
+        .unwrap();
+
+        // Version history opens on a changed state: an on-demand version, now.
+        store.persist_ydoc_binary(&ws, &doc_id, b"the state the panel saw").unwrap();
+        assert!(store.push_on_demand_point_if_changed(&ws, &doc_id));
+
+        // An edit: a periodic version is due, counted from the aged one.
+        handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        let newest = store.newest_regular_recovery_point(&ws, &doc_id).expect("an ordinary version");
+        assert!(newest.created_at > aged, "a periodic version was taken");
+    }
+
+    /// DSK-309: keeping the on-demand version writes no new version, so the
+    /// version metric doesn't count it.
+    #[tokio::test]
+    async fn keeping_the_on_demand_version_is_not_counted_as_a_new_one() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "counted-doc", &["s1"]).await;
+        handle.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert!(state.doc_store().push_on_demand_point_if_changed(&ws, &doc_id));
+        let before = state.version_points.load(Ordering::Relaxed);
+
+        assert!(state.capture_version_point(&ws, &doc_id, "test"), "the state is kept");
+        assert_eq!(state.version_points.load(Ordering::Relaxed), before, "not counted as a new version");
     }
 
     /// A one-page body for `id` holding `shapes`.
