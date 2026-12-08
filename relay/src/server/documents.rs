@@ -823,6 +823,19 @@ impl DocumentStore {
             .unwrap_or(0)
     }
 
+    /// Whether the body's last write is still to be confirmed in R2 (DSK-313):
+    /// its upload is under way, or failed, and only another write tries again.
+    /// Never without a mirror.
+    pub fn upload_unconfirmed(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+        self.mirror_tx.is_some()
+            && self
+                .cache
+                .read()
+                .ok()
+                .and_then(|c| c.get(ws).and_then(|m| m.get(doc_id.as_str())).map(|e| e.local_gen > e.mirrored_gen))
+                .unwrap_or(false)
+    }
+
     /// JP-231: mark a json upload confirmed in R2 at generation `gen` (monotonic
     /// — never regresses). Called by the mirror worker after a successful PUT.
     pub fn set_mirrored_gen(&self, ws: &WorkspaceId, doc_id: &DocId, gen: u64) {
@@ -1433,7 +1446,7 @@ impl DocumentStore {
     }
 
     /// Capture the current sidecar as an on-demand point unless it's
-    /// byte-identical to the newest point (DSK-270). It replaces the previous
+    /// the same document as the newest point (DSK-270). It replaces the previous
     /// on-demand point, so repeated captures (opening Version history again
     /// and again) can't push older versions out. Returns whether a point was
     /// written.
@@ -4594,6 +4607,24 @@ mod tests {
             1,
             "depth clamps to at least one point"
         );
+    }
+
+    /// DSK-313: a body's upload is unconfirmed from its write until R2 has it.
+    #[test]
+    fn an_upload_is_unconfirmed_until_the_mirror_has_it() {
+        let dir = tempdir().unwrap();
+        let mut store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("up-doc".to_string()).unwrap();
+        store.save_document(&ws, serde_json::json!({ "id": "up-doc", "name": "D" })).unwrap();
+        assert!(!store.upload_unconfirmed(&ws, &doc_id), "no mirror, nothing to confirm");
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        store.set_mirror_sink(tx);
+        store.save_document(&ws, serde_json::json!({ "id": "up-doc", "name": "E" })).unwrap();
+        assert!(store.upload_unconfirmed(&ws, &doc_id));
+        store.set_mirrored_gen(&ws, &doc_id, store.current_local_gen(&ws, &doc_id));
+        assert!(!store.upload_unconfirmed(&ws, &doc_id));
     }
 
     #[test]

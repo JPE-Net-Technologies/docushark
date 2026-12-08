@@ -2156,7 +2156,9 @@ impl ServerState {
         }
 
         // What is stored now: what the guard measures from, and what the writes
-        // below are compared with.
+        // below are compared with. The index's version first: a save landing
+        // between the two reads then looks out of step, and is written again.
+        let listed_version = self.stored_version(ws, doc_id);
         let prior_json = self.doc_store.get_document(ws, doc_id).ok();
         let prior_sidecar = self.doc_store.load_ydoc_binary(ws, doc_id);
 
@@ -2372,18 +2374,22 @@ impl ServerState {
         // Nothing changed but the times a flatten stamps: someone read the
         // document (DSK-313). Writing those would list it as edited just now,
         // call its published copy out of date, and have every offline copy
-        // downloaded again. With a sidecar that did change (a document's
-        // first, say), the body is written all the same, its times as they
-        // were: eviction waits for a body's upload, which follows its
-        // sidecar's (JP-231).
-        if let Some(stored) = prior_json.filter(|stored| crate::sync::says_the_same(stored, &json)) {
+        // downloaded again. Three cases write the body all the same:
+        // - its version isn't the index's, after a save cut short between the
+        //   two: writing it brings them back in step;
+        // - its sidecar did change (a document's first, say): eviction waits
+        //   for a body's upload, which follows its sidecar's (JP-231);
+        // - its last upload isn't confirmed, and only a write tries again.
+        // In the last two the document's time stays as it was.
+        let in_step = |stored: &serde_json::Value| stored.get("serverVersion").and_then(|v| v.as_u64()) == listed_version;
+        if let Some(stored) = prior_json.filter(|stored| in_step(stored) && crate::sync::says_the_same(stored, &json)) {
             let same_sidecar = sidecar.is_none_or(|now| {
                 prior_sidecar.is_some_and(|before| crate::sync::same_document(&before, &now))
             });
-            if same_sidecar {
+            if same_sidecar && !self.doc_store.upload_unconfirmed(ws, doc_id) {
                 return;
             }
-            json = stored;
+            json["modifiedAt"] = stored["modifiedAt"].clone();
         }
         match self.doc_store.persist_snapshot(ws, json) {
             Ok(written_size) => {
@@ -5850,6 +5856,10 @@ mod tests {
         let mut body = body_with_shapes(id, &["s1", "s2", "s3"]);
         body["createdAt"] = serde_json::json!(1_000);
         body["modifiedAt"] = serde_json::json!(2_000);
+        // Fractions as dragging leaves them; the first is a leftover of
+        // ordinary subtraction.
+        body["pages"]["p1"]["shapes"]["s1"]["x"] = serde_json::json!(2.1316282072803006e-13);
+        body["pages"]["p1"]["shapes"]["s1"]["y"] = serde_json::json!(1234.5678);
         body["richTextPages"] = serde_json::json!({
             "pages": { "r1": { "id": "r1", "name": "Notes", "order": 0, "content": "<p>Some text.</p>",
                                "createdAt": 1_000, "modifiedAt": 2_000 } },
@@ -5944,7 +5954,7 @@ mod tests {
     }
 
     /// DSK-313: a document read for the first time gets a sidecar, and its
-    /// body is written after it, times unchanged: eviction waits for the
+    /// body is written after it, its time unchanged: eviction waits for the
     /// body's upload (JP-231), so it can't drop a sidecar not yet uploaded.
     /// Reading it again writes no body.
     #[tokio::test]
@@ -5962,10 +5972,50 @@ mod tests {
         read_and_leave(&state, &ws, &doc_id).await;
         assert!(state.doc_store().load_ydoc_binary(&ws, &doc_id).is_some(), "its first sidecar");
         assert_eq!(state.doc_store().current_local_gen(&ws, &doc_id), writes + 1, "and the body after it");
-        assert_eq!(state.doc_store().get_document(&ws, &doc_id).unwrap(), stored, "times and all as it was");
+        assert_eq!(state.doc_store().get_document(&ws, &doc_id).unwrap()["modifiedAt"], stored["modifiedAt"], "its time as it was");
 
         read_and_leave(&state, &ws, &doc_id).await;
         assert_eq!(state.doc_store().current_local_gen(&ws, &doc_id), writes + 1, "no body written by reading it again");
+    }
+
+    /// DSK-313: a body whose time is ahead of the relay's clock, saved by a
+    /// device whose clock is fast, gets the relay's time at the next reading.
+    /// Kept, it would outrank a rename made in the editor.
+    #[tokio::test]
+    async fn reading_a_document_puts_a_time_ahead_of_the_clock_right() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("fast-clock".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("fast-clock")).unwrap();
+        read_and_leave(&state, &ws, &doc_id).await;
+        let mut body = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        let ahead = body["modifiedAt"].as_u64().unwrap() + 300_000;
+        body["modifiedAt"] = serde_json::json!(ahead);
+        state.doc_store().save_document(&ws, body).unwrap();
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert!(state.doc_store().get_metadata(&ws, &doc_id).unwrap().modified_at < ahead);
+    }
+
+    /// DSK-313: a save cut short leaves the body a version ahead of the index,
+    /// which permission checks read. Reading the document brings them back in
+    /// step, though nothing in it changed.
+    #[tokio::test]
+    async fn reading_a_document_brings_its_index_entry_back_in_step() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("cut-short".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("cut-short")).unwrap();
+        read_and_leave(&state, &ws, &doc_id).await;
+        // A share reached the body, and the relay stopped before the index.
+        let mut body = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        body["serverVersion"] = serde_json::json!(body["serverVersion"].as_u64().unwrap() + 1);
+        body["sharedWith"] = serde_json::json!([{ "userId": "carol", "userName": "Carol", "permission": "view", "sharedAt": 1 }]);
+        let versions = state.doc_store().recovery_dir(&ws, &doc_id).unwrap(); // docs/recovery/<id>
+        std::fs::write(versions.ancestors().nth(2).unwrap().join("cut-short.json"), body.to_string()).unwrap();
+        let shared = |state: &Arc<ServerState>| state.doc_store().get_metadata(&ws, &doc_id).unwrap().shared_with.is_some_and(|s| !s.is_empty());
+        assert!(!shared(&state), "the index is behind");
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert!(shared(&state), "back in step");
     }
 
     /// Reading a document only ever saved as JSON gives it a sidecar, edit or

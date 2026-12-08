@@ -163,13 +163,17 @@ pub fn flatten_into(doc: &Doc, page_id: &str, json: &mut Value) -> bool {
 /// same (DSK-313): all that differs is the times a flatten stamps, the
 /// document's ([`flatten_into`]) and each writing page's
 /// ([`project_prose_into`]).
+///
+/// A document's time ahead of the clock, saved by a device whose clock is
+/// fast, is one to put right: kept, it would outrank every rename until the
+/// clock caught up.
 pub fn says_the_same(stored: &Value, flattened: &Value) -> bool {
-    let page = |_: &str, a: &Value, b: &Value| same_entries(a, b, |key, a, b| key == "modifiedAt" || same(a, b));
-    let writing = |key: &str, a: &Value, b: &Value| if key == "pages" { same_entries(a, b, page) } else { same(a, b) };
+    let page = |_: &str, a: &Value, b: &Value| same_entries(a, b, |key, a, b| key == "modifiedAt" || a == b);
+    let writing = |key: &str, a: &Value, b: &Value| if key == "pages" { same_entries(a, b, page) } else { a == b };
     same_entries(stored, flattened, |key, a, b| match key {
-        "modifiedAt" => true,
+        "modifiedAt" => a.as_u64() <= b.as_u64(),
         "richTextPages" => same_entries(a, b, writing),
-        _ => same(a, b),
+        _ => a == b,
     })
 }
 
@@ -180,21 +184,6 @@ fn same_entries(a: &Value, b: &Value, alike: impl Fn(&str, &Value, &Value) -> bo
         (Value::Object(a), Value::Object(b)) => {
             a.len() == b.len() && a.iter().all(|(key, value)| b.get(key).is_some_and(|other| alike(key, value, other)))
         }
-        _ => a == b,
-    }
-}
-
-/// Equal values, where a fraction may be off in its last bit: `serde_json`
-/// reads about one in ten back that way, so a diagram's coordinates, exact in
-/// the live document, hardly ever all equal the ones read from its body.
-fn same(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) if x.is_f64() || y.is_f64() => match (x.as_f64(), y.as_f64()) {
-            (Some(x), Some(y)) => (x - y).abs() <= f64::EPSILON * x.abs().max(y.abs()),
-            _ => false,
-        },
-        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same(x, y)),
-        (Value::Object(_), Value::Object(_)) => same_entries(a, b, |_, x, y| same(x, y)),
         _ => a == b,
     }
 }
@@ -1248,6 +1237,7 @@ mod tests {
             says_the_same(&stored, &body)
         };
         assert!(after("/modifiedAt", json!(99)), "the document's time");
+        assert!(!after("/modifiedAt", json!(1)), "but not a stored one ahead of the clock");
         assert!(after("/richTextPages/pages/r1/modifiedAt", json!(99)), "a writing page's time");
 
         assert!(!after("/createdAt", json!(99)), "another time of the document");
@@ -1266,21 +1256,23 @@ mod tests {
         assert!(!says_the_same(&without_time(stored_body()), &stored), "a body with no time yet gets one");
     }
 
-    /// DSK-313: a fraction read back from its text can be off in its last bit
-    /// and is the same one. A coordinate that moved at all isn't, and whole
-    /// numbers are compared exactly.
+    /// DSK-313: a fraction comes back from its text as it went in, so an
+    /// unchanged shape compares equal to its stored one. This is serde_json's
+    /// `float_roundtrip` feature; the first value is a leftover of ordinary
+    /// subtraction that its default parser reads back two bits off.
     #[test]
-    fn a_fraction_off_in_its_last_bit_is_the_same() {
-        let x = 1234.5678_f64;
-        let (next, further) = (f64::from_bits(x.to_bits() + 1), f64::from_bits(x.to_bits() + 8));
-        assert!(same(&json!([x]), &json!([next])) && same(&json!([next]), &json!([x])));
-        assert!(same(&json!(-x), &json!(-next)));
-        assert!(same(&json!(5), &json!(5.0)), "written as a whole number or not");
-        assert!(!same(&json!(x), &json!(further)));
-        assert!(!same(&json!(x), &json!(-x)));
-        assert!(!same(&json!(0), &json!(1e-300)));
-        assert!(!same(&json!(9_007_199_254_740_992_u64), &json!(9_007_199_254_740_993_u64)));
-        assert!(!same(&json!(1), &json!("1")) && !same(&json!(null), &json!(0)));
+    fn a_fraction_reads_back_as_it_was_written() {
+        let mut bits: u64 = 88172645463325252;
+        let mut next = || {
+            bits ^= bits << 13;
+            bits ^= bits >> 7;
+            bits ^= bits << 17;
+            bits as f64 / u64::MAX as f64 * 10_000.0 - 5_000.0
+        };
+        for x in [2.1316282072803006e-13, 1234.5678, -0.1].into_iter().chain((0..5_000).map(|_| next())) {
+            let written = json!({ "x": x });
+            assert_eq!(serde_json::from_str::<Value>(&written.to_string()).unwrap(), written, "{x:e}");
+        }
     }
 
     #[test]
