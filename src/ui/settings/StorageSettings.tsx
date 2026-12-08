@@ -31,6 +31,7 @@ import { SyncStatusBadge, type ExtendedSyncState } from '../SyncStatusBadge';
 import { confirmDialog } from '../confirm/confirmStore';
 import { useNotificationStore } from '../../store/notificationStore';
 import { Icon } from '../icons';
+import { LargestDocuments, OfflineCopies } from './StorageContents';
 import { DeviceStorageSection, WorkspaceStorage, type WorkspaceUsage } from './StorageOverview';
 import './StorageSettings.css';
 
@@ -63,9 +64,11 @@ function deriveBlobSyncState(owners: DocumentRecord[]): ExtendedSyncState {
 export interface StorageSettingsProps {
   /** The signed-in cloud workspace's usage; null when there's no workspace to show. */
   workspace?: WorkspaceUsage | null;
+  /** Open a document listed here; without it, the names are plain text. */
+  onOpenDocument?: (id: string) => void;
 }
 
-export function StorageSettings({ workspace = null }: StorageSettingsProps = {}) {
+export function StorageSettings({ workspace = null, onOpenDocument }: StorageSettingsProps = {}) {
   const [activeTab, setActiveTab] = useState<TabId>('images');
   const [blobs, setBlobs] = useState<BlobMetadata[]>([]);
   // What this device keeps (DSK-310), measured again whenever the files are:
@@ -364,8 +367,14 @@ export function StorageSettings({ workspace = null }: StorageSettingsProps = {})
       <h3 className="settings-section-title">Storage</h3>
 
       <div className="storage-overview">
-        {workspace && <WorkspaceStorage workspace={workspace} />}
-        <DeviceStorageSection device={device} />
+        {workspace && (
+          <WorkspaceStorage workspace={workspace}>
+            <LargestDocuments onOpen={onOpenDocument} />
+          </WorkspaceStorage>
+        )}
+        <DeviceStorageSection device={device}>
+          <OfflineCopies />
+        </DeviceStorageSection>
       </div>
 
       {/* The tools for the images and icons kept here, folded away (DSK-310):

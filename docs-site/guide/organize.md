@@ -89,6 +89,8 @@ DocuShark works offline, but what's available depends on where a document lives:
 
 Before a flight or a site visit, choose **Make available offline** from the document's ⋯ menu in Documents, or click the cloud icon on its card. DocuShark downloads the document and every file and image in it, and the card counts the files as they arrive, so you can keep editing without a connection. If some files fail to download, the document still works, and **Finish saving offline** in the same menu tries the rest again.
 
+To see what's kept on this device, click the storage card at the bottom of the Documents sidebar. **Offline copies** lists the workspace documents you can open offline, and **Remove** takes one off this device, with the images and files nothing else here uses. The document stays in your workspace, and opening it keeps a copy again. A copy stays while its document is open, while it has changes your workspace doesn't have yet or whiteboard notes (which are only on this device), and while your workspace can't be reached.
+
 Each document shows its state in a badge:
 
 | Badge | Meaning |
