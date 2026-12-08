@@ -181,6 +181,19 @@ describe('a workspace document opened while the relay is out of reach, with a si
     expect(drawn()).toEqual(['newer', 'theirs']);
   });
 
+  it('waits after all for a relay that answers while REST is asked', async () => {
+    getYdoc.mockReturnValue(new Promise(() => {}));
+    open({ token: 't', room: relay, body: [box('theirs'), box('newer, in the saved body')] });
+    status('error');
+    await settle(1_000);
+    status('authenticated');
+    await settle(5_000);
+    expect(drawn()).toContain('newer, in the saved body');
+    status('error'); // and gone again
+    await settle(5_000);
+    expect(collab().isAdopted).toBe(true);
+  });
+
   it("doesn't wait long for REST, nor at all when offline", async () => {
     getYdoc.mockReturnValue(new Promise(() => {}));
     open({ token: 't', room: relay, body: [box('theirs')] });

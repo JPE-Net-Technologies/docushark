@@ -42,7 +42,11 @@ export function useRelayOutOfReach(waiting: boolean, session: number): boolean {
       } else if (!catchingUp) {
         catchingUp = true;
         const tooLong = new Promise((done) => setTimeout(done, CATCH_UP_MS));
-        void Promise.race([mergeRelayYdoc(config.documentId, doc), tooLong]).then(() => setGivenUpOn(session));
+        void Promise.race([mergeRelayYdoc(config.documentId, doc), tooLong]).then(() => {
+          // The relay may have answered meanwhile. Then it's waited for after all.
+          if (useConnectionStore.getState().status === 'authenticated') catchingUp = false;
+          else setGivenUpOn(session);
+        });
       }
     };
     if (!navigator.onLine) giveUp();

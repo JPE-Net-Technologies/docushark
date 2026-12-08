@@ -31,6 +31,7 @@ import { resolveDrawOrder } from '../shapes/GroupHierarchy';
 import type { CSLItem, CitationStyle, ReferenceLibrary } from '../types/Citation';
 import type { Field, FieldLibrary } from '../types/Field';
 import type { PageMirrorMeta } from '../types/PageMirror';
+import { doubledHalf } from './doubledProse';
 import { getProseSchema } from './proseSchema';
 import { CanvasUndoController, type CanvasUndoMark } from './CanvasUndoController';
 import { proseFragmentHeading, summarizeProseFragment, type ProsePageSummary } from './proseFragmentSummary';
@@ -513,13 +514,8 @@ export class YjsDocument {
    */
   healDoubledProse(pageId: string): boolean {
     const fragment = this.proseFragment(pageId);
-    const n = fragment.length;
-    if (n < 4 || n % 2 !== 0) return false;
-    const half = n / 2;
-    const kids = fragment.toArray();
-    const firstHalf = kids.slice(0, half).map((k) => k.toString()).join('');
-    const secondHalf = kids.slice(half).map((k) => k.toString()).join('');
-    if (!firstHalf || firstHalf !== secondHalf) return false;
+    const half = doubledHalf(fragment);
+    if (half === null) return false;
     this.doc.transact(() => fragment.delete(half, half));
     return true;
   }

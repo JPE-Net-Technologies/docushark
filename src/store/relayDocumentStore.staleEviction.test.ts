@@ -36,7 +36,7 @@ vi.mock('../collaboration/SyncStateManager', () => ({
   getSyncStateManager: () => syncManagerMock,
 }));
 
-const prefetchYdoc = vi.hoisted(() => vi.fn(async () => 'seeded'));
+const prefetchYdoc = vi.hoisted(() => vi.fn<(docId: string, options: object) => Promise<string>>(async () => 'seeded'));
 vi.mock('../collaboration/prefetchYdoc', () => ({ prefetchYdoc }));
 
 import { useRelayDocumentStore } from './relayDocumentStore';
@@ -101,21 +101,65 @@ describe('refreshStaleCachedDocuments — workspace-scoped eviction', () => {
     });
   });
 
-  it('refreshes the sync data with a copy, and once for every copy (DSK-318)', async () => {
-    localStorage.clear();
-    cacheMock.getCachedIds.mockReturnValue(['changed', 'same']);
-    cacheMock.getMeta.mockReturnValue({ cachedAt: 200, relayId: 'localhost:9876' });
-    useRelayDocumentStore.setState({
-      relayDocuments: { changed: makeMeta('changed', 300), same: makeMeta('same', 50) },
-      loadRelayDocument: vi.fn(async () => ({})),
-    } as never);
-    const refreshed = async () => {
+  describe('the sync data of a copy (DSK-318)', () => {
+    const refresh = async () => {
       prefetchYdoc.mockClear();
       await useRelayDocumentStore.getState().refreshStaleCachedDocuments();
-      return prefetchYdoc.mock.calls;
+      return prefetchYdoc.mock.calls.map(([docId]) => docId);
     };
-    expect(await refreshed()).toEqual([['changed', { refresh: true }], ['same', { refresh: true }]]);
-    expect(await refreshed()).toEqual([['changed', { refresh: true }]]);
+    const loadRelayDocument = vi.fn(async () => ({}));
+    const inWorkspace = (id: string) => localStorage.setItem('docushark-last-workspace-id', id);
+
+    beforeEach(() => {
+      localStorage.clear();
+      prefetchYdoc.mockReset().mockResolvedValue('seeded');
+      loadRelayDocument.mockClear();
+      cacheMock.getCachedIds.mockReturnValue(['changed', 'same']);
+      cacheMock.getMeta.mockReturnValue({ cachedAt: 200, relayId: 'localhost:9876' });
+      useRelayDocumentStore.setState({
+        relayDocuments: { changed: makeMeta('changed', 300), same: makeMeta('same', 50) },
+        loadRelayDocument,
+      } as never);
+    });
+
+    it('is refreshed with it, and once for every copy', async () => {
+      inWorkspace('first');
+      expect(await refresh()).toEqual(['changed', 'same']);
+      expect(prefetchYdoc).toHaveBeenCalledWith('same', { refresh: true });
+      expect(await refresh()).toEqual(['changed']);
+      inWorkspace('second');
+      expect(await refresh()).toEqual(['changed', 'same']);
+    });
+
+    it.each([['worked', 'seeded', ['changed']], ['failed', 'failed', ['changed', 'same']]])(
+      'when all of that %s, the next start does what is left',
+      async (_, result, next) => {
+        inWorkspace('third');
+        prefetchYdoc.mockImplementation(async (docId) => (docId === 'same' ? result : 'seeded'));
+        const state = useRelayDocumentStore.getState();
+        vi.resetModules(); // a start of the app
+        for (const expected of [['changed', 'same'], next]) {
+          const { useRelayDocumentStore: started } = await import('./relayDocumentStore');
+          started.getState().setProvider(noopProvider);
+          started.setState({ relayDocuments: state.relayDocuments, loadRelayDocument } as never);
+          for (const tried of [expected, ['changed']]) {
+            prefetchYdoc.mockClear();
+            await started.getState().refreshStaleCachedDocuments();
+            expect(prefetchYdoc.mock.calls.map(([docId]) => docId)).toEqual(tried);
+          }
+          vi.resetModules();
+        }
+      },
+    );
+
+    it('comes first: while it fails, the copy stays stale and both are tried again', async () => {
+      prefetchYdoc.mockResolvedValue('failed');
+      await refresh();
+      expect(loadRelayDocument).not.toHaveBeenCalled();
+      prefetchYdoc.mockResolvedValue('unavailable'); // as without sync data on the relay
+      await refresh();
+      expect(loadRelayDocument).toHaveBeenCalledExactlyOnceWith('changed');
+    });
   });
 
   it('leaves docs the server still has alone', async () => {
