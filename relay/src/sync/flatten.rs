@@ -168,13 +168,24 @@ pub fn flatten_into(doc: &Doc, page_id: &str, json: &mut Value) -> bool {
 /// fast, is one to put right: kept, it would outrank every rename until the
 /// clock caught up.
 pub fn says_the_same(stored: &Value, flattened: &Value) -> bool {
-    let page = |_: &str, a: &Value, b: &Value| same_entries(a, b, |key, a, b| key == "modifiedAt" || a == b);
-    let writing = |key: &str, a: &Value, b: &Value| if key == "pages" { same_entries(a, b, page) } else { a == b };
+    let page = |_: &str, a: &Value, b: &Value| same_entries(a, b, |key, a, b| key == "modifiedAt" || same(a, b));
+    let writing = |key: &str, a: &Value, b: &Value| if key == "pages" { same_entries(a, b, page) } else { same(a, b) };
     same_entries(stored, flattened, |key, a, b| match key {
         "modifiedAt" => a.as_u64() <= b.as_u64(),
         "richTextPages" => same_entries(a, b, writing),
-        _ => a == b,
+        _ => same(a, b),
     })
+}
+
+/// Equal values, whichever way a whole number is written: an agent's tools
+/// store `80.0`, a flatten writes `80`.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x == y || (x.is_f64() != y.is_f64() && x.as_f64() == y.as_f64()),
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same(x, y)),
+        (Value::Object(_), Value::Object(_)) => same_entries(a, b, |_, x, y| same(x, y)),
+        _ => a == b,
+    }
 }
 
 /// Two objects with the same keys, their values compared by `alike`. Anything
@@ -1240,6 +1251,9 @@ mod tests {
         assert!(!after("/modifiedAt", json!(1)), "but not a stored one ahead of the clock");
         assert!(after("/richTextPages/pages/r1/modifiedAt", json!(99)), "a writing page's time");
 
+        assert!(after("/pages/p1/shapes/s1/y", json!(7.0)), "a whole number, however it's written");
+
+        assert!(!after("/pages/p1/shapes/s1/y", json!(7.5)), "but not another number");
         assert!(!after("/createdAt", json!(99)), "another time of the document");
         assert!(!after("/pages/p1/modifiedAt", json!(99)), "a canvas page's, which a flatten doesn't stamp");
         assert!(!after("/pages/p1/shapes/s1/modifiedAt", json!(99)), "a shape's");

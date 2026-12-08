@@ -5639,6 +5639,31 @@ mod tests {
         ))
     }
 
+    /// `test_server_state_with`, on other storage.
+    fn test_server_state_storing(storage: StorageConfig) -> Arc<ServerState> {
+        let tenancy = TenancyConfig::default();
+        let write_limiter = Arc::new(build_workspace_limiter(tenancy.limits.writes_per_sec, tenancy.limits.writes_burst));
+        Arc::new(ServerState::new(
+            tempfile::tempdir().unwrap().keep(),
+            storage,
+            test_auth_state(),
+            None,
+            "default".to_string(),
+            tenancy,
+            write_limiter,
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            false,
+            true,
+            true,
+            0,
+            20,
+            false,
+            #[cfg(debug_assertions)]
+            None,
+        ))
+    }
+
     /// Build a no-op `OidcAuthState` for tests that don't exercise auth
     /// (tenancy / connection cap / panic isolation). The JwksCache and
     /// RevocationSet stay empty; `validate()` will fail on any token —
@@ -5994,6 +6019,84 @@ mod tests {
         state.doc_store().save_document(&ws, body).unwrap();
         read_and_leave(&state, &ws, &doc_id).await;
         assert!(state.doc_store().get_metadata(&ws, &doc_id).unwrap().modified_at < ahead);
+    }
+
+    /// DSK-313: so is reading what an agent drew in a closed document. Its
+    /// tools store whole numbers as `80.0`, where the relay writes `80`.
+    #[tokio::test]
+    async fn reading_a_document_an_agent_drew_in_does_not_mark_it_modified() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("agent-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("agent-doc")).unwrap();
+        read_and_leave(&state, &ws, &doc_id).await;
+        let mut body = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        body["pages"]["p1"]["shapes"]["a1"] = serde_json::json!({ "id": "a1", "type": "rectangle", "x": 80.0, "y": 40.0, "width": 160.0, "height": 80.0 });
+        body["pages"]["p1"]["shapeOrder"].as_array_mut().unwrap().push(serde_json::json!("a1"));
+        state.doc_store().save_document(&ws, body).unwrap();
+        let drawn = state.doc_store().get_metadata(&ws, &doc_id).unwrap().modified_at;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert_eq!(state.doc_store().get_metadata(&ws, &doc_id).unwrap().modified_at, drawn);
+    }
+
+    /// DSK-313: reading a document tries its body's upload again if the last
+    /// one failed: nothing else would until an edit or a restart. Once it's
+    /// up, readings write nothing.
+    #[tokio::test]
+    async fn reading_a_document_tries_a_failed_upload_again() {
+        // A stand-in for R2 that takes everything, or nothing.
+        let failing = Arc::new(AtomicBool::new(false));
+        let answer = failing.clone();
+        let app = axum::Router::new().fallback(move |method: axum::http::Method| {
+            let failing = answer.load(Ordering::SeqCst);
+            async move {
+                match method {
+                    _ if failing => StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::http::Method::GET => StatusCode::NOT_FOUND,
+                    _ => StatusCode::OK,
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let state = test_server_state_storing(StorageConfig {
+            backend: "s3".into(),
+            s3: Some(crate::config::S3StorageConfig {
+                endpoint,
+                bucket: "b".into(),
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let uploaded = |state: &Arc<ServerState>| {
+            let (ack, done) = tokio::sync::oneshot::channel();
+            assert!(state.doc_mirror_sender().unwrap().send(MirrorOp::Flush(ack)).is_ok());
+            done
+        };
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("up-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("up-doc")).unwrap();
+        read_and_leave(&state, &ws, &doc_id).await;
+        uploaded(&state).await.unwrap();
+
+        failing.store(true, Ordering::SeqCst);
+        let handle = open_stored(&state, &ws, &doc_id);
+        handle.insert_shapes("p1", &[("s4".to_string(), shape_json("s4"))]).unwrap();
+        state.evict_doc_if_unused(&ws, &doc_id).await;
+        uploaded(&state).await.unwrap();
+        assert!(state.doc_store().upload_unconfirmed(&ws, &doc_id), "the edit's upload failed");
+
+        failing.store(false, Ordering::SeqCst);
+        read_and_leave(&state, &ws, &doc_id).await;
+        uploaded(&state).await.unwrap();
+        assert!(!state.doc_store().upload_unconfirmed(&ws, &doc_id), "a reading tried again");
+        let writes = state.doc_store().current_local_gen(&ws, &doc_id);
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert_eq!(state.doc_store().current_local_gen(&ws, &doc_id), writes, "and the next writes nothing");
     }
 
     /// DSK-313: a save cut short leaves the body a version ahead of the index,
