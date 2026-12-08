@@ -155,6 +155,9 @@ The relay keeps one connection from holding up the others:
   connection with eight frames already waiting for it gets no more state until
   it catches up. A refused request gets `ERR_RATE_LIMIT`: back off and request
   again.
+- **A join can be put off.** A relay that has to bring the document back from
+  object storage, and can't read it, answers `JOIN_DOC` with `ERR_RATE_LIMIT`
+  too: back off and join again. Any other refusal is final for the connection.
 
 ## Offline Support
 

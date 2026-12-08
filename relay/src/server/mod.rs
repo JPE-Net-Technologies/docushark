@@ -16,6 +16,7 @@
 mod blob_backend;
 pub mod blobs;
 pub(crate) mod chunk;
+mod cold_start;
 pub mod documents;
 pub mod permissions;
 pub mod protocol;
@@ -163,12 +164,6 @@ async fn run_blob_delete_worker(
             log::warn!("R2 blob delete failed for {}/{}: {}", ws.as_str(), hash, e);
         }
     }
-}
-
-/// Default MIME for a blob whose stored content-type can't be read during the
-/// JP-232 reconstruct fallback. Display-only; never affects GC or quota.
-fn default_blob_mime() -> String {
-    "application/octet-stream".to_string()
 }
 
 /// Background worker that mirrors per-workspace **blob ledgers** to R2 (JP-232).
@@ -678,14 +673,9 @@ pub struct ServerState {
     /// the window a point names.
     #[cfg(test)]
     window_hook: std::sync::Mutex<Option<WindowHook>>,
-    /// JP-232 cold-recovery once-gate. `blob_recovery_done` records the
-    /// workspaces whose blob bookkeeping has been restored/rebuilt this process;
-    /// `blob_recovery_locks` holds a per-workspace async mutex so concurrent
-    /// first-touches serialize *per workspace* (and a save can't race a half-done
-    /// recovery) while different workspaces recover in parallel. Both guard
-    /// short critical sections only — never held across an `.await`.
-    blob_recovery_done: std::sync::Mutex<HashSet<WorkspaceId>>,
-    blob_recovery_locks: std::sync::Mutex<HashMap<WorkspaceId, Arc<tokio::sync::Mutex<()>>>>,
+    /// Brings workspaces back from object storage (DSK-314). `None` on the
+    /// filesystem backend, where the volume is all there is.
+    cold_start: Option<cold_start::ColdStart>,
     /// RB-1b (JP-299): bounds concurrent in-memory blob uploads across the proxy
     /// (`POST /api/blobs/:hash`) and URL-ingest paths. Both buffer up to
     /// `max_blob_bytes`, so the permit count (`max_concurrent_blob_uploads`)
@@ -869,6 +859,9 @@ impl ServerState {
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .expect("failed to build blob-ingest HTTP client");
+        let cold_start = s3
+            .as_ref()
+            .map(|s3| cold_start::ColdStart::new(doc_store.clone(), blob_store.clone(), s3.clone()));
         Self {
             broadcast_tx,
             client_count: AtomicU16::new(0),
@@ -908,8 +901,7 @@ impl ServerState {
             panic_tenant_trigger,
             #[cfg(test)]
             window_hook: std::sync::Mutex::new(None),
-            blob_recovery_done: std::sync::Mutex::new(HashSet::new()),
-            blob_recovery_locks: std::sync::Mutex::new(HashMap::new()),
+            cold_start,
             blob_upload_gate: Arc::new(tokio::sync::Semaphore::new(blob_upload_permits)),
             ingest_http_client,
         }
@@ -986,8 +978,9 @@ impl ServerState {
         self.ensure_workspace_restored(ws).await?;
         // JP-375: never resurrect a tombstoned id from R2 by-id restore. A
         // deleted doc's bytes are already gone from R2 (delete mirrors a Delete),
-        // but this is the explicit fence for the race where they linger.
-        if self.doc_store.is_deleted(ws, doc_id) {
+        // but this is the explicit fence for the race where they linger. And an
+        // id off the wire may never have been valid (DSK-266).
+        if doc_id.validate().is_err() || self.doc_store.is_deleted(ws, doc_id) {
             return Ok(false);
         }
         // JP-279: gate on **body presence**, not index/metadata presence. After a
@@ -1025,256 +1018,34 @@ impl ServerState {
         Ok(restored)
     }
 
-    /// Bring `ws` back from R2 if this machine doesn't have it (DSK-314): its
-    /// blob bookkeeping and tombstones, its registries, then its index. Nothing
-    /// may act on a workspace before this has succeeded. An empty volume looks
-    /// like an empty workspace: a save would create a document that exists, and
-    /// the list it left here would be mirrored over the workspace's own. An
-    /// error means R2 couldn't say what the workspace holds, and the caller
-    /// must answer "try again".
-    ///
-    /// R2 is only asked about a workspace that wasn't on the volume at
-    /// start-up, so an R2 outage doesn't touch the ones that were.
-    ///
-    /// The index comes last: a listed document is taken to mean that the
-    /// volume, blob bookkeeping included, is intact.
+    /// Bring `ws` back from R2 if this machine doesn't have it (DSK-314).
+    /// Nothing may act on a workspace before this has succeeded; see
+    /// [`cold_start`]. An error means R2 couldn't say what the workspace holds,
+    /// and the caller must answer "try again".
     pub(crate) async fn ensure_workspace_restored(&self, ws: &WorkspaceId) -> Result<(), StorageUnreadable> {
-        self.ensure_blob_bookkeeping(ws).await?;
-        let Some(s3) = &self.s3 else { return Ok(()) };
-        let store = &self.doc_store;
-        if store.is_restored(ws) {
-            return Ok(());
+        match &self.cold_start {
+            Some(cold_start) => cold_start.ensure(ws).await,
+            None => Ok(()),
         }
-        // One restore at a time, as for the bookkeeping.
-        let gate = self.recovery_gate(ws);
-        let _guard = gate.lock().await;
-        if store.is_restored(ws) {
-            return Ok(());
-        }
-        tokio::try_join!(
-            async {
-                if !store.has_workspace_published_loaded(ws) {
-                    store.restore_workspace_published_from(s3.as_ref(), ws).await?;
-                    store.memoize_published_probe(ws);
-                }
-                Ok(())
-            },
-            async {
-                if !store.has_workspace_collections_loaded(ws) {
-                    store.restore_workspace_collections_from(s3.as_ref(), ws).await?;
-                    store.memoize_collections_probe(ws);
-                }
-                Ok(())
-            },
-            async {
-                if !store.has_workspace_style_profiles_loaded(ws) {
-                    store.restore_workspace_style_profiles_from(s3.as_ref(), ws).await?;
-                    store.memoize_style_profiles_probe(ws);
-                }
-                Ok(())
-            },
-        )?;
-        store.restore_workspace_index_from(s3.as_ref(), ws).await
     }
 
-    /// The lock a workspace's recovery runs under.
-    fn recovery_gate(&self, ws: &WorkspaceId) -> Arc<tokio::sync::Mutex<()>> {
-        let mut locks = self.blob_recovery_locks.lock().unwrap();
-        locks.entry(ws.clone()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+    /// Restore a workspace's collection definitions from R2 if this machine
+    /// has none, before they're read or replaced. A restored workspace has
+    /// them; this is for a volume that came back without, which an earlier
+    /// version could leave.
+    pub(crate) async fn ensure_workspace_collections_local(&self, ws: &WorkspaceId) -> Result<(), StorageUnreadable> {
+        match &self.s3 {
+            Some(s3) => self.doc_store.restore_workspace_collections_from(s3.as_ref(), ws).await,
+            None => Ok(()),
+        }
     }
 
-    /// JP-232 cold-recovery: ensure `ws`'s blob bookkeeping (ACLs, per-doc
-    /// refcounts, size/mime) is present in memory before the workspace is served.
-    /// Idempotent + once-per-process per workspace, gated by a per-ws async mutex
-    /// so concurrent first-touches serialize (a save can't race a half-done
-    /// recovery) while different workspaces recover in parallel.
-    ///
-    /// The first step of [`Self::ensure_workspace_restored`], which every request
-    /// awaits before it acts.
-    ///
-    /// Recovery is **ledger-first**: restore `blob_ledger.json` from R2 directly
-    /// (fast, independent of the best-effort doc index); only when the ledger is
-    /// absent/corrupt does it fall back to walking the R2 doc corpus and rebuild
-    /// from each body's `blobReferences`. Filesystem mode and workspaces already
-    /// resident on this pod are no-ops.
-    async fn ensure_blob_bookkeeping(&self, ws: &WorkspaceId) -> Result<(), StorageUnreadable> {
-        // Fast path — already recovered/known this process.
-        if self.blob_recovery_done.lock().unwrap().contains(ws) {
-            return Ok(());
+    /// The same for a workspace's style profiles.
+    pub(crate) async fn ensure_workspace_style_profiles_local(&self, ws: &WorkspaceId) -> Result<(), StorageUnreadable> {
+        match &self.s3 {
+            Some(s3) => self.doc_store.restore_workspace_style_profiles_from(s3.as_ref(), ws).await,
+            None => Ok(()),
         }
-        // Per-workspace gate: serialize recovery for *this* ws, parallel across ws.
-        let gate = self.recovery_gate(ws);
-        let _guard = gate.lock().await;
-        // Re-check under the gate — a concurrent first-touch may have finished.
-        if self.blob_recovery_done.lock().unwrap().contains(ws) {
-            return Ok(());
-        }
-
-        let s3 = match &self.s3 {
-            // Filesystem mode: bookkeeping lives only on the volume; nothing to
-            // recover from. Mark done so we never re-check.
-            None => {
-                self.blob_recovery_done.lock().unwrap().insert(ws.clone());
-                return Ok(());
-            }
-            Some(s3) => s3.clone(),
-        };
-        // Volume intact for this ws → the on-volume sidecars are authoritative;
-        // never walk R2. Either signal proves intactness: in-memory bookkeeping
-        // (sidecars loaded at boot), or any local document (the index + blob
-        // sidecars share the volume, so present docs ⇒ present sidecars; covers a
-        // blob-less workspace too, and JP-231-evicted docs keep their index row).
-        if self.blob_store.has_workspace_bookkeeping(ws)
-            || !self.doc_store.list_documents(ws).is_empty()
-        {
-            self.blob_recovery_done.lock().unwrap().insert(ws.clone());
-            return Ok(());
-        }
-
-        // JP-375: this machine's volume is cold — restore the deleted-id
-        // tombstones from R2 before any save/restore can resurrect a dead id.
-        // (When the volume is intact the tombstones were loaded at boot, so the
-        // early-return above already has them.) Absent = none.
-        self.doc_store
-            .restore_workspace_deleted_ids_from(s3.as_ref(), ws)
-            .await?;
-
-        // Ledger-first.
-        match s3.get_object_at(&s3.blob_ledger_key(ws)).await {
-            Ok(Some(bytes)) => {
-                match serde_json::from_slice::<crate::server::blobs::WorkspaceBlobLedger>(&bytes) {
-                    Ok(ledger) => {
-                        if let Err(e) = self.blob_store.install_ledger(ws, ledger) {
-                            log::warn!("JP-232 ledger install failed for {}: {}", ws.as_str(), e);
-                        }
-                    }
-                    Err(e) => {
-                        log::warn!(
-                            "JP-232 ledger for {} corrupt ({}); rebuilding from docs",
-                            ws.as_str(),
-                            e
-                        );
-                        self.reconstruct_blob_bookkeeping_from_docs(ws, &s3).await?;
-                    }
-                }
-            }
-            Ok(None) => {
-                // No ledger — disaster fallback (or a workspace new to this pod
-                // that never wrote one). Rebuild from the durable doc corpus.
-                self.reconstruct_blob_bookkeeping_from_docs(ws, &s3).await?;
-            }
-            Err(e) => {
-                // R2 unreachable: don't poison the done-set — leave the ws
-                // un-recovered so a later touch retries.
-                log::warn!("JP-232 ledger GET failed for {}: {} — will retry", ws.as_str(), e);
-                return Err(StorageUnreadable);
-            }
-        }
-        self.blob_recovery_done.lock().unwrap().insert(ws.clone());
-        Ok(())
-    }
-
-    /// JP-232 disaster fallback: rebuild `ws`'s blob bookkeeping by walking its
-    /// R2 document corpus (no ledger). For each doc the workspace index lists,
-    /// reads the body from R2, extracts `blobReferences`, HEADs each blob for
-    /// size + content-type, and reconstructs ACLs/refs/index release-free.
-    /// Writes a fresh ledger at the end so the next cold boot fast-paths.
-    ///
-    /// Reads every body before changing anything (DSK-314): stopped halfway by
-    /// an unreadable one, what it had rebuilt would pass for the whole, here
-    /// and in the ledger.
-    async fn reconstruct_blob_bookkeeping_from_docs(
-        &self,
-        ws: &WorkspaceId,
-        s3: &Arc<S3Backend>,
-    ) -> Result<(), StorageUnreadable> {
-        let mut rebuilt = Vec::new();
-        for id in self.doc_store.listed_in(s3.as_ref(), ws).await? {
-            let key = s3.doc_object_key(ws, &id, "json");
-            let bytes = match s3.get_object_at(&key).await {
-                Ok(Some(b)) => b,
-                Ok(None) => continue,
-                Err(e) => {
-                    log::warn!("JP-232 reconstruct: R2 get {} failed: {}", key, e);
-                    return Err(StorageUnreadable);
-                }
-            };
-            let doc: serde_json::Value = match serde_json::from_slice(&bytes) {
-                Ok(v) => v,
-                Err(e) => {
-                    log::warn!("JP-232 reconstruct: parse {} failed: {}", key, e);
-                    continue;
-                }
-            };
-            let hashes = crate::api::blob_refs_from_doc(&doc);
-            let mut blobs: Vec<(String, u64, String)> = Vec::with_capacity(hashes.len());
-            for h in hashes {
-                let (size, mime) = match s3.head_object_typed(ws, &h).await {
-                    Ok(Some((size, ct))) => (size, ct.unwrap_or_else(default_blob_mime)),
-                    // Bytes missing/unreadable in R2: still record the ref + ACL
-                    // (size 0) so GC never treats a referenced blob as orphaned;
-                    // size self-corrects on the next upload/finalize of that hash.
-                    Ok(None) => {
-                        log::warn!(
-                            "JP-232 reconstruct: blob {}/{} absent in R2; recording ref with size 0",
-                            ws.as_str(),
-                            h
-                        );
-                        (0, default_blob_mime())
-                    }
-                    Err(e) => {
-                        log::warn!("JP-232 reconstruct: HEAD {}/{} failed: {}", ws.as_str(), h, e);
-                        (0, default_blob_mime())
-                    }
-                };
-                blobs.push((h, size, mime));
-            }
-            rebuilt.push((id, blobs));
-        }
-        for (id, blobs) in rebuilt {
-            if let Err(e) = self.blob_store.reconstruct_doc_blobs(ws, id.as_str(), blobs) {
-                log::warn!("JP-232 reconstruct: rebuild {}/{} failed: {}", ws.as_str(), id.as_str(), e);
-            }
-        }
-        // Persist the freshly-rebuilt bookkeeping as a ledger so subsequent cold
-        // boots take the fast path (and a blob-less ws converges to an empty one).
-        self.blob_store.mark_ledger_dirty(ws);
-        log::info!("JP-232 rebuilt blob bookkeeping for {} from doc corpus", ws.as_str());
-        Ok(())
-    }
-
-    /// Best-effort restore of a workspace's collection definitions from R2 before
-    /// serving the collections registry on a cold machine. Keyed on registry
-    /// **presence**, not emptiness (JP-424): a workspace that legitimately
-    /// emptied its registry must not have it resurrected from a stale mirror,
-    /// and a probe (hit or R2 miss) is memoized so repeat reads don't re-fetch.
-    pub(crate) async fn ensure_workspace_collections_local(&self, ws: &WorkspaceId) {
-        if self.doc_store.has_workspace_collections_loaded(ws) {
-            return;
-        }
-        if let Some(s3) = &self.s3 {
-            let _ = self
-                .doc_store
-                .restore_workspace_collections_from(s3.as_ref(), ws)
-                .await;
-        }
-        self.doc_store.memoize_collections_probe(ws);
-    }
-
-    /// Cold-start restore for a workspace's style-profile registry, keyed off
-    /// presence exactly like the collections gate so an emptied registry isn't
-    /// re-fetched (and resurrected) from a stale mirror.
-    pub(crate) async fn ensure_workspace_style_profiles_local(&self, ws: &WorkspaceId) {
-        if self.doc_store.has_workspace_style_profiles_loaded(ws) {
-            return;
-        }
-        if let Some(s3) = &self.s3 {
-            let _ = self
-                .doc_store
-                .restore_workspace_style_profiles_from(s3.as_ref(), ws)
-                .await;
-        }
-        self.doc_store.memoize_style_profiles_probe(ws);
     }
 
     /// Try to register a new authenticated WS connection for the
@@ -1352,22 +1123,12 @@ impl ServerState {
         (v != 0).then_some(v)
     }
 
-    /// Best-effort restore of a workspace's published-projection registry from
-    /// R2 before serving publish state on a cold machine. Presence-keyed and
-    /// probe-memoized exactly like `ensure_workspace_collections_local` — a
-    /// workspace that unpublished everything must not have entries resurrected
-    /// from a stale mirror.
-    pub(crate) async fn ensure_workspace_published_local(&self, ws: &WorkspaceId) {
-        if self.doc_store.has_workspace_published_loaded(ws) {
-            return;
+    /// The same for a workspace's published-projection registry.
+    pub(crate) async fn ensure_workspace_published_local(&self, ws: &WorkspaceId) -> Result<(), StorageUnreadable> {
+        match &self.s3 {
+            Some(s3) => self.doc_store.restore_workspace_published_from(s3.as_ref(), ws).await,
+            None => Ok(()),
         }
-        if let Some(s3) = &self.s3 {
-            let _ = self
-                .doc_store
-                .restore_workspace_published_from(s3.as_ref(), ws)
-                .await;
-        }
-        self.doc_store.memoize_published_probe(ws);
     }
 
     /// The shares of the single storage meter for a workspace (JP-443): blob
@@ -2726,11 +2487,18 @@ impl ServerState {
         ws: &WorkspaceId,
         doc_id: &DocId,
     ) -> Result<Option<crate::server::publish::PublishedEntry>, String> {
-        self.ensure_workspace_published_local(ws).await;
-        // DSK-296: a cold workspace's ledger first, so restoring it later
-        // can't bring back the hold of the copy this ends.
-        let _ = self.ensure_blob_bookkeeping(ws).await;
-        let removed = self.doc_store.remove_published(ws, doc_id);
+        // DSK-296: a cold workspace first, so restoring its ledger later can't
+        // bring back the hold of the copy this ends.
+        let mut registry = self.ensure_workspace_restored(ws).await;
+        if registry.is_ok() {
+            registry = self.ensure_workspace_published_local(ws).await;
+        }
+        let removed = match registry {
+            Ok(()) => self.doc_store.remove_published(ws, doc_id),
+            // Whether there's a copy isn't known, so it's ended as if there
+            // were (DSK-314). The REST handlers refuse before it comes to this.
+            Err(_) => Err("the published registry can't be read right now".to_string()),
+        };
         // Registry-write failure can land AFTER the in-memory removal, so on
         // `Err` the object-store state is unknown — and every teardown caller
         // means this publication is ending, so deleting the (idempotent)
@@ -3928,7 +3696,11 @@ pub(crate) fn auth_error_to_http(e: &AuthError) -> (StatusCode, String) {
 /// apply the configured `[tenancy]` mode. Returns either the workspace
 /// to scope the blob op to, or a pre-built 403 response with an opaque
 /// "forbidden" body — same opacity contract as `api.rs::resolve_workspace`.
-fn resolve_blob_workspace(
+///
+/// The workspace is restored first if this machine doesn't have it (DSK-314):
+/// a file recorded in empty bookkeeping would pass for all of it, here and in
+/// storage. A 503 while storage can't be read.
+async fn resolve_blob_workspace(
     state: &Arc<ServerState>,
     claims: &OidcClaims,
     requested: Option<&str>,
@@ -3943,6 +3715,7 @@ fn resolve_blob_workspace(
     if state.check_tenancy(&ws).is_err() {
         return Err((StatusCode::FORBIDDEN, "forbidden".to_string()).into_response());
     }
+    state.ensure_workspace_restored(&ws).await.map_err(crate::api::storage_unreadable)?;
     Ok((ws, limits))
 }
 
@@ -3958,7 +3731,7 @@ async fn blob_upload_handler(
         Ok(c) => c,
         Err((status, msg)) => return (status, msg).into_response(),
     };
-    let (ws, claim_limits) = match resolve_blob_workspace(&state, &claims, None) {
+    let (ws, claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
         Ok(w) => w,
         Err(resp) => return resp,
     };
@@ -4100,7 +3873,7 @@ async fn blob_download_handler(
         Ok(c) => c,
         Err((status, msg)) => return (status, msg).into_response(),
     };
-    let (ws, _claim_limits) = match resolve_blob_workspace(&state, &claims, None) {
+    let (ws, _claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
         Ok(w) => w,
         Err(resp) => return resp,
     };
@@ -4173,7 +3946,7 @@ async fn blob_exists_handler(
         Ok(c) => c,
         Err((status, msg)) => return (status, msg).into_response(),
     };
-    let (ws, _claim_limits) = match resolve_blob_workspace(&state, &claims, None) {
+    let (ws, _claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
         Ok(w) => w,
         Err(resp) => return resp,
     };
@@ -4734,7 +4507,7 @@ async fn handle_message(
             MESSAGE_SYNC => handle_sync(client_id, data, state).await,
             MESSAGE_SYNC_CHUNK => handle_sync_chunk(client_id, data, state).await,
             MESSAGE_AWARENESS => handle_awareness(client_id, data, state).await,
-            MESSAGE_JOIN_DOC => return handle_join_doc(client_id, data, state).await,
+            MESSAGE_JOIN_DOC => handle_join_doc(client_id, data, state).await,
             // JP-237 liveness heartbeat: echo the bare frame straight back so the
             // client can detect a silently-dropped socket. Cheap and stateless.
             MESSAGE_HEARTBEAT => send_to_client(client_id, vec![MESSAGE_HEARTBEAT], state).await,
@@ -5257,14 +5030,12 @@ async fn handle_awareness(client_id: u64, data: &[u8], state: &Arc<ServerState>)
 /// dropped by `handle_sync` / `handle_awareness` instead of being
 /// broadcast to other clients that may have erroneously joined the
 /// same phantom id.
-///
-/// Returns whether to keep the connection.
-async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) -> bool {
+async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) {
     let request: JoinDocRequest = match decode_payload(data) {
         Ok(r) => r,
         Err(e) => {
             log::warn!("Failed to decode join doc request: {}", e);
-            return true;
+            return;
         }
     };
 
@@ -5280,7 +5051,7 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
         if let Ok(data) = encode_message(MESSAGE_ERROR, &err) {
             send_to_client(client_id, data, state).await;
         }
-        return true;
+        return;
     }
 
     // Snapshot the client's workspace + identity for the doc-store lookup and
@@ -5295,25 +5066,26 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
                 c.user_id.clone(),
                 c.role.clone(),
             ),
-            None => return true,
+            None => return,
         }
     };
 
     // JP-200: on a local miss (recycled machine / cold volume) try to restore the
     // doc from R2 by id before the existence gate, so durability survives volume
-    // loss. No-op when already local or on the filesystem backend. When R2
-    // can't say whether the doc exists (DSK-314), the connection is dropped:
-    // the client keeps its edits and joins again when it reconnects, where a
-    // refusal would leave it connected and not syncing.
-    if state.ensure_doc_local(&workspace_id, &request.doc_id).await.is_err() {
+    // loss. No-op when already local or on the filesystem backend.
+    let Ok(here) = state.ensure_doc_local(&workspace_id, &request.doc_id).await else {
+        // R2 couldn't say whether the doc exists (DSK-314). ERR_RATE_LIMIT has
+        // the client join again after a backoff, keeping its edits; any other
+        // refusal is final for this connection.
         log::warn!(
-            "dropping client_id={} on JOIN_DOC: storage can't be read for {}/{}",
+            "JOIN_DOC put off, storage can't be read client_id={} workspace_id={} doc_id={}",
             client_id,
             workspace_id.as_str(),
             request.doc_id.as_str(),
         );
-        return false;
-    }
+        send_rate_limit_error(client_id, state).await;
+        return;
+    };
 
     // JP-375: a tombstoned id is dead. Tell the client explicitly (ERR_DELETED)
     // so it strands its stale local copy to Trash and stops, rather than letting
@@ -5334,16 +5106,15 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
         if let Ok(data) = encode_message(MESSAGE_ERROR, &err) {
             send_to_client(client_id, data, state).await;
         }
-        return true;
+        return;
     }
 
     // JP-397: `ensure_doc_local` above also restored the workspace's index, so
-    // this isn't emitted for a doc that's merely not loaded yet.
-    if state
-        .doc_store()
-        .get_metadata(&workspace_id, &request.doc_id)
-        .is_none()
-    {
+    // this isn't emitted for a doc that's merely not loaded yet. It is for a
+    // listed doc whose body is nowhere (DSK-314), lost with a volume before it
+    // was uploaded: the client then saves its copy over REST, which brings the
+    // doc back.
+    if !here || state.doc_store().get_metadata(&workspace_id, &request.doc_id).is_none() {
         log::warn!(
             "rejecting JOIN_DOC for unknown doc client_id={} workspace_id={} doc_id={}",
             client_id,
@@ -5361,7 +5132,7 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
         if let Ok(data) = encode_message(MESSAGE_ERROR, &err) {
             send_to_client(client_id, data, state).await;
         }
-        return true;
+        return;
     }
 
     // JP-370: per-document read gate. When enforcement is on, a workspace
@@ -5393,7 +5164,7 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
             if let Ok(data) = encode_message(MESSAGE_ERROR, &err) {
                 send_to_client(client_id, data, state).await;
             }
-            return true;
+            return;
         }
     }
 
@@ -5405,7 +5176,7 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
                 client.current_doc_id.replace(request.doc_id.clone())
             }
             // Client record vanished mid-join (disconnect race) — nothing to do.
-            None => return true,
+            None => return,
         }
     };
 
@@ -5447,7 +5218,6 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
             );
         }
     }
-    true
 }
 
 

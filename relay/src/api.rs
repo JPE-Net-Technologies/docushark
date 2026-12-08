@@ -75,9 +75,16 @@ async fn restore_doc(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId)
     state.ensure_doc_local(ws, doc_id).await.map(|_| ()).map_err(storage_unreadable)
 }
 
+/// The same for the workspace's list of published copies: call it before
+/// anything that ends or reports one, so that a copy isn't left serving
+/// because the list couldn't be read.
+async fn restore_published(state: &Arc<ServerState>, ws: &WorkspaceId) -> Result<(), axum::response::Response> {
+    state.ensure_workspace_published_local(ws).await.map_err(storage_unreadable)
+}
+
 /// The answer while object storage can't be read. A 503, not a 404: a client
 /// takes a document that isn't there for a deleted one.
-fn storage_unreadable(_: StorageUnreadable) -> axum::response::Response {
+pub(crate) fn storage_unreadable(_: StorageUnreadable) -> axum::response::Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         [(axum::http::header::RETRY_AFTER, "5")],
@@ -784,10 +791,16 @@ async fn purge_member_handler(
         }
     };
 
-    // Cold-pod safety: a recycled machine may not have the workspace —
-    // restore it from R2 first so the purge sees its documents.
+    // Cold-pod safety: a recycled machine may not have the workspace, or a
+    // document's body — restore them from R2 first so the purge reaches every
+    // grant.
     if let Err(e) = state.ensure_workspace_restored(&ws).await {
         return storage_unreadable(e);
+    }
+    for doc_id in state.doc_store().documents_shared_with(&ws, &body.user_id) {
+        if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+            return resp;
+        }
     }
 
     let purged = match state
@@ -857,6 +870,11 @@ async fn retain_members_handler(
     // Cold-pod safety, as in purge-member: see the workspace's documents first.
     if let Err(e) = state.ensure_workspace_restored(&ws).await {
         return storage_unreadable(e);
+    }
+    for doc_id in state.doc_store().documents_to_review(&ws, &members) {
+        if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+            return resp;
+        }
     }
 
     let report = match state.doc_store().retain_workspace_shares(&ws, &members, body.dry_run) {
@@ -1565,6 +1583,9 @@ async fn restore_recovery_handler(
     if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
         return resp;
     }
+    if let Err(resp) = restore_published(&state, &ws).await {
+        return resp;
+    }
 
     // DSK-270: a retry of a restore this person just finished (a dropped
     // connection, a double click) returns the first result, rather than
@@ -1828,7 +1849,6 @@ async fn commit_restore(
         "serverVersion": version,
         "publishCarried": false,
     });
-    state.ensure_workspace_published_local(ws).await;
     if let Some(entry) = state.doc_store().published_entry(ws, doc_id) {
         let (artifact_key, manifest_key) = match state.s3_backend() {
             Some(s3) => (
@@ -1871,11 +1891,11 @@ async fn save_doc_handler(
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
-    // A document the index doesn't list is a new one, except where the index
-    // came from storage and may lag (DSK-314): then it's looked for by id, so
-    // that saving over one that exists isn't taken for creating it. Nowhere
-    // else, so that new documents don't wait on storage.
-    if state.doc_store().index_may_lag(&ws) && state.doc_store().get_metadata(&ws, &doc_id).is_none() {
+    // A listed document's body first (DSK-314), and with it the sidecar that
+    // holds its CRDT identities: saved over without them, the document would
+    // double when a tab that has it open rejoins. A new one isn't looked for,
+    // so it doesn't wait on storage.
+    if state.doc_store().get_metadata(&ws, &doc_id).is_some() {
         if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
             return resp;
         }
@@ -2117,6 +2137,9 @@ async fn delete_doc_handler(
     if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
         return resp;
     }
+    if let Err(resp) = restore_published(&state, &ws).await {
+        return resp;
+    }
 
     if let Err(e) = check_delete_permission(
         state.doc_store(),
@@ -2260,7 +2283,9 @@ async fn publish_doc_handler(
     if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
         return resp;
     }
-    state.ensure_workspace_published_local(&ws).await;
+    if let Err(resp) = restore_published(&state, &ws).await {
+        return resp;
+    }
 
     // Owner-only — publishing exposes content beyond the workspace, which is
     // a bigger grant than any share, so it takes the same gate as share
@@ -2500,6 +2525,9 @@ async fn unpublish_doc_handler(
     if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
         return resp;
     }
+    if let Err(resp) = restore_published(&state, &ws).await {
+        return resp;
+    }
 
     if let Err(e) = check_delete_permission(
         state.doc_store(),
@@ -2555,7 +2583,9 @@ async fn publish_status_handler(
     if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
         return resp;
     }
-    state.ensure_workspace_published_local(&ws).await;
+    if let Err(resp) = restore_published(&state, &ws).await {
+        return resp;
+    }
 
     if let Err(e) = check_read_permission(
         state.doc_store(),
@@ -2751,7 +2781,9 @@ async fn list_collections_handler(
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
-    state.ensure_workspace_collections_local(&ws).await;
+    if let Err(e) = state.ensure_workspace_collections_local(&ws).await {
+        return storage_unreadable(e);
+    }
     let (collections, version) = state.doc_store().collections_snapshot(&ws);
     (StatusCode::OK, Json(CollectionsResponse { collections, version })).into_response()
 }
@@ -2778,7 +2810,9 @@ async fn set_collections_handler(
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
-    state.ensure_workspace_collections_local(&ws).await;
+    if let Err(e) = state.ensure_workspace_collections_local(&ws).await {
+        return storage_unreadable(e);
+    }
     let defs = match sanitize_collection_defs(body.collections) {
         Ok(defs) => defs,
         Err(e) => return (StatusCode::BAD_REQUEST, ApiError::body(e)).into_response(),
@@ -2816,7 +2850,9 @@ async fn list_style_profiles_handler(
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
-    state.ensure_workspace_style_profiles_local(&ws).await;
+    if let Err(e) = state.ensure_workspace_style_profiles_local(&ws).await {
+        return storage_unreadable(e);
+    }
     let (profiles, version) = state.doc_store().style_profiles_snapshot(&ws);
     (StatusCode::OK, Json(StyleProfilesResponse { profiles, version })).into_response()
 }
@@ -2848,7 +2884,9 @@ async fn set_style_profiles_handler(
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
-    state.ensure_workspace_style_profiles_local(&ws).await;
+    if let Err(e) = state.ensure_workspace_style_profiles_local(&ws).await {
+        return storage_unreadable(e);
+    }
     let profiles = match sanitize_style_profiles(body.profiles) {
         Ok(profiles) => profiles,
         Err(e) => return (StatusCode::BAD_REQUEST, ApiError::body(e)).into_response(),

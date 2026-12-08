@@ -758,9 +758,11 @@ async fn handle_tools_call(
 
     // DSK-314: bring the workspace, and the document the call names, back from
     // object storage if this machine doesn't have them. Tools only see what's on
-    // the volume, and an empty one looks like an empty workspace.
+    // the volume, and an empty one looks like an empty workspace. Except for the
+    // ones that need no workspace.
+    let workspace_free = matches!(name, "docushark_get_skills" | "docushark_list_icons" | "docushark_resolve_doi");
     let doc_id = args.get("docId").cloned().and_then(|id| serde_json::from_value::<DocId>(id).ok());
-    if state.doc_store.ensure_restored(&ctx.workspace_id, doc_id.as_ref()).await.is_err() {
+    if !workspace_free && state.doc_store.ensure_restored(&ctx.workspace_id, doc_id.as_ref()).await.is_err() {
         return Json(rpc_result(
             id,
             json!({

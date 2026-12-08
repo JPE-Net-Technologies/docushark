@@ -513,8 +513,9 @@ impl S3Backend {
     }
 
     /// List every object whose key starts with `prefix` (ListObjectsV2,
-    /// following continuation tokens). The stranded-file scan (DSK-64) is the
-    /// only caller: it lists one workspace's blob objects.
+    /// following continuation tokens): one workspace's files for the
+    /// stranded-file scan (DSK-64), or its documents when it's restored
+    /// (DSK-314).
     pub async fn list_objects(&self, prefix: &str) -> Result<Vec<ListedObject>, String> {
         let bucket_uri = format!("/{}", uri_encode(&self.config.bucket, false));
         let mut objects = Vec::new();
@@ -703,6 +704,15 @@ pub trait DocObjectStore: Send + Sync {
         ws: &WorkspaceId,
     ) -> impl std::future::Future<Output = Result<Option<Vec<u8>>, String>> + Send;
 
+    /// The documents uploaded after the workspace's index was, or all of them
+    /// when it has none (DSK-314): the ones an index whose last upload failed
+    /// may not list. An older body it doesn't list is what a failed delete left
+    /// behind. Uploads go up in order, so the two can't be mixed up.
+    fn documents_since_index(
+        &self,
+        ws: &WorkspaceId,
+    ) -> impl std::future::Future<Output = Result<Vec<DocId>, String>> + Send;
+
     /// Fetch a workspace's collection-definitions registry (best-effort restore).
     fn get_workspace_collections(
         &self,
@@ -743,6 +753,22 @@ impl DocObjectStore for S3Backend {
 
     async fn get_workspace_index(&self, ws: &WorkspaceId) -> Result<Option<Vec<u8>>, String> {
         self.get_object_at(&self.workspace_index_key(ws)).await
+    }
+
+    async fn documents_since_index(&self, ws: &WorkspaceId) -> Result<Vec<DocId>, String> {
+        let index_key = self.workspace_index_key(ws);
+        let workspace = index_key.trim_end_matches("index.json");
+        let objects = self.list_objects(workspace).await?;
+        let index_at = objects.iter().find(|o| o.key == index_key).map(|o| o.last_modified_ms);
+        Ok(objects
+            .iter()
+            .filter(|o| match index_at {
+                None => true,
+                Some(index_at) => index_at.is_some() && o.last_modified_ms >= index_at,
+            })
+            .filter_map(|o| o.key.strip_prefix(workspace)?.strip_prefix("docs/")?.strip_suffix(".json"))
+            .filter_map(|id| DocId::from_body_id(id.to_string()).ok())
+            .collect())
     }
 
     async fn get_workspace_collections(&self, ws: &WorkspaceId) -> Result<Option<Vec<u8>>, String> {
