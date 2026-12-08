@@ -348,6 +348,11 @@ fn sanitize_container(mut node: PmNode, path: &str, depth: usize, fixes: &mut Ve
             text @ PmChild::Text { .. } => new_children.push(text),
         }
     }
+    // The editor deletes one of these that has nothing in it, as an agent's blank
+    // checklist has (DSK-317).
+    if new_children.is_empty() && matches!(node.node_type.as_str(), "listItem" | "taskItem" | "blockquote") {
+        new_children.push(PmChild::Node(paragraph(vec![])));
+    }
     node.children = new_children;
     node
 }
@@ -811,6 +816,24 @@ mod tests {
         };
         assert_eq!(cell.children.len(), 1);
         assert!(matches!(&cell.children[0], PmChild::Node(p) if p.node_type == "paragraph"));
+    }
+
+    /// DSK-317: the editor deletes an item or a quote that has nothing in it.
+    #[test]
+    fn a_blank_item_or_quote_has_a_paragraph_to_type_in() {
+        use crate::sync::prose_parse::html_to_blocks;
+        for (html, stored) in [
+            ("<ul><li></li><li>Two</li></ul>", "<ul><li><p></p></li><li><p>Two</p></li></ul>"),
+            ("<blockquote></blockquote>", "<blockquote><p></p></blockquote>"),
+            (
+                "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"true\"></li></ul>",
+                "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"true\"><p></p></li></ul>",
+            ),
+        ] {
+            let (blocks, _) = sanitize_blocks(html_to_blocks(html));
+            let (expected, _) = sanitize_blocks(html_to_blocks(stored));
+            assert_eq!(blocks, expected, "{html}");
+        }
     }
 
     #[test]
