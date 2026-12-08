@@ -27,7 +27,7 @@ import { isAutoSaveSuppressed } from '../store/autoSaveGuard';
 import { getProvenance, runWithProvenance } from '../store/writeProvenance';
 import { useConnectionStore } from '../store/connectionStore';
 import { usePendingSyncPages, pendingPagesForDoc } from '../store/pendingSyncPages';
-import { isCollabContentDoc, useCollaborationStore } from './collaborationStore';
+import { isKnownToRelay, useCollaborationStore } from './collaborationStore';
 import { EarlyEdits } from './earlyEdits';
 import { healOrphanedProseFragments, prosePageMetaChanged, synthesizeProsePageMeta } from './proseInvariant';
 import { useRelayOutOfReach } from './useRelayOutOfReach';
@@ -59,6 +59,40 @@ function adoptCanvasPageList(yjsDoc: YjsDocument): void {
   const list = yjsDoc.getCanvasPageList();
   if (list.pageOrder.length === 0) return;
   usePageStore.getState().applyRemoteCanvasPageList(list);
+}
+
+/**
+ * Heal the writing pages once the Y.Doc holds the complete (idb+relay) truth.
+ *
+ * JP-338: collapse any prose page that came back doubled — a stale y-indexeddb
+ * lineage (a cached live write) meeting the relay's deterministic seed
+ * concatenates `body+body`. The collapse is a CRDT delete, so it propagates to
+ * the relay + peers and heals everyone. No-op on clean docs.
+ *
+ * JP-423 fragment↔page-list invariant: log any `prose:*` root with content but
+ * no `prosePages` meta; repair the ones the local store corroborates
+ * (adoptProsePageList just reconciled it). A local→remote CRDT write, so
+ * OUTSIDE any remote-apply window — like the pending-page handoff.
+ */
+function healProse(yjsDoc: YjsDocument): void {
+  for (const pageId of useRichTextPagesStore.getState().pageOrder) yjsDoc.healDoubledProse(pageId);
+  const docId = useCollaborationStore.getState().config?.documentId;
+  if (docId) healOrphanedProseFragments(yjsDoc, docId);
+}
+
+/**
+ * Add the saved shapes of a page made offline that the Y.Doc doesn't have. It's
+ * on this device alone, so they can't be ones that somebody deleted.
+ */
+function seedMissingShapes(yjsDoc: YjsDocument, pageId: string): void {
+  const page = usePageStore.getState().pages[pageId];
+  if (!page) return;
+  const captured = new Set(yjsDoc.getShapesForPage(pageId).map((shape) => shape.id));
+  yjsDoc.seedPageShapes(
+    pageId,
+    Object.values(page.shapes).filter((shape) => !captured.has(shape.id)),
+    page.shapeOrder.filter((id) => !captured.has(id)),
+  );
 }
 
 /**
@@ -109,6 +143,8 @@ export function useCollaborationSync(): void {
 
   // Track if we've initialized for this session
   const initializedRef = useRef(false);
+  // Whether that was before the relay answered (DSK-318).
+  const adoptedEarlyRef = useRef(false);
   // What's drawn until then (DSK-318).
   const earlyEditsRef = useRef(new EarlyEdits());
   const outOfReach = useRelayOutOfReach(isActive && hasProvider && isIdbSynced && !isSynced, sessionEpoch);
@@ -266,10 +302,16 @@ export function useCollaborationSync(): void {
   //
   // Adopting earlier would clobber the views with a partial Y.Doc.
   useEffect(() => {
-    if (!isActive || !isIdbSynced || initializedRef.current) return;
+    if (!isActive || !isIdbSynced) return;
+    if (initializedRef.current) {
+      // Adopted before the relay answered: its state has merged only now.
+      const early = isSynced && adoptedEarlyRef.current ? getYjsDocument() : null;
+      if (early) healProse(early);
+      return;
+    }
     // Online: also wait for the relay's authoritative state before adopting.
     const docId = useCollaborationStore.getState().config?.documentId;
-    if (hasProvider && !isSynced && !(outOfReach && docId && isCollabContentDoc(docId))) return;
+    if (hasProvider && !isSynced && !(outOfReach && docId && isKnownToRelay(docId))) return;
 
     const yjsDoc = getYjsDocument();
     if (!yjsDoc) return;
@@ -279,6 +321,9 @@ export function useCollaborationSync(): void {
     // switch (the rebind effect below). The adopt branch keys off `hasAnyShapes()`
     // — content on ANY page — not just the active one, so a doc whose active page
     // is empty but other pages aren't still adopts (and marks initialized).
+    // Before that, what was drawn on a page made offline with a build from before
+    // DSK-318, and is only in the saved copy.
+    if (docId) pendingPagesForDoc(docId).forEach((pageId) => seedMissingShapes(yjsDoc, pageId));
     const initialPageId = usePageStore.getState().activePageId;
     const activeSnapshot = initialPageId
       ? yjsDoc.rebindActivePage(initialPageId)
@@ -357,28 +402,13 @@ export function useCollaborationSync(): void {
     // doc-store→CRDT subscription below stays gated off so an edit can't fork a
     // new identity; the engine will adopt once it goes online and syncs.
 
-    // JP-338 prose self-heal: once the Y.Doc holds the complete (idb+relay)
-    // truth, collapse any prose page that came back doubled — a stale
-    // y-indexeddb lineage (a cached live write) meeting the relay's deterministic
-    // seed concatenates `body+body`. The collapse is a CRDT delete, so it
-    // propagates to the relay + peers and heals everyone. No-op on clean docs.
     if (initializedRef.current) {
       // JP-402: the adopted/seeded Y.Doc is now the established baseline — drop any
       // undo steps captured during seed/adopt so the user can't undo into an empty
       // or seed document.
       yjsDoc.clearUndoHistory();
-      for (const pageId of useRichTextPagesStore.getState().pageOrder) {
-        yjsDoc.healDoubledProse(pageId);
-      }
-      // JP-423 fragment↔page-list invariant: log any `prose:*` root with
-      // content but no `prosePages` meta; repair the ones the local store
-      // corroborates (adoptProsePageList just reconciled it). A local→remote
-      // CRDT write, so OUTSIDE the remote-apply window above — like the
-      // pending-page handoff.
-      const adoptedDocId = useCollaborationStore.getState().config?.documentId;
-      if (adoptedDocId) {
-        healOrphanedProseFragments(yjsDoc, adoptedDocId);
-      }
+      adoptedEarlyRef.current = hasProvider && !isSynced;
+      healProse(yjsDoc);
       // The views now follow this Y.Doc; a write from here on lands in it rather
       // than being replaced by the adopt (DSK-194: importing into a new document).
       useCollaborationStore.getState()._setAdopted(true);
@@ -415,8 +445,14 @@ export function useCollaborationSync(): void {
     if (!isActive) return;
 
     // Subscribe to document store changes
+    let seen = useDocumentStore.getState().shapes;
     const unsubscribe = useDocumentStore.subscribe(
       (state, prevState) => {
+        // The engine answers a change with one of its own, to route connectors,
+        // and that one is heard of first. So `prevState` can already hold what
+        // was just drawn, and it isn't what was here before.
+        const before = seen;
+        seen = state.shapes;
         // Propagate only human-authored deltas. `remote-apply` is the bridge
         // re-applying an inbound CRDT change (skipping it prevents sync loops);
         // `load` is a programmatic whole-store load/replace — a document load,
@@ -450,7 +486,7 @@ export function useCollaborationSync(): void {
         // and live edits flow normally, after the ones noted here (DSK-318).
         if (!initializedRef.current) {
           const pageId = usePageStore.getState().activePageId;
-          if (pageId) earlyEditsRef.current.note(pageId, state.shapes, prevState.shapes);
+          if (pageId) earlyEditsRef.current.note(pageId, state.shapes, before);
           return;
         }
 
@@ -772,12 +808,7 @@ export function useCollaborationSync(): void {
         // snapshot (NOT documentStore — the adopt effect may have just cleared
         // the view). Not the ones the bridge already captured live: those may
         // have changed since the snapshot (DSK-318).
-        const captured = new Set(yjsDoc.getShapesForPage(pageId).map((shape) => shape.id));
-        yjsDoc.seedPageShapes(
-          pageId,
-          Object.values(canvas.shapes).filter((shape) => !captured.has(shape.id)),
-          canvas.shapeOrder.filter((id) => !captured.has(id)),
-        );
+        seedMissingShapes(yjsDoc, pageId);
         // If the pending page is the active one and the adopt effect just
         // loaded its (previously empty) Y.Doc snapshot into the view, reload it
         // now that the seed landed.

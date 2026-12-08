@@ -22,7 +22,9 @@ vi.mock('y-indexeddb', () => ({
   // Loaded when the test says so (`_setIdbSynced`).
   IndexeddbPersistence: vi.fn(() => ({ whenSynced: new Promise(() => {}), destroy: vi.fn() })),
 }));
+const getYdoc = vi.hoisted(() => vi.fn<(docId: string) => Promise<Uint8Array | null>>());
 vi.mock('../store/relayDocumentStore', () => ({
+  getDocProvider: () => ({ getYdoc }),
   useRelayDocumentStore: {
     getState: () => ({
       setHostConnected: vi.fn(), setError: vi.fn(), setAuthenticated: vi.fn(), handleDocumentEvent: vi.fn(),
@@ -37,8 +39,10 @@ import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
 import { usePageStore } from '../store/pageStore';
+import { useRichTextPagesStore } from '../store/richTextPagesStore';
 import { usePendingSyncPages } from '../store/pendingSyncPages';
-import { useCollaborationStore } from './collaborationStore';
+import { handleRelayJoinError, useCollaborationStore } from './collaborationStore';
+import { YjsDocument } from './YjsDocument';
 import { useCollaborationSync } from './useCollaborationSync';
 import { RELAY_WAIT_MS } from './useRelayOutOfReach';
 
@@ -77,6 +81,13 @@ const mine = () => collab().getYjsDocument()!.getDoc();
 const canvas = () => useDocumentStore.getState();
 const drawn = () => Object.keys(canvas().shapes).sort();
 const status = (value: string) => act(() => useConnectionStore.setState({ status: value as never }));
+/** Let what's under way finish, and this much time pass. */
+const settle = (ms = 0) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+/** The relay's document as `GET /api/docs/:id/ydoc` sends it. */
+const sidecar = () => {
+  const update = encodeStateAsUpdate(relay);
+  return new Uint8Array([0x44, 0x53, 0x4b, 0x59, 1, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, ...update]);
+};
 
 function startSession(token?: string, documentId = 'plan') {
   collab().startSession({
@@ -121,6 +132,7 @@ const online = vi.spyOn(navigator, 'onLine', 'get');
 beforeEach(() => {
   vi.useFakeTimers();
   online.mockReturnValue(true);
+  getYdoc.mockReset().mockResolvedValue(null);
   canvas().clear();
   usePendingSyncPages.setState({ pending: {} });
   useDocumentRegistry.setState({ entries: {} });
@@ -136,13 +148,17 @@ afterEach(() => {
 describe('a workspace document opened while the relay is out of reach, with a sign-in', () => {
   it.each([
     ['the browser is offline', () => online.mockReturnValue(false), () => {}],
-    ['the browser goes offline', () => {}, () => act(() => void window.dispatchEvent(new Event('offline')))],
+    ['the browser goes offline', () => {}, () => {
+      online.mockReturnValue(false);
+      act(() => void window.dispatchEvent(new Event('offline')));
+    }],
     ['connecting fails', () => {}, () => status('error')],
-    ['nothing comes of connecting', () => {}, () => act(() => void vi.advanceTimersByTime(RELAY_WAIT_MS))],
-  ])('keeps what is drawn when %s', (_, before, after) => {
+    ['nothing comes of connecting', () => {}, () => settle(RELAY_WAIT_MS)],
+  ])('keeps what is drawn when %s', async (_, before, after) => {
     before();
     open({ token: 't', room: relay, body: [box('theirs')] });
-    after();
+    await after();
+    await settle();
     act(() => canvas().addShape(box('mine')));
     expect(mine().getMap('shapes:p1').has('mine')).toBe(true); // kept on this device too
 
@@ -150,6 +166,69 @@ describe('a workspace document opened while the relay is out of reach, with a si
     relayAnswers();
     expect(drawn()).toEqual(['meanwhile', 'mine', 'theirs']);
     expect(relayShapes()).toEqual(['meanwhile', 'mine', 'theirs']);
+  });
+
+  it('shows the latest version when REST still answers, rather than what this device last had', async () => {
+    open({ token: 't', room: relay, body: [box('theirs'), box('newer')] });
+    someoneDraws(box('newer'));
+    getYdoc.mockImplementation(async () => sidecar());
+    for (const tried of ['error', 'connecting', 'error']) {
+      status(tried);
+      await settle();
+    }
+    expect(getYdoc).toHaveBeenCalledExactlyOnceWith('plan');
+    expect(collab().isAdopted).toBe(true);
+    expect(drawn()).toEqual(['newer', 'theirs']);
+  });
+
+  it("doesn't wait long for REST, nor at all when offline", async () => {
+    getYdoc.mockReturnValue(new Promise(() => {}));
+    open({ token: 't', room: relay, body: [box('theirs')] });
+    status('error');
+    await settle(2_900);
+    expect(collab().isAdopted).toBe(false);
+    await settle(200);
+    expect(collab().isAdopted).toBe(true);
+
+    act(() => collab().stopSession());
+    getYdoc.mockClear();
+    status('connecting');
+    online.mockReturnValue(false);
+    open({ token: 't', room: relay, body: [box('theirs')] });
+    expect(collab().isAdopted).toBe(true);
+    expect(getYdoc).not.toHaveBeenCalled();
+  });
+
+  it("heals writing pages again once the relay's state has merged", () => {
+    const heal = vi.spyOn(YjsDocument.prototype, 'healDoubledProse');
+    const pages = { r1: { id: 'r1', name: 'Notes', content: '', order: 0, createdAt: 0, modifiedAt: 0 } };
+    useRichTextPagesStore.setState({ pages, pageOrder: ['r1'], activePageId: 'r1' } as never);
+    online.mockReturnValue(false);
+    open({ token: 't', room: relay, body: [box('theirs')] });
+    expect(heal).toHaveBeenCalledTimes(1);
+    relayAnswers();
+    expect(heal).toHaveBeenCalledTimes(2);
+    relayAnswers(); // a later reconnect
+    expect(heal).toHaveBeenCalledTimes(2);
+    heal.mockRestore();
+    useRichTextPagesStore.setState({ pages: {}, pageOrder: [], activePageId: null } as never);
+  });
+
+  it('keeps what an earlier build left only in the saved copy of a page made offline', () => {
+    online.mockReturnValue(false);
+    open({
+      token: 't', room: relay, body: [box('theirs')],
+      arrange: () => {
+        const p2 = { id: 'p2', name: 'Page 2', shapes: { old: box('old') }, shapeOrder: ['old'], createdAt: 0, modifiedAt: 0 };
+        usePageStore.setState((state) => ({ pages: { ...state.pages, p2 }, pageOrder: ['p1', 'p2'] }));
+        usePendingSyncPages.getState().markPending('p2', 'plan');
+      },
+    });
+    showPage('p2');
+    expect(drawn()).toEqual(['old']);
+    relayAnswers();
+    expect(drawn()).toEqual(['old']);
+    expect([...relay.getMap('shapes:p2').keys()]).toEqual(['old']);
   });
 
   it('keeps the last change on a page made offline, also one made after a save', () => {
@@ -183,22 +262,28 @@ describe('a workspace document opened while the relay is out of reach, with a si
     expect(drawn()).toContain('newer, in the saved body');
   });
 
-  it('keeps waiting for a relay that has answered', () => {
+  it('keeps waiting for a relay that has answered', async () => {
     open({ token: 't', room: relay, body: [box('theirs'), box('newer, in the saved body')] });
     status('authenticated');
-    act(() => void vi.advanceTimersByTime(RELAY_WAIT_MS * 2));
+    await settle(RELAY_WAIT_MS * 2);
     expect(drawn()).toContain('newer, in the saved body'); // not replaced by this device's older data
     expect(collab().isAdopted).toBe(false);
   });
 
   it("leaves a document alone that the relay doesn't have: it's saved another way", () => {
-    useDocumentRegistry.setState({
-      entries: { plan: { record: { id: 'plan', type: 'remote', syncState: 'error' }, isLoading: false } } as never,
-    });
+    const open2 = () => open({ token: 't', room: relay, body: [box('theirs'), box('saved')] });
+    open2();
+    act(() => handleRelayJoinError('ERR_UNKNOWN_DOC: plan', 'plan'));
+    useDocumentRegistry.setState({ entries: {} }); // the registry's own mark doesn't last
     online.mockReturnValue(false);
-    open({ token: 't', room: relay, body: [box('theirs'), box('saved')] });
+    act(() => void window.dispatchEvent(new Event('offline')));
     expect(drawn()).toEqual(['saved', 'theirs']);
     expect(collab().isAdopted).toBe(false);
+
+    act(() => collab()._markSyncedHandshake()); // it has it now
+    act(() => collab().stopSession());
+    open2();
+    expect(collab().isAdopted).toBe(true);
   });
 });
 
@@ -215,10 +300,11 @@ describe('a page without shapes, offline', () => {
     expect(relayShapes()).toEqual(['mine']);
   });
 
-  it('stays as it was saved when the saved document has shapes this device has no sync data for', () => {
+  it('stays as it was saved when the saved document has shapes this device has no sync data for', async () => {
     open({ token: 't', room: relay, body: [box('saved')] });
     act(() => canvas().updateShape('saved', { x: 5 }));
     status('error');
+    await settle();
     expect(drawn()).toEqual(['saved']);
     expect(collab().isAdopted).toBe(false);
   });
@@ -232,12 +318,13 @@ describe('a page without shapes, offline', () => {
     expect(collab().isAdopted).toBe(false);
   });
 
-  it('keeps what was drawn before the connection failed', () => {
+  it('keeps what was drawn before the connection failed', async () => {
     open({ token: 't', room: relay, body: [], arrange: () => secondPage() });
     act(() => canvas().addShape(box('first')));
     showPage('p2');
     act(() => canvas().addShape(box('second')));
     status('error');
+    await settle();
     expect(mine().getMap('shapes:p1').has('first')).toBe(true);
     expect(mine().getMap('shapes:p2').has('second')).toBe(true);
     relayAnswers();
@@ -271,6 +358,25 @@ describe('what is drawn before the relay answers', () => {
     expect(canvas().shapes['theirs']).toMatchObject({ x: 50, y: 60, fill: '#ff0000' });
     expect(relay.getMap('shapes:p1').get('theirs')).toMatchObject({ x: 50, y: 60, fill: '#ff0000' });
     expect(relayShapes()).toEqual(['mine', 'theirs']);
+  });
+
+  it('includes a connector, which the engine changes as it is drawn', () => {
+    const link = (id: string, extra: object = {}) => box(id, { type: 'connector', startShapeId: 'theirs', endShapeId: null, x2: 9, y2: 9, waypoints: [], ...extra });
+    // The engine hears of a change before the sync does, and routes connectors at once.
+    const stopEngine = useDocumentStore.subscribe(({ shapes }) => {
+      for (const shape of Object.values(shapes) as Array<{ id: string; type: string; waypoints?: unknown[] }>) {
+        if (shape.type === 'connector' && shape.waypoints?.length === 0) canvas().updateShape(shape.id, { x: 1, waypoints: [{ x: 1, y: 1 }] } as never);
+      }
+    });
+    open({ token: 't', room: null, body: [box('theirs'), link('old', { waypoints: [{ x: 0, y: 0 }] })] });
+    someoneDraws(link('old', { x: 7, waypoints: [{ x: 7, y: 7 }] }));
+    act(() => canvas().addShape(link('mine')));
+    act(() => canvas().updateShape('old', { x: 3, x2: 30, stroke: '#ff0000', waypoints: [{ x: 3, y: 3 }] } as never));
+    relayAnswers();
+    stopEngine();
+    expect(drawn()).toEqual(['mine', 'old', 'theirs']);
+    // What the engine worked out from the older canvas stays behind: where an end meets its shape, and the bends.
+    expect(canvas().shapes['old']).toMatchObject({ stroke: '#ff0000', x2: 30, x: 7, waypoints: [{ x: 7, y: 7 }] });
   });
 
   it("isn't added twice when the relay has it by then", () => {

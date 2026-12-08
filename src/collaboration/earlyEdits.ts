@@ -12,7 +12,7 @@
  */
 
 import { resolveDrawOrder } from '../shapes/GroupHierarchy';
-import type { Shape } from '../shapes/Shape';
+import { isConnector, type Shape } from '../shapes/Shape';
 import { useDocumentStore } from '../store/documentStore';
 import { usePageStore } from '../store/pageStore';
 import type { YjsDocument } from './YjsDocument';
@@ -23,6 +23,13 @@ type Shapes = Record<string, Shape>;
 interface Touched {
   was: Shape | null;
   now: Shape | null;
+}
+
+/** A shape that was there before, as it is now, and the fields that make the difference. */
+interface Changed {
+  id: string;
+  now: Shape;
+  updates: Partial<Shape>;
 }
 
 export class EarlyEdits {
@@ -64,13 +71,13 @@ export class EarlyEdits {
     this.pages.clear();
     for (const [pageId, touched] of noted) {
       const added: Shape[] = [];
-      const changed: Array<{ id: string; updates: Partial<Shape> }> = [];
+      const changed: Changed[] = [];
       for (const [id, { was, now }] of touched) {
-        if (now && was) changed.push({ id, updates: changedFields(now, was) });
+        if (now && was) changed.push({ id, now, updates: changedFields(now, was) });
         else if (now) added.push(now);
       }
       const { pages, activePageId } = usePageStore.getState();
-      if (pageId === activePageId) replayOnCanvas(added, changed);
+      if (pageId === activePageId) replayOnCanvas(added, changed.map(withoutRoute));
       else if (pages[pageId]) replayElsewhere(yjsDoc, pageId, added, changed);
     }
   }
@@ -80,18 +87,33 @@ export class EarlyEdits {
  * As the person's own edits. One change for all the altered shapes, so that
  * their connectors are routed once, around what's there now.
  */
-function replayOnCanvas(added: Shape[], changed: Array<{ id: string; updates: Partial<Shape> }>): void {
+function replayOnCanvas(added: Shape[], changed: Changed[]): void {
   const store = useDocumentStore.getState();
   store.addShapes(added);
   store.updateShapes(changed);
   store.reorderShapes(useDocumentStore.getState().shapeOrder); // the shapes in a new group leave the order
 }
 
+/**
+ * Without where a connector meets its shapes, and its bends. The engine worked
+ * those out from the canvas as it was, and does so again for what's there now.
+ */
+function withoutRoute({ id, now, updates }: Changed): Changed {
+  if (!isConnector(now)) return { id, now, updates };
+  const computed = [
+    ...(now.startShapeId ? ['x', 'y'] : []),
+    ...(now.endShapeId ? ['x2', 'y2'] : []),
+    ...(now.startShapeId || now.endShapeId ? ['waypoints'] : []),
+  ];
+  const own = Object.entries(updates).filter(([key]) => !computed.includes(key));
+  return { id, now, updates: Object.fromEntries(own) as Partial<Shape> };
+}
+
 function replayElsewhere(
   yjsDoc: YjsDocument,
   pageId: string,
   added: Shape[],
-  changed: Array<{ id: string; updates: Partial<Shape> }>,
+  changed: Changed[],
 ): void {
   const there = new Map(yjsDoc.getShapesForPage(pageId).map((shape) => [shape.id, shape]));
   const altered = changed.flatMap(({ id, updates }) => {

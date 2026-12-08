@@ -1143,6 +1143,7 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
     },
 
     _markSyncedHandshake: () => {
+      refusedJoin = null;
       set((state) => ({ isSynced: true, syncEpoch: state.syncEpoch + 1 }));
     },
 
@@ -1206,6 +1207,18 @@ export function useIsRelaySessionLive(): boolean {
 }
 
 /**
+ * The document the relay last said it doesn't know, until one syncs (DSK-318).
+ * The registry's mark doesn't last: the document list resets it, and so does
+ * going offline.
+ */
+let refusedJoin: string | null = null;
+
+/** Whether `docId` is in the workspace, as far as we know: the relay hasn't refused it. */
+export function isKnownToRelay(docId: string): boolean {
+  return refusedJoin !== docId && isCollabContentDoc(docId);
+}
+
+/**
  * Handle a relay JOIN_DOC error frame. Extracted from the inline provider
  * `onError` so it's unit-testable (the UnifiedSyncProvider mock discards the
  * options object). The relay gives three distinct signals:
@@ -1223,6 +1236,7 @@ export function useIsRelaySessionLive(): boolean {
  *     and evicted the cache). A genuine deletion arrives as ERR_DELETED, above.
  */
 export function handleRelayJoinError(error: string, docId: string | null): void {
+  if (isUnknownDocError(error)) refusedJoin = docId;
   if (isDeletedDocError(error) && docId) {
     const record = useDocumentRegistry.getState().getRecord(docId);
     if (record) {

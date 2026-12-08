@@ -2071,6 +2071,15 @@ export async function reattachAwaitingRelayDocument(): Promise<void> {
   const docId = state.currentDocumentId;
   const hydrated = state.relayDocContentPending !== true;
 
+  // The views already follow the document's Y.Doc, since the relay was out of
+  // reach at first (DSK-318). The sync brings the rest. The relay's copy would
+  // replace the canvas, and what was drawn meanwhile isn't in it.
+  const session = useCollaborationStore.getState();
+  if (hydrated && session.isAdopted && session.config?.documentId === docId) {
+    usePersistenceStore.setState({ isAwaitingRelayLoad: false });
+    return;
+  }
+
   // If the locally-loaded copy has unsynced offline edits queued for replay,
   // do NOT overwrite the editor with the relay/server copy (JP-106): that
   // copy predates the offline edits, so loadRemoteDocument would clobber the

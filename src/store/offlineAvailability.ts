@@ -147,7 +147,7 @@ export async function makeAvailableOffline(
   // be opened + EDITED offline — not just rendered read-only. Best-effort: a
   // missing sidecar or older relay just leaves the doc read-only offline (the
   // prior behavior), never fails the prefetch.
-  await prefetchYdoc(record.id);
+  await prefetchYdoc(record.id, { refresh: true });
 
   const refs = collectBlobReferences(body);
   const total = refs.length;

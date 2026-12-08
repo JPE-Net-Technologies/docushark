@@ -1482,6 +1482,13 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       let refreshed = 0;
       let stranded = 0;
 
+      // A copy's sync data is refreshed with it: opened offline, the document
+      // follows that, and older sync data would replace the newer copy
+      // (DSK-318). Once for every copy, since earlier builds didn't.
+      const { prefetchYdoc } = await import('../collaboration/prefetchYdoc');
+      const caughtUpKey = `docushark-sync-data-caught-up:${activeWorkspaceId()}`;
+      const isCaughtUp = localStorage.getItem(caughtUpKey) !== null;
+
       for (const docId of cachedIds) {
         // JP-108: never stale-refresh the doc in an active collab session — its
         // content is owned by the live CRDT (relay-mediated + relay-persisted).
@@ -1545,12 +1552,16 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
 
             // Re-fetch from server (this will update the cache)
             await get().loadRelayDocument(docId);
+            await prefetchYdoc(docId, { refresh: true });
             refreshed++;
           } catch (error) {
             console.warn(`[relayDocumentStore] Failed to refresh ${docId}:`, error);
           }
+        } else if (!isCaughtUp) {
+          await prefetchYdoc(docId, { refresh: true });
         }
       }
+      localStorage.setItem(caughtUpKey, '1');
 
       if (refreshed > 0) {
         console.log(`[relayDocumentStore] Refreshed ${refreshed} stale cached documents`);

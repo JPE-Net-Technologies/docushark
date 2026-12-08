@@ -354,6 +354,22 @@ describe('reattachAwaitingRelayDocument — no clobber of unsynced edits (JP-106
     expect(usePersistenceStore.getState().isAwaitingRelayLoad).toBe(false);
   });
 
+  it('does NOT overwrite a canvas that follows the document’s sync data already (DSK-318)', async () => {
+    const loadRelayDocument = vi.fn(async () => makeRelayDoc('doc-X'));
+    useRelayDocumentStore.setState({ loadRelayDocument } as never);
+    const waiting = { currentDocumentId: 'doc-X', isAwaitingRelayLoad: true, relayDocContentPending: false };
+    const session = useCollaborationStore.getState();
+    for (const [documentId, isAdopted, fetches] of [['doc-X', true, 0], ['doc-X', false, 1], ['another', true, 1]] as const) {
+      loadRelayDocument.mockClear();
+      usePersistenceStore.setState(waiting);
+      useCollaborationStore.setState({ isAdopted, config: { documentId } as never });
+      await reattachAwaitingRelayDocument();
+      expect(loadRelayDocument).toHaveBeenCalledTimes(fetches);
+      expect(usePersistenceStore.getState().isAwaitingRelayLoad).toBe(false);
+    }
+    useCollaborationStore.setState(session);
+  });
+
   it('does fetch when there are no pending edits (normal reattach)', async () => {
     const loadRelayDocument = vi.fn(async () => makeRelayDoc('doc-Y'));
     useRelayDocumentStore.setState({ loadRelayDocument } as never);

@@ -41,6 +41,8 @@ const EMPTY_STATE_VECTOR_LEN = 1;
  */
 export async function prefetchYdoc(
   docId: string,
+  /** Also bring a room up to date that has state already (DSK-318). */
+  { refresh = false }: { refresh?: boolean } = {},
 ): Promise<'seeded' | 'skipped' | 'unavailable'> {
   if (typeof indexedDB === 'undefined') return 'unavailable';
 
@@ -53,13 +55,13 @@ export async function prefetchYdoc(
   const room = collabIdbRoom(restUrlToWsUrl(conn.relayUrl), docId);
 
   // Bind the room and wait for any persisted state to load. If it already holds
-  // CRDT state (the doc was synced/edited before), do NOT overwrite — the live
-  // lineage wins; seeding on top is unnecessary and could reintroduce a merge.
+  // CRDT state (the doc was synced/edited before), the relay's merges into it
+  // only when asked to, as the next sync would do.
   const doc = new YDoc();
   const persistence = new IndexeddbPersistence(room, doc);
   try {
     await persistence.whenSynced;
-    if (encodeStateVector(doc).length > EMPTY_STATE_VECTOR_LEN) {
+    if (!refresh && encodeStateVector(doc).length > EMPTY_STATE_VECTOR_LEN) {
       return 'skipped';
     }
 
@@ -85,6 +87,17 @@ export async function prefetchYdoc(
     // session to pick up. `destroy()` also tears down the Y.Doc.
     await persistence.destroy();
     doc.destroy();
+  }
+}
+
+/** Merge the relay's copy of `docId` into `doc`, over REST (DSK-318). Best-effort. */
+export async function mergeRelayYdoc(docId: string, doc: YDoc): Promise<void> {
+  try {
+    const bytes = await getDocProvider()?.getYdoc?.(docId);
+    const update = bytes && stripSidecarHeader(bytes);
+    if (update) applyUpdate(doc, update);
+  } catch {
+    // Out of reach over REST too.
   }
 }
 

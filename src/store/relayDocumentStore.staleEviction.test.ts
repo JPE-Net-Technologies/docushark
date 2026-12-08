@@ -36,6 +36,9 @@ vi.mock('../collaboration/SyncStateManager', () => ({
   getSyncStateManager: () => syncManagerMock,
 }));
 
+const prefetchYdoc = vi.hoisted(() => vi.fn(async () => 'seeded'));
+vi.mock('../collaboration/prefetchYdoc', () => ({ prefetchYdoc }));
+
 import { useRelayDocumentStore } from './relayDocumentStore';
 import { useConnectionStore } from './connectionStore';
 import type { DocumentProvider } from './relayDocumentStore';
@@ -96,6 +99,23 @@ describe('refreshStaleCachedDocuments — workspace-scoped eviction', () => {
       expect(cacheMock.remove).toHaveBeenCalledWith('default', 'ghost-A');
       expect(cacheMock.remove).toHaveBeenCalledWith('default', 'ghost-B');
     });
+  });
+
+  it('refreshes the sync data with a copy, and once for every copy (DSK-318)', async () => {
+    localStorage.clear();
+    cacheMock.getCachedIds.mockReturnValue(['changed', 'same']);
+    cacheMock.getMeta.mockReturnValue({ cachedAt: 200, relayId: 'localhost:9876' });
+    useRelayDocumentStore.setState({
+      relayDocuments: { changed: makeMeta('changed', 300), same: makeMeta('same', 50) },
+      loadRelayDocument: vi.fn(async () => ({})),
+    } as never);
+    const refreshed = async () => {
+      prefetchYdoc.mockClear();
+      await useRelayDocumentStore.getState().refreshStaleCachedDocuments();
+      return prefetchYdoc.mock.calls;
+    };
+    expect(await refreshed()).toEqual([['changed', { refresh: true }], ['same', { refresh: true }]]);
+    expect(await refreshed()).toEqual([['changed', { refresh: true }]]);
   });
 
   it('leaves docs the server still has alone', async () => {
