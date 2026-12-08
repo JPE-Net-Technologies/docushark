@@ -58,6 +58,9 @@ describe('Mermaid', () => {
     ['A@{ shape: tri, label: "Up" }', 'Up', 'polygon (3)'],
     ['A@{ shape: cloud, label: "Hosted" }', 'Hosted', 'cloud'],
     ['A@{ shape: bow-rect, label: "No shape for it" }', 'No shape for it', 'rectangle'],
+    ["A@{ shape: cyl, label: 'Orders, all' }", 'Orders, all', 'cylinder'],
+    ['A{Paid?}\nA@{ label: "Settled?" }', 'Settled?', 'diamond'],
+    ['A{Paid?}\nA@{ h: 60 }', 'Paid?', 'diamond'],
   ])('%s: the named form', async (source, label, kind) => {
     expect((await nodes(source)).nodes).toEqual([[label, kind]]);
   });
@@ -66,6 +69,23 @@ describe('Mermaid', () => {
     const { nodes: read, shapes } = await nodes('A@{ shape: cyl, label: "Orders" } --> B\nB@{ shape: rounded, label: "Report" }');
     expect(read).toEqual([['Orders', 'cylinder'], ['Report', 'rectangle']]);
     expect(shapes.filter((s) => s.type === 'connector')).toHaveLength(1);
+  });
+
+  it('leaves a subgraph alone that is only set up in the named form', async () => {
+    const source = 'C --> one\nsubgraph one\n  A --> B\nend\none@{ view: collapsed }';
+    const { nodes: read } = await nodes(source);
+    expect(read).toEqual((await nodes(source.replace(/\none@.*/, ''))).nodes);
+  });
+
+  it('keeps every node of a line whose label starts with a slash', async () => {
+    const { nodes: read, shapes } = await nodes('A[/api/users] --> B[/Sort\\] --> C[End]');
+    expect(read).toEqual([['/api/users', 'rectangle'], ['Sort', 'trapezoid (bottom)'], ['End', 'rectangle']]);
+    expect(shapes.filter((s) => s.type === 'connector')).toHaveLength(2);
+  });
+
+  it('keeps the dark label on a fill whose colour is a name', async () => {
+    const { shapes } = await nodes('A[Named] --> B[Hex]\nclassDef n fill:white\nclassDef h fill:#ffffff\nclass A n\nclass B h');
+    expect(shapes.slice(0, 2).map((s) => (s as LibraryShape).labelColor ?? 'the default')).toEqual(['the default', 'auto']);
   });
 
   it("gives labels an automatic colour, unless the diagram's own style has one", async () => {
@@ -106,6 +126,16 @@ describe('draw.io', () => {
     ['shape=note;whiteSpace=wrap', 'uml-note'],
     ['shape=umlActor;verticalLabelPosition=bottom', 'actor'],
     ['shape=singleArrow;whiteSpace=wrap', 'block-arrow (right)'],
+    ['shape=singleArrow;direction=west', 'block-arrow (left)'],
+    ['shape=singleArrow;direction=north', 'block-arrow (up)'],
+    ['shape=singleArrow;direction=south', 'block-arrow (down)'],
+    ['shape=singleArrow;flipH=1', 'block-arrow (left)'],
+    ['shape=singleArrow;direction=south;flipV=1;flipH=1', 'block-arrow (up)'],
+    ['shape=doubleArrow;whiteSpace=wrap', 'block-arrow (left-right)'],
+    ['shape=doubleArrow;direction=south', 'block-arrow (up-down)'],
+    ['ellipse;html=1;shape=startState;fillColor=#000000', 'ellipse'],
+    ['ellipse;shape=umlEntity;whiteSpace=wrap', 'ellipse'],
+    ['rounded=1;absoluteArcSize=1;arcSize=50', 'rectangle'],
     ['shape=manualInput;whiteSpace=wrap', 'manual-input'],
     ['shape=offPageConnector;whiteSpace=wrap', 'off-page-connector'],
     ['rounded=1;whiteSpace=wrap;arcSize=50', 'terminator'],
@@ -121,6 +151,10 @@ describe('draw.io', () => {
     expect([kindOf(shape), labelOf(shape)]).toEqual([kind, 'It']);
     expect([shape.x, shape.y, shape.fill, shape.stroke]).toEqual([70, 50, '#dae8fc', '#6c8ebf']);
     expect(warnings).toEqual([]);
+  });
+
+  it('shrinks a label rather than dropping words of it', async () => {
+    expect((await importOne('shape=cylinder3')).shape.labelOverflow).toBe('squeeze-into');
   });
 
   it.each([

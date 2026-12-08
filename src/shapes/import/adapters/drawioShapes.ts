@@ -29,8 +29,6 @@ const SHAPES: Record<string, LibraryMatch> = {
   note2: { type: 'uml-note' },
   umlActor: { type: 'actor' },
   actor: { type: 'actor' },
-  singleArrow: { type: 'block-arrow', customProperties: { direction: 'right' } },
-  doubleArrow: { type: 'block-arrow', customProperties: { direction: 'left-right' } },
   manualInput: { type: 'manual-input' },
   offPageConnector: { type: 'off-page-connector' },
   rhombus: { type: 'diamond' },
@@ -56,9 +54,26 @@ const SHAPES: Record<string, LibraryMatch> = {
 export const ELLIPSES = new Set(['ellipse', 'doubleEllipse', 'mxgraph.flowchart.start_1', 'mxgraph.flowchart.start_2']);
 export const BOXES = new Set(['rectangle', 'mxgraph.flowchart.process']);
 
+/** Where a block arrow points: draw.io turns one with `direction`, and may mirror it after. */
+function arrowDirection(props: Record<string, string>): string {
+  const turned = { south: 'down', west: 'left', north: 'up' }[props['direction'] ?? ''] ?? 'right';
+  const upright = turned === 'up' || turned === 'down';
+  const mirrored = { right: 'left', left: 'right', up: 'down', down: 'up' }[turned]!;
+  return props[upright ? 'flipV' : 'flipH'] === '1' ? mirrored : turned;
+}
+
 /** The library shape for a draw.io cell, if there is one. */
 export function drawioLibraryShape(name: string | null, props: Record<string, string>): LibraryMatch | null {
-  // Fully rounded ends: draw.io has no terminator of its own in General.
-  if (!name || BOXES.has(name)) return props['rounded'] === '1' && Number(props['arcSize']) >= 50 ? { type: 'terminator' } : null;
+  if (!name || BOXES.has(name)) {
+    // Fully rounded ends: draw.io has no terminator of its own in General. The
+    // size is a percentage, unless it says otherwise.
+    const pill = props['rounded'] === '1' && props['absoluteArcSize'] !== '1' && Number(props['arcSize']) >= 50;
+    return pill ? { type: 'terminator' } : null;
+  }
+  if (name === 'singleArrow' || name === 'doubleArrow') {
+    const direction = arrowDirection(props);
+    const both = direction === 'up' || direction === 'down' ? 'up-down' : 'left-right';
+    return { type: 'block-arrow', customProperties: { direction: name === 'doubleArrow' ? both : direction } };
+  }
   return SHAPES[name] ?? null;
 }

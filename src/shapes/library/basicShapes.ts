@@ -96,8 +96,12 @@ export const polygonShape: LibraryShapeDefinition = {
 // Trapezoid
 // ---------------------------------------------------------------------------
 
-/** How far in from its box a trapezoid's short side starts, at each end. */
-export const trapezoidInset = (width: number, height: number) => Math.min(width * 0.2, height * 0.5);
+/**
+ * How far in from its box a trapezoid's short side starts, at each end. At most
+ * 24: a connector leaves from half that inside the box, and has to be clear of
+ * it within the router's 20px, or it's drawn straight through.
+ */
+export const trapezoidInset = (width: number, height: number) => Math.min(width * 0.2, height * 0.5, 24);
 
 /** A trapezoid's corners, filling its box, with its long side at the bottom or the top. */
 export function trapezoidPoints(wide: 'bottom' | 'top', width: number, height: number): Point[] {

@@ -37,6 +37,7 @@ import { importMermaidEr } from './mermaidEr';
 import { importMermaidClass } from './mermaidClass';
 import { importMermaidState } from './mermaidState';
 import { importMermaidSequence } from './mermaidSequence';
+import { importedLabelColor } from './importedLabelColor';
 import { LABEL_ROOM, LIBRARY_SHAPE, matchBrackets, matchNamed, type MerShape } from './mermaidShapes';
 
 export interface MerNode {
@@ -123,7 +124,7 @@ function matchNode(line: string, i: number): NodeMatch | null {
   if (bracketed) return { id, shape: bracketed.shape, label: cleanLabel(bracketed.inner), end: bracketed.end };
   const named = matchNamed(line, j);
   if (named) {
-    return { id, shape: named.shape, ...(named.label !== undefined ? { label: cleanLabel(named.label) } : {}), end: named.end };
+    return { id, ...(named.shape ? { shape: named.shape } : {}), ...(named.label !== undefined ? { label: cleanLabel(named.label) } : {}), end: named.end };
   }
   return { id, end: j }; // bare reference
 }
@@ -253,12 +254,12 @@ function importDiagram(text: string): ImportResult {
   const ensureNode = (id: string, shape?: MerShape, label?: string): MerNode => {
     let node = nodes.get(id);
     if (!node) {
-      node = { id, label: label ?? id, shape: shape ?? 'rectangle', defined: !!shape };
+      node = { id, label: label ?? id, shape: shape ?? 'rectangle', defined: !!shape || label !== undefined };
       nodes.set(id, node);
-    } else if (shape) {
-      node.shape = shape;
+    } else {
+      if (shape) node.shape = shape;
       if (label !== undefined) node.label = label;
-      node.defined = true;
+      if (shape || label !== undefined) node.defined = true;
     }
     return node;
   };
@@ -475,8 +476,7 @@ export function buildFlowchart(model: FlowModel): ImportResult {
     const styleProps = {
       ...(style?.fill ? { fill: style.fill } : {}),
       ...(style?.stroke ? { stroke: style.stroke } : {}),
-      // As a drawn shape has: readable on the fill, whatever it is.
-      labelColor: style?.labelColor ?? 'auto',
+      ...(style?.labelColor ? { labelColor: style.labelColor } : importedLabelColor(style?.fill)),
     };
 
     if (node.library) {

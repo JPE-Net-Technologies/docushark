@@ -23,7 +23,9 @@ import {
   type Point,
 } from './basicShapes';
 import { withPathRecording, type PathCommand, type RecordedPath } from '../path/RecordedPath';
+import { calculateOrthogonalPath } from '../../engine/OrthogonalRouter';
 import { buildBuiltinEntries } from '../../ui/shapePicker/entries';
+import { terminatorShape } from './flowchartShapes';
 import { exportToSvg } from '../../utils/exportUtils';
 import { shapeRegistry } from '../ShapeRegistry';
 import { createLibraryShapeHandler } from './LibraryShapeHandler';
@@ -274,23 +276,52 @@ describe('a queue', () => {
 
 describe('a trapezoid', () => {
   it('fills its box, its long side at the bottom or, when set so, the top', () => {
-    const inset = trapezoidInset(200, 100);
-    expect(inset).toBe(40);
-    expect(trapezoidPoints('bottom', 200, 100).map((p) => p.x)).toEqual([-60, 60, 100, -100]);
-    expect(trapezoidPoints('top', 200, 100).map((p) => p.x)).toEqual([-100, 100, 60, -60]);
+    expect(trapezoidInset(100, 60)).toBe(20);
+    expect(trapezoidPoints('bottom', 100, 60).map((p) => p.x)).toEqual([-30, 30, 50, -50]);
+    expect(trapezoidPoints('top', 100, 60).map((p) => p.x)).toEqual([-50, 50, 30, -30]);
     const drawn = (wide?: string) =>
-      pointsOf(() => definition('trapezoid').pathBuilder(200, 100, make('trapezoid', wide ? { customProperties: { wide } } : {}))).map((p) => p.x);
-    expect(drawn()).toEqual([-60, 60, 100, -100]);
-    expect(drawn('top')).toEqual([-100, 100, 60, -60]);
-    expect(trapezoidInset(400, 60)).toBe(30); // a long flat one keeps its slant
+      pointsOf(() => definition('trapezoid').pathBuilder(100, 60, make('trapezoid', wide ? { customProperties: { wide } } : {}))).map((p) => p.x);
+    expect(drawn()).toEqual([-30, 30, 50, -50]);
+    expect(drawn('top')).toEqual([-50, 50, 30, -30]);
+    expect(trapezoidInset(400, 40)).toBe(20); // a long flat one keeps its slant
   });
 
   it('joins connectors to the middle of its slanted sides', () => {
     const at = (position: string) => {
       const anchor = definition('trapezoid').anchors.find((a) => a.position === position)!;
-      return [anchor.x(200, 100), anchor.y(200, 100)];
+      return [anchor.x(100, 60), anchor.y(100, 60)];
     };
-    expect([at('left'), at('right'), at('top')]).toEqual([[-80, 0], [80, 0], [0, -50]]);
+    expect([at('left'), at('right'), at('top')]).toEqual([[-40, 0], [40, 0], [0, -30]]);
+  });
+
+  it.each([[140, 70], [200, 100], [600, 400]])('lets a connector out of its side and round it, at %i by %i', (width, height) => {
+    const shapes = {
+      from: make('trapezoid', { id: 'from', width, height }),
+      to: make('trapezoid', { id: 'to', width: 100, height: 60, y: height / 2 + 150 }),
+    };
+    const start = new Vec2(-(width - trapezoidInset(width, height)) / 2, 0);
+    const end = new Vec2(0, shapes.to.y - 30);
+    const path = [start, ...calculateOrthogonalPath(start, end, 'left', 'top', shapes, new Set(['from', 'to']), 'from', 'to'), end];
+    // Nowhere between the two short ends of the slants, inside the shape.
+    const through = path.slice(1).some((to, i) => {
+      const from = path[i]!;
+      const within = (a: number, b: number, half: number) => Math.min(a, b) < half && Math.max(a, b) > -half;
+      return within(from.x, to.x, width / 2 - trapezoidInset(width, height)) && within(from.y, to.y, height / 2);
+    });
+    expect(through).toBe(false);
+  });
+});
+
+describe('a terminator', () => {
+  it.each([[120, 50], [60, 200]])('stays inside its box, wide or tall: %i by %i', (width, height) => {
+    const path = withPathRecording(() => terminatorShape.pathBuilder(width, height, make('trapezoid'))) as RecordedPath;
+    const arcs = path.commands!.filter((command) => command[0] === 'arc');
+    expect(arcs).toHaveLength(4);
+    for (const [, x, y, radius] of arcs) {
+      expect(radius).toBe(Math.min(width, height) / 2);
+      expect(Math.abs(x) + radius).toBeLessThanOrEqual(width / 2);
+      expect(Math.abs(y) + radius).toBeLessThanOrEqual(height / 2);
+    }
   });
 });
 

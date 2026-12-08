@@ -87,7 +87,12 @@ export function matchBrackets(line: string, at: number): BracketMatch | null {
       .map((b) => ({ ...b, index: line.indexOf(b.close, from) }))
       .filter((b) => b.index !== -1)
       .sort((a, b) => a.index - b.index)[0];
-    if (nearest) return { shape: nearest.shape, inner: line.slice(from, nearest.index), end: nearest.index + nearest.close.length };
+    if (!nearest) continue;
+    const inner = line.slice(from, nearest.index);
+    // `[/api/users] --> B[/Sort\]`: a label that only starts with a slash. Its
+    // pair would be found in the next node, past the `]` that ends this one.
+    const overshot = /^\[[/\\]$/.test(open) && /\]\s*[<ox]?[-.=]{2,}/.test(inner.replace(/"[^"]*"/g, ''));
+    if (!overshot) return { shape: nearest.shape, inner, end: nearest.index + nearest.close.length };
   }
   return null;
 }
@@ -115,15 +120,18 @@ const BY_NAME = new Map(
 );
 
 /** The named form at `line[at]`: `@{ shape: cyl, label: "Orders" }`. Neither part is required. */
-export function matchNamed(line: string, at: number): { shape: MerShape; label?: string; end: number } | null {
+export function matchNamed(line: string, at: number): { shape?: MerShape; label?: string; end: number } | null {
   const block = /^@\{((?:"[^"]*"|[^"}])*)\}/.exec(line.slice(at));
   if (!block) return null;
-  const part = (key: string) => new RegExp(`(?:^|,)\\s*${key}:\\s*(?:"([^"]*)"|([^,"]+))`).exec(block[1]!);
+  const part = (key: string) => {
+    const found = new RegExp(`(?:^|,)\\s*${key}:\\s*(?:"([^"]*)"|'([^']*)'|([^,"]+))`).exec(block[1]!);
+    return found && (found[1] ?? found[2] ?? found[3]!).trim();
+  };
   const name = part('shape');
   const label = part('label');
   return {
-    shape: BY_NAME.get((name?.[1] ?? name?.[2] ?? '').trim().toLowerCase()) ?? 'rectangle',
-    ...(label ? { label: (label[1] ?? label[2]!).trim() } : {}),
+    ...(name !== null ? { shape: BY_NAME.get(name.toLowerCase()) ?? 'rectangle' } : {}),
+    ...(label !== null ? { label } : {}),
     end: at + block[0].length,
   };
 }
