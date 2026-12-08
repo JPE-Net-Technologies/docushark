@@ -212,7 +212,7 @@ This table is the canonical inventory — a drift test
 | `RELAY_R2_ENDPOINT` | `[storage.s3].endpoint` |
 | `RELAY_R2_BUCKET` | `[storage.s3].bucket` |
 | `RELAY_R2_REGION` | `[storage.s3].region` (default `auto`) |
-| `RELAY_R2_ACCESS_KEY_ID` | `[storage.s3].access_key_id` |
+| `RELAY_R2_ACCESS_KEY_ID` | `[storage.s3].access_key_id` (a key that may read, write, delete and list the bucket's objects: on AWS, without `s3:ListBucket`, an object that isn't there reads as one that can't be read, and a new workspace never opens) |
 | `RELAY_R2_SECRET_ACCESS_KEY` | `[storage.s3].secret_access_key` |
 | `RELAY_R2_KEY_PREFIX` | `[storage.s3].key_prefix` |
 | `RELAY_R2_PUT_TTL_SECS` | `[storage.s3].put_ttl_secs` (presigned upload URL lifetime) |
