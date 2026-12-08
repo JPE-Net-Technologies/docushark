@@ -140,8 +140,8 @@ pub fn json_prose_to_ydoc(doc_json: &Value, doc: &Doc) {
         // never-truly-empty invariant). Seeding that would leave a spurious empty
         // paragraph that the editor's first real edit then appends after — an
         // empty page must hydrate to an **empty fragment**, matching what a live
-        // editor holds. So skip content with no text and no embeds.
-        if !blocks.iter().any(block_has_substance) {
+        // editor holds.
+        if is_empty_page(&blocks) {
             continue;
         }
         // Idempotent backstop (JP-284): only seed an EMPTY fragment. The JSON
@@ -375,29 +375,22 @@ pub(super) fn canvas_page_meta_any(id: &str, page: &Value) -> Any {
     Any::Map(Arc::new(map))
 }
 
-/// Whether a parsed prose block carries real content — any non-whitespace text,
-/// or an embed (image / horizontal rule). A bare/empty paragraph (the empty-page
-/// placeholder) has none, so it isn't seeded.
-pub(super) fn block_has_substance(node: &super::prose_parse::PmNode) -> bool {
+/// Whether a page's blocks are the editor's empty page (DSK-317): nothing, or
+/// paragraphs with nothing in them but spaces and line breaks.
+///
+/// Anything else is content, whether or not it has text: a file, an embedded
+/// diagram, a blank table or checklist, a rule. A list of what counts as content
+/// missed some of them, and such a page was cleared for everyone after a change
+/// to the closed document. Told this way round, a new kind of block counts as
+/// soon as the parser knows it.
+pub(super) fn is_empty_page(blocks: &[super::prose_parse::PmNode]) -> bool {
     use super::prose_parse::PmChild;
-    // Embeds + custom prose-helper atoms (JP-89) are substantial even with no
-    // text — a citation-only paragraph or a bibliography block must seed, not be
-    // mistaken for the empty-page placeholder.
-    if matches!(
-        node.node_type.as_str(),
-        "image"
-            | "horizontalRule"
-            | "citationInline"
-            | "bibliography"
-            | "fieldRef"
-            | "mathInline"
-            | "mathBlock"
-    ) {
-        return true;
-    }
-    node.children.iter().any(|child| match child {
-        PmChild::Text { text, .. } => !text.trim().is_empty(),
-        PmChild::Node(inner) => block_has_substance(inner),
+    blocks.iter().all(|block| {
+        block.node_type == "paragraph"
+            && block.children.iter().all(|child| match child {
+                PmChild::Text { text, .. } => text.trim().is_empty(),
+                PmChild::Node(inner) => inner.node_type == "hardBreak",
+            })
     })
 }
 

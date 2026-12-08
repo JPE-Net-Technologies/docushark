@@ -13,6 +13,11 @@ info:
     All authenticated endpoints expect a bearer token (`Authorization: Bearer
     <jwt>`) verified per `token-format.md`.
 
+    A relay with object storage (`[storage.s3]`) brings a workspace, or a
+    document, back from there before answering when its volume doesn't have it.
+    While storage can't be read, the answer is a `503` with `Retry-After`:
+    nothing is taken for missing.
+
 servers:
   - url: http://localhost:9876
     description: Default self-hosted relay
@@ -880,7 +885,9 @@ paths:
 
         A JOIN_DOC frame is answered with an ERROR frame (the connection stays
         open) when the document is unknown (`ERR_UNKNOWN_DOC`) or deleted
-        (`ERR_DELETED`). A JOIN_DOC for a document the caller may not read is
+        (`ERR_DELETED`). `ERR_RATE_LIMIT` asks the client to join again after a
+        backoff: object storage can't be read, so the relay doesn't know yet
+        whether it has the document. A JOIN_DOC for a document the caller may not read is
         refused with `ERR_VIEW_FORBIDDEN` and the client is not joined — the
         same owner/share rules the document listing applies. On a relay with
         `permissions.enforce_private_docs` disabled, any authenticated member

@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 use crate::auth::{OidcAuthState, WorkspaceRole};
 use crate::server::blobs::BlobStore;
 use crate::server::documents::DocumentStore;
-use crate::server::protocol::{ClaimLimits, WorkspaceId};
+use crate::server::protocol::{ClaimLimits, DocId, WorkspaceId};
 use crate::server::{S3Backend, WorkspaceWriteLimiter};
 
 use super::config::McpFeatureConfigStore;
@@ -754,6 +754,23 @@ async fn handle_tools_call(
             )),
         )
             .into_response();
+    }
+
+    // DSK-314: bring the workspace, and the document the call names, back from
+    // object storage if this machine doesn't have them. Tools only see what's on
+    // the volume, and an empty one looks like an empty workspace. Except for the
+    // ones that need no workspace.
+    let workspace_free = matches!(name, "docushark_get_skills" | "docushark_list_icons" | "docushark_resolve_doi");
+    let doc_id = args.get("docId").cloned().and_then(|id| serde_json::from_value::<DocId>(id).ok());
+    if !workspace_free && state.doc_store.ensure_restored(&ctx.workspace_id, doc_id.as_ref()).await.is_err() {
+        return Json(rpc_result(
+            id,
+            json!({
+                "content": [{"type": "text", "text": "ERR_STORAGE_UNAVAILABLE: storage can't be read right now; try again shortly"}],
+                "isError": true,
+            }),
+        ))
+        .into_response();
     }
 
     // JP-89: `resolve_doi` and the DOI form of `add_reference` need an outbound

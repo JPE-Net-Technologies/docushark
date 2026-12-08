@@ -36,6 +36,7 @@ use crate::server::permissions::{
     PermissionError, Principal,
 };
 use crate::server::blobs::{BlobStore, SaveBlobError};
+use crate::server::documents::StorageUnreadable;
 use crate::server::protocol::{ClaimLimits, DocEventType, DocId, WorkspaceId};
 use crate::server::ServerState;
 
@@ -44,7 +45,12 @@ use crate::server::ServerState;
 /// `WorkspaceId` to use for storage calls, or a pre-built 403
 /// response with an opaque "forbidden" body (no tenant
 /// disambiguation, per Phase 21.5 acceptance).
-fn resolve_workspace(
+///
+/// The workspace is restored from object storage first if this machine
+/// doesn't have it (DSK-314), so no handler acts on an empty volume; see
+/// [`ServerState::ensure_workspace_restored`]. While storage can't be read,
+/// the answer is a 503.
+async fn resolve_workspace(
     state: &Arc<ServerState>,
     claims: &OidcClaims,
 ) -> Result<(WorkspaceId, WorkspaceRole, ClaimLimits), axum::response::Response> {
@@ -57,7 +63,45 @@ fn resolve_workspace(
     if state.check_tenancy(&ws).is_err() {
         return Err((StatusCode::FORBIDDEN, ApiError::body("forbidden")).into_response());
     }
+    state.ensure_workspace_restored(&ws).await.map_err(storage_unreadable)?;
     Ok((ws, role, limits))
+}
+
+/// Restore the document a request names from object storage if this machine
+/// doesn't have it (DSK-314), so the handler decides on the real one: call it
+/// before any permission check or "not found". A 503 when storage can't say
+/// whether the document exists.
+async fn restore_doc(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId) -> Result<(), axum::response::Response> {
+    state.ensure_doc_local(ws, doc_id).await.map(|_| ()).map_err(storage_unreadable)
+}
+
+/// Restore several documents, as many as can be read: an error when one can't.
+async fn restore_all(state: &Arc<ServerState>, ws: &WorkspaceId, doc_ids: Vec<DocId>) -> Result<(), StorageUnreadable> {
+    let mut all = Ok(());
+    for doc_id in doc_ids {
+        if let Err(e) = state.ensure_doc_local(ws, &doc_id).await {
+            all = Err(e);
+        }
+    }
+    all
+}
+
+/// The same for the workspace's list of published copies: call it before
+/// anything that ends or reports one, so that a copy isn't left serving
+/// because the list couldn't be read.
+async fn restore_published(state: &Arc<ServerState>, ws: &WorkspaceId) -> Result<(), axum::response::Response> {
+    state.ensure_workspace_published_local(ws).await.map_err(storage_unreadable)
+}
+
+/// The answer while object storage can't be read. A 503, not a 404: a client
+/// takes a document that isn't there for a deleted one.
+pub(crate) fn storage_unreadable(_: StorageUnreadable) -> axum::response::Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(axum::http::header::RETRY_AFTER, "5")],
+        ApiError::body("storage can't be read right now; try again shortly"),
+    )
+        .into_response()
 }
 
 /// Extract a document's referenced blob hashes from its `blobReferences`
@@ -758,9 +802,13 @@ async fn purge_member_handler(
         }
     };
 
-    // Cold-pod safety: a recycled machine may hold an empty in-memory index —
-    // repopulate from R2 first so the purge sees the workspace's documents.
-    state.ensure_workspace_index_local(&ws).await;
+    // Cold-pod safety: a recycled machine may not have the workspace, or a
+    // document's body — restore them from R2 first so the purge reaches every
+    // grant.
+    if let Err(e) = state.ensure_workspace_restored(&ws).await {
+        return storage_unreadable(e);
+    }
+    let bodies = restore_all(&state, &ws, state.doc_store().documents_shared_with(&ws, &body.user_id)).await;
 
     let purged = match state
         .doc_store()
@@ -782,6 +830,9 @@ async fn purge_member_handler(
         ws.as_str(),
         purged.len()
     );
+    if let Err(e) = bodies {
+        return storage_unreadable(e);
+    }
 
     (StatusCode::OK, Json(json!({ "purged": purged.len() }))).into_response()
 }
@@ -827,7 +878,10 @@ async fn retain_members_handler(
     }
 
     // Cold-pod safety, as in purge-member: see the workspace's documents first.
-    state.ensure_workspace_index_local(&ws).await;
+    if let Err(e) = state.ensure_workspace_restored(&ws).await {
+        return storage_unreadable(e);
+    }
+    let bodies = restore_all(&state, &ws, state.doc_store().documents_to_review(&ws, &members)).await;
 
     let report = match state.doc_store().retain_workspace_shares(&ws, &members, body.dry_run) {
         Ok(r) => r,
@@ -847,6 +901,9 @@ async fn retain_members_handler(
         report.grants_dropped,
         report.names_cleared
     );
+    if let Err(e) = bodies {
+        return storage_unreadable(e);
+    }
 
     (
         StatusCode::OK,
@@ -870,14 +927,10 @@ async fn list_docs_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
-    // JP-200: on a cold machine, repopulate the workspace index from R2 first so
-    // a listing isn't empty after a recycle (best-effort; never clobbers a
-    // populated in-memory index).
-    state.ensure_workspace_index_local(&ws).await;
     let mut docs = state.doc_store().list_documents(&ws);
     // JP-370/JP-457: the listing shows exactly the documents the caller can
     // then open. The resolver owns the enforcement flag, so this filter runs
@@ -904,11 +957,10 @@ async fn usage_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, _role, limits) = match resolve_workspace(&state, &claims) {
+    let (ws, _role, limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
-    state.ensure_blob_bookkeeping(&ws).await;
     let effective = state.resolve_limits(limits);
     let counts = state.workspace_conn_for(&ws).await;
     let split = state.workspace_storage_split(&ws);
@@ -949,11 +1001,10 @@ async fn blob_upload_url_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, _role, limits) = match resolve_workspace(&state, &claims) {
+    let (ws, _role, limits) = match resolve_workspace(&state, &claims).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    state.ensure_blob_bookkeeping(&ws).await;
     if !is_valid_blob_hash(&hash) {
         return (StatusCode::BAD_REQUEST, ApiError::body("invalid blob hash")).into_response();
     }
@@ -1030,11 +1081,10 @@ async fn blob_finalize_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, _role, limits) = match resolve_workspace(&state, &claims) {
+    let (ws, _role, limits) = match resolve_workspace(&state, &claims).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    state.ensure_blob_bookkeeping(&ws).await;
     if !is_valid_blob_hash(&hash) {
         return (StatusCode::BAD_REQUEST, ApiError::body("invalid blob hash")).into_response();
     }
@@ -1122,11 +1172,10 @@ async fn blob_download_url_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    state.ensure_blob_bookkeeping(&ws).await;
     if !is_valid_blob_hash(&hash) {
         return (StatusCode::BAD_REQUEST, ApiError::body("invalid blob hash")).into_response();
     }
@@ -1171,14 +1220,16 @@ async fn get_doc_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let (ws, role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
 
     // JP-200: restore from R2 by id on a local miss before the permission check
     // (which reads the in-memory index) so a recycled machine can serve the doc.
-    state.ensure_doc_local(&ws, &doc_id).await;
+    if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+        return resp;
+    }
 
     // DSK-269: a deleted id answers 410, as a write to it does, so a client can
     // tell "deleted" from "not here": a cold index also answers 404, and a
@@ -1229,14 +1280,16 @@ async fn get_doc_ydoc_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let (ws, role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
 
     // JP-200: restore from R2 by id on a local miss before the permission check,
     // mirroring `get_doc_handler`.
-    state.ensure_doc_local(&ws, &doc_id).await;
+    if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+        return resp;
+    }
 
     if let Err(e) = check_read_permission(
         state.doc_store(),
@@ -1392,10 +1445,13 @@ async fn capture_recovery_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let (ws, role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+        return resp;
+    }
     if state.doc_store().get_metadata(&ws, &doc_id).is_none() {
         return (StatusCode::NOT_FOUND, ApiError::body("document not found")).into_response();
     }
@@ -1436,10 +1492,13 @@ async fn recovery_point_content_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let (ws, role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+        return resp;
+    }
     if let Err(e) = check_write_permission(
         state.doc_store(),
         &ws,
@@ -1482,10 +1541,13 @@ async fn list_recovery_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let (ws, role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
+    if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+        return resp;
+    }
     if let Err(e) = check_write_permission(
         state.doc_store(),
         &ws,
@@ -1523,11 +1585,16 @@ async fn restore_recovery_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let (ws, role, limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, limits) = match resolve_workspace(&state, &claims).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    state.ensure_blob_bookkeeping(&ws).await;
+    if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+        return resp;
+    }
+    if let Err(resp) = restore_published(&state, &ws).await {
+        return resp;
+    }
 
     // DSK-270: a retry of a restore this person just finished (a dropped
     // connection, a double click) returns the first result, rather than
@@ -1791,7 +1858,6 @@ async fn commit_restore(
         "serverVersion": version,
         "publishCarried": false,
     });
-    state.ensure_workspace_published_local(ws).await;
     if let Some(entry) = state.doc_store().published_entry(ws, doc_id) {
         let (artifact_key, manifest_key) = match state.s3_backend() {
             Some(s3) => (
@@ -1830,11 +1896,19 @@ async fn save_doc_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let (ws, role, limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
-    state.ensure_blob_bookkeeping(&ws).await;
+    // A listed document's body first (DSK-314), and with it the sidecar that
+    // holds its CRDT identities: saved over without them, the document would
+    // double when a tab that has it open rejoins. A new one isn't looked for,
+    // so it doesn't wait on storage.
+    if state.doc_store().get_metadata(&ws, &doc_id).is_some() {
+        if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+            return resp;
+        }
+    }
 
     // The doc body's `id` must match the path id — REST clients can't
     // forge a different doc id via the body.
@@ -2065,11 +2139,16 @@ async fn delete_doc_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let (ws, role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
-    state.ensure_blob_bookkeeping(&ws).await;
+    if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+        return resp;
+    }
+    if let Err(resp) = restore_published(&state, &ws).await {
+        return resp;
+    }
 
     if let Err(e) = check_delete_permission(
         state.doc_store(),
@@ -2114,10 +2193,13 @@ async fn share_doc_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let (ws, role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
+    if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+        return resp;
+    }
 
     // Owner-only — matches WS handler at server::mod::handle_doc_share.
     if let Err(e) = check_delete_permission(
@@ -2202,13 +2284,17 @@ async fn publish_doc_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let (ws, role, limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
 
-    state.ensure_doc_local(&ws, &doc_id).await;
-    state.ensure_workspace_published_local(&ws).await;
+    if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+        return resp;
+    }
+    if let Err(resp) = restore_published(&state, &ws).await {
+        return resp;
+    }
 
     // Owner-only — publishing exposes content beyond the workspace, which is
     // a bigger grant than any share, so it takes the same gate as share
@@ -2441,10 +2527,16 @@ async fn unpublish_doc_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let (ws, role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
+    if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+        return resp;
+    }
+    if let Err(resp) = restore_published(&state, &ws).await {
+        return resp;
+    }
 
     if let Err(e) = check_delete_permission(
         state.doc_store(),
@@ -2492,13 +2584,17 @@ async fn publish_status_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let (ws, role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
 
-    state.ensure_doc_local(&ws, &doc_id).await;
-    state.ensure_workspace_published_local(&ws).await;
+    if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+        return resp;
+    }
+    if let Err(resp) = restore_published(&state, &ws).await {
+        return resp;
+    }
 
     if let Err(e) = check_read_permission(
         state.doc_store(),
@@ -2547,10 +2643,13 @@ async fn transfer_doc_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let (ws, role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
+    if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+        return resp;
+    }
 
     if let Err(e) = check_delete_permission(
         state.doc_store(),
@@ -2604,13 +2703,15 @@ async fn set_doc_collection_handler(
         Ok(d) => d,
         Err(resp) => return resp,
     };
-    let (ws, role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
 
     // Restore the body from R2 on a cold miss before reading/mutating it.
-    state.ensure_doc_local(&ws, &doc_id).await;
+    if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+        return resp;
+    }
 
     if let Err(e) = check_write_permission(
         state.doc_store(),
@@ -2652,12 +2753,10 @@ async fn list_collection_docs_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
-    // Repopulate the workspace index from R2 on a cold machine first (best-effort).
-    state.ensure_workspace_index_local(&ws).await;
     // JP-370: when private-doc enforcement is on, this browse listing is filtered
     // to documents the caller may read — the same owner/share rule as
     // GET /api/docs. Without it, the collection view leaked every private doc's
@@ -2687,11 +2786,13 @@ async fn list_collections_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, _role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, _role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
-    state.ensure_workspace_collections_local(&ws).await;
+    if let Err(e) = state.ensure_workspace_collections_local(&ws).await {
+        return storage_unreadable(e);
+    }
     let (collections, version) = state.doc_store().collections_snapshot(&ws);
     (StatusCode::OK, Json(CollectionsResponse { collections, version })).into_response()
 }
@@ -2714,11 +2815,13 @@ async fn set_collections_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, _role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, _role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
-    state.ensure_workspace_collections_local(&ws).await;
+    if let Err(e) = state.ensure_workspace_collections_local(&ws).await {
+        return storage_unreadable(e);
+    }
     let defs = match sanitize_collection_defs(body.collections) {
         Ok(defs) => defs,
         Err(e) => return (StatusCode::BAD_REQUEST, ApiError::body(e)).into_response(),
@@ -2752,11 +2855,13 @@ async fn list_style_profiles_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, _role, _limits) = match resolve_workspace(&state, &claims) {
+    let (ws, _role, _limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
-    state.ensure_workspace_style_profiles_local(&ws).await;
+    if let Err(e) = state.ensure_workspace_style_profiles_local(&ws).await {
+        return storage_unreadable(e);
+    }
     let (profiles, version) = state.doc_store().style_profiles_snapshot(&ws);
     (StatusCode::OK, Json(StyleProfilesResponse { profiles, version })).into_response()
 }
@@ -2784,11 +2889,13 @@ async fn set_style_profiles_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, _role, limits) = match resolve_workspace(&state, &claims) {
+    let (ws, _role, limits) = match resolve_workspace(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
-    state.ensure_workspace_style_profiles_local(&ws).await;
+    if let Err(e) = state.ensure_workspace_style_profiles_local(&ws).await {
+        return storage_unreadable(e);
+    }
     let profiles = match sanitize_style_profiles(body.profiles) {
         Ok(profiles) => profiles,
         Err(e) => return (StatusCode::BAD_REQUEST, ApiError::body(e)).into_response(),
@@ -3229,11 +3336,10 @@ async fn blob_ingest_from_url_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, _role, limits) = match resolve_workspace(&state, &claims) {
+    let (ws, _role, limits) = match resolve_workspace(&state, &claims).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    state.ensure_blob_bookkeeping(&ws).await;
 
     // JP-443: quota = storage remaining after recorded document bytes (single
     // storage meter across docs + blobs).
