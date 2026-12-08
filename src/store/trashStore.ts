@@ -30,6 +30,7 @@ import { getDocumentMetadata } from '../types/Document';
 import { collectBlobReferences } from '../storage/AssetBundler';
 import { blobStorage } from '../storage/BlobStorage';
 import { BlobGarbageCollector } from '../storage/BlobGarbageCollector';
+import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import {
   getTrashItems,
   getTrashItem,
@@ -59,13 +60,14 @@ export function asPersonalCopy(doc: DiagramDocument): DiagramDocument {
 const gc = new BlobGarbageCollector(blobStorage);
 
 /**
- * Reclaim blobs no longer referenced by any active OR trashed document. Called
- * after an entry leaves the trash (purge/empty/expire). Best-effort — a failure
- * just leaves the bytes for the next sweep; it must never break the trash op.
+ * Reclaim blobs no longer referenced by any active OR trashed document, or an
+ * offline copy. Called after an entry leaves the trash (purge/empty/expire),
+ * and after an offline copy is removed. Best-effort — a failure just leaves the
+ * bytes for the next sweep; it must never break the trash op.
  */
-async function reclaimOrphanedBlobs(): Promise<void> {
+export async function reclaimOrphanedBlobs(only?: string[]): Promise<void> {
   try {
-    await gc.collectGarbageIncremental();
+    await gc.collectGarbageIncremental(only ? { only: new Set(only) } : {});
   } catch (error) {
     console.warn('[trashStore] blob reclaim failed (will retry next sweep):', error);
   }
@@ -86,6 +88,8 @@ export async function getTrashReclaimableBytes(): Promise<number> {
     const doc = loadDocumentFromStorage(meta.id);
     doc?.blobReferences?.forEach((h) => activeRefs.add(h));
   }
+  // Or by an offline copy (DSK-310), whose files emptying the Trash keeps.
+  (await RelayDocumentCache.blobReferences())?.forEach((h) => activeRefs.add(h));
 
   const reclaimable = [...trashRefs].filter((h) => !activeRefs.has(h));
   if (reclaimable.length === 0) return 0;

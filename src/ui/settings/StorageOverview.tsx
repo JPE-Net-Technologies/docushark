@@ -4,7 +4,7 @@
  * device's data. The tools for the files and icons kept here sit below it.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RelayUsage } from '../../api/relayClient';
 import { isFirefox, type DeviceStorage } from '../../storage/deviceStorage';
 import { isTauri } from '../../tauri/commands';
@@ -46,8 +46,8 @@ export interface WorkspaceUsage {
   failed?: boolean;
 }
 
-/** The cloud workspace: used of its allowance, and what uses it. */
-export function WorkspaceStorage({ workspace }: { workspace: WorkspaceUsage }) {
+/** The cloud workspace: used of its allowance, and what uses it. `children` follow the parts. */
+export function WorkspaceStorage({ workspace, children }: { workspace: WorkspaceUsage; children?: ReactNode }) {
   const { usage } = workspace;
   const shares = resolveShares(usage);
   const percent = usage ? storagePercent(usage.storageBytes, usage.storageQuota) : null;
@@ -76,6 +76,7 @@ export function WorkspaceStorage({ workspace }: { workspace: WorkspaceUsage }) {
           )}
         </>
       )}
+      {children}
     </section>
   );
 }
@@ -84,9 +85,9 @@ export function WorkspaceStorage({ workspace }: { workspace: WorkspaceUsage }) {
  * This device: what DocuShark keeps here, by kind, and whether the browser
  * keeps it. `device` is null while it's being measured. The measure states no
  * allowance in the desktop app, and the keeping is the browser's, so neither
- * shows there.
+ * shows there. `children` come before the keeping.
  */
-export function DeviceStorageSection({ device }: { device: DeviceStorage | null }) {
+export function DeviceStorageSection({ device, children }: { device: DeviceStorage | null; children?: ReactNode }) {
   const allowance = device?.allowance ?? null;
   const percent = device ? storagePercent(device.total, allowance) : null;
   return (
@@ -125,6 +126,7 @@ export function DeviceStorageSection({ device }: { device: DeviceStorage | null 
           )}
         </>
       )}
+      {children}
       {!isTauri() && <KeptOnThisDevice />}
     </section>
   );

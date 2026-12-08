@@ -131,6 +131,79 @@
   outline-offset: 2px;
 }
 
+/* What uses the space (DSK-310): the largest documents, and the copies here. */
+.storage-contents {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5, 6px);
+  padding-top: var(--space-2, 8px);
+  border-top: 1px solid var(--border-color);
+}
+
+.storage-contents__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: var(--font-weight-semibold, 600);
+  color: var(--text-primary);
+}
+
+.storage-contents__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1, 4px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.storage-contents__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3, 12px);
+  min-height: 28px;
+  font-size: 13px;
+}
+
+.storage-contents__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.storage-contents__name--open,
+.storage-contents__more {
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.storage-contents__name--open:hover {
+  text-decoration-line: underline;
+}
+
+.storage-contents__more {
+  align-self: flex-start;
+  color: var(--color-primary);
+}
+
+.storage-contents__size {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.storage-contents__remove {
+  flex-shrink: 0;
+  padding: 4px 10px;
+}
+
 /* The tools for the images and icons kept here, folded away (DSK-310). */
 .storage-advanced {
   border-top: 1px solid var(--border-color);
@@ -593,7 +666,9 @@
 
 @media (pointer: coarse) {
   .storage-tab,
-  .storage-btn {
+  .storage-btn,
+  .storage-contents__name--open,
+  .storage-contents__more {
     min-height: 44px;
   }
   .storage-delete-btn {

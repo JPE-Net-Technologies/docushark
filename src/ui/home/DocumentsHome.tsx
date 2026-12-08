@@ -788,6 +788,10 @@ export function DocumentsHome({
             <div className="dh-content dh-content--storage">
               <StorageSettings
                 workspace={signedIn ? { usage: relayUsage, failed: relayUsageFailed } : null}
+                onOpenDocument={async (id) => {
+                  await model.handleOpen(id);
+                  onLeaveToEditor();
+                }}
               />
             </div>
           </>

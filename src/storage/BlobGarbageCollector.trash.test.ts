@@ -52,6 +52,7 @@ function makeFakeStorage(deleted: Set<string>): BlobStorage {
   const all = [blob('active-blob'), blob('trash-blob'), blob('orphan-blob')];
   return {
     listAllBlobs: async () => all.filter((b) => !deleted.has(b.id)),
+    listAllShapeItems: async () => [],
     deleteBlob: async (id: string) => { deleted.add(id); },
   } as unknown as BlobStorage;
 }
