@@ -543,6 +543,20 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
     [firstShape, onClose]
   );
 
+  const pasteHere = world && !readOnly && (
+    <button
+      className="context-menu-item"
+      disabled={!hasCanvasClipboard()}
+      onClick={() => {
+        requestPasteAt(world);
+        onClose();
+      }}
+    >
+      <span className="context-menu-label">Paste here</span>
+      <span className="context-menu-shortcut">{commandShortcut('edit.paste')}</span>
+    </button>
+  );
+
   return (
     <div
       ref={menuRef}
@@ -604,6 +618,8 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
 
           <div className="context-menu-separator" />
 
+          {/* Also here: a swimlane or a boundary takes every right-click inside it. */}
+          {pasteHere}
           <button className="context-menu-item" onClick={() => { copyStyle(); onClose(); }}>
             <span className="context-menu-label">Copy style</span>
             <span className="context-menu-shortcut">{commandShortcut('edit.copyStyle')}</span>
@@ -667,17 +683,7 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
         <>
           {world && !readOnly && (
             <>
-              <button
-                className="context-menu-item"
-                disabled={!hasCanvasClipboard()}
-                onClick={() => {
-                  requestPasteAt(world);
-                  onClose();
-                }}
-              >
-                <span className="context-menu-label">Paste here</span>
-                <span className="context-menu-shortcut">{commandShortcut('edit.paste')}</span>
-              </button>
+              {pasteHere}
               <button
                 className="context-menu-item"
                 onClick={() => {

@@ -172,6 +172,9 @@ export interface Tool {
    */
   onWheel?(event: WheelEvent, worldPoint: Vec2, ctx: ToolContext): boolean;
 
+  /** The canvas's menu is about to open at `worldPoint`, where someone pointed. */
+  onContextMenu?(worldPoint: Vec2, ctx: ToolContext): void;
+
   /**
    * Render tool-specific overlay (selection box, guides, etc.).
    * Called each frame after shapes are rendered.
