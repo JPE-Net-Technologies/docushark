@@ -113,6 +113,8 @@ Every colour control opens the same picker, here and in your writing:
 
 If you'd rather not see the bar, turn off **Selection bar** in **Settings → General**; selecting a shape then opens Properties.
 
+To make other shapes match one you like, select it and press `Ctrl+Alt+C` (**Copy style**), then select the others and press `Ctrl+Alt+V` (**Paste style**). Both are in the right-click menu too. The colours, outline, text style and arrowheads go across; the text, size and icon stay. Pasting onto a group changes the shapes in it; to copy from a shape in a group, double-click it first.
+
 To save a look and reuse it across shapes and documents, see [Style profiles](./make-it-yours#style-profiles).
 
 ## Connectors {#connectors}
