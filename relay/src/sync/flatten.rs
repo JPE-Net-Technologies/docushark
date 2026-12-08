@@ -159,6 +159,46 @@ pub fn flatten_into(doc: &Doc, page_id: &str, json: &mut Value) -> bool {
     true
 }
 
+/// Whether `flattened`, what a flatten made of the body `stored`, says the
+/// same (DSK-313): all that differs is the times a flatten stamps, the
+/// document's ([`flatten_into`]) and each writing page's
+/// ([`project_prose_into`]).
+///
+/// A document's time ahead of the clock, saved by a device whose clock is
+/// fast, is one to put right: kept, it would outrank every rename until the
+/// clock caught up.
+pub fn says_the_same(stored: &Value, flattened: &Value) -> bool {
+    let page = |_: &str, a: &Value, b: &Value| same_entries(a, b, |key, a, b| key == "modifiedAt" || same(a, b));
+    let writing = |key: &str, a: &Value, b: &Value| if key == "pages" { same_entries(a, b, page) } else { same(a, b) };
+    same_entries(stored, flattened, |key, a, b| match key {
+        "modifiedAt" => a.as_u64() <= b.as_u64(),
+        "richTextPages" => same_entries(a, b, writing),
+        _ => same(a, b),
+    })
+}
+
+/// Equal values, whichever way a whole number is written: an agent's tools
+/// store `80.0`, a flatten writes `80`.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x == y || (x.is_f64() != y.is_f64() && x.as_f64() == y.as_f64()),
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same(x, y)),
+        (Value::Object(_), Value::Object(_)) => same_entries(a, b, |_, x, y| same(x, y)),
+        _ => a == b,
+    }
+}
+
+/// Two objects with the same keys, their values compared by `alike`. Anything
+/// else is compared as it is.
+fn same_entries(a: &Value, b: &Value, alike: impl Fn(&str, &Value, &Value) -> bool) -> bool {
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(key, value)| b.get(key).is_some_and(|other| alike(key, value, other)))
+        }
+        _ => a == b,
+    }
+}
+
 /// Extract `(title, updatedAt)` from the Y.Doc `metadata` map's JSON form.
 /// `updatedAt` is a Yjs number (`f64` ms) coerced to `u64` for comparison with
 /// the JSON `modifiedAt`.
@@ -1183,6 +1223,70 @@ mod tests {
         }
         drop(txn);
         doc
+    }
+
+    /// A body as stored, with times wherever a document has them.
+    fn stored_body() -> Value {
+        json!({
+            "id": "d", "name": "Plan", "createdAt": 1, "modifiedAt": 2, "pageOrder": ["p1"],
+            "pages": { "p1": { "id": "p1", "modifiedAt": 3, "shapeOrder": ["s1"],
+                               "shapes": { "s1": { "id": "s1", "x": 1234.5678, "y": 7, "modifiedAt": 4 } } } },
+            "richTextPages": { "pageOrder": ["r1"],
+                               "pages": { "r1": { "id": "r1", "content": "<p>Hi</p>", "order": 0, "modifiedAt": 5 } } }
+        })
+    }
+
+    /// DSK-313: the times a flatten stamps, the document's and each writing
+    /// page's, don't make a body say something else. Every other change does,
+    /// a time kept anywhere else included.
+    #[test]
+    fn a_body_says_the_same_whatever_the_stamped_times() {
+        let stored = stored_body();
+        let after = |pointer: &str, value: Value| {
+            let mut body = stored_body();
+            *body.pointer_mut(pointer).expect(pointer) = value;
+            says_the_same(&stored, &body)
+        };
+        assert!(after("/modifiedAt", json!(99)), "the document's time");
+        assert!(!after("/modifiedAt", json!(1)), "but not a stored one ahead of the clock");
+        assert!(after("/richTextPages/pages/r1/modifiedAt", json!(99)), "a writing page's time");
+
+        assert!(after("/pages/p1/shapes/s1/y", json!(7.0)), "a whole number, however it's written");
+
+        assert!(!after("/pages/p1/shapes/s1/y", json!(7.5)), "but not another number");
+        assert!(!after("/createdAt", json!(99)), "another time of the document");
+        assert!(!after("/pages/p1/modifiedAt", json!(99)), "a canvas page's, which a flatten doesn't stamp");
+        assert!(!after("/pages/p1/shapes/s1/modifiedAt", json!(99)), "a shape's");
+        assert!(!after("/name", json!("Plans")));
+        assert!(!after("/richTextPages/pages/r1/content", json!("<p>Hi.</p>")));
+        assert!(!after("/richTextPages/pageOrder", json!(["r1", "r2"])));
+        assert!(!after("/pages/p1/shapeOrder", json!([])));
+        assert!(!after("/pages/p1/shapes/s1", json!({ "id": "s1", "x": 1234.5678, "y": 7 })), "a property removed");
+
+        let without_time = |mut body: Value| {
+            body.as_object_mut().unwrap().remove("modifiedAt");
+            body
+        };
+        assert!(!says_the_same(&without_time(stored_body()), &stored), "a body with no time yet gets one");
+    }
+
+    /// DSK-313: a fraction comes back from its text as it went in, so an
+    /// unchanged shape compares equal to its stored one. This is serde_json's
+    /// `float_roundtrip` feature; the first value is a leftover of ordinary
+    /// subtraction that its default parser reads back two bits off.
+    #[test]
+    fn a_fraction_reads_back_as_it_was_written() {
+        let mut bits: u64 = 88172645463325252;
+        let mut next = || {
+            bits ^= bits << 13;
+            bits ^= bits >> 7;
+            bits ^= bits << 17;
+            bits as f64 / u64::MAX as f64 * 10_000.0 - 5_000.0
+        };
+        for x in [2.1316282072803006e-13, 1234.5678, -0.1].into_iter().chain((0..5_000).map(|_| next())) {
+            let written = json!({ "x": x });
+            assert_eq!(serde_json::from_str::<Value>(&written.to_string()).unwrap(), written, "{x:e}");
+        }
     }
 
     #[test]

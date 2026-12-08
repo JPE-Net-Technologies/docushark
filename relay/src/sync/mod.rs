@@ -157,6 +157,7 @@ pub struct RevisionCheck<'a> {
     pub empty_fallback: &'a str,
 }
 
+pub use flatten::says_the_same;
 pub use hydration::{shape_ids_in_json, total_shape_count};
 pub use protocol::{SyncError, SyncOutcome};
 
@@ -297,6 +298,16 @@ pub fn sidecar_behind_body(bytes: &[u8], body: &Value) -> bool {
     body.get("serverVersion")
         .and_then(Value::as_u64)
         .is_some_and(|version| bin_version < version)
+}
+
+/// Whether two sidecars hold the same document, whatever version each is
+/// tagged with (DSK-313). They're compared by what makes up a CRDT's state,
+/// the changes it has seen and the deletions among them, because their bytes
+/// hardly ever match: a map value, which every shape is, is written in its
+/// hash map's order, and that's a new one each time the document is loaded. A
+/// sidecar that doesn't read back matches only its own bytes.
+pub fn same_document(a: &[u8], b: &[u8]) -> bool {
+    a == b || matches!((binary::state_of(a), binary::state_of(b)), (Some(a), Some(b)) if a == b)
 }
 
 /// Non-empty `prose:*` page count of a document body, hydrated as the relay
