@@ -59,6 +59,7 @@ describe('Mermaid', () => {
     ['A@{ shape: cloud, label: "Hosted" }', 'Hosted', 'cloud'],
     ['A@{ shape: bow-rect, label: "No shape for it" }', 'No shape for it', 'rectangle'],
     ["A@{ shape: cyl, label: 'Orders, all' }", 'Orders, all', 'cylinder'],
+    ["A@{ label: 'It''s here', shape: cyl }", "It's here", 'cylinder'],
     ['A{Paid?}\nA@{ label: "Settled?" }', 'Settled?', 'diamond'],
     ['A{Paid?}\nA@{ h: 60 }', 'Paid?', 'diamond'],
   ])('%s: the named form', async (source, label, kind) => {
@@ -83,9 +84,14 @@ describe('Mermaid', () => {
     expect(shapes.filter((s) => s.type === 'connector')).toHaveLength(2);
   });
 
-  it('keeps the dark label on a fill whose colour is a name', async () => {
-    const { shapes } = await nodes('A[Named] --> B[Hex]\nclassDef n fill:white\nclassDef h fill:#ffffff\nclass A n\nclass B h');
-    expect(shapes.slice(0, 2).map((s) => (s as LibraryShape).labelColor ?? 'the default')).toEqual(['the default', 'auto']);
+  it.each([
+    ['white', "the outline's"],
+    ['#ffffff', 'auto'],
+    ['none', 'auto'],
+    ['transparent', 'auto'],
+  ])('colours the label to suit a fill of %s: %s', async (fill, color) => {
+    const { shapes } = await nodes(`A[It]\nclassDef c fill:${fill}\nclass A c`);
+    expect((shapes[0] as LibraryShape).labelColor ?? "the outline's").toBe(color);
   });
 
   it("gives labels an automatic colour, unless the diagram's own style has one", async () => {
@@ -151,6 +157,11 @@ describe('draw.io', () => {
     expect([kindOf(shape), labelOf(shape)]).toEqual([kind, 'It']);
     expect([shape.x, shape.y, shape.fill, shape.stroke]).toEqual([70, 50, '#dae8fc', '#6c8ebf']);
     expect(warnings).toEqual([]);
+  });
+
+  it('turns an arrow as far as it was turned by hand', async () => {
+    expect((await importOne('shape=singleArrow;rotation=180')).shape.rotation).toBeCloseTo(Math.PI);
+    expect((await importOne('shape=singleArrow')).shape.rotation).toBe(0);
   });
 
   it('shrinks a label rather than dropping words of it', async () => {

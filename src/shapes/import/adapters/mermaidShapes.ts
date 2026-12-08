@@ -124,8 +124,8 @@ export function matchNamed(line: string, at: number): { shape?: MerShape; label?
   const block = /^@\{((?:"[^"]*"|[^"}])*)\}/.exec(line.slice(at));
   if (!block) return null;
   const part = (key: string) => {
-    const found = new RegExp(`(?:^|,)\\s*${key}:\\s*(?:"([^"]*)"|'([^']*)'|([^,"]+))`).exec(block[1]!);
-    return found && (found[1] ?? found[2] ?? found[3]!).trim();
+    const found = new RegExp(`(?:^|,)\\s*${key}:\\s*(?:"([^"]*)"|'(.*?)'(?=\\s*(?:,|$))|([^,"]+))`).exec(block[1]!);
+    return found && (found[1] ?? found[2]?.replace(/''/g, "'") ?? found[3]!).trim();
   };
   const name = part('shape');
   const label = part('label');

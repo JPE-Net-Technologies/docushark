@@ -259,6 +259,8 @@ async function importDrawio(raw: string): Promise<ImportResult> {
       shapes.push({
         ...DEFAULT_LIBRARY_SHAPE, ...base, ...library,
         width: cell.width, height: cell.height,
+        // An arrow turned by hand points where it was turned to.
+        ...(library.type === 'block-arrow' ? { rotation: (num(props['rotation'] ?? null) * Math.PI) / 180 } : {}),
         // Less of it is label than the box is: smaller text beats missing words.
         fill, stroke, ...labelOn(fill), label, labelOverflow: 'squeeze-into',
       } as Shape);

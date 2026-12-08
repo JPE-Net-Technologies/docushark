@@ -69,7 +69,7 @@ export const terminatorShape: LibraryShapeDefinition = {
     const path = new RecordedPath();
     const halfWidth = width / 2;
     const halfHeight = height / 2;
-    const radius = Math.min(halfHeight, halfWidth);
+    const radius = Math.max(0, Math.min(halfHeight, halfWidth)); // an arc throws on a negative one
 
     // Stadium shape: fully rounded ends, at the top and bottom of a tall one.
     path.moveTo(-halfWidth + radius, -halfHeight);
