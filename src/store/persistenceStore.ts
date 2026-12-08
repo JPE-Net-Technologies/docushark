@@ -973,7 +973,9 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           doc = createDocumentFromPageStore(
             docId,
             state.currentDocumentName,
-            existingDoc ?? undefined
+            // Without a stored copy (another tab removed it, DSK-310), who it's
+            // shared with, its tags and its dates come from the index.
+            existingDoc ?? (state.documents[docId] as DiagramDocument | undefined)
           );
         } catch (err) {
           if (err instanceof DocumentIntegrityError) {

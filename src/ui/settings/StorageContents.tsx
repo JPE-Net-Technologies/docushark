@@ -59,6 +59,8 @@ export function whyCopyStays(why: Exclude<CopyStays, 'settings'>, name: string):
       return `“${name}” is open, so its copy stays.`;
     case 'unsynced':
       return `“${name}” has changes here that the workspace doesn't have yet, so its copy stays.`;
+    case 'files':
+      return `“${name}” uses a file that your workspace doesn't have and couldn't be sent, so its copy stays. The workspace may be full.`;
     case 'unreachable':
       return `Your workspace can't be reached, so the copy of “${name}” stays: until then, it's how you open it here.`;
     case 'gone':
@@ -90,6 +92,7 @@ export function OfflineCopies(props: OfflineCopiesProps) {
  */
 function WorkspaceCopies({ onRemoved }: OfflineCopiesProps) {
   const [copies, setCopies] = useState<OfflineCopy[]>(listOfflineCopies);
+  const entries = useDocumentRegistry((s) => s.entries);
   const [showAll, setShowAll] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const [outcome, setOutcome] = useState('');
@@ -131,7 +134,11 @@ function WorkspaceCopies({ onRemoved }: OfflineCopiesProps) {
   );
 
   if (copies.length === 0 && !outcome) return null;
-  const shown = showAll ? copies : copies.slice(0, ROWS_SHOWN);
+  // Named as they're shown: after a switch of workspace, the names come later.
+  const shown = (showAll ? copies : copies.slice(0, ROWS_SHOWN)).map((copy) => ({
+    ...copy,
+    name: entries[copy.id]?.record.name ?? copy.name,
+  }));
   return (
     <div className="storage-contents">
       <h5 id="storage-copies" className="storage-contents__title">

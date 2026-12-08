@@ -64,6 +64,7 @@ describe('the largest documents', () => {
 
 describe('the copies kept here', () => {
   beforeEach(() => {
+    documents();
     mocks.workspace = 'ws1';
     mocks.copies = ['Plan', 'Notes'].map((name) => ({ id: name.toLowerCase(), name, size: MB }));
     mocks.confirm.mockReset();
@@ -101,6 +102,15 @@ describe('the copies kept here', () => {
     expect(names(screen.getByRole('list'))).toEqual(['Theirs']);
   });
 
+  it('shows a name that arrives later', () => {
+    documents();
+    mocks.copies = [{ id: 'Plan', name: 'A document no longer listed', size: MB }];
+    render(<OfflineCopies />);
+    expect(names(screen.getByRole('list'))).toEqual(['A document no longer listed']);
+    act(() => documents({ name: 'Plan' }));
+    expect(names(screen.getByRole('list'))).toEqual(['Plan']);
+  });
+
   it('leaves focus where the person has moved it meanwhile', async () => {
     let finish!: () => void;
     mocks.remove.mockImplementation((id) => {
@@ -130,6 +140,7 @@ describe('the copies kept here', () => {
   it.each([
     ['open', 'is open'],
     ['unsynced', "doesn't have yet"],
+    ['files', 'may be full'],
     ['unreachable', "can't be reached"],
     ['gone', 'may be the only one'],
     ['notes', 'whiteboard notes'],

@@ -42,6 +42,12 @@ interface CachedDocumentRefs {
   modifiedAt: number;
 }
 
+/** A file's id, its content's hash, wherever it's written. */
+const FILE_ID = /[0-9a-f]{64}/g;
+
+/** The keys of what uses files in localStorage: stored documents, the Trash's, and the PDF defaults (their logo). */
+const USES_FILES = /^docushark-((trash-)?doc-|pdf-export$)/;
+
 /**
  * Check if a blob is an icon (SVG file).
  */
@@ -55,7 +61,8 @@ function isIconBlob(blob: BlobMetadata): boolean {
  * Identifies and deletes blobs that are no longer referenced by any document.
  * Uses mark-and-sweep algorithm:
  * 1. Scan all documents and collect referenced blob IDs (mark): the ones in
- *    localStorage, the Trash, and workspace documents saved for offline use
+ *    localStorage, the Trash, and workspace documents saved for offline use.
+ *    Shapes saved to a library and PDF logos count too
  * 2. Find blobs not in the reference set (orphans)
  * 3. Delete orphaned blobs (sweep)
  *
@@ -195,16 +202,27 @@ export class BlobGarbageCollector {
   }
 
   /**
-   * What documents outside localStorage refer to: the Trash (JP-291), whose
-   * files the sweep mustn't reclaim from under it, and workspace documents
-   * saved for offline use (DSK-310). Read fresh each run. Throws when the
-   * offline copies can't be read.
+   * What else is in use here. Read fresh each run; throws when some of it can't
+   * be.
+   * - The Trash (JP-291): the sweep mustn't reclaim its files from under it.
+   * - Workspace documents saved for offline use (DSK-310).
+   * - Every stored document, found by its key and read as text. This tab's list
+   *   misses one another tab made, a damaged one can't be parsed, and a PDF's
+   *   logo isn't among a document's references.
+   * - The PDF defaults' logo, and the shapes saved to a library.
    */
   private async addReferencesElsewhere(references: Set<string>): Promise<void> {
     getTrashedBlobReferences().forEach((id) => references.add(id));
     const offline = await RelayDocumentCache.blobReferences();
     if (!offline) throw new Error('the offline copies could not be read');
     offline.forEach((id) => references.add(id));
+
+    const texts = (await this.storage.listAllShapeItems()).map((item) => JSON.stringify(item.shapeData) ?? '');
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)!;
+      if (USES_FILES.test(key)) texts.push(localStorage.getItem(key) ?? '');
+    }
+    for (const text of texts) text.match(FILE_ID)?.forEach((id) => references.add(id));
   }
 
   /**

@@ -126,7 +126,7 @@ const STAYS: [string, CopyStays, () => void][] = [
   ['its PDF settings are nowhere else', 'settings', () => cached(SETTINGS)],
   [
     "a file it uses can't be sent",
-    'unsynced',
+    'files',
     () => {
       synced({ type: 'file', blobRef: PHOTO });
       cached({ blobReferences: [PHOTO] });
@@ -175,7 +175,8 @@ describe('removing an offline copy (DSK-310)', () => {
     mocks.getDocument.mockResolvedValue(
       plan({ whiteboard: NOTES, pdfSettings: { margins: { left: 20, top: 10 }, paper: 'a4' } as never }),
     );
-    cached({ whiteboard: NOTES, ...SETTINGS });
+    // Which board is open, and that it shows, is no one's work.
+    cached({ whiteboard: { ...(NOTES as object), activeBoardId: 'b1', isVisible: true } as never, ...SETTINGS });
     expect(await removeOfflineCopy('plan')).toBeNull();
   });
 
@@ -216,6 +217,18 @@ describe('removing an offline copy (DSK-310)', () => {
     doc.on('update', (update: Uint8Array) => (last = update));
     doc.getMap('shapes:p1').set('b', 2);
     mocks.room = [last]; // what came before it is nowhere
+    expect(await removeOfflineCopy('plan')).toBe('unsynced');
+    expect(here()).toEqual(EVERYTHING);
+  });
+
+  it('keeps all of it when another window has made a page in it offline', async () => {
+    localStorage.setItem('docushark-pending-sync-pages', JSON.stringify({ state: { pending: { p9: 'plan' } }, version: 0 }));
+    expect(await removeOfflineCopy('plan')).toBe('unsynced');
+    expect(here()).toEqual(EVERYTHING);
+  });
+
+  it('keeps all of it when it was written to while the workspace was being asked', async () => {
+    mocks.whileReading = () => saveDocumentToStorage(plan({ whiteboard: NOTES }));
     expect(await removeOfflineCopy('plan')).toBe('unsynced');
     expect(here()).toEqual(EVERYTHING);
   });

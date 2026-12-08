@@ -11,6 +11,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({
   offline: [] as string[] | null,
   listFails: false,
+  /** What's saved to a shape library. */
+  library: [] as { shapeData: unknown }[],
 }));
 
 vi.mock('../store/persistenceStore', () => ({
@@ -33,14 +35,17 @@ import { BlobGarbageCollector } from './BlobGarbageCollector';
 import type { BlobStorage } from './BlobStorage';
 import type { BlobMetadata } from './BlobTypes';
 
-function collector() {
+const PHOTO = 'a1'.repeat(32);
+
+function collector(ids = ['mine-blob', 'offline-blob', 'unused-blob']) {
   const deleted: string[] = [];
-  const blobs = ['mine-blob', 'offline-blob', 'unused-blob'].map(
+  const blobs = ids.map(
     (id) => ({ id, size: 10, type: 'image/png', createdAt: 0, usageCount: 0 }) as BlobMetadata,
   );
   const storage = {
     listAllBlobs: async () => blobs.filter((b) => !deleted.includes(b.id)),
     deleteBlob: async (id: string) => void deleted.push(id),
+    listAllShapeItems: async () => state.library,
   } as unknown as BlobStorage;
   return { gc: new BlobGarbageCollector(storage), deleted };
 }
@@ -49,6 +54,30 @@ describe('clean-up and offline copies (DSK-310)', () => {
   beforeEach(() => {
     state.offline = ['offline-blob'];
     state.listFails = false;
+    state.library = [];
+    localStorage.clear();
+  });
+
+  it.each([
+    ['a document another tab made', () => localStorage.setItem('docushark-doc-theirs', `{"id":"theirs","blobReferences":["${PHOTO}"]}`)],
+    ["a document that can't be parsed", () => localStorage.setItem('docushark-doc-torn', `{"id":"torn","blobReferences":["${PHOTO}"]`)],
+    ["a document's PDF logo", () => localStorage.setItem('docushark-doc-mine', `{"pdfSettings":{"coverPage":{"logoBlobId":"${PHOTO}"}}}`)],
+    ["a trashed document's PDF logo", () => localStorage.setItem('docushark-trash-doc-old', `{"pdfSettings":{"coverPage":{"logoBlobId":"${PHOTO}"}}}`)],
+    ["the PDF defaults' logo", () => localStorage.setItem('docushark-pdf-export', `{"state":{"coverPageDefaults":{"logoBlobId":"${PHOTO}"}}}`)],
+    ['a shape saved to a library', () => state.library.push({ shapeData: { rootShape: { type: 'file', blobRef: PHOTO } } })],
+  ])('keeps the files of %s', async (_, arrange) => {
+    const { gc, deleted } = collector([PHOTO]);
+    arrange();
+    await gc.collectGarbageIncremental();
+    await gc.collectGarbage();
+    expect(deleted).toEqual([]);
+
+    // Nothing else counts: not where a file was last scrolled to, for one.
+    localStorage.clear();
+    state.library = [];
+    localStorage.setItem('docushark-file-view-state', `{"${PHOTO}":{"page":3}}`);
+    await gc.collectGarbage();
+    expect(deleted).toEqual([PHOTO]);
   });
 
   it.each(['collectGarbage', 'collectGarbageIncremental'] as const)('%s keeps the files of offline copies', async (sweep) => {

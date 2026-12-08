@@ -28,11 +28,11 @@ import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { activeWorkspaceId } from '../store/activeWorkspace';
 import { useDeviceStorageStore } from '../store/deviceStorageStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
-import { pendingPagesForDoc } from '../store/pendingSyncPages';
+import { pendingPagesForDoc, usePendingSyncPages } from '../store/pendingSyncPages';
 import { deleteDocumentFromStorage, loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { getDocProvider, useRelayDocumentStore } from '../store/relayDocumentStore';
 import { reclaimOrphanedBlobs } from '../store/trashStore';
-import type { DiagramDocument } from '../types/Document';
+import { STORAGE_KEYS, type DiagramDocument } from '../types/Document';
 
 export interface OfflineCopy {
   id: string;
@@ -52,7 +52,7 @@ export function listOfflineCopies(): OfflineCopy[] {
 }
 
 /** Why a copy stays. `settings`: it would go, along with PDF settings that are nowhere else. */
-export type CopyStays = 'open' | 'unsynced' | 'unreachable' | 'gone' | 'notes' | 'settings';
+export type CopyStays = 'open' | 'unsynced' | 'files' | 'unreachable' | 'gone' | 'notes' | 'settings';
 
 /** The copy written to localStorage when the workspace document was opened here. */
 function openedHere(docId: string): DiagramDocument | null {
@@ -66,6 +66,12 @@ function hasWhiteboardNotes(doc: DiagramDocument | null): boolean {
   // `notes` on its own is the single-board format older documents have.
   const boards = [...Object.values(whiteboard?.boards ?? {}), { notes: whiteboard?.notes }];
   return boards.some((board) => Object.keys(board.notes ?? {}).length > 0);
+}
+
+/** The boards and their notes, without which board is open and whether they show. */
+function notesOf(doc: DiagramDocument): unknown {
+  const { boards, notes } = (doc.whiteboard ?? {}) as { boards?: unknown; notes?: unknown };
+  return { boards, notes };
 }
 
 /** Whether all of a part of the copy is in the workspace's, whatever order the keys are in. */
@@ -83,10 +89,17 @@ function isThere(here: unknown, there: unknown): boolean {
 export async function removeOfflineCopy(docId: string, { settings = false } = {}): Promise<CopyStays | null> {
   const isOpen = () => usePersistenceStore.getState().currentDocumentId === docId;
   // A page made offline is in the copy alone until it's handed over (JP-335).
-  const isQueued = () => getSyncStateManager().hasPendingChanges(docId) || pendingPagesForDoc(docId).length > 0;
+  const isQueued = () => {
+    void usePendingSyncPages.persist.rehydrate(); // another tab may have made one
+    return getSyncStateManager().hasPendingChanges(docId) || pendingPagesForDoc(docId).length > 0;
+  };
   if (isOpen()) return 'open';
   if (isQueued()) return 'unsynced';
   const workspaceId = activeWorkspaceId();
+  // What's judged below must still be what's stored when it goes: sending a
+  // file can take minutes, and a note written meanwhile is nowhere else.
+  const stored = () => localStorage.getItem(STORAGE_KEYS.DOCUMENT_PREFIX + docId);
+  const judged = stored();
   const copies = [openedHere(docId), await RelayDocumentCache.get(workspaceId, docId)].filter((copy) => copy !== null);
   const files = [...new Set(copies.flatMap(collectBlobReferences))];
 
@@ -101,7 +114,7 @@ export async function removeOfflineCopy(docId: string, { settings = false } = {}
     // Throws unless the workspace has the document.
     const answer = await provider.getDocument(docId);
     const there = 'document' in answer ? answer.document : answer;
-    if (copies.some((copy) => hasWhiteboardNotes(copy) && !isThere(copy.whiteboard, there.whiteboard))) return 'notes';
+    if (copies.some((copy) => hasWhiteboardNotes(copy) && !isThere(notesOf(copy), notesOf(there)))) return 'notes';
     if (!settings && copies.some((copy) => copy.pdfSettings && !isThere(copy.pdfSettings, there.pdfSettings))) return 'settings';
 
     const sidecar = await provider.getYdoc(docId);
@@ -110,7 +123,7 @@ export async function removeOfflineCopy(docId: string, { settings = false } = {}
     // One it no longer uses needn't be sent.
     const state = workspace && new TextDecoder('latin1').decode(workspace);
     const needed = files.filter((hash) => state === null || state.includes(hash));
-    if (needed.length > 0 && (await provider.uploadBlobs(needed)).failed > 0) return 'unsynced';
+    if (needed.length > 0 && (await provider.uploadBlobs(needed)).failed > 0) return 'files';
   } catch (error) {
     return error instanceof RelayError && [403, 404, 410].includes(error.status) ? 'gone' : 'unreachable';
   }
@@ -119,7 +132,7 @@ export async function removeOfflineCopy(docId: string, { settings = false } = {}
   // was answering.
   const emptied = await clearRoomIf(
     room,
-    (updates) => !isOpen() && !isQueued() && workspaceHasAll(workspace, updates),
+    (updates) => !isOpen() && !isQueued() && stored() === judged && workspaceHasAll(workspace, updates),
   ).catch(() => false);
   if (!emptied) return isOpen() ? 'open' : 'unsynced';
 
