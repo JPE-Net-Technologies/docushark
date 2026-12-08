@@ -157,6 +157,14 @@ describe('ColorPicker swatches', () => {
       expect(focused()).toBe('Recent #123456');
     });
 
+    it('leave the tab stop on a recent colour when one is chosen', () => {
+      useColorPaletteStore.getState().addRecentColor('#abcdef');
+      const { container } = render(<ColorPicker value="#000000" onChange={() => {}} />);
+      fireEvent.click(screen.getByLabelText('Recent #abcdef'));
+      const stops = [...container.querySelectorAll('[data-cell][tabindex="0"]')].map((cell) => cell.getAttribute('aria-label'));
+      expect(stops).toEqual(['Recent #abcdef']);
+    });
+
     it('stay put while the picker is open', () => {
       const { rerender } = render(<ColorPicker value="#000000" onChange={() => {}} />);
       use('#abcdef', '#123456');

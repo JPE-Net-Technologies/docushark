@@ -12,7 +12,7 @@ import { parseColorInput } from '../../utils/color';
 export const DOCUMENT_COLORS_SHOWN = 8;
 
 /** A colour in a tag of a page's HTML: a text colour, a highlight, a table cell's fill. */
-const IN_TAG = /\bcolor\s*:\s*(#[0-9a-f]{3,8}\b|rgb\([\d\s,.]*\)|[a-z]+\b)/gi;
+const IN_TAG = /(?:\bstyle="|;)\s*(?:background-)?color\s*:\s*(#[0-9a-f]{3,8}\b|rgb\([\d\s,.]*\)|[a-z]+\b)/gi;
 
 /** The text between tags, where code and prose may mention colours. */
 const TEXT = />[^<]*/g;
@@ -23,22 +23,27 @@ const isColorKey = (key: string) => key === 'fill' || key === 'stroke' || /(colo
 /** A colour that lets what's behind it through, such as a group's faint background. */
 const SEE_THROUGH = /^(rgba|hsla|#(.{4}|.{8})$)/i;
 
+/** Shapes whose only words are their label. */
+const LABEL_ONLY = new Set<unknown>(['rectangle', 'ellipse', 'line', 'connector', 'group']);
+
 /** Whether a shape draws a colour it holds. A style profile sets some on every shape, whatever it is. */
 function isDrawn(shape: Record<string, unknown>, key: string): boolean {
   const type = shape['type'];
   switch (key) {
     case 'fill':
-      return type !== 'line' && type !== 'connector' && type !== 'group';
+      // A UML connector's hollow end is filled with it.
+      return type !== 'line' && type !== 'group' && (type !== 'connector' || Boolean(shape['startUMLMarker'] || shape['endUMLMarker']));
     case 'stroke':
-      return type !== 'text' && type !== 'group' && shape['strokeWidth'] !== 0;
+      // At width 0 too: many library shapes still draw it, and a label or icon without a colour of its own takes it.
+      return type !== 'text' && type !== 'group';
     case 'backgroundColor':
       return type !== 'group' || Boolean(shape['showBackground']);
     case 'borderColor':
       return type !== 'group' || Boolean(shape['borderWidth']);
     case 'labelColor':
     case 'labelBackground':
-      // Without a label, a library shape may still write text of its own in it.
-      return Boolean(shape['label'] || shape['customProperties']);
+      // Any other shape may write words of its own: a file's name, a new UML class.
+      return Boolean(shape['label'] || shape['guardCondition'] || shape['messageNumber']) || !LABEL_ONLY.has(type);
     case 'layerColor': // its badge in the Layers panel
       return false;
     default:

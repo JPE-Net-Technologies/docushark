@@ -45,7 +45,11 @@ describe('documentColors', () => {
   });
 
   it("doesn't take code or text for colours in use", () => {
-    open([], { writing: '<pre><code>a { color: #123456; background-color: red }</code></pre><p>color: #654321</p>' });
+    open([], {
+      writing:
+        '<pre><code>a { color: #123456; background-color: red }</code></pre><p>color: #654321</p>' +
+        '<img alt="Brand color: #123456"><a href="https://example.com/?color:red">x</a>',
+    });
     expect(documentColors()).toEqual([]);
   });
 
@@ -60,7 +64,6 @@ describe('documentColors', () => {
   it.each([
     ['a connector', { type: 'connector', fill: '#4a90d9' }],
     ['a text', { type: 'text', stroke: '#4a90d9' }],
-    ['a shape without an outline', { type: 'rectangle', stroke: '#4a90d9', strokeWidth: 0 }],
     ['a shape without a label', { type: 'rectangle', labelColor: '#4a90d9', labelBackground: '#4a90d9' }],
     ['a hidden shape', { type: 'rectangle', fill: '#4a90d9', visible: false }],
     ['a plain group', { type: 'group', fill: '#4a90d9', stroke: '#4a90d9', layerColor: '#4a90d9', backgroundColor: '#4a90d9', borderColor: '#4a90d9', borderWidth: 0 }],
@@ -69,9 +72,15 @@ describe('documentColors', () => {
     expect(documentColors()).toEqual([]);
   });
 
-  it('counts the colours a group does draw', () => {
-    open([{ type: 'group', showBackground: true, backgroundColor: '#4a90d9', borderColor: '#123456', borderWidth: 2 }]);
-    expect(documentColors()).toEqual(['#4a90d9', '#123456']);
+  it.each([
+    ["a group's background and border", { type: 'group', showBackground: true, backgroundColor: '#4a90d9', borderColor: '#123456', borderWidth: 2 }],
+    ["a file's name and its outline at width 0", { type: 'file', labelColor: '#4a90d9', stroke: '#123456', strokeWidth: 0 }],
+    ["a new UML class's words", { type: 'uml-class', labelColor: '#4a90d9', stroke: '#123456' }],
+    ["a UML connector's hollow end", { type: 'connector', endUMLMarker: 'triangle', fill: '#4a90d9', stroke: '#123456' }],
+    ["a connector's guard", { type: 'connector', guardCondition: '[ok]', labelColor: '#4a90d9', stroke: '#123456' }],
+  ])('counts %s', (_, shape) => {
+    open([shape]);
+    expect(documentColors().sort()).toEqual(['#123456', '#4a90d9']);
   });
 
   it('copes with an imported page that has no content', () => {
