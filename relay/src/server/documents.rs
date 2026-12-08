@@ -452,7 +452,7 @@ pub struct DocSaveGate {
 }
 
 /// Wall-clock millis since the epoch (0 if the clock is before 1970).
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -572,6 +572,10 @@ pub struct DocumentStore {
     /// without this, two interleaved writers could land a stale snapshot after a
     /// fresher one and drop an entry. Held across snapshot+write.
     index_write_lock: std::sync::Mutex<()>,
+    /// One save of a document at a time, from its version check to its index
+    /// entry (DSK-316): two that both passed the check lost one of them. Shared
+    /// by id hash.
+    save_locks: [std::sync::Mutex<()>; 64],
     /// JP-375 tombstone registry: deleted document ids per workspace, persisted to
     /// `workspaces/<ws>/deleted-ids.json` (and mirrored to R2). Fences stale
     /// offline rejoins / blind re-creates so a deleted (or restored) doc can't be
@@ -663,6 +667,7 @@ impl DocumentStore {
             mirror_tx: None,
             cache: RwLock::new(HashMap::new()),
             index_write_lock: std::sync::Mutex::new(()),
+            save_locks: std::array::from_fn(|_| std::sync::Mutex::new(())),
             deleted_ids: RwLock::new(HashMap::new()),
             tombstone_ttl_ms,
             recovery_ring: DEFAULT_RECOVERY_RING,
@@ -2839,6 +2844,14 @@ impl DocumentStore {
         if self.is_deleted(ws, &doc_id) {
             return Ok(SaveOutcome::Tombstoned);
         }
+
+        let _one_at_a_time = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (ws.as_str(), &id).hash(&mut hasher);
+            let lock = &self.save_locks[hasher.finish() as usize % self.save_locks.len()];
+            lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
 
         // Read current stored version (if any) for the concurrency check, plus
         // the storage-gate inputs (this doc's recorded size + the workspace

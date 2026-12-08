@@ -459,6 +459,10 @@ pub fn routes(max_doc_bytes: u64) -> Router<Arc<ServerState>> {
         .route("/api/docs/:id/transfer", post(transfer_doc_handler))
         .route("/api/docs/:id/collection", put(set_doc_collection_handler))
         .route(
+            "/api/docs/:id/details",
+            put(set_doc_details_handler).layer(axum::extract::DefaultBodyLimit::max(DETAILS_BODY_LIMIT_BYTES)),
+        )
+        .route(
             "/api/collections",
             get(list_collections_handler).put(set_collections_handler),
         )
@@ -2733,6 +2737,62 @@ async fn set_doc_collection_handler(
 
     state.emit_doc_event(&ws, &doc_id, DocEventType::Updated, Some(claims.sub.clone()));
 
+    (StatusCode::OK, Json(WriteAck { success: true })).into_response()
+}
+
+/// Far more than a name and tags take. It keeps them small, since they aren't
+/// held against the storage quota.
+const DETAILS_BODY_LIMIT_BYTES: usize = 16 * 1024;
+
+#[derive(Deserialize)]
+struct DetailsRequest {
+    name: Option<String>,
+    tags: Option<Vec<String>>,
+}
+
+/// `PUT /api/docs/:id/details` — give a document another name, other tags, or
+/// both (DSK-316). What isn't in the request stays as it is. Clients used to
+/// save their whole copy of the document for this, which put back everything
+/// edited since that copy was made.
+async fn set_doc_details_handler(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<DetailsRequest>,
+) -> impl IntoResponse {
+    let claims = match require_auth(&state, &headers).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let doc_id = match parse_doc_path(id) {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let (ws, role, _limits) = match resolve_workspace(&state, &claims).await {
+        Ok(ws) => ws,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
+        return resp;
+    }
+    if let Err(e) = check_write_permission(
+        state.doc_store(),
+        &ws,
+        &doc_id,
+        &principal(&claims, role),
+        state.enforce_private_docs(),
+    ) {
+        return permission_error_response(&e);
+    }
+
+    let name = body.name.as_deref().map(str::trim);
+    if name == Some("") || (name.is_none() && body.tags.is_none()) {
+        return (StatusCode::BAD_REQUEST, ApiError::body("a name that isn't blank, or tags, are required")).into_response();
+    }
+    if let Err(e) = state.change_details(&ws, &doc_id, name, body.tags.as_deref()).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response();
+    }
+    state.emit_doc_event(&ws, &doc_id, DocEventType::Updated, Some(claims.sub.clone()));
     (StatusCode::OK, Json(WriteAck { success: true })).into_response()
 }
 
