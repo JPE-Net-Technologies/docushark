@@ -412,9 +412,14 @@ export const RelayDocumentCache = {
         request.onsuccess = () => {
           const cursor = request.result;
           if (!cursor) return resolve([...references]);
-          const { document } = cursor.value as CacheEntry;
-          if (document) collectBlobReferences(document).forEach((id) => references.add(id));
-          cursor.continue();
+          // A throw in here would end the transaction, and never this promise.
+          try {
+            const { document } = cursor.value as CacheEntry;
+            if (document) collectBlobReferences(document).forEach((id) => references.add(id));
+            cursor.continue();
+          } catch (error) {
+            reject(error);
+          }
         };
       });
     } catch (error) {

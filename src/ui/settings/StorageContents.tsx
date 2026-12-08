@@ -5,8 +5,9 @@
  */
 
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { listOfflineCopies, offlineCopyLoses, removeOfflineCopy, type CopyStays, type OfflineCopy } from '../../services/offlineCopies';
+import { listOfflineCopies, removeOfflineCopy, type CopyStays, type OfflineCopy } from '../../services/offlineCopies';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
+import { useConnectionStore } from '../../store/connectionStore';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { formatStorageSize } from '../../utils/byteSize';
 import { confirmDialog } from '../confirm/confirmStore';
@@ -52,7 +53,7 @@ export function LargestDocuments({ onOpen }: { onOpen?: ((id: string) => void) |
 }
 
 /** Why a copy stayed, for the person who asked to remove it. */
-export function whyCopyStays(why: CopyStays, name: string): string {
+export function whyCopyStays(why: Exclude<CopyStays, 'settings'>, name: string): string {
   switch (why) {
     case 'open':
       return `“${name}” is open, so its copy stays.`;
@@ -60,51 +61,74 @@ export function whyCopyStays(why: CopyStays, name: string): string {
       return `“${name}” has changes here that the workspace doesn't have yet, so its copy stays.`;
     case 'unreachable':
       return `Your workspace can't be reached, so the copy of “${name}” stays: until then, it's how you open it here.`;
+    case 'gone':
+      return `“${name}” isn't in your workspace any more, or isn't shared with you. Its copy may be the only one, so it stays.`;
     case 'notes':
       return `“${name}” has whiteboard notes, which are only on this device, so its copy stays.`;
   }
 }
 
+interface OfflineCopiesProps {
+  /** A copy was removed, and files with it. */
+  onRemoved?: () => void;
+}
+
 /**
  * The copies of workspace documents kept on this device, the largest first.
- * Opening a document keeps one, and so does Make available offline.
- *
- * One status line is mounted throughout, so a screen reader hears what came of
- * a removal; the row goes, so focus moves to that line.
+ * Opening a document keeps one, and so does Make available offline. Each
+ * workspace has its own list, also when the page is open across a switch.
  */
-export function OfflineCopies() {
+export function OfflineCopies(props: OfflineCopiesProps) {
+  const workspaceId = useConnectionStore(() => activeWorkspaceId());
+  return <WorkspaceCopies key={workspaceId} {...props} />;
+}
+
+/**
+ * One status line is mounted throughout, so a screen reader hears what came of
+ * a removal. The row goes with its button, so focus that was there moves to
+ * that line.
+ */
+function WorkspaceCopies({ onRemoved }: OfflineCopiesProps) {
   const [copies, setCopies] = useState<OfflineCopy[]>(listOfflineCopies);
   const [showAll, setShowAll] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const [outcome, setOutcome] = useState('');
+  const list = useRef<HTMLUListElement>(null);
   const status = useRef<HTMLParagraphElement>(null);
 
-  const remove = useCallback(async ({ id, name }: OfflineCopy) => {
-    if (offlineCopyLoses(id)) {
-      const sure = await confirmDialog({
-        title: `Remove the offline copy of “${name}”?`,
-        message: 'Its PDF settings are only on this device, and go with it.',
-        details: 'The document stays in your workspace.',
-        confirmLabel: 'Remove copy',
-      });
-      if (!sure) return;
-    }
-    setRemoving(id);
-    // A fresh answer each time, so the same one twice is announced twice.
-    setOutcome('');
-    let said: string;
-    try {
-      const why = await removeOfflineCopy(id);
-      said = why ? whyCopyStays(why, name) : `Removed the offline copy of “${name}”.`;
-    } catch (error) {
-      console.error('Failed to remove an offline copy:', id, error);
-      said = `The offline copy of “${name}” couldn't be removed.`;
-    }
-    setRemoving(null);
-    setCopies(listOfflineCopies());
-    setOutcome(said);
-    status.current?.focus();
-  }, []);
+  const remove = useCallback(
+    async ({ id, name }: OfflineCopy) => {
+      setRemoving(id);
+      // A fresh answer each time, so the same one twice is announced twice.
+      setOutcome('');
+      let said = '';
+      let removed = false;
+      try {
+        let why = await removeOfflineCopy(id);
+        if (why === 'settings') {
+          const sure = await confirmDialog({
+            title: `Remove the offline copy of “${name}”?`,
+            message: 'Its PDF settings are only on this device, and go with it.',
+            details: 'The document stays in your workspace.',
+            confirmLabel: 'Remove copy',
+          });
+          if (sure) why = await removeOfflineCopy(id, { settings: true });
+        }
+        removed = why === null;
+        if (why !== 'settings') said = why ? whyCopyStays(why, name) : `Removed the offline copy of “${name}”.`;
+      } catch (error) {
+        console.error('Failed to remove an offline copy:', id, error);
+        said = `The offline copy of “${name}” couldn't be removed.`;
+      }
+      const focusGoes = removed && (list.current?.contains(document.activeElement) ?? false);
+      setRemoving(null);
+      setCopies(listOfflineCopies());
+      setOutcome(said);
+      if (focusGoes) status.current?.focus();
+      if (removed) onRemoved?.();
+    },
+    [onRemoved],
+  );
 
   if (copies.length === 0 && !outcome) return null;
   const shown = showAll ? copies : copies.slice(0, ROWS_SHOWN);
@@ -113,7 +137,7 @@ export function OfflineCopies() {
       <h5 id="storage-copies" className="storage-contents__title">
         Offline copies ({copies.length})
       </h5>
-      <ul className="storage-contents__list" aria-labelledby="storage-copies">
+      <ul ref={list} className="storage-contents__list" aria-labelledby="storage-copies">
         {shown.map((copy) => (
           <li key={copy.id} className="storage-contents__row">
             <span className="storage-contents__name" title={copy.name}>

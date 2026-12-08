@@ -4,13 +4,19 @@ import { Doc as YDoc, encodeStateAsUpdate } from 'yjs';
 import type { DiagramDocument } from '../types/Document';
 
 const mocks = vi.hoisted(() => ({
+  /** The workspace's own copy of a document. */
+  getDocument: vi.fn<(id: string) => Promise<DiagramDocument>>(),
   getYdoc: vi.fn<(id: string) => Promise<Uint8Array | null>>(),
+  /** Sends the files the workspace lacks. */
+  upload: vi.fn<(hashes: string[]) => Promise<{ failed: number }>>(),
   pending: false,
   room: [] as Uint8Array[],
   roomCleared: false,
   /** Runs when the sync database is read, before anything is decided. */
   whileReading: () => {},
-  reclaim: vi.fn(async () => {}),
+  /** Runs while the copy is being taken out of the offline cache. */
+  whileRemoving: () => {},
+  reclaim: vi.fn(async (_: string[]) => {}),
 }));
 
 vi.mock('../api/relayConnection', () => ({ loadConnection: async () => ({ relayUrl: 'https://relay.example' }) }));
@@ -29,7 +35,10 @@ vi.mock('../storage/RelayDocumentCache', async () => {
       put: (doc: { id: string }) => cached.set(doc.id, doc),
       get: async (_: string, id: string) => cached.get(id) ?? null,
       has: (_: string, id: string) => cached.has(id),
-      remove: async (_: string, id: string) => void cached.delete(id),
+      remove: async (_: string, id: string) => {
+        mocks.whileRemoving();
+        cached.delete(id);
+      },
       list: () => [...cached.keys()].map((id) => ({ id, workspaceId: 'ws1', size: 10, cachedAt: 1 })),
     },
   };
@@ -37,7 +46,7 @@ vi.mock('../storage/RelayDocumentCache', async () => {
 vi.mock('../store/relayDocumentStore', async () => {
   const { create } = await import('zustand');
   return {
-    getDocProvider: () => ({ getYdoc: mocks.getYdoc }),
+    getDocProvider: () => ({ getDocument: mocks.getDocument, getYdoc: mocks.getYdoc, uploadBlobs: mocks.upload }),
     useRelayDocumentStore: create(() => ({ documentCache: {} as Record<string, unknown> })),
   };
 });
@@ -51,8 +60,10 @@ vi.mock('../collaboration/syncRoom', async (original) => ({
   },
 }));
 
-import { offlineCopyLoses, removeOfflineCopy, type CopyStays } from './offlineCopies';
+import { removeOfflineCopy, type CopyStays } from './offlineCopies';
+import { RelayError } from '../api/relayClient';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
+import { usePendingSyncPages } from '../store/pendingSyncPages';
 import { loadDocumentFromStorage, saveDocumentToStorage, usePersistenceStore } from '../store/persistenceStore';
 
 /** Frame an update as the relay's sidecar is. */
@@ -68,10 +79,15 @@ const plan = (extra: Partial<DiagramDocument> = {}): DiagramDocument => ({
   pages: {}, pageOrder: [], activePageId: '', ...extra,
 });
 
+const PHOTO = 'a1'.repeat(32);
+const OLD_PHOTO = 'b2'.repeat(32);
+const NOTES = { boards: { b1: { id: 'b1', name: 'B', notes: { n1: {} } } } } as never;
+const SETTINGS = { pdfSettings: { paper: 'a4', margins: { top: 10, left: 20 } } as never };
+
 /** What the relay has, and a copy of it here. */
-function synced(): YDoc {
+function synced(shape: unknown = 'rect'): YDoc {
   const doc = new YDoc();
-  doc.getMap('shapes:p1').set('s1', 'rect');
+  doc.getMap('shapes:p1').set('s1', shape);
   mocks.getYdoc.mockResolvedValue(sidecar(encodeStateAsUpdate(doc)));
   mocks.room = [encodeStateAsUpdate(doc)];
   return doc;
@@ -98,24 +114,81 @@ const EVERYTHING = { cached: true, stored: true, listed: true, room: true };
 const STAYS: [string, CopyStays, () => void][] = [
   ['it is open here', 'open', () => void usePersistenceStore.setState({ currentDocumentId: 'plan' })],
   ['a save is queued for it', 'unsynced', () => void (mocks.pending = true)],
-  ["the workspace can't be asked", 'unreachable', () => void mocks.getYdoc.mockRejectedValue(new Error('offline'))],
-  ['it has whiteboard notes', 'notes', () => cached({ whiteboard: { boards: { b1: { id: 'b1', name: 'B', notes: { n1: {} } } } } as never })],
+  ['a page made offline is still to be sent', 'unsynced', () => usePendingSyncPages.getState().markPending('p9', 'plan')],
+  ["the workspace can't be asked", 'unreachable', () => void mocks.getDocument.mockRejectedValue(new Error('offline'))],
+  ["its state can't be read", 'unreachable', () => void mocks.getYdoc.mockRejectedValue(new Error('offline'))],
+  ...[403, 404, 410].map((status): [string, CopyStays, () => void] => [
+    `the workspace answers ${status} for it`,
+    'gone',
+    () => void mocks.getDocument.mockRejectedValue(new RelayError(status, '/api/docs/plan', 'no')),
+  ]),
+  ['it has whiteboard notes', 'notes', () => cached({ whiteboard: NOTES })],
+  ['its PDF settings are nowhere else', 'settings', () => cached(SETTINGS)],
+  [
+    "a file it uses can't be sent",
+    'unsynced',
+    () => {
+      synced({ type: 'file', blobRef: PHOTO });
+      cached({ blobReferences: [PHOTO] });
+      mocks.upload.mockResolvedValue({ failed: 1 });
+    },
+  ],
 ];
 
 describe('removing an offline copy (DSK-310)', () => {
   beforeEach(() => {
     localStorage.clear();
-    Object.assign(mocks, { pending: false, roomCleared: false, whileReading: () => {} });
+    Object.assign(mocks, { pending: false, roomCleared: false, whileReading: () => {}, whileRemoving: () => {} });
+    usePendingSyncPages.setState({ pending: {} });
     mocks.reclaim.mockClear();
     mocks.getYdoc.mockReset();
+    mocks.getDocument.mockReset().mockImplementation(async () => plan());
+    mocks.upload.mockReset().mockResolvedValue({ failed: 0 });
     synced();
     cached();
   });
 
-  it('removes everything kept here for it, and then files nothing else uses', async () => {
+  it('removes everything kept here for it', async () => {
     expect(await removeOfflineCopy('plan')).toBeNull();
     expect(here()).toEqual({ cached: false, stored: false, listed: false, room: false });
-    expect(mocks.reclaim).toHaveBeenCalledOnce();
+    expect(mocks.upload).not.toHaveBeenCalled();
+  });
+
+  it('has the files the document uses sent first, and then frees only its own', async () => {
+    synced({ type: 'file', blobRef: PHOTO });
+    cached({ blobReferences: [PHOTO, OLD_PHOTO] }); // one was taken out of the document since
+    expect(await removeOfflineCopy('plan')).toBeNull();
+    expect(mocks.upload).toHaveBeenCalledExactlyOnceWith([PHOTO]);
+    expect(mocks.reclaim).toHaveBeenCalledExactlyOnceWith([PHOTO, OLD_PHOTO]);
+  });
+
+  it('has all its files sent when the workspace keeps no sync state for it', async () => {
+    mocks.getYdoc.mockResolvedValue(null);
+    mocks.room = [];
+    cached({ blobReferences: [PHOTO] });
+    expect(await removeOfflineCopy('plan')).toBeNull();
+    expect(mocks.upload).toHaveBeenCalledExactlyOnceWith([PHOTO]);
+  });
+
+  it('removes notes and PDF settings the workspace has too', async () => {
+    // They came with the document when it was moved there; keys may be in another order.
+    mocks.getDocument.mockResolvedValue(
+      plan({ whiteboard: NOTES, pdfSettings: { margins: { left: 20, top: 10 }, paper: 'a4' } as never }),
+    );
+    cached({ whiteboard: NOTES, ...SETTINGS });
+    expect(await removeOfflineCopy('plan')).toBeNull();
+  });
+
+  it('removes PDF settings when told to', async () => {
+    cached(SETTINGS);
+    expect(await removeOfflineCopy('plan', { settings: true })).toBeNull();
+    expect(here()).toEqual({ cached: false, stored: false, listed: false, room: false });
+  });
+
+  it('leaves the stored copy to a document opened at the last moment', async () => {
+    mocks.whileRemoving = () => usePersistenceStore.setState({ currentDocumentId: 'plan' });
+    expect(await removeOfflineCopy('plan')).toBeNull();
+    expect(here()).toMatchObject({ cached: false, stored: true, listed: true });
   });
 
   it.each(STAYS)('keeps all of it when %s', async (_, why, arrange) => {
@@ -157,13 +230,5 @@ describe('removing an offline copy (DSK-310)', () => {
     saveDocumentToStorage(plan({ isRelayDocument: false }));
     expect(await removeOfflineCopy('plan')).toBeNull();
     expect(here()).toMatchObject({ cached: false, stored: true, listed: true });
-  });
-
-  it('says when PDF settings would go with it', () => {
-    expect(offlineCopyLoses('plan')).toBe(false);
-    saveDocumentToStorage(plan({ pdfSettings: { paper: 'a4' } as never }));
-    expect(offlineCopyLoses('plan')).toBe(true);
-    saveDocumentToStorage(plan({ isRelayDocument: false, pdfSettings: { paper: 'a4' } as never }));
-    expect(offlineCopyLoses('plan')).toBe(false); // a personal document's, which stays
   });
 });

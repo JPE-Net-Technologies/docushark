@@ -4,19 +4,22 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import type { CopyStays, OfflineCopy } from '../../services/offlineCopies';
 
 const mocks = vi.hoisted(() => ({
+  workspace: 'ws1',
   copies: [] as OfflineCopy[],
-  losesSettings: false,
   confirm: vi.fn<(options: { message?: string }) => Promise<boolean>>(),
-  remove: vi.fn<(id: string) => Promise<CopyStays | null>>(),
+  remove: vi.fn<(id: string, options?: { settings?: boolean }) => Promise<CopyStays | null>>(),
 }));
 vi.mock('../../services/offlineCopies', () => ({
   listOfflineCopies: () => [...mocks.copies],
-  offlineCopyLoses: () => mocks.losesSettings,
   removeOfflineCopy: mocks.remove,
 }));
-vi.mock('../../store/activeWorkspace', () => ({ activeWorkspaceId: () => 'ws1' }));
+vi.mock('../../store/activeWorkspace', async (original) => ({
+  ...(await original<typeof import('../../store/activeWorkspace')>()),
+  activeWorkspaceId: () => mocks.workspace,
+}));
 vi.mock('../confirm/confirmStore', () => ({ confirmDialog: mocks.confirm }));
 
+import { useConnectionStore } from '../../store/connectionStore';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { formatStorageSize } from '../../utils/byteSize';
 import { LargestDocuments, OfflineCopies, ROWS_SHOWN } from './StorageContents';
@@ -61,8 +64,8 @@ describe('the largest documents', () => {
 
 describe('the copies kept here', () => {
   beforeEach(() => {
+    mocks.workspace = 'ws1';
     mocks.copies = ['Plan', 'Notes'].map((name) => ({ id: name.toLowerCase(), name, size: MB }));
-    mocks.losesSettings = false;
     mocks.confirm.mockReset();
     mocks.remove.mockReset().mockImplementation(async (id) => {
       mocks.copies = mocks.copies.filter((copy) => copy.id !== id);
@@ -71,12 +74,16 @@ describe('the copies kept here', () => {
   });
   const removePlan = () =>
     act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Remove the offline copy of Plan' }));
+      const button = screen.getByRole('button', { name: 'Remove the offline copy of Plan' });
+      button.focus();
+      fireEvent.click(button);
     });
 
   it('removes one, says so, and puts focus on the answer', async () => {
-    render(<OfflineCopies />);
+    const onRemoved = vi.fn();
+    render(<OfflineCopies onRemoved={onRemoved} />);
     await removePlan();
+    expect(onRemoved).toHaveBeenCalledOnce();
     expect(mocks.remove).toHaveBeenCalledExactlyOnceWith('plan');
     expect(names(screen.getByRole('list'))).toEqual(['Notes']);
     expect(screen.getByRole('heading').textContent).toBe('Offline copies (1)');
@@ -84,6 +91,33 @@ describe('the copies kept here', () => {
     expect(status.textContent).toBe('Removed the offline copy of “Plan”.');
     expect(document.activeElement).toBe(status);
     expect(mocks.confirm).not.toHaveBeenCalled();
+  });
+
+  it('follows a switch to another workspace', () => {
+    render(<OfflineCopies />);
+    mocks.workspace = 'ws2';
+    mocks.copies = [{ id: 'theirs', name: 'Theirs', size: MB }];
+    act(() => useConnectionStore.setState({ host: { address: 'elsewhere' } as never }));
+    expect(names(screen.getByRole('list'))).toEqual(['Theirs']);
+  });
+
+  it('leaves focus where the person has moved it meanwhile', async () => {
+    let finish!: () => void;
+    mocks.remove.mockImplementation((id) => {
+      mocks.copies = mocks.copies.filter((copy) => copy.id !== id);
+      return new Promise((resolve) => (finish = () => resolve(null)));
+    });
+    render(
+      <>
+        <OfflineCopies />
+        <button>Elsewhere</button>
+      </>,
+    );
+    await removePlan();
+    screen.getByText('Elsewhere').focus();
+    await act(async () => finish());
+    expect(screen.getByRole('status').textContent).toContain('Removed');
+    expect(document.activeElement).toBe(screen.getByText('Elsewhere'));
   });
 
   it('keeps the answer after the last one is gone', async () => {
@@ -97,13 +131,17 @@ describe('the copies kept here', () => {
     ['open', 'is open'],
     ['unsynced', "doesn't have yet"],
     ['unreachable', "can't be reached"],
+    ['gone', 'may be the only one'],
     ['notes', 'whiteboard notes'],
-  ] as const)('says why a copy stays: %s', async (why, text) => {
+  ] as const)('says why a copy stays, and leaves focus on its button: %s', async (why, text) => {
     mocks.remove.mockResolvedValue(why);
-    render(<OfflineCopies />);
+    const onRemoved = vi.fn();
+    render(<OfflineCopies onRemoved={onRemoved} />);
     await removePlan();
     expect(screen.getByRole('status').textContent).toContain(text);
     expect(names(screen.getByRole('list'))).toEqual(['Plan', 'Notes']);
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Remove the offline copy of Plan');
+    expect(onRemoved).not.toHaveBeenCalled();
   });
 
   it("says when it couldn't be removed", async () => {
@@ -115,16 +153,17 @@ describe('the copies kept here', () => {
   });
 
   it.each([
-    [false, 0],
-    [true, 1],
-  ])('asks before PDF settings go with it, and does as told: %s', async (sure, removals) => {
-    mocks.losesSettings = true;
+    [false, [['plan']], ''],
+    [true, [['plan'], ['plan', { settings: true }]], 'Removed the offline copy of “Plan”.'],
+  ])('asks before PDF settings go with it, and does as told: %s', async (sure, calls, said) => {
+    mocks.remove.mockResolvedValueOnce('settings');
     mocks.confirm.mockResolvedValue(sure);
     render(<OfflineCopies />);
     await removePlan();
     expect(mocks.confirm).toHaveBeenCalledOnce();
     expect(mocks.confirm.mock.calls[0]![0].message).toContain('PDF settings');
-    expect(mocks.remove).toHaveBeenCalledTimes(removals);
+    expect(mocks.remove.mock.calls).toEqual(calls);
+    expect(screen.getByRole('status').textContent).toBe(said);
   });
 
   it('removes one at a time', async () => {

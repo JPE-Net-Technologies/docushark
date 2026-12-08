@@ -986,6 +986,10 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           throw err;
         }
 
+        // Another tab may have removed the stored copy these fields come from
+        // (DSK-310): a workspace document stays one.
+        if (!existingDoc && (isRelayDocId(docId) || isCollabContentDoc(docId))) doc.isRelayDocument = true;
+
         // JP-384: never persist a pristine, never-saved "Untitled Document"
         // (default name + no content). The unload / boot-flush save would
         // otherwise mint a fresh empty Untitled on every close/reload, piling

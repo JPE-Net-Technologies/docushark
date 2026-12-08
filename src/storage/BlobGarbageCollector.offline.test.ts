@@ -62,6 +62,13 @@ describe('clean-up and offline copies (DSK-310)', () => {
     expect(deleted).toEqual(['unused-blob', 'offline-blob']);
   });
 
+  it('deletes only what it was asked about, and not what is in use', async () => {
+    state.offline = [];
+    const { gc, deleted } = collector();
+    await gc.collectGarbageIncremental({ only: new Set(['mine-blob', 'offline-blob']) });
+    expect(deleted).toEqual(['offline-blob']);
+  });
+
   it.each([
     ["the offline copies can't be read", () => (state.offline = null)],
     ["the documents can't be listed", () => (state.listFails = true)],

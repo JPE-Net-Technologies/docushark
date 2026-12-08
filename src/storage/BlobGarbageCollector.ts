@@ -27,6 +27,9 @@ export interface IncrementalGCOptions extends GCOptions {
 
   /** Batch size for deletions. Default: 10 */
   deleteBatchSize?: number;
+
+  /** Delete nothing but these, when unused. */
+  only?: ReadonlySet<string>;
 }
 
 /**
@@ -132,11 +135,13 @@ export class BlobGarbageCollector {
    * @returns Statistics about the cleanup operation
    */
   async collectGarbageIncremental(options: IncrementalGCOptions = {}): Promise<GCStats> {
-    const { includeIcons = false, onProgress, deleteBatchSize = 10 } = options;
+    const { includeIcons = false, onProgress, deleteBatchSize = 10, only } = options;
     const startTime = Date.now();
 
     // Get all document references using incremental cache
-    const orphans = await this.findOrphans(await this.getAllDocumentReferencesIncremental(onProgress), includeIcons);
+    const orphans = (
+      await this.findOrphans(await this.getAllDocumentReferencesIncremental(onProgress), includeIcons)
+    ).filter((blob) => !only || only.has(blob.id));
 
     // Delete orphans in batches
     let bytesFreed = 0;

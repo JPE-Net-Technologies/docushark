@@ -65,9 +65,9 @@ const gc = new BlobGarbageCollector(blobStorage);
  * and after an offline copy is removed. Best-effort — a failure just leaves the
  * bytes for the next sweep; it must never break the trash op.
  */
-export async function reclaimOrphanedBlobs(): Promise<void> {
+export async function reclaimOrphanedBlobs(only?: string[]): Promise<void> {
   try {
-    await gc.collectGarbageIncremental();
+    await gc.collectGarbageIncremental(only ? { only: new Set(only) } : {});
   } catch (error) {
     console.warn('[trashStore] blob reclaim failed (will retry next sweep):', error);
   }

@@ -16,6 +16,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { X } from 'lucide-react';
 import { blobStorage } from '../../storage/BlobStorage';
+import { RelayDocumentCache } from '../../storage/RelayDocumentCache';
 import { getTrashItems } from '../../storage/TrashStorage';
 import { BlobGarbageCollector } from '../../storage/BlobGarbageCollector';
 import type { BlobMetadata, GCStats } from '../../storage/BlobTypes';
@@ -265,6 +266,11 @@ export function StorageSettings({ workspace = null, onOpenDocument }: StorageSet
         }
       }
 
+      // A workspace document kept for offline use needs its files too.
+      for (const blobId of (await RelayDocumentCache.blobReferences()) ?? []) {
+        if (usageCounts[blobId] === 0) usageCounts[blobId] = 1;
+      }
+
       for (const [blobId, count] of Object.entries(usageCounts)) {
         await blobStorage.setUsageCount(blobId, count);
       }
@@ -373,7 +379,7 @@ export function StorageSettings({ workspace = null, onOpenDocument }: StorageSet
           </WorkspaceStorage>
         )}
         <DeviceStorageSection device={device}>
-          <OfflineCopies />
+          <OfflineCopies onRemoved={() => void loadBlobData()} />
         </DeviceStorageSection>
       </div>
 
