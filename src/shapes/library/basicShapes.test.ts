@@ -1,6 +1,6 @@
 /**
- * Basic shapes (DSK-237): a polygon, a star, block arrows, a callout, a
- * cylinder, a cloud and a sticky note. Each fills its box, takes a label and
+ * Basic shapes (DSK-237): a polygon, a trapezoid, a star, block arrows, a
+ * callout, a cylinder, a queue, a cloud and a sticky note. Each fills its box, takes a label and
  * connectors, shows in the picker's Basic category, and draws its settings.
  */
 import { describe, expect, it } from 'vitest';
@@ -17,6 +17,8 @@ import {
   polygonPoints,
   starPoints,
   STICKY_NOTE_FILL,
+  trapezoidInset,
+  trapezoidPoints,
   type ArrowDirection,
   type Point,
 } from './basicShapes';
@@ -54,8 +56,10 @@ const extent = (points: Point[]) => ({
 });
 
 describe('the basic shapes', () => {
-  it('are seven, in the Basic category, each with a label, connection points and a default size', () => {
-    expect(basicShapes.map((d) => d.type)).toEqual(['polygon', 'star', 'block-arrow', 'callout', 'cylinder', 'cloud', 'sticky-note']);
+  it('are nine, in the Basic category, each with a label, connection points and a default size', () => {
+    expect(basicShapes.map((d) => d.type)).toEqual([
+      'polygon', 'trapezoid', 'star', 'block-arrow', 'callout', 'cylinder', 'queue', 'cloud', 'sticky-note',
+    ]);
     for (const d of basicShapes) {
       expect(d.metadata.category).toBe('basic');
       expect(d.metadata.supportsLabel).toBe(true);
@@ -88,6 +92,8 @@ describe('the basic shapes', () => {
     expect(find('db')).toEqual(['cylinder']);
     expect(find('network')).toEqual(['cloud']);
     expect(find('postit')).toEqual(['sticky-note']);
+    expect(find('topic')).toEqual(['queue']);
+    expect(find('manual')).toEqual(['trapezoid']);
   });
 });
 
@@ -239,6 +245,52 @@ describe('a cylinder', () => {
     expect(rim[0]).toEqual(['moveTo', -50, -42]);
     render(ctx as unknown as CanvasRenderingContext2D, make('cylinder', { stroke: null }), null as unknown as Path2D);
     expect(strokes).toHaveLength(1);
+  });
+});
+
+describe('a queue', () => {
+  const queue = definition('queue');
+
+  it('is a cylinder on its side, its label left of the open end', () => {
+    expect(cylinderCap(70, 150)).toBe(17.5);
+    expect(queue.labelBox!(150, 70, make('queue'))).toEqual({ minX: -75 + 17.5, minY: -35, maxX: 75 - 35, maxY: 35 });
+    const box = extent(pointsOf(() => queue.pathBuilder(150, 70, make('queue'))));
+    expect(box).toEqual({ minX: -75, maxX: 75, minY: -35, maxY: 35 });
+  });
+
+  it("strokes the open end's near rim over the outline, and nothing without an outline", () => {
+    const strokes: RecordedPath[] = [];
+    const ctx = { stroke: (p: RecordedPath) => strokes.push(p), set strokeStyle(_v: string) {}, set lineWidth(_v: number) {} };
+    const render = (extra: Partial<LibraryShape> = {}) =>
+      withPathRecording(() => queue.customRender!(ctx as unknown as CanvasRenderingContext2D, make('queue', extra), null as unknown as Path2D));
+    render();
+    // From the top of the open end to its bottom, through the point furthest left.
+    const ends = strokes[0]!.commands!.map((cmd) => (cmd.slice(1) as number[]).slice(-2));
+    expect(ends).toEqual([[57.5, -35], [40, 0], [57.5, 35]]);
+    render({ stroke: null });
+    expect(strokes).toHaveLength(1);
+  });
+});
+
+describe('a trapezoid', () => {
+  it('fills its box, its long side at the bottom or, when set so, the top', () => {
+    const inset = trapezoidInset(200, 100);
+    expect(inset).toBe(40);
+    expect(trapezoidPoints('bottom', 200, 100).map((p) => p.x)).toEqual([-60, 60, 100, -100]);
+    expect(trapezoidPoints('top', 200, 100).map((p) => p.x)).toEqual([-100, 100, 60, -60]);
+    const drawn = (wide?: string) =>
+      pointsOf(() => definition('trapezoid').pathBuilder(200, 100, make('trapezoid', wide ? { customProperties: { wide } } : {}))).map((p) => p.x);
+    expect(drawn()).toEqual([-60, 60, 100, -100]);
+    expect(drawn('top')).toEqual([-100, 100, 60, -60]);
+    expect(trapezoidInset(400, 60)).toBe(30); // a long flat one keeps its slant
+  });
+
+  it('joins connectors to the middle of its slanted sides', () => {
+    const at = (position: string) => {
+      const anchor = definition('trapezoid').anchors.find((a) => a.position === position)!;
+      return [anchor.x(200, 100), anchor.y(200, 100)];
+    };
+    expect([at('left'), at('right'), at('top')]).toEqual([[-80, 0], [80, 0], [0, -50]]);
   });
 });
 
