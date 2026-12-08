@@ -2,7 +2,8 @@ import type { BlobStorage } from './BlobStorage';
 import type { BlobMetadata, GCStats } from './BlobTypes';
 import { usePersistenceStore } from '../store/persistenceStore';
 import { loadDocumentFromStorage } from '../store/persistenceStore';
-import { getTrashedBlobReferences } from './TrashStorage';
+import { RelayDocumentCache } from './RelayDocumentCache';
+import { getTrashedBlobReferences, isInTrash } from './TrashStorage';
 
 /**
  * Options for garbage collection.
@@ -26,6 +27,9 @@ export interface IncrementalGCOptions extends GCOptions {
 
   /** Batch size for deletions. Default: 10 */
   deleteBatchSize?: number;
+
+  /** Delete nothing but these, when unused. */
+  only?: ReadonlySet<string>;
 }
 
 /**
@@ -37,6 +41,12 @@ interface CachedDocumentRefs {
   /** Document modifiedAt timestamp when cache was built */
   modifiedAt: number;
 }
+
+/** A file's id, its content's hash, wherever it's written. */
+const FILE_ID = /[0-9a-f]{64}/g;
+
+/** The keys of what uses files in localStorage: stored documents, the Trash's, and the PDF defaults (their logo). */
+const USES_FILES = /^docushark-((trash-)?doc-|pdf-export$)/;
 
 /**
  * Check if a blob is an icon (SVG file).
@@ -50,9 +60,14 @@ function isIconBlob(blob: BlobMetadata): boolean {
  *
  * Identifies and deletes blobs that are no longer referenced by any document.
  * Uses mark-and-sweep algorithm:
- * 1. Scan all documents and collect referenced blob IDs (mark)
+ * 1. Scan all documents and collect referenced blob IDs (mark): the ones in
+ *    localStorage, the Trash, and workspace documents saved for offline use.
+ *    Shapes saved to a library and PDF logos count too
  * 2. Find blobs not in the reference set (orphans)
  * 3. Delete orphaned blobs (sweep)
+ *
+ * When the documents can't be read, nothing is an orphan (DSK-310): a file not
+ * counted yet would look unused, and a personal document's exist nowhere else.
  *
  * Supports incremental mode with a reference cache that skips unchanged
  * documents based on their modifiedAt timestamp, reducing O(n*m) to O(k*m)
@@ -94,23 +109,7 @@ export class BlobGarbageCollector {
     const { includeIcons = false } = options;
     const startTime = Date.now();
 
-    // Get all document references
-    const referencedBlobIds = await this.getAllDocumentReferences();
-
-    // Get all blobs in storage
-    const allBlobs = await this.storage.listAllBlobs();
-
-    // Find orphans (optionally excluding icons)
-    const orphans = allBlobs.filter((blob) => {
-      if (!referencedBlobIds.has(blob.id)) {
-        // If not including icons, skip SVG files
-        if (!includeIcons && isIconBlob(blob)) {
-          return false;
-        }
-        return true;
-      }
-      return false;
-    });
+    const orphans = await this.findOrphans(await this.getAllDocumentReferences(), includeIcons);
 
     // Delete orphans
     let bytesFreed = 0;
@@ -143,25 +142,13 @@ export class BlobGarbageCollector {
    * @returns Statistics about the cleanup operation
    */
   async collectGarbageIncremental(options: IncrementalGCOptions = {}): Promise<GCStats> {
-    const { includeIcons = false, onProgress, deleteBatchSize = 10 } = options;
+    const { includeIcons = false, onProgress, deleteBatchSize = 10, only } = options;
     const startTime = Date.now();
 
     // Get all document references using incremental cache
-    const referencedBlobIds = await this.getAllDocumentReferencesIncremental(onProgress);
-
-    // Get all blobs in storage
-    const allBlobs = await this.storage.listAllBlobs();
-
-    // Find orphans
-    const orphans = allBlobs.filter((blob) => {
-      if (!referencedBlobIds.has(blob.id)) {
-        if (!includeIcons && isIconBlob(blob)) {
-          return false;
-        }
-        return true;
-      }
-      return false;
-    });
+    const orphans = (
+      await this.findOrphans(await this.getAllDocumentReferencesIncremental(onProgress), includeIcons)
+    ).filter((blob) => !only || only.has(blob.id));
 
     // Delete orphans in batches
     let bytesFreed = 0;
@@ -204,18 +191,41 @@ export class BlobGarbageCollector {
    */
   async getOrphanedBlobs(options: GCOptions = {}): Promise<BlobMetadata[]> {
     const { includeIcons = false } = options;
-    const referencedBlobIds = await this.getAllDocumentReferences();
-    const allBlobs = await this.storage.listAllBlobs();
+    return this.findOrphans(await this.getAllDocumentReferences(), includeIcons);
+  }
 
-    return allBlobs.filter((blob) => {
-      if (!referencedBlobIds.has(blob.id)) {
-        if (!includeIcons && isIconBlob(blob)) {
-          return false;
-        }
-        return true;
-      }
-      return false;
-    });
+  /** The stored files not in `referenced`, icons aside unless asked for. None when `referenced` is unknown. */
+  private async findOrphans(referenced: Set<string> | null, includeIcons: boolean): Promise<BlobMetadata[]> {
+    if (!referenced) return [];
+    const allBlobs = await this.storage.listAllBlobs();
+    return allBlobs.filter((blob) => !referenced.has(blob.id) && (includeIcons || !isIconBlob(blob)));
+  }
+
+  /**
+   * What else is in use here. Read fresh each run; throws when some of it can't
+   * be.
+   * - The Trash (JP-291): the sweep mustn't reclaim its files from under it.
+   * - Workspace documents saved for offline use (DSK-310).
+   * - Every stored document, found by its key and read as text. This tab's list
+   *   misses one another tab made, a damaged one can't be parsed, and a PDF's
+   *   logo isn't among a document's references.
+   * - The PDF defaults' logo, and the shapes saved to a library.
+   */
+  private async addReferencesElsewhere(references: Set<string>): Promise<void> {
+    getTrashedBlobReferences().forEach((id) => references.add(id));
+    const offline = await RelayDocumentCache.blobReferences();
+    if (!offline) throw new Error('the offline copies could not be read');
+    offline.forEach((id) => references.add(id));
+
+    const texts = (await this.storage.listAllShapeItems()).map((item) => JSON.stringify(item.shapeData) ?? '');
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)!;
+      // A document whose time in the Trash ran out can be left in storage, listed nowhere.
+      const trashed = key.match(/^docushark-trash-doc-(.*)/)?.[1];
+      if (trashed !== undefined && !isInTrash(trashed)) continue;
+      if (USES_FILES.test(key)) texts.push(localStorage.getItem(key) ?? '');
+    }
+    for (const text of texts) text.match(FILE_ID)?.forEach((id) => references.add(id));
   }
 
   /**
@@ -250,9 +260,9 @@ export class BlobGarbageCollector {
    *
    * This reads all documents from localStorage and extracts their blobReferences arrays.
    *
-   * @returns Set of all referenced blob IDs
+   * @returns Set of all referenced blob IDs, or null when they can't all be read
    */
-  private async getAllDocumentReferences(): Promise<Set<string>> {
+  private async getAllDocumentReferences(): Promise<Set<string> | null> {
     const references = new Set<string>();
 
     try {
@@ -273,11 +283,10 @@ export class BlobGarbageCollector {
         }
       }
 
-      // Trashed documents still hold their blobs (JP-291). Union them into the
-      // mark-set so the sweep doesn't reclaim blobs out from under the trash.
-      getTrashedBlobReferences().forEach((id) => references.add(id));
+      await this.addReferencesElsewhere(references);
     } catch (error) {
-      console.error('Failed to get document references:', error);
+      console.error('Failed to get document references; nothing is cleaned up:', error);
+      return null;
     }
 
     return references;
@@ -291,11 +300,11 @@ export class BlobGarbageCollector {
    * Removes cache entries for deleted documents.
    *
    * @param onProgress - Optional progress callback
-   * @returns Set of all referenced blob IDs
+   * @returns Set of all referenced blob IDs, or null when they can't all be read
    */
   private async getAllDocumentReferencesIncremental(
     onProgress?: (phase: 'scanning' | 'deleting', current: number, total: number) => void
-  ): Promise<Set<string>> {
+  ): Promise<Set<string> | null> {
     const references = new Set<string>();
 
     try {
@@ -342,12 +351,10 @@ export class BlobGarbageCollector {
         }
       }
 
-      // Trashed documents still hold their blobs (JP-291). Unioned in fresh each
-      // run (trash is bounded + reads snapshotted refs, so no per-doc caching
-      // needed) so the sweep never reclaims blobs a trashed doc still references.
-      getTrashedBlobReferences().forEach((id) => references.add(id));
+      await this.addReferencesElsewhere(references);
     } catch (error) {
-      console.error('Failed to get document references:', error);
+      console.error('Failed to get document references; nothing is cleaned up:', error);
+      return null;
     }
 
     return references;

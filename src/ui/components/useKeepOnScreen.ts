@@ -5,7 +5,9 @@
  * the trigger if it must: a picker you can reach beats one beside its button.
  *
  * It runs after every render, since what's in the picker and where it hangs can
- * both change while it's open. `visualViewport` leaves out an on-screen keyboard.
+ * both change while it's open, and when the picker changes size by itself, as the
+ * colour picker does when Custom opens. `visualViewport` leaves out an on-screen
+ * keyboard.
  */
 import { useLayoutEffect, type RefObject } from 'react';
 
@@ -15,11 +17,17 @@ export function useKeepOnScreen(ref: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    const screenHeight = window.visualViewport?.height ?? window.innerHeight;
-    element.style.maxHeight = `${screenHeight - MARGIN * 2}px`;
-    element.style.overflowY = 'auto';
-    const { top, height } = element.getBoundingClientRect();
-    const highestThatFits = Math.max(MARGIN, screenHeight - height - MARGIN);
-    if (top > highestThatFits) element.style.top = `${highestThatFits}px`;
+    const fit = () => {
+      const screenHeight = window.visualViewport?.height ?? window.innerHeight;
+      element.style.maxHeight = `${screenHeight - MARGIN * 2}px`;
+      element.style.overflowY = 'auto';
+      const { top, height } = element.getBoundingClientRect();
+      const highestThatFits = Math.max(MARGIN, screenHeight - height - MARGIN);
+      if (top > highestThatFits) element.style.top = `${highestThatFits}px`;
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(element);
+    return () => observer.disconnect();
   });
 }

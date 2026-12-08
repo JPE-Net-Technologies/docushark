@@ -973,7 +973,9 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           doc = createDocumentFromPageStore(
             docId,
             state.currentDocumentName,
-            existingDoc ?? undefined
+            // Without a stored copy (another tab removed it, DSK-310), who it's
+            // shared with, its tags and its dates come from the index.
+            existingDoc ?? (state.documents[docId] as DiagramDocument | undefined)
           );
         } catch (err) {
           if (err instanceof DocumentIntegrityError) {
@@ -985,6 +987,10 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           }
           throw err;
         }
+
+        // Another tab may have removed the stored copy these fields come from
+        // (DSK-310): a workspace document stays one.
+        if (!existingDoc && (isRelayDocId(docId) || isCollabContentDoc(docId))) doc.isRelayDocument = true;
 
         // JP-384: never persist a pristine, never-saved "Untitled Document"
         // (default name + no content). The unload / boot-flush save would

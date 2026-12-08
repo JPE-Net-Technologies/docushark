@@ -107,6 +107,7 @@ Every colour control opens the same picker, here and in your writing:
 
 - A clearing choice comes first: **No fill**, or **Automatic** for text, which turns white on a dark fill and black on a light one so the label stays readable when you recolour the shape. New rectangles, ellipses and most library shapes start with Automatic text. Shapes that draw their own text, such as UML classes and ERD entities, write it in black or white to suit their fill unless you pick a text colour. With Automatic text, words a shape writes beside itself, such as a time event's expression, suit what's behind the shape. (In a PDF, an Automatic label on its shape's fill keeps that contrast; other Automatic text prints black, for paper.)
 - The palette: ten colour families in five shades each.
+- **In this document:** up to eight of the colours its diagrams and writing use, the most used first, so a new shape can match the rest.
 - Your recent colours, shared between the canvas and your writing.
 - A field for any colour (`#ff6600`, `#f60`, `rgb(255, 102, 0)` or a name such as `crimson`), and **Custom** for choosing one by eye.
 
@@ -142,7 +143,7 @@ If a path looks awkward, switching its routing is usually the quickest fix. **Re
 
 **Shape library** in the tool row opens the shape picker. Browse by category or search, and click a shape: it appears in the middle of your view, ready to drag into place. (A shape from one of your own libraries is placed where you next click.) **Insert icon shape** does the same for icons.
 
-The **Basic** category holds the rectangle, the ellipse and text, and also a polygon, a star, block arrows, a callout, a cylinder, a cloud, a sticky note and a [frame](#frames). Set a polygon's sides, a star's points and a block arrow's direction in **Properties**. To point a callout's tail anywhere, drag the square handle at its tip. A sticky note's text shrinks to fit the note.
+The **Basic** category holds the rectangle, the ellipse and text, and also a polygon, a trapezoid, a star, block arrows, a callout, a cylinder, a queue (a cylinder on its side), a cloud, a sticky note and a [frame](#frames). Set a polygon's sides, a trapezoid's long side, a star's points and a block arrow's direction in **Properties**. To point a callout's tail anywhere, drag the square handle at its tip. A sticky note's text shrinks to fit the note.
 
 DocuShark comes with {{ data.libraryShapeCount }} diagram shapes in these libraries:
 

@@ -29,6 +29,8 @@ import {
   DEFAULT_CONNECTOR,
   DEFAULT_LIBRARY_SHAPE,
 } from '../../Shape';
+import { BOXES, drawioLibraryShape, ELLIPSES } from './drawioShapes';
+import { importedLabelColor } from './importedLabelColor';
 import { nearestEdgeAnchor, boxFromTopLeft } from '../connectorBinding';
 import { matchIconId, providerCategory } from '../resolveIcon';
 import type { IconCategory, IconMetadata } from '../../../storage/IconTypes';
@@ -92,9 +94,14 @@ function parseStencil(
   return { category, query: m[2]!.replace(/[._]/g, ' ') };
 }
 
-/** drawio `none`/empty colour → no fill/stroke; otherwise pass the value through. */
+/**
+ * A drawio colour: none when there isn't one (`none`, or `default`, the app's
+ * own), the light one of a `light-dark(…)` pair, or the value as it is.
+ */
 function colorOrNull(c: string | undefined): string | null {
-  return !c || c === 'none' ? null : c;
+  const light = /^light-dark\(\s*((?:[^,(]|\([^)]*\))+?)\s*,/.exec(c ?? '')?.[1];
+  const color = light ?? c;
+  return !color || color === 'none' || color === 'default' ? null : color;
 }
 
 /**
@@ -232,35 +239,44 @@ async function importDrawio(raw: string): Promise<ImportResult> {
     if (!cell.vertex) continue;
     const { kind, props } = parseStyle(cell.style);
     const fill = colorOrNull(props['fillColor']);
-    const stroke = props['strokeColor'] ? colorOrNull(props['strokeColor']) : DEFAULT_RECTANGLE.stroke;
-    const labelColor = props['fontColor'];
+    const outline = props['strokeColor'];
+    const stroke = !outline || outline === 'default' ? DEFAULT_RECTANGLE.stroke : colorOrNull(outline);
+    const fontColor = colorOrNull(props['fontColor']);
+    const labelOn = (color: string | null) => (fontColor ? { labelColor: fontColor } : importedLabelColor(color));
     const label = stripHtmlLabel(cell.value);
     const base = boxBase(cell);
 
+    // `shape=` names the shape; without one, the style's first word does.
+    const name = props['shape'] ?? kind;
+    const library = kind === 'text' ? null : drawioLibraryShape(name, props);
+
     // A stencil (`shape=mxgraph.*`) or any kind we don't model yet still imports
     // as a labelled box so nothing is lost — icon resolution is a follow-up.
-    const isStencil = kind?.startsWith('mxgraph.') || !!props['shape'];
+    const isStencil = !BOXES.has(name ?? '') && (kind?.startsWith('mxgraph.') || !!props['shape']);
 
-    if (kind === 'ellipse') {
+    if (library) {
+      idMap.set(cell.id, base.id);
+      shapes.push({
+        ...DEFAULT_LIBRARY_SHAPE, ...base, ...library,
+        width: cell.width, height: cell.height,
+        // An arrow turned by hand points where it was turned to.
+        ...(library.type === 'block-arrow' ? { rotation: (num(props['rotation'] ?? null) * Math.PI) / 180 } : {}),
+        // Less of it is label than the box is: smaller text beats missing words.
+        fill, stroke, ...labelOn(fill), label, labelOverflow: 'squeeze-into',
+      } as Shape);
+    } else if (ELLIPSES.has(name ?? '') || kind === 'ellipse') {
       idMap.set(cell.id, base.id);
       shapes.push({
         ...DEFAULT_ELLIPSE, ...base, type: 'ellipse',
         radiusX: cell.width / 2, radiusY: cell.height / 2,
-        fill, stroke, ...(labelColor ? { labelColor } : {}), label,
-      } as Shape);
-    } else if (kind === 'rhombus') {
-      idMap.set(cell.id, base.id);
-      shapes.push({
-        ...DEFAULT_LIBRARY_SHAPE, ...base, type: 'diamond',
-        width: cell.width, height: cell.height,
-        fill, stroke, ...(labelColor ? { labelColor } : {}), label,
+        fill, stroke, ...labelOn(fill), label,
       } as Shape);
     } else if (kind === 'text') {
       idMap.set(cell.id, base.id);
       shapes.push({
         ...DEFAULT_TEXT, ...base, type: 'text',
         width: cell.width, height: cell.height,
-        text: label, ...(labelColor ? { fill: labelColor } : {}),
+        text: label, ...(fontColor ? { fill: fontColor } : {}),
       } as Shape);
     } else {
       idMap.set(cell.id, base.id);
@@ -274,7 +290,7 @@ async function importDrawio(raw: string): Promise<ImportResult> {
           width: cell.width, height: cell.height,
           cornerRadius: 0, fill: null, stroke: null,
           iconId, iconDisplayMode: 'icon-only',
-          ...(labelColor ? { labelColor } : {}), label,
+          ...labelOn(null), label,
         } as Shape);
       } else {
         if (isStencil) unsupported.set('stencil', (unsupported.get('stencil') ?? 0) + 1);
@@ -283,7 +299,7 @@ async function importDrawio(raw: string): Promise<ImportResult> {
           ...DEFAULT_RECTANGLE, ...base, type: 'rectangle',
           width: cell.width, height: cell.height,
           cornerRadius: props['rounded'] === '1' ? 12 : 0,
-          fill, stroke, ...(labelColor ? { labelColor } : {}), label,
+          fill, stroke, ...labelOn(fill), label,
         } as Shape);
       }
     }
