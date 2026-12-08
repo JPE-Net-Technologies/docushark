@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { ColorPicker, type ColorSpecial } from './ColorPicker';
 import { useColorPaletteStore } from '../../store/colorPaletteStore';
+import { useDocumentStore } from '../../store/documentStore';
 
 afterEach(cleanup);
 beforeEach(() => useColorPaletteStore.getState().reset());
@@ -132,6 +133,20 @@ describe('ColorPicker swatches', () => {
     render(<ColorPicker value="" onChange={onChange} />);
     fireEvent.click(screen.getByLabelText('#ef4444'));
     expect(onChange).toHaveBeenCalledWith('#ef4444');
+  });
+
+  it("offers the document's own colours, and reaches them with the arrow keys", () => {
+    useDocumentStore.setState({ shapes: { a: { id: 'a', fill: '#ff6600', stroke: '#123456' } } as never });
+    const onChange = vi.fn();
+    render(<ColorPicker value="#000000" onChange={onChange} />);
+    fireEvent.click(screen.getByLabelText('In this document #123456'));
+    expect(onChange).toHaveBeenCalledWith('#123456');
+    // The row above Recent, which the choice has just begun.
+    fireEvent.keyDown(screen.getByLabelText('In this document #123456'), { key: 'ArrowLeft' });
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('In this document #ff6600');
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Recent #123456');
+    useDocumentStore.setState({ shapes: {} });
   });
 
   it('records chosen colours as recents', () => {

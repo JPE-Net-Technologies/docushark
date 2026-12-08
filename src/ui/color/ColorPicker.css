@@ -9,7 +9,7 @@
   min-height: 0;
   /* Bounded so a tall palette cannot run off a short viewport; the swatch
      region scrolls inside this while the footer stays put. */
-  max-height: min(70vh, 460px);
+  max-height: min(70vh, 500px);
 }
 
 .color-picker__scroll {
@@ -145,6 +145,10 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.color-picker__group + .color-picker__group {
+  margin-top: 8px;
 }
 
 /* Always rendered. Compact mode controls density only — hiding these is what
