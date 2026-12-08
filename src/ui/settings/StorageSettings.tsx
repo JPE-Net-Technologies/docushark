@@ -1,9 +1,10 @@
 /**
- * The Storage page (Documents home → Storage): the images and icons this
- * device keeps in IndexedDB.
+ * The Storage page (Documents home → Storage).
  *
- * Features:
- * - Display storage usage statistics
+ * At the top (DSK-310): what the cloud workspace and this device hold, what
+ * uses the space, and whether the browser keeps this device's data. Below,
+ * folded away, the tools for the images and icons this device keeps in
+ * IndexedDB:
  * - List all stored blobs (Images tab)
  * - List and manage icons (Icons tab)
  * - Identify orphaned blobs
@@ -15,12 +16,14 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { X } from 'lucide-react';
 import { blobStorage } from '../../storage/BlobStorage';
+import { RelayDocumentCache } from '../../storage/RelayDocumentCache';
 import { getTrashItems } from '../../storage/TrashStorage';
 import { BlobGarbageCollector } from '../../storage/BlobGarbageCollector';
-import type { BlobMetadata, StorageStats, GCStats } from '../../storage/BlobTypes';
+import type { BlobMetadata, GCStats } from '../../storage/BlobTypes';
+import { useDeviceStorageStore } from '../../store/deviceStorageStore';
 import { useIconLibraryStore, initializeIconLibrary } from '../../store/iconLibraryStore';
 import type { IconMetadata } from '../../storage/IconTypes';
-import { formatFileSize } from '../../utils/byteSize';
+import { formatFileSize, formatStorageSize } from '../../utils/byteSize';
 import { usePersistenceStore, loadDocumentFromStorage } from '../../store/persistenceStore';
 import { deriveBlobReferences } from '../../storage/AssetBundler';
 import { useDocumentRegistry } from '../../store/documentRegistry';
@@ -29,6 +32,8 @@ import { SyncStatusBadge, type ExtendedSyncState } from '../SyncStatusBadge';
 import { confirmDialog } from '../confirm/confirmStore';
 import { useNotificationStore } from '../../store/notificationStore';
 import { Icon } from '../icons';
+import { LargestDocuments, OfflineCopies } from './StorageContents';
+import { DeviceStorageSection, WorkspaceStorage, type WorkspaceUsage } from './StorageOverview';
 import './StorageSettings.css';
 
 type TabId = 'images' | 'icons';
@@ -57,10 +62,22 @@ function deriveBlobSyncState(owners: DocumentRecord[]): ExtendedSyncState {
   return 'synced';
 }
 
-export function StorageSettings() {
+export interface StorageSettingsProps {
+  /** The signed-in cloud workspace's usage; null when there's no workspace to show. */
+  workspace?: WorkspaceUsage | null;
+  /** Open a document listed here; without it, the names are plain text. */
+  onOpenDocument?: (id: string) => void;
+}
+
+export function StorageSettings({ workspace = null, onOpenDocument }: StorageSettingsProps = {}) {
   const [activeTab, setActiveTab] = useState<TabId>('images');
   const [blobs, setBlobs] = useState<BlobMetadata[]>([]);
-  const [stats, setStats] = useState<StorageStats | null>(null);
+  // What this device keeps (DSK-310), measured again whenever the files are:
+  // one measure, shared with the storage card, so the two can't disagree.
+  // After a delete it's measured once more a while later (the store's
+  // `measureLater`): Firefox lowers its estimate late.
+  const device = useDeviceStorageStore((s) => s.device);
+  const remeasureLater = () => useDeviceStorageStore.getState().measureLater();
   const [orphanedBlobs, setOrphanedBlobs] = useState<BlobMetadata[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isCollecting, setIsCollecting] = useState(false);
@@ -87,16 +104,16 @@ export function StorageSettings() {
 
   const loadBlobData = async () => {
     setIsLoading(true);
+    // On its own, so a failure below can't leave the overview calculating.
+    void useDeviceStorageStore.getState().measure();
     try {
       const gc = new BlobGarbageCollector(blobStorage);
-      const [blobList, storageStats, orphaned] = await Promise.all([
+      const [blobList, orphaned] = await Promise.all([
         blobStorage.listAllBlobs(),
-        blobStorage.getStorageStats(),
         gc.getOrphanedBlobs(),
       ]);
 
       setBlobs(blobList.sort((a, b) => b.createdAt - a.createdAt));
-      setStats(storageStats);
       const safeOrphans = orphaned.filter((b) => b.usageCount === 0);
       setOrphanedBlobs(safeOrphans);
 
@@ -213,6 +230,7 @@ export function StorageSettings() {
       });
 
       await loadBlobData();
+      remeasureLater();
       setTimeout(() => setGcResult(null), 5000);
     } catch (error) {
       console.error('Cleanup failed:', error);
@@ -248,6 +266,11 @@ export function StorageSettings() {
         }
       }
 
+      // A workspace document kept for offline use needs its files too.
+      for (const blobId of (await RelayDocumentCache.blobReferences()) ?? []) {
+        if (usageCounts[blobId] === 0) usageCounts[blobId] = 1;
+      }
+
       for (const [blobId, count] of Object.entries(usageCounts)) {
         await blobStorage.setUsageCount(blobId, count);
       }
@@ -275,6 +298,7 @@ export function StorageSettings() {
     try {
       await blobStorage.deleteBlob(blobId);
       await loadBlobData();
+      remeasureLater();
     } catch (error) {
       console.error('Failed to delete blob:', error);
       useNotificationStore.getState().error(`“${name}” was not deleted.`);
@@ -294,6 +318,7 @@ export function StorageSettings() {
       await deleteIcon(iconId);
       // An icon's image is listed under Images too, and goes with it.
       await Promise.all([loadIconData2(), loadBlobData()]);
+      remeasureLater();
     } catch (error) {
       console.error('Failed to delete icon:', error);
       useNotificationStore.getState().error(`The icon “${name}” was not deleted.`);
@@ -339,12 +364,29 @@ export function StorageSettings() {
     return new Date(timestamp).toLocaleString();
   };
 
+  const imagesBytes = blobs.reduce((sum, b) => sum + b.size, 0);
   const customIconCount = icons.filter((i) => i.type === 'custom').length;
   const builtinIconCount = icons.filter((i) => i.type === 'builtin').length;
 
   return (
     <div className="storage-settings">
-      <h3 className="settings-section-title">Storage Management</h3>
+      <h3 className="settings-section-title">Storage</h3>
+
+      <div className="storage-overview">
+        {workspace && (
+          <WorkspaceStorage workspace={workspace}>
+            <LargestDocuments onOpen={onOpenDocument} />
+          </WorkspaceStorage>
+        )}
+        <DeviceStorageSection device={device}>
+          <OfflineCopies onRemoved={() => void loadBlobData()} />
+        </DeviceStorageSection>
+      </div>
+
+      {/* The tools for the images and icons kept here, folded away (DSK-310):
+          they were the whole page, and answered none of its questions. */}
+      <details className="storage-advanced">
+        <summary className="storage-advanced__summary">Manage files and icons on this device</summary>
 
       {/* Tabs */}
       <div className="storage-tabs">
@@ -352,7 +394,7 @@ export function StorageSettings() {
           className={`storage-tab ${activeTab === 'images' ? 'active' : ''}`}
           onClick={() => setActiveTab('images')}
         >
-          Images ({blobs.length})
+          Files ({blobs.length})
         </button>
         <button
           className={`storage-tab ${activeTab === 'icons' ? 'active' : ''}`}
@@ -365,39 +407,20 @@ export function StorageSettings() {
       {/* Images Tab */}
       {activeTab === 'images' && (
         <>
-          {/* Storage stats */}
-          {stats && (
-            <div className="storage-stats">
-              <div className="storage-stat-item">
-                <span className="storage-stat-label">Used:</span>
-                <span className="storage-stat-value">{formatFileSize(stats.used)}</span>
-              </div>
-              <div className="storage-stat-item">
-                <span className="storage-stat-label">Available:</span>
-                <span className="storage-stat-value">{formatFileSize(stats.available)}</span>
-              </div>
-              <div className="storage-stat-item">
-                <span className="storage-stat-label">Usage:</span>
-                <span className="storage-stat-value">{stats.percentUsed.toFixed(1)}%</span>
-              </div>
-              {orphanedBlobs.length > 0 && (
-                <div className="storage-stat-item storage-stat-warning">
-                  <span className="storage-stat-label">Orphaned:</span>
-                  <span className="storage-stat-value">{orphanedBlobs.length}</span>
-                </div>
-              )}
+          {/* What the images take, not a second "used" figure: the overview
+              above has the device's total (DSK-310). */}
+          <div className="storage-stats">
+            <div className="storage-stat-item">
+              <span className="storage-stat-label">Files:</span>
+              <span className="storage-stat-value">{formatStorageSize(imagesBytes)}</span>
             </div>
-          )}
-
-          {/* Progress bar */}
-          {stats && (
-            <div className="storage-progress">
-              <div
-                className="storage-progress-bar"
-                style={{ width: `${Math.min(100, stats.percentUsed)}%` }}
-              />
-            </div>
-          )}
+            {orphanedBlobs.length > 0 && (
+              <div className="storage-stat-item storage-stat-warning">
+                <span className="storage-stat-label">Orphaned:</span>
+                <span className="storage-stat-value">{orphanedBlobs.length}</span>
+              </div>
+            )}
+          </div>
 
           {/* Actions */}
           <div className="storage-actions">
@@ -428,7 +451,7 @@ export function StorageSettings() {
             {isLoading ? (
               <div className="storage-empty">Loading...</div>
             ) : blobs.length === 0 ? (
-              <div className="storage-empty">No images stored</div>
+              <div className="storage-empty">No files stored</div>
             ) : (
               <div className="storage-card-list">
                 {blobs.map((blob) => {
@@ -586,7 +609,7 @@ export function StorageSettings() {
           </div>
         </>
       )}
-
+      </details>
     </div>
   );
 }

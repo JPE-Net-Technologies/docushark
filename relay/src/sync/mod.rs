@@ -157,6 +157,7 @@ pub struct RevisionCheck<'a> {
     pub empty_fallback: &'a str,
 }
 
+pub use flatten::says_the_same;
 pub use hydration::{shape_ids_in_json, total_shape_count};
 pub use protocol::{SyncError, SyncOutcome};
 
@@ -297,6 +298,16 @@ pub fn sidecar_behind_body(bytes: &[u8], body: &Value) -> bool {
     body.get("serverVersion")
         .and_then(Value::as_u64)
         .is_some_and(|version| bin_version < version)
+}
+
+/// Whether two sidecars hold the same document, whatever version each is
+/// tagged with (DSK-313). They're compared by what makes up a CRDT's state,
+/// the changes it has seen and the deletions among them, because their bytes
+/// hardly ever match: a map value, which every shape is, is written in its
+/// hash map's order, and that's a new one each time the document is loaded. A
+/// sidecar that doesn't read back matches only its own bytes.
+pub fn same_document(a: &[u8], b: &[u8]) -> bool {
+    a == b || matches!((binary::state_of(a), binary::state_of(b)), (Some(a), Some(b)) if a == b)
 }
 
 /// Non-empty `prose:*` page count of a document body, hydrated as the relay
@@ -1059,13 +1070,19 @@ impl DocHandle {
             if self.prose_page_order_json() != target {
                 let _ = self.set_prose_page_order(&target);
             }
-            // Content: trim-diff each substantive page onto the lineage;
-            // present-but-empty clears; roots for deleted pages clear.
+            // Content: trim-diff each page onto the lineage; an empty page
+            // clears; roots for deleted pages clear.
             for (id, page) in &json_pages {
                 let content = page.get("content").and_then(Value::as_str).unwrap_or("");
+                // What the live page flattens to, so nobody wrote it (DSK-317).
+                // Read back from that HTML, a page can come out different: without
+                // spaces at the end of a line, or a newer editor's block.
+                if self.prose_html(id).as_deref() == Some(content) {
+                    continue;
+                }
                 let (blocks, _fixes) =
                     prose_validate::sanitize_blocks(prose_parse::html_to_blocks(content));
-                if blocks.iter().any(hydration::block_has_substance) {
+                if !hydration::is_empty_page(&blocks) {
                     if let Err(e) = self.replace_prose(id, content) {
                         log::warn!("stale-JSON prose overlay failed for page {id}: {e}");
                     }
@@ -1361,10 +1378,31 @@ impl DocHandle {
     /// (adopt `metadata.title` only when `updatedAt >= modifiedAt`) keeps the new
     /// title rather than reverting it.
     pub fn set_metadata_title(&self, title: &str, updated_at: u64) -> Vec<u8> {
+        self.set_details(Some(title), None, updated_at)
+    }
+
+    /// When the live title or tags were last set, which the flatten compares
+    /// with the stored `modifiedAt`.
+    pub fn details_updated_at(&self) -> u64 {
+        let metadata = self.doc.get_or_insert_map("metadata");
+        match metadata.get(&self.doc.transact(), "updatedAt") {
+            Some(yrs::Out::Any(Any::Number(at))) if at >= 0.0 => at as u64,
+            _ => 0,
+        }
+    }
+
+    /// [`Self::set_metadata_title`] for the title, the tags or both (DSK-316).
+    pub fn set_details(&self, title: Option<&str>, tags: Option<&[String]>, updated_at: u64) -> Vec<u8> {
         let metadata = self.doc.get_or_insert_map("metadata");
         let mut txn = self.doc.transact_mut();
         let before = txn.before_state().clone();
-        metadata.insert(&mut txn, "title", Any::String(title.into()));
+        if let Some(title) = title {
+            metadata.insert(&mut txn, "title", Any::String(title.into()));
+        }
+        if let Some(tags) = tags {
+            let tags: Vec<Any> = tags.iter().map(|tag| Any::String(tag.as_str().into())).collect();
+            metadata.insert(&mut txn, "tags", Any::Array(tags.into()));
+        }
         metadata.insert(&mut txn, "updatedAt", Any::Number(updated_at as f64));
         let update = txn.encode_state_as_update_v1(&before);
         drop(txn);

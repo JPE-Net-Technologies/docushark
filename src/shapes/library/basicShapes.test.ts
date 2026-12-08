@@ -1,6 +1,6 @@
 /**
- * Basic shapes (DSK-237): a polygon, a star, block arrows, a callout, a
- * cylinder, a cloud and a sticky note. Each fills its box, takes a label and
+ * Basic shapes (DSK-237): a polygon, a trapezoid, a star, block arrows, a
+ * callout, a cylinder, a queue, a cloud and a sticky note. Each fills its box, takes a label and
  * connectors, shows in the picker's Basic category, and draws its settings.
  */
 import { describe, expect, it } from 'vitest';
@@ -17,11 +17,15 @@ import {
   polygonPoints,
   starPoints,
   STICKY_NOTE_FILL,
+  trapezoidInset,
+  trapezoidPoints,
   type ArrowDirection,
   type Point,
 } from './basicShapes';
 import { withPathRecording, type PathCommand, type RecordedPath } from '../path/RecordedPath';
+import { calculateOrthogonalPath } from '../../engine/OrthogonalRouter';
 import { buildBuiltinEntries } from '../../ui/shapePicker/entries';
+import { terminatorShape } from './flowchartShapes';
 import { exportToSvg } from '../../utils/exportUtils';
 import { shapeRegistry } from '../ShapeRegistry';
 import { createLibraryShapeHandler } from './LibraryShapeHandler';
@@ -54,8 +58,10 @@ const extent = (points: Point[]) => ({
 });
 
 describe('the basic shapes', () => {
-  it('are seven, in the Basic category, each with a label, connection points and a default size', () => {
-    expect(basicShapes.map((d) => d.type)).toEqual(['polygon', 'star', 'block-arrow', 'callout', 'cylinder', 'cloud', 'sticky-note']);
+  it('are nine, in the Basic category, each with a label, connection points and a default size', () => {
+    expect(basicShapes.map((d) => d.type)).toEqual([
+      'polygon', 'trapezoid', 'star', 'block-arrow', 'callout', 'cylinder', 'queue', 'cloud', 'sticky-note',
+    ]);
     for (const d of basicShapes) {
       expect(d.metadata.category).toBe('basic');
       expect(d.metadata.supportsLabel).toBe(true);
@@ -88,6 +94,8 @@ describe('the basic shapes', () => {
     expect(find('db')).toEqual(['cylinder']);
     expect(find('network')).toEqual(['cloud']);
     expect(find('postit')).toEqual(['sticky-note']);
+    expect(find('topic')).toEqual(['queue']);
+    expect(find('manual')).toEqual(['trapezoid']);
   });
 });
 
@@ -239,6 +247,81 @@ describe('a cylinder', () => {
     expect(rim[0]).toEqual(['moveTo', -50, -42]);
     render(ctx as unknown as CanvasRenderingContext2D, make('cylinder', { stroke: null }), null as unknown as Path2D);
     expect(strokes).toHaveLength(1);
+  });
+});
+
+describe('a queue', () => {
+  const queue = definition('queue');
+
+  it('is a cylinder on its side, its label left of the open end', () => {
+    expect(cylinderCap(70, 150)).toBe(17.5);
+    expect(queue.labelBox!(150, 70, make('queue'))).toEqual({ minX: -75 + 17.5, minY: -35, maxX: 75 - 35, maxY: 35 });
+    const box = extent(pointsOf(() => queue.pathBuilder(150, 70, make('queue'))));
+    expect(box).toEqual({ minX: -75, maxX: 75, minY: -35, maxY: 35 });
+  });
+
+  it("strokes the open end's near rim over the outline, and nothing without an outline", () => {
+    const strokes: RecordedPath[] = [];
+    const ctx = { stroke: (p: RecordedPath) => strokes.push(p), set strokeStyle(_v: string) {}, set lineWidth(_v: number) {} };
+    const render = (extra: Partial<LibraryShape> = {}) =>
+      withPathRecording(() => queue.customRender!(ctx as unknown as CanvasRenderingContext2D, make('queue', extra), null as unknown as Path2D));
+    render();
+    // From the top of the open end to its bottom, through the point furthest left.
+    const ends = strokes[0]!.commands!.map((cmd) => (cmd.slice(1) as number[]).slice(-2));
+    expect(ends).toEqual([[57.5, -35], [40, 0], [57.5, 35]]);
+    render({ stroke: null });
+    expect(strokes).toHaveLength(1);
+  });
+});
+
+describe('a trapezoid', () => {
+  it('fills its box, its long side at the bottom or, when set so, the top', () => {
+    expect(trapezoidInset(100, 60)).toBe(20);
+    expect(trapezoidPoints('bottom', 100, 60).map((p) => p.x)).toEqual([-30, 30, 50, -50]);
+    expect(trapezoidPoints('top', 100, 60).map((p) => p.x)).toEqual([-50, 50, 30, -30]);
+    const drawn = (wide?: string) =>
+      pointsOf(() => definition('trapezoid').pathBuilder(100, 60, make('trapezoid', wide ? { customProperties: { wide } } : {}))).map((p) => p.x);
+    expect(drawn()).toEqual([-30, 30, 50, -50]);
+    expect(drawn('top')).toEqual([-50, 50, 30, -30]);
+    expect(trapezoidInset(400, 40)).toBe(20); // a long flat one keeps its slant
+  });
+
+  it('joins connectors to the middle of its slanted sides', () => {
+    const at = (position: string) => {
+      const anchor = definition('trapezoid').anchors.find((a) => a.position === position)!;
+      return [anchor.x(100, 60), anchor.y(100, 60)];
+    };
+    expect([at('left'), at('right'), at('top')]).toEqual([[-40, 0], [40, 0], [0, -30]]);
+  });
+
+  it.each([[140, 70], [200, 100], [600, 400]])('lets a connector out of its side and round it, at %i by %i', (width, height) => {
+    const shapes = {
+      from: make('trapezoid', { id: 'from', width, height }),
+      to: make('trapezoid', { id: 'to', width: 100, height: 60, y: height / 2 + 150 }),
+    };
+    const start = new Vec2(-(width - trapezoidInset(width, height)) / 2, 0);
+    const end = new Vec2(0, shapes.to.y - 30);
+    const path = [start, ...calculateOrthogonalPath(start, end, 'left', 'top', shapes, new Set(['from', 'to']), 'from', 'to'), end];
+    // Nowhere between the two short ends of the slants, inside the shape.
+    const through = path.slice(1).some((to, i) => {
+      const from = path[i]!;
+      const within = (a: number, b: number, half: number) => Math.min(a, b) < half && Math.max(a, b) > -half;
+      return within(from.x, to.x, width / 2 - trapezoidInset(width, height)) && within(from.y, to.y, height / 2);
+    });
+    expect(through).toBe(false);
+  });
+});
+
+describe('a terminator', () => {
+  it.each([[120, 50], [60, 200]])('stays inside its box, wide or tall: %i by %i', (width, height) => {
+    const path = withPathRecording(() => terminatorShape.pathBuilder(width, height, make('trapezoid'))) as RecordedPath;
+    const arcs = path.commands!.filter((command) => command[0] === 'arc');
+    expect(arcs).toHaveLength(4);
+    for (const [, x, y, radius] of arcs) {
+      expect(radius).toBe(Math.min(width, height) / 2);
+      expect(Math.abs(x) + radius).toBeLessThanOrEqual(width / 2);
+      expect(Math.abs(y) + radius).toBeLessThanOrEqual(height / 2);
+    }
   });
 });
 

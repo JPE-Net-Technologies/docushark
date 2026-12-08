@@ -16,6 +16,7 @@
 mod blob_backend;
 pub mod blobs;
 pub(crate) mod chunk;
+mod cold_start;
 pub mod documents;
 pub mod permissions;
 pub mod protocol;
@@ -43,7 +44,7 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 use tower_http::cors::{Any, CorsLayer};
 
 use blobs::{BlobStore, SaveBlobError};
-use documents::{CaptureOutcome, DocumentMetadata, DocumentStore, MirrorOp};
+use documents::{CaptureOutcome, DocumentMetadata, DocumentStore, MirrorOp, Restorer, StorageUnreadable};
 use governor::{
     clock::MonotonicClock, middleware::NoOpMiddleware, state::keyed::DefaultKeyedStateStore,
     Quota, RateLimiter,
@@ -163,12 +164,6 @@ async fn run_blob_delete_worker(
             log::warn!("R2 blob delete failed for {}/{}: {}", ws.as_str(), hash, e);
         }
     }
-}
-
-/// Default MIME for a blob whose stored content-type can't be read during the
-/// JP-232 reconstruct fallback. Display-only; never affects GC or quota.
-fn default_blob_mime() -> String {
-    "application/octet-stream".to_string()
 }
 
 /// Background worker that mirrors per-workspace **blob ledgers** to R2 (JP-232).
@@ -678,14 +673,9 @@ pub struct ServerState {
     /// the window a point names.
     #[cfg(test)]
     window_hook: std::sync::Mutex<Option<WindowHook>>,
-    /// JP-232 cold-recovery once-gate. `blob_recovery_done` records the
-    /// workspaces whose blob bookkeeping has been restored/rebuilt this process;
-    /// `blob_recovery_locks` holds a per-workspace async mutex so concurrent
-    /// first-touches serialize *per workspace* (and a save can't race a half-done
-    /// recovery) while different workspaces recover in parallel. Both guard
-    /// short critical sections only — never held across an `.await`.
-    blob_recovery_done: std::sync::Mutex<HashSet<WorkspaceId>>,
-    blob_recovery_locks: std::sync::Mutex<HashMap<WorkspaceId, Arc<tokio::sync::Mutex<()>>>>,
+    /// Brings workspaces back from object storage (DSK-314). `None` on the
+    /// filesystem backend, where the volume is all there is.
+    cold_start: Option<cold_start::ColdStart>,
     /// RB-1b (JP-299): bounds concurrent in-memory blob uploads across the proxy
     /// (`POST /api/blobs/:hash`) and URL-ingest paths. Both buffer up to
     /// `max_blob_bytes`, so the permit count (`max_concurrent_blob_uploads`)
@@ -746,6 +736,21 @@ impl Drop for RestoreSlot {
         if let Ok(mut running) = self.state.restores_in_flight.lock() {
             running.remove(&self.key);
         }
+    }
+}
+
+impl Restorer for ServerState {
+    fn restore<'a>(
+        &'a self,
+        ws: &'a WorkspaceId,
+        doc_id: Option<&'a DocId>,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), StorageUnreadable>> {
+        Box::pin(async move {
+            match doc_id {
+                Some(doc_id) => self.ensure_doc_local(ws, doc_id).await.map(|_| ()),
+                None => self.ensure_workspace_restored(ws).await,
+            }
+        })
     }
 }
 
@@ -854,6 +859,9 @@ impl ServerState {
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .expect("failed to build blob-ingest HTTP client");
+        let cold_start = s3
+            .as_ref()
+            .map(|s3| cold_start::ColdStart::new(doc_store.clone(), blob_store.clone(), s3.clone()));
         Self {
             broadcast_tx,
             client_count: AtomicU16::new(0),
@@ -893,8 +901,7 @@ impl ServerState {
             panic_tenant_trigger,
             #[cfg(test)]
             window_hook: std::sync::Mutex::new(None),
-            blob_recovery_done: std::sync::Mutex::new(HashSet::new()),
-            blob_recovery_locks: std::sync::Mutex::new(HashMap::new()),
+            cold_start,
             blob_upload_gate: Arc::new(tokio::sync::Semaphore::new(blob_upload_permits)),
             ingest_http_client,
         }
@@ -956,19 +963,25 @@ impl ServerState {
 
     /// JP-200: ensure a document's body is present locally, restoring it from R2
     /// **by id** on a miss (recycled machine / cold volume). Returns whether the
-    /// doc is now available locally. Fast-returns when already indexed; a no-op
-    /// returning `false` on the filesystem backend (caller falls through to its
-    /// normal not-found handling).
-    pub(crate) async fn ensure_doc_local(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
-        // JP-232: recover this workspace's blob bookkeeping before any restore.
-        // No-op (O(1)) on a healthy/already-recovered pod. Also restores the
-        // JP-375 tombstone registry on a cold machine, so the gate below is real.
-        self.ensure_blob_bookkeeping(ws).await;
+    /// doc is now available locally, or an error when R2 couldn't say. Fast-returns
+    /// when already indexed; a no-op returning `false` on the filesystem backend
+    /// (caller falls through to its normal not-found handling).
+    pub(crate) async fn ensure_doc_local(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+    ) -> Result<bool, StorageUnreadable> {
+        // The whole workspace first (DSK-314): a document restored by id is
+        // listed here, and a list with one document in it would be taken for
+        // the workspace's own. Also restores the JP-375 tombstones, so the gate
+        // below is real.
+        self.ensure_workspace_restored(ws).await?;
         // JP-375: never resurrect a tombstoned id from R2 by-id restore. A
         // deleted doc's bytes are already gone from R2 (delete mirrors a Delete),
-        // but this is the explicit fence for the race where they linger.
-        if self.doc_store.is_deleted(ws, doc_id) {
-            return false;
+        // but this is the explicit fence for the race where they linger. And an
+        // id off the wire may never have been valid (DSK-266).
+        if doc_id.validate().is_err() || self.doc_store.is_deleted(ws, doc_id) {
+            return Ok(false);
         }
         // JP-279: gate on **body presence**, not index/metadata presence. After a
         // JP-200 index restore (index eager, bodies lazy-by-id) or a JP-231
@@ -976,13 +989,13 @@ impl ServerState {
         // — using `get_metadata().is_some()` here short-circuited the restore and
         // ENOENT'd the subsequent read.
         if self.doc_store.has_local_body(ws, doc_id) {
-            return true;
+            return Ok(true);
         }
         let s3 = match &self.s3 {
             Some(s3) => s3,
-            None => return false,
+            None => return Ok(false),
         };
-        let restored = self.doc_store.restore_doc_from(s3.as_ref(), ws, doc_id).await;
+        let restored = self.doc_store.restore_doc_from(s3.as_ref(), ws, doc_id).await?;
         if restored {
             // JP-232: `install_restored_doc` bypasses the blob store, so re-seed
             // this doc's blob references from the restored body. This keeps the
@@ -1002,223 +1015,37 @@ impl ServerState {
                 }
             }
         }
-        restored
+        Ok(restored)
     }
 
-    /// JP-232 cold-recovery: ensure `ws`'s blob bookkeeping (ACLs, per-doc
-    /// refcounts, size/mime) is present in memory before the workspace is served.
-    /// Idempotent + once-per-process per workspace, gated by a per-ws async mutex
-    /// so concurrent first-touches serialize (a save can't race a half-done
-    /// recovery) while different workspaces recover in parallel.
-    ///
-    /// Must be `await`ed at the top of every handler that **releases a blob ACL**
-    /// (doc save/delete) or **serves a blob** — `resolve_workspace` is sync and
-    /// the save path does not pass through `ensure_doc_local`, so this is the
-    /// explicit gate that makes blocking recovery safe.
-    ///
-    /// Recovery is **ledger-first**: restore `blob_ledger.json` from R2 directly
-    /// (fast, independent of the best-effort doc index); only when the ledger is
-    /// absent/corrupt does it fall back to walking the R2 doc corpus and rebuild
-    /// from each body's `blobReferences`. Filesystem mode and workspaces already
-    /// resident on this pod are no-ops.
-    pub(crate) async fn ensure_blob_bookkeeping(&self, ws: &WorkspaceId) {
-        // Fast path — already recovered/known this process.
-        if self.blob_recovery_done.lock().unwrap().contains(ws) {
-            return;
-        }
-        // Per-workspace gate: serialize recovery for *this* ws, parallel across ws.
-        let gate = {
-            let mut locks = self.blob_recovery_locks.lock().unwrap();
-            locks
-                .entry(ws.clone())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                .clone()
-        };
-        let _guard = gate.lock().await;
-        // Re-check under the gate — a concurrent first-touch may have finished.
-        if self.blob_recovery_done.lock().unwrap().contains(ws) {
-            return;
-        }
-
-        let s3 = match &self.s3 {
-            // Filesystem mode: bookkeeping lives only on the volume; nothing to
-            // recover from. Mark done so we never re-check.
-            None => {
-                self.blob_recovery_done.lock().unwrap().insert(ws.clone());
-                return;
-            }
-            Some(s3) => s3.clone(),
-        };
-        // Volume intact for this ws → the on-volume sidecars are authoritative;
-        // never walk R2. Either signal proves intactness: in-memory bookkeeping
-        // (sidecars loaded at boot), or any local document (the index + blob
-        // sidecars share the volume, so present docs ⇒ present sidecars; covers a
-        // blob-less workspace too, and JP-231-evicted docs keep their index row).
-        if self.blob_store.has_workspace_bookkeeping(ws)
-            || !self.doc_store.list_documents(ws).is_empty()
-        {
-            self.blob_recovery_done.lock().unwrap().insert(ws.clone());
-            return;
-        }
-
-        // JP-375: this machine's volume is cold — restore the deleted-id
-        // tombstones from R2 before any save/restore can resurrect a dead id.
-        // (When the volume is intact the tombstones were loaded at boot, so the
-        // early-return above already has them.) Best-effort; absent = none.
-        self.doc_store
-            .restore_workspace_deleted_ids_from(s3.as_ref(), ws)
-            .await;
-
-        // Ledger-first.
-        match s3.get_object_at(&s3.blob_ledger_key(ws)).await {
-            Ok(Some(bytes)) => {
-                match serde_json::from_slice::<crate::server::blobs::WorkspaceBlobLedger>(&bytes) {
-                    Ok(ledger) => {
-                        if let Err(e) = self.blob_store.install_ledger(ws, ledger) {
-                            log::warn!("JP-232 ledger install failed for {}: {}", ws.as_str(), e);
-                        }
-                    }
-                    Err(e) => {
-                        log::warn!(
-                            "JP-232 ledger for {} corrupt ({}); rebuilding from docs",
-                            ws.as_str(),
-                            e
-                        );
-                        self.reconstruct_blob_bookkeeping_from_docs(ws, &s3).await;
-                    }
-                }
-            }
-            Ok(None) => {
-                // No ledger — disaster fallback (or a workspace new to this pod
-                // that never wrote one). Rebuild from the durable doc corpus.
-                self.reconstruct_blob_bookkeeping_from_docs(ws, &s3).await;
-            }
-            Err(e) => {
-                // R2 unreachable: don't poison the done-set — leave the ws
-                // un-recovered so a later touch retries. (Readiness gating on R2
-                // is a separate follow-up.)
-                log::warn!("JP-232 ledger GET failed for {}: {} — will retry", ws.as_str(), e);
-                return;
-            }
-        }
-        self.blob_recovery_done.lock().unwrap().insert(ws.clone());
-    }
-
-    /// JP-232 disaster fallback: rebuild `ws`'s blob bookkeeping by walking its
-    /// R2 document corpus (no ledger). Restores the workspace index, then for
-    /// each doc reads the body from R2, extracts `blobReferences`, HEADs each
-    /// blob for size + content-type, and reconstructs ACLs/refs/index
-    /// release-free. Writes a fresh ledger at the end so the next cold boot
-    /// fast-paths. Best-effort per doc/blob — a single failure is logged, not
-    /// fatal.
-    async fn reconstruct_blob_bookkeeping_from_docs(&self, ws: &WorkspaceId, s3: &Arc<S3Backend>) {
-        self.doc_store.restore_workspace_index_from(s3.as_ref(), ws).await;
-        for meta in self.doc_store.list_documents(ws) {
-            let key = s3.doc_object_key(ws, &meta.id, "json");
-            let bytes = match s3.get_object_at(&key).await {
-                Ok(Some(b)) => b,
-                Ok(None) => continue,
-                Err(e) => {
-                    log::warn!("JP-232 reconstruct: R2 get {} failed: {}", key, e);
-                    continue;
-                }
-            };
-            let doc: serde_json::Value = match serde_json::from_slice(&bytes) {
-                Ok(v) => v,
-                Err(e) => {
-                    log::warn!("JP-232 reconstruct: parse {} failed: {}", key, e);
-                    continue;
-                }
-            };
-            let hashes = crate::api::blob_refs_from_doc(&doc);
-            let mut blobs: Vec<(String, u64, String)> = Vec::with_capacity(hashes.len());
-            for h in hashes {
-                let (size, mime) = match s3.head_object_typed(ws, &h).await {
-                    Ok(Some((size, ct))) => (size, ct.unwrap_or_else(default_blob_mime)),
-                    // Bytes missing/unreadable in R2: still record the ref + ACL
-                    // (size 0) so GC never treats a referenced blob as orphaned;
-                    // size self-corrects on the next upload/finalize of that hash.
-                    Ok(None) => {
-                        log::warn!(
-                            "JP-232 reconstruct: blob {}/{} absent in R2; recording ref with size 0",
-                            ws.as_str(),
-                            h
-                        );
-                        (0, default_blob_mime())
-                    }
-                    Err(e) => {
-                        log::warn!("JP-232 reconstruct: HEAD {}/{} failed: {}", ws.as_str(), h, e);
-                        (0, default_blob_mime())
-                    }
-                };
-                blobs.push((h, size, mime));
-            }
-            if let Err(e) = self.blob_store.reconstruct_doc_blobs(ws, meta.id.as_str(), blobs) {
-                log::warn!(
-                    "JP-232 reconstruct: rebuild {}/{} failed: {}",
-                    ws.as_str(),
-                    meta.id.as_str(),
-                    e
-                );
-            }
-        }
-        // Persist the freshly-rebuilt bookkeeping as a ledger so subsequent cold
-        // boots take the fast path (and a blob-less ws converges to an empty one).
-        self.blob_store.mark_ledger_dirty(ws);
-        log::info!("JP-232 rebuilt blob bookkeeping for {} from doc corpus", ws.as_str());
-    }
-
-    /// JP-200: ensure a workspace's document index is locally populated,
-    /// restoring it from R2 on a cold machine. Never clobbers a populated
-    /// in-memory index (only restores when the workspace has nothing in memory),
-    /// so it's safe to call before a listing.
-    pub(crate) async fn ensure_workspace_index_local(&self, ws: &WorkspaceId) {
-        // JP-232: recover blob bookkeeping before serving a cold workspace listing.
-        self.ensure_blob_bookkeeping(ws).await;
-        // Published-artifact bytes are part of the storage meter, so restore
-        // the published registry wherever the index is restored — otherwise a
-        // cold machine under-counts usage until a publish endpoint is touched.
-        self.ensure_workspace_published_local(ws).await;
-        if !self.doc_store.list_documents(ws).is_empty() {
-            return;
-        }
-        if let Some(s3) = &self.s3 {
-            self.doc_store
-                .restore_workspace_index_from(s3.as_ref(), ws)
-                .await;
+    /// Bring `ws` back from R2 if this machine doesn't have it (DSK-314).
+    /// Nothing may act on a workspace before this has succeeded; see
+    /// [`cold_start`]. An error means R2 couldn't say what the workspace holds,
+    /// and the caller must answer "try again".
+    pub(crate) async fn ensure_workspace_restored(&self, ws: &WorkspaceId) -> Result<(), StorageUnreadable> {
+        match &self.cold_start {
+            Some(cold_start) => cold_start.ensure(ws).await,
+            None => Ok(()),
         }
     }
 
-    /// Best-effort restore of a workspace's collection definitions from R2 before
-    /// serving the collections registry on a cold machine. Keyed on registry
-    /// **presence**, not emptiness (JP-424): a workspace that legitimately
-    /// emptied its registry must not have it resurrected from a stale mirror,
-    /// and a probe (hit or R2 miss) is memoized so repeat reads don't re-fetch.
-    pub(crate) async fn ensure_workspace_collections_local(&self, ws: &WorkspaceId) {
-        if self.doc_store.has_workspace_collections_loaded(ws) {
-            return;
+    /// Restore a workspace's collection definitions from R2 if this machine
+    /// has none, before they're read or replaced. A restored workspace has
+    /// them; this is for a volume that came back without, which an earlier
+    /// version could leave.
+    pub(crate) async fn ensure_workspace_collections_local(&self, ws: &WorkspaceId) -> Result<(), StorageUnreadable> {
+        match &self.s3 {
+            Some(s3) => self.doc_store.restore_workspace_collections_from(s3.as_ref(), ws).await,
+            None => Ok(()),
         }
-        if let Some(s3) = &self.s3 {
-            self.doc_store
-                .restore_workspace_collections_from(s3.as_ref(), ws)
-                .await;
-        }
-        self.doc_store.memoize_collections_probe(ws);
     }
 
-    /// Cold-start restore for a workspace's style-profile registry, keyed off
-    /// presence exactly like the collections gate so an emptied registry isn't
-    /// re-fetched (and resurrected) from a stale mirror.
-    pub(crate) async fn ensure_workspace_style_profiles_local(&self, ws: &WorkspaceId) {
-        if self.doc_store.has_workspace_style_profiles_loaded(ws) {
-            return;
+    /// The same for a workspace's style profiles.
+    pub(crate) async fn ensure_workspace_style_profiles_local(&self, ws: &WorkspaceId) -> Result<(), StorageUnreadable> {
+        match &self.s3 {
+            Some(s3) => self.doc_store.restore_workspace_style_profiles_from(s3.as_ref(), ws).await,
+            None => Ok(()),
         }
-        if let Some(s3) = &self.s3 {
-            self.doc_store
-                .restore_workspace_style_profiles_from(s3.as_ref(), ws)
-                .await;
-        }
-        self.doc_store.memoize_style_profiles_probe(ws);
     }
 
     /// Try to register a new authenticated WS connection for the
@@ -1296,21 +1123,12 @@ impl ServerState {
         (v != 0).then_some(v)
     }
 
-    /// Best-effort restore of a workspace's published-projection registry from
-    /// R2 before serving publish state on a cold machine. Presence-keyed and
-    /// probe-memoized exactly like `ensure_workspace_collections_local` — a
-    /// workspace that unpublished everything must not have entries resurrected
-    /// from a stale mirror.
-    pub(crate) async fn ensure_workspace_published_local(&self, ws: &WorkspaceId) {
-        if self.doc_store.has_workspace_published_loaded(ws) {
-            return;
+    /// The same for a workspace's published-projection registry.
+    pub(crate) async fn ensure_workspace_published_local(&self, ws: &WorkspaceId) -> Result<(), StorageUnreadable> {
+        match &self.s3 {
+            Some(s3) => self.doc_store.restore_workspace_published_from(s3.as_ref(), ws).await,
+            None => Ok(()),
         }
-        if let Some(s3) = &self.s3 {
-            self.doc_store
-                .restore_workspace_published_from(s3.as_ref(), ws)
-                .await;
-        }
-        self.doc_store.memoize_published_probe(ws);
     }
 
     /// The shares of the single storage meter for a workspace (JP-443): blob
@@ -1824,6 +1642,78 @@ impl ServerState {
         self.broadcast_to_doc(ws, doc_id, framed, None);
     }
 
+    /// Give a document another name, other tags or both, and leave the rest of
+    /// it alone (DSK-316).
+    ///
+    /// A closed document is opened for it, so that someone who opens it
+    /// meanwhile gets that same live document, not one read before the change.
+    /// It's saved first: the stored name and tags are then the newest ones.
+    pub(crate) async fn change_details(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        name: Option<&str>,
+        tags: Option<&[String]>,
+    ) -> Result<(), String> {
+        self.wait_for_restore(ws, doc_id).await;
+        let (handle, was_open, _) = self.flush_for_version(ws, doc_id).ok_or("Document not found")?;
+        let changed = self.write_details(ws, doc_id, &handle, name, tags);
+        if !was_open {
+            self.evict_captured_if_unused(ws, doc_id).await;
+        }
+        changed
+    }
+
+    /// The change itself, in the stored body and then in the live document,
+    /// which open editors get as an edit.
+    fn write_details(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        handle: &DocHandle,
+        name: Option<&str>,
+        tags: Option<&[String]>,
+    ) -> Result<(), String> {
+        // A snapshot doesn't change the version checked below. One that landed
+        // between reading the body and saving it would be written over, and
+        // the last one, as everyone leaves, isn't made again.
+        let _no_snapshot = handle.snapshot_guard();
+        for _ in 0..8 {
+            // Read before the body, so that a save between the two is noticed.
+            let version = self.stored_version(ws, doc_id);
+            let mut doc = self.doc_store.get_document(ws, doc_id)?;
+            self.at_window("after-details-read", handle);
+            if let Some(name) = name {
+                doc["name"] = serde_json::json!(name);
+            }
+            // An empty list when they're cleared: without one, older sync data
+            // keeps the tags it has and puts them back.
+            if let Some(tags) = tags {
+                doc["tags"] = serde_json::json!(tags);
+            }
+            let stored_at = doc["modifiedAt"].as_u64().unwrap_or(0);
+            let modified_at = documents::now_ms();
+            doc["modifiedAt"] = serde_json::json!(modified_at);
+            let stored_name = doc["name"].as_str().map(str::to_string);
+            let stored_tags: Vec<String> = doc["tags"].as_array().into_iter().flatten().filter_map(|tag| tag.as_str().map(str::to_string)).collect();
+            match self.doc_store.save_document_with_expected_version(ws, doc, version, None)? {
+                documents::SaveOutcome::Updated { .. } => {
+                    // Both go to a live document whose own are older than the
+                    // stored ones: with a new time, they'd pass for newer.
+                    let (name, tags) = match handle.details_updated_at() < stored_at {
+                        true => (stored_name.as_deref(), Some(&stored_tags[..])),
+                        false => (name, tags),
+                    };
+                    self.broadcast_doc_update(ws, doc_id, handle.set_details(name, tags, modified_at));
+                    return Ok(());
+                }
+                documents::SaveOutcome::VersionConflict { .. } => continue,
+                refused => return Err(format!("'{}' wasn't changed: {refused:?}", doc_id.as_str())),
+            }
+        }
+        Err(format!("'{}' kept changing", doc_id.as_str()))
+    }
+
     /// Drop the handle an in-place restore (DSK-43) hydrated for a document
     /// nobody had open, as the last participant leaving does, but without the
     /// session-end version: the restore took its own version, and a second
@@ -1965,11 +1855,12 @@ impl ServerState {
         }
     }
 
-    /// Capture a recovery point from the persisted sidecar unless it's
-    /// byte-identical to the newest existing point (JP-185 session-end /
-    /// JP-428 capture-on-demand). Gated on binary persistence — without a
-    /// sidecar there is nothing current to copy. Returns whether a point was
-    /// written; `trigger` labels the log line.
+    /// Capture a recovery point from the persisted sidecar unless the newest
+    /// existing point holds the same document (JP-185 periodic and
+    /// session-end, and what a restore replaces). Gated on binary persistence —
+    /// without a sidecar there is nothing current to copy. Returns whether a
+    /// point now holds it as an ordinary version; `trigger` labels the log
+    /// line.
     pub(crate) fn capture_version_point(
         &self,
         ws: &WorkspaceId,
@@ -2154,6 +2045,13 @@ impl ServerState {
             return;
         }
 
+        // What is stored now: what the guard measures from, and what the writes
+        // below are compared with. The index's version first: a save landing
+        // between the two reads then looks out of step, and is written again.
+        let listed_version = self.stored_version(ws, doc_id);
+        let prior_json = self.doc_store.get_document(ws, doc_id).ok();
+        let prior_sidecar = self.doc_store.load_ydoc_binary(ws, doc_id);
+
         // Poison guard (JP-180 shapes / JP-189 prose): if this snapshot would
         // zero a resident doc's content, copy the prior-good sidecar into the
         // recovery store *before* the binary write below overwrites it. Runs
@@ -2176,7 +2074,6 @@ impl ServerState {
             // document) was never live here, so wiping it is reported.
             let now = std::time::Instant::now();
             handle.note_live_shapes(now);
-            let prior_json = self.doc_store.get_document(ws, doc_id).ok();
             if let Some(prior_json) = prior_json.as_ref() {
                 let prior = total_shape_count(prior_json);
                 let prior_ids = shape_ids_in_json(prior_json);
@@ -2200,15 +2097,14 @@ impl ServerState {
             // restore's own snapshot, it's what the restore put in place
             // (DSK-311).
             let prior_prose = match prose_baseline {
-                ProseBaseline::Sidecar => self
-                    .doc_store
-                    .load_ydoc_binary(ws, doc_id)
+                ProseBaseline::Sidecar => prior_sidecar
+                    .as_deref()
                     .filter(|bytes| {
                         !prior_json
                             .as_ref()
                             .is_some_and(|body| crate::sync::sidecar_behind_body(bytes, body))
                     })
-                    .and_then(|b| prose_count_in_binary(&b))
+                    .and_then(prose_count_in_binary)
                     .or_else(|| {
                         // Without binary persistence no document has a
                         // sidecar, and prose was never checked: left so.
@@ -2275,6 +2171,7 @@ impl ServerState {
         // later out-of-band JSON write can be detected on hydrate. Best-effort:
         // a write failure is logged; `dirty` is re-marked at the JSON step's
         // retry, and the next sweep rewrites both.
+        let mut sidecar = None;
         if self.binary_persistence {
             let version = self
                 .doc_store
@@ -2305,16 +2202,13 @@ impl ServerState {
                     .doc_store
                     .newest_regular_recovery_point(ws, doc_id)
                     .map(|p| p.created_at);
+                // Only when it changed (DSK-313): a client connecting marks
+                // the document dirty with nothing to add.
                 if version_point_due(newest, now_ms, self.version_interval_secs) {
-                    self.doc_store.push_recovery_point(ws, doc_id);
-                    self.version_points.fetch_add(1, Ordering::Relaxed);
-                    log::info!(
-                        "periodic recovery point captured for {}/{}",
-                        ws.as_str(),
-                        doc_id.as_str()
-                    );
+                    self.capture_version_point(ws, doc_id, "periodic");
                 }
             }
+            sidecar = Some(bytes);
             // The stored body's write follows: an edit landing now is in
             // neither the sidecar just written nor, maybe, the body.
             self.at_window("after-sidecar-write", handle);
@@ -2366,6 +2260,26 @@ impl ServerState {
                 doc_id.as_str(),
                 e
             );
+        }
+        // Nothing changed but the times a flatten stamps: someone read the
+        // document (DSK-313). Writing those would list it as edited just now,
+        // call its published copy out of date, and have every offline copy
+        // downloaded again. Three cases write the body all the same:
+        // - its version isn't the index's, after a save cut short between the
+        //   two: writing it brings them back in step;
+        // - its sidecar did change (a document's first, say): eviction waits
+        //   for a body's upload, which follows its sidecar's (JP-231);
+        // - its last upload isn't confirmed, and only a write tries again.
+        // In the last two the document's time stays as it was.
+        let in_step = |stored: &serde_json::Value| stored.get("serverVersion").and_then(|v| v.as_u64()) == listed_version;
+        if let Some(stored) = prior_json.filter(|stored| in_step(stored) && crate::sync::says_the_same(stored, &json)) {
+            let same_sidecar = sidecar.is_none_or(|now| {
+                prior_sidecar.is_some_and(|before| crate::sync::same_document(&before, &now))
+            });
+            if same_sidecar && !self.doc_store.upload_unconfirmed(ws, doc_id) {
+                return;
+            }
+            json["modifiedAt"] = stored["modifiedAt"].clone();
         }
         match self.doc_store.persist_snapshot(ws, json) {
             Ok(written_size) => {
@@ -2645,11 +2559,18 @@ impl ServerState {
         ws: &WorkspaceId,
         doc_id: &DocId,
     ) -> Result<Option<crate::server::publish::PublishedEntry>, String> {
-        self.ensure_workspace_published_local(ws).await;
-        // DSK-296: a cold workspace's ledger first, so restoring it later
-        // can't bring back the hold of the copy this ends.
-        self.ensure_blob_bookkeeping(ws).await;
-        let removed = self.doc_store.remove_published(ws, doc_id);
+        // DSK-296: a cold workspace first, so restoring its ledger later can't
+        // bring back the hold of the copy this ends.
+        let mut registry = self.ensure_workspace_restored(ws).await;
+        if registry.is_ok() {
+            registry = self.ensure_workspace_published_local(ws).await;
+        }
+        let removed = match registry {
+            Ok(()) => self.doc_store.remove_published(ws, doc_id),
+            // Whether there's a copy isn't known, so it's ended as if there
+            // were (DSK-314). The REST handlers refuse before it comes to this.
+            Err(_) => Err("the published registry can't be read right now".to_string()),
+        };
         // Registry-write failure can land AFTER the in-memory removal, so on
         // `Err` the object-store state is unknown — and every teardown caller
         // means this publication is ending, so deleting the (idempotent)
@@ -3197,6 +3118,12 @@ impl WebSocketServer {
             #[cfg(debug_assertions)]
             panic_tenant_trigger,
         ).with_client_deadlines(client_deadlines).with_shutdown_timing(shutdown_timing));
+
+        // DSK-314: MCP restores workspaces through the document store it shares.
+        if server_state.s3.is_some() {
+            let restorer: Arc<dyn Restorer> = server_state.clone();
+            server_state.doc_store.set_restorer(Arc::downgrade(&restorer));
+        }
 
         // JP-120: seed the blob refcount from the documents already on disk,
         // then sweep orphaned blobs. Done once at startup before serving.
@@ -3841,7 +3768,11 @@ pub(crate) fn auth_error_to_http(e: &AuthError) -> (StatusCode, String) {
 /// apply the configured `[tenancy]` mode. Returns either the workspace
 /// to scope the blob op to, or a pre-built 403 response with an opaque
 /// "forbidden" body — same opacity contract as `api.rs::resolve_workspace`.
-fn resolve_blob_workspace(
+///
+/// The workspace is restored first if this machine doesn't have it (DSK-314):
+/// a file recorded in empty bookkeeping would pass for all of it, here and in
+/// storage. A 503 while storage can't be read.
+async fn resolve_blob_workspace(
     state: &Arc<ServerState>,
     claims: &OidcClaims,
     requested: Option<&str>,
@@ -3856,6 +3787,7 @@ fn resolve_blob_workspace(
     if state.check_tenancy(&ws).is_err() {
         return Err((StatusCode::FORBIDDEN, "forbidden".to_string()).into_response());
     }
+    state.ensure_workspace_restored(&ws).await.map_err(crate::api::storage_unreadable)?;
     Ok((ws, limits))
 }
 
@@ -3871,7 +3803,7 @@ async fn blob_upload_handler(
         Ok(c) => c,
         Err((status, msg)) => return (status, msg).into_response(),
     };
-    let (ws, claim_limits) = match resolve_blob_workspace(&state, &claims, None) {
+    let (ws, claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
         Ok(w) => w,
         Err(resp) => return resp,
     };
@@ -4013,7 +3945,7 @@ async fn blob_download_handler(
         Ok(c) => c,
         Err((status, msg)) => return (status, msg).into_response(),
     };
-    let (ws, _claim_limits) = match resolve_blob_workspace(&state, &claims, None) {
+    let (ws, _claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
         Ok(w) => w,
         Err(resp) => return resp,
     };
@@ -4086,7 +4018,7 @@ async fn blob_exists_handler(
         Ok(c) => c,
         Err((status, msg)) => return (status, msg).into_response(),
     };
-    let (ws, _claim_limits) = match resolve_blob_workspace(&state, &claims, None) {
+    let (ws, _claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
         Ok(w) => w,
         Err(resp) => return resp,
     };
@@ -4490,8 +4422,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
                                 continue;
                             }
                             if !handle_message(client_id, msg_type, &data, &state).await {
-                                // A handler panicked. Drop just this connection;
-                                // the cleanup block below removes the client and
+                                // A handler panicked, or a join couldn't be
+                                // answered. Drop just this connection; the
+                                // cleanup block below removes the client and
                                 // aborts its tasks. Other tenants are unaffected.
                                 break;
                             }
@@ -4603,7 +4536,8 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
 /// future-combinator so a panic in tenant A's request path drops only
 /// that connection — the pod stays up. Returns `false` if a panic was
 /// caught (caller should break the receive loop and clean up the
-/// connection); `true` for normal completion or warn-and-ignore.
+/// connection), or when a join can't be answered yet (DSK-314); `true` for
+/// normal completion or warn-and-ignore.
 async fn handle_message(
     client_id: u64,
     msg_type: u8,
@@ -4653,10 +4587,11 @@ async fn handle_message(
                 log::warn!("Unknown message type {} from client {}", msg_type, client_id);
             }
         }
+        true
     };
 
     match AssertUnwindSafe(fut).catch_unwind().await {
-        Ok(()) => true,
+        Ok(keep) => keep,
         Err(panic) => {
             let (ws_id, user_id) = {
                 let clients = state.clients.read().await;
@@ -5019,7 +4954,7 @@ async fn handle_sync(client_id: u64, data: &[u8], state: &Arc<ServerState>) {
         None => {
             // JP-200: cover the JOIN→SYNC race on a cold machine — restore from R2
             // by id before the body load so hydrate-on-demand still works.
-            state.ensure_doc_local(&workspace_id, &doc_id).await;
+            let _ = state.ensure_doc_local(&workspace_id, &doc_id).await;
             match state.doc_store().get_document(&workspace_id, &doc_id) {
             Ok(doc_json) => {
                 let ydoc_bin = if state.binary_persistence() {
@@ -5210,7 +5145,19 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
     // JP-200: on a local miss (recycled machine / cold volume) try to restore the
     // doc from R2 by id before the existence gate, so durability survives volume
     // loss. No-op when already local or on the filesystem backend.
-    state.ensure_doc_local(&workspace_id, &request.doc_id).await;
+    let Ok(here) = state.ensure_doc_local(&workspace_id, &request.doc_id).await else {
+        // R2 couldn't say whether the doc exists (DSK-314). ERR_RATE_LIMIT has
+        // the client join again after a backoff, keeping its edits; any other
+        // refusal is final for this connection.
+        log::warn!(
+            "JOIN_DOC put off, storage can't be read client_id={} workspace_id={} doc_id={}",
+            client_id,
+            workspace_id.as_str(),
+            request.doc_id.as_str(),
+        );
+        send_rate_limit_error(client_id, state).await;
+        return;
+    };
 
     // JP-375: a tombstoned id is dead. Tell the client explicitly (ERR_DELETED)
     // so it strands its stale local copy to Trash and stops, rather than letting
@@ -5234,19 +5181,12 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
         return;
     }
 
-    // JP-397: on a cold/recycled pod the in-memory index can be empty even
-    // though the doc exists in R2. The per-doc `ensure_doc_local` above restores
-    // a doc by id; this additionally restores the workspace `index.json` (the
-    // authoritative doc set) — the same R2-restore guard the REST list path uses
-    // — so we don't emit `ERR_UNKNOWN_DOC` for a doc that's merely not-loaded-yet.
-    // Idempotent + cheap: no-op once the index is populated or on a non-S3 backend.
-    state.ensure_workspace_index_local(&workspace_id).await;
-
-    if state
-        .doc_store()
-        .get_metadata(&workspace_id, &request.doc_id)
-        .is_none()
-    {
+    // JP-397: `ensure_doc_local` above also restored the workspace's index, so
+    // this isn't emitted for a doc that's merely not loaded yet. It is for a
+    // listed doc whose body is nowhere (DSK-314), lost with a volume before it
+    // was uploaded: the client then saves its copy over REST, which brings the
+    // doc back.
+    if !here || state.doc_store().get_metadata(&workspace_id, &request.doc_id).is_none() {
         log::warn!(
             "rejecting JOIN_DOC for unknown doc client_id={} workspace_id={} doc_id={}",
             client_id,
@@ -5615,6 +5555,31 @@ mod tests {
         ))
     }
 
+    /// `test_server_state_with`, on other storage.
+    fn test_server_state_storing(storage: StorageConfig) -> Arc<ServerState> {
+        let tenancy = TenancyConfig::default();
+        let write_limiter = Arc::new(build_workspace_limiter(tenancy.limits.writes_per_sec, tenancy.limits.writes_burst));
+        Arc::new(ServerState::new(
+            tempfile::tempdir().unwrap().keep(),
+            storage,
+            test_auth_state(),
+            None,
+            "default".to_string(),
+            tenancy,
+            write_limiter,
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            false,
+            true,
+            true,
+            0,
+            20,
+            false,
+            #[cfg(debug_assertions)]
+            None,
+        ))
+    }
+
     /// Build a no-op `OidcAuthState` for tests that don't exercise auth
     /// (tenancy / connection cap / panic isolation). The JwksCache and
     /// RevocationSet stay empty; `validate()` will fail on any token —
@@ -5793,6 +5758,332 @@ mod tests {
         assert_eq!(state.version_points.load(Ordering::Relaxed), before, "not counted as a new version");
     }
 
+    /// Sync as a client that has just loaded the document does, with nothing
+    /// to add: take the relay's state, then answer its SyncStep1.
+    fn sync_with_nothing_new(handle: &DocHandle) {
+        use yrs::sync::SyncMessage;
+        use yrs::updates::{decoder::Decode, encoder::Encode};
+        use yrs::{ReadTxn, Transact, Update};
+        let client = yrs::Doc::new();
+        let ask = SyncMessage::SyncStep1(client.transact().state_vector()).encode_v1();
+        let reply = handle.handle_sync_message(&ask).unwrap().reply.expect("the relay's state");
+        let SyncMessage::SyncStep2(state) = SyncMessage::decode_v1(&reply[1..]).unwrap() else {
+            panic!("expected the relay's state")
+        };
+        client.transact_mut().apply_update(Update::decode_v1(&state).unwrap()).unwrap();
+        let answer = client.transact().encode_state_as_update_v1(&handle.state_vector());
+        handle.handle_sync_message(&SyncMessage::SyncStep2(answer).encode_v1()).unwrap();
+    }
+
+    /// Open the closed document as the first participant does, from what is
+    /// stored.
+    fn open_stored(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId) -> Arc<DocHandle> {
+        let body = state.doc_store().get_document(ws, doc_id).unwrap();
+        let sidecar = state.doc_store().load_ydoc_binary(ws, doc_id);
+        let handle = state.sync_registry().ensure(ws, doc_id, &body, sidecar.as_deref(), true);
+        sync_with_nothing_new(&handle);
+        handle
+    }
+
+    /// Someone opens the document, reads it and leaves.
+    async fn read_and_leave(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId) {
+        open_stored(state, ws, doc_id);
+        state.evict_doc_if_unused(ws, doc_id).await;
+        assert!(state.sync_registry().get(ws, doc_id).is_none(), "closed again");
+    }
+
+    /// A document with shapes and writing, last changed at a known time.
+    fn diagram_and_text(id: &str) -> serde_json::Value {
+        let mut body = body_with_shapes(id, &["s1", "s2", "s3"]);
+        body["createdAt"] = serde_json::json!(1_000);
+        body["modifiedAt"] = serde_json::json!(2_000);
+        // Fractions as dragging leaves them; the first is a leftover of
+        // ordinary subtraction.
+        body["pages"]["p1"]["shapes"]["s1"]["x"] = serde_json::json!(2.1316282072803006e-13);
+        body["pages"]["p1"]["shapes"]["s1"]["y"] = serde_json::json!(1234.5678);
+        body["richTextPages"] = serde_json::json!({
+            "pages": { "r1": { "id": "r1", "name": "Notes", "order": 0, "content": "<p>Some text.</p>",
+                               "createdAt": 1_000, "modifiedAt": 2_000 } },
+            "pageOrder": ["r1"], "activePageId": "r1"
+        });
+        body
+    }
+
+    /// DSK-313: reading a document adds no version to its history. Each
+    /// reading used to add one, so a diagram read as often as the ring is
+    /// deep lost every real version it had.
+    #[tokio::test]
+    async fn reading_a_document_adds_no_version() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("read-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("read-doc")).unwrap();
+        read_and_leave(&state, &ws, &doc_id).await;
+        let history = |state: &Arc<ServerState>| -> Vec<String> {
+            state.doc_store().list_recovery_points(&ws, &doc_id).into_iter().map(|p| p.id).collect()
+        };
+        let before = history(&state);
+        assert_eq!(before.len(), 1, "the first session's version");
+        for _ in 0..5 {
+            read_and_leave(&state, &ws, &doc_id).await;
+        }
+        assert_eq!(history(&state), before, "nothing added by reading");
+
+        let handle = open_stored(&state, &ws, &doc_id);
+        handle.insert_shapes("p1", &[("s4".to_string(), shape_json("s4"))]).unwrap();
+        state.evict_doc_if_unused(&ws, &doc_id).await;
+        assert_eq!(history(&state).len(), 2, "an edit adds one");
+    }
+
+    /// DSK-313: an open document nobody edits takes no periodic version,
+    /// though its clients reconnect now and then; an edit takes one.
+    #[tokio::test]
+    async fn an_idle_open_document_takes_no_periodic_version() {
+        let state = test_server_state_with_versions(600).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("idle-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("idle-doc")).unwrap();
+        let handle = open_stored(&state, &ws, &doc_id);
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        let store = state.doc_store();
+        let first = store.list_recovery_points(&ws, &doc_id);
+        assert_eq!(first.len(), 1, "the first version");
+        let counted = state.version_points.load(Ordering::Relaxed);
+
+        // Past the interval: a version's name carries its time.
+        let dir = store.recovery_dir(&ws, &doc_id).unwrap();
+        let aged = format!("{}-v{}", first[0].created_at - 700_000, first[0].server_version);
+        std::fs::rename(dir.join(format!("{}.ydoc", first[0].id)), dir.join(format!("{aged}.ydoc"))).unwrap();
+
+        // A client reconnects while the document stays open, and again after
+        // the relay let go of it and loaded it anew.
+        sync_with_nothing_new(&handle);
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        state.sync_registry().evict(&ws, &doc_id);
+        let handle = open_stored(&state, &ws, &doc_id);
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        let ids = |points: Vec<documents::RecoveryPoint>| points.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(store.list_recovery_points(&ws, &doc_id)), vec![aged.clone()], "nothing changed: no version");
+        assert_eq!(state.version_points.load(Ordering::Relaxed), counted, "and none counted");
+
+        handle.insert_shapes("p1", &[("s4".to_string(), shape_json("s4"))]).unwrap();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert_eq!(store.list_recovery_points(&ws, &doc_id).len(), 2, "an edit takes the version that was due");
+        assert_eq!(state.version_points.load(Ordering::Relaxed), counted + 1);
+    }
+
+    /// DSK-313: reading a document doesn't mark it modified; an edit does.
+    #[tokio::test]
+    async fn reading_a_document_does_not_mark_it_modified() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("seen-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("seen-doc")).unwrap();
+        read_and_leave(&state, &ws, &doc_id).await;
+        let stored = |state: &Arc<ServerState>| state.doc_store().get_document(&ws, &doc_id).unwrap();
+        let listed = |state: &Arc<ServerState>| state.doc_store().get_metadata(&ws, &doc_id).unwrap().modified_at;
+        let (before, listed_before) = (stored(&state), listed(&state));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert_eq!(stored(&state), before, "the stored body is untouched, times included");
+        assert_eq!(listed(&state), listed_before, "and so is the time the list shows");
+
+        let handle = open_stored(&state, &ws, &doc_id);
+        handle.insert_shapes("p1", &[("s4".to_string(), shape_json("s4"))]).unwrap();
+        state.evict_doc_if_unused(&ws, &doc_id).await;
+        assert!(listed(&state) > listed_before, "an edit marks it modified");
+    }
+
+    /// DSK-313: a document read for the first time gets a sidecar, and its
+    /// body is written after it, its time unchanged: eviction waits for the
+    /// body's upload (JP-231), so it can't drop a sidecar not yet uploaded.
+    /// Reading it again writes no body.
+    #[tokio::test]
+    async fn a_first_sidecar_is_followed_by_the_body_eviction_waits_for() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("first-doc".to_string()).unwrap();
+        // A body as the relay writes it, so that reading it changes nothing.
+        let mut body = diagram_and_text("first-doc");
+        assert!(crate::sync::DocRegistry::new().ensure(&ws, &doc_id, &body.clone(), None, false).flatten_into(&mut body));
+        body["blobReferences"] = serde_json::json!([]);
+        state.doc_store().save_document(&ws, body).unwrap();
+        let (stored, writes) = (state.doc_store().get_document(&ws, &doc_id).unwrap(), state.doc_store().current_local_gen(&ws, &doc_id));
+
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert!(state.doc_store().load_ydoc_binary(&ws, &doc_id).is_some(), "its first sidecar");
+        assert_eq!(state.doc_store().current_local_gen(&ws, &doc_id), writes + 1, "and the body after it");
+        assert_eq!(state.doc_store().get_document(&ws, &doc_id).unwrap()["modifiedAt"], stored["modifiedAt"], "its time as it was");
+
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert_eq!(state.doc_store().current_local_gen(&ws, &doc_id), writes + 1, "no body written by reading it again");
+    }
+
+    /// DSK-313: a body whose time is ahead of the relay's clock, saved by a
+    /// device whose clock is fast, gets the relay's time at the next reading.
+    /// Kept, it would outrank a rename made in the editor.
+    #[tokio::test]
+    async fn reading_a_document_puts_a_time_ahead_of_the_clock_right() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("fast-clock".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("fast-clock")).unwrap();
+        read_and_leave(&state, &ws, &doc_id).await;
+        let mut body = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        let ahead = body["modifiedAt"].as_u64().unwrap() + 300_000;
+        body["modifiedAt"] = serde_json::json!(ahead);
+        state.doc_store().save_document(&ws, body).unwrap();
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert!(state.doc_store().get_metadata(&ws, &doc_id).unwrap().modified_at < ahead);
+    }
+
+    /// DSK-313: so is reading what an agent drew in a closed document. Its
+    /// tools store whole numbers as `80.0`, where the relay writes `80`.
+    #[tokio::test]
+    async fn reading_a_document_an_agent_drew_in_does_not_mark_it_modified() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("agent-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("agent-doc")).unwrap();
+        read_and_leave(&state, &ws, &doc_id).await;
+        let mut body = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        body["pages"]["p1"]["shapes"]["a1"] = serde_json::json!({ "id": "a1", "type": "rectangle", "x": 80.0, "y": 40.0, "width": 160.0, "height": 80.0 });
+        body["pages"]["p1"]["shapeOrder"].as_array_mut().unwrap().push(serde_json::json!("a1"));
+        state.doc_store().save_document(&ws, body).unwrap();
+        let drawn = state.doc_store().get_metadata(&ws, &doc_id).unwrap().modified_at;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert_eq!(state.doc_store().get_metadata(&ws, &doc_id).unwrap().modified_at, drawn);
+    }
+
+    /// DSK-313: reading a document tries its body's upload again if the last
+    /// one failed: nothing else would until an edit or a restart. Once it's
+    /// up, readings write nothing.
+    #[tokio::test]
+    async fn reading_a_document_tries_a_failed_upload_again() {
+        // A stand-in for R2 that takes everything, or nothing.
+        let failing = Arc::new(AtomicBool::new(false));
+        let answer = failing.clone();
+        let app = axum::Router::new().fallback(move |method: axum::http::Method| {
+            let failing = answer.load(Ordering::SeqCst);
+            async move {
+                match method {
+                    _ if failing => StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::http::Method::GET => StatusCode::NOT_FOUND,
+                    _ => StatusCode::OK,
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let state = test_server_state_storing(StorageConfig {
+            backend: "s3".into(),
+            s3: Some(crate::config::S3StorageConfig {
+                endpoint,
+                bucket: "b".into(),
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let uploaded = |state: &Arc<ServerState>| {
+            let (ack, done) = tokio::sync::oneshot::channel();
+            assert!(state.doc_mirror_sender().unwrap().send(MirrorOp::Flush(ack)).is_ok());
+            done
+        };
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("up-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("up-doc")).unwrap();
+        read_and_leave(&state, &ws, &doc_id).await;
+        uploaded(&state).await.unwrap();
+
+        failing.store(true, Ordering::SeqCst);
+        let handle = open_stored(&state, &ws, &doc_id);
+        handle.insert_shapes("p1", &[("s4".to_string(), shape_json("s4"))]).unwrap();
+        state.evict_doc_if_unused(&ws, &doc_id).await;
+        uploaded(&state).await.unwrap();
+        assert!(state.doc_store().upload_unconfirmed(&ws, &doc_id), "the edit's upload failed");
+
+        failing.store(false, Ordering::SeqCst);
+        read_and_leave(&state, &ws, &doc_id).await;
+        uploaded(&state).await.unwrap();
+        assert!(!state.doc_store().upload_unconfirmed(&ws, &doc_id), "a reading tried again");
+        let writes = state.doc_store().current_local_gen(&ws, &doc_id);
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert_eq!(state.doc_store().current_local_gen(&ws, &doc_id), writes, "and the next writes nothing");
+    }
+
+    /// DSK-313: a save cut short leaves the body a version ahead of the index,
+    /// which permission checks read. Reading the document brings them back in
+    /// step, though nothing in it changed.
+    #[tokio::test]
+    async fn reading_a_document_brings_its_index_entry_back_in_step() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("cut-short".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("cut-short")).unwrap();
+        read_and_leave(&state, &ws, &doc_id).await;
+        // A share reached the body, and the relay stopped before the index.
+        let mut body = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        body["serverVersion"] = serde_json::json!(body["serverVersion"].as_u64().unwrap() + 1);
+        body["sharedWith"] = serde_json::json!([{ "userId": "carol", "userName": "Carol", "permission": "view", "sharedAt": 1 }]);
+        let versions = state.doc_store().recovery_dir(&ws, &doc_id).unwrap(); // docs/recovery/<id>
+        std::fs::write(versions.ancestors().nth(2).unwrap().join("cut-short.json"), body.to_string()).unwrap();
+        let shared = |state: &Arc<ServerState>| state.doc_store().get_metadata(&ws, &doc_id).unwrap().shared_with.is_some_and(|s| !s.is_empty());
+        assert!(!shared(&state), "the index is behind");
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert!(shared(&state), "back in step");
+    }
+
+    /// Reading a document only ever saved as JSON gives it a sidecar, edit or
+    /// no edit. Loading the JSON makes new CRDT identities each time, so
+    /// without one the next load would give a client still holding the first
+    /// identities everything twice (DSK-313 kept this).
+    #[tokio::test]
+    async fn reading_a_json_only_document_keeps_the_identities_it_loaded_with() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("json-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("json-doc")).unwrap();
+        let handle = open_stored(&state, &ws, &doc_id);
+        let loaded_as = handle.state_vector();
+        state.evict_doc_if_unused(&ws, &doc_id).await;
+        assert_eq!(open_stored(&state, &ws, &doc_id).state_vector(), loaded_as);
+    }
+
+    /// A relay stopped between writing a document's sidecar and its stored
+    /// body leaves the body behind. Reading the document brings it up to
+    /// date, edit or no edit (DSK-313 kept this): what reads the body (an
+    /// agent, the document list) would otherwise work from the older one.
+    #[tokio::test]
+    async fn reading_a_document_brings_a_body_left_behind_up_to_date() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("behind-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("behind-doc")).unwrap();
+        let handle = open_stored(&state, &ws, &doc_id);
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        // The edit reaches the sidecar, and the relay stops there.
+        handle.insert_shapes("p1", &[("s4".to_string(), shape_json("s4"))]).unwrap();
+        let version = state.doc_store().get_metadata(&ws, &doc_id).and_then(|m| m.server_version).unwrap();
+        state.doc_store().persist_ydoc_binary(&ws, &doc_id, &handle.encode_binary(version)).unwrap();
+        state.sync_registry().evict(&ws, &doc_id);
+        let shape_stored = |state: &Arc<ServerState>| {
+            state.doc_store().get_document(&ws, &doc_id).unwrap()["pages"]["p1"]["shapes"].get("s4").is_some()
+        };
+        assert!(!shape_stored(&state), "the body is behind");
+        let listed_before = state.doc_store().get_metadata(&ws, &doc_id).unwrap().modified_at;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert!(shape_stored(&state), "brought up to date");
+        assert!(
+            state.doc_store().get_metadata(&ws, &doc_id).unwrap().modified_at > listed_before,
+            "and listed as changed, since it did"
+        );
+    }
+
     /// A one-page body for `id` holding `shapes`.
     fn body_with_shapes(id: &str, shapes: &[&str]) -> serde_json::Value {
         let map: serde_json::Map<String, serde_json::Value> = shapes.iter().map(|s| (s.to_string(), shape_json(s))).collect();
@@ -5894,6 +6185,134 @@ mod tests {
 
     async fn restore_point(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId, point: &str) -> axum::http::StatusCode {
         crate::api::restore_in_place(state, ws, doc_id, point, None, "alice").await.status()
+    }
+
+    /// Hydrate a closed document, as opening it does.
+    fn open(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId) -> Arc<DocHandle> {
+        let body = state.doc_store().get_document(ws, doc_id).unwrap();
+        let sidecar = state.doc_store().load_ydoc_binary(ws, doc_id);
+        state.sync_registry().ensure(ws, doc_id, &body, sidecar.as_deref(), true)
+    }
+
+    /// DSK-317: a writing page without text in it is still there after the
+    /// closed document is filed, shared, renamed or restored, and after it was
+    /// only ever saved as JSON.
+    #[tokio::test]
+    async fn a_page_without_text_is_not_an_empty_page() {
+        let file = format!("<p><span data-file-ref data-blob-ref=\"blob://{}\" data-file-name=\"report.pdf\">report.pdf</span></p>", "a".repeat(64));
+        let cell = "<td><p></p></td>";
+        let pages: Vec<(&str, String)> = vec![
+            ("a file", file),
+            ("an embedded diagram", "<div data-type=\"embedded-group\" data-group-id=\"g1\" data-group-name=\"Flow\"></div>".into()),
+            ("a blank table", format!("<table><tbody><tr>{cell}{cell}</tr><tr>{cell}{cell}</tr></tbody></table>")),
+            ("a blank checklist", "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"false\"><p></p></li></ul>".into()),
+            ("a blank list", "<ul><li><p></p></li><li><p></p></li></ul>".into()),
+            ("a blank heading", "<h1></h1>".into()),
+            ("an image", "<img src=\"blob://b\">".into()),
+            ("a rule", "<hr>".into()),
+            ("a formula", "<div data-math-block data-latex=\"x^2\"></div>".into()),
+            ("a citation", "<p><span data-citation data-ref-id=\"k\" data-label=\"(K)\">(K)</span></p>".into()),
+            ("a field", "<p><span data-field data-name=\"v\" data-label=\"\"></span></p>".into()),
+        ];
+        for (what, html) in pages {
+            let state = test_server_state_with(TenancyConfig::default(), true).await;
+            let ws = WorkspaceId::single_tenant();
+            let doc_id = DocId::from_http_path("no-text".to_string()).unwrap();
+            let mut body = body_with_shapes("no-text", &["s1"]);
+            let page = serde_json::json!({ "id": "r1", "name": "Notes", "order": 0, "content": html });
+            body["richTextPages"] = serde_json::json!({ "pages": { "r1": page }, "pageOrder": ["r1"], "activePageId": "r1" });
+            state.doc_store().save_document(&ws, body).unwrap();
+            let first = open(&state, &ws, &doc_id).prose_pages();
+            assert_eq!(first.len(), 1, "{what}: opened after a JSON save");
+            assert_ne!(first[0].1, "<p></p>", "{what}");
+
+            let store = state.doc_store();
+            let file_it = || store.update_document_collection(&ws, &doc_id, Some("c1"));
+            let share_it = || {
+                let ann = crate::server::protocol::ShareEntry { user_id: "ann".into(), user_name: "Ann".into(), permission: "view".into() };
+                store.update_document_shares(&ws, &doc_id, &[ann])
+            };
+            let rename_it = || {
+                let mut doc = store.get_document(&ws, &doc_id)?;
+                doc["name"] = serde_json::json!("Renamed");
+                store.save_document(&ws, doc).map(|_| ())
+            };
+            for (change, make) in [("filed", &file_it as &dyn Fn() -> Result<(), String>), ("shared", &share_it), ("renamed", &rename_it)] {
+                state.evict_doc_if_unused(&ws, &doc_id).await;
+                make().unwrap();
+                assert_eq!(open(&state, &ws, &doc_id).prose_pages(), first, "{what}, {change}");
+            }
+
+            let handle = open(&state, &ws, &doc_id);
+            handle.mark_dirty();
+            state.snapshot_doc(&ws, &doc_id, &handle);
+            assert!(store.push_recovery_point(&ws, &doc_id));
+            let point = store.newest_recovery_point(&ws, &doc_id).expect("a version").id;
+            handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+            assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK, "{what}");
+            assert_eq!(handle.prose_pages(), first, "{what}, restored");
+        }
+    }
+
+    /// DSK-317: filing a closed document leaves its pages exactly as they were,
+    /// also one that doesn't come out the same when it's read back from HTML. A
+    /// page built again loses what a colleague typed in it offline.
+    #[tokio::test]
+    async fn a_page_nobody_wrote_is_left_alone() {
+        use yrs::types::text::Text;
+        use yrs::updates::encoder::Encode;
+        use yrs::{ReadTxn, Transact, XmlElementPrelim, XmlFragment, XmlTextPrelim};
+        for (kind, text) in [("paragraph", "Notes "), ("paragraph", "two  spaces"), ("heading", "\tTitle"), ("paragraph", " "), ("madeLater", "")] {
+            let state = test_server_state_with(TenancyConfig::default(), true).await;
+            let ws = WorkspaceId::single_tenant();
+            let doc_id = DocId::from_http_path("unchanged".to_string()).unwrap();
+            let mut body = body_with_shapes("unchanged", &["s1"]);
+            let page = serde_json::json!({ "id": "r1", "name": "Notes", "order": 0, "content": "" });
+            body["richTextPages"] = serde_json::json!({ "pages": { "r1": page }, "pageOrder": ["r1"], "activePageId": "r1" });
+            state.doc_store().save_document(&ws, body).unwrap();
+
+            let colleague = yrs::Doc::new();
+            let page = colleague.get_or_insert_xml_fragment("prose:r1");
+            let written = {
+                let mut txn = colleague.transact_mut();
+                page.push_back(&mut txn, XmlElementPrelim::empty(kind)).push_back(&mut txn, XmlTextPrelim::new(text))
+            };
+            let sent = |since: &yrs::StateVector| yrs::sync::SyncMessage::Update(colleague.transact().encode_state_as_update_v1(since)).encode_v1();
+            let handle = open(&state, &ws, &doc_id);
+            handle.handle_sync_message(&sent(&yrs::StateVector::default())).unwrap();
+            handle.mark_dirty();
+            state.snapshot_doc(&ws, &doc_id, &handle);
+            drop(handle);
+            state.evict_doc_if_unused(&ws, &doc_id).await;
+
+            state.doc_store().update_document_collection(&ws, &doc_id, Some("c1")).unwrap();
+            let known = colleague.transact().state_vector();
+            written.push(&mut colleague.transact_mut(), "typed offline");
+            let handle = open(&state, &ws, &doc_id);
+            handle.handle_sync_message(&sent(&known)).unwrap();
+            let pages = handle.prose_pages();
+            assert!(pages.len() == 1 && pages[0].1.contains("typed offline"), "{kind} {text:?}: {pages:?}");
+        }
+    }
+
+    /// And one that was really emptied stays empty.
+    #[tokio::test]
+    async fn an_emptied_page_stays_empty() {
+        for html in ["", "<p></p>", "<p> </p><p></p>", "<p><br></p>", "<p>&nbsp;</p>"] {
+            let state = test_server_state_with(TenancyConfig::default(), true).await;
+            let ws = WorkspaceId::single_tenant();
+            let doc_id = DocId::from_http_path("emptied".to_string()).unwrap();
+            let mut body = body_with_shapes("emptied", &["s1"]);
+            let page = serde_json::json!({ "id": "r1", "name": "Notes", "order": 0, "content": "<p>Words</p>" });
+            body["richTextPages"] = serde_json::json!({ "pages": { "r1": page }, "pageOrder": ["r1"], "activePageId": "r1" });
+            state.doc_store().save_document(&ws, body).unwrap();
+            assert_eq!(open(&state, &ws, &doc_id).prose_pages().len(), 1);
+            state.evict_doc_if_unused(&ws, &doc_id).await;
+            let mut doc = state.doc_store().get_document(&ws, &doc_id).unwrap();
+            doc["richTextPages"]["pages"]["r1"]["content"] = serde_json::json!(html);
+            state.doc_store().save_document(&ws, doc).unwrap();
+            assert!(open(&state, &ws, &doc_id).prose_pages().is_empty(), "{html:?}");
+        }
     }
 
     /// How many of the document's versions hold shape `shape` on page `p1`.
@@ -6397,6 +6816,166 @@ mod tests {
 
         assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
         assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
+    }
+
+    async fn change_details(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId, name: Option<&str>, tags: Option<&[&str]>) {
+        let tags = tags.map(|tags| tags.iter().map(|tag| tag.to_string()).collect::<Vec<_>>());
+        state.change_details(ws, doc_id, name, tags.as_deref()).await.unwrap();
+    }
+
+    /// The title and tags an editor joining now would show.
+    fn shown_details(handle: &DocHandle) -> (String, serde_json::Value) {
+        use yrs::types::ToJson;
+        use yrs::updates::{decoder::Decode, encoder::Encode};
+        use yrs::{sync::SyncMessage, Map, ReadTxn, Transact};
+        let editor = yrs::Doc::new();
+        let ask = SyncMessage::SyncStep1(editor.transact().state_vector()).encode_v1();
+        let reply = handle.handle_sync_message(&ask).unwrap().reply.unwrap();
+        let SyncMessage::SyncStep2(now) = SyncMessage::decode_v1(&reply[1..]).unwrap() else { panic!("no answer") };
+        editor.transact_mut().apply_update(yrs::Update::decode_v1(&now).unwrap()).unwrap();
+        let metadata = editor.get_or_insert_map("metadata");
+        let txn = editor.transact();
+        let tags = metadata.get(&txn, "tags").map(|tags| serde_json::to_value(tags.to_json(&txn)).unwrap());
+        (metadata.get(&txn, "title").unwrap().to_string(&txn), tags.unwrap_or_default())
+    }
+
+    fn open_stored_doc(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId) -> Arc<DocHandle> {
+        let body = state.doc_store().get_document(ws, doc_id).unwrap();
+        let sidecar = state.doc_store().load_ydoc_binary(ws, doc_id);
+        state.sync_registry().ensure(ws, doc_id, &body, sidecar.as_deref(), true)
+    }
+
+    /// DSK-316: a new name or new tags change nothing else in a document, open
+    /// or closed, and it opens with them. An open editor gets them as an edit.
+    #[tokio::test]
+    async fn a_new_name_or_tags_leave_the_rest_of_a_document_alone() {
+        let state = test_server_state_with(TenancyConfig::default(), true).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "plan", &["s1"]).await;
+        let store = state.doc_store();
+        let check = |handle: &Arc<DocHandle>, name: &str, tags: &[&str], what: &str| {
+            assert_eq!(shown_details(handle), (name.to_string(), serde_json::json!(tags)), "{what}");
+            let saved = store.get_document(&ws, &doc_id).unwrap();
+            state.snapshot_doc(&ws, &doc_id, handle);
+            for doc in [saved, store.get_document(&ws, &doc_id).unwrap()] {
+                assert_eq!(doc["name"], name, "{what}");
+                assert_eq!(doc.get("tags").cloned().unwrap_or(serde_json::json!([])), serde_json::json!(tags), "{what}");
+                assert_eq!(doc["pages"]["p1"]["shapeOrder"], serde_json::json!(["s1", "s2"]), "{what}");
+            }
+        };
+        let mut sent = state.broadcast_tx.subscribe();
+        handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap(); // not saved yet
+        change_details(&state, &ws, &doc_id, Some("Plan"), Some(&["a", "b"])).await;
+        assert!(matches!(sent.try_recv().unwrap().target, BroadcastTarget::Doc(_, id) if id == doc_id));
+        check(&handle, "Plan", &["a", "b"], "open");
+        change_details(&state, &ws, &doc_id, None, Some(&["c"])).await;
+        check(&handle, "Plan", &["c"], "open, tags only");
+        drop(handle);
+        state.evict_doc_if_unused(&ws, &doc_id).await;
+
+        for (name, tags, shown_name, shown_tags) in
+            [(Some("Plan 2"), None, "Plan 2", &["c"][..]), (None, Some(&["d"][..]), "Plan 2", &["d"][..]), (Some("Plan 3"), Some(&[][..]), "Plan 3", &[][..])]
+        {
+            let was = store.get_metadata(&ws, &doc_id).unwrap().modified_at;
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            change_details(&state, &ws, &doc_id, name, tags).await;
+            assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "closed again");
+            let listed = store.get_metadata(&ws, &doc_id).unwrap();
+            assert_eq!((listed.name.as_str(), listed.tags.unwrap_or_default().len()), (shown_name, shown_tags.len()));
+            assert!(listed.modified_at > was);
+            let handle = open_stored_doc(&state, &ws, &doc_id);
+            check(&handle, shown_name, shown_tags, "closed");
+            drop(handle);
+            state.evict_doc_if_unused(&ws, &doc_id).await;
+        }
+    }
+
+    /// DSK-316: new tags leave a newer name alone, whether it's the stored one
+    /// (an older editor's rename from the list) or an open editor's, not yet
+    /// saved or made meanwhile. And a new name the tags.
+    #[tokio::test]
+    async fn one_detail_changed_leaves_the_newer_other_one() {
+        for (renamed, name, tags, expected) in [
+            ("in the list", None, Some(&["t2"][..]), ("New", "t2")),
+            ("in an editor", None, Some(&["t2"][..]), ("New", "t2")),
+            ("meanwhile", None, Some(&["t2"][..]), ("New", "t2")),
+            ("in the list", Some("Newer"), None, ("Newer", "new-tag")),
+        ] {
+            let state = test_server_state_with(TenancyConfig::default(), true).await;
+            let (ws, doc_id, handle) = resident_doc_with(&state, "differs", &["s1"]).await;
+            change_details(&state, &ws, &doc_id, Some("Old"), Some(&["old-tag"])).await;
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            if renamed == "in an editor" {
+                let _ = handle.set_metadata_title("New", documents::now_ms());
+            } else if renamed == "meanwhile" {
+                *state.window_hook.lock().unwrap() = Some(Box::new(|at: &str, h: &DocHandle| {
+                    if at == "after-details-read" {
+                        let _ = h.set_metadata_title("New", documents::now_ms());
+                    }
+                }));
+            } else {
+                let mut body = state.doc_store().get_document(&ws, &doc_id).unwrap();
+                body["name"] = serde_json::json!("New");
+                body["tags"] = serde_json::json!(["new-tag"]);
+                body["modifiedAt"] = serde_json::json!(documents::now_ms());
+                state.doc_store().save_document(&ws, body).unwrap();
+            }
+            change_details(&state, &ws, &doc_id, name, tags).await;
+            state.snapshot_doc(&ws, &doc_id, &handle);
+            let listed = state.doc_store().get_metadata(&ws, &doc_id).unwrap();
+            assert_eq!((listed.name.as_str(), listed.tags.unwrap_or_default()), (expected.0, vec![expected.1.to_string()]), "{renamed}");
+            assert_eq!(shown_details(&handle), (expected.0.to_string(), serde_json::json!([expected.1])), "{renamed}");
+        }
+    }
+
+    /// DSK-316: two changes to a document at the same moment are both made. Each
+    /// save checked the version and then wrote, and two could pass the check.
+    #[tokio::test]
+    async fn two_saves_at_once_are_both_kept() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, _) = resident_doc_with(&state, "twice", &[]).await;
+        let add = |tag: String| loop {
+            let mut doc = state.doc_store().get_document(&ws, &doc_id).unwrap();
+            let version = doc["serverVersion"].as_u64();
+            let mut tags = doc["tags"].as_array().cloned().unwrap_or_default();
+            tags.push(serde_json::json!(tag));
+            doc["tags"] = serde_json::json!(tags);
+            if let documents::SaveOutcome::Updated { .. } = state.doc_store().save_document_with_expected_version(&ws, doc, version, None).unwrap() {
+                break;
+            }
+        };
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let add = &add;
+                scope.spawn(move || (0..15).for_each(|n| add(format!("{writer}-{n}"))));
+            }
+        });
+        let doc = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        assert_eq!(doc["tags"].as_array().unwrap().len(), 60);
+    }
+
+    /// DSK-316: no snapshot is made between reading the body and saving it with
+    /// its new name. Made as the last person leaves, it would be written over.
+    #[tokio::test]
+    async fn a_rename_and_a_snapshot_take_turns() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "turns", &["s1"]).await;
+        let reached = Arc::new(AtomicBool::new(false));
+        let seen = reached.clone();
+        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, _: &DocHandle| {
+            if at == "after-details-read" {
+                let (handle, got_a_turn) = (handle.clone(), Arc::new(AtomicBool::new(false)));
+                let snapshot = got_a_turn.clone();
+                std::thread::spawn(move || {
+                    let _turn = handle.snapshot_guard();
+                    snapshot.store(true, Ordering::SeqCst);
+                });
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                assert!(!got_a_turn.load(Ordering::SeqCst));
+                seen.store(true, Ordering::SeqCst);
+            }
+        }));
+        state.change_details(&ws, &doc_id, Some("Renamed"), None).await.unwrap();
+        assert!(reached.load(Ordering::SeqCst));
     }
 
     /// 18. A restore that starts while a sweep is part-way through a snapshot

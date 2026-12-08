@@ -69,7 +69,7 @@ A collection belongs to a place: this device, or a workspace. So a local documen
 
 **Undo** (`Ctrl+Z`) and **Redo** (`Ctrl+Shift+Z`) step through your recent changes, one action at a time. Each page keeps its own history, which starts afresh when you reload. In a shared document, undo takes back only your own changes, never someone else's.
 
-**Version history** covers documents in a workspace that you can edit; someone who can only view a document doesn't see its earlier versions. DocuShark saves versions for you: at most one every 10 minutes while a document is being edited, one when the last person leaves it, and one before anything that risks losing content. It keeps the 20 most recent, and older ones go as new ones are saved. Versions belong to the document, so deleting the document deletes them: a document restored from the Trash comes back without them.
+**Version history** covers documents in a workspace that you can edit; someone who can only view a document doesn't see its earlier versions. DocuShark saves versions for you as a document changes: at most one every 10 minutes while it's being edited, one when the last person leaves it, and one before anything that risks losing content. A document that hasn't changed since its last version gets no new one, however often it's opened. It keeps the 20 most recent, and older ones go as new ones are saved. Versions belong to the document, so deleting the document deletes them: a document restored from the Trash comes back without them.
 
 Open it from **Tools → Version history**, or from **Version history** on the document's card; it needs a connection. Opening it saves the document as it is now, so the list starts from the present. That version replaces the one saved the last time the list was opened, so opening it never pushes older versions out. Versions are grouped by day; select one to see its pages, named as their tabs are, with the shape and word counts the editor shows for them, and how it differs from now. Then:
 
@@ -88,6 +88,8 @@ DocuShark works offline, but what's available depends on where a document lives:
 - A **workspace** document is available offline once it's on this device. Opening it keeps a copy here, though files and images you haven't viewed may be missing; making it available offline (below) fetches everything. Changes you make offline sync when you reconnect. If the document was deleted while you were away, or you lost access to it, your changes go to your Trash instead, where you can restore them as a personal copy.
 
 Before a flight or a site visit, choose **Make available offline** from the document's ⋯ menu in Documents, or click the cloud icon on its card. DocuShark downloads the document and every file and image in it, and the card counts the files as they arrive, so you can keep editing without a connection. If some files fail to download, the document still works, and **Finish saving offline** in the same menu tries the rest again.
+
+To see what's kept on this device, click the storage card at the bottom of the Documents sidebar. **Offline copies** lists the workspace documents you can open offline, and **Remove** takes one off this device, with the images and files nothing else here uses. The document stays in your workspace, and opening it keeps a copy again. A copy stays while its document is open, while your workspace can't be reached, and while it has something your workspace doesn't: changes or files still to be sent, or whiteboard notes, which don't sync.
 
 Each document shows its state in a badge:
 

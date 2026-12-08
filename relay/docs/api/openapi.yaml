@@ -13,6 +13,11 @@ info:
     All authenticated endpoints expect a bearer token (`Authorization: Bearer
     <jwt>`) verified per `token-format.md`.
 
+    A relay with object storage (`[storage.s3]`) brings a workspace, or a
+    document, back from there before answering when its volume doesn't have it.
+    While storage can't be read, the answer is a `503` with `Retry-After`:
+    nothing is taken for missing.
+
 servers:
   - url: http://localhost:9876
     description: Default self-hosted relay
@@ -234,6 +239,47 @@ paths:
         '404':
           description: Document not found in the caller's workspace.
 
+  /api/docs/{id}/details:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+    put:
+      tags: [docs]
+      summary: Change a document's name or tags
+      description: |
+        Sets the name, the tags or both. What isn't in the request stays as it
+        is, and so does the rest of the document, so this is the way to rename
+        a document without its current body at hand. Open editors get the
+        change as an edit. An empty list clears the tags. Write-scoped like a
+        save.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                name:
+                  type: string
+                  description: Trimmed, and not blank.
+                tags:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: Changed.
+        '400':
+          description: The name is blank, or neither a name nor tags were given.
+        '403':
+          description: Caller cannot edit this document.
+        '404':
+          description: Document not found in the caller's workspace.
+        '413':
+          description: The request is over 16 KiB.
+
   /api/docs/{id}/recovery:
     parameters:
       - $ref: '#/components/parameters/DocId'
@@ -288,7 +334,7 @@ paths:
         Captures a recovery point immediately (JP-428) — backs the version
         history UI's open-time refresh, so the timeline leads with current
         state instead of the last periodic tick. A resident document is
-        flushed first so the point reflects "now"; state byte-identical to
+        flushed first so the point reflects "now"; a document unchanged since
         the newest existing point dedupes to a no-op (`captured: false`).
         The point is on-demand (DSK-270): it replaces the previous on-demand
         point and isn't counted in `[sync].version_ring`, so repeated captures
@@ -880,7 +926,9 @@ paths:
 
         A JOIN_DOC frame is answered with an ERROR frame (the connection stays
         open) when the document is unknown (`ERR_UNKNOWN_DOC`) or deleted
-        (`ERR_DELETED`). A JOIN_DOC for a document the caller may not read is
+        (`ERR_DELETED`). `ERR_RATE_LIMIT` asks the client to join again after a
+        backoff: object storage can't be read, so the relay doesn't know yet
+        whether it has the document. A JOIN_DOC for a document the caller may not read is
         refused with `ERR_VIEW_FORBIDDEN` and the client is not joined — the
         same owner/share rules the document listing applies. On a relay with
         `permissions.enforce_private_docs` disabled, any authenticated member

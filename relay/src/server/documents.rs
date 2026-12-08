@@ -452,7 +452,7 @@ pub struct DocSaveGate {
 }
 
 /// Wall-clock millis since the epoch (0 if the clock is before 1970).
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -572,6 +572,10 @@ pub struct DocumentStore {
     /// without this, two interleaved writers could land a stale snapshot after a
     /// fresher one and drop an entry. Held across snapshot+write.
     index_write_lock: std::sync::Mutex<()>,
+    /// One save of a document at a time, from its version check to its index
+    /// entry (DSK-316): two that both passed the check lost one of them. Shared
+    /// by id hash.
+    save_locks: [std::sync::Mutex<()>; 64],
     /// JP-375 tombstone registry: deleted document ids per workspace, persisted to
     /// `workspaces/<ws>/deleted-ids.json` (and mirrored to R2). Fences stale
     /// offline rejoins / blind re-creates so a deleted (or restored) doc can't be
@@ -594,6 +598,26 @@ pub struct DocumentStore {
     /// with how many restores hold each (DSK-311). Pruning leaves them alone;
     /// see [`Self::protect_point`].
     protected_points: std::sync::Mutex<HashMap<(String, String, String), usize>>,
+    /// Workspaces that are all here (DSK-314); see [`Self::is_restored`].
+    restored: RwLock<HashSet<WorkspaceId>>,
+    /// Set on a relay with object storage; see [`Restorer`].
+    restorer: std::sync::OnceLock<std::sync::Weak<dyn Restorer>>,
+}
+
+/// Object storage couldn't be read, so what it holds is unknown (DSK-314).
+/// Never to be taken for "nothing there": the caller says to try again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageUnreadable;
+
+/// Brings a workspace back from object storage onto a machine that doesn't
+/// have it, and a document in it (DSK-314): the server state. MCP, which
+/// reaches documents only through the store, asks for it here.
+pub trait Restorer: Send + Sync {
+    fn restore<'a>(
+        &'a self,
+        ws: &'a WorkspaceId,
+        doc_id: Option<&'a DocId>,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), StorageUnreadable>>;
 }
 
 /// A version kept out of pruning while this is held (DSK-311). See
@@ -643,6 +667,7 @@ impl DocumentStore {
             mirror_tx: None,
             cache: RwLock::new(HashMap::new()),
             index_write_lock: std::sync::Mutex::new(()),
+            save_locks: std::array::from_fn(|_| std::sync::Mutex::new(())),
             deleted_ids: RwLock::new(HashMap::new()),
             tombstone_ttl_ms,
             recovery_ring: DEFAULT_RECOVERY_RING,
@@ -650,14 +675,48 @@ impl DocumentStore {
             fail_deletes: std::sync::Mutex::new(std::collections::HashSet::new()),
             version_observer: None,
             protected_points: std::sync::Mutex::new(HashMap::new()),
+            restored: RwLock::new(HashSet::new()),
+            restorer: std::sync::OnceLock::new(),
         };
 
         // Eagerly preload every workspace index (and collection registry) so
         // `list_documents` / `list_collections` for a known-but-not-yet-touched
         // workspace doesn't miss its entries on a cold start.
         store.preload_all_workspace_indexes();
+        // A workspace on the volume is all here (DSK-314).
+        for ws in store.known_workspaces() {
+            store.mark_restored(&ws);
+        }
 
         store
+    }
+
+    /// Set what brings workspaces back from object storage (DSK-314). Only a
+    /// relay that has one: without it, what's on the volume is all there is.
+    pub fn set_restorer(&self, restorer: std::sync::Weak<dyn Restorer>) {
+        let _ = self.restorer.set(restorer);
+    }
+
+    /// Bring `ws` back from object storage if this machine doesn't have it,
+    /// and then `doc_id` (DSK-314). Await this before acting on a workspace or
+    /// a document outside the REST handlers, which do it on their way in.
+    pub async fn ensure_restored(&self, ws: &WorkspaceId, doc_id: Option<&DocId>) -> Result<(), StorageUnreadable> {
+        match self.restorer.get().and_then(std::sync::Weak::upgrade) {
+            Some(restorer) => restorer.restore(ws, doc_id).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Whether `ws` is all here: it was on the volume at start-up, or has been
+    /// restored since (DSK-314).
+    pub fn is_restored(&self, ws: &WorkspaceId) -> bool {
+        self.restored.read().map(|restored| restored.contains(ws)).unwrap_or(false)
+    }
+
+    fn mark_restored(&self, ws: &WorkspaceId) {
+        if let Ok(mut restored) = self.restored.write() {
+            restored.insert(ws.clone());
+        }
     }
 
     /// Attach the R2 mirror sink (JP-200). Call on the `&mut` store **before**
@@ -726,6 +785,10 @@ impl DocumentStore {
         };
         let mut count = 0usize;
         for (ws, ids) in by_ws {
+            // An index without documents or tombstones says nothing (DSK-314).
+            // Made while the relay looked for storage in the wrong place, it
+            // would replace the real one.
+            let says_something = !ids.is_empty() || self.has_workspace_deleted_ids(&ws);
             for id in ids {
                 if let Ok(doc_id) = DocId::from_body_id(id) {
                     self.enqueue_mirror(MirrorOp::Put {
@@ -741,7 +804,9 @@ impl DocumentStore {
                     count += 1;
                 }
             }
-            self.enqueue_mirror(MirrorOp::PutIndex { ws });
+            if says_something {
+                self.enqueue_mirror(MirrorOp::PutIndex { ws });
+            }
         }
         if count > 0 {
             log::info!("R2 doc mirror: enqueued startup backfill for {count} document(s)");
@@ -821,6 +886,19 @@ impl DocumentStore {
             .ok()
             .and_then(|c| c.get(ws).and_then(|m| m.get(doc_id.as_str())).map(|e| e.local_gen))
             .unwrap_or(0)
+    }
+
+    /// Whether the body's last write is still to be confirmed in R2 (DSK-313):
+    /// its upload is under way, or failed, and only another write tries again.
+    /// Never without a mirror.
+    pub fn upload_unconfirmed(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+        self.mirror_tx.is_some()
+            && self
+                .cache
+                .read()
+                .ok()
+                .and_then(|c| c.get(ws).and_then(|m| m.get(doc_id.as_str())).map(|e| e.local_gen > e.mirrored_gen))
+                .unwrap_or(false)
     }
 
     /// JP-231: mark a json upload confirmed in R2 at generation `gen` (monotonic
@@ -1016,16 +1094,8 @@ impl DocumentStore {
         json_bytes: &[u8],
         ydoc_bytes: Option<&[u8]>,
     ) -> Result<(), String> {
-        let doc: serde_json::Value = serde_json::from_slice(json_bytes)
-            .map_err(|e| format!("restore: parse doc json: {}", e))?;
-        let id = doc
-            .get("id")
-            .and_then(|v| v.as_str())
-            .ok_or("restore: doc missing 'id'")?
-            .to_string();
-        let doc_id = DocId::from_body_id(id.clone())
-            .map_err(|e| format!("restore: invalid id: {}", e))?;
-        let version = doc.get("serverVersion").and_then(|v| v.as_u64()).unwrap_or(0);
+        let metadata = Self::metadata_from_stored(json_bytes)?;
+        let doc_id = metadata.id.clone();
 
         let _ = std::fs::create_dir_all(self.workspace_root(ws).join("docs"));
         write_atomic(&self.doc_path(ws, &doc_id), json_bytes)
@@ -1035,13 +1105,9 @@ impl DocumentStore {
                 .map_err(|e| format!("restore: write ydoc: {}", e))?;
         }
 
-        let mut metadata = Self::metadata_from_body(&doc, doc_id.clone(), version);
-        // Restores stay size-accurate even when the mirrored index copy was
-        // stale — the body bytes in hand are the exact on-disk length (JP-443).
-        metadata.size_bytes = Some(json_bytes.len() as u64);
         {
             let mut index = self.index.write().map_err(|e| e.to_string())?;
-            index.entry(ws.clone()).or_default().insert(id, metadata);
+            index.entry(ws.clone()).or_default().insert(doc_id.as_str().to_string(), metadata);
         }
         // Enqueue-free index write — restore must not feed the mirror back.
         self.write_workspace_index_file(ws)?;
@@ -1053,27 +1119,41 @@ impl DocumentStore {
         Ok(())
     }
 
+    /// The index entry for a body read from R2.
+    fn metadata_from_stored(json_bytes: &[u8]) -> Result<DocumentMetadata, String> {
+        let doc: serde_json::Value = serde_json::from_slice(json_bytes)
+            .map_err(|e| format!("restore: parse doc json: {}", e))?;
+        let id = doc.get("id").and_then(|v| v.as_str()).ok_or("restore: doc missing 'id'")?;
+        let doc_id = DocId::from_body_id(id.to_string()).map_err(|e| format!("restore: invalid id: {}", e))?;
+        let version = doc.get("serverVersion").and_then(|v| v.as_u64()).unwrap_or(0);
+        let mut metadata = Self::metadata_from_body(&doc, doc_id, version);
+        // Restores stay size-accurate even when the mirrored index copy was
+        // stale — the body bytes in hand are the exact on-disk length (JP-443).
+        metadata.size_bytes = Some(json_bytes.len() as u64);
+        Ok(metadata)
+    }
+
     /// Restore a document **by id** from an object store on a local miss (JP-200
     /// hydrate-on-join). Reachability never depends on the workspace index being
     /// complete — the id comes from the request. `false` when the doc is truly
-    /// absent in R2 (404) or on a transient fetch error (logged); the caller then
-    /// falls through to its normal not-found handling.
+    /// absent in R2 (404); the caller then falls through to its normal not-found
+    /// handling. An error when R2 couldn't say (DSK-314).
     pub async fn restore_doc_from<S: DocObjectStore>(
         &self,
         store: &S,
         ws: &WorkspaceId,
         doc_id: &DocId,
-    ) -> bool {
+    ) -> Result<bool, StorageUnreadable> {
         // A restore by id writes files named by the id and indexes it, and the
         // id may come straight off the wire (JOIN_DOC calls this before its
         // gates): refuse one that was never valid (DSK-266).
         if let Err(e) = doc_id.validate() {
             log::warn!("restore: refusing doc id {}/{:?}: {}", ws.as_str(), doc_id.as_str(), e);
-            return false;
+            return Ok(false);
         }
         let json = match store.get_doc_object(ws, doc_id, "json").await {
             Ok(Some(bytes)) => bytes,
-            Ok(None) => return false, // truly absent — not a relay doc
+            Ok(None) => return Ok(false), // truly absent — not a relay doc
             Err(e) => {
                 log::warn!(
                     "restore: R2 get json {}/{}: {}",
@@ -1081,27 +1161,32 @@ impl DocumentStore {
                     doc_id.as_str(),
                     e
                 );
-                return false;
+                return Err(StorageUnreadable);
             }
         };
         // The binary sidecar is optional; a missing/older one is reconciled on
-        // hydrate (the sync layer prefers JSON when the binary is stale).
+        // hydrate (the sync layer prefers JSON when the binary is stale). One
+        // that can't be read isn't missing (DSK-314): without it the document
+        // gets new CRDT identities, and an open tab that rejoins doubles it.
         let ydoc = match store.get_doc_object(ws, doc_id, "ydoc").await {
             Ok(opt) => opt,
             Err(e) => {
-                log::warn!(
-                    "restore: R2 get ydoc {}/{}: {} — restoring json-only",
-                    ws.as_str(),
-                    doc_id.as_str(),
-                    e
-                );
-                None
+                log::warn!("restore: R2 get ydoc {}/{}: {}", ws.as_str(), doc_id.as_str(), e);
+                return Err(StorageUnreadable);
             }
         };
+        // It may have been deleted or saved here while storage was being read
+        // (DSK-314): what's here now is newer.
+        if self.is_deleted(ws, doc_id) {
+            return Ok(false);
+        }
+        if self.has_local_body(ws, doc_id) {
+            return Ok(true);
+        }
         match self.install_restored_doc(ws, &json, ydoc.as_deref()) {
             Ok(()) => {
                 log::info!("restored {}/{} from R2", ws.as_str(), doc_id.as_str());
-                true
+                Ok(true)
             }
             Err(e) => {
                 log::warn!(
@@ -1110,30 +1195,110 @@ impl DocumentStore {
                     doc_id.as_str(),
                     e
                 );
-                false
+                // A body that can't be parsed is no document. One the volume
+                // couldn't take is, so it isn't called missing (DSK-314).
+                match Self::metadata_from_stored(&json) {
+                    Ok(_) => Err(StorageUnreadable),
+                    Err(_) => Ok(false),
+                }
             }
         }
     }
 
-    /// Best-effort restore of a workspace's document index from R2 (JP-200
-    /// listing restore). Only repopulates the local index file; doc reachability
-    /// is by-id and never blocks on this. Caller guards against clobbering a
-    /// populated in-memory index (only call on a cold/empty workspace).
-    pub async fn restore_workspace_index_from<S: DocObjectStore>(
+    /// A workspace's documents, from its index in object storage (JP-200 listing
+    /// restore) and the ones that index may have missed. Nothing is installed:
+    /// [`Self::install_restored_index`] does that.
+    ///
+    /// An index that can't be parsed counts as unreadable (DSK-314). Taken for
+    /// an empty one, it would be replaced by the next save.
+    pub async fn read_index_from<S: DocObjectStore>(
         &self,
         store: &S,
         ws: &WorkspaceId,
-    ) {
-        match store.get_workspace_index(ws).await {
-            Ok(Some(bytes)) => {
-                let _ = std::fs::create_dir_all(self.workspace_root(ws).join("docs"));
-                if write_atomic(&self.index_path(ws), &bytes).is_ok() {
-                    self.load_workspace_index(ws);
-                    log::info!("restored index for workspace {} from R2", ws.as_str());
-                }
+    ) -> Result<HashMap<String, DocumentMetadata>, StorageUnreadable> {
+        let unreadable = |what: &str, e: String| {
+            log::error!("restore: {} of workspace {}: {}", what, ws.as_str(), e);
+            StorageUnreadable
+        };
+        let stored = store.get_workspace_index(ws).await.map_err(|e| unreadable("R2 get index", e))?;
+        let mut listed: HashMap<String, DocumentMetadata> = match stored {
+            Some(bytes) => serde_json::from_slice(&bytes).map_err(|e| unreadable("parse index", e.to_string()))?,
+            None => HashMap::new(),
+        };
+        // Without a stored index, this is all there is to say that documents
+        // exist, so a listing that fails counts as unreadable too.
+        let since = store.documents_since_index(ws).await.map_err(|e| unreadable("R2 list documents", e))?;
+        for doc_id in since.into_iter().filter(|id| !listed.contains_key(id.as_str())).collect::<Vec<_>>() {
+            match store.get_doc_object(ws, &doc_id, "json").await.map_err(|e| unreadable("R2 get document", e))? {
+                Some(bytes) => match Self::metadata_from_stored(&bytes) {
+                    Ok(metadata) => {
+                        log::info!("restore: {}/{} wasn't in the stored index", ws.as_str(), doc_id.as_str());
+                        listed.insert(metadata.id.as_str().to_string(), metadata);
+                    }
+                    Err(e) => log::warn!("restore: {}/{}: {}", ws.as_str(), doc_id.as_str(), e),
+                },
+                None => continue,
             }
-            Ok(None) => {}
-            Err(e) => log::warn!("restore: R2 get index {}: {}", ws.as_str(), e),
+        }
+        Ok(listed)
+    }
+
+    /// Make `listed` ([`Self::read_index_from`]) the workspace's index here,
+    /// the last step of restoring it: from then on it's all here (DSK-314). A
+    /// document this machine already lists stays as it is here, and a deleted
+    /// one isn't listed again: restore the tombstones first. Also for a new
+    /// workspace, so that the volume knows it after a restart.
+    pub fn install_restored_index(
+        &self,
+        ws: &WorkspaceId,
+        mut listed: HashMap<String, DocumentMetadata>,
+    ) -> Result<(), StorageUnreadable> {
+        let ids: Vec<String> = {
+            let mut index = self.index.write().map_err(|_| StorageUnreadable)?;
+            let here = index.entry(ws.clone()).or_default();
+            listed.extend(std::mem::take(here));
+            listed.retain(|_, meta| !self.is_deleted(ws, &meta.id));
+            *here = listed;
+            here.keys().cloned().collect()
+        };
+        if let Err(e) = self.write_workspace_index_file(ws) {
+            log::error!("restore: write index of workspace {}: {}", ws.as_str(), e);
+            return Err(StorageUnreadable);
+        }
+        self.seed_cache_for_workspace(ws, &ids);
+        self.mark_restored(ws);
+        log::info!("workspace {} is restored from R2: {} document(s)", ws.as_str(), ids.len());
+        Ok(())
+    }
+
+    /// Put a workspace's file, as `read` from object storage, on the volume;
+    /// `false` when storage has none. One that can't be read, parsed or written
+    /// is an error (DSK-314): taken for absent, what's made here would replace
+    /// it.
+    fn install_restored_file(
+        &self,
+        ws: &WorkspaceId,
+        path: &std::path::Path,
+        read: Result<Option<Vec<u8>>, String>,
+        parses: fn(&str) -> bool,
+    ) -> Result<bool, StorageUnreadable> {
+        let _ = std::fs::create_dir_all(self.workspace_root(ws));
+        let installed = match read {
+            Ok(None) => return Ok(false),
+            Ok(Some(bytes)) if !std::str::from_utf8(&bytes).is_ok_and(parses) => Err("can't be parsed".to_string()),
+            Ok(Some(bytes)) => write_atomic(path, &bytes).map_err(|e| e.to_string()),
+            Err(e) => Err(e),
+        };
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        match installed {
+            Ok(()) => {
+                log::info!("restored {} of workspace {} from R2", name, ws.as_str());
+                Ok(true)
+            }
+            Err(e) => {
+                log::warn!("restore: {} of workspace {}: {}", name, ws.as_str(), e);
+                Err(StorageUnreadable)
+            }
         }
     }
 
@@ -1433,7 +1598,7 @@ impl DocumentStore {
     }
 
     /// Capture the current sidecar as an on-demand point unless it's
-    /// byte-identical to the newest point (DSK-270). It replaces the previous
+    /// the same document as the newest point (DSK-270). It replaces the previous
     /// on-demand point, so repeated captures (opening Version history again
     /// and again) can't push older versions out. Returns whether a point was
     /// written.
@@ -1446,26 +1611,25 @@ impl DocumentStore {
         self.push_point(ws, doc_id, true)
     }
 
-    /// Whether the current sidecar exists and differs from the newest point.
+    /// Whether the current sidecar exists and holds another document than the
+    /// newest point. Compared as documents, not as bytes (DSK-313): those
+    /// differ each time a document is loaded, so every reading of a diagram
+    /// added a version, and enough of them pushed out its whole history.
     fn sidecar_differs_from_newest_point(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
         let src = self.ydoc_path(ws, doc_id);
-        let Ok(src_meta) = std::fs::metadata(&src) else {
+        if !src.exists() {
             return false; // nothing persisted yet — nothing to back up
-        };
+        }
         let Some(dir) = self.recovery_dir(ws, doc_id) else {
             return false;
         };
-        if let Some(newest) = self.newest_recovery_point(ws, doc_id) {
-            let newest_path = dir.join(format!("{}.ydoc", newest.id));
-            if newest.size_bytes == src_meta.len() {
-                if let (Ok(a), Ok(b)) = (std::fs::read(&src), std::fs::read(&newest_path)) {
-                    if a == b {
-                        return false;
-                    }
-                }
-            }
+        let Some(newest) = self.newest_recovery_point(ws, doc_id) else {
+            return true;
+        };
+        match (std::fs::read(&src), std::fs::read(dir.join(format!("{}.ydoc", newest.id)))) {
+            (Ok(now), Ok(kept)) => !crate::sync::same_document(&now, &kept),
+            _ => true,
         }
-        true
     }
 
     /// The newest recovery point for a doc, if any (JP-185 capture gating).
@@ -1473,11 +1637,11 @@ impl DocumentStore {
         self.list_recovery_points(ws, doc_id).into_iter().next()
     }
 
-    /// Push a recovery point unless the current sidecar is byte-identical to
-    /// the newest existing point (JP-185 session-end capture). `serverVersion`
-    /// can't discriminate here — quiet CRDT snapshots preserve it — so identity
-    /// is checked on the bytes (size first, then content). Returns whether a
-    /// point now holds the state as an ordinary version.
+    /// Push a recovery point unless the newest existing point already holds
+    /// the current sidecar's document (JP-185 session-end capture).
+    /// `serverVersion` can't discriminate here — quiet CRDT snapshots preserve
+    /// it — so the two are compared ([`crate::sync::same_document`]). Returns
+    /// whether a point now holds the state as an ordinary version.
     ///
     /// When the identical newest point is an on-demand one (opening Version
     /// history saved it), it's made ordinary instead of skipped (DSK-309): the
@@ -1733,7 +1897,15 @@ impl DocumentStore {
     /// Persist a single workspace's index back to disk and mirror it to R2
     /// (JP-200). The single chokepoint for `PutIndex` enqueues — index mirroring
     /// is never duplicated by the per-doc write paths that call this.
+    ///
+    /// Never for a workspace that wasn't restored (DSK-314): what's here lists
+    /// only what this machine has seen. In storage it would replace the list of
+    /// everything, and on the volume it would pass for that after a restart.
     fn save_workspace_index(&self, ws: &WorkspaceId) -> Result<(), String> {
+        if self.restorer.get().is_some() && !self.is_restored(ws) {
+            log::error!("index for workspace {} not saved: the workspace was never restored", ws.as_str());
+            return Ok(());
+        }
         self.write_workspace_index_file(ws)?;
         self.enqueue_mirror(MirrorOp::PutIndex { ws: ws.clone() });
         Ok(())
@@ -1859,24 +2031,32 @@ impl DocumentStore {
         Ok(SetCollectionsOutcome::Updated { version })
     }
 
-    /// Restore a workspace's collection definitions from R2 on a cold machine
-    /// (best-effort), paralleling `restore_workspace_index_from`.
+    /// Restore a workspace's collection definitions from R2, once, if this
+    /// machine has none. Asked by presence, not emptiness (JP-424): a registry
+    /// emptied here isn't brought back. That storage has none is remembered on
+    /// the volume, as an empty list, so after a restart nothing here waits on
+    /// storage again (DSK-314). A read that fails isn't remembered: the next one
+    /// asks again.
     pub async fn restore_workspace_collections_from<S: DocObjectStore>(
         &self,
         store: &S,
         ws: &WorkspaceId,
-    ) {
-        match store.get_workspace_collections(ws).await {
-            Ok(Some(bytes)) => {
-                let _ = std::fs::create_dir_all(self.workspace_root(ws));
-                if write_atomic(&self.collections_path(ws), &bytes).is_ok() {
-                    self.load_workspace_collections(ws);
-                    log::info!("restored collections for workspace {} from R2", ws.as_str());
-                }
-            }
-            Ok(None) => {}
-            Err(e) => log::warn!("restore: R2 get collections {}: {}", ws.as_str(), e),
+    ) -> Result<(), StorageUnreadable> {
+        if self.has_workspace_collections_loaded(ws) {
+            return Ok(());
         }
+        let read = store.get_workspace_collections(ws).await;
+        // It may have been set here while storage was being read.
+        if !self.has_workspace_collections_loaded(ws) {
+            let parses = |text: &str| parse_collections_file(text).is_some();
+            if self.install_restored_file(ws, &self.collections_path(ws), read, parses)? {
+                self.load_workspace_collections(ws);
+            } else if let Err(e) = self.write_workspace_collections_file(ws) {
+                log::warn!("restore: write collections of workspace {}: {}", ws.as_str(), e);
+            }
+        }
+        self.memoize_collections_probe(ws);
+        Ok(())
     }
 
     // ── Style-profile registry (`style-profiles.json`) ────────────────────────
@@ -1962,7 +2142,7 @@ impl DocumentStore {
         self.style_profiles
             .read()
             .ok()
-            .and_then(|c| c.get(ws).map(|r| r.bytes))
+            .and_then(|c| c.get(ws).filter(|r| !r.profiles.is_empty()).map(|r| r.bytes))
             .unwrap_or(0)
     }
 
@@ -1970,7 +2150,7 @@ impl DocumentStore {
     pub fn total_config_bytes(&self) -> u64 {
         self.style_profiles
             .read()
-            .map(|c| c.values().map(|r| r.bytes).sum())
+            .map(|c| c.values().filter(|r| !r.profiles.is_empty()).map(|r| r.bytes).sum())
             .unwrap_or(0)
     }
 
@@ -2042,27 +2222,28 @@ impl DocumentStore {
             .unwrap_or(0)
     }
 
-    /// Restore a workspace's style profiles from R2 on a cold machine
-    /// (best-effort), paralleling `restore_workspace_collections_from`.
+    /// Restore a workspace's style profiles from R2 if this machine has none,
+    /// as [`Self::restore_workspace_collections_from`] does.
     pub async fn restore_workspace_style_profiles_from<S: DocObjectStore>(
         &self,
         store: &S,
         ws: &WorkspaceId,
-    ) {
-        match store.get_workspace_style_profiles(ws).await {
-            Ok(Some(bytes)) => {
-                let _ = std::fs::create_dir_all(self.workspace_root(ws));
-                if write_atomic(&self.style_profiles_path(ws), &bytes).is_ok() {
-                    self.load_workspace_style_profiles(ws);
-                    log::info!(
-                        "restored style profiles for workspace {} from R2",
-                        ws.as_str()
-                    );
-                }
-            }
-            Ok(None) => {}
-            Err(e) => log::warn!("restore: R2 get style profiles {}: {}", ws.as_str(), e),
+    ) -> Result<(), StorageUnreadable> {
+        if self.has_workspace_style_profiles_loaded(ws) {
+            return Ok(());
         }
+        let read = store.get_workspace_style_profiles(ws).await;
+        // It may have been set here while storage was being read.
+        if !self.has_workspace_style_profiles_loaded(ws) {
+            let parses = |text: &str| parse_style_profiles_file(text).is_some();
+            if self.install_restored_file(ws, &self.style_profiles_path(ws), read, parses)? {
+                self.load_workspace_style_profiles(ws);
+            } else if let Err(e) = self.write_workspace_style_profiles_file(ws) {
+                log::warn!("restore: write style_profiles of workspace {}: {}", ws.as_str(), e);
+            }
+        }
+        self.memoize_style_profiles_probe(ws);
+        Ok(())
     }
 
     // ── Published-projection registry (`published.json`) ──────────────────────
@@ -2144,12 +2325,15 @@ impl DocumentStore {
 
     /// The workspaces whose published registry is loaded, with the documents
     /// each has published (DSK-296: the startup backfill reads what their
-    /// copies list). A workspace absent here is unknown, not empty.
+    /// copies list). A workspace absent here is unknown, not empty, and so is one
+    /// that never published: its list may be the empty one a restore leaves when
+    /// storage has none (DSK-314).
     pub fn published_docs(&self) -> Vec<(WorkspaceId, Vec<DocId>)> {
         self.published
             .read()
             .map(|p| {
                 p.iter()
+                    .filter(|(_, registry)| registry.version > 0 || !registry.entries.is_empty())
                     .map(|(ws, registry)| {
                         let docs = registry
                             .entries
@@ -2257,29 +2441,30 @@ impl DocumentStore {
         }
     }
 
-    /// Best-effort cold-machine restore of `published.json` from the object
-    /// store, paralleling `restore_workspace_collections_from`. Restores the
-    /// registry only — artifacts already live in the object store and are
-    /// never read back by the relay.
+    /// Restore `published.json` from the object store if this machine has
+    /// none, as [`Self::restore_workspace_collections_from`] does. The registry
+    /// only — artifacts already live in the object store and are never read
+    /// back by the relay.
     pub async fn restore_workspace_published_from<S: DocObjectStore>(
         &self,
         store: &S,
         ws: &WorkspaceId,
-    ) {
-        match store.get_workspace_published(ws).await {
-            Ok(Some(bytes)) => {
-                let _ = std::fs::create_dir_all(self.workspace_root(ws));
-                if write_atomic(&self.published_path(ws), &bytes).is_ok() {
-                    self.load_workspace_published(ws);
-                    log::info!(
-                        "restored published registry for workspace {} from R2",
-                        ws.as_str()
-                    );
-                }
-            }
-            Ok(None) => {}
-            Err(e) => log::warn!("restore: R2 get published {}: {}", ws.as_str(), e),
+    ) -> Result<(), StorageUnreadable> {
+        if self.has_workspace_published_loaded(ws) {
+            return Ok(());
         }
+        let read = store.get_workspace_published(ws).await;
+        // It may have been set here while storage was being read.
+        if !self.has_workspace_published_loaded(ws) {
+            let parses = |text: &str| parse_published_file(text).is_some();
+            if self.install_restored_file(ws, &self.published_path(ws), read, parses)? {
+                self.load_workspace_published(ws);
+            } else if let Err(e) = self.write_workspace_published_file(ws) {
+                log::warn!("restore: write published of workspace {}: {}", ws.as_str(), e);
+            }
+        }
+        self.memoize_published_probe(ws);
+        Ok(())
     }
 
     // ── Deleted-doc tombstones (`deleted-ids.json`, JP-375) ────────────────────
@@ -2421,24 +2606,28 @@ impl DocumentStore {
         removed
     }
 
-    /// Restore a workspace's tombstone registry from R2 on a cold machine
-    /// (best-effort), paralleling `restore_workspace_index_from`. Pruned on load.
+    /// Whether this machine has tombstones of `ws`, on the volume or since.
+    fn has_workspace_deleted_ids(&self, ws: &WorkspaceId) -> bool {
+        self.deleted_ids.read().is_ok_and(|deleted| deleted.contains_key(ws))
+    }
+
+    /// Restore a workspace's tombstones from R2 (JP-375) if this machine has
+    /// none: its own are never older (DSK-314). Pruned on load.
     pub async fn restore_workspace_deleted_ids_from<S: DocObjectStore>(
         &self,
         store: &S,
         ws: &WorkspaceId,
-    ) {
-        match store.get_workspace_deleted_ids(ws).await {
-            Ok(Some(bytes)) => {
-                let _ = std::fs::create_dir_all(self.workspace_root(ws));
-                if write_atomic(&self.deleted_ids_path(ws), &bytes).is_ok() {
-                    self.load_workspace_deleted_ids(ws);
-                    log::info!("restored tombstones for workspace {} from R2", ws.as_str());
-                }
-            }
-            Ok(None) => {}
-            Err(e) => log::warn!("restore: R2 get deleted-ids {}: {}", ws.as_str(), e),
+    ) -> Result<(), StorageUnreadable> {
+        if self.has_workspace_deleted_ids(ws) {
+            return Ok(());
         }
+        let read = store.get_workspace_deleted_ids(ws).await;
+        // It may have been set here while storage was being read.
+        let parses = |text: &str| serde_json::from_str::<std::collections::BTreeMap<String, DeletedRecord>>(text).is_ok();
+        if !self.has_workspace_deleted_ids(ws) && self.install_restored_file(ws, &self.deleted_ids_path(ws), read, parses)? {
+            self.load_workspace_deleted_ids(ws);
+        }
+        Ok(())
     }
 
     /// List all documents for a single workspace.
@@ -2655,6 +2844,14 @@ impl DocumentStore {
         if self.is_deleted(ws, &doc_id) {
             return Ok(SaveOutcome::Tombstoned);
         }
+
+        let _one_at_a_time = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (ws.as_str(), &id).hash(&mut hasher);
+            let lock = &self.save_locks[hasher.finish() as usize % self.save_locks.len()];
+            lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
 
         // Read current stored version (if any) for the concurrency check, plus
         // the storage-gate inputs (this doc's recorded size + the workspace
@@ -3029,6 +3226,17 @@ impl DocumentStore {
         Ok(())
     }
 
+    /// The documents whose index entry shares them with `user_id`: the ones
+    /// [`Self::purge_user_from_workspace_shares`] needs the bodies of. Restore
+    /// them first (DSK-314), since it can only change what's on the volume.
+    pub fn documents_shared_with(&self, ws: &WorkspaceId, user_id: &str) -> Vec<DocId> {
+        self.list_documents(ws)
+            .into_iter()
+            .filter(|m| m.shared_with.as_ref().is_some_and(|s| s.iter().any(|e| e.user_id == user_id)))
+            .map(|m| m.id)
+            .collect()
+    }
+
     /// Drop a single user's share grant (`sharedWith`) from every document in a
     /// workspace. For each document that currently shares with `user_id`, the
     /// entry is removed and the remaining grants are kept verbatim — including
@@ -3042,22 +3250,8 @@ impl DocumentStore {
         ws: &WorkspaceId,
         user_id: &str,
     ) -> Result<Vec<DocId>, String> {
-        // Narrow to candidates using the in-memory index: only documents whose
-        // metadata already lists this user are worth loading from disk.
-        let candidates: Vec<DocId> = self
-            .list_documents(ws)
-            .into_iter()
-            .filter(|m| {
-                m.shared_with
-                    .as_ref()
-                    .map(|s| s.iter().any(|e| e.user_id == user_id))
-                    .unwrap_or(false)
-            })
-            .map(|m| m.id)
-            .collect();
-
         let mut purged = Vec::new();
-        for doc_id in candidates {
+        for doc_id in self.documents_shared_with(ws, user_id) {
             let mut doc = match self.get_document(ws, &doc_id) {
                 Ok(d) => d,
                 Err(e) => {
@@ -3103,6 +3297,27 @@ impl DocumentStore {
         Ok(purged)
     }
 
+    /// The documents [`Self::retain_workspace_shares`] needs the bodies of, by
+    /// their index entries: one naming a non-member, or with a name field that
+    /// may hold an id. Restore them first (DSK-314), as for a purge.
+    pub fn documents_to_review(&self, ws: &WorkspaceId, members: &HashSet<String>) -> Vec<DocId> {
+        self.list_documents(ws)
+            .into_iter()
+            .filter(|meta| {
+                let stale_grant =
+                    meta.shared_with.as_ref().is_some_and(|s| s.iter().any(|e| !members.contains(&e.user_id)));
+                let owner_id = meta.owner_id.as_deref();
+                let modified_by = meta.last_modified_by.as_deref();
+                let id_in_name = [meta.owner_name.as_deref(), meta.last_modified_by_name.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|name| holds_account_id(name, owner_id, modified_by));
+                stale_grant || id_in_name
+            })
+            .map(|meta| meta.id)
+            .collect()
+    }
+
     /// Keep only `members`' share grants in every document of `ws`, and clear
     /// `ownerName` / `lastModifiedByName` where they hold an account id rather
     /// than a name (DSK-17). The whole-workspace form of
@@ -3118,27 +3333,11 @@ impl DocumentStore {
         dry_run: bool,
     ) -> Result<RetainReport, String> {
         let mut report = RetainReport::default();
-        for meta in self.list_documents(ws) {
-            // Narrow with the index: only a document naming a non-member, or
-            // with a name field that may hold an id, is worth loading.
-            let stale_grant = meta
-                .shared_with
-                .as_ref()
-                .is_some_and(|s| s.iter().any(|e| !members.contains(&e.user_id)));
-            let owner_id = meta.owner_id.as_deref();
-            let modified_by = meta.last_modified_by.as_deref();
-            let id_in_name = [meta.owner_name.as_deref(), meta.last_modified_by_name.as_deref()]
-                .into_iter()
-                .flatten()
-                .any(|name| holds_account_id(name, owner_id, modified_by));
-            if !stale_grant && !id_in_name {
-                continue;
-            }
-
-            let mut doc = match self.get_document(ws, &meta.id) {
+        for doc_id in self.documents_to_review(ws, members) {
+            let mut doc = match self.get_document(ws, &doc_id) {
                 Ok(d) => d,
                 Err(e) => {
-                    log::warn!("retain-members: skip {}/{}: {}", ws.as_str(), meta.id.as_str(), e);
+                    log::warn!("retain-members: skip {}/{}: {}", ws.as_str(), doc_id.as_str(), e);
                     continue;
                 }
             };
@@ -3179,14 +3378,14 @@ impl DocumentStore {
                 log::info!(
                     "retain-members: {}/{} dropped {} grant(s), cleared {} name field(s)",
                     ws.as_str(),
-                    meta.id.as_str(),
+                    doc_id.as_str(),
                     dropped,
                     id_names.len()
                 );
             }
             report.grants_dropped += dropped;
             report.names_cleared += id_names.len();
-            report.documents.push(meta.id);
+            report.documents.push(doc_id);
         }
         Ok(report)
     }
@@ -3648,7 +3847,7 @@ mod tests {
             ..Default::default()
         };
 
-        store.restore_workspace_style_profiles_from(&fake, &ws).await;
+        store.restore_workspace_style_profiles_from(&fake, &ws).await.unwrap();
 
         let (profiles, version) = store.style_profiles_snapshot(&ws);
         assert_eq!(profiles.len(), 1);
@@ -3815,7 +4014,7 @@ mod tests {
             ),
             ..Default::default()
         };
-        store.restore_workspace_deleted_ids_from(&fake, &ws).await;
+        store.restore_workspace_deleted_ids_from(&fake, &ws).await.unwrap();
         assert!(store.is_deleted(&ws, &doc_id));
     }
 
@@ -3832,7 +4031,7 @@ mod tests {
             ),
             ..Default::default()
         };
-        store.restore_workspace_collections_from(&fake, &ws).await;
+        store.restore_workspace_collections_from(&fake, &ws).await.unwrap();
         let (defs, version) = store.collections_snapshot(&ws);
         assert_eq!(defs.len(), 1);
         assert_eq!(defs[0].name, "X");
@@ -3905,9 +4104,14 @@ mod tests {
         style_profiles: Option<Vec<u8>>,
         deleted_ids: Option<Vec<u8>>,
         published: Option<Vec<u8>>,
+        since_index: Vec<DocId>,
     }
 
     impl DocObjectStore for FakeObjectStore {
+        async fn documents_since_index(&self, _ws: &WorkspaceId) -> Result<Vec<DocId>, String> {
+            Ok(self.since_index.clone())
+        }
+
         async fn get_doc_object(
             &self,
             _ws: &WorkspaceId,
@@ -3973,7 +4177,7 @@ mod tests {
             index: None,
             ..Default::default()
         };
-        assert!(store.restore_doc_from(&fake, &ws, &doc_id).await);
+        assert_eq!(store.restore_doc_from(&fake, &ws, &doc_id).await, Ok(true));
 
         // Now readable + indexed at the restored version, with the sidecar.
         let got = store.get_document(&ws, &doc_id).unwrap();
@@ -4001,9 +4205,83 @@ mod tests {
         let x = DocId::from_http_path("x".to_string()).unwrap();
         for raw in ["\".\"", "\"../x\""] {
             let id: DocId = serde_json::from_str(raw).unwrap();
-            assert!(!store.restore_doc_from(&fake, &ws, &id).await, "{raw} must not restore");
+            assert_eq!(store.restore_doc_from(&fake, &ws, &id).await, Ok(false), "{raw} must not restore");
             assert!(store.get_metadata(&ws, &x).is_none(), "{raw} must not install anything");
         }
+    }
+
+    /// DSK-314: the index of a workspace that wasn't restored is neither
+    /// mirrored nor kept for the next start: it lists only what this machine
+    /// has seen.
+    #[tokio::test]
+    async fn the_index_of_an_unrestored_workspace_goes_nowhere() {
+        struct Nobody;
+        impl Restorer for Nobody {
+            fn restore<'a>(
+                &'a self,
+                _: &'a WorkspaceId,
+                _: Option<&'a DocId>,
+            ) -> futures_util::future::BoxFuture<'a, Result<(), StorageUnreadable>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        let dir = tempdir().unwrap();
+        let mut store = DocumentStore::new(dir.path().to_path_buf());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        store.set_mirror_sink(tx);
+        store.set_restorer(std::sync::Weak::<Nobody>::new());
+        let ws = WorkspaceId::single_tenant();
+        let mut saved = |id: &str| {
+            store.save_document(&ws, serde_json::json!({ "id": id, "name": "D" })).unwrap();
+            let ops: Vec<MirrorOp> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+            let index = ops.iter().any(|op| matches!(op, MirrorOp::PutIndex { .. }));
+            (ops.iter().any(|op| matches!(op, MirrorOp::Put { .. })), index)
+        };
+        assert_eq!(saved("before"), (true, false), "the document, not the index");
+        assert!(!DocumentStore::new(dir.path().to_path_buf()).is_restored(&ws), "nor after a restart");
+
+        let fake = FakeObjectStore {
+            index: Some(br#"{"elsewhere":{"id":"elsewhere","name":"E","pageCount":1,"modifiedAt":1,"createdAt":1}}"#.to_vec()),
+            ..Default::default()
+        };
+        let stored = store.read_index_from(&fake, &ws).await.unwrap();
+        assert_eq!(store.install_restored_index(&ws, stored), Ok(()));
+        let mut listed: Vec<String> = store.list_documents(&ws).into_iter().map(|m| m.id.as_str().to_string()).collect();
+        listed.sort();
+        assert_eq!(listed, ["before", "elsewhere"], "what's here joins the workspace's own");
+        assert_eq!(saved("after"), (true, true), "and now the index goes up");
+        assert!(DocumentStore::new(dir.path().to_path_buf()).is_restored(&ws), "and is there after a restart");
+    }
+
+    /// DSK-314: at start-up, an index that says nothing isn't uploaded over the
+    /// stored one. Nor does the empty list of styles a restore leaves use storage.
+    #[tokio::test]
+    async fn an_index_that_says_nothing_is_not_mirrored_at_start_up() {
+        let dir = tempdir().unwrap();
+        let ws = WorkspaceId::single_tenant();
+        let started = || {
+            let mut store = DocumentStore::new(dir.path().to_path_buf());
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            store.set_mirror_sink(tx);
+            store.backfill_mirror();
+            let index = std::iter::from_fn(|| rx.try_recv().ok()).any(|op| matches!(op, MirrorOp::PutIndex { .. }));
+            (store, index)
+        };
+        let fake = FakeObjectStore::default();
+        let (store, _) = started();
+        store.restore_workspace_style_profiles_from(&fake, &ws).await.unwrap();
+        store.restore_workspace_published_from(&fake, &ws).await.unwrap();
+        store.install_restored_index(&ws, HashMap::new()).unwrap();
+
+        let (store, index) = started();
+        assert!(store.is_restored(&ws) && !index, "known here, and not uploaded");
+        assert_eq!((store.workspace_config_bytes(&ws), store.total_config_bytes()), (0, 0));
+        assert!(store.published_docs().is_empty(), "unknown, not none");
+
+        store.save_document(&ws, serde_json::json!({ "id": "d", "name": "D" })).unwrap();
+        assert!(started().1, "a document");
+        store.delete_document(&ws, &DocId::from_http_path("d".into()).unwrap()).unwrap();
+        assert!(started().1, "its tombstone");
     }
 
     #[tokio::test]
@@ -4019,7 +4297,7 @@ mod tests {
             index: None,
             ..Default::default()
         };
-        assert!(store.restore_doc_from(&fake, &ws, &doc_id).await);
+        assert_eq!(store.restore_doc_from(&fake, &ws, &doc_id).await, Ok(true));
         assert_eq!(store.get_document(&ws, &doc_id).unwrap()["name"], "JsonOnly");
         // No sidecar → hydrate falls back to JSON (sync-layer reconciliation).
         assert!(store.load_ydoc_binary(&ws, &doc_id).is_none());
@@ -4033,7 +4311,7 @@ mod tests {
         let doc_id = DocId::from_http_path("ghost".into()).unwrap();
 
         let fake = FakeObjectStore::default();
-        assert!(!store.restore_doc_from(&fake, &ws, &doc_id).await);
+        assert_eq!(store.restore_doc_from(&fake, &ws, &doc_id).await, Ok(false));
         assert!(store.get_document(&ws, &doc_id).is_err());
     }
 
@@ -4053,7 +4331,7 @@ mod tests {
             index: None,
             ..Default::default()
         };
-        assert!(store.restore_doc_from(&fake, &ws, &doc_id).await);
+        assert_eq!(store.restore_doc_from(&fake, &ws, &doc_id).await, Ok(true));
         drop(store);
         assert!(rx.try_recv().is_err(), "restore enqueued a mirror op");
     }
@@ -4595,6 +4873,24 @@ mod tests {
             1,
             "depth clamps to at least one point"
         );
+    }
+
+    /// DSK-313: a body's upload is unconfirmed from its write until R2 has it.
+    #[test]
+    fn an_upload_is_unconfirmed_until_the_mirror_has_it() {
+        let dir = tempdir().unwrap();
+        let mut store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("up-doc".to_string()).unwrap();
+        store.save_document(&ws, serde_json::json!({ "id": "up-doc", "name": "D" })).unwrap();
+        assert!(!store.upload_unconfirmed(&ws, &doc_id), "no mirror, nothing to confirm");
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        store.set_mirror_sink(tx);
+        store.save_document(&ws, serde_json::json!({ "id": "up-doc", "name": "E" })).unwrap();
+        assert!(store.upload_unconfirmed(&ws, &doc_id));
+        store.set_mirrored_gen(&ws, &doc_id, store.current_local_gen(&ws, &doc_id));
+        assert!(!store.upload_unconfirmed(&ws, &doc_id));
     }
 
     #[test]
@@ -5197,7 +5493,7 @@ mod tests {
             index: None,
             ..Default::default()
         };
-        assert!(store.restore_doc_from(&fake, &ws, &doc_id).await);
+        assert_eq!(store.restore_doc_from(&fake, &ws, &doc_id).await, Ok(true));
         assert_eq!(store.get_document(&ws, &doc_id).unwrap()["name"], "RoundTrip");
         // Restored from R2 → immediately re-evictable once cold (mirrored == local).
         let snap = store.cache_snapshot();

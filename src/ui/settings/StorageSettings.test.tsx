@@ -4,7 +4,7 @@
  * delete buttons (DSK-206).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { BlobMetadata } from '../../storage/BlobTypes';
 import type { IconMetadata } from '../../storage/IconTypes';
 
@@ -46,6 +46,7 @@ vi.mock('../../store/iconLibraryStore', () => ({
 vi.mock('../confirm/confirmStore', () => ({ confirmDialog: vi.fn(async () => true) }));
 
 import { StorageSettings } from './StorageSettings';
+import { MEASURE_AGAIN_AFTER_MS, useDeviceStorageStore } from '../../store/deviceStorageStore';
 import { confirmDialog } from '../confirm/confirmStore';
 import { useNotificationStore } from '../../store/notificationStore';
 import { formatFileSize } from '../../utils/byteSize';
@@ -81,6 +82,7 @@ beforeEach(() => {
   confirmMock.mockReset();
   confirmMock.mockImplementation(async () => true);
   useNotificationStore.getState().dismissAll();
+  useDeviceStorageStore.setState({ device: null });
   native = spyNative();
 });
 
@@ -174,7 +176,7 @@ describe('StorageSettings (DSK-206)', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Icons/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Delete the icon Logo' }));
     await waitFor(() => expect(h.iconApi.deleteIcon).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole('button', { name: /^Images/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Files/ }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete logo.svg' })).toBeNull());
   });
 
@@ -191,7 +193,7 @@ describe('StorageSettings (DSK-206)', () => {
       target: { files: [new File(['<svg/>'], 'new.svg', { type: 'image/svg+xml' })] },
     });
     await waitFor(() => expect(h.iconApi.uploadIcon).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole('button', { name: /^Images/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Files/ }));
     expect(await screen.findByRole('button', { name: 'Delete new.svg' })).toBeTruthy();
   });
 
@@ -218,4 +220,73 @@ describe('StorageSettings (DSK-206)', () => {
     await waitFor(() => expect(messages('error')).toContain('The icon was not added: Invalid SVG'));
     expect(native.alert).not.toHaveBeenCalled();
   });
+});
+
+describe('the Storage page overview (DSK-310)', () => {
+  /** The overview's file count for this device, as the Images tab counts them. */
+  const deviceFiles = (label: string) =>
+    within(screen.getByRole('region', { name: 'This device' })).findByText(
+      (_, el) => el?.tagName === 'DT' && (el.textContent ?? '').startsWith(label),
+    );
+  const workspace = {
+    usage: { storageBytes: 10, storageQuota: 100, activeEditors: 0, editorLimit: null },
+  };
+
+  it('shows the cloud workspace when there is one, and this device always', async () => {
+    h.state.blobs = [blob('b1', 'photo.png', 2048)];
+    render(<StorageSettings workspace={workspace} />);
+    expect(screen.getByRole('region', { name: 'Cloud workspace' })).toBeTruthy();
+    expect(await deviceFiles('Files (1)')).toBeTruthy();
+  });
+
+  it('has no workspace section when signed out', () => {
+    render(<StorageSettings />);
+    expect(screen.queryByRole('region', { name: 'Cloud workspace' })).toBeNull();
+    expect(screen.getByRole('region', { name: 'This device' })).toBeTruthy();
+  });
+
+  it('folds the image and icon tools away until asked for', () => {
+    const { container } = render(<StorageSettings />);
+    const details = container.querySelector<HTMLDetailsElement>('details.storage-advanced')!;
+    expect(details.open).toBe(false);
+    expect(within(details).getByText('Manage files and icons on this device').tagName).toBe('SUMMARY');
+    expect(within(details).getByRole('button', { name: /^Files/ })).toBeTruthy();
+  });
+
+  it('measures the device again after an image is deleted', async () => {
+    h.state.blobs = [blob('b1', 'photo.png', 2048)];
+    h.deleteBlob.mockImplementation(async () => {
+      h.state.blobs = [];
+    });
+    render(<StorageSettings />);
+    expect(await deviceFiles('Files (1)')).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete photo.png' }));
+    expect(await deviceFiles('Files (0)')).toBeTruthy();
+  });
+
+  for (const leave of [false, true]) {
+    it(`measures once more a while after a delete, once Firefox has caught up${leave ? ', even after leaving the page' : ''}`, async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        h.state.blobs = [blob('b1', 'photo.png', 2048)];
+        const { unmount } = render(<StorageSettings />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Delete photo.png' }));
+        await waitFor(() => expect(h.deleteBlob).toHaveBeenCalledWith('b1'));
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10);
+        });
+        const measured = vi.spyOn(useDeviceStorageStore.getState(), 'measure');
+        if (leave) unmount();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(MEASURE_AGAIN_AFTER_MS);
+        });
+        expect(measured).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+      }
+    });
+  }
 });

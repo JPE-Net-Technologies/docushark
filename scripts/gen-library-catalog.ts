@@ -4,9 +4,9 @@
  * name, category, default size and the settings (custom properties) it takes,
  * read from the editor's own definitions so the relay and editor can't drift.
  *
- * Only libraries the production editor reads go in (readers before writers).
- * The basic shapes and frames joined once the editor that draws them reached
- * production.
+ * Only shapes the production editor draws go in (readers before writers): an
+ * agent's shape must not be a placeholder to the person reading it. New ones
+ * wait in `NOT_IN_PRODUCTION_YET`.
  *
  * Run: bun run scripts/gen-library-catalog.ts. The drift test
  * (gen-library-catalog.test.ts) fails when the committed file is stale.
@@ -63,6 +63,9 @@ export const CATALOG_LIBRARIES: LibraryShapeDefinition[][] = [
   [frameShape],
 ];
 
+/** Shapes the production editor doesn't draw yet. Take one out once it does, and generate again. */
+const NOT_IN_PRODUCTION_YET = new Set(['trapezoid', 'queue']);
+
 type CreateHandler = typeof import('../src/shapes/library/LibraryShapeHandler').createShapeHandler;
 
 /** A new shape of `def`'s type as the editor makes it, without id or position. */
@@ -100,7 +103,9 @@ export async function buildLibraryCatalog(): Promise<LibraryCatalog> {
   const g = globalThis as { __IS_TAURI__?: boolean };
   if (g.__IS_TAURI__ === undefined) g.__IS_TAURI__ = false;
   const { createShapeHandler } = await import('../src/shapes/library/LibraryShapeHandler');
-  const shapes = CATALOG_LIBRARIES.flat().map((def) => entry(def, createShapeHandler));
+  const shapes = CATALOG_LIBRARIES.flat()
+    .filter((def) => !NOT_IN_PRODUCTION_YET.has(def.type))
+    .map((def) => entry(def, createShapeHandler));
   return { count: shapes.length, shapes };
 }
 

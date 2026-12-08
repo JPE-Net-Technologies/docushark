@@ -500,6 +500,8 @@ export interface DocumentProvider {
   getCollections?(): Promise<{ collections: RelayCollectionDef[]; version?: number }>;
   setCollections?(collections: RelayCollectionDef[], expectedVersion?: number): Promise<void>;
   setDocumentCollection?(docId: string, collectionId: string | null): Promise<void>;
+  /** Change a document's name, its tags or both, and nothing else (DSK-316). */
+  setDocumentDetails?(docId: string, details: { name?: string; tags?: string[] }): Promise<void>;
   /**
    * Style-profile sync (JP-301). Same optional-and-workspace-scoped contract as
    * the collection registry above, and the same version/`expectedVersion`
@@ -1093,7 +1095,16 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
 
       try {
         await docProvider.deleteDocument(docId);
+      } catch (e) {
+        const error = e instanceof Error ? e.message : 'Failed to delete document';
+        set({ error });
+        throw e;
+      }
 
+      // The relay deleted it. What follows tidies this device, best-effort: a
+      // failure here (an IndexedDB request refused) isn't a failed delete, and
+      // reporting it as one also kept the Trash copy from being stashed.
+      try {
         // Remove from local state
         set((state) => {
           const relayDocuments = { ...state.relayDocuments };
@@ -1116,9 +1127,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // Remove from persistent offline cache
         await RelayDocumentCache.remove(activeWorkspaceId(), docId);
       } catch (e) {
-        const error = e instanceof Error ? e.message : 'Failed to delete document';
-        set({ error });
-        throw e;
+        console.error('Deleted on the relay, but tidying this device failed:', docId, e);
       }
     },
 

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { AppearanceSettings } from './AppearanceSettings';
 import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
+import { useSettingsStore } from '../../store/settingsStore';
 import { themeToken } from '../appearance/themeToken';
 
 describe('AppearanceSettings', () => {
@@ -75,3 +76,23 @@ describe('sharing a theme (DSK-46)', () => {
   });
 });
 
+describe('the agent-changes setting (DSK-14)', () => {
+  afterEach(() => {
+    cleanup();
+    useSettingsStore.getState().setShowAgentHighlights(true);
+  });
+
+  it('turns the marks on what an agent changed off, and on again', () => {
+    render(<AppearanceSettings />);
+    // Named for what it does: "Agent changes" alone sounded like letting agents change things.
+    const toggle = screen.getByRole('switch', { name: 'Highlight agent changes' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(toggle);
+    expect(useSettingsStore.getState().showAgentHighlights).toBe(false);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.click(toggle);
+    expect(useSettingsStore.getState().showAgentHighlights).toBe(true);
+  });
+});

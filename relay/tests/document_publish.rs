@@ -850,6 +850,10 @@ impl FakeS3 {
             AxState(s): AxState<FakeS3>,
             AxPath(key): AxPath<String>,
         ) -> (AxStatus, Vec<u8>) {
+            // A listing, which a restore asks for: nothing the index misses.
+            if key == BUCKET {
+                return (AxStatus::OK, b"<ListBucketResult></ListBucketResult>".to_vec());
+            }
             match s.objects.lock().unwrap().get(&key) {
                 Some(b) => (AxStatus::OK, b.clone()),
                 None => (AxStatus::NOT_FOUND, Vec::new()),

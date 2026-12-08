@@ -38,7 +38,10 @@ test-helpers = ["dep:rsa"]
 [dependencies]
 # Core
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# float_roundtrip: a fraction read back from a stored body is the one the live
+# document holds. Without it, about one in ten comes back a bit or two off, and
+# an unchanged shape looks moved (DSK-313).
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 log = "0.4"
 env_logger = "0.11"
 

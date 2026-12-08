@@ -2,6 +2,7 @@ import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import { HexColorPicker } from 'react-colorful';
 import { useColorPaletteStore } from '../../store/colorPaletteStore';
 import { lighten, darken, parseColorInput, contrastRatio } from '../../utils/color';
+import { documentColors } from './documentColors';
 import { COLOR_PRESETS, type ColorPresetName, type SwatchGroup } from './presets';
 import './ColorPicker.css';
 
@@ -164,10 +165,18 @@ export function ColorPicker({
   // The swatch grid is one tab stop, not ~60. Arrow keys move within it.
   const [activeCell, setActiveCell] = useState<[number, number]>([0, 0]);
   const navRows = useMemo(() => groups.flatMap((g) => g.rows), [groups]);
-  const allRows = useMemo(
-    () => (recentColors.length > 0 ? [...navRows, recentColors] : navRows),
-    [navRows, recentColors]
+  // The rows of colours already used, under the swatches. Read when the picker
+  // opens, so the document's don't move under the pointer as one is chosen.
+  const [inDocument] = useState(() => documentColors());
+  const usedRows = useMemo(
+    () =>
+      [
+        { label: 'In this document', colors: inDocument },
+        { label: 'Recent', colors: recentColors },
+      ].filter((row) => row.colors.length > 0),
+    [inDocument, recentColors]
   );
+  const allRows = useMemo(() => [...navRows, ...usedRows.map((row) => row.colors)], [navRows, usedRows]);
 
   const handleGridKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -266,29 +275,29 @@ export function ColorPicker({
             );
           })}
 
-          {recentColors.length > 0 && (
-            <section className="color-picker__group">
-              <h4 className="color-picker__group-label">Recent</h4>
+          {usedRows.map(({ label, colors }, ui) => (
+            <section className="color-picker__group" key={label}>
+              <h4 className="color-picker__group-label">{label}</h4>
               <div className="color-picker__row">
-                {recentColors.map((color, ci) => (
+                {colors.map((color, ci) => (
                   <button
                     type="button"
-                    key={`recent-${color}`}
-                    data-cell={`${navRows.length}-${ci}`}
-                    tabIndex={activeCell[0] === navRows.length && activeCell[1] === ci ? 0 : -1}
+                    key={`${label}-${color}`}
+                    data-cell={`${navRows.length + ui}-${ci}`}
+                    tabIndex={activeCell[0] === navRows.length + ui && activeCell[1] === ci ? 0 : -1}
                     className={`color-picker__swatch${canonical === color ? ' is-selected' : ''}`}
                     style={{ backgroundColor: color }}
                     onClick={() => {
-                      setActiveCell([navRows.length, ci]);
+                      setActiveCell([navRows.length + ui, ci]);
                       commit(color);
                     }}
                     title={color}
-                    aria-label={`Recent ${color}`}
+                    aria-label={`${label} ${color}`}
                   />
                 ))}
               </div>
             </section>
-          )}
+          ))}
         </div>
 
         {showCustom && (

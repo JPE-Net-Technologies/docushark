@@ -54,6 +54,22 @@ describe('useKeepOnScreen', () => {
     expect(screen.getByTestId('picker').style.top).toBe(`${SCREEN - 400 - 8}px`);
   });
 
+  it('slides up one that grows by itself while it is open', () => {
+    stubScreen();
+    let resized = () => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resized = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    render(<Picker top={300} height={400} />);
+    const picker = screen.getByTestId('picker');
+    expect(picker.style.top).toBe('300px');
+    picker.getBoundingClientRect = () => ({ top: 300, height: 550 }) as DOMRect;
+    resized();
+    expect(picker.style.top).toBe(`${SCREEN - 550 - 8}px`);
+  });
+
   it('keeps one taller than the screen at the top, scrolling', () => {
     stubScreen();
     render(<Picker top={600} height={1200} />);
