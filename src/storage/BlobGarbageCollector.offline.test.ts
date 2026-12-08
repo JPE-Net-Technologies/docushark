@@ -26,7 +26,10 @@ vi.mock('../store/persistenceStore', () => ({
   },
   loadDocumentFromStorage: (id: string) => (id === 'mine' ? { id, blobReferences: ['mine-blob'] } : null),
 }));
-vi.mock('./TrashStorage', () => ({ getTrashedBlobReferences: () => new Set<string>() }));
+vi.mock('./TrashStorage', () => ({
+  getTrashedBlobReferences: () => new Set<string>(),
+  isInTrash: (id: string) => id === 'old',
+}));
 vi.mock('./RelayDocumentCache', () => ({
   RelayDocumentCache: { blobReferences: async () => state.offline },
 }));
@@ -72,10 +75,12 @@ describe('clean-up and offline copies (DSK-310)', () => {
     await gc.collectGarbage();
     expect(deleted).toEqual([]);
 
-    // Nothing else counts: not where a file was last scrolled to, for one.
+    // Nothing else counts: not where a file was last scrolled to, nor what's
+    // left of a document whose time in the Trash ran out.
     localStorage.clear();
     state.library = [];
     localStorage.setItem('docushark-file-view-state', `{"${PHOTO}":{"page":3}}`);
+    localStorage.setItem('docushark-trash-doc-expired', `{"blobReferences":["${PHOTO}"]}`);
     await gc.collectGarbage();
     expect(deleted).toEqual([PHOTO]);
   });

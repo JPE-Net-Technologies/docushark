@@ -90,8 +90,11 @@ export async function removeOfflineCopy(docId: string, { settings = false } = {}
   const isOpen = () => usePersistenceStore.getState().currentDocumentId === docId;
   // A page made offline is in the copy alone until it's handed over (JP-335).
   const isQueued = () => {
-    void usePendingSyncPages.persist.rehydrate(); // another tab may have made one
-    return getSyncStateManager().hasPendingChanges(docId) || pendingPagesForDoc(docId).length > 0;
+    // Another tab may have made one: read what's stored, without taking it over.
+    // That could drop this tab's own, which another tab's write left out.
+    const name = usePendingSyncPages.persist.getOptions().name!;
+    const pending = JSON.parse(localStorage.getItem(name) ?? '{}').state?.pending ?? {};
+    return getSyncStateManager().hasPendingChanges(docId) || pendingPagesForDoc(docId).length > 0 || Object.values(pending).includes(docId);
   };
   if (isOpen()) return 'open';
   if (isQueued()) return 'unsynced';

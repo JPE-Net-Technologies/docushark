@@ -222,9 +222,11 @@ describe('removing an offline copy (DSK-310)', () => {
   });
 
   it('keeps all of it when another window has made a page in it offline', async () => {
+    usePendingSyncPages.getState().markPending('p1', 'mine'); // this window's own, which the other overwrote
     localStorage.setItem('docushark-pending-sync-pages', JSON.stringify({ state: { pending: { p9: 'plan' } }, version: 0 }));
     expect(await removeOfflineCopy('plan')).toBe('unsynced');
     expect(here()).toEqual(EVERYTHING);
+    expect(usePendingSyncPages.getState().pending).toEqual({ p1: 'mine' });
   });
 
   it('keeps all of it when it was written to while the workspace was being asked', async () => {

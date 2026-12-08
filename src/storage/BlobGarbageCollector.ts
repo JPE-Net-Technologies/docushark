@@ -3,7 +3,7 @@ import type { BlobMetadata, GCStats } from './BlobTypes';
 import { usePersistenceStore } from '../store/persistenceStore';
 import { loadDocumentFromStorage } from '../store/persistenceStore';
 import { RelayDocumentCache } from './RelayDocumentCache';
-import { getTrashedBlobReferences } from './TrashStorage';
+import { getTrashedBlobReferences, isInTrash } from './TrashStorage';
 
 /**
  * Options for garbage collection.
@@ -220,6 +220,9 @@ export class BlobGarbageCollector {
     const texts = (await this.storage.listAllShapeItems()).map((item) => JSON.stringify(item.shapeData) ?? '');
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i)!;
+      // A document whose time in the Trash ran out can be left in storage, listed nowhere.
+      const trashed = key.match(/^docushark-trash-doc-(.*)/)?.[1];
+      if (trashed !== undefined && !isInTrash(trashed)) continue;
       if (USES_FILES.test(key)) texts.push(localStorage.getItem(key) ?? '');
     }
     for (const text of texts) text.match(FILE_ID)?.forEach((id) => references.add(id));
