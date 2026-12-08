@@ -27,8 +27,10 @@ import { isAutoSaveSuppressed } from '../store/autoSaveGuard';
 import { getProvenance, runWithProvenance } from '../store/writeProvenance';
 import { useConnectionStore } from '../store/connectionStore';
 import { usePendingSyncPages, pendingPagesForDoc } from '../store/pendingSyncPages';
-import { useCollaborationStore } from './collaborationStore';
+import { isCollabContentDoc, useCollaborationStore } from './collaborationStore';
+import { EarlyEdits } from './earlyEdits';
 import { healOrphanedProseFragments, prosePageMetaChanged, synthesizeProsePageMeta } from './proseInvariant';
+import { useRelayOutOfReach } from './useRelayOutOfReach';
 import type { YjsDocument, CanvasPageMeta } from './YjsDocument';
 import { isGroup } from '../shapes/Shape';
 
@@ -57,6 +59,17 @@ function adoptCanvasPageList(yjsDoc: YjsDocument): void {
   const list = yjsDoc.getCanvasPageList();
   if (list.pageOrder.length === 0) return;
   usePageStore.getState().applyRemoteCanvasPageList(list);
+}
+
+/**
+ * Whether a Y.Doc without shapes is all there is (DSK-318): the relay has told
+ * this device of the page, and the saved document has no shapes either, only
+ * what was drawn since it opened. Drawing offline can then go into the Y.Doc.
+ * A saved document with shapes is the newer of the two, and stays in view.
+ */
+function isKnownAndEmpty(yjsDoc: YjsDocument, pageId: string | null, early: EarlyEdits): boolean {
+  if (!pageId || usePendingSyncPages.getState().pending[pageId]) return false;
+  return early.coverEverything() && yjsDoc.getCanvasPageList().pages[pageId] !== undefined;
 }
 
 /**
@@ -96,6 +109,9 @@ export function useCollaborationSync(): void {
 
   // Track if we've initialized for this session
   const initializedRef = useRef(false);
+  // What's drawn until then (DSK-318).
+  const earlyEditsRef = useRef(new EarlyEdits());
+  const outOfReach = useRelayOutOfReach(isActive && hasProvider && isIdbSynced && !isSynced, sessionEpoch);
 
   // JP-340: the active canvas page drives which per-page shape surface the
   // YjsDocument binds + loads into the render surface. The rebind effect (below)
@@ -105,6 +121,7 @@ export function useCollaborationSync(): void {
 
   // Subscribe to remote CRDT changes and apply to local store
   useEffect(() => {
+    earlyEditsRef.current.begin(isActive ? useCollaborationStore.getState().config?.documentId : undefined);
     if (!isActive) {
       initializedRef.current = false;
       useCollaborationStore.getState()._setAdopted(false);
@@ -244,13 +261,15 @@ export function useCollaborationSync(): void {
   //   (`isSynced`) AND the local `y-indexeddb` load (`isIdbSynced`).
   // - With no provider (offline / pre-sign-in, JP-108 step 3 Stage 2), there is
   //   no relay to merge, so the complete truth is just the `y-indexeddb` state —
-  //   adopt as soon as `isIdbSynced`.
+  //   adopt as soon as `isIdbSynced`. The same when the relay can't be reached
+  //   (DSK-318): its state merges in when it can, as after a later sign-in.
   //
   // Adopting earlier would clobber the views with a partial Y.Doc.
   useEffect(() => {
     if (!isActive || !isIdbSynced || initializedRef.current) return;
     // Online: also wait for the relay's authoritative state before adopting.
-    if (hasProvider && !isSynced) return;
+    const docId = useCollaborationStore.getState().config?.documentId;
+    if (hasProvider && !isSynced && !(outOfReach && docId && isCollabContentDoc(docId))) return;
 
     const yjsDoc = getYjsDocument();
     if (!yjsDoc) return;
@@ -295,15 +314,15 @@ export function useCollaborationSync(): void {
       });
       // Adopt the relay's authoritative document name too (CRDT-native rename),
       // so a joining client picks up a rename made before it connected.
-      const docId = useCollaborationStore.getState().config?.documentId;
       const name = yjsDoc.getName(); // raw, no "Untitled" default
       if (docId && name) applyRemoteDocumentName(docId, name);
       // …and the authoritative tags (JP-388), for the same joining-client case.
       const joinTags = yjsDoc.getTags();
       if (docId && joinTags !== undefined) applyRemoteDocumentTags(docId, joinTags);
       initializedRef.current = true;
-    } else if (isSynced) {
-      // The Y.Doc is empty AND the relay confirmed its state (`isSynced`) — the
+    } else if (isSynced || isKnownAndEmpty(yjsDoc, initialPageId, earlyEditsRef.current)) {
+      // The Y.Doc is empty AND the relay confirmed its state (`isSynced`), now or
+      // when this device last had it (DSK-318) — the
       // doc is genuinely empty on the relay (the authoritative source). The
       // local view's cached shapes, if any, are stale, so ADOPT TO EMPTY: clear
       // only the VIEW. The Y.Doc is now the established (empty) truth and READY
@@ -315,8 +334,7 @@ export function useCollaborationSync(): void {
       // that broadcasts a CRDT deletion that wipes every peer's shapes (a proven
       // hazard — see seedClobber.proof.test.ts). A genuinely-new/just-promoted
       // doc never reaches this branch: its REST `saveToHost` populates the relay
-      // first, so it syncs in via the `crdtShapes.size > 0` adopt above. Offline
-      // (`!hasProvider`) never reaches here either (isSynced is false).
+      // first, so it syncs in via the `crdtShapes.size > 0` adopt above.
       runWithProvenance('remote-apply', () => {
         useDocumentStore.getState().clear();
         // JP-89: a doc can be empty of shapes but carry a reference library
@@ -334,7 +352,8 @@ export function useCollaborationSync(): void {
       });
       initializedRef.current = true;
     }
-    // else: offline + empty Y.Doc — defer (leave `initializedRef` false). The
+    // else: offline + a Y.Doc that doesn't know this page — defer (leave
+    // `initializedRef` false). The
     // doc-store→CRDT subscription below stays gated off so an edit can't fork a
     // new identity; the engine will adopt once it goes online and syncs.
 
@@ -363,8 +382,9 @@ export function useCollaborationSync(): void {
       // The views now follow this Y.Doc; a write from here on lands in it rather
       // than being replaced by the adopt (DSK-194: importing into a new document).
       useCollaborationStore.getState()._setAdopted(true);
+      earlyEditsRef.current.replay(yjsDoc);
     }
-  }, [isActive, isSynced, isIdbSynced, hasProvider, getYjsDocument, sessionEpoch]);
+  }, [isActive, isSynced, isIdbSynced, hasProvider, outOfReach, getYjsDocument, sessionEpoch]);
 
   // JP-340: re-bind the active page's per-page shape surface and load it into the
   // render surface (`documentStore`) on a page switch. In collab the Y.Doc rebind
@@ -427,8 +447,12 @@ export function useCollaborationSync(): void {
         // identities — for a relay-origin doc that hasn't synced yet, those
         // duplicate every shape on the first sync (JP-108 step 3 hard
         // constraint). Once `initializedRef` is set the Y.Doc owns the content
-        // and live edits flow normally.
-        if (!initializedRef.current) return;
+        // and live edits flow normally, after the ones noted here (DSK-318).
+        if (!initializedRef.current) {
+          const pageId = usePageStore.getState().activePageId;
+          if (pageId) earlyEditsRef.current.note(pageId, state.shapes, prevState.shapes);
+          return;
+        }
 
         // JP-340: no off-page guard. The local→CRDT diff below pushes the active
         // page's shapes into the bound `shapes:<activePageId>` surface, which the
@@ -746,9 +770,14 @@ export function useCollaborationSync(): void {
         syncCanvasPage(canvasMeta);
         // Push the page's offline-drawn shapes from the committed pageStore
         // snapshot (NOT documentStore — the adopt effect may have just cleared
-        // the view). Additive by shape id, so a no-op where the bridge already
-        // captured them live.
-        yjsDoc.seedPageShapes(pageId, Object.values(canvas.shapes), canvas.shapeOrder);
+        // the view). Not the ones the bridge already captured live: those may
+        // have changed since the snapshot (DSK-318).
+        const captured = new Set(yjsDoc.getShapesForPage(pageId).map((shape) => shape.id));
+        yjsDoc.seedPageShapes(
+          pageId,
+          Object.values(canvas.shapes).filter((shape) => !captured.has(shape.id)),
+          canvas.shapeOrder.filter((id) => !captured.has(id)),
+        );
         // If the pending page is the active one and the adopt effect just
         // loaded its (previously empty) Y.Doc snapshot into the view, reload it
         // now that the seed landed.

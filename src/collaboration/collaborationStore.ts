@@ -546,10 +546,15 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
       // JP-340: tell pageStore that a live collab session owns loading the active
       // page's shapes into `documentStore` (via the YjsDocument rebind in
       // useCollaborationSync), so `setActivePage` defers its own page-shape load —
-      // avoiding a stale/empty flash before the rebind. Matches the rebind effect's
-      // `isActive` gate. Registered lazily here (not at module top level) to avoid
-      // a circular-init hazard with the pageStore import.
-      registerCollabOwnsActivePageLoad(() => useCollaborationStore.getState().isActive);
+      // avoiding a stale/empty flash before the rebind. Once the views follow the
+      // Y.Doc, as the rebind effect: until then nothing else would load the page,
+      // and the one before stayed on the canvas (DSK-318). Registered lazily here
+      // (not at module top level) to avoid a circular-init hazard with the
+      // pageStore import.
+      registerCollabOwnsActivePageLoad(() => {
+        const { isActive, isAdopted } = useCollaborationStore.getState();
+        return isActive && isAdopted;
+      });
 
       // Stop any existing session
       if (get().isActive) {
