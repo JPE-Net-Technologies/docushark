@@ -74,9 +74,13 @@ describe('copying a style', () => {
 
   it('adds nothing to undo when it changes nothing', () => {
     paste('liked', 'liked');
-    useDocumentStore.getState().addShapes(['new', 'newer'].map((id) => box(id, { type: 'erd-entity' })));
-    paste('new', 'newer');
-    expect(useHistoryStore.getState().canUndo()).toBe(false);
+    const at = new Vec2(0, 0);
+    for (const type of shapeRegistry.getRegisteredTypes().filter((type) => type !== 'group')) {
+      const [first, second] = ['new', 'newer'].map((id) => shapeRegistry.getHandler(type).create(at, `${type}-${id}`));
+      useDocumentStore.getState().addShapes([first!, second!]);
+      paste(first!.id, second!.id);
+      expect(useHistoryStore.getState().canUndo(), type).toBe(false);
+    }
   });
 
   it('gives no fill as No fill, which Properties can still change', () => {
@@ -108,9 +112,11 @@ describe('copying a style', () => {
   it('leaves a UML or ERD connector its ends and dashes, which say what it means', () => {
     const line = (id: string, extra: object) => ({ ...DEFAULT_CONNECTOR, id, type: 'connector', x: 0, y: 0, x2: 9, y2: 9, ...extra }) as Shape;
     const uml = { connectorType: 'uml-class', lineStyle: 'dashed', endArrow: false, endArrowStyle: 'none' };
-    useDocumentStore.getState().addShapes([line('uses', uml), line('flow', { stroke: '#ff0000', lineStyle: 'solid', endArrow: true })]);
-    paste('flow', 'uses');
+    const olderErd = { connectorType: undefined, endCardinality: 'many', lineStyle: 'dashed', endArrow: false };
+    useDocumentStore.getState().addShapes([line('uses', uml), line('has', olderErd), line('flow', { stroke: '#ff0000', lineStyle: 'solid', endArrow: true })]);
+    paste('flow', 'uses', 'has');
     expect(shape('uses')).toMatchObject({ ...uml, stroke: '#ff0000' });
+    expect(shape('has')).toMatchObject({ ...olderErd, stroke: '#ff0000' });
     useDocumentStore.getState().updateShape('uses', { stroke: '#00ff00' });
     paste('uses', 'flow');
     expect(shape('flow')).toMatchObject({ stroke: '#00ff00', lineStyle: 'solid', endArrow: true });
@@ -170,10 +176,15 @@ describe('copying a style', () => {
     paste('liked', ...hollow);
     expect(hollow.filter((type) => shape(type).fill !== null)).toEqual([]);
     expect(hollow.filter((type) => shape(type).stroke !== LOOK.stroke)).toEqual([]);
+    expect(hollow.filter((type) => (shape(type) as RectangleShape).labelColor === LOOK.labelColor)).toEqual([]); // white, on the page
     for (const type of hollow) {
       paste(type, 'plain');
       expect(shape('plain').fill, type).toBe(DEFAULT_RECTANGLE.fill);
     }
+    // Also one set to No fill, as Properties writes it.
+    useDocumentStore.getState().updateShape('system-boundary', { fill: '' });
+    paste('liked', 'system-boundary');
+    expect(shape('system-boundary').fill).toBe('');
     // One that was given a fill has one to copy.
     useDocumentStore.getState().updateShape('frame', { fill: '#00ff00' });
     paste('frame', 'plain');
@@ -189,6 +200,21 @@ describe('copying a style', () => {
     useDocumentStore.getState().addShape({ ...shape('line'), id: 'labelled', labelColor: '#7c3aed' } as Shape);
     paste('labelled', 'line');
     expect(shape('line')).toMatchObject({ labelColor: '#7c3aed' });
+    const color = (id: string) => (shape(id) as RectangleShape).labelColor;
+    useDocumentStore.getState().addShapes([
+      make('uml-class', 'dark', { fill: '#111827', labelColor: '#ffffff' }),
+      make('uml-class', 'light', { fill: '#ffffff', labelColor: '#111827' }),
+      make('frame', 'red title', { labelColor: '#b91c1c' }),
+      make('frame', 'other title'),
+      box('older', { labelColor: undefined, stroke: '#b91c1c', strokeWidth: 0 }),
+      box('target'),
+    ]);
+    paste('dark', 'light'); // its rows, without a label
+    expect(color('light')).toBe('#ffffff');
+    paste('red title', 'other title');
+    expect(color('other title')).toBe('#b91c1c');
+    paste('older', 'target'); // it writes in the colour of an outline that isn't drawn
+    expect(color('target')).toBe('#b91c1c');
     const before = (shape('titled') as RectangleShape).labelColor;
     paste('liked', 'titled'); // its title is drawn above it, on the page
     expect((shape('titled') as RectangleShape).labelColor).toBe(before);

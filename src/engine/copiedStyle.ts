@@ -21,7 +21,6 @@ import { useHistoryStore } from '../store/historyStore';
 import { useSessionStore } from '../store/sessionStore';
 import { shapeSupportsLabel } from '../store/styleProfile/capabilities';
 import { STYLE_FACETS } from '../store/styleProfile/facets';
-import { AUTO_COLOR, isAutoColor } from './ContrastResolver';
 
 type Fields = Record<string, unknown>;
 
@@ -68,14 +67,25 @@ function drawnAs(type: string): 'line' | 'ink' | 'body' {
 
 /** Whether a shape has a fill to set. A frame or an actor is an outline, unless it was given one. */
 function isFillable(shape: Shape): boolean {
-  return shape.fill !== null || handlerOf(shape)?.create(new Vec2(0, 0), shape.id).fill !== null;
+  return !!shape.fill || handlerOf(shape)?.create(new Vec2(0, 0), shape.id).fill !== null;
 }
 
 const handlerOf = ({ type }: Shape) => (shapeRegistry.hasHandler(type) ? shapeRegistry.getHandler(type) : undefined);
 const isLabelOnFill = (shape: Shape) => handlerOf(shape)?.labelOnFill?.(shape) ?? false;
 
+/** Whether a kind of shape has a text colour to set. A class or a table has, for its rows, without a label. */
+const hasTextColor = (type: string) =>
+  shapeSupportsLabel(type) || (shapeRegistry.getMetadata(type)?.properties ?? []).some(({ key }) => key === 'labelColor');
+
+/** The colour a shape's text is drawn in while it has none of its own. */
+const unsetTextColor = (shape: Shape) => handlerOf(shape)?.unsetLabelColor?.(shape) ?? (shape.stroke || '#000000');
+
 /** Whether a line's ends and dashes are only its look. On a UML or ERD connector they say what it means. */
-const isPlainLine = (shape: Shape) => drawnAs(shape.type) === 'line' && ((shape as ConnectorShape).connectorType ?? 'default') === 'default';
+function isPlainLine(shape: Shape): boolean {
+  if (drawnAs(shape.type) !== 'line') return false;
+  const { connectorType, startCardinality, endCardinality, startUMLMarker, endUMLMarker } = shape as ConnectorShape;
+  return (connectorType ?? 'default') === 'default' && !startCardinality && !endCardinality && !startUMLMarker && !endUMLMarker;
+}
 
 /** The look of `from`, as far as `to` draws it. */
 function lookFor(to: Shape, from: Shape): Partial<Shape> {
@@ -93,15 +103,16 @@ function lookFor(to: Shape, from: Shape): Partial<Shape> {
     kind === target && (kind === 'ink' ? hasFill : kind === 'body' && (hasFill || hasOutline) && isFillable(from) && isFillable(to));
   if (isFillTaken) look['fill'] = from.fill || ''; // '' is No fill, which keeps its place in Properties
   if (hasOutline && target !== 'ink') take('stroke', 'strokeWidth');
-  else if (isFillTaken && kind === 'body') look['strokeWidth'] = 0; // having no outline is a look too
+  else if (isFillTaken && kind === 'body' && to.stroke) look['strokeWidth'] = 0; // having no outline is a look too
 
-  if (both(shapeSupportsLabel)) {
-    take('labelFontSize', 'labelFontFamily');
-    // A text colour is chosen for what's behind it.
-    if (kind === 'line' ? target === 'line' : isFillTaken && isLabelOnFill(from) === isLabelOnFill(to)) {
-      take('labelColor', 'labelBackground');
-      if (!source['labelColor'] && isAutoColor(handlerOf(from)?.unsetLabelColor?.(from))) look['labelColor'] = AUTO_COLOR;
-    }
+  if (both(shapeSupportsLabel)) take('labelFontSize', 'labelFontFamily');
+  // A text colour is chosen for what's behind it: the fill, or what's behind the shape.
+  const isSameBackdrop =
+    kind === 'line' || ((isFillTaken || (!from.fill && !to.fill)) && isLabelOnFill(from) === isLabelOnFill(to));
+  if (both(hasTextColor) && kind === target && isSameBackdrop) {
+    take('labelBackground');
+    const unset = unsetTextColor(from);
+    look['labelColor'] = source['labelColor'] || (unset === unsetTextColor({ ...to, ...look } as Shape) ? undefined : unset);
   }
   if (both((type) => type === 'text')) take('fontSize', 'fontFamily');
   if (both((type) => type === 'rectangle')) take('cornerRadius');
