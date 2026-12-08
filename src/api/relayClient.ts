@@ -563,6 +563,17 @@ export class RelayClient {
     });
   }
 
+  /** Change a document's name, its tags or both, and nothing else (DSK-316). */
+  async setDocumentDetails(
+    docId: string,
+    details: { name?: string; tags?: string[] },
+  ): Promise<{ success: boolean }> {
+    return this.requestJson('PUT', `/api/docs/${encodeURIComponent(docId)}/details`, {
+      auth: true,
+      body: details,
+    });
+  }
+
   // ============ Blobs ============
 
   async uploadBlob(hash: string, data: Uint8Array): Promise<void> {
