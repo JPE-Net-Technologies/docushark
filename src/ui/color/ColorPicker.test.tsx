@@ -135,18 +135,42 @@ describe('ColorPicker swatches', () => {
     expect(onChange).toHaveBeenCalledWith('#ef4444');
   });
 
-  it("offers the document's own colours, and reaches them with the arrow keys", () => {
-    useDocumentStore.setState({ shapes: { a: { id: 'a', fill: '#ff6600', stroke: '#123456' } } as never });
-    const onChange = vi.fn();
-    render(<ColorPicker value="#000000" onChange={onChange} />);
-    fireEvent.click(screen.getByLabelText('In this document #123456'));
-    expect(onChange).toHaveBeenCalledWith('#123456');
-    // The row above Recent, which the choice has just begun.
-    fireEvent.keyDown(screen.getByLabelText('In this document #123456'), { key: 'ArrowLeft' });
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('In this document #ff6600');
-    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
-    expect(document.activeElement?.getAttribute('aria-label')).toBe('Recent #123456');
-    useDocumentStore.setState({ shapes: {} });
+  describe("the document's own colours", () => {
+    const use = (fill: string, stroke: string) =>
+      useDocumentStore.setState({ shapes: { a: { id: 'a', type: 'rectangle', fill, stroke } } as never });
+    const focused = () => document.activeElement?.getAttribute('aria-label');
+    beforeEach(() => use('#ff6600', '#123456'));
+    afterEach(() => useDocumentStore.setState({ shapes: {} }));
+
+    it('can be chosen, and reached with the arrow keys', () => {
+      const onChange = vi.fn();
+      const { container } = render(<ColorPicker value="#000000" onChange={onChange} />);
+      fireEvent.click(screen.getByLabelText('In this document #123456'));
+      expect(onChange).toHaveBeenCalledWith('#123456');
+      // One tab stop for all the swatches: the one just chosen.
+      const stops = [...container.querySelectorAll('[data-cell][tabindex="0"]')].map((cell) => cell.getAttribute('aria-label'));
+      expect(stops).toEqual(['In this document #123456']);
+      // The row above Recent, which the choice has just begun.
+      fireEvent.keyDown(screen.getByLabelText('In this document #123456'), { key: 'ArrowLeft' });
+      expect(focused()).toBe('In this document #ff6600');
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+      expect(focused()).toBe('Recent #123456');
+    });
+
+    it('stay put while the picker is open', () => {
+      const { rerender } = render(<ColorPicker value="#000000" onChange={() => {}} />);
+      use('#abcdef', '#123456');
+      rerender(<ColorPicker value="#abcdef" onChange={() => {}} />);
+      expect(screen.getByLabelText('In this document #ff6600')).toBeTruthy();
+      expect(screen.queryByLabelText('In this document #abcdef')).toBeNull();
+    });
+
+    it('have no heading when there are none', () => {
+      useDocumentStore.setState({ shapes: {} });
+      render(<ColorPicker value="#000000" onChange={() => {}} />);
+      expect(screen.queryByText('In this document')).toBeNull();
+      expect(screen.queryByText('Recent')).toBeNull();
+    });
   });
 
   it('records chosen colours as recents', () => {

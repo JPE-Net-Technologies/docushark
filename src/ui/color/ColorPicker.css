@@ -9,7 +9,13 @@
   min-height: 0;
   /* Bounded so a tall palette cannot run off a short viewport; the swatch
      region scrolls inside this while the footer stays put. */
-  max-height: min(70vh, 500px);
+  max-height: min(70vh, 530px);
+}
+
+/* A shape's picker slides up to fit the window (useKeepOnScreen), so on a
+   laptop it may be taller, and both rows of used colours stay in sight. */
+.compact-color-palette-portal .color-picker {
+  max-height: min(88vh, 530px);
 }
 
 .color-picker__scroll {

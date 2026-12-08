@@ -22,7 +22,7 @@ describe('documentColors', () => {
 
   it('lists what shapes use, the most used first', () => {
     open([
-      { fill: '#FF6600', stroke: '#333333', labelColor: '#ffffff' },
+      { fill: '#FF6600', stroke: '#333333', label: 'A', labelColor: '#ffffff' },
       { fill: '#ff6600', stroke: '#333333' },
       { fill: '#f60', borderColor: '#00aa88' },
     ]);
@@ -30,22 +30,54 @@ describe('documentColors', () => {
   });
 
   it("counts every page's shapes, and a library shape's own settings", () => {
-    open([{ fill: '#111111' }], { other: [{ customProperties: { headerColor: '#222222', attributes: ['#999999'] } }, { fill: '#222222' }] });
+    open([{ fill: '#111111' }], { other: [{ customProperties: { headerBackground: '#222222', attributes: ['#999999'] } }, { fill: '#222222' }] });
     expect(documentColors()).toEqual(['#222222', '#111111']);
   });
 
-  it('counts text colours, highlights and cell fills in the writing', () => {
+  it('counts text colours, highlights and cell fills in the writing, each once', () => {
     open([], {
       writing:
-        '<h1 style="color: rgb(10, 20, 30)">T</h1><p><mark data-color="#fff3a3" style="background-color: #fff3a3">x</mark>' +
-        '<span style="color: #0a141e">y</span></p><td style="background-color:#eeeeee">the colour #123456</td>',
+        '<h1 style="color: rgb(10, 20, 30)">T</h1><span style="color: #0a141e">y</span>' +
+        '<p><mark data-color="#fff3a3" style="background-color: #fff3a3">x</mark></p>' +
+        '<span style="color: red">pasted</span><td style="background-color:#eeeeee">the colour #123456</td>',
     });
-    expect(documentColors()).toEqual(['#0a141e', '#fff3a3', '#eeeeee']);
+    expect(documentColors()).toEqual(['#0a141e', '#fff3a3', '#ff0000', '#eeeeee']);
+  });
+
+  it("doesn't take code or text for colours in use", () => {
+    open([], { writing: '<pre><code>a { color: #123456; background-color: red }</code></pre><p>color: #654321</p>' });
+    expect(documentColors()).toEqual([]);
   });
 
   it('leaves out Automatic, no colour, see-through ones and what only looks like one', () => {
-    open([{ fill: null, stroke: 'none', labelColor: 'auto', backgroundColor: 'rgba(148, 163, 184, 0.12)', label: '#abcdef', name: 'red' }]);
+    open([
+      { fill: null, stroke: 'none', labelColor: 'auto', backgroundColor: 'rgba(148, 163, 184, 0.12)', label: '#abcdef', name: 'red' },
+      { fill: '#3b82f620', stroke: '#0000' },
+    ]);
     expect(documentColors()).toEqual([]);
+  });
+
+  it.each([
+    ['a connector', { type: 'connector', fill: '#4a90d9' }],
+    ['a text', { type: 'text', stroke: '#4a90d9' }],
+    ['a shape without an outline', { type: 'rectangle', stroke: '#4a90d9', strokeWidth: 0 }],
+    ['a shape without a label', { type: 'rectangle', labelColor: '#4a90d9', labelBackground: '#4a90d9' }],
+    ['a hidden shape', { type: 'rectangle', fill: '#4a90d9', visible: false }],
+    ['a plain group', { type: 'group', fill: '#4a90d9', stroke: '#4a90d9', layerColor: '#4a90d9', backgroundColor: '#4a90d9', borderColor: '#4a90d9', borderWidth: 0 }],
+  ])("doesn't count a colour %s doesn't draw", (_, shape) => {
+    open([shape]);
+    expect(documentColors()).toEqual([]);
+  });
+
+  it('counts the colours a group does draw', () => {
+    open([{ type: 'group', showBackground: true, backgroundColor: '#4a90d9', borderColor: '#123456', borderWidth: 2 }]);
+    expect(documentColors()).toEqual(['#4a90d9', '#123456']);
+  });
+
+  it('copes with an imported page that has no content', () => {
+    open([{ fill: '#111111' }]);
+    useRichTextPagesStore.setState({ pages: { r1: { id: 'r1' } } as never });
+    expect(documentColors()).toEqual(['#111111']);
   });
 
   it('keeps to one row', () => {
