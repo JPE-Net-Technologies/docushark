@@ -61,7 +61,7 @@ describe('copying a style', () => {
     copyStyle();
     select('plain');
     pasteStyle();
-    expect(shape('plain')).toMatchObject({ fill: LOOK.fill, stroke: null });
+    expect(shape('plain')).toMatchObject({ fill: LOOK.fill, strokeWidth: 0, stroke: DEFAULT_RECTANGLE.stroke });
   });
 
   it('gives text the colour, font and size of other text', () => {
@@ -73,10 +73,24 @@ describe('copying a style', () => {
   });
 
   it('adds nothing to undo when it changes nothing', () => {
-    select('liked');
-    copyStyle();
-    pasteStyle();
+    paste('liked', 'liked');
+    useDocumentStore.getState().addShapes(['new', 'newer'].map((id) => box(id, { type: 'erd-entity' })));
+    paste('new', 'newer');
     expect(useHistoryStore.getState().canUndo()).toBe(false);
+  });
+
+  it('gives no fill as No fill, which Properties can still change', () => {
+    useDocumentStore.getState().updateShape('liked', { fill: null });
+    paste('liked', 'plain');
+    expect(shape('plain')).toMatchObject({ fill: '', stroke: LOOK.stroke });
+  });
+
+  it("isn't taken from a shape that only shows its icon, nor given to text as an outline", () => {
+    useDocumentStore.getState().addShapes([box('icon', { fill: '#0000ff', iconDisplayMode: 'icon-only' }), box('words', { type: 'text', fill: 'auto', stroke: null })]);
+    paste('icon', 'liked');
+    expect(shape('liked')).toMatchObject({ fill: LOOK.fill, stroke: LOOK.stroke, strokeWidth: LOOK.strokeWidth });
+    paste('liked', 'words');
+    expect(shape('words')).toMatchObject({ fill: 'auto', stroke: null });
   });
 
   it('includes the defaults: one that has a text size loses it', () => {
@@ -89,6 +103,17 @@ describe('copying a style', () => {
     paste('line', 'liked');
     expect(shape('liked')).toMatchObject({ stroke: '#00aa88', fill: LOOK.fill, cornerRadius: 12, labelColor: '#ffffff', styleProfileId: 'mine' });
     expect(shape('liked')).not.toHaveProperty('endArrow');
+  });
+
+  it('leaves a UML or ERD connector its ends and dashes, which say what it means', () => {
+    const line = (id: string, extra: object) => ({ ...DEFAULT_CONNECTOR, id, type: 'connector', x: 0, y: 0, x2: 9, y2: 9, ...extra }) as Shape;
+    const uml = { connectorType: 'uml-class', lineStyle: 'dashed', endArrow: false, endArrowStyle: 'none' };
+    useDocumentStore.getState().addShapes([line('uses', uml), line('flow', { stroke: '#ff0000', lineStyle: 'solid', endArrow: true })]);
+    paste('flow', 'uses');
+    expect(shape('uses')).toMatchObject({ ...uml, stroke: '#ff0000' });
+    useDocumentStore.getState().updateShape('uses', { stroke: '#00ff00' });
+    paste('uses', 'flow');
+    expect(shape('flow')).toMatchObject({ stroke: '#00ff00', lineStyle: 'solid', endArrow: true });
   });
 
   it('takes the arrowheads and dashes of a connector, and the arrowheads of a line', () => {
@@ -120,9 +145,55 @@ describe('copying a style', () => {
 
   it('keeps the row colours of a table with its other settings', () => {
     const table = (id: string, customProperties: object) => box(id, { type: 'erd-entity', customProperties });
-    useDocumentStore.getState().addShapes([table('blue', { rowBackgroundColor: '#0000ff', members: ['a'] }), table('grey', { rowSeparatorColor: '#777777', members: ['b'] })]);
+    useDocumentStore.getState().addShapes([
+      table('blue', { rowBackgroundColor: '#0000ff', attributePaddingVertical: 10, members: ['a'] }),
+      table('grey', { rowSeparatorColor: '#777777', members: ['b'] }),
+    ]);
     paste('blue', 'grey');
-    expect(shape('grey')).toMatchObject({ customProperties: { rowBackgroundColor: '#0000ff', rowSeparatorColor: undefined, members: ['b'] } });
+    // Not the padding: the entity is as high as its rows need.
+    const { customProperties } = shape('grey') as unknown as { customProperties: object };
+    expect(customProperties).toEqual({ rowBackgroundColor: '#0000ff', rowSeparatorColor: undefined, members: ['b'] });
+  });
+
+  it('includes the thickness of a pen stroke', () => {
+    const stroke = (id: string, size: number) => box(id, { type: 'pen-stroke', stroke: null, strokeWidth: 0, customProperties: { size, points: [id] } });
+    useDocumentStore.getState().addShapes([stroke('thick', 12), stroke('thin', 2)]);
+    paste('thick', 'thin');
+    expect(shape('thin')).toMatchObject({ customProperties: { size: 12, points: ['thin'] } });
+  });
+
+  it('gives a frame or a boundary no fill, which would hide what is in it, and takes none from it', () => {
+    const at = new Vec2(0, 0);
+    const hollow = shapeRegistry.getRegisteredTypes().filter((type) => !['line', 'connector', 'group'].includes(type) && shapeRegistry.getHandler(type).create(at, type).fill === null);
+    expect(hollow).toEqual(expect.arrayContaining(['frame', 'actor', 'system-boundary', 'seq-fragment']));
+    useDocumentStore.getState().addShapes(hollow.map((type) => shapeRegistry.getHandler(type).create(at, type)));
+    paste('liked', ...hollow);
+    expect(hollow.filter((type) => shape(type).fill !== null)).toEqual([]);
+    expect(hollow.filter((type) => shape(type).stroke !== LOOK.stroke)).toEqual([]);
+    for (const type of hollow) {
+      paste(type, 'plain');
+      expect(shape('plain').fill, type).toBe(DEFAULT_RECTANGLE.fill);
+    }
+    // One that was given a fill has one to copy.
+    useDocumentStore.getState().updateShape('frame', { fill: '#00ff00' });
+    paste('frame', 'plain');
+    expect(shape('plain').fill).toBe('#00ff00');
+  });
+
+  it('takes a text colour along only with the fill it reads on', () => {
+    const make = (type: string, id: string, extra: object = {}) => ({ ...shapeRegistry.getHandler(type).create(new Vec2(0, 0), id), ...extra }) as RectangleShape;
+    useDocumentStore.getState().addShapes([make('frame', 'titled'), make('activity-action', 'action', { labelColor: undefined }), make('rectangle', 'box')]);
+    useDocumentStore.getState().addShape(box('captioned', { label: 'Below', labelOffsetY: 200, labelColor: '#111111' }));
+    paste('liked', 'captioned'); // its label was moved off it
+    expect(shape('captioned')).toMatchObject({ fill: LOOK.fill, labelColor: '#111111' });
+    useDocumentStore.getState().addShape({ ...shape('line'), id: 'labelled', labelColor: '#7c3aed' } as Shape);
+    paste('labelled', 'line');
+    expect(shape('line')).toMatchObject({ labelColor: '#7c3aed' });
+    const before = (shape('titled') as RectangleShape).labelColor;
+    paste('liked', 'titled'); // its title is drawn above it, on the page
+    expect((shape('titled') as RectangleShape).labelColor).toBe(before);
+    paste('action', 'box'); // it writes in black or white, whichever reads on its fill
+    expect((shape('box') as RectangleShape).labelColor).toBe('auto');
   });
 
   it('makes no shape vanish, whatever it comes from', () => {
@@ -133,12 +204,13 @@ describe('copying a style', () => {
     };
     const inkOrLine = (type: string) => (['line', 'connector'].includes(type) ? 'line' : ['text', 'pen-stroke'].includes(type) ? 'ink' : 'body');
     const isSeen = ({ type, fill, stroke, strokeWidth }: Shape) => {
-      const [filled, outlined] = [fill !== null, stroke !== null && strokeWidth > 0];
-      return inkOrLine(type) === 'line' ? outlined : inkOrLine(type) === 'ink' ? filled : filled || outlined;
+      const [filled, outlined] = [!!fill, !!stroke && strokeWidth > 0];
+      const isOutlineOnly = inkOrLine(type) === 'line' || (inkOrLine(type) === 'body' && made(type, type).fill === null);
+      return isOutlineOnly ? outlined : inkOrLine(type) === 'ink' ? filled : filled || outlined;
     };
     const unseen = { fill: null, stroke: null, strokeWidth: 0 }; // as a shape drawn only by its icon
     for (const from of types) {
-      for (const extra of [{}, unseen, { fill: null }, { stroke: null }, { fill: null, strokeWidth: 0 }]) {
+      for (const extra of [{}, unseen, { fill: null }, { fill: '' }, { stroke: null }, { fill: '', strokeWidth: 0 }, { iconDisplayMode: 'icon-only' }]) {
         useDocumentStore.getState().clear();
         const targets = types.map((type) => made(type, `to-${type}`));
         useDocumentStore.getState().addShapes([{ ...made(from, 'from'), ...extra } as Shape, ...targets]);

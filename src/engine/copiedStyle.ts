@@ -4,20 +4,24 @@
  * It's the fill, outline, opacity and text style, and what a kind of shape adds,
  * such as a connector's arrowheads. Not the text, the size or the icon. All of
  * it goes across, defaults too, but only what both kinds of shape draw: a
- * connector has no fill, and text is drawn with its own. So no shape vanishes.
+ * connector has no fill, text is drawn with its own, and a frame or an actor is
+ * only an outline. So no shape vanishes, or hides the ones inside it.
  *
  * A group stands for the shapes in it. A copied look is kept until another is
  * copied or the app closes.
  */
 
+import { Vec2 } from '../math/Vec2';
 import { PEN_STROKE_TYPE } from '../shapes/PenStroke';
 import { isGroup, resolveArrowStyle, type ConnectorShape, type Shape } from '../shapes/Shape';
+import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { isActiveDocReadOnly } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
 import { useHistoryStore } from '../store/historyStore';
 import { useSessionStore } from '../store/sessionStore';
 import { shapeSupportsLabel } from '../store/styleProfile/capabilities';
 import { STYLE_FACETS } from '../store/styleProfile/facets';
+import { AUTO_COLOR, isAutoColor } from './ContrastResolver';
 
 type Fields = Record<string, unknown>;
 
@@ -62,6 +66,17 @@ function drawnAs(type: string): 'line' | 'ink' | 'body' {
   return type === 'text' || type === PEN_STROKE_TYPE ? 'ink' : 'body';
 }
 
+/** Whether a shape has a fill to set. A frame or an actor is an outline, unless it was given one. */
+function isFillable(shape: Shape): boolean {
+  return shape.fill !== null || handlerOf(shape)?.create(new Vec2(0, 0), shape.id).fill !== null;
+}
+
+const handlerOf = ({ type }: Shape) => (shapeRegistry.hasHandler(type) ? shapeRegistry.getHandler(type) : undefined);
+const isLabelOnFill = (shape: Shape) => handlerOf(shape)?.labelOnFill?.(shape) ?? false;
+
+/** Whether a line's ends and dashes are only its look. On a UML or ERD connector they say what it means. */
+const isPlainLine = (shape: Shape) => drawnAs(shape.type) === 'line' && ((shape as ConnectorShape).connectorType ?? 'default') === 'default';
+
 /** The look of `from`, as far as `to` draws it. */
 function lookFor(to: Shape, from: Shape): Partial<Shape> {
   const source = from as unknown as Fields;
@@ -71,35 +86,44 @@ function lookFor(to: Shape, from: Shape): Partial<Shape> {
   const [kind, target] = [drawnAs(from.type), drawnAs(to.type)];
 
   take('opacity');
-  const hasOutline = kind !== 'ink' && from.stroke !== null && from.strokeWidth > 0;
-  const hasFill = kind !== 'line' && from.fill !== null;
-  if (kind === target && kind !== 'line' && (hasFill || hasOutline)) take('fill');
-  // Without an outline is a look too, for a shape that then has a fill.
-  if (target !== 'ink' && (hasOutline || (hasFill && kind === 'body' && target === 'body'))) take('stroke', 'strokeWidth');
+  const isDrawn = source['iconDisplayMode'] !== 'icon-only';
+  const hasOutline = isDrawn && kind !== 'ink' && !!from.stroke && from.strokeWidth > 0;
+  const hasFill = isDrawn && kind !== 'line' && !!from.fill;
+  const isFillTaken =
+    kind === target && (kind === 'ink' ? hasFill : kind === 'body' && (hasFill || hasOutline) && isFillable(from) && isFillable(to));
+  if (isFillTaken) look['fill'] = from.fill || ''; // '' is No fill, which keeps its place in Properties
+  if (hasOutline && target !== 'ink') take('stroke', 'strokeWidth');
+  else if (isFillTaken && kind === 'body') look['strokeWidth'] = 0; // having no outline is a look too
 
-  if (both(shapeSupportsLabel)) take('labelFontSize', 'labelFontFamily');
-  // A text colour is chosen for what's behind it.
-  if (both(shapeSupportsLabel) && kind === target) take('labelColor', 'labelBackground');
+  if (both(shapeSupportsLabel)) {
+    take('labelFontSize', 'labelFontFamily');
+    // A text colour is chosen for what's behind it.
+    if (kind === 'line' ? target === 'line' : isFillTaken && isLabelOnFill(from) === isLabelOnFill(to)) {
+      take('labelColor', 'labelBackground');
+      if (!source['labelColor'] && isAutoColor(handlerOf(from)?.unsetLabelColor?.(from))) look['labelColor'] = AUTO_COLOR;
+    }
+  }
   if (both((type) => type === 'text')) take('fontSize', 'fontFamily');
   if (both((type) => type === 'rectangle')) take('cornerRadius');
 
-  if (both((type) => drawnAs(type) === 'line')) {
+  if (isPlainLine(from) && isPlainLine(to)) {
     const line = from as ConnectorShape;
     look['startArrow'] = resolveArrowStyle(line, 'start') !== 'none';
     look['endArrow'] = resolveArrowStyle(line, 'end') !== 'none';
     if (to.type === 'connector') take('startArrowStyle', 'endArrowStyle');
-    if (both((type) => type === 'connector')) take('lineStyle', 'labelStrokeColor');
+    if (both((type) => type === 'connector')) take('lineStyle');
   }
+  if (both((type) => type === 'connector')) take('labelStrokeColor');
 
-  // Table rows and swimlanes keep theirs among other settings.
+  // Table rows, swimlanes and the pen keep theirs among other settings. Not the
+  // rows' padding: an entity is sized to it.
   const own = STYLE_FACETS.filter((facet) => (facet.id === 'erd' || facet.id === 'swimlane') && both(facet.appliesTo));
-  const ownKeys = own.flatMap((facet) => facet.keys);
-  if (ownKeys.length > 0) {
-    const settings = (source['customProperties'] ?? {}) as Fields;
-    look['customProperties'] = {
-      ...((to as unknown as Fields)['customProperties'] as Fields | undefined),
-      ...Object.fromEntries(ownKeys.map((key) => [key, settings[key]])),
-    };
+  const ownKeys: string[] = own.flatMap((facet) => facet.keys).filter((key) => !key.startsWith('attributePadding'));
+  if (both((type) => type === PEN_STROKE_TYPE)) ownKeys.push('size');
+  const settings = (source['customProperties'] ?? {}) as Fields;
+  const present = ((to as unknown as Fields)['customProperties'] ?? {}) as Fields;
+  if (ownKeys.some((key) => settings[key] !== present[key])) {
+    look['customProperties'] = { ...present, ...Object.fromEntries(ownKeys.map((key) => [key, settings[key]])) };
   }
 
   if (kind === target) take('styleProfileId');
