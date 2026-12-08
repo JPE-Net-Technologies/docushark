@@ -209,8 +209,14 @@ pub fn json_references_to_ydoc(doc_json: &Value, doc: &Doc) {
             reference_order.push_back(&mut txn, Any::String(id.as_str().into()));
         }
     }
+    // Only where there's none, like the library itself (DSK-313). An empty
+    // library gets this far on every load, and writing the style again each
+    // time grew the document by a client and a deletion per opening, and could
+    // win over a style someone had picked offline.
     if let Some(style) = lib.get("style").and_then(Value::as_str) {
-        metadata.insert(&mut txn, "citationStyle", Any::String(style.into()));
+        if metadata.get(&txn, "citationStyle").is_none() {
+            metadata.insert(&mut txn, "citationStyle", Any::String(style.into()));
+        }
     }
 }
 

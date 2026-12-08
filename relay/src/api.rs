@@ -1403,7 +1403,7 @@ fn reconstruct_from_recovery_bytes(
 /// (JP-428). Backs the Version History panel's open-time refresh, so the
 /// timeline leads with current state instead of the last periodic tick.
 /// Write-scoped like `PUT /api/docs/:id`. A resident dirty doc is flushed
-/// first so the sidecar is current; byte-identical state dedupes to a no-op
+/// first so the sidecar is current; an unchanged document dedupes to a no-op
 /// (`captured: false`).
 async fn capture_recovery_handler(
     State(state): State<Arc<ServerState>>,
