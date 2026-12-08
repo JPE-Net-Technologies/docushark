@@ -381,8 +381,8 @@ pub(super) fn canvas_page_meta_any(id: &str, page: &Value) -> Any {
 /// Anything else is content, whether or not it has text: a file, an embedded
 /// diagram, a blank table or checklist, a rule. A list of what counts as content
 /// missed some of them, and such a page was cleared for everyone after a change
-/// to the closed document. Told this way round, a kind of block added later
-/// can't be missed.
+/// to the closed document. Told this way round, a new kind of block counts as
+/// soon as the parser knows it.
 pub(super) fn is_empty_page(blocks: &[super::prose_parse::PmNode]) -> bool {
     use super::prose_parse::PmChild;
     blocks.iter().all(|block| {

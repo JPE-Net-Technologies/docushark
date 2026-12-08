@@ -6338,6 +6338,47 @@ mod tests {
         }
     }
 
+    /// DSK-317: filing a closed document leaves its pages exactly as they were,
+    /// also one that doesn't come out the same when it's read back from HTML. A
+    /// page built again loses what a colleague typed in it offline.
+    #[tokio::test]
+    async fn a_page_nobody_wrote_is_left_alone() {
+        use yrs::types::text::Text;
+        use yrs::updates::encoder::Encode;
+        use yrs::{ReadTxn, Transact, XmlElementPrelim, XmlFragment, XmlTextPrelim};
+        for (kind, text) in [("paragraph", "Notes "), ("paragraph", "two  spaces"), ("heading", "\tTitle"), ("paragraph", " "), ("madeLater", "")] {
+            let state = test_server_state_with(TenancyConfig::default(), true).await;
+            let ws = WorkspaceId::single_tenant();
+            let doc_id = DocId::from_http_path("unchanged".to_string()).unwrap();
+            let mut body = body_with_shapes("unchanged", &["s1"]);
+            let page = serde_json::json!({ "id": "r1", "name": "Notes", "order": 0, "content": "" });
+            body["richTextPages"] = serde_json::json!({ "pages": { "r1": page }, "pageOrder": ["r1"], "activePageId": "r1" });
+            state.doc_store().save_document(&ws, body).unwrap();
+
+            let colleague = yrs::Doc::new();
+            let page = colleague.get_or_insert_xml_fragment("prose:r1");
+            let written = {
+                let mut txn = colleague.transact_mut();
+                page.push_back(&mut txn, XmlElementPrelim::empty(kind)).push_back(&mut txn, XmlTextPrelim::new(text))
+            };
+            let sent = |since: &yrs::StateVector| yrs::sync::SyncMessage::Update(colleague.transact().encode_state_as_update_v1(since)).encode_v1();
+            let handle = open(&state, &ws, &doc_id);
+            handle.handle_sync_message(&sent(&yrs::StateVector::default())).unwrap();
+            handle.mark_dirty();
+            state.snapshot_doc(&ws, &doc_id, &handle);
+            drop(handle);
+            state.evict_doc_if_unused(&ws, &doc_id).await;
+
+            state.doc_store().update_document_collection(&ws, &doc_id, Some("c1")).unwrap();
+            let known = colleague.transact().state_vector();
+            written.push(&mut colleague.transact_mut(), "typed offline");
+            let handle = open(&state, &ws, &doc_id);
+            handle.handle_sync_message(&sent(&known)).unwrap();
+            let pages = handle.prose_pages();
+            assert!(pages.len() == 1 && pages[0].1.contains("typed offline"), "{kind} {text:?}: {pages:?}");
+        }
+    }
+
     /// And one that was really emptied stays empty.
     #[tokio::test]
     async fn an_emptied_page_stays_empty() {
