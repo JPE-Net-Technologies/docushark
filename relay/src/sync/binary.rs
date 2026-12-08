@@ -18,7 +18,7 @@
 //! fall back to JSON when the binary is stale.
 
 use yrs::updates::decoder::Decode;
-use yrs::{Doc, ReadTxn, StateVector, Transact, Update};
+use yrs::{Doc, IdSet, ReadTxn, StateVector, Transact, Update};
 
 use crate::sync::decode_guard::guard_decode;
 
@@ -58,6 +58,15 @@ pub fn decode_header(bytes: &[u8]) -> Option<(u64, &[u8])> {
     }
     let server_version = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
     Some((server_version, &bytes[HEADER_LEN..]))
+}
+
+/// What makes up the state a sidecar holds (DSK-313): the changes it has seen
+/// and the deletions among them, read without building the document. `None`
+/// when it doesn't read back.
+pub fn state_of(bytes: &[u8]) -> Option<(StateVector, IdSet)> {
+    let (_version, update) = decode_header(bytes)?;
+    let update = guard_decode("binary sidecar", || Update::decode_v1(update)).ok()?;
+    Some((update.state_vector(), update.delete_set().clone()))
 }
 
 /// Build a fresh `Doc` by applying a lib0-v1 state update. Returns `Err` on a
