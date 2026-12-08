@@ -172,7 +172,7 @@ export interface Tool {
    */
   onWheel?(event: WheelEvent, worldPoint: Vec2, ctx: ToolContext): boolean;
 
-  /** The canvas's menu is about to open at `worldPoint`: a right-click, or a press and hold. */
+  /** The canvas's menu is about to open at `worldPoint`, where someone pointed. */
   onContextMenu?(worldPoint: Vec2, ctx: ToolContext): void;
 
   /**

@@ -145,6 +145,8 @@ export class SelectTool extends BaseTool {
   // double-click can drill into a group and select the actual leaf shape,
   // not the group root that resolveHitToSelection lifted us to.
   private rawHitShapeId: string | null = null;
+  /** What was selected until the current press selected something else. */
+  private replacedSelection: string[] | null = null;
 
   // For translating shapes (includes x2, y2 for connectors)
   private dragStartPositions: Map<string, { x: number; y: number; x2?: number; y2?: number }> = new Map();
@@ -322,13 +324,26 @@ export class SelectTool extends BaseTool {
    * the whole selection.
    */
   onContextMenu(worldPoint: Vec2, ctx: ToolContext): void {
+    // Ctrl+click on a Mac is a left press too. It opens the menu instead of clicking.
+    if (this.state === 'pending') this.onDeactivate(ctx);
     const shapes = ctx.getShapes();
-    const { id } = ctx.hitTester.hitTestPoint(worldPoint, shapes, ctx.getShapeOrder());
-    if (!id) return;
+    const { shape: hit, id } = ctx.hitTester.hitTestPoint(worldPoint, shapes, ctx.getShapeOrder());
+    if (!hit || !id) return;
     const parentMap = this.buildChildToParentMap(shapes);
-    if (ctx.getSelectedIds().some((selected) => this.isInSubtree(id, selected, parentMap))) return;
+    const isUnderPointer = (selected: string) => this.isInSubtree(id, selected, parentMap) || this.isWithin(shapes[selected], hit, worldPoint);
+    if (ctx.getSelectedIds().some(isUnderPointer)) return;
     ctx.select([this.resolveHitToSelection(id, ctx)]);
     ctx.requestRender();
+  }
+
+  /**
+   * Whether `shape` is at `worldPoint` too, inside the one that was hit. A
+   * boundary drawn around some shapes takes every click inside it.
+   */
+  private isWithin(shape: Shape | undefined, hit: Shape, worldPoint: Vec2): boolean {
+    if (!shape?.visible) return false;
+    const handler = shapeRegistry.getHandler(shape.type);
+    return handler.hitTest(shape, worldPoint) && shapeRegistry.getHandler(hit.type).getBounds(hit).containsBox(handler.getBounds(shape));
   }
 
   /**
@@ -365,6 +380,12 @@ export class SelectTool extends BaseTool {
   }
 
   onDeactivate(ctx: ToolContext): void {
+    // A press that's abandoned, such as one held until the menu opens, isn't a
+    // click: what it selected gives way to what was selected before.
+    if (this.state === 'pending' && this.replacedSelection) {
+      const shapes = ctx.getShapes();
+      ctx.select(this.replacedSelection.filter((id) => shapes[id]));
+    }
     this.resetState();
     ctx.setCursor('default');
     ctx.setIsInteracting(false);
@@ -475,6 +496,7 @@ export class SelectTool extends BaseTool {
         }
       } else if (!isAlreadySelected) {
         // Click on unselected shape: select only this shape
+        this.replacedSelection = selectedIds;
         ctx.select([effectiveId]);
       }
       // If already selected without shift, wait to see if it's a click or drag
@@ -1174,6 +1196,7 @@ export class SelectTool extends BaseTool {
     this.pointerDownPoint = null;
     this.pointerDownWorldPoint = null;
     this.hitShapeId = null;
+    this.replacedSelection = null;
     this.dragStartPositions.clear();
     this.marqueeStart = null;
     this.marqueeEnd = null;

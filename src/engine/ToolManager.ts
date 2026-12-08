@@ -99,11 +99,12 @@ export class ToolManager {
   }
 
   /**
-   * Get the active tool type.
+   * The canvas's menu is about to open at `worldPoint`: with the right button, a
+   * press and hold, or Ctrl+click on a Mac. The Menu key opens it too, at a place
+   * nobody pointed at, so that menu is about the selection as it is.
    */
-  /** Tell the active tool that the canvas's menu is about to open at `worldPoint`. */
-  handleContextMenu(worldPoint: Vec2): void {
-    this.activeTool?.onContextMenu?.(worldPoint, this.context);
+  handleContextMenu(worldPoint: Vec2, { button, ctrlKey }: { button: number; ctrlKey: boolean }): void {
+    if (button === 2 || ctrlKey) this.activeTool?.onContextMenu?.(worldPoint, this.context);
   }
 
   /**
@@ -118,6 +119,9 @@ export class ToolManager {
     this.activeTool.onActivate(this.context);
   }
 
+  /**
+   * Get the active tool type.
+   */
   getActiveToolType(): ToolType | null {
     return this.activeTool?.type ?? null;
   }
