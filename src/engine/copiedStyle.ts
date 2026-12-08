@@ -21,6 +21,7 @@ import { useHistoryStore } from '../store/historyStore';
 import { useSessionStore } from '../store/sessionStore';
 import { shapeSupportsLabel } from '../store/styleProfile/capabilities';
 import { STYLE_FACETS } from '../store/styleProfile/facets';
+import { AUTO_COLOR } from './ContrastResolver';
 
 type Fields = Record<string, unknown>;
 
@@ -80,11 +81,16 @@ const hasTextColor = (type: string) =>
 /** The colour a shape's text is drawn in while it has none of its own. */
 const unsetTextColor = (shape: Shape) => handlerOf(shape)?.unsetLabelColor?.(shape) ?? (shape.stroke || '#000000');
 
+/** Whether that colour is chosen to read on the shape's fill. Otherwise it's the outline's, and an Automatic outline suits the page. */
+const suitsFill = (shape: Shape) => handlerOf(shape)?.unsetLabelColor?.({ ...shape, stroke: null }) === AUTO_COLOR;
+
 /** Whether a line's ends and dashes are only its look. On a UML or ERD connector they say what it means. */
 function isPlainLine(shape: Shape): boolean {
   if (drawnAs(shape.type) !== 'line') return false;
   const { connectorType, startCardinality, endCardinality, startUMLMarker, endUMLMarker } = shape as ConnectorShape;
-  return (connectorType ?? 'default') === 'default' && !startCardinality && !endCardinality && !startUMLMarker && !endUMLMarker;
+  // An older document's has no type, and is known by its marks. The Connector tool writes 'none' for those.
+  const marks = [startCardinality, endCardinality, startUMLMarker, endUMLMarker];
+  return connectorType === 'default' || (!connectorType && marks.every((mark) => !mark || mark === 'none'));
 }
 
 /** The look of `from`, as far as `to` draws it. */
@@ -112,7 +118,8 @@ function lookFor(to: Shape, from: Shape): Partial<Shape> {
   if (both(hasTextColor) && kind === target && isSameBackdrop) {
     take('labelBackground');
     const unset = unsetTextColor(from);
-    look['labelColor'] = source['labelColor'] || (unset === unsetTextColor({ ...to, ...look } as Shape) ? undefined : unset);
+    const isSameUnset = suitsFill(from) === suitsFill(to) && unset === unsetTextColor({ ...to, ...look } as Shape);
+    look['labelColor'] = source['labelColor'] || (isSameUnset ? undefined : unset);
   }
   if (both((type) => type === 'text')) take('fontSize', 'fontFamily');
   if (both((type) => type === 'rectangle')) take('cornerRadius');

@@ -124,9 +124,10 @@ describe('copying a style', () => {
 
   it('takes the arrowheads and dashes of a connector, and the arrowheads of a line', () => {
     const line = (id: string, extra: object) => ({ ...DEFAULT_CONNECTOR, id, type: 'connector', x: 0, y: 0, x2: 9, y2: 9, ...extra }) as Shape;
+    const drawnByHand = { connectorType: undefined, startCardinality: 'none', endCardinality: 'none' }; // as the Connector tool writes them
     useDocumentStore.getState().addShapes([
-      line('open', { endArrow: true, endArrowStyle: 'open', startArrowStyle: 'diamond', startArrow: false, lineStyle: 'dashed' }),
-      line('filled', { endArrow: true, endArrowStyle: 'triangle' }),
+      line('open', { ...drawnByHand, endArrow: true, endArrowStyle: 'open', startArrowStyle: 'diamond', startArrow: false, lineStyle: 'dashed' }),
+      line('filled', { ...drawnByHand, endArrow: true, endArrowStyle: 'triangle' }),
       line('drawn', { type: 'line', startArrow: false, endArrow: false }),
     ]);
     paste('open', 'filled');
@@ -218,6 +219,7 @@ describe('copying a style', () => {
     const before = (shape('titled') as RectangleShape).labelColor;
     paste('liked', 'titled'); // its title is drawn above it, on the page
     expect((shape('titled') as RectangleShape).labelColor).toBe(before);
+    useDocumentStore.getState().updateShape('action', { stroke: 'auto' });
     paste('action', 'box'); // it writes in black or white, whichever reads on its fill
     expect((shape('box') as RectangleShape).labelColor).toBe('auto');
   });
