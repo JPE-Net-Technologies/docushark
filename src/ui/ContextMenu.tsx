@@ -1,5 +1,6 @@
 import { Fragment, useState, useEffect, useCallback, useRef, useMemo, useLayoutEffect, type CSSProperties } from 'react';
 import { commandShortcut, getCanvasMenuCommands } from '../engine/CommandRegistry';
+import { canPasteStyle, copyStyle, pasteStyle } from '../engine/copiedStyle';
 import { hasCanvasClipboard, requestPasteAt } from '../engine/Engine';
 import { Vec2 } from '../math/Vec2';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
@@ -599,6 +600,17 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
           </button>
           <button className="context-menu-item" onClick={handleSendToBack}>
             <span className="context-menu-label">Send to Back</span>
+          </button>
+
+          <div className="context-menu-separator" />
+
+          <button className="context-menu-item" onClick={() => { copyStyle(); onClose(); }}>
+            <span className="context-menu-label">Copy style</span>
+            <span className="context-menu-shortcut">{commandShortcut('edit.copyStyle')}</span>
+          </button>
+          <button className="context-menu-item" disabled={!canPasteStyle()} onClick={() => { pasteStyle(); onClose(); }}>
+            <span className="context-menu-label">Paste style</span>
+            <span className="context-menu-shortcut">{commandShortcut('edit.pasteStyle')}</span>
           </button>
 
           <div className="context-menu-separator" />

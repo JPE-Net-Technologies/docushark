@@ -88,6 +88,9 @@ export function eventMatchesCombo(e: KeyboardEvent, combo: KeyCombo): boolean {
   if (e.shiftKey !== combo.shift) return false;
   if (e.altKey !== combo.alt) return false;
   if (normalizeKey(e.key) === combo.key) return true;
+  // With Alt, a letter key types something else on many keyboards (ç for C on a
+  // Mac), so it's known by its place on the keyboard.
+  if (combo.alt && /^[a-z]$/.test(combo.key) && !/^[a-z]$/i.test(e.key)) return e.code === `Key${combo.key.toUpperCase()}`;
   // Fall back to the physical code for shifted digits/punctuation.
   const code = expectedCode(combo.key);
   return code !== null && e.code === code;

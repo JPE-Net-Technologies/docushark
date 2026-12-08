@@ -81,6 +81,7 @@ More typing shortcuts, such as `#` for a heading, are in [Write](./write#formatt
 | Connector, Text | `C`, `T` |
 | Select all / delete | `Ctrl+A` / `Delete` or `Backspace` |
 | Copy / paste | `Ctrl+C` / `Ctrl+V` |
+| Copy a shape's style / paste it onto the selected shapes | `Ctrl+Alt+C` / `Ctrl+Alt+V` |
 | Group / ungroup | `Ctrl+G` / `Ctrl+Shift+G` |
 | Select everything connected | `Ctrl+Shift+A` |
 | Lay out the selection, top to bottom | `Ctrl+Shift+L` |

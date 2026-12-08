@@ -63,6 +63,8 @@ working.
 |--------|----------|
 | Copy | `Ctrl+C` / `Cmd+C` |
 | Paste | `Ctrl+V` / `Cmd+V` |
+| Copy style | `Ctrl+Alt+C` / `Cmd+Option+C` |
+| Paste style | `Ctrl+Alt+V` / `Cmd+Option+V` |
 | Delete | `Delete` or `Backspace` |
 | Undo | `Ctrl+Z` / `Cmd+Z` |
 | Redo | `Ctrl+Shift+Z` or `Ctrl+Y` / `Cmd+Shift+Z` |

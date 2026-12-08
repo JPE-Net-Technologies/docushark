@@ -27,11 +27,12 @@
   transition: background-color 0.1s ease;
 }
 
-.context-menu-item:hover:not(.disabled) {
+.context-menu-item:hover:not(.disabled, :disabled) {
   background: var(--bg-hover);
 }
 
-.context-menu-item.disabled {
+.context-menu-item.disabled,
+.context-menu-item:disabled {
   color: var(--text-secondary);
   cursor: default;
 }
@@ -128,7 +129,7 @@
   color: var(--text-primary);
 }
 
-[data-theme="dark"] .context-menu-item:hover:not(.disabled) {
+[data-theme="dark"] .context-menu-item:hover:not(.disabled, :disabled) {
   background: var(--bg-hover);
 }
 

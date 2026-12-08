@@ -66,6 +66,8 @@ import {
   ZoomOut,
   SlidersHorizontal,
   Layers,
+  PaintRoller,
+  Pipette,
 } from 'lucide-react';
 
 import { useSessionStore, deleteSelected, getSelectedShapes } from '../store/sessionStore';
@@ -100,6 +102,7 @@ import { zoomTo100, zoomToFit } from './canvasZoom';
 import { canFitToContent, fitSelectionToContent } from './fitToContent';
 import { LAYOUT_LABELS, LAYOUT_PRESETS } from '../ui/layout/modes';
 import { LAYOUT_MODES, type LayoutMode } from '../ui/layout/types';
+import { canCopyStyle, canPasteStyle, copyStyle, pasteStyle } from './copiedStyle';
 import { parseCombo, eventMatchesAny, formatCombo, type KeyScope } from './keybindings';
 import { canRenameCurrentPage, navigateActivePage, renameCurrentPage } from './pageNavigation';
 import { cycleFocusRegion, focusRegion, isRegionShown } from '../ui/layout/focusRegions';
@@ -572,6 +575,14 @@ function buildCommands(): Command[] {
       execute: () => window.dispatchEvent(new CustomEvent('docushark:paste-shapes')),
       // JP-370: paste isn't selection-gated either (the engine also guards).
       canExecute: () => !isActiveDocReadOnly(),
+    },
+    {
+      id: 'edit.copyStyle', icon: Pipette, label: 'Copy style', category: 'Editing', keys: 'Mod+Alt+C', scope: 'canvas',
+      execute: copyStyle, canExecute: canCopyStyle,
+    },
+    {
+      id: 'edit.pasteStyle', icon: PaintRoller, label: 'Paste style', category: 'Editing', keys: 'Mod+Alt+V', scope: 'canvas',
+      execute: pasteStyle, canExecute: canPasteStyle,
     },
     {
       id: 'edit.group', icon: Group, label: 'Group selected shapes', category: 'Editing', keys: 'Mod+G', scope: 'canvas',
