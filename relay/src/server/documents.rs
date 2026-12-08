@@ -1214,12 +1214,9 @@ impl DocumentStore {
             Some(bytes) => serde_json::from_slice(&bytes).map_err(|e| unreadable("parse index", e.to_string()))?,
             None => HashMap::new(),
         };
-        // This only adds to the index, so a store that can't list its objects
-        // is no reason to refuse the workspace.
-        let since = store.documents_since_index(ws).await.unwrap_or_else(|e| {
-            log::warn!("restore: the documents of workspace {} couldn't be listed: {}", ws.as_str(), e);
-            Vec::new()
-        });
+        // Without a stored index, this is all there is to say that documents
+        // exist, so a listing that fails counts as unreadable too.
+        let since = store.documents_since_index(ws).await.map_err(|e| unreadable("R2 list documents", e))?;
         for doc_id in since.into_iter().filter(|id| !listed.contains_key(id.as_str())).collect::<Vec<_>>() {
             match store.get_doc_object(ws, &doc_id, "json").await.map_err(|e| unreadable("R2 get document", e))? {
                 Some(bytes) => match Self::metadata_from_stored(&bytes) {
@@ -1264,17 +1261,20 @@ impl DocumentStore {
     }
 
     /// Put a workspace's file, as `read` from object storage, on the volume;
-    /// `false` when storage has none. One that can't be read or written is an
-    /// error (DSK-314): taken for absent, what's made here would replace it.
+    /// `false` when storage has none. One that can't be read, parsed or written
+    /// is an error (DSK-314): taken for absent, what's made here would replace
+    /// it.
     fn install_restored_file(
         &self,
         ws: &WorkspaceId,
         path: &std::path::Path,
         read: Result<Option<Vec<u8>>, String>,
+        parses: fn(&str) -> bool,
     ) -> Result<bool, StorageUnreadable> {
         let _ = std::fs::create_dir_all(self.workspace_root(ws));
         let installed = match read {
             Ok(None) => return Ok(false),
+            Ok(Some(bytes)) if !std::str::from_utf8(&bytes).is_ok_and(parses) => Err("can't be parsed".to_string()),
             Ok(Some(bytes)) => write_atomic(path, &bytes).map_err(|e| e.to_string()),
             Err(e) => Err(e),
         };
@@ -2022,8 +2022,10 @@ impl DocumentStore {
 
     /// Restore a workspace's collection definitions from R2, once, if this
     /// machine has none. Asked by presence, not emptiness (JP-424): a registry
-    /// emptied here isn't brought back, and that storage has none is remembered.
-    /// A read that fails isn't (DSK-314): the next one asks again.
+    /// emptied here isn't brought back. That storage has none is remembered on
+    /// the volume, as an empty list, so after a restart nothing here waits on
+    /// storage again (DSK-314). A read that fails isn't remembered: the next one
+    /// asks again.
     pub async fn restore_workspace_collections_from<S: DocObjectStore>(
         &self,
         store: &S,
@@ -2034,8 +2036,13 @@ impl DocumentStore {
         }
         let read = store.get_workspace_collections(ws).await;
         // It may have been set here while storage was being read.
-        if !self.has_workspace_collections_loaded(ws) && self.install_restored_file(ws, &self.collections_path(ws), read)? {
-            self.load_workspace_collections(ws);
+        if !self.has_workspace_collections_loaded(ws) {
+            let parses = |text: &str| parse_collections_file(text).is_some();
+            if self.install_restored_file(ws, &self.collections_path(ws), read, parses)? {
+                self.load_workspace_collections(ws);
+            } else if let Err(e) = self.write_workspace_collections_file(ws) {
+                log::warn!("restore: write collections of workspace {}: {}", ws.as_str(), e);
+            }
         }
         self.memoize_collections_probe(ws);
         Ok(())
@@ -2216,8 +2223,13 @@ impl DocumentStore {
         }
         let read = store.get_workspace_style_profiles(ws).await;
         // It may have been set here while storage was being read.
-        if !self.has_workspace_style_profiles_loaded(ws) && self.install_restored_file(ws, &self.style_profiles_path(ws), read)? {
-            self.load_workspace_style_profiles(ws);
+        if !self.has_workspace_style_profiles_loaded(ws) {
+            let parses = |text: &str| parse_style_profiles_file(text).is_some();
+            if self.install_restored_file(ws, &self.style_profiles_path(ws), read, parses)? {
+                self.load_workspace_style_profiles(ws);
+            } else if let Err(e) = self.write_workspace_style_profiles_file(ws) {
+                log::warn!("restore: write style_profiles of workspace {}: {}", ws.as_str(), e);
+            }
         }
         self.memoize_style_profiles_probe(ws);
         Ok(())
@@ -2429,8 +2441,13 @@ impl DocumentStore {
         }
         let read = store.get_workspace_published(ws).await;
         // It may have been set here while storage was being read.
-        if !self.has_workspace_published_loaded(ws) && self.install_restored_file(ws, &self.published_path(ws), read)? {
-            self.load_workspace_published(ws);
+        if !self.has_workspace_published_loaded(ws) {
+            let parses = |text: &str| parse_published_file(text).is_some();
+            if self.install_restored_file(ws, &self.published_path(ws), read, parses)? {
+                self.load_workspace_published(ws);
+            } else if let Err(e) = self.write_workspace_published_file(ws) {
+                log::warn!("restore: write published of workspace {}: {}", ws.as_str(), e);
+            }
         }
         self.memoize_published_probe(ws);
         Ok(())
@@ -2592,7 +2609,8 @@ impl DocumentStore {
         }
         let read = store.get_workspace_deleted_ids(ws).await;
         // It may have been set here while storage was being read.
-        if !self.has_workspace_deleted_ids(ws) && self.install_restored_file(ws, &self.deleted_ids_path(ws), read)? {
+        let parses = |text: &str| serde_json::from_str::<std::collections::BTreeMap<String, DeletedRecord>>(text).is_ok();
+        if !self.has_workspace_deleted_ids(ws) && self.install_restored_file(ws, &self.deleted_ids_path(ws), read, parses)? {
             self.load_workspace_deleted_ids(ws);
         }
         Ok(())

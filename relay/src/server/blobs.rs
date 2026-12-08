@@ -2064,10 +2064,12 @@ impl BlobStore {
             }
             self.save_pending_reclaims();
         }
-        self.save_index()?;
-        self.save_acls()?;
+        // What holds the files before the grants (DSK-314): killed in between,
+        // the next start would take grants without a reference for unused.
         self.save_doc_refs()?;
         self.save_published_refs()?;
+        self.save_index()?;
+        self.save_acls()?;
         log::info!(
             "JP-232 restored blob ledger for {}: {} acl(s), {} doc-ref row(s), {} published copy row(s), {} pending delete(s)",
             ws.as_str(),

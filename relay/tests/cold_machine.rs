@@ -56,6 +56,8 @@ struct FakeS3 {
     held: Arc<Mutex<Option<(&'static str, Arc<tokio::sync::Notify>)>>>,
     /// How long a read of a document takes, in ms.
     slow: Arc<AtomicU64>,
+    /// Answers a listing with a 500.
+    unlistable: Arc<AtomicBool>,
 }
 
 impl FakeS3 {
@@ -72,7 +74,7 @@ impl FakeS3 {
             body: axum::body::Bytes,
         ) -> Response {
             if path == BUCKET {
-                return match s.down.load(Ordering::SeqCst) {
+                return match s.down.load(Ordering::SeqCst) || s.unlistable.load(Ordering::SeqCst) {
                     true => Ax::INTERNAL_SERVER_ERROR.into_response(),
                     false => s.list(&query["prefix"]).into_response(),
                 };
@@ -463,11 +465,15 @@ async fn a_document_the_stored_index_missed_is_still_there() {
     assert_eq!((status, &saved["newVersion"]), (StatusCode::OK, &json!(2)), "an update of the document that exists");
 }
 
-/// The same when no index was ever stored.
+/// The same when no index was ever stored. The listing is then all there is to
+/// say that they exist, so it has to be read.
 #[tokio::test]
 async fn documents_without_a_stored_index_are_still_there() {
     let relay = Relay::just_replaced().await;
     relay.fake.remove("index.json");
+    relay.fake.unlistable.store(true, Ordering::SeqCst);
+    assert_eq!(relay.as_owner(Method::GET, "/api/docs", None).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    relay.fake.unlistable.store(false, Ordering::SeqCst);
     assert_eq!(relay.as_member(Method::PUT, "/api/docs/plan", Some(body("plan", "edited"))).await.0, StatusCode::FORBIDDEN);
     assert_eq!(relay.listed().await, DOCS);
 }
@@ -481,21 +487,30 @@ async fn what_a_failed_delete_left_behind_stays_deleted() {
     assert_eq!(relay.listed().await, ["budget", "notes"]);
 }
 
-/// An index this version can't read isn't an empty one: it would be replaced
-/// by the next save.
+/// A list this version can't read isn't an empty one: it would be replaced by
+/// the next change.
 #[tokio::test]
-async fn an_index_that_cannot_be_parsed_is_not_an_empty_one() {
-    let relay = Relay::just_replaced().await;
-    let readable = relay.fake.json("index.json").expect("the stored index");
-    let mut index = readable.clone();
-    index["plan"]["pageCount"] = json!("three");
-    relay.fake.put("index.json", &index);
-    assert_eq!(relay.as_owner(Method::GET, "/api/docs", None).await.0, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(relay.as_owner(Method::PUT, "/api/docs/new", Some(body("new", "new"))).await.0, StatusCode::SERVICE_UNAVAILABLE);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(relay.fake.json("index.json"), Some(index), "the stored index is as it was");
-    relay.fake.put("index.json", &readable);
-    assert_eq!(relay.listed().await, DOCS);
+async fn a_list_that_cannot_be_parsed_is_not_an_empty_one() {
+    for (name, unparsable) in [
+        ("index.json", json!({ "plan": { "pageCount": "three" } })),
+        ("deleted-ids.json", json!({ "notes": "yesterday" })),
+        ("collections.json", json!({ "version": "two" })),
+        ("style-profiles.json", json!({ "version": "two" })),
+        ("published.json", json!({ "version": "two", "entries": 1 })),
+    ] {
+        let relay = Relay::just_replaced().await;
+        let readable = relay.fake.json(name);
+        relay.fake.put(name, &unparsable);
+        assert_eq!(relay.as_owner(Method::GET, "/api/docs", None).await.0, StatusCode::SERVICE_UNAVAILABLE, "{name}");
+        assert_eq!(relay.as_owner(Method::PUT, "/api/docs/new", Some(body("new", "new"))).await.0, StatusCode::SERVICE_UNAVAILABLE, "{name}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(relay.fake.json(name), Some(unparsable), "{name} is as it was in storage");
+        match readable {
+            Some(readable) => relay.fake.put(name, &readable),
+            None => relay.fake.remove(name),
+        }
+        assert_eq!(relay.listed().await, DOCS, "{name}");
+    }
 }
 
 /// A deleted document the stored index still lists (its upload was lost) isn't
@@ -647,9 +662,32 @@ async fn a_restore_outlives_the_request_that_began_it() {
     let gave_up = impatient.get(format!("{}/api/docs", relay.base)).bearer_auth(token).send().await;
     assert!(gave_up.is_err_and(|e| e.is_timeout()));
     tokio::time::sleep(Duration::from_millis(900)).await;
-    let reads = relay.fake.reads.lock().unwrap().len();
+    assert!(relay.on_volume("index.json").exists(), "restored, with nobody waiting for it");
     assert_eq!(relay.listed().await, DOCS);
-    assert_eq!(relay.fake.reads.lock().unwrap().len(), reads, "already restored");
+}
+
+/// What the volume still has isn't read from storage, whose copy may be older.
+/// Here only the index is gone.
+#[tokio::test]
+async fn a_part_on_the_volume_is_not_read_from_storage() {
+    let mut relay = Relay::running().await;
+    let (_, photo) = relay.send_file(b"a photo").await;
+    let mut doc = body("plan", "with a photo");
+    doc["blobReferences"] = json!([photo]);
+    assert_eq!(relay.as_owner(Method::PUT, "/api/docs/plan", Some(doc)).await.0, StatusCode::OK);
+    assert_eq!(relay.as_owner(Method::DELETE, "/api/docs/notes", None).await.0, StatusCode::OK);
+    let one = json!({ "collections": [{ "id": "c1", "name": "Reports", "order": 0 }] });
+    assert_eq!(relay.as_owner(Method::PUT, "/api/collections", Some(one)).await.0, StatusCode::OK);
+    relay.fake.wait_for("the index without it", |s| s.index() == ["budget", "plan"]).await;
+
+    relay.server.stop().await.expect("stop");
+    std::fs::remove_file(relay.on_volume("index.json")).unwrap();
+    relay.fake.reads.lock().unwrap().clear();
+    (relay.base, relay.server) = boot(relay.dir.path(), &relay.issuer, &relay.endpoint).await;
+    assert_eq!(relay.listed().await, ["budget", "plan"]);
+    for part in ["deleted-ids.json", "collections.json"] {
+        assert_eq!(relay.fake.reads_of(part), 0, "{part}");
+    }
 }
 
 /// Everyone who needs a workspace waits for the same restore, so a burst of
@@ -805,14 +843,19 @@ async fn a_member_who_left_is_removed_from_documents_in_storage_too() {
         ("retain-members", json!({ "member_ids": ["alice"] }), "grants_dropped"),
     ] {
         let mut relay = Relay::running().await;
-        let share = json!({ "shares": [{ "userId": "bob", "userName": "Bob", "permission": "edit" }] });
-        assert_eq!(relay.as_owner(Method::POST, "/api/docs/plan/share", Some(share)).await.0, StatusCode::OK);
+        for id in ["notes", "plan"] {
+            let share = json!({ "shares": [{ "userId": "bob", "userName": "Bob", "permission": "edit" }] });
+            assert_eq!(relay.as_owner(Method::POST, &format!("/api/docs/{id}/share"), Some(share)).await.0, StatusCode::OK);
+        }
         let shared = |s: &FakeS3, name: &str| s.json(name).is_some_and(|d| d.to_string().contains("bob"));
-        relay.fake.wait_for("the share", |s| shared(s, "docs/plan.json") && shared(s, "index.json")).await;
+        let listed = |s: &FakeS3| s.json("index.json").is_some_and(|i| i["notes"].to_string().contains("bob") && i["plan"].to_string().contains("bob"));
+        relay.fake.wait_for("the shares", |s| shared(s, "docs/notes.json") && shared(s, "docs/plan.json") && listed(s)).await;
         relay.replace().await;
 
+        // One can't be read: the other is done, and the answer is to try again.
         *relay.fake.unreadable.lock().unwrap() = Some("docs/plan.json");
         assert_eq!(relay.internal(what, sent.clone()).await.0, StatusCode::SERVICE_UNAVAILABLE, "{what}");
+        relay.fake.wait_for("one share gone", |s| !shared(s, "docs/notes.json")).await;
         *relay.fake.unreadable.lock().unwrap() = None;
         let (status, done) = relay.internal(what, sent).await;
         assert_eq!((status, &done[count]), (StatusCode::OK, &json!(1)), "{what}");
@@ -846,7 +889,9 @@ async fn collections_that_cannot_be_read_are_not_taken_for_none() {
 #[tokio::test]
 async fn a_delete_waits_to_know_whether_there_is_a_public_copy() {
     let mut relay = Relay::running().await;
-    relay.restart().await;
+    relay.server.stop().await.expect("stop");
+    std::fs::remove_file(relay.on_volume("published.json")).unwrap();
+    (relay.base, relay.server) = boot(relay.dir.path(), &relay.issuer, &relay.endpoint).await;
     *relay.fake.unreadable.lock().unwrap() = Some("published.json");
     assert_eq!(relay.as_owner(Method::DELETE, "/api/docs/plan", None).await.0, StatusCode::SERVICE_UNAVAILABLE);
     *relay.fake.unreadable.lock().unwrap() = None;
@@ -871,6 +916,10 @@ async fn a_machine_with_the_workspace_carries_on_while_storage_is_down() {
         let new = format!("made-while-down-{restarted}");
         assert_eq!(relay.as_owner(Method::PUT, &format!("/api/docs/{new}"), Some(body(&new, "new"))).await.0, StatusCode::OK);
         assert!(relay.opens("plan").await, "restarted {restarted}");
+        for path in ["/api/collections", "/api/v1/style-profiles", "/api/docs/plan/publish"] {
+            assert_eq!(relay.as_owner(Method::GET, path, None).await.0, StatusCode::OK, "{path}, restarted {restarted}");
+        }
+        assert_eq!(relay.as_owner(Method::DELETE, &format!("/api/docs/{new}"), None).await.0, StatusCode::OK);
     }
     let reads = relay.fake.reads.lock().unwrap().clone();
     assert!(!reads.iter().any(|key| key.contains("made-while-down")), "a new document isn't looked for in storage: {reads:?}");

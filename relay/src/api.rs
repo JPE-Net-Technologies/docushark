@@ -75,6 +75,17 @@ async fn restore_doc(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId)
     state.ensure_doc_local(ws, doc_id).await.map(|_| ()).map_err(storage_unreadable)
 }
 
+/// Restore several documents, as many as can be read: an error when one can't.
+async fn restore_all(state: &Arc<ServerState>, ws: &WorkspaceId, doc_ids: Vec<DocId>) -> Result<(), StorageUnreadable> {
+    let mut all = Ok(());
+    for doc_id in doc_ids {
+        if let Err(e) = state.ensure_doc_local(ws, &doc_id).await {
+            all = Err(e);
+        }
+    }
+    all
+}
+
 /// The same for the workspace's list of published copies: call it before
 /// anything that ends or reports one, so that a copy isn't left serving
 /// because the list couldn't be read.
@@ -797,11 +808,7 @@ async fn purge_member_handler(
     if let Err(e) = state.ensure_workspace_restored(&ws).await {
         return storage_unreadable(e);
     }
-    for doc_id in state.doc_store().documents_shared_with(&ws, &body.user_id) {
-        if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
-            return resp;
-        }
-    }
+    let bodies = restore_all(&state, &ws, state.doc_store().documents_shared_with(&ws, &body.user_id)).await;
 
     let purged = match state
         .doc_store()
@@ -823,6 +830,9 @@ async fn purge_member_handler(
         ws.as_str(),
         purged.len()
     );
+    if let Err(e) = bodies {
+        return storage_unreadable(e);
+    }
 
     (StatusCode::OK, Json(json!({ "purged": purged.len() }))).into_response()
 }
@@ -871,11 +881,7 @@ async fn retain_members_handler(
     if let Err(e) = state.ensure_workspace_restored(&ws).await {
         return storage_unreadable(e);
     }
-    for doc_id in state.doc_store().documents_to_review(&ws, &members) {
-        if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
-            return resp;
-        }
-    }
+    let bodies = restore_all(&state, &ws, state.doc_store().documents_to_review(&ws, &members)).await;
 
     let report = match state.doc_store().retain_workspace_shares(&ws, &members, body.dry_run) {
         Ok(r) => r,
@@ -895,6 +901,9 @@ async fn retain_members_handler(
         report.grants_dropped,
         report.names_cleared
     );
+    if let Err(e) = bodies {
+        return storage_unreadable(e);
+    }
 
     (
         StatusCode::OK,

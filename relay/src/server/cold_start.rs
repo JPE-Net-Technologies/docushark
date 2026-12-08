@@ -57,7 +57,10 @@ impl ColdStart {
     }
 
     /// The restore of `ws` under way, or a new one. It's a task of its own, so
-    /// it's carried through when the request that began it goes away.
+    /// it's carried through when the request that began it goes away. The task
+    /// begins when the restore is first awaited, not under this lock: a runtime
+    /// that's shutting down drops a new task at once, and [`Done`] then needs
+    /// the lock.
     fn join(&self, ws: &WorkspaceId) -> Restore {
         let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(restore) = running.get(ws) {
@@ -65,8 +68,10 @@ impl ColdStart {
         }
         let stores = self.stores.clone();
         let done = Done { running: self.running.clone(), ws: ws.clone() };
-        let task = tokio::spawn(async move { stores.restore(&done.ws).await });
-        let restore = task.map(|ended| ended.unwrap_or(Err(StorageUnreadable))).boxed().shared();
+        let restore = async move { tokio::spawn(async move { stores.restore(&done.ws).await }).await }
+            .map(|ended| ended.unwrap_or(Err(StorageUnreadable)))
+            .boxed()
+            .shared();
         running.insert(ws.clone(), restore.clone());
         restore
     }
@@ -86,9 +91,11 @@ impl Drop for Done {
 }
 
 impl Stores {
-    /// Each part is read only if this machine doesn't have it: what's on the
-    /// volume is never older. The index is installed last, since a workspace
-    /// with an index on the volume is taken to be all there.
+    /// The tombstones and the registries are read only if this machine has
+    /// none: its own are never older. The files' bookkeeping is always installed
+    /// again, since a relay killed while writing it leaves only part of it on the
+    /// volume. The index is installed last, since a workspace with an index on
+    /// the volume is taken to be all there.
     async fn restore(&self, ws: &WorkspaceId) -> Result<(), StorageUnreadable> {
         let (docs, s3) = (&self.docs, self.s3.as_ref());
         if docs.is_restored(ws) {
@@ -103,9 +110,7 @@ impl Stores {
             docs.restore_workspace_collections_from(s3, ws),
             docs.restore_workspace_style_profiles_from(s3, ws),
         )?;
-        if !self.blobs.has_workspace_bookkeeping(ws) {
-            self.restore_bookkeeping(ws, &listed).await?;
-        }
+        self.restore_bookkeeping(ws, &listed).await?;
         docs.install_restored_index(ws, listed)
     }
 
