@@ -6271,6 +6271,93 @@ mod tests {
         crate::api::restore_in_place(state, ws, doc_id, point, None, "alice").await.status()
     }
 
+    /// Hydrate a closed document, as opening it does.
+    fn open(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId) -> Arc<DocHandle> {
+        let body = state.doc_store().get_document(ws, doc_id).unwrap();
+        let sidecar = state.doc_store().load_ydoc_binary(ws, doc_id);
+        state.sync_registry().ensure(ws, doc_id, &body, sidecar.as_deref(), true)
+    }
+
+    /// DSK-317: a writing page without text in it is still there after the
+    /// closed document is filed, shared, renamed or restored, and after it was
+    /// only ever saved as JSON.
+    #[tokio::test]
+    async fn a_page_without_text_is_not_an_empty_page() {
+        let file = format!("<p><span data-file-ref data-blob-ref=\"blob://{}\" data-file-name=\"report.pdf\">report.pdf</span></p>", "a".repeat(64));
+        let cell = "<td><p></p></td>";
+        let pages: Vec<(&str, String)> = vec![
+            ("a file", file),
+            ("an embedded diagram", "<div data-type=\"embedded-group\" data-group-id=\"g1\" data-group-name=\"Flow\"></div>".into()),
+            ("a blank table", format!("<table><tbody><tr>{cell}{cell}</tr><tr>{cell}{cell}</tr></tbody></table>")),
+            ("a blank checklist", "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"false\"><p></p></li></ul>".into()),
+            ("a blank list", "<ul><li><p></p></li><li><p></p></li></ul>".into()),
+            ("a blank heading", "<h1></h1>".into()),
+            ("an image", "<img src=\"blob://b\">".into()),
+            ("a rule", "<hr>".into()),
+            ("a formula", "<div data-math-block data-latex=\"x^2\"></div>".into()),
+            ("a citation", "<p><span data-citation data-ref-id=\"k\" data-label=\"(K)\">(K)</span></p>".into()),
+            ("a field", "<p><span data-field data-name=\"v\" data-label=\"\"></span></p>".into()),
+        ];
+        for (what, html) in pages {
+            let state = test_server_state_with(TenancyConfig::default(), true).await;
+            let ws = WorkspaceId::single_tenant();
+            let doc_id = DocId::from_http_path("no-text".to_string()).unwrap();
+            let mut body = body_with_shapes("no-text", &["s1"]);
+            let page = serde_json::json!({ "id": "r1", "name": "Notes", "order": 0, "content": html });
+            body["richTextPages"] = serde_json::json!({ "pages": { "r1": page }, "pageOrder": ["r1"], "activePageId": "r1" });
+            state.doc_store().save_document(&ws, body).unwrap();
+            let first = open(&state, &ws, &doc_id).prose_pages();
+            assert_eq!(first.len(), 1, "{what}: opened after a JSON save");
+            assert_ne!(first[0].1, "<p></p>", "{what}");
+
+            let store = state.doc_store();
+            let file_it = || store.update_document_collection(&ws, &doc_id, Some("c1"));
+            let share_it = || {
+                let ann = crate::server::protocol::ShareEntry { user_id: "ann".into(), user_name: "Ann".into(), permission: "view".into() };
+                store.update_document_shares(&ws, &doc_id, &[ann])
+            };
+            let rename_it = || {
+                let mut doc = store.get_document(&ws, &doc_id)?;
+                doc["name"] = serde_json::json!("Renamed");
+                store.save_document(&ws, doc).map(|_| ())
+            };
+            for (change, make) in [("filed", &file_it as &dyn Fn() -> Result<(), String>), ("shared", &share_it), ("renamed", &rename_it)] {
+                state.evict_doc_if_unused(&ws, &doc_id).await;
+                make().unwrap();
+                assert_eq!(open(&state, &ws, &doc_id).prose_pages(), first, "{what}, {change}");
+            }
+
+            let handle = open(&state, &ws, &doc_id);
+            handle.mark_dirty();
+            state.snapshot_doc(&ws, &doc_id, &handle);
+            assert!(store.push_recovery_point(&ws, &doc_id));
+            let point = store.newest_recovery_point(&ws, &doc_id).expect("a version").id;
+            handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+            assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK, "{what}");
+            assert_eq!(handle.prose_pages(), first, "{what}, restored");
+        }
+    }
+
+    /// And one that was really emptied stays empty.
+    #[tokio::test]
+    async fn an_emptied_page_stays_empty() {
+        for html in ["", "<p></p>", "<p> </p><p></p>", "<p><br></p>", "<p>&nbsp;</p>"] {
+            let state = test_server_state_with(TenancyConfig::default(), true).await;
+            let ws = WorkspaceId::single_tenant();
+            let doc_id = DocId::from_http_path("emptied".to_string()).unwrap();
+            let mut body = body_with_shapes("emptied", &["s1"]);
+            let page = serde_json::json!({ "id": "r1", "name": "Notes", "order": 0, "content": "<p>Words</p>" });
+            body["richTextPages"] = serde_json::json!({ "pages": { "r1": page }, "pageOrder": ["r1"], "activePageId": "r1" });
+            state.doc_store().save_document(&ws, body).unwrap();
+            assert_eq!(open(&state, &ws, &doc_id).prose_pages().len(), 1);
+            state.evict_doc_if_unused(&ws, &doc_id).await;
+            let mut doc = state.doc_store().get_document(&ws, &doc_id).unwrap();
+            doc["richTextPages"]["pages"]["r1"]["content"] = serde_json::json!(html);
+            state.doc_store().save_document(&ws, doc).unwrap();
+            assert!(open(&state, &ws, &doc_id).prose_pages().is_empty(), "{html:?}");
+        }
+    }
+
     /// How many of the document's versions hold shape `shape` on page `p1`.
     fn versions_with_shape(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId, shape: &str) -> usize {
         let store = state.doc_store();

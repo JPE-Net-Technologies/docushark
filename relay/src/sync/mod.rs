@@ -1070,13 +1070,13 @@ impl DocHandle {
             if self.prose_page_order_json() != target {
                 let _ = self.set_prose_page_order(&target);
             }
-            // Content: trim-diff each substantive page onto the lineage;
-            // present-but-empty clears; roots for deleted pages clear.
+            // Content: trim-diff each page onto the lineage; an empty page
+            // clears; roots for deleted pages clear.
             for (id, page) in &json_pages {
                 let content = page.get("content").and_then(Value::as_str).unwrap_or("");
                 let (blocks, _fixes) =
                     prose_validate::sanitize_blocks(prose_parse::html_to_blocks(content));
-                if blocks.iter().any(hydration::block_has_substance) {
+                if !hydration::is_empty_page(&blocks) {
                     if let Err(e) = self.replace_prose(id, content) {
                         log::warn!("stale-JSON prose overlay failed for page {id}: {e}");
                     }
