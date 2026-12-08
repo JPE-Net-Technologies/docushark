@@ -1965,11 +1965,12 @@ impl ServerState {
         }
     }
 
-    /// Capture a recovery point from the persisted sidecar unless it's
-    /// byte-identical to the newest existing point (JP-185 session-end /
-    /// JP-428 capture-on-demand). Gated on binary persistence — without a
-    /// sidecar there is nothing current to copy. Returns whether a point was
-    /// written; `trigger` labels the log line.
+    /// Capture a recovery point from the persisted sidecar unless the newest
+    /// existing point holds the same document (JP-185 periodic and
+    /// session-end, and what a restore replaces). Gated on binary persistence —
+    /// without a sidecar there is nothing current to copy. Returns whether a
+    /// point now holds it as an ordinary version; `trigger` labels the log
+    /// line.
     pub(crate) fn capture_version_point(
         &self,
         ws: &WorkspaceId,
@@ -2154,6 +2155,11 @@ impl ServerState {
             return;
         }
 
+        // What is stored now: what the guard measures from, and what the writes
+        // below are compared with.
+        let prior_json = self.doc_store.get_document(ws, doc_id).ok();
+        let prior_sidecar = self.doc_store.load_ydoc_binary(ws, doc_id);
+
         // Poison guard (JP-180 shapes / JP-189 prose): if this snapshot would
         // zero a resident doc's content, copy the prior-good sidecar into the
         // recovery store *before* the binary write below overwrites it. Runs
@@ -2176,7 +2182,6 @@ impl ServerState {
             // document) was never live here, so wiping it is reported.
             let now = std::time::Instant::now();
             handle.note_live_shapes(now);
-            let prior_json = self.doc_store.get_document(ws, doc_id).ok();
             if let Some(prior_json) = prior_json.as_ref() {
                 let prior = total_shape_count(prior_json);
                 let prior_ids = shape_ids_in_json(prior_json);
@@ -2200,15 +2205,14 @@ impl ServerState {
             // restore's own snapshot, it's what the restore put in place
             // (DSK-311).
             let prior_prose = match prose_baseline {
-                ProseBaseline::Sidecar => self
-                    .doc_store
-                    .load_ydoc_binary(ws, doc_id)
+                ProseBaseline::Sidecar => prior_sidecar
+                    .as_deref()
                     .filter(|bytes| {
                         !prior_json
                             .as_ref()
                             .is_some_and(|body| crate::sync::sidecar_behind_body(bytes, body))
                     })
-                    .and_then(|b| prose_count_in_binary(&b))
+                    .and_then(prose_count_in_binary)
                     .or_else(|| {
                         // Without binary persistence no document has a
                         // sidecar, and prose was never checked: left so.
@@ -2275,6 +2279,7 @@ impl ServerState {
         // later out-of-band JSON write can be detected on hydrate. Best-effort:
         // a write failure is logged; `dirty` is re-marked at the JSON step's
         // retry, and the next sweep rewrites both.
+        let mut sidecar = None;
         if self.binary_persistence {
             let version = self
                 .doc_store
@@ -2305,16 +2310,13 @@ impl ServerState {
                     .doc_store
                     .newest_regular_recovery_point(ws, doc_id)
                     .map(|p| p.created_at);
+                // Only when it changed (DSK-313): a client connecting marks
+                // the document dirty with nothing to add.
                 if version_point_due(newest, now_ms, self.version_interval_secs) {
-                    self.doc_store.push_recovery_point(ws, doc_id);
-                    self.version_points.fetch_add(1, Ordering::Relaxed);
-                    log::info!(
-                        "periodic recovery point captured for {}/{}",
-                        ws.as_str(),
-                        doc_id.as_str()
-                    );
+                    self.capture_version_point(ws, doc_id, "periodic");
                 }
             }
+            sidecar = Some(bytes);
             // The stored body's write follows: an edit landing now is in
             // neither the sidecar just written nor, maybe, the body.
             self.at_window("after-sidecar-write", handle);
@@ -2366,6 +2368,22 @@ impl ServerState {
                 doc_id.as_str(),
                 e
             );
+        }
+        // Nothing changed but the times a flatten stamps: someone read the
+        // document (DSK-313). Writing those would list it as edited just now,
+        // call its published copy out of date, and have every offline copy
+        // downloaded again. With a sidecar that did change (a document's
+        // first, say), the body is written all the same, its times as they
+        // were: eviction waits for a body's upload, which follows its
+        // sidecar's (JP-231).
+        if let Some(stored) = prior_json.filter(|stored| crate::sync::says_the_same(stored, &json)) {
+            let same_sidecar = sidecar.is_none_or(|now| {
+                prior_sidecar.is_some_and(|before| crate::sync::same_document(&before, &now))
+            });
+            if same_sidecar {
+                return;
+            }
+            json = stored;
         }
         match self.doc_store.persist_snapshot(ws, json) {
             Ok(written_size) => {
@@ -5791,6 +5809,210 @@ mod tests {
 
         assert!(state.capture_version_point(&ws, &doc_id, "test"), "the state is kept");
         assert_eq!(state.version_points.load(Ordering::Relaxed), before, "not counted as a new version");
+    }
+
+    /// Sync as a client that has just loaded the document does, with nothing
+    /// to add: take the relay's state, then answer its SyncStep1.
+    fn sync_with_nothing_new(handle: &DocHandle) {
+        use yrs::sync::SyncMessage;
+        use yrs::updates::{decoder::Decode, encoder::Encode};
+        use yrs::{ReadTxn, Transact, Update};
+        let client = yrs::Doc::new();
+        let ask = SyncMessage::SyncStep1(client.transact().state_vector()).encode_v1();
+        let reply = handle.handle_sync_message(&ask).unwrap().reply.expect("the relay's state");
+        let SyncMessage::SyncStep2(state) = SyncMessage::decode_v1(&reply[1..]).unwrap() else {
+            panic!("expected the relay's state")
+        };
+        client.transact_mut().apply_update(Update::decode_v1(&state).unwrap()).unwrap();
+        let answer = client.transact().encode_state_as_update_v1(&handle.state_vector());
+        handle.handle_sync_message(&SyncMessage::SyncStep2(answer).encode_v1()).unwrap();
+    }
+
+    /// Open the closed document as the first participant does, from what is
+    /// stored.
+    fn open_stored(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId) -> Arc<DocHandle> {
+        let body = state.doc_store().get_document(ws, doc_id).unwrap();
+        let sidecar = state.doc_store().load_ydoc_binary(ws, doc_id);
+        let handle = state.sync_registry().ensure(ws, doc_id, &body, sidecar.as_deref(), true);
+        sync_with_nothing_new(&handle);
+        handle
+    }
+
+    /// Someone opens the document, reads it and leaves.
+    async fn read_and_leave(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId) {
+        open_stored(state, ws, doc_id);
+        state.evict_doc_if_unused(ws, doc_id).await;
+        assert!(state.sync_registry().get(ws, doc_id).is_none(), "closed again");
+    }
+
+    /// A document with shapes and writing, last changed at a known time.
+    fn diagram_and_text(id: &str) -> serde_json::Value {
+        let mut body = body_with_shapes(id, &["s1", "s2", "s3"]);
+        body["createdAt"] = serde_json::json!(1_000);
+        body["modifiedAt"] = serde_json::json!(2_000);
+        body["richTextPages"] = serde_json::json!({
+            "pages": { "r1": { "id": "r1", "name": "Notes", "order": 0, "content": "<p>Some text.</p>",
+                               "createdAt": 1_000, "modifiedAt": 2_000 } },
+            "pageOrder": ["r1"], "activePageId": "r1"
+        });
+        body
+    }
+
+    /// DSK-313: reading a document adds no version to its history. Each
+    /// reading used to add one, so a diagram read as often as the ring is
+    /// deep lost every real version it had.
+    #[tokio::test]
+    async fn reading_a_document_adds_no_version() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("read-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("read-doc")).unwrap();
+        read_and_leave(&state, &ws, &doc_id).await;
+        let history = |state: &Arc<ServerState>| -> Vec<String> {
+            state.doc_store().list_recovery_points(&ws, &doc_id).into_iter().map(|p| p.id).collect()
+        };
+        let before = history(&state);
+        assert_eq!(before.len(), 1, "the first session's version");
+        for _ in 0..5 {
+            read_and_leave(&state, &ws, &doc_id).await;
+        }
+        assert_eq!(history(&state), before, "nothing added by reading");
+
+        let handle = open_stored(&state, &ws, &doc_id);
+        handle.insert_shapes("p1", &[("s4".to_string(), shape_json("s4"))]).unwrap();
+        state.evict_doc_if_unused(&ws, &doc_id).await;
+        assert_eq!(history(&state).len(), 2, "an edit adds one");
+    }
+
+    /// DSK-313: an open document nobody edits takes no periodic version,
+    /// though its clients reconnect now and then; an edit takes one.
+    #[tokio::test]
+    async fn an_idle_open_document_takes_no_periodic_version() {
+        let state = test_server_state_with_versions(600).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("idle-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("idle-doc")).unwrap();
+        let handle = open_stored(&state, &ws, &doc_id);
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        let store = state.doc_store();
+        let first = store.list_recovery_points(&ws, &doc_id);
+        assert_eq!(first.len(), 1, "the first version");
+        let counted = state.version_points.load(Ordering::Relaxed);
+
+        // Past the interval: a version's name carries its time.
+        let dir = store.recovery_dir(&ws, &doc_id).unwrap();
+        let aged = format!("{}-v{}", first[0].created_at - 700_000, first[0].server_version);
+        std::fs::rename(dir.join(format!("{}.ydoc", first[0].id)), dir.join(format!("{aged}.ydoc"))).unwrap();
+
+        // A client reconnects while the document stays open, and again after
+        // the relay let go of it and loaded it anew.
+        sync_with_nothing_new(&handle);
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        state.sync_registry().evict(&ws, &doc_id);
+        let handle = open_stored(&state, &ws, &doc_id);
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        let ids = |points: Vec<documents::RecoveryPoint>| points.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(store.list_recovery_points(&ws, &doc_id)), vec![aged.clone()], "nothing changed: no version");
+        assert_eq!(state.version_points.load(Ordering::Relaxed), counted, "and none counted");
+
+        handle.insert_shapes("p1", &[("s4".to_string(), shape_json("s4"))]).unwrap();
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert_eq!(store.list_recovery_points(&ws, &doc_id).len(), 2, "an edit takes the version that was due");
+        assert_eq!(state.version_points.load(Ordering::Relaxed), counted + 1);
+    }
+
+    /// DSK-313: reading a document doesn't mark it modified; an edit does.
+    #[tokio::test]
+    async fn reading_a_document_does_not_mark_it_modified() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("seen-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("seen-doc")).unwrap();
+        read_and_leave(&state, &ws, &doc_id).await;
+        let stored = |state: &Arc<ServerState>| state.doc_store().get_document(&ws, &doc_id).unwrap();
+        let listed = |state: &Arc<ServerState>| state.doc_store().get_metadata(&ws, &doc_id).unwrap().modified_at;
+        let (before, listed_before) = (stored(&state), listed(&state));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert_eq!(stored(&state), before, "the stored body is untouched, times included");
+        assert_eq!(listed(&state), listed_before, "and so is the time the list shows");
+
+        let handle = open_stored(&state, &ws, &doc_id);
+        handle.insert_shapes("p1", &[("s4".to_string(), shape_json("s4"))]).unwrap();
+        state.evict_doc_if_unused(&ws, &doc_id).await;
+        assert!(listed(&state) > listed_before, "an edit marks it modified");
+    }
+
+    /// DSK-313: a document read for the first time gets a sidecar, and its
+    /// body is written after it, times unchanged: eviction waits for the
+    /// body's upload (JP-231), so it can't drop a sidecar not yet uploaded.
+    /// Reading it again writes no body.
+    #[tokio::test]
+    async fn a_first_sidecar_is_followed_by_the_body_eviction_waits_for() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("first-doc".to_string()).unwrap();
+        // A body as the relay writes it, so that reading it changes nothing.
+        let mut body = diagram_and_text("first-doc");
+        assert!(crate::sync::DocRegistry::new().ensure(&ws, &doc_id, &body.clone(), None, false).flatten_into(&mut body));
+        body["blobReferences"] = serde_json::json!([]);
+        state.doc_store().save_document(&ws, body).unwrap();
+        let (stored, writes) = (state.doc_store().get_document(&ws, &doc_id).unwrap(), state.doc_store().current_local_gen(&ws, &doc_id));
+
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert!(state.doc_store().load_ydoc_binary(&ws, &doc_id).is_some(), "its first sidecar");
+        assert_eq!(state.doc_store().current_local_gen(&ws, &doc_id), writes + 1, "and the body after it");
+        assert_eq!(state.doc_store().get_document(&ws, &doc_id).unwrap(), stored, "times and all as it was");
+
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert_eq!(state.doc_store().current_local_gen(&ws, &doc_id), writes + 1, "no body written by reading it again");
+    }
+
+    /// Reading a document only ever saved as JSON gives it a sidecar, edit or
+    /// no edit. Loading the JSON makes new CRDT identities each time, so
+    /// without one the next load would give a client still holding the first
+    /// identities everything twice (DSK-313 kept this).
+    #[tokio::test]
+    async fn reading_a_json_only_document_keeps_the_identities_it_loaded_with() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("json-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("json-doc")).unwrap();
+        let handle = open_stored(&state, &ws, &doc_id);
+        let loaded_as = handle.state_vector();
+        state.evict_doc_if_unused(&ws, &doc_id).await;
+        assert_eq!(open_stored(&state, &ws, &doc_id).state_vector(), loaded_as);
+    }
+
+    /// A relay stopped between writing a document's sidecar and its stored
+    /// body leaves the body behind. Reading the document brings it up to
+    /// date, edit or no edit (DSK-313 kept this): what reads the body (an
+    /// agent, the document list) would otherwise work from the older one.
+    #[tokio::test]
+    async fn reading_a_document_brings_a_body_left_behind_up_to_date() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("behind-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, diagram_and_text("behind-doc")).unwrap();
+        let handle = open_stored(&state, &ws, &doc_id);
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        // The edit reaches the sidecar, and the relay stops there.
+        handle.insert_shapes("p1", &[("s4".to_string(), shape_json("s4"))]).unwrap();
+        let version = state.doc_store().get_metadata(&ws, &doc_id).and_then(|m| m.server_version).unwrap();
+        state.doc_store().persist_ydoc_binary(&ws, &doc_id, &handle.encode_binary(version)).unwrap();
+        state.sync_registry().evict(&ws, &doc_id);
+        let shape_stored = |state: &Arc<ServerState>| {
+            state.doc_store().get_document(&ws, &doc_id).unwrap()["pages"]["p1"]["shapes"].get("s4").is_some()
+        };
+        assert!(!shape_stored(&state), "the body is behind");
+        let listed_before = state.doc_store().get_metadata(&ws, &doc_id).unwrap().modified_at;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        read_and_leave(&state, &ws, &doc_id).await;
+        assert!(shape_stored(&state), "brought up to date");
+        assert!(
+            state.doc_store().get_metadata(&ws, &doc_id).unwrap().modified_at > listed_before,
+            "and listed as changed, since it did"
+        );
     }
 
     /// A one-page body for `id` holding `shapes`.

@@ -1446,26 +1446,25 @@ impl DocumentStore {
         self.push_point(ws, doc_id, true)
     }
 
-    /// Whether the current sidecar exists and differs from the newest point.
+    /// Whether the current sidecar exists and holds another document than the
+    /// newest point. Compared as documents, not as bytes (DSK-313): those
+    /// differ each time a document is loaded, so every reading of a diagram
+    /// added a version, and enough of them pushed out its whole history.
     fn sidecar_differs_from_newest_point(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
         let src = self.ydoc_path(ws, doc_id);
-        let Ok(src_meta) = std::fs::metadata(&src) else {
+        if !src.exists() {
             return false; // nothing persisted yet — nothing to back up
-        };
+        }
         let Some(dir) = self.recovery_dir(ws, doc_id) else {
             return false;
         };
-        if let Some(newest) = self.newest_recovery_point(ws, doc_id) {
-            let newest_path = dir.join(format!("{}.ydoc", newest.id));
-            if newest.size_bytes == src_meta.len() {
-                if let (Ok(a), Ok(b)) = (std::fs::read(&src), std::fs::read(&newest_path)) {
-                    if a == b {
-                        return false;
-                    }
-                }
-            }
+        let Some(newest) = self.newest_recovery_point(ws, doc_id) else {
+            return true;
+        };
+        match (std::fs::read(&src), std::fs::read(dir.join(format!("{}.ydoc", newest.id)))) {
+            (Ok(now), Ok(kept)) => !crate::sync::same_document(&now, &kept),
+            _ => true,
         }
-        true
     }
 
     /// The newest recovery point for a doc, if any (JP-185 capture gating).
@@ -1473,11 +1472,11 @@ impl DocumentStore {
         self.list_recovery_points(ws, doc_id).into_iter().next()
     }
 
-    /// Push a recovery point unless the current sidecar is byte-identical to
-    /// the newest existing point (JP-185 session-end capture). `serverVersion`
-    /// can't discriminate here — quiet CRDT snapshots preserve it — so identity
-    /// is checked on the bytes (size first, then content). Returns whether a
-    /// point now holds the state as an ordinary version.
+    /// Push a recovery point unless the newest existing point already holds
+    /// the current sidecar's document (JP-185 session-end capture).
+    /// `serverVersion` can't discriminate here — quiet CRDT snapshots preserve
+    /// it — so the two are compared ([`crate::sync::same_document`]). Returns
+    /// whether a point now holds the state as an ordinary version.
     ///
     /// When the identical newest point is an on-demand one (opening Version
     /// history saved it), it's made ordinary instead of skipped (DSK-309): the
