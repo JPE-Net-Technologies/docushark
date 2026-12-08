@@ -780,6 +780,10 @@ impl DocumentStore {
         };
         let mut count = 0usize;
         for (ws, ids) in by_ws {
+            // An index without documents or tombstones says nothing (DSK-314).
+            // Made while the relay looked for storage in the wrong place, it
+            // would replace the real one.
+            let says_something = !ids.is_empty() || self.has_workspace_deleted_ids(&ws);
             for id in ids {
                 if let Ok(doc_id) = DocId::from_body_id(id) {
                     self.enqueue_mirror(MirrorOp::Put {
@@ -795,7 +799,9 @@ impl DocumentStore {
                     count += 1;
                 }
             }
-            self.enqueue_mirror(MirrorOp::PutIndex { ws });
+            if says_something {
+                self.enqueue_mirror(MirrorOp::PutIndex { ws });
+            }
         }
         if count > 0 {
             log::info!("R2 doc mirror: enqueued startup backfill for {count} document(s)");
@@ -2131,7 +2137,7 @@ impl DocumentStore {
         self.style_profiles
             .read()
             .ok()
-            .and_then(|c| c.get(ws).map(|r| r.bytes))
+            .and_then(|c| c.get(ws).filter(|r| !r.profiles.is_empty()).map(|r| r.bytes))
             .unwrap_or(0)
     }
 
@@ -2139,7 +2145,7 @@ impl DocumentStore {
     pub fn total_config_bytes(&self) -> u64 {
         self.style_profiles
             .read()
-            .map(|c| c.values().map(|r| r.bytes).sum())
+            .map(|c| c.values().filter(|r| !r.profiles.is_empty()).map(|r| r.bytes).sum())
             .unwrap_or(0)
     }
 
@@ -2314,12 +2320,15 @@ impl DocumentStore {
 
     /// The workspaces whose published registry is loaded, with the documents
     /// each has published (DSK-296: the startup backfill reads what their
-    /// copies list). A workspace absent here is unknown, not empty.
+    /// copies list). A workspace absent here is unknown, not empty, and so is one
+    /// that never published: its list may be the empty one a restore leaves when
+    /// storage has none (DSK-314).
     pub fn published_docs(&self) -> Vec<(WorkspaceId, Vec<DocId>)> {
         self.published
             .read()
             .map(|p| {
                 p.iter()
+                    .filter(|(_, registry)| registry.version > 0 || !registry.entries.is_empty())
                     .map(|(ws, registry)| {
                         let docs = registry
                             .entries
@@ -4229,6 +4238,37 @@ mod tests {
         assert_eq!(listed, ["before", "elsewhere"], "what's here joins the workspace's own");
         assert_eq!(saved("after"), (true, true), "and now the index goes up");
         assert!(DocumentStore::new(dir.path().to_path_buf()).is_restored(&ws), "and is there after a restart");
+    }
+
+    /// DSK-314: at start-up, an index that says nothing isn't uploaded over the
+    /// stored one. Nor does the empty list of styles a restore leaves use storage.
+    #[tokio::test]
+    async fn an_index_that_says_nothing_is_not_mirrored_at_start_up() {
+        let dir = tempdir().unwrap();
+        let ws = WorkspaceId::single_tenant();
+        let started = || {
+            let mut store = DocumentStore::new(dir.path().to_path_buf());
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            store.set_mirror_sink(tx);
+            store.backfill_mirror();
+            let index = std::iter::from_fn(|| rx.try_recv().ok()).any(|op| matches!(op, MirrorOp::PutIndex { .. }));
+            (store, index)
+        };
+        let fake = FakeObjectStore::default();
+        let (store, _) = started();
+        store.restore_workspace_style_profiles_from(&fake, &ws).await.unwrap();
+        store.restore_workspace_published_from(&fake, &ws).await.unwrap();
+        store.install_restored_index(&ws, HashMap::new()).unwrap();
+
+        let (store, index) = started();
+        assert!(store.is_restored(&ws) && !index, "known here, and not uploaded");
+        assert_eq!((store.workspace_config_bytes(&ws), store.total_config_bytes()), (0, 0));
+        assert!(store.published_docs().is_empty(), "unknown, not none");
+
+        store.save_document(&ws, serde_json::json!({ "id": "d", "name": "D" })).unwrap();
+        assert!(started().1, "a document");
+        store.delete_document(&ws, &DocId::from_http_path("d".into()).unwrap()).unwrap();
+        assert!(started().1, "its tombstone");
     }
 
     #[tokio::test]

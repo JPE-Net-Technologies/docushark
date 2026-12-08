@@ -2116,9 +2116,10 @@ impl BlobStore {
                 acls.insert((ws.clone(), hash.clone()));
             }
         }
+        // What holds the files before the grants, as in `install_ledger`.
+        self.seed_doc_refs(ws, doc_id, hashes)?;
         self.save_index()?;
-        self.save_acls()?;
-        self.seed_doc_refs(ws, doc_id, hashes)
+        self.save_acls()
     }
 }
 
