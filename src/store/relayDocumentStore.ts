@@ -500,6 +500,8 @@ export interface DocumentProvider {
   getCollections?(): Promise<{ collections: RelayCollectionDef[]; version?: number }>;
   setCollections?(collections: RelayCollectionDef[], expectedVersion?: number): Promise<void>;
   setDocumentCollection?(docId: string, collectionId: string | null): Promise<void>;
+  /** Change a document's name, its tags or both, and nothing else (DSK-316). */
+  setDocumentDetails?(docId: string, details: { name?: string; tags?: string[] }): Promise<void>;
   /**
    * Style-profile sync (JP-301). Same optional-and-workspace-scoped contract as
    * the collection registry above, and the same version/`expectedVersion`
@@ -670,6 +672,9 @@ registerBlobDownloader(async (hash) => {
   const result = await docProvider.downloadBlobs([hash]);
   return result.success > 0;
 });
+
+/** The workspaces whose copies were caught up, or tried, since the app started (DSK-318). */
+const catchUpTried = new Set<string>();
 
 /** Create the relay document store */
 export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentActions>(
@@ -1482,6 +1487,16 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       let refreshed = 0;
       let stranded = 0;
 
+      // A copy's sync data is refreshed with it: opened offline, the document
+      // follows that, and older sync data would replace the newer copy
+      // (DSK-318). Once for every copy, since earlier builds didn't, and again
+      // at the next start if some of it failed.
+      const { prefetchYdoc } = await import('../collaboration/prefetchYdoc');
+      const caughtUpKey = `docushark-sync-data-caught-up:${activeWorkspaceId()}`;
+      const catchUp = !catchUpTried.has(caughtUpKey) && localStorage.getItem(caughtUpKey) === null;
+      if (catchUp) catchUpTried.add(caughtUpKey);
+      let complete = true;
+
       for (const docId of cachedIds) {
         // JP-108: never stale-refresh the doc in an active collab session — its
         // content is owned by the live CRDT (relay-mediated + relay-persisted).
@@ -1535,6 +1550,9 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         if (isStale) {
           console.log(`[relayDocumentStore] Refreshing stale cached document: ${docId}`);
           try {
+            // Its sync data first: if that fails, the copy stays stale, and both
+            // are tried again. The other way round it would stay behind for good.
+            if ((await prefetchYdoc(docId, { refresh: true })) === 'failed') continue;
             // Clear memory cache to force re-fetch
             set((state) => {
               const documentCache = { ...state.documentCache };
@@ -1549,8 +1567,11 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
           } catch (error) {
             console.warn(`[relayDocumentStore] Failed to refresh ${docId}:`, error);
           }
+        } else if (catchUp && (await prefetchYdoc(docId, { refresh: true })) === 'failed') {
+          complete = false;
         }
       }
+      if (catchUp && complete) localStorage.setItem(caughtUpKey, '1');
 
       if (refreshed > 0) {
         console.log(`[relayDocumentStore] Refreshed ${refreshed} stale cached documents`);

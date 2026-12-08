@@ -19,12 +19,20 @@
  *    serves a persisted/live-handle sidecar, never a fresh JSON hydrate).
  */
 
-import { Doc as YDoc, applyUpdate, encodeStateVector } from 'yjs';
+import {
+  Doc as YDoc,
+  applyUpdate,
+  decodeStateVector,
+  encodeStateVector,
+  encodeStateVectorFromUpdate,
+  type XmlElement,
+} from 'yjs';
 import { IndexeddbPersistence } from 'y-indexeddb';
 import { loadConnection } from '../api/relayConnection';
 import { restUrlToWsUrl } from '../api/completeCloudSignIn';
 import { getDocProvider } from '../store/relayDocumentStore';
 import { collabIdbRoom } from './collabRoom';
+import { doubledHalf } from './doubledProse';
 
 /** An empty Yjs state vector — what an untouched room reports. */
 const EMPTY_STATE_VECTOR_LEN = 1;
@@ -35,13 +43,16 @@ const EMPTY_STATE_VECTOR_LEN = 1;
  *  - `'seeded'` — bytes were fetched and written into a previously-empty room,
  *  - `'skipped'` — the room already had CRDT state (a prior sync/seed), or
  *  - `'unavailable'` — no relay/provider/sidecar, or IndexedDB is absent.
+ *  - `'failed'` — it couldn't be read or written just now.
  *
  * Best-effort and idempotent: re-applying the same sidecar is a no-op, and any
  * failure leaves the doc on its existing (read-only) offline path — no throw.
  */
 export async function prefetchYdoc(
   docId: string,
-): Promise<'seeded' | 'skipped' | 'unavailable'> {
+  /** Also bring a room up to date that has state already (DSK-318). */
+  { refresh = false }: { refresh?: boolean } = {},
+): Promise<'seeded' | 'skipped' | 'unavailable' | 'failed'> {
   if (typeof indexedDB === 'undefined') return 'unavailable';
 
   const provider = getDocProvider();
@@ -53,13 +64,13 @@ export async function prefetchYdoc(
   const room = collabIdbRoom(restUrlToWsUrl(conn.relayUrl), docId);
 
   // Bind the room and wait for any persisted state to load. If it already holds
-  // CRDT state (the doc was synced/edited before), do NOT overwrite — the live
-  // lineage wins; seeding on top is unnecessary and could reintroduce a merge.
+  // CRDT state (the doc was synced/edited before), the relay's merges into it
+  // only when asked to, as the next sync would do.
   const doc = new YDoc();
   const persistence = new IndexeddbPersistence(room, doc);
   try {
     await persistence.whenSynced;
-    if (encodeStateVector(doc).length > EMPTY_STATE_VECTOR_LEN) {
+    if (!refresh && encodeStateVector(doc).length > EMPTY_STATE_VECTOR_LEN) {
       return 'skipped';
     }
 
@@ -76,15 +87,48 @@ export async function prefetchYdoc(
     // we detach. `destroy()` below calls `db.close()`, which per the IndexedDB
     // spec lets that in-flight transaction complete — so the seed is durably
     // persisted for the live session to load.
-    applyUpdate(doc, update);
+    mergeRelayState(doc, update);
     return 'seeded';
   } catch {
-    return 'unavailable';
+    return 'failed';
   } finally {
     // Detach our transient handle; the persisted room stays on disk for the live
     // session to pick up. `destroy()` also tears down the Y.Doc.
     await persistence.destroy();
     doc.destroy();
+  }
+}
+
+/**
+ * Merge the relay's state into `doc` (DSK-318). One the relay rebuilt from its
+ * JSON has another history, so a writing page then holds its text twice. The
+ * copy the relay doesn't have is dropped here. `healDoubledProse` drops the
+ * second one, which can be the relay's: what others type in it before this
+ * device syncs again would be lost.
+ */
+function mergeRelayState(doc: YDoc, update: Uint8Array): void {
+  applyUpdate(doc, update);
+  const relay = decodeStateVector(encodeStateVectorFromUpdate(update));
+  const isRelays = ({ _item }: XmlElement) => _item !== null && _item.id.clock < (relay.get(_item.id.client) ?? 0);
+  for (const name of [...doc.share.keys()]) {
+    if (!name.startsWith('prose:')) continue;
+    const fragment = doc.getXmlFragment(name);
+    const half = doubledHalf(fragment);
+    if (half === null) continue;
+    const blocks = fragment.toArray() as XmlElement[];
+    const [inFirst, inSecond] = [blocks.slice(0, half).some(isRelays), blocks.slice(half).some(isRelays)];
+    if (inFirst !== inSecond) fragment.delete(inFirst ? half : 0, half);
+  }
+}
+
+/** Merge the relay's copy of `docId` into `doc`, over REST (DSK-318). Best-effort. */
+export async function mergeRelayYdoc(docId: string, doc: YDoc): Promise<void> {
+  try {
+    const bytes = await getDocProvider()?.getYdoc?.(docId);
+    const update = bytes && stripSidecarHeader(bytes);
+    if (update) mergeRelayState(doc, update);
+  } catch {
+    // Out of reach over REST too.
   }
 }
 

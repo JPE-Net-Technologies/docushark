@@ -738,8 +738,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
 
   // Rename any listed document. The open doc renames through the live editor
   // path; every other doc goes through `renameDocumentById`, which handles
-  // local + relay (with version-conflict detection) — previously non-open
-  // renames silently no-oped here.
+  // local + relay — previously non-open renames silently no-oped here.
   const handleRename = useCallback(
     (docId: string, newName: string) => {
       if (docId === currentDocumentId) {
@@ -753,11 +752,9 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
           useNotificationStore
             .getState()
             .error(
-              res.reason === 'version-conflict'
-                ? 'The workspace copy changed since you opened the list — refresh and try renaming again.'
-                : res.reason === 'not-found'
-                  ? 'Couldn’t rename — the document wasn’t found.'
-                  : 'Couldn’t rename — check your connection and try again.',
+              res.reason === 'not-found'
+                ? 'Couldn’t rename — the document wasn’t found.'
+                : 'Couldn’t rename — check your connection and try again.',
             );
         }
       })();

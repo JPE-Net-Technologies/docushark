@@ -31,6 +31,7 @@ import { resolveDrawOrder } from '../shapes/GroupHierarchy';
 import type { CSLItem, CitationStyle, ReferenceLibrary } from '../types/Citation';
 import type { Field, FieldLibrary } from '../types/Field';
 import type { PageMirrorMeta } from '../types/PageMirror';
+import { doubledHalf } from './doubledProse';
 import { getProseSchema } from './proseSchema';
 import { CanvasUndoController, type CanvasUndoMark } from './CanvasUndoController';
 import { proseFragmentHeading, summarizeProseFragment, type ProsePageSummary } from './proseFragmentSummary';
@@ -331,10 +332,10 @@ export class YjsDocument {
    * Seed a SPECIFIC page's shape surface (`shapes:<pageId>`/`shapeOrder:<pageId>`)
    * from a local snapshot, without touching the active-page binding (JP-335).
    * Used by the reconnect handoff to push a pending-sync page's offline-drawn
-   * shapes. Safe by construction: per-item id-keyed `set`s are additive (never a
-   * `clear` — the seedClobber hazard), and the order array is written only when
-   * still empty (a page the relay has never seen), so this cannot wipe
-   * concurrent state.
+   * shapes, and for what was drawn on another page before the adopt (DSK-318).
+   * Safe by construction: per-item id-keyed `set`s are additive (never a
+   * `clear` — the seedClobber hazard), and the order array only gets the ids it
+   * doesn't have, so this cannot wipe concurrent state.
    */
   seedPageShapes(pageId: string, shapes: Shape[], order: string[]): void {
     const map = this.shapesMapFor(pageId);
@@ -343,9 +344,9 @@ export class YjsDocument {
       for (const shape of shapes) {
         map.set(shape.id, JSON.parse(JSON.stringify(shape)) as Shape);
       }
-      if (orderArr.length === 0 && order.length > 0) {
-        orderArr.push([...order]);
-      }
+      const placed = new Set(orderArr.toArray());
+      const missing = order.filter((id) => !placed.has(id));
+      if (missing.length > 0) orderArr.push(missing);
     });
   }
 
@@ -513,13 +514,8 @@ export class YjsDocument {
    */
   healDoubledProse(pageId: string): boolean {
     const fragment = this.proseFragment(pageId);
-    const n = fragment.length;
-    if (n < 4 || n % 2 !== 0) return false;
-    const half = n / 2;
-    const kids = fragment.toArray();
-    const firstHalf = kids.slice(0, half).map((k) => k.toString()).join('');
-    const secondHalf = kids.slice(half).map((k) => k.toString()).join('');
-    if (!firstHalf || firstHalf !== secondHalf) return false;
+    const half = doubledHalf(fragment);
+    if (half === null) return false;
     this.doc.transact(() => fragment.delete(half, half));
     return true;
   }

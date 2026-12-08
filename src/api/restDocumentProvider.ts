@@ -176,6 +176,10 @@ export class RestDocumentProvider {
     await this.client.setDocumentCollection(docId, collectionId);
   }
 
+  async setDocumentDetails(docId: string, details: { name?: string; tags?: string[] }): Promise<void> {
+    await this.client.setDocumentDetails(docId, details);
+  }
+
   // ============ Style profiles (JP-301) ============
 
   async getStyleProfiles(): Promise<{ profiles: RelayStyleProfileDef[]; version?: number }> {
