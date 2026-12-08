@@ -573,18 +573,14 @@ export class DocumentIntegrityError extends Error {
 export const UNTITLED_DOCUMENT_NAME = 'Untitled Document';
 
 /**
- * Is this HTML prose page effectively empty? Conservative: any embedded media
- * or block structure (image, table, list, heading, rule, embed, quote, code)
- * counts as content even with no text, so we never misjudge a real page as
- * empty. Only plain whitespace-or-empty-paragraph markup reads as empty.
+ * Is this HTML prose page effectively empty? Conservative: only paragraphs with
+ * nothing in them but spaces and line breaks read as empty. Anything else is
+ * content, with or without text, such as a formula or a blank table (DSK-317).
  */
 function isProseHtmlEmpty(html: string): boolean {
   if (!html) return true;
-  if (/<(img|table|hr|iframe|video|audio|pre|blockquote|figure|ul|ol|h[1-6])\b/i.test(html)) {
-    return false;
-  }
-  const text = html.replace(/<[^>]*>/g, '').replace(/&nbsp;/gi, ' ').trim();
-  return text.length === 0;
+  const rest = html.replace(/<\/?(p|br)\b[^>]*>/gi, '').replace(/&nbsp;/gi, ' ');
+  return rest.trim().length === 0;
 }
 
 /**
