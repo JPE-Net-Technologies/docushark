@@ -23,9 +23,9 @@
 
 use serde_json::{json, Value};
 use yrs::updates::decoder::Decode;
-use yrs::{Doc, ReadTxn, Transact, Update, Xml, XmlElementPrelim, XmlFragment, XmlTextPrelim};
+use yrs::{Doc, Map, ReadTxn, Transact, Update, Xml, XmlElementPrelim, XmlFragment, XmlTextPrelim};
 
-use super::{prose_html, prose_parse, prose_validate, DocHandle};
+use super::{binary, prose_html, prose_parse, prose_validate, same_document, DocHandle};
 
 const SENTENCE: &str = "Does the tempo of background instrumental music change how many words a \
                         person can recall from a short study list?";
@@ -373,4 +373,103 @@ fn regenerate_editor_lineage() {
     let projection = editor_lineage_projection();
     std::fs::write(editor_lineage_dir().join("projection.html"), &projection).unwrap();
     println!("wrote projection.html ({} bytes)", projection.len());
+}
+
+// ---- Reading isn't editing (DSK-313) ---------------------------------------
+//
+// Opening a document marks it dirty, with nothing to add. What keeps that from
+// adding a version and an "edited just now" is that loading a document writes
+// nothing to it, and that saving it again is recognised as the same document.
+
+/// [`json_v1`] with something in every container, and the empty reference
+/// library most documents have.
+fn json_with_everything() -> Value {
+    let mut body = json_v1();
+    let shape = |id: &str| {
+        json!({ "id": id, "type": "rectangle", "x": 10.25, "y": -3, "width": 120, "height": 60,
+                "fill": "#ffffff", "label": id, "locked": false })
+    };
+    body["pages"]["page-1"]["shapes"] = json!({ "s1": shape("s1"), "s2": shape("s2"), "s3": shape("s3") });
+    body["pages"]["page-1"]["shapeOrder"] = json!(["s1", "s2", "s3"]);
+    body["references"] = json!({ "items": {}, "itemOrder": [], "style": "apa" });
+    body["fields"] = json!({ "fields": { "Client": { "name": "Client", "value": "Acme" } }, "order": ["Client"] });
+    body["settings"] = json!({ "paper": "a4" });
+    body["agentProse"] = json!({ "rt-page-1": { "blk-sent01": 1_000 } });
+    body["tags"] = json!(["draft"]);
+    body
+}
+
+/// Loading a document from its own sidecar adds nothing to it, however often.
+#[test]
+fn loading_a_document_writes_nothing() {
+    let body = json_with_everything();
+    let first = DocHandle::hydrate(&body, None, true);
+    let mut sidecar = first.encode_binary(1);
+    for _ in 0..3 {
+        let loaded = DocHandle::hydrate(&body, Some(&sidecar), true);
+        assert_eq!(loaded.state_vector(), first.state_vector(), "a load wrote something");
+        let saved = loaded.encode_binary(1);
+        assert!(same_document(&sidecar, &saved));
+        sidecar = saved;
+    }
+}
+
+/// A citation style picked while offline is still there after the relay loaded
+/// the document again. The load used to write the stored style anew when the
+/// library was empty, under an id of its own, and that could win.
+#[test]
+fn a_citation_style_picked_offline_survives_a_reload() {
+    let body = json_with_everything();
+    let relay = DocHandle::hydrate(&body, None, true);
+    // The lowest id there is: anything written at the same time wins over it.
+    let client = Doc::with_client_id(1);
+    sync_into(&client, &relay.doc);
+    let sidecar = relay.encode_binary(1);
+    drop(relay);
+
+    let metadata = client.get_or_insert_map("metadata");
+    metadata.insert(&mut client.transact_mut(), "citationStyle", "mla");
+
+    let relay = DocHandle::hydrate(&body, Some(&sidecar), true);
+    sync_into(&relay.doc, &client);
+    assert_eq!(relay.citation_style().as_deref(), Some("mla"));
+}
+
+/// Saving a document again is recognised as the same one, though its bytes
+/// come out differently after a load; any change to it is not. Run on history
+/// the editor really wrote (splits, deletions), with shapes beside it.
+#[test]
+fn a_document_saved_again_is_the_same_and_a_changed_one_is_not() {
+    let load = |sidecar: &[u8]| binary::doc_from_update(binary::decode_header(sidecar).unwrap().1).unwrap();
+    let doc = binary::doc_from_update(&std::fs::read(editor_lineage_dir().join("update.bin")).unwrap()).unwrap();
+    sync_into(&doc, &DocHandle::hydrate(&json_with_everything(), None, true).doc);
+    let saved = binary::encode_snapshot(1, &doc);
+
+    let again = binary::encode_snapshot(1, &load(&saved));
+    assert_ne!(saved, again, "the bytes do differ, so comparing them would say it changed");
+    assert!(same_document(&saved, &again));
+    assert!(same_document(&saved, &binary::encode_snapshot(7, &load(&again))), "the version tag isn't the document");
+
+    let changed = |edit: &dyn Fn(&Doc)| {
+        let doc = load(&saved);
+        edit(&doc);
+        !same_document(&saved, &binary::encode_snapshot(1, &doc))
+    };
+    let shapes = |doc: &Doc| doc.get_or_insert_map("shapes:page-1");
+    assert!(changed(&|doc| { shapes(doc).insert(&mut doc.transact_mut(), "s4", "a shape"); }), "a shape drawn");
+    assert!(changed(&|doc| { shapes(doc).remove(&mut doc.transact_mut(), "s1"); }), "a shape deleted");
+    assert!(
+        changed(&|doc| doc.get_or_insert_xml_fragment("prose:rt-page-1").remove_range(&mut doc.transact_mut(), 0, 1)),
+        "a paragraph deleted"
+    );
+}
+
+/// What doesn't read back as a document matches only itself.
+#[test]
+fn an_unreadable_sidecar_matches_only_its_own_bytes() {
+    let saved = binary::encode_snapshot(1, &Doc::new());
+    assert!(same_document(b"not a sidecar", b"not a sidecar"));
+    assert!(!same_document(b"not a sidecar", b"nor is this"));
+    assert!(!same_document(&saved, b"not a sidecar"));
+    assert!(!same_document(&saved, &saved[..saved.len() - 1]), "cut short");
 }

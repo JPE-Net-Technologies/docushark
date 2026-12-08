@@ -823,6 +823,19 @@ impl DocumentStore {
             .unwrap_or(0)
     }
 
+    /// Whether the body's last write is still to be confirmed in R2 (DSK-313):
+    /// its upload is under way, or failed, and only another write tries again.
+    /// Never without a mirror.
+    pub fn upload_unconfirmed(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+        self.mirror_tx.is_some()
+            && self
+                .cache
+                .read()
+                .ok()
+                .and_then(|c| c.get(ws).and_then(|m| m.get(doc_id.as_str())).map(|e| e.local_gen > e.mirrored_gen))
+                .unwrap_or(false)
+    }
+
     /// JP-231: mark a json upload confirmed in R2 at generation `gen` (monotonic
     /// — never regresses). Called by the mirror worker after a successful PUT.
     pub fn set_mirrored_gen(&self, ws: &WorkspaceId, doc_id: &DocId, gen: u64) {
@@ -1433,7 +1446,7 @@ impl DocumentStore {
     }
 
     /// Capture the current sidecar as an on-demand point unless it's
-    /// byte-identical to the newest point (DSK-270). It replaces the previous
+    /// the same document as the newest point (DSK-270). It replaces the previous
     /// on-demand point, so repeated captures (opening Version history again
     /// and again) can't push older versions out. Returns whether a point was
     /// written.
@@ -1446,26 +1459,25 @@ impl DocumentStore {
         self.push_point(ws, doc_id, true)
     }
 
-    /// Whether the current sidecar exists and differs from the newest point.
+    /// Whether the current sidecar exists and holds another document than the
+    /// newest point. Compared as documents, not as bytes (DSK-313): those
+    /// differ each time a document is loaded, so every reading of a diagram
+    /// added a version, and enough of them pushed out its whole history.
     fn sidecar_differs_from_newest_point(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
         let src = self.ydoc_path(ws, doc_id);
-        let Ok(src_meta) = std::fs::metadata(&src) else {
+        if !src.exists() {
             return false; // nothing persisted yet — nothing to back up
-        };
+        }
         let Some(dir) = self.recovery_dir(ws, doc_id) else {
             return false;
         };
-        if let Some(newest) = self.newest_recovery_point(ws, doc_id) {
-            let newest_path = dir.join(format!("{}.ydoc", newest.id));
-            if newest.size_bytes == src_meta.len() {
-                if let (Ok(a), Ok(b)) = (std::fs::read(&src), std::fs::read(&newest_path)) {
-                    if a == b {
-                        return false;
-                    }
-                }
-            }
+        let Some(newest) = self.newest_recovery_point(ws, doc_id) else {
+            return true;
+        };
+        match (std::fs::read(&src), std::fs::read(dir.join(format!("{}.ydoc", newest.id)))) {
+            (Ok(now), Ok(kept)) => !crate::sync::same_document(&now, &kept),
+            _ => true,
         }
-        true
     }
 
     /// The newest recovery point for a doc, if any (JP-185 capture gating).
@@ -1473,11 +1485,11 @@ impl DocumentStore {
         self.list_recovery_points(ws, doc_id).into_iter().next()
     }
 
-    /// Push a recovery point unless the current sidecar is byte-identical to
-    /// the newest existing point (JP-185 session-end capture). `serverVersion`
-    /// can't discriminate here — quiet CRDT snapshots preserve it — so identity
-    /// is checked on the bytes (size first, then content). Returns whether a
-    /// point now holds the state as an ordinary version.
+    /// Push a recovery point unless the newest existing point already holds
+    /// the current sidecar's document (JP-185 session-end capture).
+    /// `serverVersion` can't discriminate here — quiet CRDT snapshots preserve
+    /// it — so the two are compared ([`crate::sync::same_document`]). Returns
+    /// whether a point now holds the state as an ordinary version.
     ///
     /// When the identical newest point is an on-demand one (opening Version
     /// history saved it), it's made ordinary instead of skipped (DSK-309): the
@@ -4595,6 +4607,24 @@ mod tests {
             1,
             "depth clamps to at least one point"
         );
+    }
+
+    /// DSK-313: a body's upload is unconfirmed from its write until R2 has it.
+    #[test]
+    fn an_upload_is_unconfirmed_until_the_mirror_has_it() {
+        let dir = tempdir().unwrap();
+        let mut store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("up-doc".to_string()).unwrap();
+        store.save_document(&ws, serde_json::json!({ "id": "up-doc", "name": "D" })).unwrap();
+        assert!(!store.upload_unconfirmed(&ws, &doc_id), "no mirror, nothing to confirm");
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        store.set_mirror_sink(tx);
+        store.save_document(&ws, serde_json::json!({ "id": "up-doc", "name": "E" })).unwrap();
+        assert!(store.upload_unconfirmed(&ws, &doc_id));
+        store.set_mirrored_gen(&ws, &doc_id, store.current_local_gen(&ws, &doc_id));
+        assert!(!store.upload_unconfirmed(&ws, &doc_id));
     }
 
     #[test]

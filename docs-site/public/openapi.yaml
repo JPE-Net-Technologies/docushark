@@ -288,7 +288,7 @@ paths:
         Captures a recovery point immediately (JP-428) — backs the version
         history UI's open-time refresh, so the timeline leads with current
         state instead of the last periodic tick. A resident document is
-        flushed first so the point reflects "now"; state byte-identical to
+        flushed first so the point reflects "now"; a document unchanged since
         the newest existing point dedupes to a no-op (`captured: false`).
         The point is on-demand (DSK-270): it replaces the previous on-demand
         point and isn't counted in `[sync].version_ring`, so repeated captures
