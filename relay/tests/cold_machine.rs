@@ -879,6 +879,7 @@ async fn a_document_in_storage_gets_a_new_name() {
     assert!(renamed["serverVersion"].as_u64() > expected["serverVersion"].as_u64());
     expected["name"] = json!("New plan");
     expected["tags"] = json!(["q4"]);
+    expected["blobReferences"] = json!([]); // from opening it
     for stamped in ["modifiedAt", "serverVersion"] {
         expected[stamped] = renamed[stamped].clone();
     }

@@ -1381,6 +1381,16 @@ impl DocHandle {
         self.set_details(Some(title), None, updated_at)
     }
 
+    /// When the live title or tags were last set, which the flatten compares
+    /// with the stored `modifiedAt`.
+    pub fn details_updated_at(&self) -> u64 {
+        let metadata = self.doc.get_or_insert_map("metadata");
+        match metadata.get(&self.doc.transact(), "updatedAt") {
+            Some(yrs::Out::Any(Any::Number(at))) if at >= 0.0 => at as u64,
+            _ => 0,
+        }
+    }
+
     /// [`Self::set_metadata_title`] for the title, the tags or both (DSK-316).
     pub fn set_details(&self, title: Option<&str>, tags: Option<&[String]>, updated_at: u64) -> Vec<u8> {
         let metadata = self.doc.get_or_insert_map("metadata");

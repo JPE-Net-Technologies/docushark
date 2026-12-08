@@ -354,6 +354,27 @@ describe('the name and tags of a workspace document that is not open (DSK-316)',
     expect(copy()).toMatchObject(stored);
   });
 
+  it.each([
+    ['name', () => persistence().renameDocumentById('plan', 'Renamed')],
+    ['tags', () => persistence().setDocumentTags('plan', ['mine'])],
+  ])('give way to newer ones that arrive before the refusal: %s', async (_, change) => {
+    arrange({ onThisDevice: false });
+    const newer = { name: 'A colleague’s', tags: ['theirs'] };
+    setDocumentDetails.mockImplementation(async () => {
+      useDocumentRegistry.getState().updateRecord('plan', newer);
+      throw new TypeError('Failed to fetch');
+    });
+    await change();
+    expect(listed()).toMatchObject(newer);
+  });
+
+  it('put the tags back when those are refused', async () => {
+    arrange({ onThisDevice: false });
+    setDocumentDetails.mockRejectedValue(new TypeError('Failed to fetch'));
+    expect(await persistence().setDocumentTags('plan', ['new'])).toMatchObject({ ok: false });
+    expect(listed()).toMatchObject({ name: 'Plan', tags: ['old'] });
+  });
+
   it('stay as they were when signed out', async () => {
     arrange({ onThisDevice: true });
     useConnectionStore.setState({ token: null });

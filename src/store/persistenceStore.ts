@@ -2031,7 +2031,10 @@ async function changeWorkspaceDetails(
   try {
     await provider.setDocumentDetails(docId, details);
   } catch (err) {
-    if (record) registry.updateRecord(docId, { name: record.name, tags: record.tags ?? [] });
+    // Unless something newer arrived meanwhile.
+    const shown = registry.getRecord(docId);
+    if (record && details.name !== undefined && shown?.name === details.name) registry.updateRecord(docId, { name: record.name });
+    if (record && details.tags && shown?.tags === details.tags) registry.updateRecord(docId, { tags: record.tags ?? [] });
     // A 404 that says nothing is from a relay too old to have this endpoint.
     const isGone = err instanceof RelayError && err.status === 404 && err.body !== undefined;
     return { ok: false, reason: isGone ? 'not-found' : 'network-error', message: String(err) };

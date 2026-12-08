@@ -2789,7 +2789,7 @@ async fn set_doc_details_handler(
     if name == Some("") || (name.is_none() && body.tags.is_none()) {
         return (StatusCode::BAD_REQUEST, ApiError::body("a name that isn't blank, or tags, are required")).into_response();
     }
-    if let Err(e) = state.change_details(&ws, &doc_id, name, body.tags.as_deref()) {
+    if let Err(e) = state.change_details(&ws, &doc_id, name, body.tags.as_deref()).await {
         return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response();
     }
     state.emit_doc_event(&ws, &doc_id, DocEventType::Updated, Some(claims.sub.clone()));
