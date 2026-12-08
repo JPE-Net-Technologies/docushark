@@ -319,6 +319,7 @@ the code, not the words, which may change.
 | `ERR_SECTION_INDEX` | `restructure_outline` was given a heading index past the page's headings. |
 | `ERR_CONTENTION` | The page kept changing while the edit was applied, so nothing was written. Re-read and try again. |
 | `ERR_DELETED` | The document was deleted during the write. |
+| `ERR_STORAGE_UNAVAILABLE` | The relay needs its object storage for this and can't read it right now. Nothing was read or written: try again shortly. |
 | `ERR_CORRUPT_DOCUMENT` | The stored document isn't in the shape the tools expect. Retrying won't help: report it. |
 | `ERR_UNKNOWN_TOOL`, `ERR_INTERNAL` | No tool by that name; a fault in the relay. |
 

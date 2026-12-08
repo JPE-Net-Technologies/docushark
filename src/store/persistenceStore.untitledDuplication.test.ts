@@ -27,6 +27,7 @@ vi.mock('../collaboration/SyncStateManager', () => ({
 }));
 
 import { usePersistenceStore, UNTITLED_DOCUMENT_NAME } from './persistenceStore';
+import { useRichTextPagesStore } from './richTextPagesStore';
 import { useRichTextStore } from './richTextStore';
 
 /** Count locally-stored docs whose name is the default Untitled name. */
@@ -86,6 +87,18 @@ describe('JP-384 — Untitled duplication on reload', () => {
     usePersistenceStore.getState().saveDocument();
     expect(totalDocCount()).toBe(1);
     expect(usePersistenceStore.getState().currentDocumentId).toBe(firstId);
+  });
+
+  it.each([
+    ['a formula', '<div data-math-block data-latex="x^2"></div>', 1],
+    ['a blank table', '<table><tbody><tr><td><p></p></td></tr></tbody></table>', 1],
+    ['an empty paragraph', '<p data-id="b1"><br></p><p>&nbsp;</p>', 0],
+  ])('a document with only %s in it', (_, html, saved) => {
+    usePersistenceStore.getState().newDocument();
+    const pages = useRichTextPagesStore.getState();
+    pages.updatePageContent(pages.activePageId!, html);
+    usePersistenceStore.getState().saveDocument();
+    expect(totalDocCount()).toBe(saved);
   });
 
   it('persists a renamed-but-empty doc (the rename gate keeps working)', () => {
