@@ -140,7 +140,7 @@ describe('useDocumentBrowserModel — delete + rename policy (JP-385)', () => {
 
   it('surfaces a rename failure as an error toast', async () => {
     seedLocalDoc('l3', 'Old Name');
-    const renameMock = vi.fn().mockResolvedValue({ ok: false, reason: 'version-conflict' });
+    const renameMock = vi.fn().mockResolvedValue({ ok: false, reason: 'network-error' });
     usePersistenceStore.setState({ renameDocumentById: renameMock, currentDocumentId: null });
 
     const { result } = renderHook(() => useDocumentBrowserModel());
@@ -149,7 +149,7 @@ describe('useDocumentBrowserModel — delete + rename policy (JP-385)', () => {
     });
 
     await waitFor(() =>
-      expect(toastMessages().some((n) => n.severity === 'error' && /refresh/i.test(n.message))).toBe(
+      expect(toastMessages().some((n) => n.severity === 'error' && /connection/i.test(n.message))).toBe(
         true,
       ),
     );

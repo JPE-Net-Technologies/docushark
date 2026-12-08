@@ -5,7 +5,7 @@
  * - `createRelayDocumentAs(name)` (JP-13): mirrors `transferToRelay` but
  *   awaits the relay push so the UI can show success/failure inline.
  * - `renameDocumentById(docId, newName)` (JP-14): rename any doc (active
- *   or not, local or relay) with typed result for the conflict toast.
+ *   or not, local or relay).
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -15,7 +15,7 @@ import type { DocumentProvider } from './relayDocumentStore';
 import { useConnectionStore } from './connectionStore';
 import { useUserStore } from './userStore';
 import { useRichTextPagesStore } from './richTextPagesStore';
-import { VersionConflictError } from '../api/relayClient';
+import { RelayError } from '../api/relayClient';
 import type { DiagramDocument } from '../types/Document';
 import { getActiveDocumentRecord, useDocumentRegistry } from './documentRegistry';
 import { shareBlock } from '../services/shareActions';
@@ -286,59 +286,88 @@ describe('renameDocumentById (JP-14)', () => {
     expect(provider.saveDocument).not.toHaveBeenCalled();
   });
 
-  it('pushes the renamed relay doc to the relay', async () => {
-    // Promote the active doc to a relay doc, then create a second active
-    // doc so the first is non-active.
-    // Save the active doc to disk first so loadDocumentFromStorage finds it.
-    usePersistenceStore.getState().saveDocument();
-    const firstId = usePersistenceStore.getState().currentDocumentId!;
-    const firstDoc = JSON.parse(localStorage.getItem(`docushark-doc-${firstId}`) ?? '{}') as DiagramDocument;
-    firstDoc.isRelayDocument = true;
-    firstDoc.serverVersion = 7;
-    saveDocumentToStorage(firstDoc);
-
-    usePersistenceStore.getState().newDocument('Second');
-    usePersistenceStore.getState().saveDocument();
-
-    const provider = installProvider();
-
-    const result = await usePersistenceStore.getState().renameDocumentById(firstId, 'Renamed Relay');
-
-    expect(result.ok).toBe(true);
-    expect(provider.saveDocument).toHaveBeenCalledTimes(1);
-    const [savedDoc, expectedVersion] = provider.saveDocument.mock.calls[0] ?? [];
-    expect((savedDoc as DiagramDocument).name).toBe('Renamed Relay');
-    expect(expectedVersion).toBe(7);
-  });
-
-  it('returns version-conflict when the relay rejects the save with 409', async () => {
-    // Save the active doc to disk first so loadDocumentFromStorage finds it.
-    usePersistenceStore.getState().saveDocument();
-    const firstId = usePersistenceStore.getState().currentDocumentId!;
-    const firstDoc = JSON.parse(localStorage.getItem(`docushark-doc-${firstId}`) ?? '{}') as DiagramDocument;
-    firstDoc.isRelayDocument = true;
-    firstDoc.serverVersion = 3;
-    saveDocumentToStorage(firstDoc);
-
-    usePersistenceStore.getState().newDocument('Second');
-    usePersistenceStore.getState().saveDocument();
-
-    installProvider(async () => {
-      throw new VersionConflictError('/api/docs/x', 5);
-    });
-
-    const result = await usePersistenceStore.getState().renameDocumentById(firstId, 'Conflicting');
-
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.reason).toBe('version-conflict');
-  });
-
   it('returns not-found when the doc id does not exist', async () => {
     installProvider();
     const result = await usePersistenceStore.getState().renameDocumentById('ghost-id', 'whatever');
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe('not-found');
+  });
+});
+
+describe('the name and tags of a workspace document that is not open (DSK-316)', () => {
+  const persistence = () => usePersistenceStore.getState();
+  const listed = () => useDocumentRegistry.getState().getRecord('plan')!;
+  const copy = () => loadDocumentFromStorage('plan');
+  const stored = { id: 'plan', name: 'Plan', tags: ['old'], modifiedAt: 5, serverVersion: 3, isRelayDocument: true };
+  let setDocumentDetails: ReturnType<typeof vi.fn<(id: string, details: object) => Promise<void>>>;
+  let provider: ProviderRecorder;
+
+  function arrange({ onThisDevice }: { onThisDevice: boolean }) {
+    resetWorld();
+    provider = installProvider();
+    setDocumentDetails = vi.fn(async () => {});
+    Object.assign(provider, { setDocumentDetails });
+    // Another document is open, a personal one, so there's no live connection.
+    useConnectionStore.setState({ status: 'disconnected' });
+    const listing = { ...stored, pageCount: 1, createdAt: 1 };
+    useDocumentRegistry.getState().registerRemote(listing, 'localhost:9876', 'editor', 'synced');
+    const body = { ...stored, version: 1, createdAt: 1, pages: {}, pageOrder: [], activePageId: '' };
+    if (onThisDevice) saveDocumentToStorage(body as unknown as DiagramDocument);
+  }
+
+  it.each([true, false])('go to the workspace on their own, with a copy on this device: %s', async (onThisDevice) => {
+    arrange({ onThisDevice });
+    expect(await persistence().renameDocumentById('plan', 'Renamed')).toEqual({ ok: true });
+    expect(await persistence().setDocumentTags('plan', ['#new', 'New'])).toEqual({ ok: true });
+    expect(setDocumentDetails.mock.calls).toEqual([['plan', { name: 'Renamed' }], ['plan', { tags: ['new'] }]]);
+    expect(provider.saveDocument).not.toHaveBeenCalled();
+    expect(listed()).toMatchObject({ name: 'Renamed', tags: ['new'] });
+    if (onThisDevice) {
+      // Its date stays: a later one would pass it off as newer than the workspace's.
+      expect(copy()).toMatchObject({ ...stored, name: 'Renamed', tags: ['new'] });
+      expect(persistence().documents['plan']).toMatchObject({ name: 'Renamed', tags: ['new'] });
+    } else {
+      expect(copy()).toBeNull();
+    }
+
+    await persistence().setDocumentTags('plan', []);
+    expect(setDocumentDetails).toHaveBeenLastCalledWith('plan', { tags: [] });
+    expect(listed().tags).toEqual([]);
+    expect(copy()?.tags).toBeUndefined();
+    await persistence().setDocumentTags('plan', []); // as they are: nothing to send
+    expect(setDocumentDetails).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['the relay is out of reach', () => new TypeError('Failed to fetch'), 'network-error'],
+    ['the document is gone', () => new RelayError(404, '/api', 'Not found', { error: 'Not found' }), 'not-found'],
+    ['the relay is too old for this', () => new RelayError(404, '/api', 'Not found'), 'network-error'],
+  ])('stay as they were when %s', async (_, refusal, reason) => {
+    arrange({ onThisDevice: true });
+    setDocumentDetails.mockImplementation(async () => {
+      expect(listed()).toMatchObject({ name: 'Renamed' }); // shown meanwhile
+      throw refusal();
+    });
+    expect(await persistence().renameDocumentById('plan', 'Renamed')).toMatchObject({ ok: false, reason });
+    expect(listed()).toMatchObject({ name: 'Plan', tags: ['old'] });
+    expect(copy()).toMatchObject(stored);
+  });
+
+  it('stay as they were when signed out', async () => {
+    arrange({ onThisDevice: true });
+    useConnectionStore.setState({ token: null });
+    expect(await persistence().renameDocumentById('plan', 'Renamed')).toMatchObject({ ok: false, reason: 'network-error' });
+    expect(await persistence().setDocumentTags('plan', ['new'])).toMatchObject({ ok: false, reason: 'network-error' });
+    expect(setDocumentDetails).not.toHaveBeenCalled();
+    expect(listed()).toMatchObject({ name: 'Plan', tags: ['old'] });
+    expect(copy()).toMatchObject(stored);
+  });
+
+  it("go to the workspace also when the list hasn't caught up and has it as personal", async () => {
+    arrange({ onThisDevice: true });
+    useDocumentRegistry.getState().registerLocal({ ...stored, pageCount: 1, createdAt: 1 });
+    await persistence().renameDocumentById('plan', 'Renamed');
+    expect(setDocumentDetails).toHaveBeenCalledTimes(1);
   });
 });

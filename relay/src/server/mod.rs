@@ -1642,6 +1642,51 @@ impl ServerState {
         self.broadcast_to_doc(ws, doc_id, framed, None);
     }
 
+    /// Give a document another name, other tags or both, and leave the rest of
+    /// it alone (DSK-316). Open editors get it as an edit.
+    pub(crate) fn change_details(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        name: Option<&str>,
+        tags: Option<&[String]>,
+    ) -> Result<(), String> {
+        let live = self.sync_registry.get(ws, doc_id);
+        // A snapshot doesn't change the version checked below. One that landed
+        // between reading the body and saving it would be written over, and
+        // the last one, as everyone leaves, isn't made again.
+        let _no_snapshot = live.as_ref().map(|handle| handle.snapshot_guard());
+        for _ in 0..8 {
+            // Read before the body, so that a save between the two is noticed.
+            let version = self.stored_version(ws, doc_id);
+            let mut doc = self.doc_store.get_document(ws, doc_id)?;
+            if let Some(handle) = &live {
+                self.at_window("after-details-read", handle);
+            }
+            if let Some(name) = name {
+                doc["name"] = serde_json::json!(name);
+            }
+            // An empty list when they're cleared. Without one, the sync data of
+            // a closed document keeps the tags it has and puts them back.
+            if let Some(tags) = tags {
+                doc["tags"] = serde_json::json!(tags);
+            }
+            let modified_at = documents::now_ms();
+            doc["modifiedAt"] = serde_json::json!(modified_at);
+            match self.doc_store.save_document_with_expected_version(ws, doc, version, None)? {
+                documents::SaveOutcome::Updated { .. } => {
+                    if let Some(handle) = &live {
+                        self.broadcast_doc_update(ws, doc_id, handle.set_details(name, tags, modified_at));
+                    }
+                    return Ok(());
+                }
+                documents::SaveOutcome::VersionConflict { .. } => continue,
+                refused => return Err(format!("'{}' wasn't changed: {refused:?}", doc_id.as_str())),
+            }
+        }
+        Err(format!("'{}' kept changing", doc_id.as_str()))
+    }
+
     /// Drop the handle an in-place restore (DSK-43) hydrated for a document
     /// nobody had open, as the last participant leaving does, but without the
     /// session-end version: the restore took its own version, and a second
@@ -6616,6 +6661,92 @@ mod tests {
 
         assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
         assert_eq!(state.snapshot_zeroing_reports.load(Ordering::Relaxed), 1, "reported");
+    }
+
+    /// DSK-316: a new name or new tags change nothing else in a document, open
+    /// or closed, and it opens with them. An open editor gets them as an edit.
+    #[tokio::test]
+    async fn a_new_name_or_tags_leave_the_rest_of_a_document_alone() {
+        use yrs::sync::SyncMessage;
+        use yrs::updates::{decoder::Decode, encoder::Encode};
+        use yrs::types::ToJson;
+        use yrs::{Map, ReadTxn, Transact};
+        let state = test_server_state_with(TenancyConfig::default(), true).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "plan", &["s1"]).await;
+        let store = state.doc_store();
+        let change = |name: Option<&str>, tags: Option<&[&str]>| {
+            let tags = tags.map(|tags| tags.iter().map(|tag| tag.to_string()).collect::<Vec<_>>());
+            state.change_details(&ws, &doc_id, name, tags.as_deref()).unwrap();
+        };
+        // What an editor joining now shows, and what's stored once it's snapshotted.
+        let check = |handle: &Arc<DocHandle>, name: &str, tags: &[&str], what: &str| {
+            let editor = yrs::Doc::new();
+            let ask = SyncMessage::SyncStep1(editor.transact().state_vector()).encode_v1();
+            let reply = handle.handle_sync_message(&ask).unwrap().reply.unwrap();
+            let SyncMessage::SyncStep2(now) = SyncMessage::decode_v1(&reply[1..]).unwrap() else { panic!("{what}") };
+            editor.transact_mut().apply_update(yrs::Update::decode_v1(&now).unwrap()).unwrap();
+            let metadata = editor.get_or_insert_map("metadata");
+            let txn = editor.transact();
+            assert_eq!(metadata.get(&txn, "title").map(|title| title.to_string(&txn)).as_deref(), Some(name), "{what}");
+            let shown = metadata.get(&txn, "tags").map(|tags| serde_json::to_value(tags.to_json(&txn)).unwrap());
+            assert_eq!(shown, Some(serde_json::json!(tags)), "{what}");
+            drop(txn);
+            handle.mark_dirty();
+            state.snapshot_doc(&ws, &doc_id, handle);
+            let doc = store.get_document(&ws, &doc_id).unwrap();
+            assert_eq!(doc["name"], name, "{what}");
+            assert_eq!(doc.get("tags").cloned().unwrap_or(serde_json::json!([])), serde_json::json!(tags), "{what}");
+            assert_eq!(doc["pages"]["p1"]["shapeOrder"], serde_json::json!(["s1", "s2"]), "{what}");
+        };
+        let mut sent = state.broadcast_tx.subscribe();
+        handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap(); // not saved yet
+        change(Some("Plan"), Some(&["a", "b"]));
+        assert!(matches!(sent.try_recv().unwrap().target, BroadcastTarget::Doc(_, id) if id == doc_id));
+        check(&handle, "Plan", &["a", "b"], "open");
+        change(None, Some(&["c"]));
+        check(&handle, "Plan", &["c"], "open, tags only");
+        drop(handle);
+
+        for (name, tags, shown_name, shown_tags) in
+            [(Some("Plan 2"), None, "Plan 2", &["c"][..]), (None, Some(&["d"][..]), "Plan 2", &["d"][..]), (Some("Plan 3"), Some(&[][..]), "Plan 3", &[][..])]
+        {
+            state.evict_doc_if_unused(&ws, &doc_id).await;
+            assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "closed");
+            let was = store.get_metadata(&ws, &doc_id).unwrap().modified_at;
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            change(name, tags);
+            let listed = store.get_metadata(&ws, &doc_id).unwrap();
+            assert_eq!((listed.name.as_str(), listed.tags.unwrap_or_default().len()), (shown_name, shown_tags.len()));
+            assert!(listed.modified_at > was);
+            let body = store.get_document(&ws, &doc_id).unwrap();
+            let handle = state.sync_registry().ensure(&ws, &doc_id, &body, store.load_ydoc_binary(&ws, &doc_id).as_deref(), true);
+            check(&handle, shown_name, shown_tags, "closed");
+        }
+    }
+
+    /// DSK-316: no snapshot is made between reading the body and saving it with
+    /// its new name. Made as the last person leaves, it would be written over.
+    #[tokio::test]
+    async fn a_rename_and_a_snapshot_take_turns() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "turns", &["s1"]).await;
+        let reached = Arc::new(AtomicBool::new(false));
+        let seen = reached.clone();
+        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, _: &DocHandle| {
+            if at == "after-details-read" {
+                let (handle, got_a_turn) = (handle.clone(), Arc::new(AtomicBool::new(false)));
+                let snapshot = got_a_turn.clone();
+                std::thread::spawn(move || {
+                    let _turn = handle.snapshot_guard();
+                    snapshot.store(true, Ordering::SeqCst);
+                });
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                assert!(!got_a_turn.load(Ordering::SeqCst));
+                seen.store(true, Ordering::SeqCst);
+            }
+        }));
+        state.change_details(&ws, &doc_id, Some("Renamed"), None).unwrap();
+        assert!(reached.load(Ordering::SeqCst));
     }
 
     /// 18. A restore that starts while a sweep is part-way through a snapshot

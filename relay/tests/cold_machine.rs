@@ -863,6 +863,40 @@ async fn a_member_who_left_is_removed_from_documents_in_storage_too() {
     }
 }
 
+/// DSK-316: a document that's only in storage gets a new name and tags, from
+/// someone who may edit it, and keeps the rest.
+#[tokio::test]
+async fn a_document_in_storage_gets_a_new_name() {
+    let relay = Relay::just_replaced().await;
+    let change = |doc: &str, body: Value| (format!("/api/docs/{doc}/details"), Some(body));
+    let (path, body) = change("plan", json!({ "name": "Bob's" }));
+    assert_eq!(relay.as_member(Method::PUT, &path, body).await.0, StatusCode::FORBIDDEN);
+
+    let mut expected = relay.as_owner(Method::GET, "/api/docs/plan", None).await.1;
+    let (path, body) = change("plan", json!({ "name": " New plan ", "tags": ["q4"] }));
+    assert_eq!(relay.as_owner(Method::PUT, &path, body).await.0, StatusCode::OK);
+    let renamed = relay.as_owner(Method::GET, "/api/docs/plan", None).await.1;
+    assert!(renamed["serverVersion"].as_u64() > expected["serverVersion"].as_u64());
+    expected["name"] = json!("New plan");
+    expected["tags"] = json!(["q4"]);
+    for stamped in ["modifiedAt", "serverVersion"] {
+        expected[stamped] = renamed[stamped].clone();
+    }
+    assert_eq!(renamed, expected);
+    assert_eq!(relay.listed().await, DOCS);
+
+    for (doc, body, status) in [
+        ("plan", json!({ "name": "  " }), StatusCode::BAD_REQUEST),
+        ("plan", json!({}), StatusCode::BAD_REQUEST),
+        ("plan", json!({ "name": "x".repeat(20_000) }), StatusCode::PAYLOAD_TOO_LARGE),
+        ("nowhere", json!({ "name": "New" }), StatusCode::NOT_FOUND),
+    ] {
+        let (path, body) = change(doc, body);
+        assert_eq!(relay.as_owner(Method::PUT, &path, body).await.0, status, "{doc}");
+    }
+    assert_eq!(relay.as_owner(Method::GET, "/api/docs/plan", None).await.1, renamed);
+}
+
 /// A volume can have a workspace without its collections, if an earlier
 /// version restored it. Ones that can't be read aren't none, which the next
 /// change would make true.

@@ -1372,10 +1372,21 @@ impl DocHandle {
     /// (adopt `metadata.title` only when `updatedAt >= modifiedAt`) keeps the new
     /// title rather than reverting it.
     pub fn set_metadata_title(&self, title: &str, updated_at: u64) -> Vec<u8> {
+        self.set_details(Some(title), None, updated_at)
+    }
+
+    /// [`Self::set_metadata_title`] for the title, the tags or both (DSK-316).
+    pub fn set_details(&self, title: Option<&str>, tags: Option<&[String]>, updated_at: u64) -> Vec<u8> {
         let metadata = self.doc.get_or_insert_map("metadata");
         let mut txn = self.doc.transact_mut();
         let before = txn.before_state().clone();
-        metadata.insert(&mut txn, "title", Any::String(title.into()));
+        if let Some(title) = title {
+            metadata.insert(&mut txn, "title", Any::String(title.into()));
+        }
+        if let Some(tags) = tags {
+            let tags: Vec<Any> = tags.iter().map(|tag| Any::String(tag.as_str().into())).collect();
+            metadata.insert(&mut txn, "tags", Any::Array(tags.into()));
+        }
         metadata.insert(&mut txn, "updatedAt", Any::Number(updated_at as f64));
         let update = txn.encode_state_as_update_v1(&before);
         drop(txn);

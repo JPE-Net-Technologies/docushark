@@ -31,7 +31,7 @@ import { useFieldStore } from './fieldStore';
 import { settingsForSave, useDocumentSettingsStore } from './documentSettingsStore';
 import { useUserStore } from './userStore';
 import { isRelayAuthenticated, relaySessionUsable, useConnectionStore } from './connectionStore';
-import { useRelayDocumentStore, hasRelayDocumentProvider } from './relayDocumentStore';
+import { useRelayDocumentStore, getDocProvider, hasRelayDocumentProvider } from './relayDocumentStore';
 import { useCollectionStore } from './collectionStore';
 import { stampCollectionMembership } from './collectionMembership';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
@@ -41,14 +41,14 @@ import { useSessionStore } from './sessionStore';
 import { useHistoryStore } from './historyStore';
 import { useDocumentRegistry } from './documentRegistry';
 import { useTrashStore } from './trashStore';
-import { isRemoteDocument, isCachedDocument } from '../types/DocumentRegistry';
+import { isRemoteDocument, isCachedDocument, isSyncedDocument } from '../types/DocumentRegistry';
 import { isCollabContentDoc, ensureCollabSessionForDoc, useCollaborationStore } from '../collaboration';
 import { registerOpenDocumentIdSource } from '../collaboration/openDocumentSource';
 import { useWhiteboardStore } from './whiteboardStore';
 import { blobStorage } from '../storage/BlobStorage';
 import { collectBlobReferences, deriveBlobReferences } from '../storage/AssetBundler';
 import { withAutoSaveSuppressed, flushAutoSaveNow, runBeforeDocumentSwitch, cancelPendingAutoSave } from './autoSaveGuard';
-import { VersionConflictError } from '../api/relayClient';
+import { RelayError, VersionConflictError } from '../api/relayClient';
 import { resetFileThumbnailCaches } from '../shapes/FileShape';
 
 /**
@@ -391,9 +391,9 @@ export interface PersistenceActions {
    */
   newWorkspaceDocument: () => Promise<{ ok: true; docId: string } | { ok: false; error: string }>;
   /** Rename any document by id (handles active/non-active, local/relay) */
-  renameDocumentById: (docId: string, newName: string) => Promise<{ ok: true } | { ok: false; reason: 'not-found' | 'version-conflict' | 'network-error'; message?: string }>;
+  renameDocumentById: (docId: string, newName: string) => Promise<DetailsResult>;
   /** Set a document's tags by id (handles active/non-active, local/relay; JP-388) */
-  setDocumentTags: (docId: string, tags: string[]) => Promise<{ ok: true } | { ok: false; reason: 'not-found' | 'version-conflict' | 'network-error'; message?: string }>;
+  setDocumentTags: (docId: string, tags: string[]) => Promise<DetailsResult>;
   /** Load a remote document (from host) directly into the editor */
   loadRemoteDocument: (doc: DiagramDocument) => void;
   /**
@@ -1703,14 +1703,16 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       },
 
       // Rename a document by id (any document, active or not, local or relay).
-      // For relay docs, surfaces VersionConflictError as a typed result so the
-      // UI can show the "modified by someone else" toast.
       renameDocumentById: async (docId: string, newName: string) => {
         // Active doc takes the simpler path that also updates pageStore-driven
         // titles via the existing renameDocument action.
         if (docId === get().currentDocumentId) {
           get().renameDocument(newName);
           return { ok: true };
+        }
+
+        if (isWorkspaceDocument(docId)) {
+          return changeWorkspaceDetails(docId, { name: newName });
         }
 
         const doc = loadDocumentFromStorage(docId);
@@ -1728,22 +1730,6 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           documents: { ...state.documents, [docId]: metadata },
         }));
         useDocumentRegistry.getState().updateRecord(docId, { name: newName });
-
-        if (doc.isRelayDocument && isRelayAuthenticated()) {
-          const relayDocStore = useRelayDocumentStore.getState();
-          if (relayDocStore.authenticated) {
-            try {
-              await relayDocStore.saveToHost(doc, doc.serverVersion);
-            } catch (err) {
-              if (err instanceof VersionConflictError) {
-                return { ok: false, reason: 'version-conflict' };
-              }
-              const message = err instanceof Error ? err.message : 'Failed to save to relay';
-              return { ok: false, reason: 'network-error', message };
-            }
-          }
-        }
-
         return { ok: true };
       },
 
@@ -1751,11 +1737,15 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       // relay). Tags are document content (JP-388): normalized on this write
       // seam, stored as an absent key when empty. For the active collab doc
       // the change rides the Y.Doc metadata map (peers adopt it, the relay
-      // flatten persists it) instead of racing a REST save; other relay docs
-      // REST-save with version conflicts surfaced as a typed result
-      // (mirrors renameDocumentById).
+      // flatten persists it) instead of racing a REST save. An open relay doc
+      // without a session REST-saves, with version conflicts surfaced as a
+      // typed result.
       setDocumentTags: async (docId: string, tags: string[]) => {
         const normalized = normalizeTags(tags);
+        if (docId !== get().currentDocumentId && isWorkspaceDocument(docId)) {
+          const shown = useDocumentRegistry.getState().getRecord(docId)?.tags;
+          return tagsEqual(shown, normalized) ? { ok: true } : changeWorkspaceDetails(docId, { tags: normalized });
+        }
         const doc = loadDocumentFromStorage(docId);
         if (!doc) {
           return { ok: false, reason: 'not-found' };
@@ -2014,6 +2004,54 @@ export function initializePersistence(): void {
 
   // No last document or failed to load - create new document
   store.newDocument();
+}
+
+type DetailsResult =
+  | { ok: true }
+  | { ok: false; reason: 'not-found' | 'version-conflict' | 'network-error'; message?: string };
+
+function isWorkspaceDocument(docId: string): boolean {
+  const record = useDocumentRegistry.getState().getRecord(docId);
+  return (record && isSyncedDocument(record)) || loadDocumentFromStorage(docId)?.isRelayDocument === true;
+}
+
+/**
+ * Change the name or tags of a workspace document that isn't open here
+ * (DSK-316). In the workspace, where only those change. Saving this device's
+ * copy for it put back everything edited since the document was last open
+ * here. Without the workspace, nothing changes.
+ */
+async function changeWorkspaceDetails(
+  docId: string,
+  details: { name?: string; tags?: string[] },
+): Promise<DetailsResult> {
+  const provider = relaySessionUsable() ? getDocProvider() : null;
+  if (!provider?.setDocumentDetails) return { ok: false, reason: 'network-error' };
+
+  // The list shows it at once, and the old ones again if it's refused.
+  const registry = useDocumentRegistry.getState();
+  const record = registry.getRecord(docId);
+  registry.updateRecord(docId, details);
+  try {
+    await provider.setDocumentDetails(docId, details);
+  } catch (err) {
+    if (record) registry.updateRecord(docId, { name: record.name, tags: record.tags ?? [] });
+    // A 404 that says nothing is from a relay too old to have this endpoint.
+    const isGone = err instanceof RelayError && err.status === 404 && err.body !== undefined;
+    return { ok: false, reason: isGone ? 'not-found' : 'network-error', message: String(err) };
+  }
+
+  // This device's copy, if it has one. Not its date: it's no newer than it was.
+  const copy = loadDocumentFromStorage(docId);
+  if (copy) {
+    Object.assign(copy, details);
+    if (copy.tags?.length === 0) delete copy.tags;
+    saveDocumentToStorage(copy);
+    usePersistenceStore.setState((state) => ({
+      documents: { ...state.documents, [docId]: getDocumentMetadata(copy) },
+    }));
+  }
+  return { ok: true };
 }
 
 /**

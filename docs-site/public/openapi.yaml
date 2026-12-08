@@ -239,6 +239,47 @@ paths:
         '404':
           description: Document not found in the caller's workspace.
 
+  /api/docs/{id}/details:
+    parameters:
+      - $ref: '#/components/parameters/DocId'
+    put:
+      tags: [docs]
+      summary: Change a document's name or tags
+      description: |
+        Sets the name, the tags or both. What isn't in the request stays as it
+        is, and so does the rest of the document, so this is the way to rename
+        a document without its current body at hand. Open editors get the
+        change as an edit. An empty list clears the tags. Write-scoped like a
+        save.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                name:
+                  type: string
+                  description: Trimmed, and not blank.
+                tags:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: Changed.
+        '400':
+          description: The name is blank, or neither a name nor tags were given.
+        '403':
+          description: Caller cannot edit this document.
+        '404':
+          description: Document not found in the caller's workspace.
+        '413':
+          description: The request is over 16 KiB.
+
   /api/docs/{id}/recovery:
     parameters:
       - $ref: '#/components/parameters/DocId'

@@ -452,7 +452,7 @@ pub struct DocSaveGate {
 }
 
 /// Wall-clock millis since the epoch (0 if the clock is before 1970).
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
