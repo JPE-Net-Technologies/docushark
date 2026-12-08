@@ -1,8 +1,8 @@
 /**
  * Basic shapes (DSK-237): the shapes people reach for first, beside the
- * rectangle and the ellipse in the picker's Basic category. A polygon, a star,
- * block arrows, a callout with a tail you can move, a cylinder, a cloud and a
- * sticky note. Each fills its box, takes a label and connectors, is hit where
+ * rectangle and the ellipse in the picker's Basic category. A polygon, a
+ * trapezoid, a star, block arrows, a callout with a tail you can move, a
+ * cylinder, a queue, a cloud and a sticky note. Each fills its box, takes a label and connectors, is hit where
  * it's drawn and exports like any library shape. Their settings are in
  * Properties.
  */
@@ -90,6 +90,74 @@ export const polygonShape: LibraryShapeDefinition = {
   },
   pathBuilder: (width, height, shape) => closedPath(polygonPoints(props(shape)['sides'] as number, width, height)),
   anchors: createStandardAnchors(),
+};
+
+// ---------------------------------------------------------------------------
+// Trapezoid
+// ---------------------------------------------------------------------------
+
+/**
+ * How far in from its box a trapezoid's short side starts, at each end. At most
+ * 24: a connector leaves from half that inside the box, and has to be clear of
+ * it within the router's 20px, or it's drawn straight through.
+ */
+export const trapezoidInset = (width: number, height: number) => Math.min(width * 0.2, height * 0.5, 24);
+
+/** A trapezoid's corners, filling its box, with its long side at the bottom or the top. */
+export function trapezoidPoints(wide: 'bottom' | 'top', width: number, height: number): Point[] {
+  const hw = width / 2;
+  const hh = height / 2;
+  const top = hw - (wide === 'top' ? 0 : trapezoidInset(width, height));
+  const bottom = hw - (wide === 'top' ? trapezoidInset(width, height) : 0);
+  return [
+    { x: -top, y: -hh },
+    { x: top, y: -hh },
+    { x: bottom, y: hh },
+    { x: -bottom, y: hh },
+  ];
+}
+
+const trapezoidProperties: PropertyDefinition[] = [
+  ...standard(),
+  {
+    key: 'customProperties.wide',
+    label: 'Long side',
+    type: 'select',
+    section: 'custom',
+    options: [
+      { value: 'bottom', label: 'Bottom' },
+      { value: 'top', label: 'Top' },
+    ],
+    default: 'bottom',
+  },
+];
+
+export const trapezoidShape: LibraryShapeDefinition = {
+  type: 'trapezoid',
+  metadata: {
+    type: 'trapezoid',
+    name: 'Trapezoid',
+    category: 'basic',
+    icon: '⏢',
+    properties: trapezoidProperties,
+    supportsLabel: true,
+    supportsIcon: true,
+    defaultWidth: 140,
+    defaultHeight: 70,
+    description: 'A trapezoid with its long side at the bottom or the top, as for a manual operation in a flowchart',
+  },
+  pathBuilder: (width, height, shape) => closedPath(trapezoidPoints(props(shape)['wide'] === 'top' ? 'top' : 'bottom', width, height)),
+  // Clear of the slanted sides, but for the corners a line of text seldom reaches.
+  labelBox: (width, height) => {
+    const inset = trapezoidInset(width, height) * 0.75;
+    return { minX: -width / 2 + inset, minY: -height / 2, maxX: width / 2 - inset, maxY: height / 2 };
+  },
+  // Left and right, a connector meets the middle of the slanted side.
+  anchors: createStandardAnchors().map((anchor) => {
+    if (anchor.position === 'left') return { ...anchor, x: (w: number, h: number) => -(w - trapezoidInset(w, h)) / 2 };
+    if (anchor.position === 'right') return { ...anchor, x: (w: number, h: number) => (w - trapezoidInset(w, h)) / 2 };
+    return anchor;
+  }),
 };
 
 // ---------------------------------------------------------------------------
@@ -444,6 +512,69 @@ export const cylinderShape: LibraryShapeDefinition = {
 };
 
 // ---------------------------------------------------------------------------
+// Queue
+// ---------------------------------------------------------------------------
+
+/** Half an upright ellipse centred at (cx, 0), between its top and its bottom, through its right or its left. */
+function halfEllipseAcross(path: RecordedPath, cx: number, hh: number, rx: number, half: 'right' | 'left', down: boolean): void {
+  const k = KAPPA;
+  const out = half === 'right' ? rx : -rx;
+  const from = down ? -hh : hh;
+  path.bezierCurveTo(cx + k * out, from, cx + out, k * from, cx + out, 0);
+  path.bezierCurveTo(cx + out, -k * from, cx + k * out, -from, cx, -from);
+}
+
+/** A queue: a cylinder on its side, its open end to the right. */
+export const queueShape: LibraryShapeDefinition = {
+  type: 'queue',
+  metadata: {
+    type: 'queue',
+    name: 'Queue',
+    category: 'basic',
+    icon: '⊂⊃',
+    properties: standard(),
+    supportsLabel: true,
+    supportsIcon: true,
+    defaultWidth: 150,
+    defaultHeight: 70,
+    description: 'A tube on its side, as for messages waiting: a queue, a topic or a stream',
+  },
+  // The outline: along the top, round the right end, back along the bottom and
+  // round the left end.
+  pathBuilder: (width, height) => {
+    const hw = width / 2;
+    const hh = height / 2;
+    const rx = cylinderCap(height, width);
+    const path = new RecordedPath();
+    path.moveTo(-hw + rx, -hh);
+    path.lineTo(hw - rx, -hh);
+    halfEllipseAcross(path, hw - rx, hh, rx, 'right', true);
+    path.lineTo(-hw + rx, hh);
+    halfEllipseAcross(path, -hw + rx, hh, rx, 'left', false);
+    path.closePath();
+    return path;
+  },
+  // The near rim of the open end, which the outline doesn't draw.
+  customRender: (ctx, shape) => {
+    if (!shape.stroke || shape.strokeWidth <= 0) return;
+    const hh = shape.height / 2;
+    const rx = cylinderCap(shape.height, shape.width);
+    const rim = new RecordedPath();
+    rim.moveTo(shape.width / 2 - rx, -hh);
+    halfEllipseAcross(rim, shape.width / 2 - rx, hh, rx, 'left', true);
+    ctx.strokeStyle = shape.stroke;
+    ctx.lineWidth = shape.strokeWidth;
+    ctx.stroke(rim);
+  },
+  // Left of the rim.
+  labelBox: (width, height) => {
+    const rx = cylinderCap(height, width);
+    return { minX: -width / 2 + rx, minY: -height / 2, maxX: width / 2 - 2 * rx, maxY: height / 2 };
+  },
+  anchors: createStandardAnchors(),
+};
+
+// ---------------------------------------------------------------------------
 // Cloud
 // ---------------------------------------------------------------------------
 
@@ -579,10 +710,12 @@ export const stickyNoteShape: LibraryShapeDefinition = {
 /** All basic shapes, in the order the picker shows them. */
 export const basicShapes: LibraryShapeDefinition[] = [
   polygonShape,
+  trapezoidShape,
   starShape,
   blockArrowShape,
   calloutShape,
   cylinderShape,
+  queueShape,
   cloudShape,
   stickyNoteShape,
 ];

@@ -37,16 +37,8 @@ import { importMermaidEr } from './mermaidEr';
 import { importMermaidClass } from './mermaidClass';
 import { importMermaidState } from './mermaidState';
 import { importMermaidSequence } from './mermaidSequence';
-
-/** Node shape kinds we map from Mermaid bracket syntax. */
-export type MerShape =
-  | 'rectangle'
-  | 'rounded'
-  | 'ellipse'
-  | 'terminator'
-  | 'diamond'
-  | 'data'
-  | 'predefined-process';
+import { importedLabelColor } from './importedLabelColor';
+import { LABEL_ROOM, LIBRARY_SHAPE, matchBrackets, matchNamed, type MerShape } from './mermaidShapes';
 
 export interface MerNode {
   id: string;
@@ -100,20 +92,6 @@ export interface MerEdge {
   endArrow: boolean;
 }
 
-/** Mermaid bracket pairs → shape kind, longest opener first so `([` beats `(`. */
-const NODE_BRACKETS: Array<{ open: string; close: string; shape: MerShape }> = [
-  { open: '([', close: '])', shape: 'terminator' },
-  { open: '[[', close: ']]', shape: 'predefined-process' },
-  { open: '[(', close: ')]', shape: 'rectangle' }, // cylinder/db — no cylinder shape yet
-  { open: '((', close: '))', shape: 'ellipse' },
-  { open: '{{', close: '}}', shape: 'rectangle' }, // hexagon — no hexagon shape yet
-  { open: '[/', close: '/]', shape: 'data' },
-  { open: '[\\', close: '\\]', shape: 'data' },
-  { open: '{', close: '}', shape: 'diamond' },
-  { open: '[', close: ']', shape: 'rectangle' },
-  { open: '(', close: ')', shape: 'rounded' },
-];
-
 /** Clean a Mermaid label: strip wrapping quotes, turn <br> and literal `\n` into
  * newlines, drop tags. Conversion happens here, per-label after extraction — not
  * on the raw source, whose parse is line-based (a stray newline would split a
@@ -135,21 +113,18 @@ interface NodeMatch {
   end: number;
 }
 
-/** Match `id` + optional shape bracket at `line[i]`. */
+/** Match `id` and its shape, if it names one, at `line[i]`. */
 function matchNode(line: string, i: number): NodeMatch | null {
   const idMatch = /^[A-Za-z0-9_]+/.exec(line.slice(i));
   if (!idMatch) return null;
   const id = idMatch[0];
   let j = i + id.length;
 
-  for (const b of NODE_BRACKETS) {
-    if (line.startsWith(b.open, j)) {
-      const closeIdx = line.indexOf(b.close, j + b.open.length);
-      if (closeIdx !== -1) {
-        const inner = line.slice(j + b.open.length, closeIdx);
-        return { id, shape: b.shape, label: cleanLabel(inner), end: closeIdx + b.close.length };
-      }
-    }
+  const bracketed = matchBrackets(line, j);
+  if (bracketed) return { id, shape: bracketed.shape, label: cleanLabel(bracketed.inner), end: bracketed.end };
+  const named = matchNamed(line, j);
+  if (named) {
+    return { id, ...(named.shape ? { shape: named.shape } : {}), ...(named.label !== undefined ? { label: cleanLabel(named.label) } : {}), end: named.end };
   }
   return { id, end: j }; // bare reference
 }
@@ -279,12 +254,12 @@ function importDiagram(text: string): ImportResult {
   const ensureNode = (id: string, shape?: MerShape, label?: string): MerNode => {
     let node = nodes.get(id);
     if (!node) {
-      node = { id, label: label ?? id, shape: shape ?? 'rectangle', defined: !!shape };
+      node = { id, label: label ?? id, shape: shape ?? 'rectangle', defined: !!shape || label !== undefined };
       nodes.set(id, node);
-    } else if (shape) {
-      node.shape = shape;
+    } else {
+      if (shape) node.shape = shape;
       if (label !== undefined) node.label = label;
-      node.defined = true;
+      if (shape || label !== undefined) node.defined = true;
     }
     return node;
   };
@@ -435,8 +410,9 @@ export function buildFlowchart(model: FlowModel): ImportResult {
     // or the label is cut off at the bottom of its box.
     const wrapped = labelLines.reduce((n, l) => n + Math.max(1, Math.ceil((l.length * 8) / (width - 32))), 0);
     let height = Math.max(48, wrapped * 22 + 24);
-    if (node.shape === 'diamond') { width += 28; height += 16; }
-    if (node.shape === 'ellipse' || node.shape === 'terminator') width += 12;
+    const room = LABEL_ROOM[node.shape] ?? {};
+    width = Math.round(width * (room.scaleWidth ?? 1)) + (room.width ?? 0);
+    height = Math.round(height * (room.scaleHeight ?? 1)) + (room.height ?? 0);
     return { width, height };
   };
 
@@ -500,7 +476,7 @@ export function buildFlowchart(model: FlowModel): ImportResult {
     const styleProps = {
       ...(style?.fill ? { fill: style.fill } : {}),
       ...(style?.stroke ? { stroke: style.stroke } : {}),
-      ...(style?.labelColor ? { labelColor: style.labelColor } : {}),
+      ...(style?.labelColor ? { labelColor: style.labelColor } : importedLabelColor(style?.fill)),
     };
 
     if (node.library) {
@@ -520,9 +496,9 @@ export function buildFlowchart(model: FlowModel): ImportResult {
         cornerRadius: node.shape === 'rounded' ? 12 : 0, label: node.label, ...styleProps,
       } as Shape);
     } else {
-      // Flowchart library shapes: terminator / diamond / data / predefined-process.
+      // A library shape, by its own name or with the settings that make it so.
       shapes.push({
-        ...DEFAULT_LIBRARY_SHAPE, ...base, type: node.shape,
+        ...DEFAULT_LIBRARY_SHAPE, ...base, type: node.shape, ...LIBRARY_SHAPE[node.shape],
         width: size.width, height: size.height, label: node.label, ...styleProps,
       } as Shape);
     }

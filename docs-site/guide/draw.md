@@ -140,7 +140,7 @@ If a path looks awkward, switching its routing is usually the quickest fix. **Re
 
 **Shape library** in the tool row opens the shape picker. Browse by category or search, and click a shape: it appears in the middle of your view, ready to drag into place. (A shape from one of your own libraries is placed where you next click.) **Insert icon shape** does the same for icons.
 
-The **Basic** category holds the rectangle, the ellipse and text, and also a polygon, a star, block arrows, a callout, a cylinder, a cloud, a sticky note and a [frame](#frames). Set a polygon's sides, a star's points and a block arrow's direction in **Properties**. To point a callout's tail anywhere, drag the square handle at its tip. A sticky note's text shrinks to fit the note.
+The **Basic** category holds the rectangle, the ellipse and text, and also a polygon, a trapezoid, a star, block arrows, a callout, a cylinder, a queue (a cylinder on its side), a cloud, a sticky note and a [frame](#frames). Set a polygon's sides, a trapezoid's long side, a star's points and a block arrow's direction in **Properties**. To point a callout's tail anywhere, drag the square handle at its tip. A sticky note's text shrinks to fit the note.
 
 DocuShark comes with {{ data.libraryShapeCount }} diagram shapes in these libraries:
 
