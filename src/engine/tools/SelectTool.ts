@@ -317,6 +317,21 @@ export class SelectTool extends BaseTool {
   }
 
   /**
+   * Select what a right-click lands on, so the menu is about it. Something that's
+   * selected, itself or with its group, stays that way: the menu is then about
+   * the whole selection.
+   */
+  onContextMenu(worldPoint: Vec2, ctx: ToolContext): void {
+    const shapes = ctx.getShapes();
+    const { id } = ctx.hitTester.hitTestPoint(worldPoint, shapes, ctx.getShapeOrder());
+    if (!id) return;
+    const parentMap = this.buildChildToParentMap(shapes);
+    if (ctx.getSelectedIds().some((selected) => this.isInSubtree(id, selected, parentMap))) return;
+    ctx.select([this.resolveHitToSelection(id, ctx)]);
+    ctx.requestRender();
+  }
+
+  /**
    * Expand selected IDs to include children of groups.
    * When translating a group, we move all its children (not the group itself).
    * Handles nested groups recursively.

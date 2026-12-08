@@ -101,6 +101,11 @@ export class ToolManager {
   /**
    * Get the active tool type.
    */
+  /** Tell the active tool that the canvas's menu is about to open at `worldPoint`. */
+  handleContextMenu(worldPoint: Vec2): void {
+    this.activeTool?.onContextMenu?.(worldPoint, this.context);
+  }
+
   /**
    * Abandon the active tool's gesture mid-press (DSK-287): a press and hold
    * that opens the canvas's menu mustn't also click or drag when the finger
