@@ -72,8 +72,18 @@ describe('what each sidebar entry lists', () => {
     const saved = JSON.parse(localStorage.getItem(REGISTRY_KEY) ?? 'null') as { state: Record<string, unknown> };
     expect(saved.state['entries']).toBeDefined();
     saved.state['filter'] = { types: ['local'] };
+    useDocumentRegistry.getState().reset();
     localStorage.setItem(REGISTRY_KEY, JSON.stringify(saved));
     await useDocumentRegistry.persist.rehydrate();
+
+    const { result } = renderHook(() => useDocumentBrowserModel());
+    expect(listed(result)).toEqual(EVERYTHING);
+  });
+
+  it('leaves out a type of document this version does not know', () => {
+    const { entries } = useDocumentRegistry.getState();
+    const later = { ...entries['local']!, record: { ...entries['local']!.record, id: 'later', type: 'later' } } as never;
+    useDocumentRegistry.setState({ entries: { ...entries, later } });
 
     const { result } = renderHook(() => useDocumentBrowserModel());
     expect(listed(result)).toEqual(EVERYTHING);

@@ -21,6 +21,7 @@ import {
   type SyncState,
   type Permission,
   isLocalDocument,
+  isSyncedDocument,
   isRemoteDocument,
   isCachedDocument,
   toLocalDocument,
@@ -627,8 +628,9 @@ export const useDocumentRegistry = create<DocumentRegistryState & DocumentRegist
           .map((entry) => entry.record)
           .filter((record) => {
             // External (guest) records never appear in the browser — they are
-            // session-only render state, not library membership (JP-464).
-            if (record.type === 'external') return false;
+            // session-only render state, not library membership (JP-464). Nor
+            // does a type this build doesn't know, saved by a later one.
+            if (!isLocalDocument(record) && !isSyncedDocument(record)) return false;
 
             // Workspace scope (remote/cached only).
             if (isRemoteDocument(record) && record.workspaceId !== ws) return false;
