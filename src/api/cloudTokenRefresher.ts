@@ -16,9 +16,20 @@
 import { webClient, WebClientError } from './webClient';
 import { loadConnection, saveConnection } from './relayConnection';
 import { useConnectionStore } from '../store/connectionStore';
+import { decodeJwtPayload, workspaceIdFromRelayToken } from './relayTokenUser';
 import type { RefreshedToken, TokenRefresher } from './tokenRefresh';
 
 let refreshUnsupported = false;
+
+/** Whether two relay tokens are for the same account and workspace. */
+function sameSession(a: string, b: string): boolean {
+  const subA = decodeJwtPayload(a)?.['sub'];
+  return (
+    typeof subA === 'string' &&
+    subA === decodeJwtPayload(b)?.['sub'] &&
+    workspaceIdFromRelayToken(a) === workspaceIdFromRelayToken(b)
+  );
+}
 
 /** Test-only: forget the memoized endpoint-missing probe result. */
 export function __resetCloudRefresherForTests(): void {
@@ -50,16 +61,30 @@ export function createCloudTokenRefresher(): TokenRefresher {
     try {
       const r = await webClient.refreshAppToken({ token });
       const expiresAtMs = r.expiresAt * 1000; // server sends Unix seconds
-      // Signed out, in, or over to another workspace meanwhile: saving it would
-      // bring the old session back at the next start (DSK-320).
-      const changed = useConnectionStore.getState().token !== state.token || (await loadConnection())?.jwt !== conn.jwt;
-      if (changed) return null;
+      const renewed = { token: r.token, expiresAt: expiresAtMs };
+
+      // What changed while the request ran decides what happens to the
+      // renewal (DSK-320). Saving it at the wrong moment would bring a session
+      // back at the next start that someone had left.
+      //
+      // This tab signed out, in or over to another workspace: not saved, and
+      // `attemptTokenRefresh` sees the change and doesn't adopt it either.
+      if (useConnectionStore.getState().token !== state.token) return renewed;
+      // Signed out in another tab: the session is over here too. Not kept, so
+      // this tab ends at expiry instead of renewing forever.
+      const saved = (await loadConnection())?.jwt ?? null;
+      if (!saved) return null;
+      // Another tab signed in as someone else or switched workspace: this tab
+      // keeps its own session, without overwriting the other tab's choice.
+      if (!sameSession(saved, token)) return renewed;
+      // The same session, perhaps renewed by another tab meanwhile: either
+      // token works, and the last one saved wins, as before.
       await saveConnection(r.relayUrl || conn.relayUrl, r.token, {
         jwtExpiresAt: expiresAtMs,
         ...(r.workspaceName !== null ? { workspaceName: r.workspaceName } : {}),
         ...(r.workspaceSlug !== null ? { workspaceSlug: r.workspaceSlug } : {}),
       });
-      return { token: r.token, expiresAt: expiresAtMs };
+      return renewed;
     } catch (err) {
       if (err instanceof WebClientError && (err.status === 404 || err.status === 405)) {
         refreshUnsupported = true;

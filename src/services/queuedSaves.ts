@@ -11,9 +11,12 @@
  * which merges. These are the saves an earlier version queued after signing
  * out, and those of a document the relay doesn't know.
  */
+import type { JSONContent } from '@tiptap/core';
+import { DOMParser as ProseParser, type Schema } from '@tiptap/pm/model';
 import { RelayError } from '../api/relayClient';
 import { isCollabContentDoc } from '../collaboration/collaborationStore';
 import { prefetchYdoc } from '../collaboration/prefetchYdoc';
+import { ensureProseSchema } from '../collaboration/proseSchema';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { activeWorkspaceId } from '../store/activeWorkspace';
 import { useConnectionStore } from '../store/connectionStore';
@@ -27,21 +30,40 @@ import type { DiagramDocument } from '../types/Document';
 import { hasWhiteboardNotes, isThere, notesOf } from './offlineCopies';
 import { openDocumentById } from './openDocument';
 
-/** A writing page as it reads: without the ids its blocks are given, and nothing for an empty one. */
-function reading(html: string): string {
+/** A node without the ids its blocks are given. */
+function withoutIds({ attrs, content, ...node }: JSONContent): JSONContent {
+  const out: JSONContent = { ...node };
+  if (attrs) {
+    const { id: _id, ...kept } = attrs;
+    if (Object.keys(kept).length > 0) out.attrs = kept;
+  }
+  if (content) out.content = content.map(withoutIds);
+  return out;
+}
+
+/**
+ * A writing page as it reads: the editor's model of it, text verbatim, without
+ * the ids its blocks are given, and nothing for an empty page. The model, not
+ * the markup: the relay and the editor write the same document differently,
+ * and spaces in code are part of the work.
+ */
+function reading(html: string, schema: Schema): JSONContent | '' {
   const { body } = new DOMParser().parseFromString(html, 'text/html');
-  body.querySelectorAll('[id]').forEach((element) => element.removeAttribute('id'));
-  const isEmpty = !body.textContent?.trim() && [...body.children].every((block) => block.tagName === 'P' && !block.children.length);
-  return isEmpty ? '' : body.innerHTML.replace(/\s+/g, ' ').trim();
+  const doc = ProseParser.fromSchema(schema).parse(body);
+  let isEmpty = true;
+  doc.forEach((block) => {
+    if (block.type.name !== 'paragraph' || block.content.size > 0) isEmpty = false;
+  });
+  return isEmpty ? '' : withoutIds(doc.toJSON() as JSONContent);
 }
 
 /** What people put into a document, without its dates and its order. */
-function workIn(doc: DiagramDocument): object {
+function workIn(doc: DiagramDocument, schema: Schema): object {
   return {
     name: doc.name,
     canvas: Object.fromEntries(Object.entries(doc.pages).map(([id, page]) => [id, { name: page.name, shapes: page.shapes }])),
     writing: Object.fromEntries(
-      Object.entries(doc.richTextPages?.pages ?? {}).map(([id, page]) => [id, { name: page.name, text: reading(page.content) }]),
+      Object.entries(doc.richTextPages?.pages ?? {}).map(([id, page]) => [id, { name: page.name, text: reading(page.content, schema) }]),
     ),
     references: doc.references?.items ?? {},
     fields: doc.fields?.fields ?? {},
@@ -50,8 +72,8 @@ function workIn(doc: DiagramDocument): object {
 }
 
 /** Both ways: something missing there may be what was deleted here. */
-function isSameWork(a: DiagramDocument, b: DiagramDocument): boolean {
-  return isThere(workIn(a), workIn(b)) && isThere(workIn(b), workIn(a));
+function isSameWork(a: DiagramDocument, b: DiagramDocument, schema: Schema): boolean {
+  return isThere(workIn(a, schema), workIn(b, schema)) && isThere(workIn(b, schema), workIn(a, schema));
 }
 
 /** Documents whose copy found no room, so that it's said once. */
@@ -85,7 +107,8 @@ export async function keepQueuedWorkApart(queued: DiagramDocument): Promise<bool
   // The same id for the same save: another tab, or a start after the app was
   // closed midway, finds the copy made.
   const copyId = `${queued.id}-${queued.modifiedAt.toString(36)}`;
-  if (!isSameWork(work, there) && !loadDocumentFromStorage(copyId) && !getTrashItem(copyId)) {
+  const schema = await ensureProseSchema();
+  if (!isSameWork(work, there, schema) && !loadDocumentFromStorage(copyId) && !getTrashItem(copyId)) {
     const { collectionId: _collection, ...copy } = asPersonalCopy(work);
     copy.id = copyId;
     copy.name = `${work.name} (my changes)`;

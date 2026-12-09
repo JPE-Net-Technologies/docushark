@@ -14,7 +14,11 @@ vi.mock('../storage/RelayDocumentCache', () => ({
 }));
 vi.mock('../collaboration/prefetchYdoc', () => ({ prefetchYdoc: h.prefetchYdoc, stripSidecarHeader: (x: unknown) => x }));
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { DOMParser as ProseParser, DOMSerializer } from '@tiptap/pm/model';
 import { RelayError } from '../api/relayClient';
+import { ensureProseSchema } from '../collaboration/proseSchema';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { useNotificationStore } from '../store/notificationStore';
 import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
@@ -73,7 +77,6 @@ describe('a queued save', () => {
     ['a shape deleted', plan([], '<p>Text</p>')],
     ['another name', plan([shape('old')], '<p>Text</p>', { name: 'Plan B' })],
     ['a picture', plan([shape('old')], '<p>Text<img src="blob://1"></p>')],
-    ['a ticked box', plan([shape('old')], '<p data-checked="true">Text</p>')],
     ['other words', plan([shape('old')], '<p>Text, and more</p>')],
     ['a reference', plan([shape('old')], '<p>Text</p>', { references: { items: { r1: { id: 'r1' } }, itemOrder: ['r1'] } })],
     ['a field', plan([shape('old')], '<p>Text</p>', { fields: { fields: { who: { name: 'who', value: 'me' } }, order: ['who'] } })],
@@ -90,6 +93,56 @@ describe('a queued save', () => {
     expect(await keepQueuedWorkApart(mine)).toBe(true);
     expect(personal()).toEqual([]);
     expect(said()).toEqual([]);
+  });
+
+  it('with a box ticked is kept', async () => {
+    const box = (ticked: boolean) =>
+      `<ul data-type="taskList"><li data-type="taskItem" data-checked="${ticked}"><p>Text</p></li></ul>`;
+    workspaceHas(async () => plan([shape('old')], box(false)));
+    expect(await keepQueuedWorkApart(plan([shape('old')], box(true)))).toBe(true);
+    expect(personal()).toHaveLength(1);
+  });
+
+  it('with an empty writing page is the same work however the page is written', async () => {
+    workspaceHas(async () => plan([shape('old')], '<p></p><p></p>', { modifiedAt: 9 }));
+    expect(await keepQueuedWorkApart(plan([shape('old')], ''))).toBe(true);
+    expect(personal()).toEqual([]);
+  });
+
+  it('with an empty heading added is work of its own', async () => {
+    workspaceHas(async () => plan([shape('old')], ''));
+    expect(await keepQueuedWorkApart(plan([shape('old')], '<h2></h2>'))).toBe(true);
+    expect(personal()).toHaveLength(1);
+  });
+
+  it('with code re-indented is new work, kept as a copy', async () => {
+    workspaceHas(async () => plan([shape('old')], '<pre><code>if (a) {\n  go();\n}</code></pre>', { modifiedAt: 9 }));
+    const mine = plan([shape('old')], '<pre><code>if (a) {\n    go();\n}</code></pre>');
+    expect(await keepQueuedWorkApart(mine)).toBe(true);
+    expect(personal().map((d) => d.name)).toEqual(['Plan (my changes)']);
+  });
+
+  describe('compares writing by what it says, not how it is written down', () => {
+    const { cases } = JSON.parse(
+      readFileSync(resolve(__dirname, '../../relay/tests/prose-fixtures/cases.json'), 'utf8'),
+    ) as { cases: Array<{ name: string; html: string }> };
+
+    /** The editor's markup for a page: its own serialization of the same model, as `getHTML()` writes it. */
+    async function asTheEditorWritesIt(html: string): Promise<string> {
+      const schema = await ensureProseSchema();
+      const container = document.createElement('div');
+      container.innerHTML = html;
+      const doc = ProseParser.fromSchema(schema).parse(container);
+      const out = document.createElement('div');
+      out.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(doc.content));
+      return out.innerHTML;
+    }
+
+    it.each(cases.map((c) => [c.name, c.html]))('%s in the relay\'s markup and the editor\'s is the same work', async (_, html) => {
+      workspaceHas(async () => plan([shape('old')], html, { modifiedAt: 9 }));
+      expect(await keepQueuedWorkApart(plan([shape('old')], await asTheEditorWritesIt(html)))).toBe(true);
+      expect(personal()).toEqual([]);
+    });
   });
 
   it.each([403, 410, 500])('is left as it is when the workspace answers %i', async (status) => {

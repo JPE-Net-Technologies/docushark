@@ -9,6 +9,7 @@ import {
 import { WebClientError, webClient } from './webClient';
 import { loadConnection, saveConnection } from './relayConnection';
 import { useConnectionStore } from '../store/connectionStore';
+import { attemptTokenRefresh, registerTokenRefresher, __resetForTests } from './tokenRefresh';
 
 vi.mock('./webClient', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./webClient')>();
@@ -31,10 +32,19 @@ const mockRefresh = vi.mocked(webClient.refreshAppToken);
 const mockLoad = vi.mocked(loadConnection);
 const mockSave = vi.mocked(saveConnection);
 
+/** An unsigned relay token for an account and workspace; `tag` tells copies apart. */
+function jwt(sub: string, ws: string, tag = ''): string {
+  const part = (value: unknown) => btoa(JSON.stringify(value)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+  return `${part({ alg: 'none' })}.${part({ sub, wsp: [{ id: ws, role: 'owner' }], tag })}.sig`;
+}
+
+const LIVE = jwt('user-a', 'ws-1', 'live');
+const PERSISTED = jwt('user-a', 'ws-1', 'persisted');
+
 const CONN = {
   relayUrl: 'https://relay.test',
   cloudBaseUrl: 'https://cloud.test',
-  jwt: 'persisted-token',
+  jwt: PERSISTED,
   jwtExpiresAt: Date.now() + 60 * 60_000,
   workspaceName: null,
   workspaceSlug: null,
@@ -43,6 +53,7 @@ const CONN = {
 beforeEach(() => {
   vi.clearAllMocks();
   __resetCloudRefresherForTests();
+  __resetForTests();
   useConnectionStore.setState({ token: null, tokenExpiresAt: null });
   mockLoad.mockResolvedValue({ ...CONN });
 });
@@ -57,13 +68,13 @@ describe('createCloudTokenRefresher', () => {
       workspaceName: 'Alpha',
       workspaceSlug: 'alpha',
     });
-    useConnectionStore.setState({ token: 'live-token', tokenExpiresAt: Date.now() + 60_000 });
+    useConnectionStore.setState({ token: LIVE, tokenExpiresAt: Date.now() + 60_000 });
 
     const result = await createCloudTokenRefresher()();
 
     expect(result).toEqual({ token: 'fresh-token', expiresAt: expSec * 1000 });
     // Authenticated with the LIVE token, not the persisted one.
-    expect(mockRefresh).toHaveBeenCalledWith({ token: 'live-token' });
+    expect(mockRefresh).toHaveBeenCalledWith({ token: LIVE });
     expect(mockSave).toHaveBeenCalledWith('https://relay.test', 'fresh-token', {
       jwtExpiresAt: expSec * 1000,
       workspaceName: 'Alpha',
@@ -82,20 +93,82 @@ describe('createCloudTokenRefresher', () => {
 
     const result = await createCloudTokenRefresher()();
     expect(result?.token).toBe('t2');
-    expect(mockRefresh).toHaveBeenCalledWith({ token: 'persisted-token' });
+    expect(mockRefresh).toHaveBeenCalledWith({ token: PERSISTED });
   });
 
-  it.each([
-    ['signed out or in elsewhere', () => useConnectionStore.setState({ token: null })],
-    ['signed out, the saved token cleared', () => void mockLoad.mockResolvedValue({ ...CONN, jwt: null })],
-  ])('does not save a renewal once %s meanwhile (DSK-320)', async (_, change) => {
-    useConnectionStore.setState({ token: 'live-token', tokenExpiresAt: Date.now() + 60_000 });
+  /** Renew, letting `change` happen while the request is out. */
+  function renewWhile(change: () => void) {
     mockRefresh.mockImplementation(async () => {
       change();
       return { token: 'fresh', expiresAt: 1, relayUrl: 'https://relay.test', workspaceName: null, workspaceSlug: null };
     });
-    expect(await createCloudTokenRefresher()()).toBeNull();
-    expect(mockSave).not.toHaveBeenCalled();
+  }
+  const saving = (token: string | null) => () => void mockLoad.mockResolvedValue({ ...CONN, jwt: token });
+
+  describe('what changed while the request ran (DSK-320)', () => {
+    beforeEach(() => {
+      useConnectionStore.setState({ token: LIVE, tokenExpiresAt: Date.now() + 60_000 });
+    });
+
+    it('this tab signed out or in: returned for the seam to judge, never saved', async () => {
+      renewWhile(() => useConnectionStore.setState({ token: null }));
+      expect((await createCloudTokenRefresher()())?.token).toBe('fresh');
+      expect(mockSave).not.toHaveBeenCalled();
+    });
+
+    it('signed out in another tab: not kept and not saved', async () => {
+      renewWhile(saving(null));
+      expect(await createCloudTokenRefresher()()).toBeNull();
+      expect(mockSave).not.toHaveBeenCalled();
+    });
+
+    it('signed out in another tab before the request: not kept either', async () => {
+      mockLoad.mockResolvedValue({ ...CONN, jwt: null });
+      renewWhile(() => {});
+      expect(await createCloudTokenRefresher()()).toBeNull();
+      expect(mockSave).not.toHaveBeenCalled();
+    });
+
+    it('another tab renewed the same session: saved anyway, last write wins', async () => {
+      renewWhile(saving(jwt('user-a', 'ws-1', 'other-tab')));
+      expect((await createCloudTokenRefresher()())?.token).toBe('fresh');
+      expect(mockSave).toHaveBeenCalledWith('https://relay.test', 'fresh', expect.anything());
+    });
+
+    it('a tab whose token was never the saved one still saves (the other tab may have closed)', async () => {
+      mockLoad.mockResolvedValue({ ...CONN, jwt: jwt('user-a', 'ws-1', 'closed-tab') });
+      renewWhile(() => {});
+      expect((await createCloudTokenRefresher()())?.token).toBe('fresh');
+      expect(mockSave).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['switched workspace', jwt('user-a', 'ws-2')],
+      ['signed in as someone else', jwt('user-b', 'ws-1')],
+    ])('another tab %s: kept by this tab, not saved over the other tab', async (_, other) => {
+      renewWhile(saving(other));
+      expect((await createCloudTokenRefresher()())?.token).toBe('fresh');
+      expect(mockSave).not.toHaveBeenCalled();
+    });
+
+    it('two tabs renewing together both keep their renewal: nobody is dropped', async () => {
+      registerTokenRefresher(createCloudTokenRefresher());
+      renewWhile(saving(jwt('user-a', 'ws-1', 'other-tab')));
+      expect(await attemptTokenRefresh()).toBe(true);
+      expect(useConnectionStore.getState().token).toBe('fresh');
+    });
+
+    it('a switch in this tab while a renewal is out keeps the new workspace', async () => {
+      const next = jwt('user-a', 'ws-2', 'switched');
+      registerTokenRefresher(createCloudTokenRefresher());
+      renewWhile(() => {
+        useConnectionStore.setState({ token: next, tokenExpiresAt: Date.now() + 60_000 });
+        void mockLoad.mockResolvedValue({ ...CONN, jwt: next });
+      });
+      expect(await attemptTokenRefresh()).toBe(true);
+      expect(useConnectionStore.getState().token).toBe(next);
+      expect(mockSave).not.toHaveBeenCalled();
+    });
   });
 
   it('memoizes a missing endpoint (404) and never re-probes', async () => {
