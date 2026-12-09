@@ -268,6 +268,21 @@ describe('SyncStateManager', () => {
       expect(manager.pendingDocument('doc-3')).toBeUndefined();
     });
 
+    it('says nothing of a live document when a save of it fails (DSK-320)', async () => {
+      const setSyncState = vi.fn();
+      vi.mocked(useDocumentRegistry.getState).mockReturnValue({
+        hasDocument: () => false, getRecord: () => undefined, isRemoteDocument: () => false, setSyncState, resetPendingChanges: vi.fn(),
+      } as never);
+      const provider = { ...createMockProvider(), isLive: (id: string) => id === 'live' };
+      provider.saveDocument.mockRejectedValue(new Error('busy'));
+      manager.setProvider(provider);
+      manager.queueSave(createTestDocument('live', 'Live'), 'host');
+      manager.queueSave(createTestDocument('closed', 'Closed'), 'host');
+      setSyncState.mockClear();
+      await manager.processQueue();
+      expect(setSyncState.mock.calls).toEqual([['closed', 'error']]);
+    });
+
     it('leaves the sync state alone for a save dropped while it was replayed', async () => {
       // A refused replay keeps the work elsewhere and drops the document's saves
       // (handleReplayFailure). The document is in Trash or local by then, so it

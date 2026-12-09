@@ -36,6 +36,19 @@ describe('attemptTokenRefresh', () => {
     expect(useConnectionStore.getState().token).toBeNull();
   });
 
+  it.each([
+    ['signed out', null, false],
+    ['in another workspace', 'OTHER', true],
+  ])('drops a renewal that comes back to someone %s (DSK-320)', async (_, token, usable) => {
+    useConnectionStore.getState().setToken('OLD', null);
+    registerTokenRefresher(async () => {
+      useConnectionStore.getState().setToken(token, null);
+      return { token: 'RENEWED', expiresAt: null };
+    });
+    expect(await attemptTokenRefresh()).toBe(usable);
+    expect(useConnectionStore.getState().token).toBe(token);
+  });
+
   it('runs a fresh attempt after the previous one settles', async () => {
     const refresher = vi.fn(async () => ({ token: 'Y', expiresAt: null }));
     registerTokenRefresher(refresher);

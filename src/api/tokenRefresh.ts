@@ -9,7 +9,7 @@
  * fall back to dropping the session + prompting re-auth.
  */
 
-import { useConnectionStore } from '../store/connectionStore';
+import { relaySessionUsable, useConnectionStore } from '../store/connectionStore';
 
 /** A fresh relay app token + its absolute expiry (Unix ms), or unknown expiry. */
 export interface RefreshedToken {
@@ -43,10 +43,14 @@ export function attemptTokenRefresh(): Promise<boolean> {
   if (!refresher) return Promise.resolve(false);
 
   const run = refresher;
+  const { token } = useConnectionStore.getState();
   inFlight = (async () => {
     try {
       const result = await run();
       if (!result) return false;
+      // Signed out, in, or over to another workspace meanwhile: it's for a
+      // session that is no more (DSK-320).
+      if (useConnectionStore.getState().token !== token) return relaySessionUsable();
       useConnectionStore.getState().setToken(result.token, result.expiresAt);
       return true;
     } catch {

@@ -15,6 +15,7 @@
 import { useConnectionStore } from '../store/connectionStore';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { documentWorkspaceId } from '../store/documentWorkspace';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { activeWorkspaceId, clearRememberedWorkspaceId } from '../store/activeWorkspace';
 import {
@@ -42,11 +43,12 @@ export async function removeCurrentWorkspace(): Promise<void> {
   }
 
   // 1. Close its open document, without saving it: a save would put an offline
-  //    copy back (DSK-320).
+  //    copy back (DSK-320). Another workspace's is saved, and closed too.
   const openDocId = openWorkspaceDocumentId();
   if (openDocId) {
-    docIds.add(openDocId);
-    usePersistenceStore.getState().newDocument(undefined, { discardOpen: true });
+    const isIts = docIds.has(openDocId) || documentWorkspaceId(openDocId) === undefined;
+    if (isIts) docIds.add(openDocId);
+    usePersistenceStore.getState().newDocument(undefined, { discardOpen: isIts });
   }
 
   // 2. Drop its queued saves, each of which is a whole document.

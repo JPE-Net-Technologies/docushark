@@ -85,6 +85,19 @@ describe('createCloudTokenRefresher', () => {
     expect(mockRefresh).toHaveBeenCalledWith({ token: 'persisted-token' });
   });
 
+  it.each([
+    ['signed out or in elsewhere', () => useConnectionStore.setState({ token: null })],
+    ['signed out, the saved token cleared', () => void mockLoad.mockResolvedValue({ ...CONN, jwt: null })],
+  ])('does not save a renewal once %s meanwhile (DSK-320)', async (_, change) => {
+    useConnectionStore.setState({ token: 'live-token', tokenExpiresAt: Date.now() + 60_000 });
+    mockRefresh.mockImplementation(async () => {
+      change();
+      return { token: 'fresh', expiresAt: 1, relayUrl: 'https://relay.test', workspaceName: null, workspaceSlug: null };
+    });
+    expect(await createCloudTokenRefresher()()).toBeNull();
+    expect(mockSave).not.toHaveBeenCalled();
+  });
+
   it('memoizes a missing endpoint (404) and never re-probes', async () => {
     mockRefresh.mockRejectedValue(new WebClientError(404, 'http_404'));
     const refresher = createCloudTokenRefresher();

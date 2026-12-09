@@ -244,9 +244,9 @@ export class OfflineQueue {
         const result = await this.processOperation(operation, processor, maxRetries);
         results.push(result);
 
-        if (result.success) {
-          this.queue.delete(operation.id);
-        }
+        // Each at once: a save that was dealt with must not be dealt with again
+        // because the app closed before the others were (DSK-320).
+        if (result.success && this.queue.delete(operation.id)) this.notifyChange();
       }
 
       this.notifyChange();

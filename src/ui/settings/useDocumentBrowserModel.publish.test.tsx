@@ -55,6 +55,7 @@ describe('Move to Cloud on the open document (DSK-308)', () => {
       fetchDocumentList: async () => {
         const meta = usePersistenceStore.getState().documents[id]!;
         useDocumentRegistry.getState().registerRemote({ ...meta, isRelayDocument: true }, 'relay-a', 'owner', 'synced');
+        return true;
       },
     });
 

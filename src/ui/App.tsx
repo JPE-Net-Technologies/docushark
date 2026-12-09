@@ -99,6 +99,7 @@ import {
 import { getDocumentMetadata } from '../types/Document';
 import { useAutoSaveInstall } from '../hooks/useAutoSave';
 import { useCollaborationSync } from '../collaboration';
+import { isCollabContentDoc } from '../collaboration/collaborationStore';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import type { ImportContext } from '../services/FileImportService';
 import { isGuestSession } from '../guest/guestSession';
@@ -523,6 +524,7 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
       isReady: () =>
         useConnectionStore.getState().status === 'authenticated' &&
         useRelayDocumentStore.getState().authenticated,
+      isLive: isCollabContentDoc,
     });
     syncManager.initialize().catch(console.error);
 

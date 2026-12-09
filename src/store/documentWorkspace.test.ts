@@ -43,6 +43,7 @@ beforeEach(() => {
   useConnectionStore.getState().reset();
   clearRememberedWorkspaceId();
   useRelayDocumentStore.getState().setProvider(null);
+  useRelayDocumentStore.setState({ documentCache: {} });
   ensureCollabSessionForDoc.mockClear();
 });
 
@@ -130,7 +131,13 @@ describe('what reaches the relay', () => {
       signInTo('ws-b');
       return uploaded;
     });
-    await expect(useRelayDocumentStore.getState().saveToHost(doc('plan'))).rejects.toThrow('another workspace');
+    await expect(useRelayDocumentStore.getState().saveToHost(doc('plan'))).rejects.toThrow('switched');
+    expect(provider.saveDocument).not.toHaveBeenCalled();
+
+    // Nor a personal one that was being moved into the workspace left.
+    registry().registerLocal(meta('mine'));
+    signInTo('ws-a');
+    await expect(useRelayDocumentStore.getState().saveToHost(doc('mine'))).rejects.toThrow('switched');
     expect(provider.saveDocument).not.toHaveBeenCalled();
   });
 
@@ -143,8 +150,39 @@ describe('what reaches the relay', () => {
       change();
       return [meta('listed')];
     });
-    await useRelayDocumentStore.getState().fetchDocumentList();
+    const refresh = vi.fn(async () => {});
+    useRelayDocumentStore.setState({ refreshStaleCachedDocuments: refresh });
+    useRelayDocumentStore.getState().setAuthenticated(true);
+    await vi.waitFor(() => expect(provider.listDocuments).toHaveBeenCalled());
+    await new Promise((done) => setTimeout(done));
     expect(registry().getRecord('listed')).toBeUndefined();
+    // Judged by that list, the new workspace's offline copies would all be gone.
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a switch of workspace', () => signInTo('ws-b')],
+    ['a sign-out', () => useRelayDocumentStore.getState().setProvider(null)],
+  ])('a document that arrives after %s is not opened or kept', async (_, change) => {
+    listed('plan', 'ws-a');
+    Object.assign(provider, {
+      getDocument: async () => {
+        change();
+        return doc('plan');
+      },
+    });
+    await expect(useRelayDocumentStore.getState().loadRelayDocument('plan')).rejects.toThrow('left while');
+    expect(useRelayDocumentStore.getState().documentCache['plan']).toBeUndefined();
+  });
+});
+
+describe('opening a workspace document that isn’t listed yet', () => {
+  it('registers it as the workspace’s, never as a local one', () => {
+    signInTo('ws-a');
+    const page = { id: 'p1', name: 'P', shapes: {}, shapeOrder: [], createdAt: 1, modifiedAt: 1 };
+    usePersistenceStore.getState().loadRemoteDocument({ ...meta('new'), version: 2, pages: { p1: page }, pageOrder: ['p1'], activePageId: 'p1' });
+    expect(registry().getRecord('new')?.type).toBe('remote');
+    expect(documentWorkspaceId('new')).toBe('ws-a');
   });
 });
 

@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   stored: {} as Record<string, { isRelayDocument: boolean }>,
   documents: {} as Record<string, object>,
   entries: {} as Record<string, { record: { id: string; type: string; workspaceId?: string } }>,
+  home: undefined as string | undefined,
 }));
 const { stopSession, clearRemoteDocuments, clearForWorkspace, purgeLocalDocRoom, clearConnection, getCachedIds, newDocument, discardWorkspace, clearDoc } =
   vi.hoisted(() => ({
@@ -36,6 +37,7 @@ vi.mock('../collaboration/collaborationStore', () => ({
 vi.mock('../store/documentRegistry', () => ({
   useDocumentRegistry: { getState: () => ({ clearRemoteDocuments, entries: h.entries }) },
 }));
+vi.mock('../store/documentWorkspace', () => ({ documentWorkspaceId: () => h.home }));
 vi.mock('../storage/RelayDocumentCache', () => ({
   RelayDocumentCache: { getCachedIds, clearForWorkspace },
 }));
@@ -64,6 +66,7 @@ describe('removeCurrentWorkspace', () => {
     h.stored = {};
     h.documents = {};
     h.entries = {};
+    h.home = undefined;
   });
 
   it('purges the workspace everywhere and forgets the connection', async () => {
@@ -90,6 +93,16 @@ describe('removeCurrentWorkspace', () => {
     expect(newDocument).toHaveBeenCalledWith(undefined, { discardOpen: true });
     expect(newDocument.mock.invocationCallOrder[0]).toBeLessThan(stopSession.mock.invocationCallOrder[0]!);
     expect(purgeLocalDocRoom).toHaveBeenCalledWith('open');
+  });
+
+  it('saves and closes another workspace’s open document, and leaves its data alone (DSK-320)', async () => {
+    h.open = 'elsewhere';
+    h.home = 'ws-b';
+    h.stored = { elsewhere: { isRelayDocument: true } };
+    await removeCurrentWorkspace();
+    expect(newDocument).toHaveBeenCalledWith(undefined, { discardOpen: false });
+    expect(Object.keys(h.stored)).toEqual(['elsewhere']);
+    expect(purgeLocalDocRoom).not.toHaveBeenCalledWith('elsewhere');
   });
 
   it('drops its queued saves while its documents can still be told apart (DSK-320)', async () => {

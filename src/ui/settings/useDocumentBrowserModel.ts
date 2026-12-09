@@ -1533,7 +1533,7 @@ function reportRefusal(name: string, refusal: DeleteRefusal): void {
 }
 
 /** Bring the list up to date after a refusal that says it may be stale; a failure here is the list's own to report. */
-function refreshAfterRefusal(fetchDocumentList: () => Promise<void>): void {
+function refreshAfterRefusal(fetchDocumentList: () => Promise<unknown>): void {
   void fetchDocumentList().catch(() => undefined);
 }
 

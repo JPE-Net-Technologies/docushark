@@ -181,6 +181,9 @@ interface CollaborationActions {
    * opened while signed out has (JP-108): work on it goes into its Y.Doc, and
    * merges at the next sign-in. Without the engine it was saved whole, over
    * whatever the document had become since.
+   *
+   * Not one the relay refused, or that this device never had the sync data of:
+   * the work on it isn't in its Y.Doc. That one is saved whole, as before.
    */
   signOut: () => void;
   /**
@@ -854,8 +857,10 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
     },
 
     signOut: () => {
-      const { isActive, config } = get();
-      if (!isActive || !config) {
+      const { isActive, isAdopted, isIdbSynced, config } = get();
+      // Without the token, the views follow the sync data this device has.
+      const followsYdoc = isAdopted || (isIdbSynced && yjsDoc?.hasAnyShapes() === true);
+      if (!isActive || !config || !followsYdoc || !isKnownToRelay(config.documentId)) {
         get().stopSession();
         return;
       }
@@ -867,7 +872,8 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
         address: new URL(config.serverUrl).host,
         url: config.serverUrl,
       });
-      set({ config: withoutToken, connectionStatus: 'disconnected', isSynced: false, error: null, remoteUsers: [] });
+      // `isSynced` stays, as when a connection drops: an empty page can be written in.
+      set({ config: withoutToken, connectionStatus: 'disconnected', error: null, remoteUsers: [] });
       dropWorkspaceLibraries();
     },
 

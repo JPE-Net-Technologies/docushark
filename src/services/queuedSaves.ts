@@ -19,23 +19,29 @@ import { activeWorkspaceId } from '../store/activeWorkspace';
 import { useConnectionStore } from '../store/connectionStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { ensureDocBlobsLocal } from '../store/offlineAvailability';
-import { usePersistenceStore } from '../store/persistenceStore';
+import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { getDocProvider } from '../store/relayDocumentStore';
+import { getTrashItem } from '../storage/TrashStorage';
 import { asPersonalCopy } from '../store/trashStore';
 import type { DiagramDocument } from '../types/Document';
 import { hasWhiteboardNotes, isThere, notesOf } from './offlineCopies';
 import { openDocumentById } from './openDocument';
 
-/** What people put into a document, without its dates, its order and how its text is marked up. */
+/** A writing page as it reads: without the ids its blocks are given, and nothing for an empty one. */
+function reading(html: string): string {
+  const { body } = new DOMParser().parseFromString(html, 'text/html');
+  body.querySelectorAll('[id]').forEach((element) => element.removeAttribute('id'));
+  const isEmpty = !body.textContent?.trim() && [...body.children].every((block) => block.tagName === 'P' && !block.children.length);
+  return isEmpty ? '' : body.innerHTML.replace(/\s+/g, ' ').trim();
+}
+
+/** What people put into a document, without its dates and its order. */
 function workIn(doc: DiagramDocument): object {
-  const text = (html: string) =>
-    (new DOMParser().parseFromString(html, 'text/html').body.textContent ?? '').replace(/\s+/g, ' ').trim();
   return {
-    shapes: Object.fromEntries(Object.entries(doc.pages).map(([id, page]) => [id, page.shapes])),
-    text: Object.fromEntries(
-      Object.entries(doc.richTextPages?.pages ?? {})
-        .map(([id, page]) => [id, text(page.content)])
-        .filter(([, words]) => words !== ''),
+    name: doc.name,
+    canvas: Object.fromEntries(Object.entries(doc.pages).map(([id, page]) => [id, { name: page.name, shapes: page.shapes }])),
+    writing: Object.fromEntries(
+      Object.entries(doc.richTextPages?.pages ?? {}).map(([id, page]) => [id, { name: page.name, text: reading(page.content) }]),
     ),
     references: doc.references?.items ?? {},
     fields: doc.fields?.fields ?? {},
@@ -43,9 +49,17 @@ function workIn(doc: DiagramDocument): object {
   };
 }
 
+/** Both ways: something missing there may be what was deleted here. */
+function isSameWork(a: DiagramDocument, b: DiagramDocument): boolean {
+  return isThere(workIn(a), workIn(b)) && isThere(workIn(b), workIn(a));
+}
+
+/** Documents whose copy found no room, so that it's said once. */
+const toldOfNoRoom = new Set<string>();
+
 /**
  * Deal with a queued save of a document the workspace already has: its work is
- * kept as a personal copy, unless it's all there. True when there's nothing
+ * kept as a personal copy, unless it's the same there. True when there's nothing
  * left to send. False when the workspace doesn't have the document, so the save
  * adds it. Throws when the workspace can't say, or refuses.
  */
@@ -68,12 +82,26 @@ export async function keepQueuedWorkApart(queued: DiagramDocument): Promise<bool
   const cached = await RelayDocumentCache.get(workspaceId, queued.id).catch(() => null);
   const work = cached?.modifiedAt === queued.modifiedAt ? cached : queued;
 
-  if (!isThere(workIn(work), workIn(there))) {
+  // The same id for the same save: another tab, or a start after the app was
+  // closed midway, finds the copy made.
+  const copyId = `${queued.id}-${queued.modifiedAt.toString(36)}`;
+  if (!isSameWork(work, there) && !loadDocumentFromStorage(copyId) && !getTrashItem(copyId)) {
     const { collectionId: _collection, ...copy } = asPersonalCopy(work);
+    copy.id = copyId;
     copy.name = `${work.name} (my changes)`;
     await ensureDocBlobsLocal(copy).catch(() => false);
-    // Throws when this device is full. The save then stays queued.
-    usePersistenceStore.getState().adoptDocument(copy);
+    try {
+      usePersistenceStore.getState().adoptDocument(copy);
+    } catch (error) {
+      // The save stays queued, and is tried again.
+      if (!toldOfNoRoom.has(copyId)) {
+        toldOfNoRoom.add(copyId);
+        useNotificationStore
+          .getState()
+          .error(`There’s no room on this device for your changes to “${work.name}”. Free some space, and DocuShark keeps them as a local document.`, { category: 'permanent' });
+      }
+      throw error;
+    }
     useNotificationStore
       .getState()
       .info(

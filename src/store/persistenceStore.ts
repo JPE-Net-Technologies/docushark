@@ -31,7 +31,7 @@ import { useFieldStore } from './fieldStore';
 import { settingsForSave, useDocumentSettingsStore } from './documentSettingsStore';
 import { useUserStore } from './userStore';
 import { isRelayAuthenticated, relaySessionUsable, useConnectionStore } from './connectionStore';
-import { useRelayDocumentStore, getDocProvider, hasRelayDocumentProvider } from './relayDocumentStore';
+import { useRelayDocumentStore, getDocProvider, getEffectivePermission, hasRelayDocumentProvider } from './relayDocumentStore';
 import { useCollectionStore } from './collectionStore';
 import { stampCollectionMembership } from './collectionMembership';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
@@ -1837,8 +1837,15 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // from fetchDocumentList - we just set it as active and cache content
         const registry = useDocumentRegistry.getState();
         if (!registry.hasDocument(docWithRelayFlag.id)) {
-          // If not registered yet, register as local (cached copy)
-          registry.registerLocal(metadata);
+          // Not listed yet. Never as a local document: that has no engine, and
+          // no workspace to go by (DSK-320).
+          const { host, user } = useConnectionStore.getState();
+          registry.registerRemote(
+            metadata,
+            host?.address ?? 'unknown',
+            getEffectivePermission(metadata, user?.id, user?.role),
+            'synced',
+          );
         }
         registry.setActiveDocument(docWithRelayFlag.id);
         registry.setDocumentContent(docWithRelayFlag.id, docWithRelayFlag);

@@ -39,6 +39,8 @@ export interface SyncStateProvider {
   deleteDocument(docId: string): Promise<unknown>;
   /** True when the provider can dispatch requests right now. */
   isReady(): boolean;
+  /** Whether a document is synced live, so a save of it that fails says nothing about it (DSK-320). */
+  isLive?(docId: string): boolean;
 }
 
 // ============ Types ============
@@ -335,7 +337,8 @@ export class SyncStateManager {
           registry.setSyncState(result.operation.documentId, 'synced');
           registry.resetPendingChanges(result.operation.documentId);
         }
-      } else if (queued.has(result.operation.id)) {
+      } else if (queued.has(result.operation.id) && !this.provider?.isLive?.(result.operation.documentId)) {
+        // A live document marked so would be saved whole from its next edit on.
         registry.setSyncState(result.operation.documentId, 'error');
       }
     }

@@ -50,6 +50,10 @@ export function createCloudTokenRefresher(): TokenRefresher {
     try {
       const r = await webClient.refreshAppToken({ token });
       const expiresAtMs = r.expiresAt * 1000; // server sends Unix seconds
+      // Signed out, in, or over to another workspace meanwhile: saving it would
+      // bring the old session back at the next start (DSK-320).
+      const changed = useConnectionStore.getState().token !== state.token || (await loadConnection())?.jwt !== conn.jwt;
+      if (changed) return null;
       await saveConnection(r.relayUrl || conn.relayUrl, r.token, {
         jwtExpiresAt: expiresAtMs,
         ...(r.workspaceName !== null ? { workspaceName: r.workspaceName } : {}),

@@ -3,6 +3,7 @@ import {
   useCollaborationStore,
   subscribeToRemoteChanges,
   initializeCRDTFromState,
+  handleRelayJoinError,
   isCollabContentDoc,
   type CollaborationConfig,
 } from './collaborationStore';
@@ -12,6 +13,7 @@ import { useDocumentRegistry } from '../store/documentRegistry';
 import type { DocumentMetadata } from '../types/Document';
 
 // Mock dependencies
+const ydoc = vi.hoisted(() => ({ hasShapes: false }));
 vi.mock('./YjsDocument', () => ({
   YjsDocument: vi.fn().mockImplementation(() => ({
     getDoc: vi.fn().mockReturnValue({}),
@@ -31,6 +33,7 @@ vi.mock('./YjsDocument', () => ({
     initializeFromState: vi.fn(),
     // JP-402 canvas undo/redo surface.
     onUndoStackChange: vi.fn(() => vi.fn()),
+    hasAnyShapes: vi.fn(() => ydoc.hasShapes),
     undo: vi.fn(),
     redo: vi.fn(),
     canUndo: vi.fn(() => false),
@@ -306,9 +309,34 @@ describe('collaborationStore', () => {
       expect(provider?.destroy).toHaveBeenCalled();
       expect(state.getSyncProvider()).toBeNull();
       expect(state.config).toEqual({ serverUrl: 'ws://localhost:9876/ws', documentId: 'doc-1', user: expect.anything() });
-      expect([state.isSynced, state.connectionStatus]).toEqual([false, 'disconnected']);
+      // As when a connection drops: an empty writing page stays editable.
+      expect([state.isSynced, state.connectionStatus]).toEqual([true, 'disconnected']);
       expect(hoisted.relayDocStore.setProvider).toHaveBeenCalledWith(null);
       expect(hoisted.relayDocStore.clearRelayDocuments).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps it too before the first answer, when this device has the sync data', () => {
+      useCollaborationStore.getState().startSession(createTestConfig());
+      useCollaborationStore.setState({ isAdopted: false, isIdbSynced: true });
+      ydoc.hasShapes = true;
+      useCollaborationStore.getState().signOut();
+      ydoc.hasShapes = false;
+      expect(useCollaborationStore.getState().isActive).toBe(true);
+    });
+
+    it.each([
+      ['without its sync data here', () => useCollaborationStore.setState({ isAdopted: false, isIdbSynced: true })],
+      ['that the relay refused', () => {
+        useCollaborationStore.setState({ isAdopted: true });
+        handleRelayJoinError('ERR_UNKNOWN_DOC: no such document', 'doc-1');
+      }],
+    ])('ends the engine of a document %s: its work is saved whole', (_, given) => {
+      useCollaborationStore.getState().startSession(createTestConfig());
+      given();
+      useCollaborationStore.getState().signOut();
+      expect(useCollaborationStore.getState().isActive).toBe(false);
+      useCollaborationStore.getState()._markSyncedHandshake();
+      useCollaborationStore.setState({ isSynced: false });
     });
 
     it('drops the identity when no workspace document is open', () => {

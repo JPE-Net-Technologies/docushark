@@ -17,7 +17,7 @@ vi.mock('../collaboration/prefetchYdoc', () => ({ prefetchYdoc: h.prefetchYdoc, 
 import { RelayError } from '../api/relayClient';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { useNotificationStore } from '../store/notificationStore';
-import { loadDocumentFromStorage } from '../store/persistenceStore';
+import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { useRelayDocumentStore, type DocumentProvider } from '../store/relayDocumentStore';
 import type { DiagramDocument } from '../types/Document';
 import { keepQueuedWorkApart } from './queuedSaves';
@@ -70,6 +70,10 @@ describe('a queued save', () => {
 
   it.each([
     ['a moved shape', plan([shape('old', 40)], '<p>Text</p>')],
+    ['a shape deleted', plan([], '<p>Text</p>')],
+    ['another name', plan([shape('old')], '<p>Text</p>', { name: 'Plan B' })],
+    ['a picture', plan([shape('old')], '<p>Text<img src="blob://1"></p>')],
+    ['a ticked box', plan([shape('old')], '<p data-checked="true">Text</p>')],
     ['other words', plan([shape('old')], '<p>Text, and more</p>')],
     ['a reference', plan([shape('old')], '<p>Text</p>', { references: { items: { r1: { id: 'r1' } }, itemOrder: ['r1'] } })],
     ['a field', plan([shape('old')], '<p>Text</p>', { fields: { fields: { who: { name: 'who', value: 'me' } }, order: ['who'] } })],
@@ -80,9 +84,9 @@ describe('a queued save', () => {
     expect(personal()).toHaveLength(1);
   });
 
-  it('whose work is all in the workspace is dropped quietly', async () => {
-    workspaceHas(async () => plan([shape('old'), shape('theirs')], '<p id="x1">Some <strong>text</strong></p>', { modifiedAt: 9 }));
-    const mine = plan([shape('old')], '<p>Some <b>text</b></p>\n', { whiteboard: { boards: { b: { notes: {} } } } });
+  it('with the same work as the workspace is dropped quietly', async () => {
+    workspaceHas(async () => plan([shape('old')], '<p id="x1">Some <strong>text</strong></p>', { modifiedAt: 9 }));
+    const mine = plan([shape('old')], '<p>Some <strong>text</strong></p>\n', { whiteboard: { boards: { b: { notes: {} } } } });
     expect(await keepQueuedWorkApart(mine)).toBe(true);
     expect(personal()).toEqual([]);
     expect(said()).toEqual([]);
@@ -94,14 +98,35 @@ describe('a queued save', () => {
     expect(personal()).toEqual([]);
   });
 
-  it('stays queued when this device has no room for the copy', async () => {
+  it('is kept once, by two tabs or two starts, and not again from the Trash', async () => {
+    workspaceHas(async () => plan([], ''));
+    const mine = plan([shape('mine')], '');
+    await keepQueuedWorkApart(mine);
+    const { id } = personal()[0]!;
+    await keepQueuedWorkApart(mine);
+    expect(personal()).toHaveLength(1);
+    expect(said()).toHaveLength(1);
+
+    usePersistenceStore.getState().deleteDocument(id);
+    await keepQueuedWorkApart(mine);
+    expect(personal()).toEqual([]);
+
+    // A later save is other work.
+    await keepQueuedWorkApart(plan([shape('mine')], '', { modifiedAt: 6 }));
+    expect(personal()).toHaveLength(1);
+  });
+
+  it('stays queued when this device has no room for the copy, and says so once', async () => {
     workspaceHas(async () => plan([], ''));
     const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('quota');
     });
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    await expect(keepQueuedWorkApart(plan([shape('mine')], ''))).rejects.toThrow('Storage may be full');
+    for (let reconnect = 0; reconnect < 2; reconnect++) {
+      await expect(keepQueuedWorkApart(plan([shape('mine')], ''))).rejects.toThrow('Storage may be full');
+    }
     full.mockRestore();
+    expect(said()).toEqual([expect.stringContaining('no room on this device')]);
   });
 
   it('takes the offline copy of the same save, which has the text of pages made offline', async () => {
@@ -125,6 +150,7 @@ describe('a queued save', () => {
     h.prefetchYdoc.mockResolvedValueOnce('failed');
     await keepQueuedWorkApart(plan([shape('mine')], ''));
     expect(h.put).not.toHaveBeenCalled();
+    h.prefetchYdoc.mockResolvedValueOnce('fetched');
     await keepQueuedWorkApart(plan([shape('mine')], ''));
     expect(h.put).toHaveBeenCalledWith(theirs, expect.any(String), expect.any(String));
   });
