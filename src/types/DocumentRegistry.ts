@@ -175,26 +175,6 @@ export interface DocumentRegistryEntry {
   loadError?: string;
 }
 
-/** The complete document registry state */
-export interface DocumentRegistryState {
-  /** All documents indexed by ID */
-  entries: Record<string, DocumentRegistryEntry>;
-  /** Currently active document ID */
-  activeDocumentId: string | null;
-  /** Filter for document list display */
-  filter: DocumentFilter;
-}
-
-/** Filter options for document list */
-export interface DocumentFilter {
-  /** Show documents of these types */
-  types: ('local' | 'remote' | 'cached')[];
-  /** Filter by host ID (for remote/cached only) */
-  relayId?: string;
-  /** Search query for document name */
-  searchQuery?: string;
-}
-
 // ============ Type Guards ============
 
 /** Check if a document record is a local document */
