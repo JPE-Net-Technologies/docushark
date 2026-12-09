@@ -18,7 +18,6 @@ import {
   type CachedDocument,
   type ExternalDocument,
   type DocumentRegistryEntry,
-  type DocumentFilter,
   type SyncState,
   type Permission,
   isLocalDocument,
@@ -71,8 +70,6 @@ interface DocumentRegistryState {
   entries: Record<string, DocumentRegistryEntry>;
   /** Currently active document ID */
   activeDocumentId: string | null;
-  /** Current filter for document list */
-  filter: DocumentFilter;
   /** Last sync timestamp for remote documents */
   lastSyncAt: number | null;
   /** Whether currently fetching remote document list */
@@ -183,10 +180,12 @@ interface DocumentRegistryActions {
 
   // ============ Filtering & Queries ============
 
-  /** Set filter for document list */
-  setFilter: (filter: Partial<DocumentFilter>) => void;
-
-  /** Get filtered document list */
+  /**
+   * The documents the browser lists: every local one, and the active
+   * workspace's. What the sidebar narrows them to is the browser's own state
+   * (`useDocumentBrowserModel`), never kept here: a saved choice outlived the
+   * sidebar's and hid documents under "All documents".
+   */
   getFilteredDocuments: () => DocumentRecord[];
 
   /** Get all local documents */
@@ -235,9 +234,6 @@ interface DocumentRegistryActions {
 const initialState: DocumentRegistryState = {
   entries: {},
   activeDocumentId: null,
-  filter: {
-    types: ['local', 'remote', 'cached'],
-  },
   lastSyncAt: null,
   isFetchingRemote: false,
   error: null,
@@ -619,15 +615,8 @@ export const useDocumentRegistry = create<DocumentRegistryState & DocumentRegist
 
       // ============ Filtering & Queries ============
 
-      setFilter: (filter) => {
-        set((state) => ({
-          filter: { ...state.filter, ...filter },
-        }));
-      },
-
       getFilteredDocuments: () => {
-        const state = get();
-        const { filter, entries } = state;
+        const { entries } = get();
         // JP-370: scope relay-backed docs to the ACTIVE workspace. Two
         // workspaces can be served by the same relay host, and the registry
         // persists every workspace's entries across switches/sessions, so
@@ -638,27 +627,12 @@ export const useDocumentRegistry = create<DocumentRegistryState & DocumentRegist
           .map((entry) => entry.record)
           .filter((record) => {
             // External (guest) records never appear in the browser — they are
-            // session-only render state, not library membership (JP-464). The
-            // filter's type vocabulary deliberately doesn't know them.
+            // session-only render state, not library membership (JP-464).
             if (record.type === 'external') return false;
-            // Filter by type
-            if (!filter.types.includes(record.type)) return false;
 
             // Workspace scope (remote/cached only).
             if (isRemoteDocument(record) && record.workspaceId !== ws) return false;
             if (isCachedDocument(record) && record.workspaceId !== ws) return false;
-
-            // Filter by host (for remote/cached)
-            if (filter.relayId) {
-              if (isRemoteDocument(record) && record.relayId !== filter.relayId) return false;
-              if (isCachedDocument(record) && record.relayId !== filter.relayId) return false;
-            }
-
-            // Filter by search query
-            if (filter.searchQuery) {
-              const query = filter.searchQuery.toLowerCase();
-              if (!record.name.toLowerCase().includes(query)) return false;
-            }
 
             return true;
           })
@@ -770,14 +744,13 @@ export const useDocumentRegistry = create<DocumentRegistryState & DocumentRegist
       // version-bump pattern in uiPreferencesStore / settingsStore.
       migrate: (persisted) => persisted as DocumentRegistryState,
       partialize: (state) => ({
-        // Persist entries (record metadata) and filter preferences — except
-        // external (guest) records: a share-link snapshot is render state for
-        // one tab, and persisting it would leave a "Shared with you" ghost in
-        // the visitor's storage across sessions (JP-464).
+        // Persist entries (record metadata) — except external (guest) records:
+        // a share-link snapshot is render state for one tab, and persisting it
+        // would leave a "Shared with you" ghost in the visitor's storage across
+        // sessions (JP-464).
         entries: Object.fromEntries(
           Object.entries(state.entries).filter(([, e]) => e.record.type !== 'external'),
         ),
-        filter: state.filter,
         // Don't persist: activeDocumentId, lastSyncAt, isFetchingRemote, error
       }),
       // Only persist the record, not the full document content
@@ -806,9 +779,9 @@ export const useDocumentRegistry = create<DocumentRegistryState & DocumentRegist
           };
         }
 
+        // Only the entries come back. Earlier versions also saved a `filter`.
         return {
           ...current,
-          ...persistedState,
           entries: cleanedEntries,
         };
       },

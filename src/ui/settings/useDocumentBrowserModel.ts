@@ -299,7 +299,6 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   const isFetchingRemote = useDocumentRegistry((s) => s.isFetchingRemote);
   const registryError = useDocumentRegistry((s) => s.error);
   const getFilteredDocuments = useDocumentRegistry((s) => s.getFilteredDocuments);
-  const setFilter = useDocumentRegistry((s) => s.setFilter);
 
   // Persistence store
   const currentDocumentId = usePersistenceStore((s) => s.currentDocumentId);
@@ -371,7 +370,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   );
 
   // Local state
-  const [filterMode, setFilterModeState] = useState<FilterMode>('all');
+  const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [collectionFilter, setCollectionFilter] = useState<string | null>(null);
   const [pdfExportOpen, setPdfExportOpen] = useState(false);
@@ -1031,22 +1030,6 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     };
     input.click();
   }, []);
-
-  const setFilterMode = useCallback(
-    (mode: FilterMode) => {
-      setFilterModeState(mode);
-      const types: ('local' | 'remote' | 'cached')[] =
-        mode === 'all'
-          ? ['local', 'remote', 'cached']
-          : mode === 'local'
-            ? ['local']
-            : mode === 'relay'
-              ? ['remote']
-              : ['cached'];
-      setFilter({ types });
-    },
-    [setFilter]
-  );
 
   // Multi-select handlers
   const handleSelectToggle = useCallback(
