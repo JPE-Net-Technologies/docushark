@@ -40,6 +40,7 @@ import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { useSessionStore } from './sessionStore';
 import { useHistoryStore } from './historyStore';
 import { useDocumentRegistry } from './documentRegistry';
+import { belongsToAnotherWorkspace, documentWorkspaceId } from './documentWorkspace';
 import { useTrashStore } from './trashStore';
 import { isRemoteDocument, isCachedDocument, isSyncedDocument } from '../types/DocumentRegistry';
 import { isCollabContentDoc, ensureCollabSessionForDoc, useCollaborationStore } from '../collaboration';
@@ -137,6 +138,7 @@ function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
   const connected = useConnectionStore.getState().host?.address;
   // A brand-new doc with no origin yet is being created on the connected relay.
   const homeRelayId = home ?? connected ?? 'unknown';
+  const workspaceId = documentWorkspaceId(doc.id) ?? activeWorkspaceId();
 
   // JP-108 (relay sole writer): a doc in an active collab session is relay-owned
   // content — the CRDT sync + the relay's own persistence (JP-36 JSON + JP-108
@@ -146,7 +148,7 @@ function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
   // (→ prose + CRDT identity lost on the next hydrate). Keep only the local
   // cache so the doc still opens offline.
   if (isCollabContentDoc(doc.id)) {
-    void RelayDocumentCache.put(doc, homeRelayId, activeWorkspaceId()).catch((e) =>
+    void RelayDocumentCache.put(doc, homeRelayId, workspaceId).catch((e) =>
       console.error('[persistenceStore] Failed to cache collab edit:', e),
     );
     // JP-234: the REST `saveToHost` is suppressed above for collab docs (the
@@ -203,7 +205,7 @@ function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
   // relay's own flatten writes the real HTML from its fragment once the CRDT
   // handoff completes.
   const queueForReplay = (reason: string): void => {
-    void RelayDocumentCache.put(doc, homeRelayId, activeWorkspaceId()).catch((e) =>
+    void RelayDocumentCache.put(doc, homeRelayId, workspaceId).catch((e) =>
       console.error('[persistenceStore] Failed to cache relay edit:', e),
     );
     getSyncStateManager().queueSave(doc, homeRelayId);
@@ -1947,10 +1949,11 @@ export function initializePersistence(): void {
     }
   }
 
-  // Try to load the last opened document
+  // Try to load the last opened document, unless it's another workspace's than
+  // the one signed in to: switching closed it (DSK-320).
   const lastDocId = localStorage.getItem(STORAGE_KEYS.CURRENT_DOCUMENT);
 
-  if (lastDocId) {
+  if (lastDocId && !belongsToAnotherWorkspace(lastDocId)) {
     // If the last doc is a relay document, don't fall back to a fresh local
     // doc when it can't be loaded (server may not be up yet). Instead, park
     // the selection and let the collab provider reattach on auth.
@@ -2009,6 +2012,12 @@ type DetailsResult =
 function isWorkspaceDocument(docId: string): boolean {
   const record = useDocumentRegistry.getState().getRecord(docId);
   return (record && isSyncedDocument(record)) || loadDocumentFromStorage(docId)?.isRelayDocument === true;
+}
+
+/** The open document's id, if it's a workspace document. */
+export function openWorkspaceDocumentId(): string | null {
+  const docId = usePersistenceStore.getState().currentDocumentId;
+  return docId && (isWorkspaceDocument(docId) || isCollabContentDoc(docId)) ? docId : null;
 }
 
 /**

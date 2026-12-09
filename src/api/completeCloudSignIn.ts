@@ -18,6 +18,7 @@
 
 import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
 import { saveConnection } from './relayConnection';
 import { standUpRestProvider } from './restoreCloudSession';
 
@@ -55,7 +56,24 @@ export interface CompleteCloudSignInArgs {
 }
 
 export async function completeCloudSignIn(args: CompleteCloudSignInArgs): Promise<void> {
-  const { relayUrl, cloudBaseUrl, token, expiresAt, documentId, workspaceName, workspaceSlug } = args;
+  const { relayUrl, cloudBaseUrl, token, expiresAt, workspaceName, workspaceSlug } = args;
+  let { documentId } = args;
+
+  // Signing in to another workspace closes a document of the last one, as
+  // switching does (DSK-320). First, so its last edits are saved as its own.
+  if (documentId && belongsToAnotherWorkspace(documentId, token)) {
+    const { usePersistenceStore } = await import('../store/persistenceStore');
+    const { useNotificationStore } = await import('../store/notificationStore');
+    const { currentDocumentId, currentDocumentName, newDocument } = usePersistenceStore.getState();
+    // A sign-in can take minutes, and another document may be open by now.
+    if (currentDocumentId === documentId) {
+      newDocument();
+      useNotificationStore
+        .getState()
+        .info(`“${currentDocumentName}” belongs to another workspace, so it was closed. Your changes sync when you open it there.`);
+    }
+    documentId = null;
+  }
 
   // Persist URLs + token (+ workspace display identity), then assert the token
   // into the in-memory connection store so the token-expiry monitor + any later

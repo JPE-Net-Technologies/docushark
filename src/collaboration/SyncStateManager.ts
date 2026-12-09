@@ -24,6 +24,8 @@ import {
 } from '../storage/SyncQueueStorage';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { useConnectionStore, type ConnectionStatus } from '../store/connectionStore';
+import { activeWorkspaceId, DEFAULT_WORKSPACE_ID } from '../store/activeWorkspace';
+import { documentWorkspaceId, tokenWorkspaceId } from '../store/documentWorkspace';
 import { serializeDocForRest } from '../store/serializeDocForRest';
 import type { DiagramDocument } from '../types/Document';
 
@@ -237,7 +239,12 @@ export class SyncStateManager {
     // The queued body IS a REST body (it replays as one) — serialize it at
     // enqueue time so the withhold reflects the markers as they were when the
     // edit happened, not whenever the replay fires (JP-423).
-    const operation = this.queue.enqueueSave(serializeDocForRest(document), relayId);
+    const workspaceId = documentWorkspaceId(document.id) ?? activeWorkspaceId();
+    const operation = this.queue.enqueueSave(
+      serializeDocForRest(document),
+      relayId,
+      workspaceId === DEFAULT_WORKSPACE_ID ? undefined : workspaceId,
+    );
 
     // Update registry sync state
     const registry = useDocumentRegistry.getState();
@@ -278,6 +285,29 @@ export class SyncStateManager {
    */
   discardPending(documentId: string): void {
     this.queue.removeByDocumentId(documentId);
+  }
+
+  /** The workspace an operation is for, if this device can tell. */
+  private workspaceOf(operation: QueuedOperation): string | undefined {
+    return operation.workspaceId ?? documentWorkspaceId(operation.documentId);
+  }
+
+  /**
+   * Whether an operation is for the workspace signed in to (DSK-320): one relay
+   * can serve many. A relay with a single workspace takes everything queued for
+   * it.
+   */
+  private isForThisWorkspace(operation: QueuedOperation): boolean {
+    const signedInTo = tokenWorkspaceId();
+    return signedInTo === undefined || this.workspaceOf(operation) === signedInTo;
+  }
+
+  /** Drop everything queued for a workspace, and wait until storage has too (DSK-320). */
+  async discardWorkspace(workspaceId: string): Promise<void> {
+    for (const operation of this.queue.getAll()) {
+      if (this.workspaceOf(operation) === workspaceId) this.queue.remove(operation.id);
+    }
+    await this.whenPersisted();
   }
 
   /**
@@ -355,7 +385,8 @@ export class SyncStateManager {
         async (operation) => {
           await this.processOperation(operation);
         },
-        this.options.maxRetries
+        this.options.maxRetries,
+        (operation) => this.isForThisWorkspace(operation)
       );
 
       // Update registry states for processed documents
@@ -406,7 +437,8 @@ export class SyncStateManager {
         async (operation) => {
           await this.processOperation(operation);
         },
-        this.options.maxRetries
+        this.options.maxRetries,
+        (operation) => this.isForThisWorkspace(operation)
       );
 
       // Update registry states
@@ -436,6 +468,10 @@ export class SyncStateManager {
   private async processOperation(operation: QueuedOperation): Promise<void> {
     if (!this.provider) {
       throw new Error('No provider available');
+    }
+    // Asked again: the workspace may have been switched since the run began.
+    if (!this.isForThisWorkspace(operation)) {
+      throw new Error('Another workspace is signed in to');
     }
 
     if (operation.type === 'save') {

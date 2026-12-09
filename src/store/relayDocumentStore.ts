@@ -30,6 +30,7 @@ import {
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { AssetUploadError } from '../services/transferErrors';
 import { activeWorkspaceId } from './activeWorkspace';
+import { belongsToAnotherWorkspace } from './documentWorkspace';
 import { registerBlobDownloader } from '../storage/blobResolver';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { isCollabContentDoc, useCollaborationStore } from '../collaboration/collaborationStore';
@@ -651,6 +652,11 @@ interface RelayDocumentActions {
 /** Document provider instance (module-level singleton) */
 let docProvider: DocumentProvider | null = null;
 
+/** A whole document goes to its own workspace, not whichever is signed in to (DSK-320). */
+function assertOwnWorkspace(docId: string): void {
+  if (belongsToAnotherWorkspace(docId)) throw new Error('This document belongs to another workspace');
+}
+
 /**
  * Whether a REST document provider is installed. Creating or transferring a
  * relay document needs only this plus a usable token (JP-211, DSK-195); the
@@ -700,6 +706,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
     fetchDocumentList: async () => {
       // The provider this listing started with: a sign-out can swap it mid-way.
       const provider = docProvider;
+      const workspaceId = activeWorkspaceId();
       if (!provider) {
         set({ error: 'Not connected to host' });
         return;
@@ -709,6 +716,9 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
 
       try {
         const documents = await provider.listDocuments();
+        // Signed out, or switched, meanwhile: these would be registered as the
+        // new workspace's (DSK-320), which has a listing of its own.
+        if (!docProvider || activeWorkspaceId() !== workspaceId) return;
 
         // Convert to record
         const relayDocuments: Record<string, DocumentMetadata> = {};
@@ -942,6 +952,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       if (!docProvider) {
         throw new Error('Not connected to host');
       }
+      assertOwnWorkspace(doc.id);
 
       const registry = useDocumentRegistry.getState();
 
@@ -1004,6 +1015,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // Save with optional version check (+ JP-375 tombstone override).
         // serializeDocForRest applies at the wire ONLY (JP-423): the cache /
         // registry puts below must keep the full body.
+        assertOwnWorkspace(doc.id); // The upload above can take minutes.
         const saveResult = await docProvider.saveDocument(
           serializeDocForRest(docToSave),
           expectedVersion,
@@ -1060,6 +1072,8 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         });
         return undefined;
       }
+      // Its files go to its own workspace, not whichever is signed in to (DSK-320).
+      if (belongsToAnotherWorkspace(doc.id)) return undefined;
       const hashes = collectBlobReferences(doc);
       console.log('[JP-234] uploadCollabBlobs:', doc.id, 'referenced blobs:', hashes);
       if (hashes.length === 0) return undefined;

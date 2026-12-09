@@ -32,6 +32,7 @@ vi.mock('../store/documentRegistry', () => ({
   useDocumentRegistry: {
     getState: () => ({
       hasDocument: () => false,
+      getRecord: () => undefined,
       isRemoteDocument: () => false,
       setSyncState: () => {},
       incrementPendingChanges: () => {},

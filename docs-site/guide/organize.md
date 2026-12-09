@@ -85,7 +85,7 @@ The **Trash**, on the left of Documents, restores a document (as a local documen
 DocuShark works offline, but what's available depends on where a document lives:
 
 - A **local** document is always available. It was never anywhere else.
-- A **workspace** document is available offline once it's on this device. Opening it keeps a copy here, though files and images you haven't viewed may be missing; making it available offline (below) fetches everything. Changes you make offline sync when you reconnect. If the document was deleted while you were away, or you lost access to it, your changes go to your Trash instead, where you can restore them as a personal copy.
+- A **workspace** document is available offline once it's on this device. Opening it keeps a copy here, though files and images you haven't viewed may be missing; making it available offline (below) fetches everything. Changes you make offline sync when you reconnect. If the document was deleted while you were away, or you lost access to it, your changes go to your Trash instead, where you can restore them as a personal copy. Signing out keeps these copies, and a workspace document you have open stays open: what you change syncs the next time you sign in to that workspace and open it.
 
 Before a flight or a site visit, choose **Make available offline** from the document's ⋯ menu in Documents, or click the cloud icon on its card. DocuShark downloads the document and every file and image in it, and the card counts the files as they arrive, so you can keep editing without a connection. If some files fail to download, the document still works, and **Finish saving offline** in the same menu tries the rest again.
 

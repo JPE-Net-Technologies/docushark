@@ -14,6 +14,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 const cacheMock = vi.hoisted(() => ({
   put: vi.fn<(a0: unknown, a1: string, a2: string) => Promise<void>>(async () => {}),
   getMeta: vi.fn<(a0: string, a1: string) => { relayId: string; cachedAt: number } | null>(() => null),
+  list: vi.fn(() => [] as { id: string; workspaceId: string }[]),
 }));
 vi.mock('../storage/RelayDocumentCache', () => ({ RelayDocumentCache: cacheMock }));
 
@@ -112,6 +113,18 @@ describe('JP-117 — relay save routing by origin relay', () => {
     expect(syncManagerMock.queueSave.mock.calls[0]?.[1]).toBe(RELAY_A);
     expect(cacheMock.put).toHaveBeenCalledTimes(1);
     expect(cacheMock.put.mock.calls[0]?.[1]).toBe(RELAY_A);
+  });
+
+  it('keeps the offline copy under the document’s own workspace, whichever is signed in to (DSK-320)', () => {
+    const tokenFor = (id: string) => `x.${btoa(JSON.stringify({ wsp: [{ id, role: 'member' }] }))}.x`;
+    useConnectionStore.getState().setToken(tokenFor('ws-a'), null);
+    registerHome('doc-A', RELAY_A);
+    useConnectionStore.getState().setToken(tokenFor('ws-b'), null);
+    saveDocumentToStorage(makeRelayDoc('doc-A'));
+
+    saveDocumentPdfSettings('doc-A', pdfSettings);
+
+    expect(cacheMock.put.mock.calls[0]?.[2]).toBe('ws-a');
   });
 
   it('pushes immediately when the connected relay IS the doc home', () => {

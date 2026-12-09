@@ -12,6 +12,9 @@ const h = vi.hoisted(() => ({
   // so an already-active session for the doc is a valid sign-in reopen signal even
   // when the registry record hasn't loaded yet (JP-392 boot-cached path).
   collabState: { isActive: false, config: null as { documentId: string } | null },
+  open: 'plan' as string | null,
+  newDocument: vi.fn(),
+  info: vi.fn(),
 }));
 
 vi.mock('./relayConnection', () => ({ saveConnection: h.saveConnection }));
@@ -29,6 +32,11 @@ vi.mock('../collaboration/ensureCollabSession', () => ({
   ensureCollabSessionForDoc: h.ensureCollabSessionForDoc,
 }));
 
+vi.mock('../store/persistenceStore', () => ({
+  usePersistenceStore: { getState: () => ({ currentDocumentId: h.open, currentDocumentName: 'Plan', newDocument: h.newDocument }) },
+}));
+vi.mock('../store/notificationStore', () => ({ useNotificationStore: { getState: () => ({ info: h.info }) } }));
+
 import { completeCloudSignIn } from './completeCloudSignIn';
 
 const base = {
@@ -43,6 +51,38 @@ beforeEach(() => {
   h.getRecord.mockReturnValue(undefined);
   h.collabState.isActive = false;
   h.collabState.config = null;
+});
+
+describe('signing in with a workspace document open (DSK-320)', () => {
+  const token = `x.${btoa(JSON.stringify({ wsp: [{ id: 'ws-b', role: 'member' }] }))}.x`;
+
+  it('closes one of another workspace, before the new token is in use', async () => {
+    h.getRecord.mockReturnValue({ type: 'cached', workspaceId: 'ws-a' });
+    h.collabState.isActive = true;
+    h.collabState.config = { documentId: 'plan' };
+    await completeCloudSignIn({ ...base, token, documentId: 'plan' });
+    expect(h.newDocument).toHaveBeenCalledTimes(1);
+    expect(h.newDocument.mock.invocationCallOrder[0]).toBeLessThan(h.setToken.mock.invocationCallOrder[0]!);
+    expect(h.info).toHaveBeenCalledWith(expect.stringContaining('“Plan”'));
+    expect(h.ensureCollabSessionForDoc).not.toHaveBeenCalled();
+  });
+
+  it('leaves alone what was opened while the sign-in was under way', async () => {
+    h.getRecord.mockReturnValue({ type: 'cached', workspaceId: 'ws-a' });
+    h.open = 'my-notes';
+    await completeCloudSignIn({ ...base, token, documentId: 'plan' });
+    h.open = 'plan';
+    expect(h.newDocument).not.toHaveBeenCalled();
+    expect(h.info).not.toHaveBeenCalled();
+    expect(h.ensureCollabSessionForDoc).not.toHaveBeenCalled();
+  });
+
+  it('goes on with one of the same workspace', async () => {
+    h.getRecord.mockReturnValue({ type: 'cached', workspaceId: 'ws-b' });
+    await completeCloudSignIn({ ...base, token, documentId: 'plan' });
+    expect(h.newDocument).not.toHaveBeenCalled();
+    expect(h.ensureCollabSessionForDoc).toHaveBeenCalledWith('plan');
+  });
 });
 
 describe('completeCloudSignIn (REST-only sign-in, JP — phantom-join fix)', () => {

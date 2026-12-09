@@ -34,6 +34,8 @@ interface BaseQueuedOperation {
   lastError?: string;
   /** Host ID this operation targets */
   relayId: string;
+  /** The workspace it's for: a host can serve many (DSK-320). Older ones lack it. */
+  workspaceId?: string;
 }
 
 /** Queued save operation */
@@ -107,7 +109,7 @@ export class OfflineQueue {
    * Queue a document save operation.
    * If a save for this document already exists, it's replaced (last-write-wins).
    */
-  enqueueSave(document: DiagramDocument, relayId: string): QueuedOperation {
+  enqueueSave(document: DiagramDocument, relayId: string, workspaceId?: string): QueuedOperation {
     // Remove any existing operation for this document (last-write-wins)
     this.removeByDocumentId(document.id);
 
@@ -119,6 +121,7 @@ export class OfflineQueue {
       timestamp: Date.now(),
       retryCount: 0,
       relayId,
+      ...(workspaceId ? { workspaceId } : {}),
     };
 
     this.queue.set(operation.id, operation);
@@ -217,11 +220,13 @@ export class OfflineQueue {
    *
    * @param processor - Function that executes each operation
    * @param maxRetries - Maximum retry attempts per operation (default: 3)
+   * @param accepts - Which operations to run; the others stay queued
    * @returns Results of all processed operations
    */
   async processAll(
     processor: (operation: QueuedOperation) => Promise<void>,
-    maxRetries = 3
+    maxRetries = 3,
+    accepts: (operation: QueuedOperation) => boolean = () => true
   ): Promise<ProcessResult[]> {
     if (this.processing) {
       console.log('[OfflineQueue] Already processing, skipping');
@@ -233,7 +238,7 @@ export class OfflineQueue {
 
     try {
       // Get operations sorted by timestamp (oldest first)
-      const operations = this.getOperationsSorted();
+      const operations = this.getOperationsSorted().filter(accepts);
 
       for (const operation of operations) {
         const result = await this.processOperation(operation, processor, maxRetries);
@@ -255,38 +260,13 @@ export class OfflineQueue {
   /**
    * Process operations for a specific host only.
    */
-  async processForHost(
+  processForHost(
     relayId: string,
     processor: (operation: QueuedOperation) => Promise<void>,
-    maxRetries = 3
+    maxRetries = 3,
+    accepts: (operation: QueuedOperation) => boolean = () => true
   ): Promise<ProcessResult[]> {
-    if (this.processing) {
-      console.log('[OfflineQueue] Already processing, skipping');
-      return [];
-    }
-
-    this.processing = true;
-    const results: ProcessResult[] = [];
-
-    try {
-      // Get operations for this host, sorted by timestamp
-      const operations = this.getOperationsSorted().filter((op) => op.relayId === relayId);
-
-      for (const operation of operations) {
-        const result = await this.processOperation(operation, processor, maxRetries);
-        results.push(result);
-
-        if (result.success) {
-          this.queue.delete(operation.id);
-        }
-      }
-
-      this.notifyChange();
-    } finally {
-      this.processing = false;
-    }
-
-    return results;
+    return this.processAll(processor, maxRetries, (op) => op.relayId === relayId && accepts(op));
   }
 
   /**

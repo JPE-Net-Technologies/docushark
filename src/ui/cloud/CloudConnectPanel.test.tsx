@@ -45,7 +45,7 @@ vi.mock('../../store/relayDocumentStore', () => ({
 }));
 vi.mock('../../collaboration', () => ({
   useCollaborationStore: (sel: (s: unknown) => unknown) =>
-    sel({ error: null, stopSession: vi.fn() }),
+    sel({ error: null, signOut: vi.fn() }),
   useIsRelaySessionLive: () => false,
 }));
 vi.mock('../../store/persistenceStore', () => ({

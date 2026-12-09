@@ -19,7 +19,7 @@ vi.mock('./offlineFirstEngine', () => ({
   isOfflineFirstEngineEnabled: () => flagEnabled,
 }));
 
-let record: { type: 'local' | 'remote' | 'cached' } | undefined;
+let record: { type: 'local' | 'remote' | 'cached'; workspaceId?: string } | undefined;
 vi.mock('../store/documentRegistry', () => ({
   useDocumentRegistry: { getState: () => ({ getRecord: () => record }) },
 }));
@@ -116,6 +116,42 @@ describe('ensureCollabSessionForDoc', () => {
     await ensureCollabSessionForDoc('doc-9');
 
     expect(collab.switchDocument).not.toHaveBeenCalled();
+  });
+
+  describe('another workspace’s document (DSK-320)', () => {
+    const tokenFor = (id: string) => `x.${btoa(JSON.stringify({ wsp: [{ id, role: 'member' }] }))}.x`;
+    const started = () => collab.startSession.mock.calls[0]![0] as { token?: string };
+
+    it('runs on its engine alone, with either token', async () => {
+      record = { type: 'cached', workspaceId: 'ws-a' };
+      useConnectionStore.getState().setToken(tokenFor('ws-b'), Date.now() + 60_000);
+      await ensureCollabSessionForDoc('plan');
+      expect(started().token).toBeUndefined();
+
+      collab.startSession.mockReset();
+      useConnectionStore.getState().reset();
+      connection = { relayUrl: 'http://relay.example:9876', jwt: tokenFor('ws-b'), jwtExpiresAt: Date.now() + 60_000 };
+      await ensureCollabSessionForDoc('plan');
+      expect(started().token).toBeUndefined();
+      // Still signed in, to its own workspace.
+      expect(useConnectionStore.getState().token).toBe(tokenFor('ws-b'));
+    });
+
+    it('is joined with a token for its own', async () => {
+      record = { type: 'cached', workspaceId: 'ws-a' };
+      useConnectionStore.getState().setToken(tokenFor('ws-a'), Date.now() + 60_000);
+      await ensureCollabSessionForDoc('plan');
+      expect(started().token).toBe(tokenFor('ws-a'));
+    });
+
+    it('is not joined by signing in elsewhere while it’s open', async () => {
+      record = { type: 'cached', workspaceId: 'ws-a' };
+      collab.isActive = true;
+      collab.config = { documentId: 'plan', serverUrl: 'ws://relay.example:9876/ws' };
+      useConnectionStore.getState().setToken(tokenFor('ws-b'), Date.now() + 60_000);
+      await ensureCollabSessionForDoc('plan');
+      expect(collab.switchDocument).not.toHaveBeenCalled();
+    });
   });
 
   it('switches the engine when active for a different doc', async () => {
