@@ -1,5 +1,5 @@
 {
- "count": 61,
+ "count": 63,
  "shapes": [
   {
    "type": "diamond",
@@ -1476,6 +1476,37 @@
    "description": "A regular polygon: a triangle, a hexagon, any number of sides from 3 to 12"
   },
   {
+   "type": "trapezoid",
+   "name": "Trapezoid",
+   "category": "basic",
+   "width": 140,
+   "height": 70,
+   "props": [
+    {
+     "key": "wide",
+     "type": "select",
+     "options": [
+      "bottom",
+      "top"
+     ]
+    }
+   ],
+   "defaults": {
+    "type": "trapezoid",
+    "width": 140,
+    "height": 70,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "A trapezoid with its long side at the bottom or the top, as for a manual operation in a flowchart"
+  },
+  {
    "type": "star",
    "name": "Star",
    "category": "basic",
@@ -1588,6 +1619,28 @@
     "labelColor": "auto"
    },
    "description": "A cylinder, as for a database or storage"
+  },
+  {
+   "type": "queue",
+   "name": "Queue",
+   "category": "basic",
+   "width": 150,
+   "height": 70,
+   "props": [],
+   "defaults": {
+    "type": "queue",
+    "width": 150,
+    "height": 70,
+    "rotation": 0,
+    "opacity": 1,
+    "locked": false,
+    "visible": true,
+    "fill": "#4a90d9",
+    "stroke": "#2c5282",
+    "strokeWidth": 2,
+    "labelColor": "auto"
+   },
+   "description": "A tube on its side, as for messages waiting: a queue, a topic or a stream"
   },
   {
    "type": "cloud",

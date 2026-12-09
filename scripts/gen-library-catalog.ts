@@ -64,7 +64,7 @@ export const CATALOG_LIBRARIES: LibraryShapeDefinition[][] = [
 ];
 
 /** Shapes the production editor doesn't draw yet. Take one out once it does, and generate again. */
-const NOT_IN_PRODUCTION_YET = new Set(['trapezoid', 'queue']);
+const NOT_IN_PRODUCTION_YET = new Set<string>([]);
 
 type CreateHandler = typeof import('../src/shapes/library/LibraryShapeHandler').createShapeHandler;
 
