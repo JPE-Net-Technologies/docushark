@@ -1,5 +1,6 @@
 import { Fragment, useState, useEffect, useCallback, useRef, useMemo, useLayoutEffect, type CSSProperties } from 'react';
 import { commandShortcut, getCanvasMenuCommands } from '../engine/CommandRegistry';
+import { canPasteStyle, copyStyle, pasteStyle } from '../engine/copiedStyle';
 import { hasCanvasClipboard, requestPasteAt } from '../engine/Engine';
 import { Vec2 } from '../math/Vec2';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
@@ -542,6 +543,20 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
     [firstShape, onClose]
   );
 
+  const pasteHere = world && !readOnly && (
+    <button
+      className="context-menu-item"
+      disabled={!hasCanvasClipboard()}
+      onClick={() => {
+        requestPasteAt(world);
+        onClose();
+      }}
+    >
+      <span className="context-menu-label">Paste here</span>
+      <span className="context-menu-shortcut">{commandShortcut('edit.paste')}</span>
+    </button>
+  );
+
   return (
     <div
       ref={menuRef}
@@ -603,6 +618,19 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
 
           <div className="context-menu-separator" />
 
+          {/* Also here: a swimlane or a boundary takes every right-click inside it. */}
+          {pasteHere}
+          <button className="context-menu-item" onClick={() => { copyStyle(); onClose(); }}>
+            <span className="context-menu-label">Copy style</span>
+            <span className="context-menu-shortcut">{commandShortcut('edit.copyStyle')}</span>
+          </button>
+          <button className="context-menu-item" disabled={!canPasteStyle()} onClick={() => { pasteStyle(); onClose(); }}>
+            <span className="context-menu-label">Paste style</span>
+            <span className="context-menu-shortcut">{commandShortcut('edit.pasteStyle')}</span>
+          </button>
+
+          <div className="context-menu-separator" />
+
           {/* Connector Routing submenu */}
           {hasConnector && (
             <Submenu label="Routing" items={routingItems} onClose={onClose} parentMenuRef={menuRef} onShiftChange={handleShiftChange} />
@@ -655,17 +683,7 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
         <>
           {world && !readOnly && (
             <>
-              <button
-                className="context-menu-item"
-                disabled={!hasCanvasClipboard()}
-                onClick={() => {
-                  requestPasteAt(world);
-                  onClose();
-                }}
-              >
-                <span className="context-menu-label">Paste here</span>
-                <span className="context-menu-shortcut">{commandShortcut('edit.paste')}</span>
-              </button>
+              {pasteHere}
               <button
                 className="context-menu-item"
                 onClick={() => {

@@ -154,6 +154,9 @@ export class InputHandler {
   // Track captured pointers
   private capturedPointers: Set<number> = new Set();
 
+  // The button each press began with, until it ends.
+  private pressedButtons: Map<number, PointerButton> = new Map();
+
   // Track active pointer positions for gesture detection
   private activePointers: Map<number, Vec2> = new Map();
 
@@ -303,6 +306,7 @@ export class InputHandler {
     } catch {
       // Some browsers may not support pointer capture
     }
+    this.pressedButtons.set(e.pointerId, this.getButton(e));
 
     // Track position for gesture detection
     const screenPoint = this.getScreenPoint(e);
@@ -400,6 +404,7 @@ export class InputHandler {
     // Release pointer capture
     this.releasePointer(e.pointerId);
     this.activePointers.delete(e.pointerId);
+    const button = this.releasedButton(e);
 
     // A press lifted before it was held long enough; or one that opened the
     // menu, whose lift isn't a click (DSK-287).
@@ -421,7 +426,7 @@ export class InputHandler {
     if (this.heldPress?.pointerId === e.pointerId) this.releaseHeldPress();
 
     const normalized = this.normalizePointerEvent(e, 'up');
-    this.onPointerEvent(normalized);
+    this.onPointerEvent({ ...normalized, button });
   }
 
   /**
@@ -433,6 +438,7 @@ export class InputHandler {
     // Release pointer capture
     this.releasePointer(e.pointerId);
     this.activePointers.delete(e.pointerId);
+    const button = this.releasedButton(e);
 
     if (this.pendingLongPress?.pointerId === e.pointerId) this.cancelLongPress();
     if (this.consumedPointers.delete(e.pointerId)) return;
@@ -454,7 +460,7 @@ export class InputHandler {
 
     // Treat cancel as up
     const normalized = this.normalizePointerEvent(e, 'up');
-    this.onPointerEvent(normalized);
+    this.onPointerEvent({ ...normalized, button });
   }
 
   /**
@@ -731,6 +737,18 @@ export class InputHandler {
       default:
         return 'none';
     }
+  }
+
+  /**
+   * The button a press ends with: the one it began with. A mouse sends one press
+   * and one release, however many buttons go down and up in between, and the
+   * release names the last one let go. A tool waiting for its own button never
+   * ended its drag, and the shape stayed stuck to the pointer.
+   */
+  private releasedButton(e: PointerEvent): PointerButton {
+    const button = this.pressedButtons.get(e.pointerId) ?? this.getButton(e);
+    this.pressedButtons.delete(e.pointerId);
+    return button;
   }
 
   /**

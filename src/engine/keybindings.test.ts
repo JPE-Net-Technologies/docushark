@@ -78,4 +78,12 @@ describe('CommandRegistry — dispatchKey', () => {
   it('never dispatches reserved bindings (tool keys owned by ToolManager)', () => {
     expect(dispatchKey(key('v'), 'canvas')).toBe(false);
   });
+
+  it('knows a letter with Alt by its place, where the keyboard types something else', () => {
+    const [combo] = parseCombo('Mod+Alt+C', true);
+    const press = (key: string, code: string) => ({ key, code, metaKey: true, altKey: true, ctrlKey: false, shiftKey: false }) as KeyboardEvent;
+    expect(eventMatchesCombo(press('ç', 'KeyC'), combo!)).toBe(true); // a Mac
+    expect(eventMatchesCombo(press('c', 'KeyJ'), combo!)).toBe(true); // another layout, whose C is elsewhere
+    expect(eventMatchesCombo(press('j', 'KeyC'), combo!)).toBe(false);
+  });
 });

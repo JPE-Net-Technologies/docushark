@@ -445,6 +445,45 @@ describe('InputHandler', () => {
       });
     });
 
+    // A mouse sends one press and one release, however many buttons go down and
+    // up in between, and the release names the last one let go.
+    describe('several buttons at once', () => {
+      const send = (type: string, button: number, buttons: number) =>
+        canvas._dispatch(type, createPointerEvent(type, { button, buttons }));
+      const releases = () =>
+        pointerCallback.mock.calls.map(([event]) => event as NormalizedPointerEvent).filter((event) => event.type === 'up').map((event) => event.button);
+
+      it('ends a press as the button it began with', () => {
+        // A drag: left down, middle down, left up, middle up.
+        send('pointerdown', 0, 1);
+        send('pointermove', 1, 5);
+        send('pointermove', 0, 4);
+        send('pointerup', 1, 0);
+        // A pan: middle down, left down, middle up, left up.
+        send('pointerdown', 1, 4);
+        send('pointermove', 0, 5);
+        send('pointermove', 1, 1);
+        send('pointerup', 0, 0);
+        expect(releases()).toEqual(['left', 'middle']);
+      });
+
+      it('ends a cancelled pan, which says left', () => {
+        send('pointerdown', 1, 4);
+        send('pointercancel', 0, 0);
+        expect(releases()).toEqual(['middle']);
+      });
+
+      it('takes a release at its word when the press was elsewhere', () => {
+        send('pointerdown', 1, 4);
+        send('pointerup', 1, 0);
+        send('pointerup', 0, 0);
+        send('pointerdown', 1, 4);
+        send('pointercancel', 0, 0);
+        send('pointerup', 0, 0);
+        expect(releases()).toEqual(['middle', 'left', 'middle', 'left']);
+      });
+    });
+
     describe('modifier keys', () => {
       it('detects shift key', () => {
         const event = createPointerEvent('pointerdown', { shiftKey: true });

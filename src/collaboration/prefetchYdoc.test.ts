@@ -1,6 +1,10 @@
-import { describe, it, expect } from 'vitest';
-import { Doc as YDoc, encodeStateAsUpdate, applyUpdate } from 'yjs';
-import { stripSidecarHeader } from './prefetchYdoc';
+import { describe, it, expect, vi } from 'vitest';
+import { Doc as YDoc, XmlElement, XmlText, encodeStateAsUpdate, applyUpdate } from 'yjs';
+
+const getYdoc = vi.hoisted(() => vi.fn<(docId: string) => Promise<Uint8Array | null>>());
+vi.mock('../store/relayDocumentStore', () => ({ getDocProvider: () => ({ getYdoc }) }));
+
+import { mergeRelayYdoc, stripSidecarHeader } from './prefetchYdoc';
 
 /** Frame a lib0-v1 update the way `relay/src/sync/binary.rs::encode_snapshot`
  * does: `b"DSKY" | format_version:u32 LE | server_version:u64 LE | update`. */
@@ -52,5 +56,47 @@ describe('stripSidecarHeader', () => {
     src.getMap('shapes:p1').set('s1', 'rect');
     const framed = frameSidecar(encodeStateAsUpdate(src), 2);
     expect(stripSidecarHeader(framed)).toBeNull();
+  });
+});
+
+describe('mergeRelayYdoc (DSK-318)', () => {
+  const page = (doc: YDoc) => doc.getXmlFragment('prose:r1');
+  function write(doc: YDoc, ...texts: string[]) {
+    const blocks = texts.map((text) => {
+      const block = new XmlElement('paragraph');
+      block.push([new XmlText(text)]);
+      return block;
+    });
+    page(doc).push(blocks);
+  }
+  const docOf = (clientID: number) => Object.assign(new YDoc(), { clientID });
+
+  it.each([1, 9])("keeps the relay's copy of a page that merges into a double, where others type (client %i)", async (clientID) => {
+    const [mine, relay] = [docOf(clientID), docOf(5)];
+    for (const doc of [mine, relay]) write(doc, 'One', 'Two');
+    getYdoc.mockImplementation(async () => frameSidecar(encodeStateAsUpdate(relay)));
+    await mergeRelayYdoc('plan', mine);
+    expect(page(mine).toString()).toBe('<paragraph>One</paragraph><paragraph>Two</paragraph>');
+
+    const first = page(relay).get(0) as XmlElement;
+    (first.get(0) as XmlText).insert(3, ', typed meanwhile');
+    applyUpdate(mine, encodeStateAsUpdate(relay));
+    expect(page(mine).toString()).toBe('<paragraph>One, typed meanwhile</paragraph><paragraph>Two</paragraph>');
+  });
+
+  it('leaves a page alone that says the same thing twice on the relay', async () => {
+    const [mine, relay] = [docOf(1), docOf(5)];
+    write(relay, 'One', 'Two', 'One', 'Two');
+    getYdoc.mockImplementation(async () => frameSidecar(encodeStateAsUpdate(relay)));
+    await mergeRelayYdoc('plan', mine);
+    expect(page(mine).length).toBe(4);
+  });
+
+  it('changes nothing when the relay is out of reach', async () => {
+    const mine = docOf(1);
+    write(mine, 'One');
+    getYdoc.mockRejectedValue(new TypeError('Failed to fetch'));
+    await mergeRelayYdoc('plan', mine);
+    expect(page(mine).length).toBe(1);
   });
 });

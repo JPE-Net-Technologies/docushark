@@ -94,6 +94,19 @@ describe('the empty-canvas menu (DSK-213)', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it('Paste here is on a shape too, as a swimlane takes every right-click inside it', () => {
+    const lane = shapeRegistry.getHandler('rectangle').create(new Vec2(0, 0), 'lane');
+    useDocumentStore.getState().addShape(lane);
+    useSessionStore.getState().select(['lane']);
+    render(<ContextMenu x={10} y={10} world={WORLD} onClose={vi.fn()} />);
+    expect(item('Paste here').disabled).toBe(true);
+    cleanup();
+    engine.hasCanvasClipboard.mockReturnValue(true);
+    render(<ContextMenu x={10} y={10} world={WORLD} onClose={vi.fn()} />);
+    fireEvent.click(item('Paste here'));
+    expect(engine.requestPasteAt).toHaveBeenCalledWith(WORLD);
+  });
+
   it('Add shape here makes the shape at the point, styled as its tool would, and selects it', () => {
     // A default style profile whose fill differs from the plain rectangle's, so
     // leaving the profile out would show.

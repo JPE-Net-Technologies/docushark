@@ -507,6 +507,7 @@ function CanvasContainerView({
     const world = engine && rect
       ? engine.camera.screenToWorld(new Vec2(e.clientX - rect.left, e.clientY - rect.top))
       : { x: 0, y: 0 };
+    engine?.toolManager.handleContextMenu(new Vec2(world.x, world.y), e);
     setContextMenu({ x: e.clientX, y: e.clientY, world: { x: world.x, y: world.y } });
   }, []);
 

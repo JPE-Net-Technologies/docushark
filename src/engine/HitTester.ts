@@ -94,7 +94,7 @@ export class HitTester {
       }
 
       const shape = shapes[id];
-      if (!shape) {
+      if (!shape || shape.visible === false) {
         continue;
       }
 

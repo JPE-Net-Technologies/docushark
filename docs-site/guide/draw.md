@@ -66,7 +66,7 @@ Each stroke is one shape: select it by clicking its line, then move, resize, rot
 - **Stacking:** right-click a shape and choose **Bring to Front** or **Send to Back**, or drag it in the **Layers** panel. The list shows the front first, and a line marks where a dragged row will land: drop on a row's upper half to put it above that row, on its lower half to put it below, or on the middle of a group's row to put it in the group, in front. To move several, select them and drag one: they move together, keeping their order. Dragging near the top or bottom of the list scrolls it. On a touch screen, drag a row by its grip, the dotted mark at its start.
 - **Layers** lists every shape on the page, front to back. In Designer, Technician and Power it's a tab beside **Properties**; **Show layers** in the command palette opens it in any layout. Select a shape on the canvas and the list shows its row, opening the groups it's in. On the tab, right-click a row and choose **Show properties** to edit that shape.
 
-Right-click a shape, or press and hold it on a touch screen, for everything else you can do with it: group and ungroup, **Select connected**, **Auto-layout** (with two or more selected; **Radial** also works from one connected shape), stacking, **Save to Library…**, **Export Selection…** and **Delete**. On a touch screen, tap a submenu such as **Auto-layout** to open it.
+Right-click a shape, or press and hold it on a touch screen, for everything else you can do with it: group and ungroup, **Select connected**, **Auto-layout** (with two or more selected; **Radial** also works from one connected shape), stacking, **Paste here**, **Save to Library…**, **Export Selection…** and **Delete**. That selects the shape; if it's already part of your selection, the menu acts on all of it. On a touch screen, tap a submenu such as **Auto-layout** to open it.
 
 ## Frames {#frames}
 
@@ -112,6 +112,8 @@ Every colour control opens the same picker, here and in your writing:
 - A field for any colour (`#ff6600`, `#f60`, `rgb(255, 102, 0)` or a name such as `crimson`), and **Custom** for choosing one by eye.
 
 If you'd rather not see the bar, turn off **Selection bar** in **Settings → General**; selecting a shape then opens Properties.
+
+To make other shapes match one you like, select it and press `Ctrl+Alt+C` (**Copy style**), then select the others and press `Ctrl+Alt+V` (**Paste style**). Both are in the right-click menu too. The colours, outline, text style and arrowheads go across; the text, size and icon stay. Pasting onto a group changes the shapes in it; to copy from a shape in a group, double-click it first.
 
 To save a look and reuse it across shapes and documents, see [Style profiles](./make-it-yours#style-profiles).
 

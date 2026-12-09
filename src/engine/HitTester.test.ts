@@ -91,6 +91,15 @@ describe('HitTester', () => {
       expect(result.id).toBe('rect3'); // rect3 is later in shapeOrder
     });
 
+    it('goes through a hidden shape to what is under it', () => {
+      const hidden = createTestRect({ id: 'hidden', x: 0, y: 0, visible: false });
+      shapes['hidden'] = hidden;
+      shapeOrder.push('hidden');
+      spatialIndex.insert(hidden);
+
+      expect(hitTester.hitTestPoint(new Vec2(0, 0), shapes, shapeOrder).id).toBe('rect1');
+    });
+
     it('finds shape at offset position', () => {
       const result = hitTester.hitTestPoint(new Vec2(200, 0), shapes, shapeOrder);
 
