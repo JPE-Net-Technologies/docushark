@@ -248,6 +248,9 @@ describe('a refused replay of a queued save (DSK-13)', () => {
     const provider = app.slice(app.indexOf('syncManager.setProvider({'), app.indexOf('syncManager.initialize()'));
     expect(provider).toContain('saveToHost(');
     expect(provider).toContain('handleReplayFailure(doc.id, e)');
+    // DSK-320: a document the workspace already has is never replaced.
+    expect(provider.indexOf('if (await keepQueuedWorkApart(doc)) return')).toBeGreaterThan(0);
+    expect(provider.indexOf('keepQueuedWorkApart(doc)')).toBeLessThan(provider.indexOf('saveToHost('));
   });
 });
 

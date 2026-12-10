@@ -19,6 +19,7 @@ const cacheMock = vi.hoisted(() => ({
   // JP-117: save routing now resolves a doc's home relay, consulting the
   // persistent cache as a fallback origin source. Default to no cached origin.
   getMeta: vi.fn<(a0: string) => { relayId: string; cachedAt: number } | null>(() => null),
+  list: vi.fn(() => [] as { id: string; workspaceId: string }[]),
 }));
 vi.mock('../storage/RelayDocumentCache', () => ({ RelayDocumentCache: cacheMock }));
 

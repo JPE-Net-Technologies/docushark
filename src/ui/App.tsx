@@ -84,6 +84,7 @@ import { rebuildConnectorRoutes } from '../engine/selectionLayout';
 import { registerRelayListAutoRefresh } from '../services/relayListAutoRefresh';
 import { useTrashStore } from '../store/trashStore';
 import { ensureDocBlobsLocal } from '../store/offlineAvailability';
+import { keepQueuedWorkApart } from '../services/queuedSaves';
 import { useUserStore } from '../store/userStore';
 import { useConnectionStore } from '../store/connectionStore';
 import { windowControls } from '../platform/window';
@@ -98,6 +99,7 @@ import {
 import { getDocumentMetadata } from '../types/Document';
 import { useAutoSaveInstall } from '../hooks/useAutoSave';
 import { useCollaborationSync } from '../collaboration';
+import { isCollabContentDoc } from '../collaboration/collaborationStore';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import type { ImportContext } from '../services/FileImportService';
 import { isGuestSession } from '../guest/guestSession';
@@ -505,11 +507,13 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
     // manager auto-processes its queue when the connection becomes
     // authenticated; we give it a provider that pushes via the relay store.
     // A save the workspace refuses (access revoked) moves to Trash instead of
-    // failing forever (DSK-13, `handleReplayFailure`).
+    // failing forever (DSK-13, `handleReplayFailure`). One of a document the
+    // workspace already has never replaces it (DSK-320, `keepQueuedWorkApart`).
     const syncManager = getSyncStateManager({ autoProcessOnReconnect: true });
     syncManager.setProvider({
       saveDocument: async (doc, expectedVersion) => {
         try {
+          if (await keepQueuedWorkApart(doc)) return undefined;
           return await useRelayDocumentStore.getState().saveToHost(doc, expectedVersion);
         } catch (e) {
           await handleReplayFailure(doc.id, e);
@@ -520,6 +524,7 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
       isReady: () =>
         useConnectionStore.getState().status === 'authenticated' &&
         useRelayDocumentStore.getState().authenticated,
+      isLive: isCollabContentDoc,
     });
     syncManager.initialize().catch(console.error);
 

@@ -102,7 +102,7 @@ export function CloudConnectPanel({
   const user = useConnectionStore((s) => s.user);
   const host = useConnectionStore((s) => s.host);
   const collabError = useCollaborationStore((s) => s.error);
-  const stopSession = useCollaborationStore((s) => s.stopSession);
+  const signOut = useCollaborationStore((s) => s.signOut);
   const currentDocumentId = usePersistenceStore((s) => s.currentDocumentId);
   // Token-accepted ("Signed in") vs the active doc actually live-synced — the
   // JP-123 distinction made first-class (JP-199).
@@ -437,13 +437,13 @@ export function CloudConnectPanel({
   }, []);
 
   const handleDisconnect = useCallback(() => {
-    stopSession();
+    signOut();
     void clearJwt();
     // JP-459: the directory is other people's names and emails, scoped to a
     // workspace we're leaving. Drop it with the session rather than leaving it
     // to be re-shown against whatever is signed in next.
     useWorkspaceDirectory.getState().clear();
-  }, [stopSession]);
+  }, [signOut]);
 
   // Remove Workspace (JP-237) — the destructive counterpart to Disconnect. Uses
   // an inline two-step confirm (mirrors the document browser's delete confirm)

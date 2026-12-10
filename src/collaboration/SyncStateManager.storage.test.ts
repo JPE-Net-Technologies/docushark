@@ -32,6 +32,7 @@ vi.mock('../store/documentRegistry', () => ({
   useDocumentRegistry: {
     getState: () => ({
       hasDocument: () => false,
+      getRecord: () => undefined,
       isRemoteDocument: () => false,
       setSyncState: () => {},
       incrementPendingChanges: () => {},
@@ -115,6 +116,22 @@ describe('the offline queue’s storage (DSK-282)', () => {
     await manager.whenPersisted();
     const saves = [...stored.values()] as Array<QueuedOperation & { document: DiagramDocument }>;
     expect(saves.map((op) => op.document.name)).toEqual(['second']);
+  });
+
+  it('forgets each save as it’s dealt with, not at the end of the run (DSK-320)', async () => {
+    manager.queueSave(doc('first'), 'relay');
+    manager.queueSave(doc('second'), 'relay');
+    await manager.whenPersisted();
+    let during: string[] = [];
+    manager.setProvider(
+      provider(async (d) => {
+        if (d.id !== 'second') return;
+        await manager.whenPersisted();
+        during = storedDocs();
+      }),
+    );
+    await manager.processQueue();
+    expect(during).toEqual(['second']);
   });
 
   it('keeps a save that failed for now, across a start', async () => {

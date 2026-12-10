@@ -12,8 +12,7 @@
  * performs the activation.
  */
 import { useCollaborationStore } from '../collaboration/collaborationStore';
-import { usePersistenceStore } from '../store/persistenceStore';
-import { useDocumentRegistry } from '../store/documentRegistry';
+import { openWorkspaceDocumentId, usePersistenceStore } from '../store/persistenceStore';
 import { activeWorkspaceId } from '../store/activeWorkspace';
 import { loadConnection, DEFAULT_CLOUD_BASE_URL } from '../api/relayConnection';
 import { completeCloudSignIn } from '../api/completeCloudSignIn';
@@ -33,14 +32,11 @@ export async function switchWorkspace(workspaceId: string): Promise<void> {
   const wt = await webClient.getWorkspaceToken(workspaceId);
   const conn = await loadConnection();
 
-  // 2. If a relay doc is open, leave it — it belongs to the workspace we're
-  //    leaving and must not linger in the editor against the new workspace.
-  const currentDocId = usePersistenceStore.getState().currentDocumentId;
-  const currentRecord = currentDocId
-    ? useDocumentRegistry.getState().getRecord(currentDocId)
-    : undefined;
-  const wasViewingRelayDoc =
-    !!currentRecord && (currentRecord.type === 'remote' || currentRecord.type === 'cached');
+  // 2. If a relay doc is open, reset the editor to a blank local doc: it belongs
+  //    to the workspace we're leaving and must not linger in the editor against
+  //    the new workspace. Before step 3, so an edit still waiting to be saved is
+  //    saved while the document has its engine (DSK-320).
+  if (openWorkspaceDocumentId()) usePersistenceStore.getState().newDocument();
 
   // 3. Tear down the current document's live WS — `leaveDocument` (preserveAuth)
   //    not `stopSession` (a full sign-out that `reset()`s the connection token):
@@ -48,11 +44,6 @@ export async function switchWorkspace(workspaceId: string): Promise<void> {
   //    token then transitions old→new directly via completeCloudSignIn's
   //    setToken below, never through a null.
   useCollaborationStore.getState().leaveDocument();
-  if (wasViewingRelayDoc) {
-    // Reset the editor to a blank local doc so we're not showing a document
-    // from the workspace we just left.
-    usePersistenceStore.getState().newDocument();
-  }
 
   // 4. Stand the target up REST-only: persists the connection (token + relay pod
   //    + display identity for THIS workspace) and refetches its doc list. No

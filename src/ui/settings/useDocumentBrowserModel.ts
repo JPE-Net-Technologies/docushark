@@ -381,6 +381,10 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   const [offlineStatuses, setOfflineStatuses] = useState<Map<string, OfflineStatus>>(new Map());
   const [offlineProgress, setOfflineProgress] = useState<Map<string, OfflineProgress>>(new Map());
 
+  // What's listed and counted is this workspace's. Switching to one without
+  // documents changes no entry, so it's watched too (DSK-320).
+  const workspaceId = useConnectionStore(activeWorkspaceId);
+
   const isInRelayMode = isRelayLive;
   const isConnectedToHost = isRelayLive && authenticated;
   const isHost = false;
@@ -419,7 +423,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     }
 
     return [...filtered].sort((a, b) => compareRecords(a, b, sort));
-  }, [entries, getFilteredDocuments, filterMode, collectionFilter, assignments, searchQuery, sort, currentUser?.id]);
+  }, [entries, workspaceId, getFilteredDocuments, filterMode, collectionFilter, assignments, searchQuery, sort, currentUser?.id]);
 
   // Case-insensitive union of tags across the whole registry — NOT the
   // filtered documentList, so an active search doesn't starve the tag editor's
@@ -505,9 +509,8 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   // the registry (a count/list mismatch + a minor cross-workspace count leak).
   // Local docs are workspace-agnostic.
   const documentCounts = useMemo(() => {
-    const ws = activeWorkspaceId();
     const inActiveWs = (d: DocumentRecord): boolean =>
-      d.type === 'local' || (isSyncedDocument(d) && d.workspaceId === ws);
+      d.type === 'local' || (isSyncedDocument(d) && d.workspaceId === workspaceId);
     const allDocs = Object.values(entries)
       .map((e) => e.record)
       .filter(inActiveWs);
@@ -518,7 +521,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       cached: allDocs.filter((d) => d.type === 'cached').length,
       shared: allDocs.filter((d) => isSharedWithMe(d, currentUser?.id)).length,
     };
-  }, [entries, currentUser?.id]);
+  }, [entries, workspaceId, currentUser?.id]);
 
   // Clear selection when the visible list changes meaningfully.
   useEffect(() => {
@@ -1513,7 +1516,7 @@ function reportRefusal(name: string, refusal: DeleteRefusal): void {
 }
 
 /** Bring the list up to date after a refusal that says it may be stale; a failure here is the list's own to report. */
-function refreshAfterRefusal(fetchDocumentList: () => Promise<void>): void {
+function refreshAfterRefusal(fetchDocumentList: () => Promise<unknown>): void {
   void fetchDocumentList().catch(() => undefined);
 }
 
