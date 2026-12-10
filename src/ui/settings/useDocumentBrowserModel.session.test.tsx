@@ -11,6 +11,7 @@ import { useDocumentBrowserModel } from './useDocumentBrowserModel';
 import { clearRememberedWorkspaceId } from '../../store/activeWorkspace';
 import { useConnectionStore } from '../../store/connectionStore';
 import { useDocumentRegistry } from '../../store/documentRegistry';
+import { useRelayDocumentStore } from '../../store/relayDocumentStore';
 
 const signInTo = (id: string) =>
   useConnectionStore.getState().setToken(`x.${btoa(JSON.stringify({ wsp: [{ id, role: 'member' }] }))}.x`, null);
@@ -43,5 +44,16 @@ describe("the workspace's views (DSK-94)", () => {
     act(() => useDocumentRegistry.getState().convertToCached('plan'));
     expect(result.current.documentList.map((d) => d.id).sort()).toEqual(['notes', 'plan']);
     expect([result.current.documentCounts.relay, result.current.documentCounts.cached]).toEqual([2, 1]);
+  });
+
+  it('offer Edit permissions only while the provider is up: a session that ended keeps its token a while', () => {
+    signInTo('ws-a');
+    useRelayDocumentStore.setState({ authenticated: true });
+    const { result } = renderHook(() => useDocumentBrowserModel());
+    expect(result.current.cloudSignedIn).toBe(true);
+    // A failed renewal ends the session and drops the provider; the token stays until it lapses.
+    act(() => useRelayDocumentStore.setState({ authenticated: false }));
+    expect(result.current.cloudSignedIn).toBe(false);
+    expect(result.current.isInRelayMode).toBe(true);
   });
 });

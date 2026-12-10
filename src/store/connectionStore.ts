@@ -7,6 +7,7 @@
  * Phase 14.1 Collaboration Overhaul
  */
 
+import { useEffect, useReducer } from 'react';
 import { create } from 'zustand';
 import type { Notification, NotificationOptions } from './notificationStore';
 import { rememberWorkspaceId } from './activeWorkspace';
@@ -216,7 +217,30 @@ export function useIsConnected(): boolean {
  * affordances (transfers, version history) key off this, not connectivity.
  */
 export function useRelaySessionUsable(): boolean {
-  return useConnectionStore(relaySessionUsableFrom);
+  const token = useConnectionStore((s) => s.token);
+  const tokenExpiresAt = useConnectionStore((s) => s.tokenExpiresAt);
+  // A selector that reads the clock keeps its answer until the store changes,
+  // and nothing changes when a token lapses: look again then (DSK-94).
+  useRerenderAt(token === null ? null : tokenExpiresAt);
+  return relaySessionUsableFrom({ token, tokenExpiresAt });
+}
+
+/** The longest wait a timer takes; a longer one fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/**
+ * Render again once `at` (epoch ms) has passed, so a rule that reads the clock
+ * is read again. Nothing when it's null or past.
+ */
+export function useRerenderAt(at: number | null): void {
+  const [, rerender] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    if (at === null) return;
+    const wait = at - Date.now();
+    if (wait < 0) return;
+    const timer = setTimeout(rerender, Math.min(wait + 1, MAX_TIMER_MS));
+    return () => clearTimeout(timer);
+  }, [at]);
 }
 
 /** The rule itself, so the hook and the imperative reader cannot drift. */

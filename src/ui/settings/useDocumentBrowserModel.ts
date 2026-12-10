@@ -247,6 +247,12 @@ export interface DocumentBrowserModel {
   offlineProgress: Map<string, OfflineProgress>;
   // Flags / identity
   isInRelayMode: boolean;
+  /**
+   * A usable session whose provider is up: sharing and the other REST actions
+   * reach the workspace. A session that ended keeps its token until it lapses
+   * (DSK-94).
+   */
+  cloudSignedIn: boolean;
   isConnectedToHost: boolean;
   isHost: boolean;
   relaySessionUsable: boolean;
@@ -1385,6 +1391,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     offlineStatuses,
     offlineProgress,
     isInRelayMode,
+    cloudSignedIn: signedIn,
     isConnectedToHost,
     isHost,
     relaySessionUsable,
@@ -1603,7 +1610,8 @@ export function canEdit(record: DocumentRecord, _userId?: string, userRole?: str
 
 /**
  * Check if user can manage permissions on a document. `isInRelayMode` is a
- * usable session, not a live socket: sharing runs over the REST provider.
+ * usable session with its provider up (`cloudSignedIn`), not a live socket:
+ * sharing runs over the REST provider.
  */
 export function canManagePermissions(
   record: DocumentRecord,

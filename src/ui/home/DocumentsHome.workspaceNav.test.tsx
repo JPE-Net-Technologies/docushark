@@ -88,4 +88,14 @@ describe("the sidebar's workspace entries (DSK-94)", () => {
     expect(entry('Offline')).toBeUndefined();
     expect(viewTitle()).toBe('All documents');
   });
+
+  it('show Offline while documents are kept offline here, signed in or not', () => {
+    signInTo('ws-a');
+    useDocumentRegistry.getState().registerRemote(meta('plan'), 'relay', 'owner', 'synced');
+    useDocumentRegistry.getState().convertToCached('plan');
+    render(<DocumentsHome onLeaveToEditor={() => {}} />);
+    act(() => useConnectionStore.getState().reset());
+    expect(entry('Cloud')).toBeUndefined();
+    expect(entry('Offline')).toBeDefined();
+  });
 });
