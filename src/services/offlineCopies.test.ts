@@ -115,6 +115,12 @@ const STAYS: [string, CopyStays, () => void][] = [
   ['it is open here', 'open', () => void usePersistenceStore.setState({ currentDocumentId: 'plan' })],
   ['a save is queued for it', 'unsynced', () => void (mocks.pending = true)],
   ['a page made offline is still to be sent', 'unsynced', () => usePendingSyncPages.getState().markPending('p9', 'plan')],
+  [
+    'a save of it was refused for good (DSK-315)',
+    'unsynced',
+    () => localStorage.setItem('docushark-refused-saves', JSON.stringify({ plan: 1 })),
+  ],
+  ["the refused saves can't be read", 'unsynced', () => localStorage.setItem('docushark-refused-saves', '{torn')],
   ["the workspace can't be asked", 'unreachable', () => void mocks.getDocument.mockRejectedValue(new Error('offline'))],
   ["its state can't be read", 'unreachable', () => void mocks.getYdoc.mockRejectedValue(new Error('offline'))],
   ...[403, 404, 410].map((status): [string, CopyStays, () => void] => [

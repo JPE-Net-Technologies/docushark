@@ -77,6 +77,20 @@ describe('trashStore drops collection enrollment (JP-418)', () => {
     expect(useCollectionStore.getState().assignments[DOC_ID]).toBe(cid);
   });
 
+  it('trashStranded keeps the assignment, and says so, when the Trash had no room (DSK-315)', () => {
+    const cid = seedAssignedDoc();
+    h.kept = false;
+    expect(useTrashStore.getState().trashStranded(makeDoc(), { relayId: 'relay-1' })).toBe(false);
+    expect(useCollectionStore.getState().assignments[DOC_ID]).toBe(cid);
+  });
+
+  it('trashStranded writes through the writer it is given, which makes room (DSK-315)', async () => {
+    const { moveToTrash } = await import('../storage/TrashStorage');
+    const write = () => true;
+    expect(useTrashStore.getState().trashStranded(makeDoc(), { relayId: 'relay-1' }, write)).toBe(true);
+    expect(vi.mocked(moveToTrash).mock.lastCall?.[3]).toEqual(expect.objectContaining({ kind: 'stranded', write }));
+  });
+
   it('trashStranded clears the doc assignment', () => {
     const cid = seedAssignedDoc();
     useTrashStore.getState().trashStranded(makeDoc(), { relayId: 'relay-1' });

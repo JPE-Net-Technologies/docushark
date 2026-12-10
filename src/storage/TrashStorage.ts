@@ -90,6 +90,17 @@ export interface MoveToTrashOptions {
    * whole-document walk (`collectBlobReferences`) should pass it explicitly.
    */
   blobReferences?: string[];
+  /**
+   * Writes to localStorage, saying whether it fit. A stranded document's copy
+   * is often the only one left, so its caller makes room (DSK-315). By default
+   * a plain write, which a full storage refuses.
+   */
+  write?: (key: string, value: string) => boolean;
+}
+
+function plainWrite(key: string, value: string): boolean {
+  localStorage.setItem(key, value);
+  return true;
 }
 
 /**
@@ -161,12 +172,19 @@ export function moveToTrash(
   retentionMs: number = DEFAULT_RETENTION_MS,
   options: MoveToTrashOptions = {}
 ): boolean {
+  const write = options.write ?? plainWrite;
+  const trashKey = `${TRASH_PREFIX}${doc.id}`;
+  // A document can be in Trash already (stranded twice, DSK-282): what it held
+  // goes back if this move doesn't finish.
+  let previous: string | null = null;
+  let written = false;
   try {
     const now = Date.now();
+    previous = localStorage.getItem(trashKey);
 
     // Save document to trash storage
-    const trashKey = `${TRASH_PREFIX}${doc.id}`;
-    localStorage.setItem(trashKey, JSON.stringify(doc));
+    if (!write(trashKey, JSON.stringify(doc))) return false;
+    written = true;
 
     // Create trash item metadata
     const trashItem: TrashItem = {
@@ -188,18 +206,28 @@ export function moveToTrash(
     items.unshift(trashItem);
 
     // Enforce max items (remove oldest beyond limit)
-    if (items.length > MAX_TRASH_ITEMS) {
-      const removed = items.splice(MAX_TRASH_ITEMS);
-      // Permanently delete overflow items
-      for (const item of removed) {
-        permanentlyDeleteTrashItem(item.id);
-      }
-    }
+    const removed = items.length > MAX_TRASH_ITEMS ? items.splice(MAX_TRASH_ITEMS) : [];
 
-    saveTrashItems(items);
+    // Listed, or it isn't in Trash: a body nothing lists is never shown, nor
+    // ever cleared.
+    if (!write(TRASH_KEY, JSON.stringify(items))) throw new Error('No room to list the document in Trash');
+
+    // Permanently delete overflow items, once the list no longer names them.
+    for (const item of removed) {
+      permanentlyDeleteTrashItem(item.id);
+    }
     return true;
   } catch (error) {
     console.error('[Trash] Failed to move document to trash:', error);
+    if (written) {
+      try {
+        if (previous === null) localStorage.removeItem(trashKey);
+        else localStorage.setItem(trashKey, previous);
+      } catch {
+        // The older copy doesn't fit back: the item listed for it now holds
+        // this newer one, which loses nothing.
+      }
+    }
     return false;
   }
 }

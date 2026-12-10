@@ -127,6 +127,57 @@ describe('TrashStorage', () => {
       expect(getStoredTrashDocument('doc-1')?.name).toBe('New copy');
     });
 
+    describe('when storage has no room (DSK-315)', () => {
+      const TRASH_LIST = 'docushark-trash';
+      const BODY = 'docushark-trash-doc-doc-1';
+      /** A writer for which the named keys don't fit. */
+      const writerRefusing = (...full: string[]) => (key: string, value: string) => {
+        if (full.includes(key)) return false;
+        localStorage.setItem(key, value);
+        return true;
+      };
+
+      it('writes through the writer it is given', () => {
+        const writes: string[] = [];
+        const write = (key: string, value: string) => {
+          writes.push(key);
+          localStorage.setItem(key, value);
+          return true;
+        };
+        expect(moveToTrash(createTestDocument('doc-1', 'Doc'), createTestMetadata('doc-1', 'Doc'), undefined, { write })).toBe(true);
+        expect(writes).toEqual([BODY, TRASH_LIST]);
+      });
+
+      it('changes nothing when the document doesn’t fit', () => {
+        const write = writerRefusing(BODY);
+        expect(moveToTrash(createTestDocument('doc-1', 'Doc'), createTestMetadata('doc-1', 'Doc'), undefined, { write })).toBe(false);
+        expect(localStorage.getItem(BODY)).toBeNull();
+        expect(getTrashItems()).toEqual([]);
+      });
+
+      it('leaves no document nothing lists when the list doesn’t fit', () => {
+        const write = writerRefusing(TRASH_LIST);
+        expect(moveToTrash(createTestDocument('doc-1', 'Doc'), createTestMetadata('doc-1', 'Doc'), undefined, { write })).toBe(false);
+        expect(localStorage.getItem(BODY)).toBeNull();
+      });
+
+      it('puts back the copy already in Trash when the list doesn’t fit', () => {
+        moveToTrash(createTestDocument('doc-1', 'Old copy'), createTestMetadata('doc-1', 'Old copy'));
+        const write = writerRefusing(TRASH_LIST);
+        expect(moveToTrash(createTestDocument('doc-1', 'New copy'), createTestMetadata('doc-1', 'New copy'), undefined, { write })).toBe(false);
+        expect(getStoredTrashDocument('doc-1')?.name).toBe('Old copy');
+        expect(getTrashItem('doc-1')?.name).toBe('Old copy');
+      });
+
+      it('deletes no older item when the list doesn’t fit', () => {
+        for (let i = 0; i < 50; i++) moveToTrash(createTestDocument(`doc-${i}`, `Doc ${i}`), createTestMetadata(`doc-${i}`, `Doc ${i}`));
+        const write = writerRefusing(TRASH_LIST);
+        expect(moveToTrash(createTestDocument('doc-new', 'New'), createTestMetadata('doc-new', 'New'), undefined, { write })).toBe(false);
+        expect(getTrashItems()).toHaveLength(50);
+        expect(getTrashItems().every((item) => getStoredTrashDocument(item.id) !== null)).toBe(true);
+      });
+    });
+
     it('enforces max items limit', () => {
       // Add 51 items (over limit of 50)
       for (let i = 0; i < 51; i++) {

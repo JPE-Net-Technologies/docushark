@@ -239,6 +239,82 @@ describe('pushRelaySaveOrQueue — connected-save failure handling (JP-127)', ()
   });
 });
 
+describe('a save refused for good marks its copy to stay (DSK-315)', () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const refused = () => JSON.parse(localStorage.getItem('docushark-refused-saves') ?? '{}') as Record<string, number>;
+  const tooLarge = () => Object.assign(new Error('DOC_TOO_LARGE'), { status: 413 });
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+    syncManagerMock.queueSave.mockClear();
+    syncManagerMock.hasPendingChanges.mockReset();
+    syncManagerMock.hasPendingChanges.mockReturnValue(false);
+    useConnectionStore.getState().reset();
+    useConnectionStore.setState({
+      status: 'authenticated',
+      host: { address: 'localhost:9876', url: 'http://localhost:9876' },
+    });
+  });
+
+  it.each([
+    ['too large (413)', tooLarge],
+    ['out of storage (507)', () => Object.assign(new Error('storage quota exceeded'), { status: 507 })],
+    ['no longer editable (403)', () => Object.assign(new Error('Forbidden'), { status: 403 })],
+    ['changed there meanwhile', () => new VersionConflictError('/documents/relay-refused', 3)],
+  ])('marks one refused as %s', async (_, refusal) => {
+    useRelayDocumentStore.setState({ authenticated: true, saveToHost: vi.fn(async () => Promise.reject(refusal())) } as never);
+    saveDocumentToStorage(makeRelayDoc('relay-refused'));
+    saveDocumentPdfSettings('relay-refused', pdfSettings);
+    await flush();
+    // At the time of the refused save, which the stored copy holds.
+    expect(refused()['relay-refused']).toBe(JSON.parse(localStorage.getItem('docushark-doc-relay-refused')!).modifiedAt);
+  });
+
+  it('marks none for a failure a replay can fix', async () => {
+    useRelayDocumentStore.setState({ authenticated: true, saveToHost: vi.fn(async () => Promise.reject(new Error('network blip'))) } as never);
+    saveDocumentToStorage(makeRelayDoc('relay-blip'));
+    saveDocumentPdfSettings('relay-blip', pdfSettings);
+    await flush();
+    expect(refused()).toEqual({});
+  });
+
+  it('clears it when a save at least as new goes through', async () => {
+    let answer: () => Promise<unknown> = async () => Promise.reject(tooLarge());
+    useRelayDocumentStore.setState({ authenticated: true, saveToHost: vi.fn(() => answer()) } as never);
+    saveDocumentToStorage(makeRelayDoc('relay-refused'));
+    saveDocumentPdfSettings('relay-refused', pdfSettings);
+    await flush();
+    expect(refused()['relay-refused']).toEqual(expect.any(Number));
+
+    answer = async () => ({ newVersion: 2 });
+    saveDocumentPdfSettings('relay-refused', pdfSettings);
+    await flush();
+    expect(refused()).toEqual({});
+  });
+
+  it('keeps it when an older save goes through after a newer one was refused', async () => {
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => (now += 10));
+    let takeOlder!: (value: unknown) => void;
+    const answers: Array<() => Promise<unknown>> = [
+      () => new Promise((resolve) => (takeOlder = resolve)),
+      async () => Promise.reject(tooLarge()),
+    ];
+    useRelayDocumentStore.setState({ authenticated: true, saveToHost: vi.fn(() => answers.shift()!()) } as never);
+    saveDocumentToStorage(makeRelayDoc('relay-refused'));
+    saveDocumentPdfSettings('relay-refused', pdfSettings);
+    saveDocumentPdfSettings('relay-refused', pdfSettings);
+    await flush();
+    const marked = refused()['relay-refused'];
+    expect(marked).toEqual(expect.any(Number));
+
+    takeOlder({ newVersion: 2 });
+    await flush();
+    expect(refused()['relay-refused']).toBe(marked);
+  });
+});
+
 describe('collab blob upload — offline gate (JP-237)', () => {
   beforeEach(() => {
     localStorage.clear();

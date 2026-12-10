@@ -27,6 +27,7 @@ import { useRichTextPagesStore } from './richTextPagesStore';
 import { runPreSaveFlushes } from './preSaveFlush';
 import { usePendingSyncPages } from './pendingSyncPages';
 import { forgetKeptFiles, setItemMakingRoom, type MadeRoom } from './storageRoom';
+import { REFUSED_SAVES_KEY, forgetRefusedSave, withRefusedSave } from './refusedSaves';
 import { useReferenceStore } from './referenceStore';
 import { useFieldStore } from './fieldStore';
 import { settingsForSave, useDocumentSettingsStore } from './documentSettingsStore';
@@ -229,66 +230,80 @@ function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
     return;
   }
 
-  relayStore.saveToHost(doc).catch((err) => {
-    const message = err instanceof Error ? err.message : String(err);
-    const status = (err as { status?: unknown }).status;
+  relayStore.saveToHost(doc).then(
+    // Taken: the copy holds nothing refused, unless a newer save was (DSK-315).
+    () => forgetRefusedSave(doc.id, doc.modifiedAt),
+    (err) => {
+      const message = err instanceof Error ? err.message : String(err);
+      const status = (err as { status?: unknown }).status;
+      const terminal =
+        err instanceof VersionConflictError ||
+        status === 507 ||
+        /quota exceeded/i.test(message) ||
+        status === 413 ||
+        /DOC_TOO_LARGE/.test(message) ||
+        status === 403;
 
-    // Terminal failures (JP-127): a blind replay can't fix these, so don't
-    // queue — but never *silently* drop the edit. Surface it and keep the local
-    // copy (reattach's newer-local guard stops a later clobber).
-    if (err instanceof VersionConflictError) {
-      useNotificationStore
-        .getState()
-        .warning(
-          'This document changed on the relay while you were away — your local ' +
-            'edits were not pushed to avoid overwriting them. Reopen the document to merge.',
+      // Terminal failures (JP-127): a blind replay can't fix these, so don't
+      // queue — but never *silently* drop the edit. Surface it and keep the local
+      // copy (reattach's newer-local guard stops a later clobber). The copy is
+      // all there is of the edit, so it's marked to stay whatever room a write
+      // needs (DSK-315).
+      if (terminal) keepRefusedCopy(doc);
+      if (err instanceof VersionConflictError) {
+        useNotificationStore
+          .getState()
+          .warning(
+            'This document changed on the relay while you were away — your local ' +
+              'edits were not pushed to avoid overwriting them. Reopen the document to merge.',
+          );
+        return;
+      }
+      // The relay maps an over-quota upload to 507; its body carries the
+      // "storage quota exceeded" wording, which rides through the blob-upload
+      // error wrapper in `saveToHost` (the thrown Error has no `status`).
+      if (status === 507 || /quota exceeded/i.test(message)) {
+        useNotificationStore.getState().error(
+          'Save failed: the workspace is out of storage. Move a document to your ' +
+            'personal space or delete files to free room — your local copy is kept ' +
+            'and was not lost.',
+          { category: 'permanent' },
         );
-      return;
-    }
-    // The relay maps an over-quota upload to 507; its body carries the
-    // "storage quota exceeded" wording, which rides through the blob-upload
-    // error wrapper in `saveToHost` (the thrown Error has no `status`).
-    if (status === 507 || /quota exceeded/i.test(message)) {
-      useNotificationStore.getState().error(
-        'Save failed: the workspace is out of storage. Move a document to your ' +
-          'personal space or delete files to free room — your local copy is kept ' +
-          'and was not lost.',
-        { category: 'permanent' },
-      );
-      return;
-    }
-    // JP-443: the relay refuses a document over the per-document size ceiling
-    // with 413 (`DOC_TOO_LARGE`). Retrying can't help until content shrinks.
-    if (status === 413 || /DOC_TOO_LARGE/.test(message)) {
-      useNotificationStore.getState().error(
-        'Save failed: this document is over the synced-document size limit. ' +
-          'Split content into another document or attach large data as files — ' +
-          'your local copy is kept and was not lost.',
-        { category: 'permanent' },
-      );
-      return;
-    }
-    if (status === 403) {
-      useNotificationStore.getState().error(
-        'Save failed: you don’t have permission to edit this document. Your local copy is kept.',
-        { category: 'permanent' },
-      );
-      return;
-    }
+        return;
+      }
+      // JP-443: the relay refuses a document over the per-document size ceiling
+      // with 413 (`DOC_TOO_LARGE`). Retrying can't help until content shrinks.
+      if (status === 413 || /DOC_TOO_LARGE/.test(message)) {
+        useNotificationStore.getState().error(
+          'Save failed: this document is over the synced-document size limit. ' +
+            'Split content into another document or attach large data as files — ' +
+            'your local copy is kept and was not lost.',
+          { category: 'permanent' },
+        );
+        return;
+      }
+      if (status === 403) {
+        useNotificationStore.getState().error(
+          'Save failed: you don’t have permission to edit this document. Your local copy is kept.',
+          { category: 'permanent' },
+        );
+        return;
+      }
 
-    // Everything else is transient — network/timeout/abort, 5xx, 429, 401
-    // (replays after token refresh), and a stalled or failed blob upload. Cache
-    // + queue under the doc's home relay so the reconnect replay (which carries
-    // the pinned blob refs) re-saves the edit instead of dropping it. This is
-    // the path JP-127's ref-pinning was meant to protect: previously only a
-    // literal "Not connected to host" reached it, so any other failure silently
-    // lost the edit and a later reattach rolled the doc back.
-    queueForReplay(
-      message.includes('Not connected to host')
-        ? 'Not connected'
-        : `Transient save failure (${context})`,
-    );
-  });
+      // Everything else is transient — network/timeout/abort, 5xx, 429, 401
+      // (replays after token refresh), and a stalled or failed blob upload. Cache
+      // + queue under the doc's home relay so the reconnect replay (which carries
+      // the pinned blob refs) re-saves the edit instead of dropping it. This is
+      // the path JP-127's ref-pinning was meant to protect: previously only a
+      // literal "Not connected to host" reached it, so any other failure silently
+      // lost the edit and a later reattach rolled the doc back.
+      queueForReplay(
+        message.includes('Not connected to host')
+          ? 'Not connected'
+          : `Transient save failure (${context})`,
+      );
+    },
+  );
 }
 
 /**
@@ -434,31 +449,16 @@ const initialState: PersistenceState = {
  * any tab, which the next start opens. Throws when it doesn't fit even then.
  */
 export function saveDocumentToStorage(doc: DiagramDocument): void {
-  const open = usePersistenceStore.getState().currentDocumentId;
-  const openedLast = localStorage.getItem(STORAGE_KEYS.CURRENT_DOCUMENT);
-  const keep = new Set([doc.id, open, openedLast].filter((id): id is string => !!id));
   let made: MadeRoom;
   try {
-    made = setItemMakingRoom(`${STORAGE_KEYS.DOCUMENT_PREFIX}${doc.id}`, JSON.stringify(doc), keep, {
+    made = setItemMakingRoom(`${STORAGE_KEYS.DOCUMENT_PREFIX}${doc.id}`, JSON.stringify(doc), keptWhileWriting([doc.id]), {
       headroom: true,
     });
   } catch (error) {
     console.error('Failed to save document to localStorage:', error);
     throw new Error('Failed to save document. Storage may be full.');
   }
-  if (made.gone.length > 0) {
-    const gone = new Set(made.gone);
-    console.warn(`[persistence] Copies of ${made.gone.length} workspace document(s) went to make room for ${doc.id}.`);
-    try {
-      usePersistenceStore.setState((state) => ({
-        documents: Object.fromEntries(Object.entries(state.documents).filter(([id]) => !gone.has(id))),
-      }));
-    } catch (error) {
-      // The index is written to storage too. Left as it was, it lists copies
-      // that went, which every reader already allows for.
-      console.warn('[persistence] Could not update the document index:', error);
-    }
-  }
+  dropGoneFromIndex(made.gone, doc.id);
   if (!made.stored) {
     console.error(`Failed to save document to localStorage: no room for ${doc.id}`);
     throw new Error('Failed to save document. Storage may be full.');
@@ -540,6 +540,60 @@ export function saveDocumentPdfSettings(
 
   pushRelaySaveOrQueue(doc, 'save pdfSettings');
   return true;
+}
+
+/**
+ * The documents whose copies stay whatever room a write needs: those named,
+ * the open one, and the one opened last in any tab, which the next start opens.
+ */
+function keptWhileWriting(ids: Iterable<string>): Set<string> {
+  const open = usePersistenceStore.getState().currentDocumentId;
+  const openedLast = localStorage.getItem(STORAGE_KEYS.CURRENT_DOCUMENT);
+  return new Set([...ids, open, openedLast].filter((id): id is string => !!id));
+}
+
+/** Copies that went to make room leave the document index too. */
+function dropGoneFromIndex(goneIds: string[], madeRoomFor: string): void {
+  if (goneIds.length === 0) return;
+  const gone = new Set(goneIds);
+  console.warn(`[persistence] Copies of ${goneIds.length} workspace document(s) went to make room for ${madeRoomFor}.`);
+  try {
+    usePersistenceStore.setState((state) => ({
+      documents: Object.fromEntries(Object.entries(state.documents).filter(([id]) => !gone.has(id))),
+    }));
+  } catch (error) {
+    // The index is written to storage too. Left as it was, it lists copies
+    // that went, which every reader already allows for.
+    console.warn('[persistence] Could not update the document index:', error);
+  }
+}
+
+/**
+ * Write to localStorage, letting copies of workspace documents go to make room
+ * when it's full (DSK-315), and leaving headroom after it. The copies of the
+ * documents named, the open one and the one opened last stay. False when it
+ * doesn't fit even then; other errors are thrown.
+ */
+export function writeMakingRoom(key: string, value: string, keep: Iterable<string>): boolean {
+  const made = setItemMakingRoom(key, value, keptWhileWriting(keep), { headroom: true });
+  dropGoneFromIndex(made.gone, key);
+  return made.stored;
+}
+
+/**
+ * Mark a document whose save the workspace refused for good, so its copy,
+ * the only place the refused work is, never goes to make room
+ * (`refusedSaves.ts`).
+ */
+function keepRefusedCopy(doc: DiagramDocument): void {
+  const refused = withRefusedSave(doc.id, doc.modifiedAt);
+  if (!refused) return;
+  try {
+    if (writeMakingRoom(REFUSED_SAVES_KEY, JSON.stringify(refused), [doc.id])) return;
+  } catch {
+    // Reported below.
+  }
+  console.error(`[persistence] The refused save of ${doc.id} couldn't be marked: its copy may go to make room.`);
 }
 
 /**

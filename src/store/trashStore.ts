@@ -115,7 +115,16 @@ interface TrashActions {
    * Strand a relay document into the trash (category 3): it was hard-deleted on
    * the relay, but we keep our last local copy here rather than wiping it.
    */
-  trashStranded: (doc: DiagramDocument, origin: TrashOrigin) => void;
+  /**
+   * Keep a workspace document's copy in Trash. False when Trash couldn't take
+   * it (storage full): nothing changed, and the copy is still all there is.
+   * `write` makes room for it (DSK-315).
+   */
+  trashStranded: (
+    doc: DiagramDocument,
+    origin: TrashOrigin,
+    write?: (key: string, value: string) => boolean,
+  ) => boolean;
 
   /**
    * Restore a trashed document. Both kinds come back as a *local* document — a
@@ -156,15 +165,18 @@ export const useTrashStore = create<TrashState & TrashActions>((set, get) => ({
     return true;
   },
 
-  trashStranded: (doc, origin) => {
-    moveToTrash(doc, getDocumentMetadata(doc), undefined, {
+  trashStranded: (doc, origin, write) => {
+    const kept = moveToTrash(doc, getDocumentMetadata(doc), undefined, {
       kind: 'stranded',
       origin,
       blobReferences: collectBlobReferences(doc),
+      ...(write ? { write } : {}),
     });
+    if (!kept) return false;
     get().refresh();
     // See trashLocal: drop collection enrollment for the stranded doc (JP-418).
     useCollectionStore.getState().assignDocument(doc.id, null);
+    return true;
   },
 
   restore: async (id) => {

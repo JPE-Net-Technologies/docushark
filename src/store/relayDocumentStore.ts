@@ -35,7 +35,12 @@ import { registerBlobDownloader } from '../storage/blobResolver';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { isCollabContentDoc, useCollaborationStore } from '../collaboration/collaborationStore';
 import { flushAutoSaveNow } from './autoSaveGuard';
-import { loadDocumentFromStorage, usePersistenceStore } from './persistenceStore';
+import {
+  deleteDocumentFromStorage,
+  loadDocumentFromStorage,
+  usePersistenceStore,
+  writeMakingRoom,
+} from './persistenceStore';
 import { usePendingSyncPages } from './pendingSyncPages';
 import { serializeDocForRest } from './serializeDocForRest';
 import { useNotificationStore } from './notificationStore';
@@ -52,6 +57,7 @@ import type {
 } from '../api/relayClient';
 import { useUploadStatusStore } from './uploadStatusStore';
 import { forgetKeptFiles } from './keptFiles';
+import { forgetRefusedSaves } from './refusedSaves';
 
 /**
  * The editor's mirror of the relay's document authorization (JP-458).
@@ -230,6 +236,42 @@ export type RefusalReason = 'access-revoked' | 'deleted';
  * body. The queued body withholds the text of pages created offline in a shared
  * document (`serializeDocForRest`), so it's taken only when it's newer.
  */
+/**
+ * Writes a stranded document's Trash copy, letting other workspace copies go to
+ * make room: its own copy is often the only one left, and stays (DSK-315).
+ */
+function strandWriter(docId: string): (key: string, value: string) => boolean {
+  return (key, value) => writeMakingRoom(key, value, [docId]);
+}
+
+/**
+ * Remove a workspace document's stored copy, unless it holds something newer
+ * than `keptUpTo` (what Trash now has). Nothing lists the copy of a document
+ * that has gone, so nothing else would ever remove it, and a full storage keeps
+ * copies nothing lists (DSK-315). A personal document can have the same id
+ * (Move to Personal): its copy stays.
+ */
+function dropStoredCopy(docId: string, keptUpTo = Infinity): void {
+  const stored = loadDocumentFromStorage(docId);
+  if (!stored?.isRelayDocument || !(stored.modifiedAt <= keptUpTo)) return;
+  deleteDocumentFromStorage(docId);
+  usePersistenceStore.setState(({ documents }) => {
+    if (!(docId in documents)) return {};
+    const { [docId]: _gone, ...rest } = documents;
+    return { documents: rest };
+  });
+}
+
+/** Trash couldn't take a copy: say so, and that it stays where it is. */
+function reportNoRoomInTrash(name: string): void {
+  useNotificationStore
+    .getState()
+    .error(
+      `There’s no room on this device to keep “${name}” in Trash. It stays here as it is; free some space (Storage), and it moves to Trash the next time the workspace is checked.`,
+      { category: 'permanent' },
+    );
+}
+
 function keepableCopy(
   cached: DiagramDocument | null,
   inMemory: DiagramDocument | null,
@@ -261,7 +303,9 @@ function keepableCopy(
  * same id. Only its stale workspace saves are dropped, since they can only be
  * refused, and the local document already holds what they carried.
  *
- * Returns false, changing nothing, when no readable copy exists.
+ * Returns false, changing nothing, when no readable copy exists. When Trash has
+ * no room for the copy, nothing changes either, and it says so: true, since the
+ * work is kept where it is, for the next refusal to try again (DSK-315).
  */
 export async function strandRefusedWork(
   docId: string,
@@ -292,7 +336,14 @@ export async function strandRefusedWork(
   const origin: TrashOrigin = { relayId: useConnectionStore.getState().host?.address ?? 'unknown' };
   if (meta?.ownerId) origin.ownerId = meta.ownerId;
   if (meta?.modifiedAt) origin.lastSyncedAt = meta.modifiedAt;
-  useTrashStore.getState().trashStranded(copy, origin);
+  if (!useTrashStore.getState().trashStranded(copy, origin, strandWriter(docId))) {
+    // The work stays where it is, queued, cached and stored, and the next
+    // refusal tries again: losing access isn't a reason to lose it (DSK-315).
+    reportNoRoomInTrash(copy.name);
+    return true;
+  }
+  dropStoredCopy(docId, copy.modifiedAt);
+  forgetRefusedSaves([docId]);
   sync.discardPending(docId);
   registry.removeDocument(docId);
   useRelayDocumentStore.setState((state) => {
@@ -1146,6 +1197,12 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // Remove from registry
         useDocumentRegistry.getState().removeDocument(docId);
 
+        // Its stored copy, and what was kept for it, go too: nothing lists a
+        // deleted document, so nothing else would ever remove them (DSK-315).
+        dropStoredCopy(docId);
+        forgetKeptFiles([docId]);
+        forgetRefusedSaves([docId]);
+
         // Delete succeeded on the relay — drop any pending-sync markers for
         // the doc (JP-423). Only on success: a failed delete keeps the doc,
         // so its markers must keep protecting queued saves.
@@ -1164,8 +1221,11 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       const meta = get().relayDocuments[docId];
 
       // Capture a copy to keep recoverable in the deleter's Trash. Prefer what's
-      // already in memory; otherwise pull it from the relay before deleting.
-      let copy = get().documentCache[docId] ?? registry.getDocumentContent(docId);
+      // already here, the newer of memory and the stored copy, which the delete
+      // removes (DSK-315); otherwise pull it from the relay before deleting.
+      const loaded = get().documentCache[docId] ?? registry.getDocumentContent(docId);
+      const stored = loadDocumentFromStorage(docId);
+      let copy = stored?.isRelayDocument && stored.modifiedAt > (loaded?.modifiedAt ?? 0) ? stored : loaded;
       if (!copy) {
         try {
           copy = await get().loadRelayDocument(docId);
@@ -1184,8 +1244,10 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // self-initiated guard in strandOrDemoteDeletedDoc.
       await get().deleteFromHost(docId);
 
-      if (copy) {
-        useTrashStore.getState().trashStranded(copy, origin);
+      if (copy && !useTrashStore.getState().trashStranded(copy, origin, strandWriter(docId))) {
+        useNotificationStore
+          .getState()
+          .warning(`“${copy.name}” was deleted. There was no room on this device to keep a copy in Trash.`);
       }
     },
 
@@ -1335,7 +1397,10 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // Files a copy left behind when it went to make room are no longer needed
       // here once the document has gone: whatever copy is kept counts its own
       // (DSK-315).
-      const leave = () => forgetKeptFiles([docId]);
+      const leave = () => {
+        forgetKeptFiles([docId]);
+        forgetRefusedSaves([docId]);
+      };
 
       // We deleted it on purpose — nothing to preserve, just drop bookkeeping.
       if (selfInitiated) {
@@ -1354,7 +1419,12 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // there's genuinely no copy to snapshot. trashStranded captures the bytes,
       // so the offline cache entry is then safe to drop.
       const strandToTrash = (doc: DiagramDocument): void => {
-        useTrashStore.getState().trashStranded(doc, origin);
+        if (!useTrashStore.getState().trashStranded(doc, origin, strandWriter(docId))) {
+          keepWithoutTrash(doc);
+          return;
+        }
+        // Trash holds the copy now, so the stored one goes, unless it is newer.
+        dropStoredCopy(docId, doc.modifiedAt);
         leave();
         sync.discardPending(docId);
         registry.removeDocument(docId);
@@ -1371,6 +1441,32 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // Leave the now-trashed doc — the editor resets to a blank document (the
         // copy is recoverable from Trash) — without saving it again (DSK-292).
         if (isOpen) persistence.newDocument(undefined, { discardOpen: true });
+      };
+
+      // Trash has no room for the copy (DSK-315). The open document becomes a
+      // personal one, as when there's no copy at all (below), keeping what's on
+      // screen. Any other stays listed and stored as it is, with its saves; the
+      // next listing finds it gone and tries Trash again.
+      const keepWithoutTrash = (doc: DiagramDocument): void => {
+        if (isOpen) {
+          try {
+            persistence.demoteCurrentDocumentToLocal();
+            // It returns quietly when there's no stored copy to turn personal.
+            if (loadDocumentFromStorage(docId)?.isRelayDocument !== false) throw new Error('not demoted');
+            sync.discardPending(docId);
+            leave();
+            void RelayDocumentCache.remove(activeWorkspaceId(), docId);
+            useNotificationStore
+              .getState()
+              .warning(
+                `“${doc.name}” is no longer in the workspace, and there’s no room on this device to keep it in Trash. Your copy is now a personal document.`,
+              );
+            return;
+          } catch (error) {
+            console.error('[relayDocumentStore] Could not keep the open document as a personal one:', error);
+          }
+        }
+        reportNoRoomInTrash(doc.name);
       };
 
       // With saves queued, the offline cache holds edits the in-memory copy may

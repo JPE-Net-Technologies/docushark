@@ -58,6 +58,8 @@ vi.mock('../collaboration/ensureCollabSession', () => ({ purgeLocalDocRoom }));
 vi.mock('../api/relayConnection', () => ({ clearConnection }));
 const forgetKeptFiles = vi.hoisted(() => vi.fn());
 vi.mock('../store/storageRoom', () => ({ forgetKeptFiles }));
+const forgetRefusedSaves = vi.hoisted(() => vi.fn());
+vi.mock('../store/refusedSaves', () => ({ forgetRefusedSaves }));
 
 import { removeCurrentWorkspace } from './removeWorkspace';
 
@@ -132,5 +134,7 @@ describe('removeCurrentWorkspace', () => {
     expect(purgeLocalDocRoom.mock.calls.map(([id]) => id)).toEqual(['doc-1', 'doc-2', 'listed']);
     // …and the files left behind by its copies that went to make room (DSK-315).
     expect([...(forgetKeptFiles.mock.calls[0]?.[0] ?? [])]).toEqual(['doc-1', 'doc-2', 'listed']);
+    // …and their refused saves, whose copies went with them.
+    expect([...(forgetRefusedSaves.mock.calls[0]?.[0] ?? [])]).toEqual(['doc-1', 'doc-2', 'listed']);
   });
 });

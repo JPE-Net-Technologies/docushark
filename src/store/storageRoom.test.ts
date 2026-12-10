@@ -120,6 +120,14 @@ describe('making room (DSK-315)', () => {
       state.listed['a'] = { modifiedAt: 1 };
     }],
     ['one with a save queued', () => state.queued.add('a')],
+    [
+      // A rename elsewhere made the listing newer; the refused work is still only here.
+      'one whose save the workspace refused for good, though the listing is newer',
+      () => {
+        state.listed['a'] = { modifiedAt: 99 };
+        localStorage.setItem('docushark-refused-saves', JSON.stringify({ a: 1 }));
+      },
+    ],
     ['one with a page made offline here', () => {
       usePendingSyncPages.setState({ pending: { p1: 'a' } });
       // Not yet written for other tabs to see.
@@ -140,6 +148,18 @@ describe('making room (DSK-315)', () => {
     const before = localStorage.getItem(key('a'));
     expect(room(undefined, keep)).toEqual({ stored: true, gone: ['b'] });
     expect(localStorage.getItem(key('a'))).toBe(before);
+  });
+
+  it('keeps every copy when the refused saves can’t be read', () => {
+    fill();
+    localStorage.setItem('docushark-refused-saves', '{torn');
+    expect(copiesThatMayGo(new Set())).toEqual([]);
+  });
+
+  it('lets a copy go once its refused save is forgotten, and keeps one refused for another document only', () => {
+    fill();
+    localStorage.setItem('docushark-refused-saves', JSON.stringify({ b: 2 }));
+    expect(copiesThatMayGo(new Set()).map((copy) => copy.id)).toEqual(['a', 'c', 'd', 'e']);
   });
 
   it('keeps every copy when the pending pages can’t be read', () => {
@@ -231,6 +251,17 @@ describe('making room (DSK-315)', () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
     setItemMakingRoom(key('new'), value, new Set(['new']), { headroom: true });
     expect(parse).toHaveBeenCalled();
+  });
+
+  it('looks for headroom again once the listing arrives, though a minute hasn’t passed', () => {
+    localStorage.setItem(key('mine'), JSON.stringify({ id: 'mine', pad: 'x'.repeat(3_900_000) }));
+    // Not listed yet: the workspace's listing hasn't arrived, so it may not go.
+    store('a', 1);
+    delete state.listed['a'];
+    const value = 'y'.repeat(left() - key('new').length - 100);
+    expect(setItemMakingRoom(key('new'), value, new Set(['new']), { headroom: true })).toEqual({ stored: true, gone: [] });
+    state.listed['a'] = { modifiedAt: 1 };
+    expect(setItemMakingRoom(key('new'), value, new Set(['new']), { headroom: true })).toEqual({ stored: true, gone: ['a'] });
   });
 
   it('lets nothing go when the first write fails for another reason', () => {

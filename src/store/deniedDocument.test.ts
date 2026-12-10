@@ -27,7 +27,8 @@ const h = vi.hoisted(() => ({
   removeDocument: vi.fn(),
   notifyError: vi.fn(),
   notifyInfo: vi.fn(),
-  trashStranded: vi.fn(),
+  /** Trash takes the copy unless a test says it has no room. */
+  trashStranded: vi.fn((..._args: unknown[]) => true),
   isLocalDocument: vi.fn(() => false),
   getDocument: vi.fn(),
   registerRemote: vi.fn(),
@@ -153,11 +154,48 @@ describe('a 403 on open', () => {
     useRelayDocumentStore.setState({ relayDocuments: { [DOC]: { modifiedAt: 200 } as never } });
     await useRelayDocumentStore.getState().loadRelayDocument(DOC).catch(() => {});
 
-    expect(h.trashStranded).toHaveBeenCalledWith(cached, expect.objectContaining({ relayId: expect.any(String) }));
+    expect(h.trashStranded).toHaveBeenCalledWith(cached, expect.objectContaining({ relayId: expect.any(String) }), expect.any(Function));
     expect(h.discardPending).toHaveBeenCalledWith(DOC);
     expect(h.cacheRemove).toHaveBeenCalled();
     expect(h.notifyInfo).toHaveBeenCalledWith(expect.stringContaining('Trash'));
     expect(h.notifyError).not.toHaveBeenCalled();
+  });
+
+  it('removes the stored copy and its refused save once Trash holds the work, unless it is newer (DSK-315)', async () => {
+    const cached = { id: DOC, name: 'Field notes', pages: {}, pageOrder: [], modifiedAt: 100 };
+    h.hasPendingChanges.mockReturnValue(true);
+    h.cacheGet.mockResolvedValue(cached);
+    const storedKey = `docushark-doc-${DOC}`;
+    localStorage.setItem(storedKey, JSON.stringify({ ...cached, isRelayDocument: true }));
+    localStorage.setItem('docushark-refused-saves', JSON.stringify({ [DOC]: 100 }));
+    useRelayDocumentStore.setState({ relayDocuments: { [DOC]: { modifiedAt: 200 } as never } });
+    await useRelayDocumentStore.getState().loadRelayDocument(DOC).catch(() => {});
+    expect(localStorage.getItem(storedKey)).toBeNull();
+    expect(localStorage.getItem('docushark-refused-saves')).toBeNull();
+
+    // Newer than what Trash got: it stays.
+    const newer = JSON.stringify({ ...cached, isRelayDocument: true, modifiedAt: 150 });
+    localStorage.setItem(storedKey, newer);
+    useRelayDocumentStore.setState({ relayDocuments: { [DOC]: { modifiedAt: 200 } as never } });
+    await useRelayDocumentStore.getState().loadRelayDocument(DOC).catch(() => {});
+    expect(localStorage.getItem(storedKey)).toBe(newer);
+    localStorage.removeItem(storedKey);
+  });
+
+  it('keeps the work queued, cached and listed when Trash has no room, and says so (DSK-315)', async () => {
+    const cached = { id: DOC, name: 'Field notes', pages: {}, pageOrder: [], modifiedAt: 100 };
+    h.hasPendingChanges.mockReturnValue(true);
+    h.cacheGet.mockResolvedValue(cached);
+    h.trashStranded.mockReturnValueOnce(false);
+    useRelayDocumentStore.setState({ relayDocuments: { [DOC]: { modifiedAt: 200 } as never } });
+    await useRelayDocumentStore.getState().loadRelayDocument(DOC).catch(() => {});
+
+    expect(h.trashStranded).toHaveBeenCalledTimes(1);
+    expect(h.discardPending).not.toHaveBeenCalled();
+    expect(h.cacheRemove).not.toHaveBeenCalled();
+    expect(h.removeDocument).not.toHaveBeenCalled();
+    expect(h.notifyInfo).not.toHaveBeenCalled();
+    expect(h.notifyError).toHaveBeenCalledWith(expect.stringContaining('no room'), expect.anything());
   });
 
   it('KEEPS the offline copy when there are pending edits but no readable copy', async () => {
@@ -187,6 +225,7 @@ describe('a refused replay of a queued save (DSK-13)', () => {
     expect(h.trashStranded).toHaveBeenCalledWith(
       expect.objectContaining({ id: DOC, name: 'Field notes' }),
       expect.objectContaining({ relayId: expect.any(String) }),
+      expect.any(Function),
     );
     expect(h.discardPending).toHaveBeenCalledWith(DOC);
     expect(h.notifyInfo).toHaveBeenCalledWith(expect.stringContaining('Trash'));
@@ -215,6 +254,7 @@ describe('a refused replay of a queued save (DSK-13)', () => {
     expect(h.trashStranded).toHaveBeenCalledWith(
       expect.objectContaining({ id: DOC, name: 'Field notes' }),
       expect.objectContaining({ relayId: expect.any(String) }),
+      expect.any(Function),
     );
     expect(h.discardPending).toHaveBeenCalledWith(DOC);
     expect(h.removeDocument).toHaveBeenCalledWith(DOC);
@@ -269,7 +309,7 @@ describe('queued saves left behind by a document that already went (DSK-282)', (
   it('keeps the queued body in Trash when Trash has nothing as new, then drops the saves', async () => {
     h.getTrashItem.mockReturnValue({ id: DOC, originalMetadata: { modifiedAt: 200 } });
     await handleReplayFailure(DOC, gone());
-    expect(h.trashStranded).toHaveBeenCalledWith(queued, expect.objectContaining({ relayId: expect.any(String) }));
+    expect(h.trashStranded).toHaveBeenCalledWith(queued, expect.objectContaining({ relayId: expect.any(String) }), expect.any(Function));
     expect(h.discardPending).toHaveBeenCalledWith(DOC);
   });
 

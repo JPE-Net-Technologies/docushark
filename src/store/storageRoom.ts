@@ -10,8 +10,14 @@
  * first. A copy goes only when it holds nothing that isn't kept elsewhere:
  * - not the document being written, nor the one open here;
  * - only when this session's listing shows the workspace's document at least
- *   as new: a save the workspace refused is in the copy alone (JP-127);
- * - not with a save queued, or a page made offline that is still to be sent;
+ *   as new;
+ * - not when a save of it was refused for good (`refusedSaves.ts`): that work
+ *   is in the copy alone (JP-127), and a listing made newer elsewhere (a
+ *   rename, a collaborator's edit, a restore, another device's clock) doesn't
+ *   show it was taken;
+ * - not with a save queued in this tab, or a page made offline that is still
+ *   to be sent from any tab. Another tab's queued save is in its queue and the
+ *   offline cache, so its copy isn't all there is;
  * - not with whiteboard notes or PDF settings, which don't sync.
  *
  * The workspace has the rest, and the offline cache (IndexedDB) keeps the
@@ -29,6 +35,7 @@ import { STORAGE_KEYS, type DiagramDocument } from '../types/Document';
 import { pendingPagesForDoc, usePendingSyncPages } from './pendingSyncPages';
 import { useRelayDocumentStore } from './relayDocumentStore';
 import { forgetKeptFiles, readKeptFiles, writeKeptFiles } from './keptFiles';
+import { readRefusedSaves } from './refusedSaves';
 
 export { KEPT_FILES_KEY, forgetKeptFiles, keptFilesOf } from './keptFiles';
 
@@ -78,8 +85,9 @@ function documentsWithPendingPages(): Set<string> | null {
  */
 export function copiesThatMayGo(keep: ReadonlySet<string>): Copy[] {
   const pendingPages = documentsWithPendingPages();
-  // Unreadable: no copy can be told to have nothing pending.
-  if (pendingPages === null) return [];
+  const refused = readRefusedSaves();
+  // Unreadable: no copy can be told to have nothing pending, or nothing refused.
+  if (pendingPages === null || refused === null) return [];
   const sync = getSyncStateManager();
   const listed = useRelayDocumentStore.getState().relayDocuments;
   const copies: Copy[] = [];
@@ -87,7 +95,7 @@ export function copiesThatMayGo(keep: ReadonlySet<string>): Copy[] {
     const key = localStorage.key(i);
     if (!key?.startsWith(STORAGE_KEYS.DOCUMENT_PREFIX)) continue;
     const id = key.slice(STORAGE_KEYS.DOCUMENT_PREFIX.length);
-    if (keep.has(id)) continue;
+    if (keep.has(id) || refused[id] !== undefined) continue;
     const text = localStorage.getItem(key);
     // Written by JSON.stringify, so a workspace document's copy says exactly
     // this: a personal one needn't be parsed to be passed over.
@@ -171,14 +179,24 @@ const PROBE_KEY = 'docushark-room-probe';
 
 /**
  * Until when looking for headroom is pointless: the last look let nothing go.
- * Every save would otherwise read and parse every copy again.
+ * Every save would otherwise read and parse every copy again. A listing that
+ * arrives or changes size meanwhile can let copies go, so it ends the pause:
+ * before the first listing, nothing is listed, and no copy may go.
  */
-let noHeadroomUntil = 0;
+let noHeadroom: { until: number; listed: number } | null = null;
 const NO_HEADROOM_PAUSE_MS = 60_000;
+
+function listedCount(): number {
+  return Object.keys(useRelayDocumentStore.getState().relayDocuments).length;
+}
+
+function headroomPaused(): boolean {
+  return noHeadroom !== null && Date.now() < noHeadroom.until && noHeadroom.listed === listedCount();
+}
 
 /** Tests: forget the pause. */
 export function resetHeadroomPause(): void {
-  noHeadroomUntil = 0;
+  noHeadroom = null;
 }
 
 /** Whether `HEADROOM` characters fit now. */
@@ -218,7 +236,7 @@ export function setItemMakingRoom(
   { headroom = false } = {},
 ): MadeRoom {
   let stored = tryToWrite(key, value);
-  if (stored && (!headroom || Date.now() < noHeadroomUntil || hasHeadroom())) return { stored: true, gone: [] };
+  if (stored && (!headroom || headroomPaused() || hasHeadroom())) return { stored: true, gone: [] };
   const gone: Copy[] = [];
   try {
     for (const copy of copiesThatMayGo(keep)) {
@@ -233,7 +251,7 @@ export function setItemMakingRoom(
   }
   // Written, perhaps with less room after it than wanted: what went, went.
   if (stored) {
-    if (headroom && !hasHeadroom()) noHeadroomUntil = Date.now() + NO_HEADROOM_PAUSE_MS;
+    if (headroom && !hasHeadroom()) noHeadroom = { until: Date.now() + NO_HEADROOM_PAUSE_MS, listed: listedCount() };
     return { stored: true, gone: gone.map((copy) => copy.id) };
   }
   gone.forEach(putBack);
