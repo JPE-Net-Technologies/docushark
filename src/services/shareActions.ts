@@ -12,8 +12,8 @@
 
 import { Download, Globe, Users } from 'lucide-react';
 import { registerCommandSource, type Command } from '../engine/CommandRegistry';
-import { relaySessionUsable } from '../store/connectionStore';
 import { getActiveDocumentRecord, isActiveDocReadOnly } from '../store/documentRegistry';
+import { isCloudSignedIn } from '../store/relayDocumentStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { usePersistenceStore } from '../store/persistenceStore';
 import { flushPendingPageDeletes } from '../store/pendingPageDeleteStore';
@@ -39,7 +39,9 @@ export function shareBlock(): ShareBlock | null {
   if (!record) return 'noDocument';
   if (record.type === 'local') return 'local';
   if (record.type === 'external') return 'external';
-  if (!relaySessionUsable()) return 'signedOut';
+  // The session check Documents makes (`isCloudSignedIn`): a usable token, and
+  // a provider to reach the workspace with. A token alone failed at Save.
+  if (!isCloudSignedIn()) return 'signedOut';
   if (record.type === 'cached') return 'offline';
   if (record.permission !== 'owner' && !managesWorkspace(useUserStore.getState().currentUser?.role)) return 'notOwner';
   return null;

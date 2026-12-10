@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 
-import { useConnectionStore, useRelaySessionUsable } from './connectionStore';
+import { useConnectionStore, useRelaySessionUsable, useRerenderAt } from './connectionStore';
 import { useIsCloudSignedIn, useRelayDocumentStore } from './relayDocumentStore';
 
 beforeEach(() => {
@@ -44,3 +44,36 @@ it('keeps a token without an expiry usable', () => {
   act(() => void vi.advanceTimersByTime(10 * 60 * 60_000));
   expect(result.current).toBe(true);
 });
+
+it('says so at expiry beyond the longest a timer waits', () => {
+  const thirtyDays = 30 * 24 * 60 * 60_000;
+  useConnectionStore.getState().setToken('x.e30.x', Date.now() + thirtyDays);
+  const { result } = renderHook(() => useRelaySessionUsable());
+  act(() => void vi.advanceTimersByTime(thirtyDays - 1_000));
+  expect(result.current).toBe(true);
+  act(() => void vi.advanceTimersByTime(2_000));
+  expect(result.current).toBe(false);
+});
+
+it('says so at expiry when the clock was set back meanwhile', () => {
+  useConnectionStore.getState().setToken('x.e30.x', Date.now() + 60_000);
+  const { result } = renderHook(() => useRelaySessionUsable());
+  // Set back 5 s: the timer fires when the clock reads 5 s before expiry.
+  act(() => void vi.setSystemTime(Date.now() - 5_000));
+  act(() => void vi.advanceTimersByTime(60_001));
+  expect(result.current).toBe(true);
+  act(() => void vi.advanceTimersByTime(5_001));
+  expect(result.current).toBe(false);
+});
+
+it('renders once more for a time already past when its effect runs', () => {
+  let renders = 0;
+  const past = Date.now() - 1;
+  renderHook(() => {
+    renders += 1;
+    useRerenderAt(past);
+  });
+  act(() => void vi.advanceTimersByTime(1_000));
+  expect(renders).toBe(2);
+});
+

@@ -8,6 +8,19 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { DocumentList, SelectionBar } from './DocumentList';
+
+// The cards' props, to read what each was offered. No other test here renders one.
+const cards = vi.hoisted(() => [] as Array<Record<string, unknown>>);
+vi.mock('../DocumentCard', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../DocumentCard')>();
+  return {
+    ...original,
+    DocumentCard: (props: Record<string, unknown>) => {
+      cards.push(props);
+      return null;
+    },
+  };
+});
 import type { DocumentBrowserModel } from './useDocumentBrowserModel';
 import type { Collection } from '../../store/collectionStore';
 
@@ -120,5 +133,54 @@ describe('SelectionBar', () => {
     expect(handleBulkExport).toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect(handleBulkDelete).toHaveBeenCalled();
+  });
+});
+
+/* ── Edit permissions (DSK-94) ──────────────────────────────────────────────── */
+
+describe('DocumentList — Edit permissions', () => {
+  beforeEach(() => {
+    cleanup();
+    cards.length = 0;
+  });
+
+  const owned = {
+    type: 'remote',
+    id: 'r1',
+    name: 'Plan',
+    pageCount: 1,
+    createdAt: 0,
+    modifiedAt: 0,
+    permission: 'owner',
+  } as DocumentBrowserModel['documentList'][number];
+  const listModel = (cloudSignedIn: boolean) =>
+    stubModel({
+      documentList: [owned],
+      groupedSections: undefined,
+      accentByDoc: new Map(),
+      selectedIds: new Set(),
+      hasSelection: false,
+      isAvailableOffline: () => false,
+      offlineStatuses: new Map(),
+      offlineProgress: new Map(),
+      currentUser: { id: 'me', role: 'member' },
+      assignments: {},
+      collections: [],
+      allTags: [],
+      relaySessionUsable: true,
+      cloudSignedIn,
+    } as unknown as Partial<DocumentBrowserModel>);
+
+  it('is offered for an owned workspace document only while the session reaches the workspace', () => {
+    render(<DocumentList model={listModel(true)} />);
+    expect(typeof cards[cards.length - 1]?.['onEditPermissions']).toBe('function');
+
+    cleanup();
+    cards.length = 0;
+    // The token is still good, but nothing reaches the workspace: saving the
+    // shares would fail with "Not connected to host".
+    render(<DocumentList model={listModel(false)} />);
+    expect(cards[cards.length - 1]).toBeDefined();
+    expect(cards[cards.length - 1]?.['onEditPermissions']).toBeUndefined();
   });
 });

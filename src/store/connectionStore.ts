@@ -7,7 +7,7 @@
  * Phase 14.1 Collaboration Overhaul
  */
 
-import { useEffect, useReducer } from 'react';
+import { useEffect, useReducer, useRef } from 'react';
 import { create } from 'zustand';
 import type { Notification, NotificationOptions } from './notificationStore';
 import { rememberWorkspaceId } from './activeWorkspace';
@@ -230,17 +230,29 @@ const MAX_TIMER_MS = 2_147_483_647;
 
 /**
  * Render again once `at` (epoch ms) has passed, so a rule that reads the clock
- * is read again. Nothing when it's null or past.
+ * is read again. A timer that fires before then (the longest a timer waits,
+ * a clock set back) is set again; an `at` already past when the effect runs
+ * (the render came just before it) renders once more. Nothing when it's null.
  */
 export function useRerenderAt(at: number | null): void {
-  const [, rerender] = useReducer((n: number) => n + 1, 0);
+  const [tick, rerender] = useReducer((n: number) => n + 1, 0);
+  const renderedPast = useRef<number | null>(null);
   useEffect(() => {
     if (at === null) return;
     const wait = at - Date.now();
-    if (wait < 0) return;
-    const timer = setTimeout(rerender, Math.min(wait + 1, MAX_TIMER_MS));
+    if (wait < 0) {
+      if (renderedPast.current !== at) {
+        renderedPast.current = at;
+        rerender();
+      }
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (Date.now() >= at) renderedPast.current = at;
+      rerender();
+    }, Math.min(wait + 1, MAX_TIMER_MS));
     return () => clearTimeout(timer);
-  }, [at]);
+  }, [at, tick]);
 }
 
 /** The rule itself, so the hook and the imperative reader cannot drift. */
