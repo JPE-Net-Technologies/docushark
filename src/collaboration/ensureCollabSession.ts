@@ -20,6 +20,7 @@
 import { useCollaborationStore } from './collaborationStore';
 import { isOfflineFirstEngineEnabled } from './offlineFirstEngine';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
 import { useConnectionStore, clearReconnectTerminal } from '../store/connectionStore';
 import { loadConnection } from '../api/relayConnection';
 import { restUrlToWsUrl } from '../api/completeCloudSignIn';
@@ -123,7 +124,9 @@ export async function ensureCollabSessionForDoc(docId: string): Promise<void> {
       conn.status !== 'authenticated' &&
       conn.status !== 'connecting' &&
       conn.status !== 'authenticating';
-    if (conn.token && conn.isTokenValid() && (!active.token || sessionDisconnected)) {
+    // Not with another workspace's token (DSK-320): its engine is enough.
+    const joins = conn.token && conn.isTokenValid() && !belongsToAnotherWorkspace(docId, conn.token);
+    if (joins && (!active.token || sessionDisconnected)) {
       clearReconnectTerminal();
       collab.switchDocument(docId);
     }
@@ -178,11 +181,14 @@ export async function ensureCollabSessionForDoc(docId: string): Promise<void> {
     { jwt: conn.jwt, jwtExpiresAt: conn.jwtExpiresAt },
     Date.now(),
   );
+  // Another workspace's document runs on its engine alone (DSK-320): joined
+  // with this token, the relay wouldn't know it.
+  const joins = token && !belongsToAnotherWorkspace(docId, token);
 
   latest.startSession({
     serverUrl: restUrlToWsUrl(conn.relayUrl),
     documentId: docId,
-    ...(token ? { token } : {}),
+    ...(joins ? { token } : {}),
     user: { ...PLACEHOLDER_USER },
   });
 

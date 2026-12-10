@@ -51,6 +51,7 @@ import { RestDocumentProvider } from '../api/restDocumentProvider';
 import { clearJwt, saveConnection } from '../api/relayConnection';
 import { useNotificationStore } from '../store/notificationStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
 import { useCollectionStore } from '../store/collectionStore';
 import { useStyleProfileStore } from '../store/styleProfileStore';
 import { isRemoteDocument, isForeignRelayDoc } from '../types/DocumentRegistry';
@@ -172,9 +173,19 @@ interface CollaborationState {
 interface CollaborationActions {
   /** Start a collaboration session */
   startSession: (config: CollaborationConfig) => void;
-  /** Stop the current collaboration session (full sign-out: also drops the
-   *  relay connection/auth). Used by the disconnect button + `switchDocument`. */
+  /** Stop the current collaboration session and drop the relay connection and
+   *  auth with it. For removing a workspace; signing out is `signOut`. */
   stopSession: () => void;
+  /**
+   * Sign out (DSK-320). An open workspace document keeps its engine, as one
+   * opened while signed out has (JP-108): work on it goes into its Y.Doc, and
+   * merges at the next sign-in. Without the engine it was saved whole, over
+   * whatever the document had become since.
+   *
+   * Not one the relay refused, or that this device never had the sync data of:
+   * the work on it isn't in its Y.Doc. That one is saved whole, as before.
+   */
+  signOut: () => void;
   /**
    * Leave the current document but **stay signed in** to the relay. Tears down
    * the per-doc CRDT engine + WS (so the presence frame clears and you leave
@@ -420,24 +431,10 @@ function dropSessionWithToast(): void {
 }
 
 /**
- * Tear down the live session's per-document CRDT engine + WS provider and reset
- * the doc-level store state. Shared by `stopSession` and `leaveDocument` so the
- * two teardown paths can't drift.
- *
- * `preserveAuth` is the only difference: a full **sign-out** (`stopSession`,
- * e.g. the disconnect button) clears the relay identity via
- * `connectionStore.reset()`; an intentional **doc-leave** (`leaveDocument`)
- * keeps it (token/host/user) so the user stays signed in and reopening a relay
- * doc reconnects with the token rather than dropping to offline/re-login.
- *
- * Note: destroying the WS provider flips `connectionStore.status` to
- * `disconnected` regardless (the live WS is gone) — `preserveAuth` only governs
- * the durable identity (token), not the momentary connection status.
+ * End the live connection: its socket, its token's renewal and who's present.
+ * The document's engine (its Y.Doc and the room that keeps it) doesn't need it.
  */
-function teardownSession(
-  set: (partial: Partial<CollaborationState>) => void,
-  opts: { preserveAuth: boolean },
-): void {
+function endConnection(): void {
   // Destroying the per-doc WS flips the connection to `disconnected`; this is an
   // intentional transition (leave / switch / sign-out), so mute the generic
   // connection-loss toast. A `startSession` right after (switch/reopen) extends
@@ -453,12 +450,6 @@ function teardownSession(
     awarenessUnsubscribe = null;
   }
 
-  // JP-402: stop mirroring the (about-to-be-destroyed) Y.Doc's undo stacks.
-  if (undoStackUnsubscribe) {
-    undoStackUnsubscribe();
-    undoStackUnsubscribe = null;
-  }
-
   if (connectionUnsubscribe) {
     connectionUnsubscribe();
     connectionUnsubscribe = null;
@@ -469,6 +460,59 @@ function teardownSession(
     syncProvider.destroy();
     syncProvider = null;
   }
+
+  usePresenceStore.getState().setLocalUser(null);
+  usePresenceStore.getState().clearRemoteUsers();
+}
+
+/** Signed out: no relay provider, document list or identity. */
+function dropRelayIdentity(): void {
+  useRelayDocumentStore.getState().setProvider(null);
+  useRelayDocumentStore.getState().clearRelayDocuments();
+  useConnectionStore.getState().reset();
+}
+
+/** Signed out: the workspace's collections and style profiles go with it. */
+function dropWorkspaceLibraries(): void {
+  // Leaving the workspace: drop its collections + forget its synced id set so
+  // they don't bleed into the next session or local-only use (JP-366). Local
+  // (personal) collections are kept. Dynamic import for collectionSync avoids
+  // a module cycle (it pulls in SyncStateManager).
+  useCollectionStore.getState().dropWorkspaceCollections();
+  void import('../store/collectionSync').then((m) => m.resetWorkspaceSync());
+  // JP-301: same for style profiles — drop the workspace's synced set and
+  // forget the hydration flag so the next workspace pulls its own. Local
+  // (personal) profiles and the built-ins are kept.
+  useStyleProfileStore.getState().dropWorkspaceProfiles();
+  void import('../store/styleProfileSync').then((m) => m.resetStyleProfileSync());
+}
+
+/**
+ * Tear down the live session's per-document CRDT engine + WS provider and reset
+ * the doc-level store state. Shared by `stopSession` and `leaveDocument` so the
+ * two teardown paths can't drift.
+ *
+ * `preserveAuth` is the only difference: a full stop (`stopSession`) clears the
+ * relay identity via `connectionStore.reset()`; an intentional **doc-leave** (`leaveDocument`)
+ * keeps it (token/host/user) so the user stays signed in and reopening a relay
+ * doc reconnects with the token rather than dropping to offline/re-login.
+ *
+ * Note: destroying the WS provider flips `connectionStore.status` to
+ * `disconnected` regardless (the live WS is gone) — `preserveAuth` only governs
+ * the durable identity (token), not the momentary connection status.
+ */
+function teardownSession(
+  set: (partial: Partial<CollaborationState>) => void,
+  opts: { preserveAuth: boolean },
+): void {
+  // JP-402: stop mirroring the (about-to-be-destroyed) Y.Doc's undo stacks.
+  if (undoStackUnsubscribe) {
+    undoStackUnsubscribe();
+    undoStackUnsubscribe = null;
+  }
+
+  // Presence goes too: you've left the document either way.
+  endConnection();
 
   // Detach local persistence. `destroy()` closes the IndexedDB connection but
   // leaves the persisted data on disk (it's the durability store), so the next
@@ -484,10 +528,6 @@ function teardownSession(
   }
   staleBindingReported = null;
 
-  // Always clear presence (you've left the doc either way).
-  usePresenceStore.getState().setLocalUser(null);
-  usePresenceStore.getState().clearRemoteUsers();
-
   if (opts.preserveAuth) {
     // Intentional doc-leave, staying signed in: KEEP the relay document list +
     // provider so the relay docs don't vanish from the browser (JP-190). The
@@ -496,10 +536,7 @@ function teardownSession(
     // WS is gone; the `connectionUnsubscribe`/`relayClient` cleanup above is
     // unconditional, so reopening rebuilds them with no subscription leak.
   } else {
-    // Full sign-out: drop the relay provider, doc list, and identity.
-    useRelayDocumentStore.getState().setProvider(null);
-    useRelayDocumentStore.getState().clearRelayDocuments();
-    useConnectionStore.getState().reset();
+    dropRelayIdentity();
   }
 
   set({
@@ -814,19 +851,30 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
     },
 
     stopSession: () => {
-      // Full sign-out: tear down the doc engine AND drop the relay identity.
+      // Tear down the doc engine AND drop the relay identity.
       teardownSession(set, { preserveAuth: false });
-      // Leaving the workspace: drop its collections + forget its synced id set so
-      // they don't bleed into the next session or local-only use (JP-366). Local
-      // (personal) collections are kept. Dynamic import for collectionSync avoids
-      // a module cycle (it pulls in SyncStateManager).
-      useCollectionStore.getState().dropWorkspaceCollections();
-      void import('../store/collectionSync').then((m) => m.resetWorkspaceSync());
-      // JP-301: same for style profiles — drop the workspace's synced set and
-      // forget the hydration flag so the next workspace pulls its own. Local
-      // (personal) profiles and the built-ins are kept.
-      useStyleProfileStore.getState().dropWorkspaceProfiles();
-      void import('../store/styleProfileSync').then((m) => m.resetStyleProfileSync());
+      dropWorkspaceLibraries();
+    },
+
+    signOut: () => {
+      const { isActive, isAdopted, isIdbSynced, config } = get();
+      // Without the token, the views follow the sync data this device has.
+      const followsYdoc = isAdopted || (isIdbSynced && yjsDoc?.hasAnyShapes() === true);
+      if (!isActive || !config || !followsYdoc || !isKnownToRelay(config.documentId)) {
+        get().stopSession();
+        return;
+      }
+      endConnection();
+      dropRelayIdentity();
+      // From here it's a session started without a token.
+      const { token: _token, ...withoutToken } = config;
+      useConnectionStore.getState().setHost({
+        address: new URL(config.serverUrl).host,
+        url: config.serverUrl,
+      });
+      // `isSynced` stays, as when a connection drops: an empty page can be written in.
+      set({ config: withoutToken, connectionStatus: 'disconnected', error: null, remoteUsers: [] });
+      dropWorkspaceLibraries();
     },
 
     leaveDocument: () => {
@@ -1101,6 +1149,8 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
       const conn = useConnectionStore.getState();
       const token = conn.token ?? config.token;
       const tokenExpiresAt = conn.tokenExpiresAt;
+      // Another workspace's document isn't joined with this one's token (DSK-320).
+      const joins = token && !belongsToAnotherWorkspace(docId, token);
 
       // Leave the current doc but KEEP the relay identity, provider, and
       // document list across the switch (preserveAuth). A full `stopSession`
@@ -1120,7 +1170,7 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
       get().startSession({
         serverUrl: config.serverUrl,
         documentId: docId,
-        ...(token ? { token } : {}),
+        ...(joins ? { token } : {}),
         // Reset to a placeholder; `onAuthenticated` re-adopts the token `sub`.
         user: { id: 'pending', name: 'You', color: '#4a90d9' },
       });

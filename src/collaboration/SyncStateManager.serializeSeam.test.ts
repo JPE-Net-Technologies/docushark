@@ -11,6 +11,7 @@ vi.mock('../store/documentRegistry', () => ({
   useDocumentRegistry: {
     getState: vi.fn(() => ({
       hasDocument: vi.fn(() => false),
+      getRecord: vi.fn(() => undefined),
       isRemoteDocument: vi.fn(() => false),
       setSyncState: vi.fn(),
       incrementPendingChanges: vi.fn(),

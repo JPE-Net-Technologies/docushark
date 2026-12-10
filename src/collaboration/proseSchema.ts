@@ -48,6 +48,22 @@ export function getProseSchema(): Schema {
   return proseSchema;
 }
 
+/**
+ * The prose schema, loading the prose chunk first if no editor has been shown.
+ * For code that reads prose before any editor exists, such as a queued save
+ * replayed at start (DSK-320): the chunk registers its schema as it loads. The
+ * import is dynamic, so nothing heavy joins the main bundle.
+ */
+export async function ensureProseSchema(): Promise<Schema> {
+  if (!proseSchema) {
+    const [{ extensions }, { getSchema }] = await Promise.all([import('../ui/TiptapEditor'), import('@tiptap/core')]);
+    // The chunk registers its schema as it loads; a chunk loaded before (and
+    // its schema cleared since) doesn't run again, so register it here too.
+    if (!proseSchema) registerProseSchema(getSchema(extensions));
+  }
+  return getProseSchema();
+}
+
 /** Test-only: clear the registered schema between cases. */
 export function __resetProseSchemaForTests(): void {
   proseSchema = null;

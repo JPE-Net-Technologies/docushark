@@ -1,6 +1,6 @@
 /**
- * Documents in the command palette (quick open): every document but the open
- * one, by name. Six at most, so commands are never pushed off-screen.
+ * Documents in the command palette (quick open): those Documents lists, but for
+ * the open one, by name. Six at most, so commands are never pushed off-screen.
  */
 
 import { Cloud, FileText, HardDrive } from 'lucide-react';
@@ -24,12 +24,12 @@ registerResultSource({
   rank: 20,
   limit: 6,
   search: (query) => {
-    const { entries, activeDocumentId } = useDocumentRegistry.getState();
+    const { getFilteredDocuments, activeDocumentId } = useDocumentRegistry.getState();
     const results: PaletteResultItem[] = [];
-    for (const [id, entry] of Object.entries(entries)) {
+    for (const record of getFilteredDocuments()) {
+      const { id } = record;
       // The open document is not somewhere you can go.
       if (id === activeDocumentId) continue;
-      const record = entry.record;
       const match = matchName(query, record.name);
       if (!match) continue;
       results.push({

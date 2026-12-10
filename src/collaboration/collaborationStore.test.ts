@@ -3,6 +3,7 @@ import {
   useCollaborationStore,
   subscribeToRemoteChanges,
   initializeCRDTFromState,
+  handleRelayJoinError,
   isCollabContentDoc,
   type CollaborationConfig,
 } from './collaborationStore';
@@ -12,6 +13,7 @@ import { useDocumentRegistry } from '../store/documentRegistry';
 import type { DocumentMetadata } from '../types/Document';
 
 // Mock dependencies
+const ydoc = vi.hoisted(() => ({ hasShapes: false }));
 vi.mock('./YjsDocument', () => ({
   YjsDocument: vi.fn().mockImplementation(() => ({
     getDoc: vi.fn().mockReturnValue({}),
@@ -31,6 +33,7 @@ vi.mock('./YjsDocument', () => ({
     initializeFromState: vi.fn(),
     // JP-402 canvas undo/redo surface.
     onUndoStackChange: vi.fn(() => vi.fn()),
+    hasAnyShapes: vi.fn(() => ydoc.hasShapes),
     undo: vi.fn(),
     redo: vi.fn(),
     canUndo: vi.fn(() => false),
@@ -284,6 +287,66 @@ describe('collaborationStore', () => {
     });
   });
 
+  describe('signOut (DSK-320)', () => {
+    it('keeps the open document’s engine, and nothing of the connection', () => {
+      useCollaborationStore.getState().startSession(createTestConfig());
+      const { getYjsDocument, getSyncProvider, sessionEpoch } = useCollaborationStore.getState();
+      const engine = getYjsDocument();
+      const provider = getSyncProvider();
+      useCollaborationStore.setState({ isSynced: true, isAdopted: true, connectionStatus: 'authenticated' });
+      hoisted.relayDocStore.setProvider.mockClear();
+      hoisted.relayDocStore.clearRelayDocuments.mockClear();
+
+      useCollaborationStore.getState().signOut();
+
+      const state = useCollaborationStore.getState();
+      expect(state.getYjsDocument()).toBe(engine);
+      expect(engine?.destroy).not.toHaveBeenCalled();
+      // The views stay bound to it: the same session, adopted as it was.
+      expect([state.isActive, state.isAdopted, state.sessionEpoch]).toEqual([true, true, sessionEpoch]);
+      expect(isCollabContentDoc('doc-1')).toBe(true);
+
+      expect(provider?.destroy).toHaveBeenCalled();
+      expect(state.getSyncProvider()).toBeNull();
+      expect(state.config).toEqual({ serverUrl: 'ws://localhost:9876/ws', documentId: 'doc-1', user: expect.anything() });
+      // As when a connection drops: an empty writing page stays editable.
+      expect([state.isSynced, state.connectionStatus]).toEqual([true, 'disconnected']);
+      expect(hoisted.relayDocStore.setProvider).toHaveBeenCalledWith(null);
+      expect(hoisted.relayDocStore.clearRelayDocuments).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps it too before the first answer, when this device has the sync data', () => {
+      useCollaborationStore.getState().startSession(createTestConfig());
+      useCollaborationStore.setState({ isAdopted: false, isIdbSynced: true });
+      ydoc.hasShapes = true;
+      useCollaborationStore.getState().signOut();
+      ydoc.hasShapes = false;
+      expect(useCollaborationStore.getState().isActive).toBe(true);
+    });
+
+    it.each([
+      ['without its sync data here', () => useCollaborationStore.setState({ isAdopted: false, isIdbSynced: true })],
+      ['that the relay refused', () => {
+        useCollaborationStore.setState({ isAdopted: true });
+        handleRelayJoinError('ERR_UNKNOWN_DOC: no such document', 'doc-1');
+      }],
+    ])('ends the engine of a document %s: its work is saved whole', (_, given) => {
+      useCollaborationStore.getState().startSession(createTestConfig());
+      given();
+      useCollaborationStore.getState().signOut();
+      expect(useCollaborationStore.getState().isActive).toBe(false);
+      useCollaborationStore.getState()._markSyncedHandshake();
+      useCollaborationStore.setState({ isSynced: false });
+    });
+
+    it('drops the identity when no workspace document is open', () => {
+      hoisted.relayDocStore.clearRelayDocuments.mockClear();
+      useCollaborationStore.getState().signOut();
+      expect(hoisted.relayDocStore.clearRelayDocuments).toHaveBeenCalledTimes(1);
+      expect(useCollaborationStore.getState().isActive).toBe(false);
+    });
+  });
+
   describe('syncShape', () => {
     it('syncs shape to YjsDocument when active', () => {
       const config = createTestConfig();
@@ -408,6 +471,26 @@ describe('collaborationStore', () => {
         useCollaborationStore.getState().switchDocument('doc-2');
       }).not.toThrow();
       expect(useCollaborationStore.getState().isActive).toBe(false);
+    });
+
+    it('opens another workspace’s document without the token (DSK-320)', () => {
+      const tokenFor = (id: string) => `x.${btoa(JSON.stringify({ wsp: [{ id, role: 'member' }] }))}.x`;
+      connHoisted.state.token = tokenFor('ws-a');
+      const meta = { id: 'plan', name: 'Plan', pageCount: 1, createdAt: 1, modifiedAt: 1 } as DocumentMetadata;
+      useDocumentRegistry.getState().registerRemote(meta, 'localhost:9876', 'owner', 'synced');
+
+      useCollaborationStore.getState().startSession(createTestConfig({ token: tokenFor('ws-a') }));
+      useCollaborationStore.getState().switchDocument('plan');
+      expect(useCollaborationStore.getState().getSyncProvider()).not.toBeNull();
+
+      connHoisted.state.token = tokenFor('ws-b');
+      useCollaborationStore.getState().switchDocument('plan');
+      expect(useCollaborationStore.getState().isActive).toBe(true);
+      expect(useCollaborationStore.getState().config?.token).toBeUndefined();
+      expect(useCollaborationStore.getState().getSyncProvider()).toBeNull();
+
+      connHoisted.state.token = null;
+      useDocumentRegistry.getState().reset();
     });
 
     it('preserves the relay document list + provider across a switch', () => {

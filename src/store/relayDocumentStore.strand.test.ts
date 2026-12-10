@@ -23,9 +23,14 @@ const h = vi.hoisted(() => ({
   hasPendingChanges: vi.fn(() => false),
   discardPending: vi.fn(),
   pendingDocument: vi.fn(() => undefined as unknown),
+  /** The copy stored when the document was last saved here. */
+  stored: null as unknown,
+  flush: vi.fn(),
 }));
 
+vi.mock('./autoSaveGuard', async (importOriginal) => ({ ...(await importOriginal<object>()), flushAutoSaveNow: h.flush }));
 vi.mock('./persistenceStore', () => ({
+  loadDocumentFromStorage: () => h.stored,
   usePersistenceStore: {
     getState: () => ({
       currentDocumentId: h.currentDocumentId,
@@ -95,7 +100,33 @@ describe('strandOrDemoteDeletedDoc (JP-175)', () => {
     h.cacheGet.mockResolvedValue(null);
     h.hasPendingChanges.mockReturnValue(false);
     h.pendingDocument.mockReturnValue(undefined);
+    h.stored = null;
     seedRelayDoc();
+  });
+
+  it('keeps the copy stored here when it has newer work, which may not have synced (DSK-320)', () => {
+    const trashedName = () => (h.trashStranded.mock.lastCall![0] as DiagramDocument).name;
+    useRelayDocumentStore.setState({ documentCache: { [DOC_ID]: { ...makeDoc(), modifiedAt: 5 } } });
+    h.stored = { ...makeDoc(), name: 'With my work', isRelayDocument: true, modifiedAt: 9 };
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+    expect(trashedName()).toBe('With my work');
+
+    // An older one, and a personal document with the same id, are not it.
+    for (const other of [{ isRelayDocument: true, modifiedAt: 3 }, { isRelayDocument: false, modifiedAt: 9 }]) {
+      useRelayDocumentStore.setState({ documentCache: { [DOC_ID]: { ...makeDoc(), modifiedAt: 5 } } });
+      h.stored = { ...makeDoc(), name: 'Not this', ...other };
+      useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+      expect(trashedName()).toBe('My Doc');
+    }
+  });
+
+  it('saves an open document first, while it has its session, unless we deleted it (DSK-320)', () => {
+    h.currentDocumentId = DOC_ID;
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+    expect(h.flush.mock.invocationCallOrder[0]).toBeLessThan(h.leaveDocument.mock.invocationCallOrder[0]!);
+    h.flush.mockClear();
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'me');
+    expect(h.flush).not.toHaveBeenCalled();
   });
 
   it('strands a non-open doc into Trash and clears relay state', () => {

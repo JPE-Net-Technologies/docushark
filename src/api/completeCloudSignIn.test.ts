@@ -12,6 +12,9 @@ const h = vi.hoisted(() => ({
   // so an already-active session for the doc is a valid sign-in reopen signal even
   // when the registry record hasn't loaded yet (JP-392 boot-cached path).
   collabState: { isActive: false, config: null as { documentId: string } | null },
+  open: 'plan' as string | null,
+  newDocument: vi.fn(),
+  info: vi.fn(),
 }));
 
 vi.mock('./relayConnection', () => ({ saveConnection: h.saveConnection }));
@@ -29,7 +32,13 @@ vi.mock('../collaboration/ensureCollabSession', () => ({
   ensureCollabSessionForDoc: h.ensureCollabSessionForDoc,
 }));
 
+vi.mock('../store/persistenceStore', () => ({
+  usePersistenceStore: { getState: () => ({ currentDocumentId: h.open, currentDocumentName: 'Plan', newDocument: h.newDocument }) },
+}));
+vi.mock('../store/notificationStore', () => ({ useNotificationStore: { getState: () => ({ info: h.info }) } }));
+
 import { completeCloudSignIn } from './completeCloudSignIn';
+import { attemptTokenRefreshOutcome, registerTokenRefresher, sessionEpochNow, __resetForTests } from './tokenRefresh';
 
 const base = {
   relayUrl: 'http://localhost:9876',
@@ -45,7 +54,71 @@ beforeEach(() => {
   h.collabState.config = null;
 });
 
+describe('signing in with a workspace document open (DSK-320)', () => {
+  const token = `x.${btoa(JSON.stringify({ wsp: [{ id: 'ws-b', role: 'member' }] }))}.x`;
+
+  it('closes one of another workspace, before the new token is in use', async () => {
+    h.getRecord.mockReturnValue({ type: 'cached', workspaceId: 'ws-a' });
+    h.collabState.isActive = true;
+    h.collabState.config = { documentId: 'plan' };
+    await completeCloudSignIn({ ...base, token, documentId: 'plan' });
+    expect(h.newDocument).toHaveBeenCalledTimes(1);
+    expect(h.newDocument.mock.invocationCallOrder[0]).toBeLessThan(h.setToken.mock.invocationCallOrder[0]!);
+    expect(h.info).toHaveBeenCalledWith(expect.stringContaining('“Plan”'));
+    expect(h.ensureCollabSessionForDoc).not.toHaveBeenCalled();
+  });
+
+  it('leaves alone what was opened while the sign-in was under way', async () => {
+    h.getRecord.mockReturnValue({ type: 'cached', workspaceId: 'ws-a' });
+    h.open = 'my-notes';
+    await completeCloudSignIn({ ...base, token, documentId: 'plan' });
+    h.open = 'plan';
+    expect(h.newDocument).not.toHaveBeenCalled();
+    expect(h.info).not.toHaveBeenCalled();
+    expect(h.ensureCollabSessionForDoc).not.toHaveBeenCalled();
+  });
+
+  it('goes on with one of the same workspace', async () => {
+    h.getRecord.mockReturnValue({ type: 'cached', workspaceId: 'ws-b' });
+    await completeCloudSignIn({ ...base, token, documentId: 'plan' });
+    expect(h.newDocument).not.toHaveBeenCalled();
+    expect(h.ensureCollabSessionForDoc).toHaveBeenCalledWith('plan');
+  });
+});
+
 describe('completeCloudSignIn (REST-only sign-in, JP — phantom-join fix)', () => {
+  it('marks the session change, saves, then sets the token (DSK-320)', async () => {
+    // Saved first: the title bar and the workspace rail read the saved name
+    // when the token changes. Marked before the save: a renewal of the
+    // previous session answering during it must not save its old workspace.
+    const before = sessionEpochNow();
+    const seen: Array<{ step: string; epoch: number }> = [];
+    h.saveConnection.mockImplementationOnce(async () => void seen.push({ step: 'save', epoch: sessionEpochNow() }));
+    h.setToken.mockImplementationOnce(() => void seen.push({ step: 'setToken', epoch: sessionEpochNow() }));
+    await completeCloudSignIn(base);
+    expect(seen.map((s) => s.step).slice(0, 2)).toEqual(['save', 'setToken']);
+    expect(seen[0]!.epoch).toBeGreaterThan(before);
+  });
+
+  it('starts no renewal until its token is set, and ends the change even if the save fails (DSK-320)', async () => {
+    __resetForTests();
+    const refresher = vi.fn(async () => ({ token: 'R', expiresAt: null }));
+    registerTokenRefresher(refresher);
+    const during: string[] = [];
+    h.saveConnection.mockImplementationOnce(async () => void during.push(await attemptTokenRefreshOutcome()));
+    await completeCloudSignIn(base);
+    expect(during).toEqual(['superseded']);
+    expect(refresher).not.toHaveBeenCalled();
+
+    h.saveConnection.mockImplementationOnce(async () => {
+      throw new Error('quota');
+    });
+    await expect(completeCloudSignIn(base)).rejects.toThrow('quota');
+    expect(await attemptTokenRefreshOutcome()).not.toBe('superseded');
+    expect(refresher).toHaveBeenCalledTimes(1);
+    __resetForTests();
+  });
+
   it('persists, sets token, and stands up the REST provider — no doc id', async () => {
     await completeCloudSignIn(base);
     expect(h.saveConnection).toHaveBeenCalledWith('http://localhost:9876', 'JWT', {

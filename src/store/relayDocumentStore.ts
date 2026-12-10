@@ -30,10 +30,12 @@ import {
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { AssetUploadError } from '../services/transferErrors';
 import { activeWorkspaceId } from './activeWorkspace';
+import { belongsToAnotherWorkspace, tokenWorkspaceId } from './documentWorkspace';
 import { registerBlobDownloader } from '../storage/blobResolver';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { isCollabContentDoc, useCollaborationStore } from '../collaboration/collaborationStore';
-import { usePersistenceStore } from './persistenceStore';
+import { flushAutoSaveNow } from './autoSaveGuard';
+import { loadDocumentFromStorage, usePersistenceStore } from './persistenceStore';
 import { usePendingSyncPages } from './pendingSyncPages';
 import { serializeDocForRest } from './serializeDocForRest';
 import { useNotificationStore } from './notificationStore';
@@ -518,8 +520,8 @@ interface RelayDocumentActions {
   /** Set the document provider used for all CRUD operations. */
   setProvider: (provider: DocumentProvider | null) => void;
 
-  /** Fetch document list from host */
-  fetchDocumentList: () => Promise<void>;
+  /** Fetch document list from host. False when it wasn't taken over: not connected, or the workspace was left meanwhile. */
+  fetchDocumentList: () => Promise<boolean>;
 
   /** Load a relay document's content */
   loadRelayDocument: (docId: string) => Promise<DiagramDocument>;
@@ -651,6 +653,7 @@ interface RelayDocumentActions {
 /** Document provider instance (module-level singleton) */
 let docProvider: DocumentProvider | null = null;
 
+
 /**
  * Whether a REST document provider is installed. Creating or transferring a
  * relay document needs only this plus a usable token (JP-211, DSK-195); the
@@ -700,15 +703,19 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
     fetchDocumentList: async () => {
       // The provider this listing started with: a sign-out can swap it mid-way.
       const provider = docProvider;
+      const workspaceId = activeWorkspaceId();
       if (!provider) {
         set({ error: 'Not connected to host' });
-        return;
+        return false;
       }
 
       set({ isLoadingList: true, error: null });
 
       try {
         const documents = await provider.listDocuments();
+        // Signed out, or switched, meanwhile: these would be registered as the
+        // new workspace's (DSK-320), which has a listing of its own.
+        if (!docProvider || activeWorkspaceId() !== workspaceId) return false;
 
         // Convert to record
         const relayDocuments: Record<string, DocumentMetadata> = {};
@@ -769,6 +776,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         void import('./styleProfileSync')
           .then((m) => m.ensureStyleProfilesHydrated())
           .catch((err) => console.warn('[relayDocumentStore] style profile hydrate failed:', err));
+        return true;
       } catch (e) {
         const error = e instanceof Error ? e.message : 'Failed to fetch documents';
         set({ error, isLoadingList: false });
@@ -778,6 +786,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
 
     loadRelayDocument: async (docId) => {
       const registry = useDocumentRegistry.getState();
+      const workspaceId = activeWorkspaceId();
 
       // Cache freshness gate. `relayDocuments[id]` carries the latest
       // metadata we've seen from the server — both via fetchDocumentList
@@ -817,7 +826,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // possibly-stale local copy beats failing to open, and the CRDT layer
       // reconciles on reconnect. Online, still require freshness so we don't
       // serve a pre-server-update snapshot over a reachable newer one.
-      const persistentCached = await RelayDocumentCache.get(activeWorkspaceId(), docId);
+      const persistentCached = await RelayDocumentCache.get(workspaceId, docId);
       if (persistentCached && (offline || isFresh(persistentCached.modifiedAt))) {
         console.log('[relayDocumentStore] Loaded from offline cache:', docId);
 
@@ -850,7 +859,12 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
 
       try {
         const result = await docProvider.getDocument(docId);
-        
+        // Signed out, or switched, meanwhile: it isn't this workspace's, and
+        // nothing here would say whose it is (DSK-320).
+        if (!docProvider || activeWorkspaceId() !== workspaceId) {
+          throw new Error('The workspace was left while the document was loading');
+        }
+
         // Handle both old format (DiagramDocument) and new format ({ document, serverVersion })
         let doc: DiagramDocument;
         let serverVersion: number | undefined;
@@ -910,7 +924,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // Persist to offline cache for future offline access
         const connection = useConnectionStore.getState();
         const relayId = connection.host?.address ?? 'unknown';
-        await RelayDocumentCache.put(doc, relayId, activeWorkspaceId());
+        await RelayDocumentCache.put(doc, relayId, workspaceId);
 
         return doc;
       } catch (e) {
@@ -942,6 +956,10 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       if (!docProvider) {
         throw new Error('Not connected to host');
       }
+      // A whole document goes to its own workspace, not whichever is signed in
+      // to (DSK-320).
+      const workspaceId = tokenWorkspaceId();
+      if (belongsToAnotherWorkspace(doc.id)) throw new Error('This document belongs to another workspace');
 
       const registry = useDocumentRegistry.getState();
 
@@ -1004,6 +1022,9 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // Save with optional version check (+ JP-375 tombstone override).
         // serializeDocForRest applies at the wire ONLY (JP-423): the cache /
         // registry puts below must keep the full body.
+        // The upload above can take minutes, and a personal document on its way
+        // to a workspace belongs to none yet.
+        if (tokenWorkspaceId() !== workspaceId) throw new Error('The workspace was switched during the save');
         const saveResult = await docProvider.saveDocument(
           serializeDocForRest(docToSave),
           expectedVersion,
@@ -1060,6 +1081,8 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         });
         return undefined;
       }
+      // Its files go to its own workspace, not whichever is signed in to (DSK-320).
+      if (belongsToAnotherWorkspace(doc.id)) return undefined;
       const hashes = collectBlobReferences(doc);
       console.log('[JP-234] uploadCollabBlobs:', doc.id, 'referenced blobs:', hashes);
       if (hashes.length === 0) return undefined;
@@ -1292,7 +1315,12 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       };
 
       // Capture a recoverable copy (in-memory) BEFORE we drop any bookkeeping.
-      const copy = get().documentCache[docId] ?? registry.getDocumentContent(docId);
+      // Work that hasn't synced is only in the copy stored when the document was
+      // last saved here, so an open one is saved first (DSK-320).
+      if (isOpen && !selfInitiated) flushAutoSaveNow();
+      const loaded = get().documentCache[docId] ?? registry.getDocumentContent(docId);
+      const stored = loadDocumentFromStorage(docId);
+      const copy = stored?.isRelayDocument && stored.modifiedAt > (loaded?.modifiedAt ?? 0) ? stored : loaded;
       // Saves still queued for it can only be refused from now on, and every
       // reconnect would replay them (DSK-282). They go once their work is kept.
       const sync = getSyncStateManager();
@@ -1394,7 +1422,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // fetches once on its own).
       if (authenticated && docProvider && !opts?.skipFetch) {
         get().fetchDocumentList()
-          .then(() => get().refreshStaleCachedDocuments())
+          .then((listed) => (listed ? get().refreshStaleCachedDocuments() : undefined))
           .catch(console.error);
       }
     },
@@ -1406,7 +1434,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       if (!docProvider || !get().authenticated) return;
       get()
         .fetchDocumentList()
-        .then(() => get().refreshStaleCachedDocuments())
+        .then((listed) => (listed ? get().refreshStaleCachedDocuments() : undefined))
         .catch((e) => console.error('[relayDocumentStore] auto-refresh failed:', e));
     },
 
@@ -1473,7 +1501,8 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // Only consider docs cached *from the currently connected relay*.
       // Cached entries from a different host are left alone so switching
       // relays doesn't wipe their offline copies.
-      const cachedIds = RelayDocumentCache.getCachedIds(activeWorkspaceId());
+      const workspaceId = activeWorkspaceId();
+      const cachedIds = RelayDocumentCache.getCachedIds(workspaceId);
       if (cachedIds.length === 0) {
         return;
       }
@@ -1498,6 +1527,10 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       let complete = true;
 
       for (const docId of cachedIds) {
+        // A switch of workspace makes the rest someone else's business: these
+        // aren't gone for not being in the list read above (DSK-320).
+        if (activeWorkspaceId() !== workspaceId) return;
+
         // JP-108: never stale-refresh the doc in an active collab session — its
         // content is owned by the live CRDT (relay-mediated + relay-persisted).
         // Invalidating/re-fetching its REST body would race the merge.

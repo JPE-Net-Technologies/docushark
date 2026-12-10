@@ -10,8 +10,7 @@ const h = vi.hoisted(() => ({
   leaveDocument: vi.fn(),
   newDocument: vi.fn(),
   activeWorkspaceId: vi.fn(() => 'ws-current'),
-  currentDocumentId: { value: null as string | null },
-  getRecord: vi.fn(() => undefined as unknown),
+  openWorkspaceDocumentId: vi.fn(() => null as string | null),
 }));
 
 vi.mock('../api/webClient', () => ({ webClient: { getWorkspaceToken: h.getWorkspaceToken } }));
@@ -28,10 +27,8 @@ vi.mock('../collaboration/collaborationStore', () => ({
   useCollaborationStore: { getState: () => ({ leaveDocument: h.leaveDocument }) },
 }));
 vi.mock('../store/persistenceStore', () => ({
-  usePersistenceStore: { getState: () => ({ currentDocumentId: h.currentDocumentId.value, newDocument: h.newDocument }) },
-}));
-vi.mock('../store/documentRegistry', () => ({
-  useDocumentRegistry: { getState: () => ({ getRecord: h.getRecord }) },
+  usePersistenceStore: { getState: () => ({ newDocument: h.newDocument }) },
+  openWorkspaceDocumentId: h.openWorkspaceDocumentId,
 }));
 
 import { switchWorkspace } from './switchWorkspace';
@@ -40,8 +37,7 @@ describe('switchWorkspace', () => {
   beforeEach(() => {
     Object.values(h).forEach((v) => typeof v === 'object' || (v as ReturnType<typeof vi.fn>).mockClear?.());
     h.activeWorkspaceId.mockReturnValue('ws-current');
-    h.currentDocumentId.value = null;
-    h.getRecord.mockReturnValue(undefined);
+    h.openWorkspaceDocumentId.mockReturnValue(null);
     h.getWorkspaceToken.mockResolvedValue({
       token: 'new.jwt', expiresAt: 1_700_000_000, relayUrl: 'https://relay-b', workspaceName: 'B', workspaceSlug: 'b',
     });
@@ -77,9 +73,21 @@ describe('switchWorkspace', () => {
   });
 
   it('resets the editor to a blank doc when leaving a relay doc open', async () => {
-    h.currentDocumentId.value = 'doc-1';
-    h.getRecord.mockReturnValue({ type: 'remote' });
+    h.openWorkspaceDocumentId.mockReturnValue('doc-1');
     await switchWorkspace('ws-target');
     expect(h.newDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the document before its session ends, so a waiting edit is saved into it (DSK-320)', async () => {
+    h.openWorkspaceDocumentId.mockReturnValue('doc-1');
+    await switchWorkspace('ws-target');
+    const [closed] = h.newDocument.mock.invocationCallOrder;
+    expect(closed).toBeLessThan(h.leaveDocument.mock.invocationCallOrder[0]!);
+    expect(closed).toBeLessThan(h.completeCloudSignIn.mock.invocationCallOrder[0]!);
+  });
+
+  it('leaves a local document open', async () => {
+    await switchWorkspace('ws-target');
+    expect(h.newDocument).not.toHaveBeenCalled();
   });
 });

@@ -61,7 +61,7 @@ function openedHere(docId: string): DiagramDocument | null {
   return doc?.isRelayDocument ? doc : null;
 }
 
-function hasWhiteboardNotes(doc: DiagramDocument | null): boolean {
+export function hasWhiteboardNotes(doc: DiagramDocument | null): boolean {
   const whiteboard = doc?.whiteboard as { boards?: Record<string, { notes?: object }>; notes?: object } | undefined;
   // `notes` on its own is the single-board format older documents have.
   const boards = [...Object.values(whiteboard?.boards ?? {}), { notes: whiteboard?.notes }];
@@ -69,13 +69,13 @@ function hasWhiteboardNotes(doc: DiagramDocument | null): boolean {
 }
 
 /** The boards and their notes, without which board is open and whether they show. */
-function notesOf(doc: DiagramDocument): unknown {
+export function notesOf(doc: DiagramDocument): unknown {
   const { boards, notes } = (doc.whiteboard ?? {}) as { boards?: unknown; notes?: unknown };
   return { boards, notes };
 }
 
 /** Whether all of a part of the copy is in the workspace's, whatever order the keys are in. */
-function isThere(here: unknown, there: unknown): boolean {
+export function isThere(here: unknown, there: unknown): boolean {
   if (here === there) return true;
   if (typeof here !== 'object' || typeof there !== 'object' || here === null || there === null) return false;
   return Object.entries(here).every(([key, value]) => isThere(value, (there as Record<string, unknown>)[key]));

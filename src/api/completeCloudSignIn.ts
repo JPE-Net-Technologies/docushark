@@ -18,8 +18,10 @@
 
 import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
 import { saveConnection } from './relayConnection';
 import { standUpRestProvider } from './restoreCloudSession';
+import { beginSessionChange } from './tokenRefresh';
 
 /** Convert a REST origin (http://host:port) to the matching WS URL (ws://host:port/ws). */
 export function restUrlToWsUrl(restUrl: string): string {
@@ -55,19 +57,44 @@ export interface CompleteCloudSignInArgs {
 }
 
 export async function completeCloudSignIn(args: CompleteCloudSignInArgs): Promise<void> {
-  const { relayUrl, cloudBaseUrl, token, expiresAt, documentId, workspaceName, workspaceSlug } = args;
+  const { relayUrl, cloudBaseUrl, token, expiresAt, workspaceName, workspaceSlug } = args;
+  let { documentId } = args;
+
+  // Signing in to another workspace closes a document of the last one, as
+  // switching does (DSK-320). First, so its last edits are saved as its own.
+  if (documentId && belongsToAnotherWorkspace(documentId, token)) {
+    const { usePersistenceStore } = await import('../store/persistenceStore');
+    const { useNotificationStore } = await import('../store/notificationStore');
+    const { currentDocumentId, currentDocumentName, newDocument } = usePersistenceStore.getState();
+    // A sign-in can take minutes, and another document may be open by now.
+    if (currentDocumentId === documentId) {
+      newDocument();
+      useNotificationStore
+        .getState()
+        .info(`“${currentDocumentName}” belongs to another workspace, so it was closed. Your changes sync when you open it there.`);
+    }
+    documentId = null;
+  }
 
   // Persist URLs + token (+ workspace display identity), then assert the token
   // into the in-memory connection store so the token-expiry monitor + any later
   // relay-doc reopen read it. Pass workspace name/slug only when present so the
   // cached-reuse path doesn't clobber previously-persisted values.
-  await saveConnection(relayUrl, token, {
-    cloudBaseUrl,
-    jwtExpiresAt: expiresAt,
-    ...(workspaceName !== undefined ? { workspaceName } : {}),
-    ...(workspaceSlug !== undefined ? { workspaceSlug } : {}),
-  });
-  useConnectionStore.getState().setToken(token, expiresAt);
+  // Saved before the token is set: the title bar reads the saved name when the
+  // token changes. The change is marked for the whole span, so no renewal of
+  // the previous session saves anything over this one (DSK-320).
+  const endSessionChange = beginSessionChange();
+  try {
+    await saveConnection(relayUrl, token, {
+      cloudBaseUrl,
+      jwtExpiresAt: expiresAt,
+      ...(workspaceName !== undefined ? { workspaceName } : {}),
+      ...(workspaceSlug !== undefined ? { workspaceSlug } : {}),
+    });
+    useConnectionStore.getState().setToken(token, expiresAt);
+  } finally {
+    endSessionChange();
+  }
 
   // REST-only signed-in state: token + live cloud doc list. No WS session, no
   // Y.Doc engine, no view binding — so no phantom JOIN_DOC and no view-bind risk.
