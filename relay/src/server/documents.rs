@@ -404,6 +404,16 @@ fn prune_deleted_records(
     map.len() != before
 }
 
+/// Whether a body read from storage may be the document `doc_id` names
+/// (DSK-324): false only when it names another, byte for byte. One that names
+/// none, or can't be parsed, passes: the install that follows reports it.
+fn body_is_of(json: &[u8], doc_id: &DocId) -> bool {
+    match serde_json::from_slice::<serde_json::Value>(json) {
+        Ok(doc) => doc.get("id").and_then(|v| v.as_str()).is_none_or(|id| id == doc_id.as_str()),
+        Err(_) => true,
+    }
+}
+
 /// Outcome of a save attempt with optimistic-concurrency support.
 /// IO and validation errors continue to surface via the `Result::Err`
 /// channel; this enum carries only application-level outcomes.
@@ -1122,6 +1132,19 @@ impl DocumentStore {
         Ok(())
     }
 
+    /// Whether `doc_id` may name a document created, or published, in `ws`
+    /// (DSK-324): [`DocId::may_be_created`], and no other document there shares
+    /// its stored objects.
+    pub fn id_is_storable(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+        if !doc_id.may_be_created() {
+            return false;
+        }
+        let Ok(index) = self.index.read() else { return false };
+        !index.get(ws).is_some_and(|m| {
+            m.keys().any(|other| other != doc_id.as_str() && doc_id.shares_objects_with(other))
+        })
+    }
+
     /// The index entry for a body read from R2.
     fn metadata_from_stored(json_bytes: &[u8]) -> Result<DocumentMetadata, String> {
         let doc: serde_json::Value = serde_json::from_slice(json_bytes)
@@ -1185,6 +1208,18 @@ impl DocumentStore {
         }
         if self.has_local_body(ws, doc_id) {
             return Ok(true);
+        }
+        // Object storage normalizes keys to NFC, so a request for an id in
+        // another form reads its twin's object (DSK-324). A body that names
+        // another document is no copy of this one: installed, it would replace
+        // the twin's newer local copy.
+        if !body_is_of(&json, doc_id) {
+            log::warn!(
+                "restore: {}/{:?} found another document's body; treated as absent",
+                ws.as_str(),
+                doc_id.as_str()
+            );
+            return Ok(false);
         }
         match self.install_restored_doc(ws, &json, ydoc.as_deref()) {
             Ok(()) => {
@@ -2873,15 +2908,19 @@ impl DocumentStore {
                 // its body isn't locally stat-able (evicted) — see the lenient
                 // branch in the gate below.
                 Some(meta) => (meta.server_version.unwrap_or(0), true, meta.size_bytes, ws_doc_bytes),
-                None => (0, false, Some(0), ws_doc_bytes),
+                None => {
+                    // DSK-324: a new document may only take an id whose stored
+                    // objects can't be another document's, an existing one's
+                    // included. An existing one keeps the id it has.
+                    if !doc_id.may_be_created()
+                        || ws_map.is_some_and(|m| m.keys().any(|other| doc_id.shares_objects_with(other)))
+                    {
+                        return Ok(SaveOutcome::IdNotCreatable);
+                    }
+                    (0, false, Some(0), ws_doc_bytes)
+                }
             }
         };
-
-        // DSK-324: a new document may only take an id whose stored objects
-        // can't be another document's. An existing one keeps the id it has.
-        if !doc_existed && !doc_id.may_be_created() {
-            return Ok(SaveOutcome::IdNotCreatable);
-        }
 
         if let Some(expected_version) = expected {
             if expected_version != prior_version {
@@ -4044,6 +4083,79 @@ mod tests {
     }
 
     #[test]
+    fn a_new_document_is_refused_the_twin_of_an_existing_one() {
+        // DSK-324: stored before the rule, under ids no new document may have.
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        for legacy in ["doc-\u{212A}", "plan.manifest"] {
+            let doc_id = DocId::from_http_path(legacy.to_string()).unwrap();
+            let body = serde_json::json!({ "id": legacy, "name": "Legacy" });
+            store
+                .index
+                .write()
+                .unwrap()
+                .entry(ws.clone())
+                .or_default()
+                .insert(legacy.to_string(), DocumentStore::metadata_from_body(&body, doc_id, 1));
+        }
+        for twin in ["doc-K", "plan"] {
+            let outcome = store
+                .save_document_with_expected_version(&ws, serde_json::json!({ "id": twin, "name": "Twin" }), None, None)
+                .unwrap();
+            assert_eq!(outcome, SaveOutcome::IdNotCreatable, "{twin:?}");
+            assert!(!store.id_is_storable(&ws, &DocId::from_http_path(twin.to_string()).unwrap()));
+        }
+        let fine = store
+            .save_document_with_expected_version(&ws, serde_json::json!({ "id": "doc-L", "name": "Fine" }), None, None)
+            .unwrap();
+        assert!(matches!(fine, SaveOutcome::Created { .. }));
+        // An existing ordinary document isn't its own twin.
+        assert!(store.id_is_storable(&ws, &DocId::from_http_path("doc-L".to_string()).unwrap()));
+    }
+
+    #[tokio::test]
+    async fn a_restore_ignores_a_body_that_is_another_documents() {
+        // DSK-324: object storage NFC-normalizes keys, so asked for a twin id
+        // it answers with the original's body, which must not replace the
+        // original's newer copy here.
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        store
+            .save_document(&ws, serde_json::json!({ "id": "doc-K", "name": "Newer here", "ownerId": "u1" }))
+            .unwrap();
+        let fake = FakeObjectStore {
+            json: Some(br#"{"id":"doc-K","name":"Older in storage","serverVersion":1}"#.to_vec()),
+            ..Default::default()
+        };
+        let twin = DocId::from_http_path("doc-\u{212A}".to_string()).unwrap();
+        assert_eq!(store.restore_doc_from(&fake, &ws, &twin).await, Ok(false));
+        let original = DocId::from_http_path("doc-K".to_string()).unwrap();
+        assert_eq!(store.get_document(&ws, &original).unwrap()["name"], "Newer here");
+        assert!(store.get_metadata(&ws, &twin).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_restore_keeps_a_copy_saved_here_whatever_storage_answered() {
+        // DSK-314's rule stands with DSK-324's: a document saved here while
+        // storage was being read is newer, so storage's body isn't judged.
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        store
+            .save_document(&ws, serde_json::json!({ "id": "doc-A", "name": "Here", "ownerId": "u1" }))
+            .unwrap();
+        let fake = FakeObjectStore {
+            json: Some(br#"{"id":"doc-B","name":"Elsewhere"}"#.to_vec()),
+            ..Default::default()
+        };
+        let id = DocId::from_http_path("doc-A".to_string()).unwrap();
+        assert_eq!(store.restore_doc_from(&fake, &ws, &id).await, Ok(true));
+        assert_eq!(store.get_document(&ws, &id).unwrap()["name"], "Here");
+    }
+
+    #[test]
     fn tombstone_persists_across_store_reload() {
         let dir = tempdir().unwrap();
         let ws = WorkspaceId::single_tenant();
@@ -4167,6 +4279,8 @@ mod tests {
         deleted_ids: Option<Vec<u8>>,
         published: Option<Vec<u8>>,
         since_index: Vec<DocId>,
+        /// The document ids asked for, so a test can show storage wasn't.
+        asked: std::sync::Mutex<Vec<String>>,
     }
 
     impl DocObjectStore for FakeObjectStore {
@@ -4177,9 +4291,10 @@ mod tests {
         async fn get_doc_object(
             &self,
             _ws: &WorkspaceId,
-            _doc_id: &DocId,
+            doc_id: &DocId,
             ext: &str,
         ) -> Result<Option<Vec<u8>>, String> {
+            self.asked.lock().unwrap().push(doc_id.as_str().to_string());
             Ok(match ext {
                 "json" => self.json.clone(),
                 "ydoc" => self.ydoc.clone(),
@@ -4270,6 +4385,8 @@ mod tests {
             assert_eq!(store.restore_doc_from(&fake, &ws, &id).await, Ok(false), "{raw} must not restore");
             assert!(store.get_metadata(&ws, &x).is_none(), "{raw} must not install anything");
         }
+        // Refused before storage is asked: the id never builds a key.
+        assert!(fake.asked.lock().unwrap().is_empty());
     }
 
     /// DSK-314: the index of a workspace that wasn't restored is neither

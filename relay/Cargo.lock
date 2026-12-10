@@ -599,6 +599,7 @@ dependencies = [
  "hmac",
  "htmlize",
  "icu_normalizer",
+ "icu_properties",
  "jsonwebtoken",
  "libc",
  "local-ip-address",

@@ -16,6 +16,8 @@ use docushark_relay::auth::WorkspaceRole;
 use docushark_relay::config::{
     LimitsConfig, S3StorageConfig, StorageConfig, TenancyConfig, TenancyMode,
 };
+use docushark_relay::server::documents::DocumentStore;
+use docushark_relay::server::protocol::{DocId, WorkspaceId};
 use docushark_relay::server::{NetworkMode, ServerConfig, WebSocketServer};
 use docushark_relay::test_support::OidcTestIssuer;
 use reqwest::StatusCode;
@@ -388,6 +390,54 @@ async fn an_id_no_new_document_may_have_is_neither_created_nor_published() {
             "{ok:?} must be created"
         );
     }
+}
+
+/// A relay whose volume already holds documents stored before DSK-324, under
+/// ids no new document may have.
+async fn boot_with_legacy(ids: &[&str], tombstone: bool) -> (Harness, PathBuf) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data_dir = tmp.path().to_path_buf();
+    let ws: WorkspaceId = serde_json::from_value(json!(WS)).unwrap();
+    let store = DocumentStore::new(data_dir.clone());
+    for id in ids {
+        let body = serde_json::to_vec(&json!({ "id": id, "name": "Legacy", "ownerId": "user-owner" })).unwrap();
+        store.install_restored_doc(&ws, &body, None).expect("seed");
+        if tombstone {
+            assert!(store.delete_document(&ws, &DocId::from_http_path(id.to_string()).unwrap()).unwrap());
+        }
+    }
+    drop(store);
+    (Harness::boot(LimitsConfig::default(), data_dir.clone(), Some(tmp), None).await, data_dir)
+}
+
+#[tokio::test]
+async fn a_refused_id_leaves_its_tombstone() {
+    // DSK-324: overrideTombstone used to clear the tombstone before the save
+    // was refused.
+    let legacy = "doc-\u{212A}";
+    let (h, data_dir) = boot_with_legacy(&[legacy], true).await;
+    let status = reqwest::Client::new()
+        .put(format!("{}/api/docs/{}?overrideTombstone=true", h.base, legacy))
+        .bearer_auth(h.token("user-owner", WorkspaceRole::Owner))
+        .json(&json!({ "id": legacy, "name": "Back" }))
+        .send()
+        .await
+        .expect("put")
+        .status();
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let ws: WorkspaceId = serde_json::from_value(json!(WS)).unwrap();
+    let doc_id = DocId::from_http_path(legacy.to_string()).unwrap();
+    assert!(DocumentStore::new(data_dir).is_deleted(&ws, &doc_id), "the tombstone must survive");
+}
+
+#[tokio::test]
+async fn a_document_whose_stored_objects_another_shares_is_not_published() {
+    // DSK-324: `plan`'s manifest would be `plan.manifest`'s published copy.
+    let (h, _) = boot_with_legacy(&["plan.manifest", "plan"], false).await;
+    assert_eq!(
+        h.publish("user-owner", WorkspaceRole::Owner, "plan").await.status(),
+        StatusCode::BAD_REQUEST
+    );
 }
 
 #[tokio::test]

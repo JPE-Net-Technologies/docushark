@@ -224,15 +224,30 @@ impl DocId {
 
     /// Whether a document may be **created**, or published, under this id
     /// (DSK-324). Object storage normalizes keys to Unicode NFC, so an id in
-    /// another form would share its stored objects with its NFC twin. A
-    /// published document's manifest is stored as `{id}.manifest.json`, so an
-    /// id ending in `.manifest` would share its published copy with another
-    /// document's manifest. Checked where a document comes into being or is
-    /// published, never on reads or updates, so an existing document stays
-    /// reachable under the id it has.
+    /// another form would share its stored objects with its NFC twin, and the
+    /// storage may normalize with newer Unicode data than this build's, so an
+    /// id with a character unassigned here could compose there. A published
+    /// document's manifest is stored as `{id}.manifest.json`, so an id ending
+    /// in `.manifest` would share its published copy with another document's
+    /// manifest. Checked where a document comes into being or is published,
+    /// never on reads or updates, so an existing document stays reachable
+    /// under the id it has.
     pub fn may_be_created(&self) -> bool {
         icu_normalizer::ComposingNormalizerBorrowed::new_nfc().is_normalized(&self.0)
             && !self.0.ends_with(".manifest")
+            && self.0.chars().all(is_assigned)
+    }
+
+    /// Whether this id and `other`, a different id, would name the same stored
+    /// objects (DSK-324): equal in NFC, or one's published copy the other's
+    /// manifest.
+    pub fn shares_objects_with(&self, other: &str) -> bool {
+        let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+        let this = nfc.normalize(&self.0);
+        let other = nfc.normalize(other);
+        this == other
+            || other.strip_suffix(".manifest") == Some(this.as_ref())
+            || this.strip_suffix(".manifest") == Some(other.as_ref())
     }
 
     /// Check an id that arrived without validation: the serde path (WebSocket
@@ -252,6 +267,13 @@ impl DocId {
             (Some(std::path::Component::Normal(_)), None)
         ) && !self.0.ends_with('/')
     }
+}
+
+/// Whether `c` is assigned in this build's Unicode data (DSK-324): see
+/// [`DocId::may_be_created`].
+fn is_assigned(c: char) -> bool {
+    use icu_properties::{props::GeneralCategory, CodePointMapData};
+    CodePointMapData::<GeneralCategory>::new().get(c) != GeneralCategory::Unassigned
 }
 
 /// `.`, `..`, `...`: names a filesystem path can't hold as a file of its own.
@@ -563,9 +585,23 @@ mod tests {
             "cafe\u{301}",   // e + combining acute: NFC is \u{e9}
             "\u{212B}ngstr", // ANGSTROM SIGN: NFC is \u{c5}
             "x.manifest",    // its published copy would be x's manifest
+            "doc-\u{378}",   // unassigned: newer Unicode data might compose it
         ] {
             assert!(!id(bad).may_be_created(), "{bad:?} must not be creatable");
         }
+    }
+
+    #[test]
+    fn ids_that_would_share_stored_objects() {
+        let id = |s: &str| -> DocId { serde_json::from_value(serde_json::Value::from(s)).unwrap() };
+        assert!(id("doc-K").shares_objects_with("doc-\u{212A}"));
+        assert!(id("caf\u{e9}").shares_objects_with("cafe\u{301}"));
+        assert!(id("plan").shares_objects_with("plan.manifest"));
+        assert!(id("plan.manifest").shares_objects_with("plan"));
+        assert!(id("caf\u{e9}").shares_objects_with("cafe\u{301}.manifest"));
+        assert!(!id("plan").shares_objects_with("plan.manifest.v2"));
+        assert!(!id("doc-K").shares_objects_with("doc-k")); // storage keys are case-sensitive
+        assert!(!id("doc-a").shares_objects_with("doc-b"));
     }
 
     #[test]

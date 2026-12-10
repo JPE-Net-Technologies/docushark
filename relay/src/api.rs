@@ -1988,6 +1988,17 @@ async fn save_doc_handler(
         }
     }
 
+    // DSK-324: a new document's id is refused before anything changes, the
+    // tombstone below included (an override would otherwise clear it, and the
+    // store then refuse the save).
+    if !doc_exists && !state.doc_store().id_is_storable(&ws, &doc_id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            ApiError::body("invalid document id: no new document may have this id"),
+        )
+            .into_response();
+    }
+
     // JP-375: a tombstoned id is normally refused with 410 (resurrection guard).
     // A returning offline editor's transfer / a stale PUT must not silently
     // re-create a deleted doc. The deliberate `overrideTombstone=true` lifts it —
@@ -2300,8 +2311,9 @@ async fn publish_doc_handler(
     };
 
     // DSK-324: a published copy is stored under the document's id, so an id no
-    // new document may have can't be published either.
-    if !doc_id.may_be_created() {
+    // new document may have, or one whose stored objects another document
+    // shares, can't be published either.
+    if !state.doc_store().id_is_storable(&ws, &doc_id) {
         return (
             StatusCode::BAD_REQUEST,
             ApiError::body("invalid document id: a document with this id can't be published"),
