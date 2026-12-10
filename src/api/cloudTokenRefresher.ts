@@ -16,20 +16,9 @@
 import { webClient, WebClientError } from './webClient';
 import { loadConnection, saveConnection } from './relayConnection';
 import { useConnectionStore } from '../store/connectionStore';
-import { decodeJwtPayload, workspaceIdFromRelayToken } from './relayTokenUser';
 import type { RefreshedToken, TokenRefresher } from './tokenRefresh';
 
 let refreshUnsupported = false;
-
-/** Whether two relay tokens are for the same account and workspace. */
-function sameSession(a: string, b: string): boolean {
-  const subA = decodeJwtPayload(a)?.['sub'];
-  return (
-    typeof subA === 'string' &&
-    subA === decodeJwtPayload(b)?.['sub'] &&
-    workspaceIdFromRelayToken(a) === workspaceIdFromRelayToken(b)
-  );
-}
 
 /** Test-only: forget the memoized endpoint-missing probe result. */
 export function __resetCloudRefresherForTests(): void {
@@ -63,22 +52,14 @@ export function createCloudTokenRefresher(): TokenRefresher {
       const expiresAtMs = r.expiresAt * 1000; // server sends Unix seconds
       const renewed = { token: r.token, expiresAt: expiresAtMs };
 
-      // What changed while the request ran decides what happens to the
-      // renewal (DSK-320). Saving it at the wrong moment would bring a session
-      // back at the next start that someone had left.
-      //
-      // This tab signed out, in or over to another workspace: not saved, and
-      // `attemptTokenRefresh` sees the change and doesn't adopt it either.
+      // This tab signed out, in or over to another workspace while the request
+      // was out: the renewal is for a session it left. Saving it would bring
+      // that session back at the next start, so it isn't saved, and
+      // `attemptTokenRefresh` sees the change and doesn't adopt it (DSK-320).
       if (useConnectionStore.getState().token !== state.token) return renewed;
-      // Signed out in another tab: the session is over here too. Not kept, so
-      // this tab ends at expiry instead of renewing forever.
-      const saved = (await loadConnection())?.jwt ?? null;
-      if (!saved) return null;
-      // Another tab signed in as someone else or switched workspace: this tab
-      // keeps its own session, without overwriting the other tab's choice.
-      if (!sameSession(saved, token)) return renewed;
-      // The same session, perhaps renewed by another tab meanwhile: either
-      // token works, and the last one saved wins, as before.
+      // Otherwise it is saved. Tabs don't coordinate: one may overwrite what
+      // another saved meanwhile, the last write winning, as before. Ending every
+      // tab on a sign-out takes the server (DSK-319's session).
       await saveConnection(r.relayUrl || conn.relayUrl, r.token, {
         jwtExpiresAt: expiresAtMs,
         ...(r.workspaceName !== null ? { workspaceName: r.workspaceName } : {}),

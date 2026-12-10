@@ -14,7 +14,7 @@ const {
   setProvider,
   setAuthenticated,
   info,
-  attemptTokenRefresh,
+  attemptTokenRefreshOutcome,
   relayClientOpts,
   connState,
   startTokenExpirationMonitor,
@@ -28,7 +28,7 @@ const {
   setProvider: vi.fn(),
   setAuthenticated: vi.fn(),
   info: vi.fn(),
-  attemptTokenRefresh: vi.fn(),
+  attemptTokenRefreshOutcome: vi.fn(),
   /** Options of every RelayClient constructed, so tests can fire onUnauthorized. */
   relayClientOpts: [] as Array<{ onUnauthorized?: () => void }>,
   /** Mutable connection-store state (token readable by the 401 refresh path). */
@@ -40,7 +40,7 @@ const {
 }));
 
 vi.mock('./relayConnection', () => ({ loadConnection }));
-vi.mock('./tokenRefresh', () => ({ attemptTokenRefresh }));
+vi.mock('./tokenRefresh', () => ({ attemptTokenRefreshOutcome }));
 vi.mock('./relayClient', () => ({
   RelayClient: class {
     constructor(opts: { onUnauthorized?: () => void }) {
@@ -80,7 +80,7 @@ describe('restoreCloudSession', () => {
       setProvider,
       setAuthenticated,
       info,
-      attemptTokenRefresh,
+      attemptTokenRefreshOutcome,
       startTokenExpirationMonitor,
       stopTokenExpirationMonitor,
     ].forEach((m) => m.mockReset());
@@ -190,7 +190,7 @@ describe('restoreCloudSession', () => {
     it('rebuilds the provider with the refreshed token instead of dropping', async () => {
       loadConnection.mockResolvedValue(future);
       await restoreCloudSession({ proactiveList: false, now: () => NOW });
-      attemptTokenRefresh.mockResolvedValue(true);
+      attemptTokenRefreshOutcome.mockResolvedValue('renewed');
       connState.token = 'fresh-tok';
       setProvider.mockClear();
       setAuthenticated.mockClear();
@@ -204,10 +204,26 @@ describe('restoreCloudSession', () => {
       expect(info).not.toHaveBeenCalled();
     });
 
+    it('leaves the session alone when a switch overtook the renewal (DSK-320)', async () => {
+      loadConnection.mockResolvedValue(future);
+      await restoreCloudSession({ proactiveList: false, now: () => NOW });
+      attemptTokenRefreshOutcome.mockResolvedValue('superseded');
+      setProvider.mockClear();
+      setAuthenticated.mockClear();
+
+      relayClientOpts[0]!.onUnauthorized!();
+
+      await vi.waitFor(() => expect(attemptTokenRefreshOutcome).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // The switch stood up its own session: no rebuild on the old relay, no drop.
+      expect(setProvider).not.toHaveBeenCalled();
+      expect(info).not.toHaveBeenCalled();
+    });
+
     it('drops the provider and prompts re-sign-in when refresh fails', async () => {
       loadConnection.mockResolvedValue(future);
       await restoreCloudSession({ proactiveList: false, now: () => NOW });
-      attemptTokenRefresh.mockResolvedValue(false);
+      attemptTokenRefreshOutcome.mockResolvedValue('failed');
       setProvider.mockClear();
       setAuthenticated.mockClear();
 
@@ -249,14 +265,14 @@ describe('restoreCloudSession', () => {
     it('renews before expiry and moves the REST provider onto the fresh token', async () => {
       loadConnection.mockResolvedValue(future);
       await restoreCloudSession({ proactiveList: false, now: () => NOW });
-      attemptTokenRefresh.mockResolvedValue(true);
+      attemptTokenRefreshOutcome.mockResolvedValue('renewed');
       connState.token = 'fresh-tok';
       setProvider.mockClear();
 
       monitor().onTokenExpiring();
 
       await vi.waitFor(() => expect(setProvider).toHaveBeenCalledTimes(1));
-      expect(attemptTokenRefresh).toHaveBeenCalledTimes(1);
+      expect(attemptTokenRefreshOutcome).toHaveBeenCalledTimes(1);
       expect(relayClientOpts).toHaveLength(2); // a new client, for the fresh token
       expect(setProvider).not.toHaveBeenCalledWith(null);
     });
@@ -264,7 +280,7 @@ describe('restoreCloudSession', () => {
     it('ends the session with the sign-in prompt when the token lapses unrenewed', async () => {
       loadConnection.mockResolvedValue(future);
       await restoreCloudSession({ proactiveList: false, now: () => NOW });
-      attemptTokenRefresh.mockResolvedValue(false);
+      attemptTokenRefreshOutcome.mockResolvedValue('failed');
 
       monitor().onTokenExpired();
 

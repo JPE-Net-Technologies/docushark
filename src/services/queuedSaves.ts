@@ -12,7 +12,7 @@
  * out, and those of a document the relay doesn't know.
  */
 import type { JSONContent } from '@tiptap/core';
-import { DOMParser as ProseParser, type Schema } from '@tiptap/pm/model';
+import { DOMParser as ProseParser, DOMSerializer, type Node as ProseNode, type Schema } from '@tiptap/pm/model';
 import { RelayError } from '../api/relayClient';
 import { isCollabContentDoc } from '../collaboration/collaborationStore';
 import { prefetchYdoc } from '../collaboration/prefetchYdoc';
@@ -41,24 +41,72 @@ function withoutIds({ attrs, content, ...node }: JSONContent): JSONContent {
   return out;
 }
 
+/** Elements that carry content of their own, whatever their attributes. */
+const CONTENT_TAGS = new Set(['IMG', 'IFRAME', 'VIDEO', 'AUDIO', 'EMBED', 'OBJECT', 'SVG', 'MATH', 'TABLE', 'CANVAS']);
+
+/** What markup carries that a model of it must keep: its text, and its elements' data attributes, sources and content tags. */
+function carried(root: Element): { text: string; features: Set<string> } {
+  const features = new Set<string>();
+  root.querySelectorAll('*').forEach((element) => {
+    if (CONTENT_TAGS.has(element.tagName)) features.add(element.tagName);
+    for (const { name, value } of Array.from(element.attributes)) {
+      if (name.startsWith('data-') || name === 'src' || name === 'href') features.add(`${name}=${value}`);
+    }
+  });
+  return { text: (root.textContent ?? '').replace(/\s+/g, ' ').trim(), features };
+}
+
+/** Whether the model holds everything the markup does: nothing this build can't represent was dropped. */
+function keepsEverything(body: HTMLElement, doc: ProseNode, schema: Schema): boolean {
+  const out = document.createElement('div');
+  out.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(doc.content));
+  const before = carried(body);
+  const after = carried(out);
+  return before.text === after.text && [...before.features].every((feature) => after.features.has(feature));
+}
+
+/** A paragraph with nothing in it but spaces. */
+function isBlank(block: ProseNode): boolean {
+  let textOnly = true;
+  block.forEach((child) => {
+    if (!child.isText) textOnly = false;
+  });
+  return block.type.name === 'paragraph' && textOnly && block.textContent.trim() === '';
+}
+
 /**
  * A writing page as it reads: the editor's model of it, text verbatim, without
  * the ids its blocks are given, and nothing for an empty page. The model, not
  * the markup: the relay and the editor write the same document differently,
  * and spaces in code are part of the work.
+ *
+ * Markup this build can't fully represent (written by a newer one, say) is
+ * kept as markup, so it never reads as the same as anything it isn't.
  */
-function reading(html: string, schema: Schema): JSONContent | '' {
+function reading(html: string, schema: Schema | null): JSONContent | { markup: string } | '' {
+  if (!html.trim()) return '';
+  if (!schema) throw new Error('A writing page needs the prose schema to be compared');
   const { body } = new DOMParser().parseFromString(html, 'text/html');
   const doc = ProseParser.fromSchema(schema).parse(body);
   let isEmpty = true;
   doc.forEach((block) => {
-    if (block.type.name !== 'paragraph' || block.content.size > 0) isEmpty = false;
+    if (!isBlank(block)) isEmpty = false;
   });
-  return isEmpty ? '' : withoutIds(doc.toJSON() as JSONContent);
+  if (isEmpty) return '';
+  if (!keepsEverything(body, doc, schema)) {
+    body.querySelectorAll('[id]').forEach((element) => element.removeAttribute('id'));
+    return { markup: body.innerHTML };
+  }
+  return withoutIds(doc.toJSON() as JSONContent);
+}
+
+/** Whether a document has any writing to compare. */
+function hasWriting(doc: DiagramDocument): boolean {
+  return Object.values(doc.richTextPages?.pages ?? {}).some((page) => Boolean(page.content?.trim()));
 }
 
 /** What people put into a document, without its dates and its order. */
-function workIn(doc: DiagramDocument, schema: Schema): object {
+function workIn(doc: DiagramDocument, schema: Schema | null): object {
   return {
     name: doc.name,
     canvas: Object.fromEntries(Object.entries(doc.pages).map(([id, page]) => [id, { name: page.name, shapes: page.shapes }])),
@@ -72,8 +120,10 @@ function workIn(doc: DiagramDocument, schema: Schema): object {
 }
 
 /** Both ways: something missing there may be what was deleted here. */
-function isSameWork(a: DiagramDocument, b: DiagramDocument, schema: Schema): boolean {
-  return isThere(workIn(a, schema), workIn(b, schema)) && isThere(workIn(b, schema), workIn(a, schema));
+function isSameWork(a: DiagramDocument, b: DiagramDocument, schema: Schema | null): boolean {
+  const here = workIn(a, schema);
+  const there = workIn(b, schema);
+  return isThere(here, there) && isThere(there, here);
 }
 
 /** Documents whose copy found no room, so that it's said once. */
@@ -107,7 +157,8 @@ export async function keepQueuedWorkApart(queued: DiagramDocument): Promise<bool
   // The same id for the same save: another tab, or a start after the app was
   // closed midway, finds the copy made.
   const copyId = `${queued.id}-${queued.modifiedAt.toString(36)}`;
-  const schema = await ensureProseSchema();
+  // The prose chunk only when there is writing to compare: it is the editor's largest.
+  const schema = hasWriting(work) || hasWriting(there) ? await ensureProseSchema() : null;
   if (!isSameWork(work, there, schema) && !loadDocumentFromStorage(copyId) && !getTrashItem(copyId)) {
     const { collectionId: _collection, ...copy } = asPersonalCopy(work);
     copy.id = copyId;

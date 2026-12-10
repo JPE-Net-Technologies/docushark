@@ -18,7 +18,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DOMParser as ProseParser, DOMSerializer } from '@tiptap/pm/model';
 import { RelayError } from '../api/relayClient';
-import { ensureProseSchema } from '../collaboration/proseSchema';
+import { __resetProseSchemaForTests, ensureProseSchema, hasProseSchema } from '../collaboration/proseSchema';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { useNotificationStore } from '../store/notificationStore';
 import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
@@ -113,6 +113,39 @@ describe('a queued save', () => {
     workspaceHas(async () => plan([shape('old')], ''));
     expect(await keepQueuedWorkApart(plan([shape('old')], '<h2></h2>'))).toBe(true);
     expect(personal()).toHaveLength(1);
+  });
+
+  it.each([
+    ['a callout of a kind this build doesn\'t know', '<div data-callout="" data-variant="mystery"><p>Text</p></div>'],
+    ['an embed this build doesn\'t know', '<p>Text</p><div data-type="future-embed" data-src="https://example.test/x"></div>'],
+    ['an iframe', '<p>Text</p><iframe src="https://example.test/x"></iframe>'],
+    ['text this build would drop', '<p>Text</p><noscript>More text</noscript>'],
+  ])('with %s, written by a newer build, is kept as a copy', async (_, newer) => {
+    workspaceHas(async () => plan([shape('old')], '<p>Text</p>'));
+    expect(await keepQueuedWorkApart(plan([shape('old')], newer))).toBe(true);
+    expect(personal()).toHaveLength(1);
+  });
+
+  it('with the same newer content as the workspace is the same work', async () => {
+    const newer = '<p>Text</p><div data-type="future-embed" data-src="https://example.test/x"></div>';
+    workspaceHas(async () => plan([shape('old')], newer, { modifiedAt: 9 }));
+    expect(await keepQueuedWorkApart(plan([shape('old')], newer))).toBe(true);
+    expect(personal()).toEqual([]);
+  });
+
+  it('with a paragraph of nothing but spaces is the same as an empty page', async () => {
+    workspaceHas(async () => plan([shape('old')], '', { modifiedAt: 9 }));
+    expect(await keepQueuedWorkApart(plan([shape('old')], '<p>&nbsp; </p>'))).toBe(true);
+    expect(personal()).toEqual([]);
+  });
+
+  it('without writing on either side loads no prose chunk', async () => {
+    __resetProseSchemaForTests();
+    workspaceHas(async () => plan([shape('old')], '', { modifiedAt: 9 }));
+    expect(await keepQueuedWorkApart(plan([shape('old')], ''))).toBe(true);
+    expect(hasProseSchema()).toBe(false);
+    await ensureProseSchema();
+    expect(hasProseSchema()).toBe(true);
   });
 
   it('with code re-indented is new work, kept as a copy', async () => {

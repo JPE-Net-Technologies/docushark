@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { attemptTokenRefresh, registerTokenRefresher, __resetForTests } from './tokenRefresh';
+import { attemptTokenRefresh, registerTokenRefresher, __resetForTests, attemptTokenRefreshOutcome } from './tokenRefresh';
 import { useConnectionStore } from '../store/connectionStore';
 
 beforeEach(() => {
@@ -47,6 +47,19 @@ describe('attemptTokenRefresh', () => {
     });
     expect(await attemptTokenRefresh()).toBe(usable);
     expect(useConnectionStore.getState().token).toBe(token);
+  });
+
+  it.each([
+    ['renewed', 'OLD', 'renewed'],
+    ['overtaken by a switch in this tab', 'OTHER', 'superseded'],
+    ['overtaken by a sign-out in this tab', null, 'failed'],
+  ])('says how an attempt ended: %s', async (_, after, outcome) => {
+    useConnectionStore.getState().setToken('OLD', null);
+    registerTokenRefresher(async () => {
+      if (after !== 'OLD') useConnectionStore.getState().setToken(after, null);
+      return { token: 'RENEWED', expiresAt: null };
+    });
+    expect(await attemptTokenRefreshOutcome()).toBe(outcome);
   });
 
   it('runs a fresh attempt after the previous one settles', async () => {

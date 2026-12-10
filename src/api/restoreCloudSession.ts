@@ -21,7 +21,7 @@
  */
 
 import { loadConnection } from './relayConnection';
-import { attemptTokenRefresh } from './tokenRefresh';
+import { attemptTokenRefreshOutcome } from './tokenRefresh';
 import { RelayClient } from './relayClient';
 import { RestDocumentProvider } from './restDocumentProvider';
 import { userFromRelayToken, workspaceIdFromRelayToken } from './relayTokenUser';
@@ -201,7 +201,11 @@ function startRestSessionTokenMonitor(relayUrl: string): void {
 
 /** Renew the relay token and move the REST provider onto it. */
 async function renewRestSession(relayUrl: string): Promise<boolean> {
-  if (!(await attemptTokenRefresh())) return false;
+  const outcome = await attemptTokenRefreshOutcome();
+  if (outcome === 'failed') return false;
+  // Signed in again or over to another workspace while it ran: that stood up
+  // its own session, perhaps on another relay, so this one is left alone.
+  if (outcome === 'superseded') return true;
   const fresh = useConnectionStore.getState().token;
   if (!fresh) return false;
   standUpRestProvider(relayUrl, fresh, { fetchList: false });

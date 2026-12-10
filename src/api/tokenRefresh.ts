@@ -23,8 +23,14 @@ export interface RefreshedToken {
  */
 export type TokenRefresher = () => Promise<RefreshedToken | null>;
 
+/**
+ * How a renewal attempt ended: the renewal was committed; it was overtaken by
+ * a sign-in or a switch in this tab, whose new session is usable; or it failed.
+ */
+export type RefreshOutcome = 'renewed' | 'superseded' | 'failed';
+
 let refresher: TokenRefresher | null = null;
-let inFlight: Promise<boolean> | null = null;
+let inFlight: Promise<RefreshOutcome> | null = null;
 
 /** Register (or clear, with `null`) the silent-refresh strategy. */
 export function registerTokenRefresher(fn: TokenRefresher | null): void {
@@ -39,22 +45,27 @@ export function registerTokenRefresher(fn: TokenRefresher | null): void {
  * untouched.
  */
 export function attemptTokenRefresh(): Promise<boolean> {
+  return attemptTokenRefreshOutcome().then((outcome) => outcome !== 'failed');
+}
+
+/** `attemptTokenRefresh`, saying how it ended. Shares its single flight. */
+export function attemptTokenRefreshOutcome(): Promise<RefreshOutcome> {
   if (inFlight) return inFlight;
-  if (!refresher) return Promise.resolve(false);
+  if (!refresher) return Promise.resolve('failed');
 
   const run = refresher;
   const { token } = useConnectionStore.getState();
-  inFlight = (async () => {
+  inFlight = (async (): Promise<RefreshOutcome> => {
     try {
       const result = await run();
-      if (!result) return false;
+      if (!result) return 'failed';
       // Signed out, in, or over to another workspace meanwhile: it's for a
       // session that is no more (DSK-320).
-      if (useConnectionStore.getState().token !== token) return relaySessionUsable();
+      if (useConnectionStore.getState().token !== token) return relaySessionUsable() ? 'superseded' : 'failed';
       useConnectionStore.getState().setToken(result.token, result.expiresAt);
-      return true;
+      return 'renewed';
     } catch {
-      return false;
+      return 'failed';
     } finally {
       inFlight = null;
     }

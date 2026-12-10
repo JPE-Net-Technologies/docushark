@@ -55,7 +55,12 @@ export function getProseSchema(): Schema {
  * import is dynamic, so nothing heavy joins the main bundle.
  */
 export async function ensureProseSchema(): Promise<Schema> {
-  if (!proseSchema) await import('../ui/TiptapEditor');
+  if (!proseSchema) {
+    const [{ extensions }, { getSchema }] = await Promise.all([import('../ui/TiptapEditor'), import('@tiptap/core')]);
+    // The chunk registers its schema as it loads; a chunk loaded before (and
+    // its schema cleared since) doesn't run again, so register it here too.
+    if (!proseSchema) registerProseSchema(getSchema(extensions));
+  }
   return getProseSchema();
 }
 

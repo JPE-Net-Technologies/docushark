@@ -116,17 +116,18 @@ describe('createCloudTokenRefresher', () => {
       expect(mockSave).not.toHaveBeenCalled();
     });
 
-    it('signed out in another tab: not kept and not saved', async () => {
-      renewWhile(saving(null));
-      expect(await createCloudTokenRefresher()()).toBeNull();
-      expect(mockSave).not.toHaveBeenCalled();
-    });
-
-    it('signed out in another tab before the request: not kept either', async () => {
-      mockLoad.mockResolvedValue({ ...CONN, jwt: null });
-      renewWhile(() => {});
-      expect(await createCloudTokenRefresher()()).toBeNull();
-      expect(mockSave).not.toHaveBeenCalled();
+    // Tabs don't coordinate (before this change too): what another tab saved
+    // meanwhile is overwritten. Ending every tab on a sign-out takes the
+    // server's session (DSK-319); inferring it here from the saved record let
+    // one tab's failure end every tab.
+    it.each([
+      ['signed out', null],
+      ['switched workspace', jwt('user-a', 'ws-2')],
+      ['signed in as someone else', jwt('user-b', 'ws-1')],
+    ])('another tab %s meanwhile: this tab keeps and saves its renewal', async (_, other) => {
+      renewWhile(saving(other));
+      expect((await createCloudTokenRefresher()())?.token).toBe('fresh');
+      expect(mockSave).toHaveBeenCalledTimes(1);
     });
 
     it('another tab renewed the same session: saved anyway, last write wins', async () => {
@@ -140,15 +141,6 @@ describe('createCloudTokenRefresher', () => {
       renewWhile(() => {});
       expect((await createCloudTokenRefresher()())?.token).toBe('fresh');
       expect(mockSave).toHaveBeenCalledTimes(1);
-    });
-
-    it.each([
-      ['switched workspace', jwt('user-a', 'ws-2')],
-      ['signed in as someone else', jwt('user-b', 'ws-1')],
-    ])('another tab %s: kept by this tab, not saved over the other tab', async (_, other) => {
-      renewWhile(saving(other));
-      expect((await createCloudTokenRefresher()())?.token).toBe('fresh');
-      expect(mockSave).not.toHaveBeenCalled();
     });
 
     it('two tabs renewing together both keep their renewal: nobody is dropped', async () => {
