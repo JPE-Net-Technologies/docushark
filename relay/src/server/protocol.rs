@@ -242,12 +242,13 @@ impl DocId {
     /// objects (DSK-324): equal in NFC, or one's published copy the other's
     /// manifest.
     pub fn shares_objects_with(&self, other: &str) -> bool {
-        let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
-        let this = nfc.normalize(&self.0);
-        let other = nfc.normalize(other);
-        this == other
-            || other.strip_suffix(".manifest") == Some(this.as_ref())
-            || this.strip_suffix(".manifest") == Some(other.as_ref())
+        self.object_stem().shares_with(other)
+    }
+
+    /// This id as object storage names its objects (DSK-324), for comparing it
+    /// with many others: normalized once.
+    pub fn object_stem(&self) -> ObjectStem {
+        ObjectStem(icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(&self.0).into_owned())
     }
 
     /// Check an id that arrived without validation: the serde path (WebSocket
@@ -266,6 +267,21 @@ impl DocId {
             (parts.next(), parts.next()),
             (Some(std::path::Component::Normal(_)), None)
         ) && !self.0.ends_with('/')
+    }
+}
+
+/// A document id in NFC, as object storage names its objects (DSK-324).
+pub struct ObjectStem(String);
+
+impl ObjectStem {
+    /// Whether the id `other` would name the same stored objects: equal in NFC,
+    /// or one's published copy the other's manifest.
+    pub fn shares_with(&self, other: &str) -> bool {
+        let other = icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(other);
+        let this = self.0.as_str();
+        this == other
+            || other.strip_suffix(".manifest") == Some(this)
+            || this.strip_suffix(".manifest") == Some(other.as_ref())
     }
 }
 

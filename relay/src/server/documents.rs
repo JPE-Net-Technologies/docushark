@@ -1132,17 +1132,40 @@ impl DocumentStore {
         Ok(())
     }
 
-    /// Whether `doc_id` may name a document created, or published, in `ws`
-    /// (DSK-324): [`DocId::may_be_created`], and no other document there shares
-    /// its stored objects.
+    /// Whether `doc_id` may name a document created in `ws` (DSK-324):
+    /// [`DocId::may_be_created`], and no other document there, listed or
+    /// recently deleted, shares its stored objects ([`Self::twin_listed`]).
     pub fn id_is_storable(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
-        if !doc_id.may_be_created() {
-            return false;
+        doc_id.may_be_created() && !self.twin_listed(ws, doc_id)
+    }
+
+    /// Whether another document in `ws`, listed or deleted within the tombstone
+    /// window, would share `doc_id`'s stored objects (DSK-324). A deleted one
+    /// counts: storage deletes are best-effort, so its objects may still be
+    /// there, and its published copy may still be served. Fails closed: an
+    /// index that can't be read counts as a twin.
+    pub fn twin_listed(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+        let stem = doc_id.object_stem();
+        let is_twin = |other: &str| other != doc_id.as_str() && stem.shares_with(other);
+        let listed = match self.index.read() {
+            Ok(index) => index.get(ws).is_some_and(|m| m.keys().any(|k| is_twin(k))),
+            Err(_) => true,
+        };
+        // The two locks are never held together.
+        listed || self.twin_deleted(ws, &is_twin)
+    }
+
+    /// The deleted half of [`Self::twin_listed`]: a tombstoned id, within the
+    /// window, that `is_twin` matches.
+    fn twin_deleted(&self, ws: &WorkspaceId, is_twin: &dyn Fn(&str) -> bool) -> bool {
+        let now = now_ms();
+        match self.deleted_ids.read() {
+            Ok(deleted) => deleted.get(ws).is_some_and(|t| {
+                t.iter()
+                    .any(|(k, rec)| now.saturating_sub(rec.deleted_at_ms) < self.tombstone_ttl_ms && is_twin(k))
+            }),
+            Err(_) => true,
         }
-        let Ok(index) = self.index.read() else { return false };
-        !index.get(ws).is_some_and(|m| {
-            m.keys().any(|other| other != doc_id.as_str() && doc_id.shares_objects_with(other))
-        })
     }
 
     /// The index entry for a body read from R2.
@@ -1221,6 +1244,20 @@ impl DocumentStore {
             );
             return Ok(false);
         }
+        // A twin's binary sidecar shares this id's storage key and carries no id
+        // of its own (DSK-324). With a twin listed, live or recently deleted,
+        // the body checked above is the only copy known to be this document's:
+        // the sync layer rebuilds from it.
+        let ydoc = if self.twin_listed(ws, doc_id) {
+            log::warn!(
+                "restore: {}/{:?} has a twin; its binary sidecar is not used",
+                ws.as_str(),
+                doc_id.as_str()
+            );
+            None
+        } else {
+            ydoc
+        };
         match self.install_restored_doc(ws, &json, ydoc.as_deref()) {
             Ok(()) => {
                 log::info!("restored {}/{} from R2", ws.as_str(), doc_id.as_str());
@@ -2912,8 +2949,9 @@ impl DocumentStore {
                     // DSK-324: a new document may only take an id whose stored
                     // objects can't be another document's, an existing one's
                     // included. An existing one keeps the id it has.
+                    let stem = doc_id.object_stem();
                     if !doc_id.may_be_created()
-                        || ws_map.is_some_and(|m| m.keys().any(|other| doc_id.shares_objects_with(other)))
+                        || ws_map.is_some_and(|m| m.keys().any(|other| stem.shares_with(other)))
                     {
                         return Ok(SaveOutcome::IdNotCreatable);
                     }
@@ -2921,6 +2959,15 @@ impl DocumentStore {
                 }
             }
         };
+
+        // DSK-324: nor a recently deleted one's (checked here, outside the
+        // index lock).
+        if !doc_existed {
+            let stem = doc_id.object_stem();
+            if self.twin_deleted(ws, &|other: &str| other != doc_id.as_str() && stem.shares_with(other)) {
+                return Ok(SaveOutcome::IdNotCreatable);
+            }
+        }
 
         if let Some(expected_version) = expected {
             if expected_version != prior_version {
@@ -4112,6 +4159,60 @@ mod tests {
         assert!(matches!(fine, SaveOutcome::Created { .. }));
         // An existing ordinary document isn't its own twin.
         assert!(store.id_is_storable(&ws, &DocId::from_http_path("doc-L".to_string()).unwrap()));
+    }
+
+    #[test]
+    fn a_new_document_is_refused_the_twin_of_a_recently_deleted_one() {
+        // DSK-324: a deleted document's objects may outlive it (storage deletes
+        // are best-effort), and its published copy may still be served.
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        for legacy in ["doc-\u{212A}", "plan.manifest"] {
+            let body = serde_json::to_vec(&serde_json::json!({ "id": legacy, "name": "Legacy" })).unwrap();
+            store.install_restored_doc(&ws, &body, None).unwrap();
+            assert!(store.delete_document(&ws, &DocId::from_http_path(legacy.to_string()).unwrap()).unwrap());
+        }
+        for twin in ["doc-K", "plan"] {
+            let outcome = store
+                .save_document_with_expected_version(&ws, serde_json::json!({ "id": twin, "name": "Twin" }), None, None)
+                .unwrap();
+            assert_eq!(outcome, SaveOutcome::IdNotCreatable, "{twin:?}");
+            assert!(!store.id_is_storable(&ws, &DocId::from_http_path(twin.to_string()).unwrap()), "{twin:?}");
+        }
+        // Past the tombstone window the deleted document is forgotten, as for
+        // re-creating its own id.
+        for record in store.deleted_ids.write().unwrap().get_mut(&ws).unwrap().values_mut() {
+            record.deleted_at_ms = 0;
+        }
+        let later = store
+            .save_document_with_expected_version(&ws, serde_json::json!({ "id": "doc-K", "name": "Later" }), None, None)
+            .unwrap();
+        assert!(matches!(later, SaveOutcome::Created { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_restore_installs_no_sidecar_while_a_twin_is_listed() {
+        // DSK-324: a twin's `.ydoc` shares this id's storage key and carries no
+        // id, so with a twin listed only the checked body is installed.
+        for twin_listed in [true, false] {
+            let dir = tempdir().unwrap();
+            let store = DocumentStore::new(dir.path().to_path_buf());
+            let ws = WorkspaceId::single_tenant();
+            if twin_listed {
+                let body = serde_json::to_vec(&serde_json::json!({ "id": "doc-\u{212A}", "name": "Twin" })).unwrap();
+                store.install_restored_doc(&ws, &body, None).unwrap();
+            }
+            let fake = FakeObjectStore {
+                json: Some(br#"{"id":"doc-K","name":"In storage","serverVersion":1}"#.to_vec()),
+                ydoc: Some(b"the twin's state".to_vec()),
+                ..Default::default()
+            };
+            let k = DocId::from_http_path("doc-K".to_string()).unwrap();
+            assert_eq!(store.restore_doc_from(&fake, &ws, &k).await, Ok(true));
+            assert_eq!(store.get_document(&ws, &k).unwrap()["name"], "In storage");
+            assert_eq!(store.ydoc_path(&ws, &k).exists(), !twin_listed, "twin listed: {twin_listed}");
+        }
     }
 
     #[tokio::test]

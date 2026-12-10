@@ -377,9 +377,10 @@ async fn an_id_no_new_document_may_have_is_neither_created_nor_published() {
             StatusCode::BAD_REQUEST,
             "{bad:?} must not be created"
         );
+        // It was never created, so there is nothing to publish.
         assert_eq!(
             h.publish("user-owner", WorkspaceRole::Owner, bad).await.status(),
-            StatusCode::BAD_REQUEST,
+            StatusCode::NOT_FOUND,
             "{bad:?} must not be published"
         );
     }
@@ -395,19 +396,84 @@ async fn an_id_no_new_document_may_have_is_neither_created_nor_published() {
 /// A relay whose volume already holds documents stored before DSK-324, under
 /// ids no new document may have.
 async fn boot_with_legacy(ids: &[&str], tombstone: bool) -> (Harness, PathBuf) {
+    if tombstone { boot_with(&[], ids).await } else { boot_with(ids, &[]).await }
+}
+
+/// A relay whose volume holds the `live` documents, and the `deleted` ones
+/// tombstoned, all owned by `user-owner`.
+async fn boot_with(live: &[&str], deleted: &[&str]) -> (Harness, PathBuf) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let data_dir = tmp.path().to_path_buf();
     let ws: WorkspaceId = serde_json::from_value(json!(WS)).unwrap();
     let store = DocumentStore::new(data_dir.clone());
-    for id in ids {
+    for id in live.iter().chain(deleted) {
         let body = serde_json::to_vec(&json!({ "id": id, "name": "Legacy", "ownerId": "user-owner" })).unwrap();
         store.install_restored_doc(&ws, &body, None).expect("seed");
-        if tombstone {
-            assert!(store.delete_document(&ws, &DocId::from_http_path(id.to_string()).unwrap()).unwrap());
-        }
+    }
+    for id in deleted {
+        assert!(store.delete_document(&ws, &DocId::from_http_path(id.to_string()).unwrap()).unwrap());
     }
     drop(store);
     (Harness::boot(LimitsConfig::default(), data_dir.clone(), Some(tmp), None).await, data_dir)
+}
+
+/// A PUT that asks to lift the id's tombstone.
+async fn put_override(h: &Harness, user: &str, role: WorkspaceRole, id: &str) -> StatusCode {
+    reqwest::Client::new()
+        .put(format!("{}/api/docs/{}?overrideTombstone=true", h.base, id))
+        .bearer_auth(h.token(user, role))
+        .json(&json!({ "id": id, "name": "Back" }))
+        .send()
+        .await
+        .expect("put")
+        .status()
+}
+
+#[tokio::test]
+async fn a_tombstoned_id_is_answered_by_its_tombstone_first() {
+    // DSK-324 must not hide JP-375's answers: 410 without the override, and 403
+    // for someone who may not restore. The editor moves queued work to the Trash
+    // on those, and offers to restore or keep a copy.
+    let (h, data_dir) = boot_with(&["plan.manifest"], &["doc-\u{212A}", "plan"]).await;
+    for id in ["doc-\u{212A}", "plan"] {
+        assert_eq!(
+            h.put_doc("user-owner", WorkspaceRole::Owner, id, json!({ "id": id, "name": "Stale" })).await,
+            StatusCode::GONE,
+            "{id:?} without the override"
+        );
+        assert_eq!(put_override(&h, "user-member", WorkspaceRole::Member, id).await, StatusCode::FORBIDDEN, "{id:?}");
+        // The owner may restore, but not under an id whose objects another shares.
+        assert_eq!(put_override(&h, "user-owner", WorkspaceRole::Owner, id).await, StatusCode::BAD_REQUEST, "{id:?}");
+    }
+    let ws: WorkspaceId = serde_json::from_value(json!(WS)).unwrap();
+    let store = DocumentStore::new(data_dir);
+    for id in ["doc-\u{212A}", "plan"] {
+        assert!(store.is_deleted(&ws, &DocId::from_http_path(id.to_string()).unwrap()), "{id:?} keeps its tombstone");
+    }
+}
+
+#[tokio::test]
+async fn a_new_document_may_not_take_a_recently_deleted_ones_objects() {
+    // DSK-324: storage deletes are best-effort, and a deleted document's
+    // published copy may still be served.
+    let (h, _) = boot_with(&[], &["doc-\u{212A}", "plan.manifest"]).await;
+    for twin in ["doc-K", "plan"] {
+        assert_eq!(
+            h.put_doc("user-owner", WorkspaceRole::Owner, twin, json!({ "id": twin, "name": "Twin" })).await,
+            StatusCode::BAD_REQUEST,
+            "{twin:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_existing_document_whose_id_no_new_one_may_have_still_publishes() {
+    // DSK-324: nothing shares its objects, so its published copy is its own.
+    let (h, _) = boot_with(&["doc-\u{212A}", "plan.manifest"], &[]).await;
+    for id in ["doc-\u{212A}", "plan.manifest"] {
+        assert_eq!(h.publish("user-member", WorkspaceRole::Member, id).await.status(), StatusCode::FORBIDDEN, "{id:?}");
+        assert!(h.publish("user-owner", WorkspaceRole::Owner, id).await.status().is_success(), "{id:?}");
+    }
 }
 
 #[tokio::test]
