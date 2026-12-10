@@ -400,6 +400,18 @@ export function DocumentsHome({
     ? (collections.find((c) => c.id === collectionFilter)?.name ?? 'Collection')
     : NAV_LABELS[nav];
 
+  // A view whose sidebar entry has gone, when the session ends or the last
+  // offline document is back in sync, returns to All documents rather than
+  // showing a list that nothing in the sidebar names (DSK-94).
+  const viewGone =
+    (!isInRelayMode && (nav === 'cloud' || nav === 'shared' || nav === 'cached')) ||
+    (nav === 'cached' && documentCounts.cached === 0);
+  useEffect(() => {
+    if (!viewGone) return;
+    setNav('all');
+    setFilterMode('all');
+  }, [viewGone, setFilterMode]);
+
   const navItems: { id: NavId; label: string; icon: typeof FolderOpen; count: number | null }[] = [
     { id: 'all', label: NAV_LABELS.all, icon: FolderOpen, count: documentCounts.total },
     { id: 'recents', label: NAV_LABELS.recents, icon: Clock, count: null },

@@ -385,7 +385,12 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   // documents changes no entry, so it's watched too (DSK-320).
   const workspaceId = useConnectionStore(activeWorkspaceId);
 
-  const isInRelayMode = isRelayLive;
+  // The workspace's views (Cloud, Shared with me, Offline) and sharing follow a
+  // usable session, not the live socket. The socket is connected only while a
+  // workspace document is open, and drops with the network, while the list is
+  // the registry's either way (DSK-94). Sharing goes through the REST provider,
+  // as transfers do (JP-211).
+  const isInRelayMode = relaySessionUsable;
   const isConnectedToHost = isRelayLive && authenticated;
   const isHost = false;
 
@@ -396,7 +401,9 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     if (filterMode === 'local') {
       filtered = allDocs.filter((d) => d.type === 'local');
     } else if (filterMode === 'relay') {
-      filtered = allDocs.filter((d) => d.type === 'remote');
+      // The workspace's documents, in offline mode too: a dropped connection
+      // makes each a cached record, and they're the same documents (DSK-94).
+      filtered = allDocs.filter(isSyncedDocument);
     } else if (filterMode === 'cached') {
       filtered = allDocs.filter((d) => d.type === 'cached');
     } else if (filterMode === 'shared') {
@@ -517,7 +524,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     return {
       total: allDocs.length,
       local: allDocs.filter((d) => d.type === 'local').length,
-      relay: allDocs.filter((d) => d.type === 'remote').length,
+      relay: allDocs.filter(isSyncedDocument).length,
       cached: allDocs.filter((d) => d.type === 'cached').length,
       shared: allDocs.filter((d) => isSharedWithMe(d, currentUser?.id)).length,
     };
@@ -1594,7 +1601,10 @@ export function canEdit(record: DocumentRecord, _userId?: string, userRole?: str
   return false;
 }
 
-/** Check if user can manage permissions on a document */
+/**
+ * Check if user can manage permissions on a document. `isInRelayMode` is a
+ * usable session, not a live socket: sharing runs over the REST provider.
+ */
 export function canManagePermissions(
   record: DocumentRecord,
   isInRelayMode: boolean,
