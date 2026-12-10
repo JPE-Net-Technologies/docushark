@@ -38,7 +38,7 @@ vi.mock('../store/persistenceStore', () => ({
 vi.mock('../store/notificationStore', () => ({ useNotificationStore: { getState: () => ({ info: h.info }) } }));
 
 import { completeCloudSignIn } from './completeCloudSignIn';
-import { sessionEpochNow } from './tokenRefresh';
+import { attemptTokenRefreshOutcome, registerTokenRefresher, sessionEpochNow, __resetForTests } from './tokenRefresh';
 
 const base = {
   relayUrl: 'http://localhost:9876',
@@ -93,11 +93,30 @@ describe('completeCloudSignIn (REST-only sign-in, JP — phantom-join fix)', () 
     // previous session answering during it must not save its old workspace.
     const before = sessionEpochNow();
     const seen: Array<{ step: string; epoch: number }> = [];
-    h.saveConnection.mockImplementation(async () => void seen.push({ step: 'save', epoch: sessionEpochNow() }));
-    h.setToken.mockImplementation(() => void seen.push({ step: 'setToken', epoch: sessionEpochNow() }));
+    h.saveConnection.mockImplementationOnce(async () => void seen.push({ step: 'save', epoch: sessionEpochNow() }));
+    h.setToken.mockImplementationOnce(() => void seen.push({ step: 'setToken', epoch: sessionEpochNow() }));
     await completeCloudSignIn(base);
     expect(seen.map((s) => s.step).slice(0, 2)).toEqual(['save', 'setToken']);
     expect(seen[0]!.epoch).toBeGreaterThan(before);
+  });
+
+  it('starts no renewal until its token is set, and ends the change even if the save fails (DSK-320)', async () => {
+    __resetForTests();
+    const refresher = vi.fn(async () => ({ token: 'R', expiresAt: null }));
+    registerTokenRefresher(refresher);
+    const during: string[] = [];
+    h.saveConnection.mockImplementationOnce(async () => void during.push(await attemptTokenRefreshOutcome()));
+    await completeCloudSignIn(base);
+    expect(during).toEqual(['superseded']);
+    expect(refresher).not.toHaveBeenCalled();
+
+    h.saveConnection.mockImplementationOnce(async () => {
+      throw new Error('quota');
+    });
+    await expect(completeCloudSignIn(base)).rejects.toThrow('quota');
+    expect(await attemptTokenRefreshOutcome()).not.toBe('superseded');
+    expect(refresher).toHaveBeenCalledTimes(1);
+    __resetForTests();
   });
 
   it('persists, sets token, and stands up the REST provider — no doc id', async () => {

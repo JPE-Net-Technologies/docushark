@@ -33,16 +33,26 @@ export type RefreshOutcome = 'renewed' | 'superseded' | 'failed';
 let refresher: TokenRefresher | null = null;
 let inFlight: Promise<RefreshOutcome> | null = null;
 let sessionEpoch = 0;
+let changesUnderWay = 0;
 
 /**
  * Mark a sign-in or a workspace switch as under way, before it saves its new
- * session (DSK-320). It saves before it sets the new token (the title bar
- * reads the saved workspace name when the token changes), so a renewal of the
- * previous session answering in between would otherwise still see the old
- * token: with this it is neither saved nor adopted.
+ * session (DSK-320), and return the function that marks it done: call that in
+ * a `finally` once the new token is set. The change saves before it sets the
+ * token (the title bar reads the saved workspace name when the token changes),
+ * so a renewal of the previous session would otherwise still see the old
+ * token in between. Instead, a renewal that was out when the change began is
+ * neither saved nor adopted, and none starts until the change is done.
  */
-export function beginSessionChange(): void {
+export function beginSessionChange(): () => void {
   sessionEpoch += 1;
+  changesUnderWay += 1;
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    changesUnderWay -= 1;
+  };
 }
 
 /** Which session change this tab is on (see `beginSessionChange`). */
@@ -72,17 +82,26 @@ export function attemptTokenRefresh(): Promise<boolean> {
 export function attemptTokenRefreshOutcome(): Promise<RefreshOutcome> {
   if (inFlight) return inFlight;
   if (!refresher) return Promise.resolve('failed');
+  // A sign-in or a switch is under way and brings its own token: there's
+  // nothing of this session's to renew (DSK-320).
+  if (changesUnderWay > 0) return Promise.resolve('superseded');
 
   const run = refresher;
   const { token } = useConnectionStore.getState();
   const epoch = sessionEpoch;
   inFlight = (async (): Promise<RefreshOutcome> => {
     try {
-      const result = await run();
-      if (!result) return 'failed';
-      // Signed out, in, or over to another workspace meanwhile: it's for a
-      // session that is no more (DSK-320).
+      let result: RefreshedToken | null;
+      try {
+        result = await run();
+      } catch {
+        result = null;
+      }
+      // Signed out, in, or over to another workspace meanwhile: whatever came
+      // back, a failure included, is for a session this tab has left, and the
+      // change deals with the session itself (DSK-320).
       if (useConnectionStore.getState().token !== token || sessionEpoch !== epoch) return 'superseded';
+      if (!result) return 'failed';
       useConnectionStore.getState().setToken(result.token, result.expiresAt);
       return 'renewed';
     } catch {
@@ -98,4 +117,5 @@ export function attemptTokenRefreshOutcome(): Promise<RefreshOutcome> {
 export function __resetForTests(): void {
   refresher = null;
   inFlight = null;
+  changesUnderWay = 0;
 }
