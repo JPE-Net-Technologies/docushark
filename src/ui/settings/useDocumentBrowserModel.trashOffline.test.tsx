@@ -34,7 +34,7 @@ vi.mock('../../storage/TrashStorage', async (importOriginal) => {
 import { canDelete, useDocumentBrowserModel } from './useDocumentBrowserModel';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { loadDocumentFromStorage, saveDocumentToStorage } from '../../store/persistenceStore';
-import { useRelayDocumentStore, type DocumentProvider } from '../../store/relayDocumentStore';
+import { NoRoomInTrashError, useRelayDocumentStore, type DocumentProvider } from '../../store/relayDocumentStore';
 import { useConnectionStore } from '../../store/connectionStore';
 import { useCollectionStore } from '../../store/collectionStore';
 import { useNotificationStore } from '../../store/notificationStore';
@@ -280,6 +280,8 @@ describe('a delete the relay refuses says why, and keeps the local writing cache
     ['a document not found just now (404)', new RelayError(404, '/docs/r1', 'not found'), 'error', '“Plan” couldn’t be found in the workspace just now. Try again in a moment.'],
     ['a refusal (403), which may be permission', new RelayError(403, '/docs/r1', 'forbidden'), 'error', 'The workspace refused to delete “Plan”: you may not have permission.'],
     ['a session to renew (401)', new RelayError(401, '/docs/r1', 'unauthorized'), 'error', '“Plan” wasn’t deleted: your session needed renewing. Try again.'],
+    // Trash is tried first: with no room for the copy, nothing is deleted (DSK-315).
+    ['no room in the Trash for its copy', new NoRoomInTrashError('Plan'), 'error', '“Plan” wasn’t deleted: there’s no room on this device to keep it in the Trash.'],
   ];
 
   for (const [what, error, severity, message] of refusals) {

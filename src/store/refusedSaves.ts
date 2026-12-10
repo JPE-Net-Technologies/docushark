@@ -43,10 +43,12 @@ export function holdsRefusedSave(docId: string): boolean {
   return refused === null || refused[docId] !== undefined;
 }
 
-/** The refused saves with one more, or null when the document's newer one is already there. */
+/** The refused saves with one more, or null when there's nothing to write: the document's newer one is already there, or the marks are unreadable. */
 export function withRefusedSave(docId: string, modifiedAt: number): Record<string, number> | null {
-  const refused = readRefusedSaves() ?? {};
-  if ((refused[docId] ?? -Infinity) >= modifiedAt) return null;
+  const refused = readRefusedSaves();
+  // Unreadable marks already keep every copy (`holdsRefusedSave`): writing one
+  // mark over them would let the others' copies go.
+  if (refused === null || (refused[docId] ?? -Infinity) >= modifiedAt) return null;
   return { ...refused, [docId]: modifiedAt };
 }
 

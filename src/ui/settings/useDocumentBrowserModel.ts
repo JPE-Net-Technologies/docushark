@@ -31,6 +31,7 @@ import {
   useIsCloudSignedIn,
   isCloudSignedIn,
   getDocProvider,
+  NoRoomInTrashError,
 } from '../../store/relayDocumentStore';
 import { RelayError } from '../../api/relayClient';
 import { ensureCollabSessionForDoc } from '../../collaboration/ensureCollabSession';
@@ -1471,6 +1472,8 @@ export function workspaceDeleteBlocked(): DeleteRefusal | null {
 
 /** What a failed relay delete stands for. */
 function refusalOf(error: unknown): DeleteRefusal {
+  // Trash had no room for the copy, so the workspace document wasn't deleted.
+  if (error instanceof NoRoomInTrashError) return 'no-room';
   if (error instanceof RelayError) {
     if (error.status === 410) return 'gone';
     if (error.status === 404) return 'not-found';

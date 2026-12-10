@@ -171,6 +171,38 @@ describe('the stored copy of a stranded document (DSK-315)', () => {
     localStorage.removeItem('docushark-refused-saves');
   });
 
+  it('is what Trash takes when it holds a refused save, even with a newer copy in memory', () => {
+    localStorage.setItem('docushark-refused-saves', JSON.stringify({ [DOC_ID]: 1 }));
+    h.stored = { ...makeDoc(), name: 'Refused work', isRelayDocument: true, modifiedAt: 1 };
+    useRelayDocumentStore.setState({ documentCache: { [DOC_ID]: { ...makeDoc(), name: 'Workspace version', modifiedAt: 9 } } });
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+    expect((h.trashStranded.mock.calls[0]![0] as DiagramDocument).name).toBe('Refused work');
+    // Trash took that very copy, so it goes, and its mark with it.
+    expect(h.deleteStored).toHaveBeenCalledWith(DOC_ID);
+    expect(localStorage.getItem('docushark-refused-saves')).toBeNull();
+  });
+
+  it('is what Trash takes when it holds a refused save, with saves still queued', async () => {
+    localStorage.setItem('docushark-refused-saves', JSON.stringify({ [DOC_ID]: 1 }));
+    h.hasPendingChanges.mockReturnValue(true);
+    h.stored = { ...makeDoc(), name: 'Refused work', isRelayDocument: true, modifiedAt: 1 };
+    h.cacheGet.mockResolvedValue({ ...makeDoc(), name: 'Offline copy', modifiedAt: 9 });
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+    await vi.waitFor(() => expect(h.trashStranded).toHaveBeenCalledTimes(1));
+    expect((h.trashStranded.mock.calls[0]![0] as DiagramDocument).name).toBe('Refused work');
+    localStorage.removeItem('docushark-refused-saves');
+  });
+
+  it('stays, with its mark, when it holds a refused save and Trash has no room', () => {
+    localStorage.setItem('docushark-refused-saves', JSON.stringify({ [DOC_ID]: 1 }));
+    h.stored = { ...makeDoc(), name: 'Refused work', isRelayDocument: true, modifiedAt: 1 };
+    h.trashStranded.mockReturnValueOnce(false);
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+    expect(h.deleteStored).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorage.getItem('docushark-refused-saves')!)).toEqual({ [DOC_ID]: 1 });
+    localStorage.removeItem('docushark-refused-saves');
+  });
+
   it('goes once Trash holds it: nothing lists it any more', () => {
     h.stored = { ...makeDoc(), isRelayDocument: true, modifiedAt: 5 };
     useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
