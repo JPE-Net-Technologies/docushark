@@ -38,6 +38,7 @@ vi.mock('../store/persistenceStore', () => ({
 vi.mock('../store/notificationStore', () => ({ useNotificationStore: { getState: () => ({ info: h.info }) } }));
 
 import { completeCloudSignIn } from './completeCloudSignIn';
+import { sessionEpochNow } from './tokenRefresh';
 
 const base = {
   relayUrl: 'http://localhost:9876',
@@ -86,14 +87,17 @@ describe('signing in with a workspace document open (DSK-320)', () => {
 });
 
 describe('completeCloudSignIn (REST-only sign-in, JP — phantom-join fix)', () => {
-  it('puts the token in the store before saving it (DSK-320)', async () => {
-    // A renewal of the previous session that answers during the save must
-    // already see the new token, or it saves its old workspace over this one.
-    const order: string[] = [];
-    h.setToken.mockImplementation(() => void order.push('setToken'));
-    h.saveConnection.mockImplementation(async () => void order.push('saveConnection'));
+  it('marks the session change, saves, then sets the token (DSK-320)', async () => {
+    // Saved first: the title bar and the workspace rail read the saved name
+    // when the token changes. Marked before the save: a renewal of the
+    // previous session answering during it must not save its old workspace.
+    const before = sessionEpochNow();
+    const seen: Array<{ step: string; epoch: number }> = [];
+    h.saveConnection.mockImplementation(async () => void seen.push({ step: 'save', epoch: sessionEpochNow() }));
+    h.setToken.mockImplementation(() => void seen.push({ step: 'setToken', epoch: sessionEpochNow() }));
     await completeCloudSignIn(base);
-    expect(order.slice(0, 2)).toEqual(['setToken', 'saveConnection']);
+    expect(seen.map((s) => s.step).slice(0, 2)).toEqual(['save', 'setToken']);
+    expect(seen[0]!.epoch).toBeGreaterThan(before);
   });
 
   it('persists, sets token, and stands up the REST provider — no doc id', async () => {

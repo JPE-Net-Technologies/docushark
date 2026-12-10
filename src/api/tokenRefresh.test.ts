@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { attemptTokenRefresh, registerTokenRefresher, __resetForTests, attemptTokenRefreshOutcome } from './tokenRefresh';
+import { attemptTokenRefresh, registerTokenRefresher, __resetForTests, attemptTokenRefreshOutcome, beginSessionChange } from './tokenRefresh';
 import { useConnectionStore } from '../store/connectionStore';
 
 beforeEach(() => {
@@ -60,6 +60,16 @@ describe('attemptTokenRefresh', () => {
       return { token: 'RENEWED', expiresAt: null };
     });
     expect(await attemptTokenRefreshOutcome()).toBe(outcome);
+  });
+
+  it('a sign-in that has begun but not set its token yet overtakes a renewal (DSK-320)', async () => {
+    useConnectionStore.getState().setToken('OLD', null);
+    registerTokenRefresher(async () => {
+      beginSessionChange(); // the sign-in is saving its session; its token comes next
+      return { token: 'RENEWED', expiresAt: null };
+    });
+    expect(await attemptTokenRefreshOutcome()).toBe('superseded');
+    expect(useConnectionStore.getState().token).toBe('OLD');
   });
 
   it('runs a fresh attempt after the previous one settles', async () => {

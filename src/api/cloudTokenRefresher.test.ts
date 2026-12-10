@@ -9,7 +9,7 @@ import {
 import { WebClientError, webClient } from './webClient';
 import { loadConnection, saveConnection } from './relayConnection';
 import { useConnectionStore } from '../store/connectionStore';
-import { attemptTokenRefresh, registerTokenRefresher, __resetForTests } from './tokenRefresh';
+import { attemptTokenRefresh, beginSessionChange, registerTokenRefresher, __resetForTests } from './tokenRefresh';
 
 vi.mock('./webClient', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./webClient')>();
@@ -108,6 +108,12 @@ describe('createCloudTokenRefresher', () => {
   describe('what changed while the request ran (DSK-320)', () => {
     beforeEach(() => {
       useConnectionStore.setState({ token: LIVE, tokenExpiresAt: Date.now() + 60_000 });
+    });
+
+    it('a sign-in under way in this tab when the renewal answers: never saved', async () => {
+      renewWhile(() => beginSessionChange());
+      expect((await createCloudTokenRefresher()())?.token).toBe('fresh');
+      expect(mockSave).not.toHaveBeenCalled();
     });
 
     it('a sign-out while the saved connection loads: never saved', async () => {

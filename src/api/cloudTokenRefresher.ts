@@ -16,7 +16,7 @@
 import { webClient, WebClientError } from './webClient';
 import { loadConnection, saveConnection } from './relayConnection';
 import { useConnectionStore } from '../store/connectionStore';
-import type { RefreshedToken, TokenRefresher } from './tokenRefresh';
+import { sessionEpochNow, type RefreshedToken, type TokenRefresher } from './tokenRefresh';
 
 let refreshUnsupported = false;
 
@@ -31,6 +31,7 @@ export function createCloudTokenRefresher(): TokenRefresher {
     // What this tab holds, read before anything is awaited: a sign-out while
     // the saved connection loads must read as a change (DSK-320).
     const state = useConnectionStore.getState();
+    const epoch = sessionEpochNow();
 
     const conn = await loadConnection();
     if (!conn?.cloudBaseUrl) return null;
@@ -55,10 +56,11 @@ export function createCloudTokenRefresher(): TokenRefresher {
       const renewed = { token: r.token, expiresAt: expiresAtMs };
 
       // This tab signed out, in or over to another workspace while the request
-      // was out: the renewal is for a session it left. Saving it would bring
-      // that session back at the next start, so it isn't saved, and
-      // `attemptTokenRefresh` sees the change and doesn't adopt it (DSK-320).
-      if (useConnectionStore.getState().token !== state.token) return renewed;
+      // was out (or began to: see `beginSessionChange`): the renewal is for a
+      // session it left. Saving it would bring that session back at the next
+      // start, so it isn't saved, and `attemptTokenRefresh` sees the change and
+      // doesn't adopt it (DSK-320).
+      if (useConnectionStore.getState().token !== state.token || sessionEpochNow() !== epoch) return renewed;
       // Otherwise it is saved. Tabs don't coordinate: one may overwrite what
       // another saved meanwhile, the last write winning, as before. Ending every
       // tab on a sign-out takes the server (DSK-319's session).

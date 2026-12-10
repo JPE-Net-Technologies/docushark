@@ -203,8 +203,9 @@ function startRestSessionTokenMonitor(relayUrl: string): void {
 async function renewRestSession(relayUrl: string): Promise<boolean> {
   const outcome = await attemptTokenRefreshOutcome();
   if (outcome === 'failed') return false;
-  // Signed in again or over to another workspace while it ran: that stood up
-  // its own session, perhaps on another relay, so this one is left alone.
+  // Signed out, in again or over to another workspace while it ran: that dealt
+  // with the session itself (a sign-in or switch stood up its own, perhaps on
+  // another relay), so this one is left alone.
   if (outcome === 'superseded') return true;
   const fresh = useConnectionStore.getState().token;
   if (!fresh) return false;
