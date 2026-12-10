@@ -110,6 +110,17 @@ describe('createCloudTokenRefresher', () => {
       useConnectionStore.setState({ token: LIVE, tokenExpiresAt: Date.now() + 60_000 });
     });
 
+    it('a sign-out while the saved connection loads: never saved', async () => {
+      mockLoad.mockImplementation(async () => {
+        useConnectionStore.setState({ token: null });
+        return { ...CONN };
+      });
+      renewWhile(() => {});
+      expect((await createCloudTokenRefresher()())?.token).toBe('fresh');
+      expect(mockRefresh).toHaveBeenCalledWith({ token: LIVE });
+      expect(mockSave).not.toHaveBeenCalled();
+    });
+
     it('this tab signed out or in: returned for the seam to judge, never saved', async () => {
       renewWhile(() => useConnectionStore.setState({ token: null }));
       expect((await createCloudTokenRefresher()())?.token).toBe('fresh');

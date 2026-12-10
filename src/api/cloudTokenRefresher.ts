@@ -28,6 +28,9 @@ export function __resetCloudRefresherForTests(): void {
 export function createCloudTokenRefresher(): TokenRefresher {
   return async (): Promise<RefreshedToken | null> => {
     if (refreshUnsupported) return null;
+    // What this tab holds, read before anything is awaited: a sign-out while
+    // the saved connection loads must read as a change (DSK-320).
+    const state = useConnectionStore.getState();
 
     const conn = await loadConnection();
     if (!conn?.cloudBaseUrl) return null;
@@ -35,7 +38,6 @@ export function createCloudTokenRefresher(): TokenRefresher {
     // Prefer the live in-memory token; fall back to the persisted one (the
     // REST-only / cold-boot state). Track whichever expiry belongs to the
     // token actually used.
-    const state = useConnectionStore.getState();
     let token = state.token;
     let expiresAt = state.tokenExpiresAt;
     if (!token) {

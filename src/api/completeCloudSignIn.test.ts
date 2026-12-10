@@ -86,6 +86,16 @@ describe('signing in with a workspace document open (DSK-320)', () => {
 });
 
 describe('completeCloudSignIn (REST-only sign-in, JP — phantom-join fix)', () => {
+  it('puts the token in the store before saving it (DSK-320)', async () => {
+    // A renewal of the previous session that answers during the save must
+    // already see the new token, or it saves its old workspace over this one.
+    const order: string[] = [];
+    h.setToken.mockImplementation(() => void order.push('setToken'));
+    h.saveConnection.mockImplementation(async () => void order.push('saveConnection'));
+    await completeCloudSignIn(base);
+    expect(order.slice(0, 2)).toEqual(['setToken', 'saveConnection']);
+  });
+
   it('persists, sets token, and stands up the REST provider — no doc id', async () => {
     await completeCloudSignIn(base);
     expect(h.saveConnection).toHaveBeenCalledWith('http://localhost:9876', 'JWT', {

@@ -9,7 +9,7 @@
  * fall back to dropping the session + prompting re-auth.
  */
 
-import { relaySessionUsable, useConnectionStore } from '../store/connectionStore';
+import { useConnectionStore } from '../store/connectionStore';
 
 /** A fresh relay app token + its absolute expiry (Unix ms), or unknown expiry. */
 export interface RefreshedToken {
@@ -25,7 +25,8 @@ export type TokenRefresher = () => Promise<RefreshedToken | null>;
 
 /**
  * How a renewal attempt ended: the renewal was committed; it was overtaken by
- * a sign-in or a switch in this tab, whose new session is usable; or it failed.
+ * a sign-out, sign-in or switch in this tab, which has dealt with the session
+ * itself (so callers do nothing, and say nothing); or it failed.
  */
 export type RefreshOutcome = 'renewed' | 'superseded' | 'failed';
 
@@ -61,7 +62,7 @@ export function attemptTokenRefreshOutcome(): Promise<RefreshOutcome> {
       if (!result) return 'failed';
       // Signed out, in, or over to another workspace meanwhile: it's for a
       // session that is no more (DSK-320).
-      if (useConnectionStore.getState().token !== token) return relaySessionUsable() ? 'superseded' : 'failed';
+      if (useConnectionStore.getState().token !== token) return 'superseded';
       useConnectionStore.getState().setToken(result.token, result.expiresAt);
       return 'renewed';
     } catch {

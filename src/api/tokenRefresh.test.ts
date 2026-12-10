@@ -37,9 +37,9 @@ describe('attemptTokenRefresh', () => {
   });
 
   it.each([
-    ['signed out', null, false],
+    ['signed out', null, true],
     ['in another workspace', 'OTHER', true],
-  ])('drops a renewal that comes back to someone %s (DSK-320)', async (_, token, usable) => {
+  ])('drops a renewal that comes back to someone %s, quietly (DSK-320)', async (_, token, usable) => {
     useConnectionStore.getState().setToken('OLD', null);
     registerTokenRefresher(async () => {
       useConnectionStore.getState().setToken(token, null);
@@ -52,7 +52,7 @@ describe('attemptTokenRefresh', () => {
   it.each([
     ['renewed', 'OLD', 'renewed'],
     ['overtaken by a switch in this tab', 'OTHER', 'superseded'],
-    ['overtaken by a sign-out in this tab', null, 'failed'],
+    ['overtaken by a sign-out in this tab', null, 'superseded'],
   ])('says how an attempt ended: %s', async (_, after, outcome) => {
     useConnectionStore.getState().setToken('OLD', null);
     registerTokenRefresher(async () => {

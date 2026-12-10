@@ -79,13 +79,16 @@ export async function completeCloudSignIn(args: CompleteCloudSignInArgs): Promis
   // into the in-memory connection store so the token-expiry monitor + any later
   // relay-doc reopen read it. Pass workspace name/slug only when present so the
   // cached-reuse path doesn't clobber previously-persisted values.
+  // The token goes into the store first: a renewal of the previous session
+  // that answers while this is saved then sees the change and saves nothing,
+  // instead of landing its old workspace over this one (DSK-320).
+  useConnectionStore.getState().setToken(token, expiresAt);
   await saveConnection(relayUrl, token, {
     cloudBaseUrl,
     jwtExpiresAt: expiresAt,
     ...(workspaceName !== undefined ? { workspaceName } : {}),
     ...(workspaceSlug !== undefined ? { workspaceSlug } : {}),
   });
-  useConnectionStore.getState().setToken(token, expiresAt);
 
   // REST-only signed-in state: token + live cloud doc list. No WS session, no
   // Y.Doc engine, no view binding — so no phantom JOIN_DOC and no view-bind risk.

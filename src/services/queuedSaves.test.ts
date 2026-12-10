@@ -120,6 +120,7 @@ describe('a queued save', () => {
     ['an embed this build doesn\'t know', '<p>Text</p><div data-type="future-embed" data-src="https://example.test/x"></div>'],
     ['an iframe', '<p>Text</p><iframe src="https://example.test/x"></iframe>'],
     ['text this build would drop', '<p>Text</p><noscript>More text</noscript>'],
+    ['an inline picture drawn in SVG', '<p>Text</p><svg viewBox="0 0 1 1"><circle r="1"></circle></svg>'],
   ])('with %s, written by a newer build, is kept as a copy', async (_, newer) => {
     workspaceHas(async () => plan([shape('old')], '<p>Text</p>'));
     expect(await keepQueuedWorkApart(plan([shape('old')], newer))).toBe(true);
@@ -176,6 +177,17 @@ describe('a queued save', () => {
       expect(await keepQueuedWorkApart(plan([shape('old')], await asTheEditorWritesIt(html)))).toBe(true);
       expect(personal()).toEqual([]);
     });
+
+    // What typing a word, a space and Enter leaves: a paragraph ending in a
+    // space, then another. The parser trims block edges; that isn't work.
+    it.each(cases.filter((c) => c.html.includes('</p>')).map((c) => [c.name, c.html.replace('</p>', ' </p>') + '<p>Next</p>']))(
+      '%s with a paragraph ending in a space is still the same work',
+      async (_, html) => {
+        workspaceHas(async () => plan([shape('old')], html, { modifiedAt: 9 }));
+        expect(await keepQueuedWorkApart(plan([shape('old')], await asTheEditorWritesIt(html)))).toBe(true);
+        expect(personal()).toEqual([]);
+      },
+    );
   });
 
   it.each([403, 410, 500])('is left as it is when the workspace answers %i', async (status) => {

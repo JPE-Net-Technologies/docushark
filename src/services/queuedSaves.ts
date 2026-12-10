@@ -48,12 +48,16 @@ const CONTENT_TAGS = new Set(['IMG', 'IFRAME', 'VIDEO', 'AUDIO', 'EMBED', 'OBJEC
 function carried(root: Element): { text: string; features: Set<string> } {
   const features = new Set<string>();
   root.querySelectorAll('*').forEach((element) => {
-    if (CONTENT_TAGS.has(element.tagName)) features.add(element.tagName);
+    // SVG and MathML elements keep lowercase tag names in an HTML document.
+    const tag = element.tagName.toUpperCase();
+    if (CONTENT_TAGS.has(tag)) features.add(tag);
     for (const { name, value } of Array.from(element.attributes)) {
       if (name.startsWith('data-') || name === 'src' || name === 'href') features.add(`${name}=${value}`);
     }
   });
-  return { text: (root.textContent ?? '').replace(/\s+/g, ' ').trim(), features };
+  // Without any whitespace: the parser trims each block's edges, which is
+  // layout, not work.
+  return { text: (root.textContent ?? '').replace(/\s+/g, ''), features };
 }
 
 /** Whether the model holds everything the markup does: nothing this build can't represent was dropped. */
