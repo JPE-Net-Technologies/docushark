@@ -364,6 +364,33 @@ async fn publish_and_unpublish_are_owner_only_status_is_read_scoped() {
 }
 
 #[tokio::test]
+async fn an_id_no_new_document_may_have_is_neither_created_nor_published() {
+    // DSK-324: object storage normalizes keys to NFC, and a published manifest
+    // is `{id}.manifest.json`, so these ids would share another document's
+    // stored objects.
+    let h = Harness::start().await;
+    for bad in ["doc-\u{212A}", "cafe\u{301}", "plan.manifest"] {
+        assert_eq!(
+            h.put_doc("user-owner", WorkspaceRole::Owner, bad, json!({ "id": bad, "name": "Twin" })).await,
+            StatusCode::BAD_REQUEST,
+            "{bad:?} must not be created"
+        );
+        assert_eq!(
+            h.publish("user-owner", WorkspaceRole::Owner, bad).await.status(),
+            StatusCode::BAD_REQUEST,
+            "{bad:?} must not be published"
+        );
+    }
+    // Its NFC form, and ids that merely contain the word, are ordinary ids.
+    for ok in ["caf\u{e9}", "plan.manifest.v2"] {
+        assert!(
+            h.put_doc("user-owner", WorkspaceRole::Owner, ok, json!({ "id": ok, "name": "Fine" })).await.is_success(),
+            "{ok:?} must be created"
+        );
+    }
+}
+
+#[tokio::test]
 async fn publish_of_a_missing_document_is_404() {
     let h = Harness::start().await;
     assert_eq!(

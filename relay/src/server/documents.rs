@@ -420,6 +420,9 @@ pub enum SaveOutcome {
     /// resurrect it. Refused unless the caller first clears the tombstone via
     /// an explicit, permission-gated override (`clear_tombstone`).
     Tombstoned,
+    /// The document doesn't exist and its id is one no new document may have
+    /// ([`DocId::may_be_created`], DSK-324). Nothing was written.
+    IdNotCreatable,
     /// The save would grow the workspace's storage (doc + blob bytes) past its
     /// quota (JP-443). Only a *growing* save is refused — shrinking/equal-size
     /// saves and deletes always pass, so a caller can dig out of an over-quota
@@ -2707,6 +2710,7 @@ impl DocumentStore {
             // This non-versioned helper is used for internal writes to existing
             // docs (locks, shares); a tombstoned id here is a logic error.
             SaveOutcome::Tombstoned => Err("document is tombstoned (deleted)".to_string()),
+            SaveOutcome::IdNotCreatable => Err("no new document may have this id".to_string()),
             // `gate = None` cannot produce storage outcomes (JP-443).
             SaveOutcome::QuotaExceeded { .. } | SaveOutcome::DocTooLarge { .. } => {
                 Err("unexpected storage-gate outcome on ungated save".to_string())
@@ -2872,6 +2876,12 @@ impl DocumentStore {
                 None => (0, false, Some(0), ws_doc_bytes),
             }
         };
+
+        // DSK-324: a new document may only take an id whose stored objects
+        // can't be another document's. An existing one keeps the id it has.
+        if !doc_existed && !doc_id.may_be_created() {
+            return Ok(SaveOutcome::IdNotCreatable);
+        }
 
         if let Some(expected_version) = expected {
             if expected_version != prior_version {
@@ -3979,6 +3989,58 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(outcome, SaveOutcome::Created { .. }));
+    }
+
+    #[test]
+    fn a_new_document_is_refused_an_id_that_could_share_another_ones_objects() {
+        // DSK-324: object storage normalizes keys to NFC, and a published
+        // manifest is `{id}.manifest.json`.
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        for bad in ["doc-\u{212A}", "cafe\u{301}", "plan.manifest"] {
+            let outcome = store
+                .save_document_with_expected_version(
+                    &ws,
+                    serde_json::json!({ "id": bad, "name": "Twin" }),
+                    None,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(outcome, SaveOutcome::IdNotCreatable, "{bad:?}");
+            assert!(store.get_metadata(&ws, &DocId::from_http_path(bad.to_string()).unwrap()).is_none());
+        }
+        let outcome = store
+            .save_document_with_expected_version(
+                &ws,
+                serde_json::json!({ "id": "caf\u{e9}", "name": "NFC" }),
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(matches!(outcome, SaveOutcome::Created { .. }));
+    }
+
+    #[test]
+    fn an_existing_document_keeps_an_id_no_new_one_may_have() {
+        // A document stored before DSK-324 stays writable under its id.
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let legacy = "doc-\u{212A}";
+        let doc_id = DocId::from_http_path(legacy.to_string()).unwrap();
+        let body = serde_json::json!({ "id": legacy, "name": "Legacy" });
+        store
+            .index
+            .write()
+            .unwrap()
+            .entry(ws.clone())
+            .or_default()
+            .insert(legacy.to_string(), DocumentStore::metadata_from_body(&body, doc_id.clone(), 1));
+        let outcome = store
+            .save_document_with_expected_version(&ws, serde_json::json!({ "id": legacy, "name": "Edited" }), None, None)
+            .unwrap();
+        assert_eq!(outcome, SaveOutcome::Updated { version: 2 });
     }
 
     #[test]

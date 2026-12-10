@@ -222,6 +222,19 @@ impl DocId {
         &self.0
     }
 
+    /// Whether a document may be **created**, or published, under this id
+    /// (DSK-324). Object storage normalizes keys to Unicode NFC, so an id in
+    /// another form would share its stored objects with its NFC twin. A
+    /// published document's manifest is stored as `{id}.manifest.json`, so an
+    /// id ending in `.manifest` would share its published copy with another
+    /// document's manifest. Checked where a document comes into being or is
+    /// published, never on reads or updates, so an existing document stays
+    /// reachable under the id it has.
+    pub fn may_be_created(&self) -> bool {
+        icu_normalizer::ComposingNormalizerBorrowed::new_nfc().is_normalized(&self.0)
+            && !self.0.ends_with(".manifest")
+    }
+
     /// Check an id that arrived without validation: the serde path (WebSocket
     /// and MCP payloads) builds a `DocId` unchecked. Run it before the id
     /// reaches anything that builds a path or a storage key (DSK-266).
@@ -535,6 +548,24 @@ mod tests {
         assert!(matches!(up.validate(), Err(IdError::PathTraversal)));
         let ok: DocId = serde_json::from_str("\"doc-abc\"").unwrap();
         assert!(ok.validate().is_ok());
+    }
+
+    #[test]
+    fn a_new_document_may_only_take_an_id_that_shares_no_stored_object() {
+        let id = |s: &str| -> DocId { serde_json::from_value(serde_json::Value::from(s)).unwrap() };
+        // Object storage normalizes keys to NFC (DSK-324): an id in another
+        // form would share its objects with the NFC twin.
+        for ok in ["doc-abc", "doc.v2", "caf\u{e9}", "x.manifest.json", "manifest"] {
+            assert!(id(ok).may_be_created(), "{ok:?} must be creatable");
+        }
+        for bad in [
+            "doc-\u{212A}",  // KELVIN SIGN: NFC is a plain K
+            "cafe\u{301}",   // e + combining acute: NFC is \u{e9}
+            "\u{212B}ngstr", // ANGSTROM SIGN: NFC is \u{c5}
+            "x.manifest",    // its published copy would be x's manifest
+        ] {
+            assert!(!id(bad).may_be_created(), "{bad:?} must not be creatable");
+        }
     }
 
     #[test]

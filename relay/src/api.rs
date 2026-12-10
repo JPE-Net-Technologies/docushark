@@ -2094,6 +2094,12 @@ async fn save_doc_handler(
             ApiError::body("document was deleted; pass overrideTombstone=true to restore it"),
         )
             .into_response(),
+        // DSK-324: same status and wording as an id that fails validation.
+        SaveOutcome::IdNotCreatable => (
+            StatusCode::BAD_REQUEST,
+            ApiError::body("invalid document id: no new document may have this id"),
+        )
+            .into_response(),
         SaveOutcome::VersionConflict { current } => (
             StatusCode::CONFLICT,
             Json(VersionConflictBody {
@@ -2292,6 +2298,16 @@ async fn publish_doc_handler(
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
+
+    // DSK-324: a published copy is stored under the document's id, so an id no
+    // new document may have can't be published either.
+    if !doc_id.may_be_created() {
+        return (
+            StatusCode::BAD_REQUEST,
+            ApiError::body("invalid document id: a document with this id can't be published"),
+        )
+            .into_response();
+    }
 
     if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
         return resp;
