@@ -222,16 +222,16 @@ impl DocId {
         &self.0
     }
 
-    /// Whether a document may be **created**, or published, under this id
-    /// (DSK-324). Object storage normalizes keys to Unicode NFC, so an id in
-    /// another form would share its stored objects with its NFC twin, and the
-    /// storage may normalize with newer Unicode data than this build's, so an
-    /// id with a character unassigned here could compose there. A published
-    /// document's manifest is stored as `{id}.manifest.json`, so an id ending
-    /// in `.manifest` would share its published copy with another document's
-    /// manifest. Checked where a document comes into being or is published,
-    /// never on reads or updates, so an existing document stays reachable
-    /// under the id it has.
+    /// Whether a document may be **created** under this id (DSK-324). Object
+    /// storage normalizes keys to Unicode NFC, so an id in another form would
+    /// share its stored objects with its NFC twin, and the storage may
+    /// normalize with newer Unicode data than this build's, so an id with a
+    /// character unassigned here could compose there. A published document's
+    /// manifest is stored as `{id}.manifest.json`, so an id ending in
+    /// `.manifest` would share its published copy with another document's
+    /// manifest. Checked where a document comes into being, never on reads,
+    /// updates or publishing, so an existing document keeps the id it has;
+    /// publishing checks only that no other document shares its objects.
     pub fn may_be_created(&self) -> bool {
         icu_normalizer::ComposingNormalizerBorrowed::new_nfc().is_normalized(&self.0)
             && !self.0.ends_with(".manifest")
@@ -274,14 +274,21 @@ impl DocId {
 pub struct ObjectStem(String);
 
 impl ObjectStem {
-    /// Whether the id `other` would name the same stored objects: equal in NFC,
-    /// or one's published copy the other's manifest.
+    /// Whether the id `other` would name any of the same stored objects: equal
+    /// in NFC, or one's published copy the other's manifest.
     pub fn shares_with(&self, other: &str) -> bool {
         let other = icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(other);
         let this = self.0.as_str();
         this == other
             || other.strip_suffix(".manifest") == Some(this)
             || this.strip_suffix(".manifest") == Some(other.as_ref())
+    }
+
+    /// Whether `other` is this id in another Unicode form: it names every one
+    /// of the same stored objects, the body and its binary sidecar included,
+    /// not only the published copy.
+    pub fn is_form_of(&self, other: &str) -> bool {
+        icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(other) == self.0.as_str()
     }
 }
 

@@ -11,7 +11,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
 use super::blob_backend::DocObjectStore;
-use super::protocol::{DocId, WorkspaceId};
+use super::protocol::{DocId, ObjectStem, WorkspaceId};
 use super::publish::{parse_published_file, PublishedEntry, PublishedRegistry};
 use super::style_profiles::{
     parse_style_profiles_file, SetStyleProfilesOutcome, StyleProfileDef, StyleProfilesFile,
@@ -430,8 +430,10 @@ pub enum SaveOutcome {
     /// resurrect it. Refused unless the caller first clears the tombstone via
     /// an explicit, permission-gated override (`clear_tombstone`).
     Tombstoned,
-    /// The document doesn't exist and its id is one no new document may have
-    /// ([`DocId::may_be_created`], DSK-324). Nothing was written.
+    /// The document doesn't exist and no new document may have its id
+    /// (DSK-324): it fails [`DocId::may_be_created`], or another document,
+    /// listed or recently deleted, would share its stored objects. Nothing was
+    /// written.
     IdNotCreatable,
     /// The save would grow the workspace's storage (doc + blob bytes) past its
     /// quota (JP-443). Only a *growing* save is refused — shrinking/equal-size
@@ -1145,8 +1147,19 @@ impl DocumentStore {
     /// there, and its published copy may still be served. Fails closed: an
     /// index that can't be read counts as a twin.
     pub fn twin_listed(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+        self.twin_listed_by(ws, doc_id, ObjectStem::shares_with)
+    }
+
+    /// Like [`Self::twin_listed`], for a twin that is `doc_id` in another
+    /// Unicode form: the only kind that shares the body and its binary sidecar,
+    /// not only the published copy.
+    fn form_twin_listed(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
+        self.twin_listed_by(ws, doc_id, ObjectStem::is_form_of)
+    }
+
+    fn twin_listed_by(&self, ws: &WorkspaceId, doc_id: &DocId, relation: fn(&ObjectStem, &str) -> bool) -> bool {
         let stem = doc_id.object_stem();
-        let is_twin = |other: &str| other != doc_id.as_str() && stem.shares_with(other);
+        let is_twin = |other: &str| other != doc_id.as_str() && relation(&stem, other);
         let listed = match self.index.read() {
             Ok(index) => index.get(ws).is_some_and(|m| m.keys().any(|k| is_twin(k))),
             Err(_) => true,
@@ -1244,11 +1257,13 @@ impl DocumentStore {
             );
             return Ok(false);
         }
-        // A twin's binary sidecar shares this id's storage key and carries no id
-        // of its own (DSK-324). With a twin listed, live or recently deleted,
-        // the body checked above is the only copy known to be this document's:
-        // the sync layer rebuilds from it.
-        let ydoc = if self.twin_listed(ws, doc_id) {
+        // A twin in another Unicode form shares this id's binary sidecar key,
+        // and a sidecar carries no id of its own (DSK-324). With one listed,
+        // live or recently deleted, the body checked above is the only copy
+        // known to be this document's: the sync layer rebuilds from it. A
+        // `.manifest` twin shares only the published copy, so the sidecar
+        // stays this document's.
+        let ydoc = if self.form_twin_listed(ws, doc_id) {
             log::warn!(
                 "restore: {}/{:?} has a twin; its binary sidecar is not used",
                 ws.as_str(),
@@ -4192,26 +4207,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_restore_installs_no_sidecar_while_a_twin_is_listed() {
-        // DSK-324: a twin's `.ydoc` shares this id's storage key and carries no
-        // id, so with a twin listed only the checked body is installed.
-        for twin_listed in [true, false] {
+    async fn a_restore_installs_no_sidecar_while_a_twin_in_another_form_is_listed() {
+        // DSK-324: a twin in another Unicode form shares this id's `.ydoc` key,
+        // and a sidecar carries no id, so with one listed only the checked body
+        // is installed. A `.manifest` twin shares only the published copy: the
+        // sidecar is this document's.
+        for (twin, installed) in [(None, true), (Some("doc-\u{212A}"), false), (Some("doc-K.manifest"), true)] {
             let dir = tempdir().unwrap();
             let store = DocumentStore::new(dir.path().to_path_buf());
             let ws = WorkspaceId::single_tenant();
-            if twin_listed {
-                let body = serde_json::to_vec(&serde_json::json!({ "id": "doc-\u{212A}", "name": "Twin" })).unwrap();
+            if let Some(twin) = twin {
+                let body = serde_json::to_vec(&serde_json::json!({ "id": twin, "name": "Twin" })).unwrap();
                 store.install_restored_doc(&ws, &body, None).unwrap();
             }
             let fake = FakeObjectStore {
                 json: Some(br#"{"id":"doc-K","name":"In storage","serverVersion":1}"#.to_vec()),
-                ydoc: Some(b"the twin's state".to_vec()),
+                ydoc: Some(b"a sidecar".to_vec()),
                 ..Default::default()
             };
             let k = DocId::from_http_path("doc-K".to_string()).unwrap();
             assert_eq!(store.restore_doc_from(&fake, &ws, &k).await, Ok(true));
             assert_eq!(store.get_document(&ws, &k).unwrap()["name"], "In storage");
-            assert_eq!(store.ydoc_path(&ws, &k).exists(), !twin_listed, "twin listed: {twin_listed}");
+            assert_eq!(store.ydoc_path(&ws, &k).exists(), installed, "twin: {twin:?}");
         }
     }
 
