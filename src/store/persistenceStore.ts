@@ -26,6 +26,7 @@ import { useRichTextStore } from './richTextStore';
 import { useRichTextPagesStore } from './richTextPagesStore';
 import { runPreSaveFlushes } from './preSaveFlush';
 import { usePendingSyncPages } from './pendingSyncPages';
+import { forgetKeptFiles, setItemMakingRoom, type MadeRoom } from './storageRoom';
 import { useReferenceStore } from './referenceStore';
 import { useFieldStore } from './fieldStore';
 import { settingsForSave, useDocumentSettingsStore } from './documentSettingsStore';
@@ -427,19 +428,43 @@ const initialState: PersistenceState = {
 /**
  * Save a document to localStorage.
  *
- * Also pushes a snapshot to the MCP local-document mirror (best-effort,
- * no-op outside Tauri or when the user has disabled MCP local access).
- * Skip relay documents — those flow through the host's relay_documents
- * store directly and don't need to be mirrored.
+ * When storage is full, copies of workspace documents that hold nothing kept
+ * nowhere else make room, the oldest first (DSK-315, `storageRoom.ts`). The
+ * open document's copy stays, and so does the copy of the one opened last in
+ * any tab, which the next start opens. Throws when it doesn't fit even then.
  */
 export function saveDocumentToStorage(doc: DiagramDocument): void {
+  const open = usePersistenceStore.getState().currentDocumentId;
+  const openedLast = localStorage.getItem(STORAGE_KEYS.CURRENT_DOCUMENT);
+  const keep = new Set([doc.id, open, openedLast].filter((id): id is string => !!id));
+  let made: MadeRoom;
   try {
-    const key = `${STORAGE_KEYS.DOCUMENT_PREFIX}${doc.id}`;
-    localStorage.setItem(key, JSON.stringify(doc));
+    made = setItemMakingRoom(`${STORAGE_KEYS.DOCUMENT_PREFIX}${doc.id}`, JSON.stringify(doc), keep, {
+      headroom: true,
+    });
   } catch (error) {
     console.error('Failed to save document to localStorage:', error);
     throw new Error('Failed to save document. Storage may be full.');
   }
+  if (made.gone.length > 0) {
+    const gone = new Set(made.gone);
+    console.warn(`[persistence] Copies of ${made.gone.length} workspace document(s) went to make room for ${doc.id}.`);
+    try {
+      usePersistenceStore.setState((state) => ({
+        documents: Object.fromEntries(Object.entries(state.documents).filter(([id]) => !gone.has(id))),
+      }));
+    } catch (error) {
+      // The index is written to storage too. Left as it was, it lists copies
+      // that went, which every reader already allows for.
+      console.warn('[persistence] Could not update the document index:', error);
+    }
+  }
+  if (!made.stored) {
+    console.error(`Failed to save document to localStorage: no room for ${doc.id}`);
+    throw new Error('Failed to save document. Storage may be full.');
+  }
+  // Its copy counts its files as in use again.
+  forgetKeptFiles([doc.id]);
 }
 
 /**

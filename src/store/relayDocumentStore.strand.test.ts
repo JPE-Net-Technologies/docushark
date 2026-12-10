@@ -175,6 +175,41 @@ describe('strandOrDemoteDeletedDoc (JP-175)', () => {
     expect(h.newDocument).not.toHaveBeenCalled(); // keep the user on their work
   });
 
+  describe('files a stored copy left behind when it went to make room (DSK-315)', () => {
+    const KEPT = 'docushark-kept-files';
+    const keepFiles = () => localStorage.setItem(KEPT, JSON.stringify({ [DOC_ID]: ['f'.repeat(64)], other: ['e'.repeat(64)] }));
+    const forgotten = () => JSON.parse(localStorage.getItem(KEPT)!) as Record<string, string[]>;
+
+    it('are forgotten once the document is in Trash, after the copy there counts its own', () => {
+      keepFiles();
+      h.trashStranded.mockImplementationOnce(() => expect(forgotten()[DOC_ID]).toBeDefined());
+      useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+      expect(h.trashStranded).toHaveBeenCalledTimes(1);
+      expect(forgotten()).toEqual({ other: ['e'.repeat(64)] });
+    });
+
+    it('are forgotten when we deleted it ourselves', () => {
+      keepFiles();
+      useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'me');
+      expect(forgotten()).toEqual({ other: ['e'.repeat(64)] });
+    });
+
+    it('are forgotten when nothing could be kept, or the open document became local', async () => {
+      for (const open of [null, DOC_ID]) {
+        keepFiles();
+        h.currentDocumentId = open;
+        h.trashStranded.mockClear();
+        seedRelayDoc();
+        // No copy anywhere: not in memory, not stored, not in the offline cache.
+        useRelayDocumentStore.setState({ documentCache: {} });
+        useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+        await new Promise((r) => setTimeout(r, 0));
+        expect(h.trashStranded).not.toHaveBeenCalled();
+        expect(forgotten()).toEqual({ other: ['e'.repeat(64)] });
+      }
+    });
+  });
+
   it('preserves nothing when WE initiated the deletion', () => {
     useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'me');
 

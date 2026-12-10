@@ -51,6 +51,7 @@ import type {
   RestoreRecoveryAck,
 } from '../api/relayClient';
 import { useUploadStatusStore } from './uploadStatusStore';
+import { forgetKeptFiles } from './keptFiles';
 
 /**
  * The editor's mirror of the relay's document authorization (JP-458).
@@ -1331,8 +1332,14 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       if (isOpen) useCollaborationStore.getState().leaveDocument();
       clearRelayMaps();
 
+      // Files a copy left behind when it went to make room are no longer needed
+      // here once the document has gone: whatever copy is kept counts its own
+      // (DSK-315).
+      const leave = () => forgetKeptFiles([docId]);
+
       // We deleted it on purpose — nothing to preserve, just drop bookkeeping.
       if (selfInitiated) {
+        leave();
         registry.removeDocument(docId);
         void RelayDocumentCache.remove(activeWorkspaceId(), docId);
         sync.discardPending(docId);
@@ -1348,6 +1355,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // so the offline cache entry is then safe to drop.
       const strandToTrash = (doc: DiagramDocument): void => {
         useTrashStore.getState().trashStranded(doc, origin);
+        leave();
         sync.discardPending(docId);
         registry.removeDocument(docId);
         void RelayDocumentCache.remove(activeWorkspaceId(), docId);
@@ -1398,6 +1406,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
           } else {
             registry.removeDocument(docId);
           }
+          leave();
           void RelayDocumentCache.remove(activeWorkspaceId(), docId);
         });
     },

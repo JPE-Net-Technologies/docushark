@@ -67,6 +67,7 @@ describe('clean-up and offline copies (DSK-310)', () => {
     ["a document's PDF logo", () => localStorage.setItem('docushark-doc-mine', `{"pdfSettings":{"coverPage":{"logoBlobId":"${PHOTO}"}}}`)],
     ["a trashed document's PDF logo", () => localStorage.setItem('docushark-trash-doc-old', `{"pdfSettings":{"coverPage":{"logoBlobId":"${PHOTO}"}}}`)],
     ["the PDF defaults' logo", () => localStorage.setItem('docushark-pdf-export', `{"state":{"coverPageDefaults":{"logoBlobId":"${PHOTO}"}}}`)],
+    ['a stored copy that went to make room (DSK-315)', () => localStorage.setItem('docushark-kept-files', `{"gone":["${PHOTO}"]}`)],
     ['a shape saved to a library', () => state.library.push({ shapeData: { rootShape: { type: 'file', blobRef: PHOTO } } })],
   ])('keeps the files of %s', async (_, arrange) => {
     const { gc, deleted } = collector([PHOTO]);

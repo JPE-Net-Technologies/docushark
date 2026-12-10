@@ -321,3 +321,26 @@ describe('registerRemote refuses documents the caller cannot open (JP-459)', () 
     expect(Object.keys(entries).sort()).toEqual(['a', 'b', 'c']);
   });
 });
+
+// DSK-315: the whole entry was persisted, so every document opened here was
+// stored a second time in localStorage, under this one key, and rewritten on
+// every change to the registry. `merge` dropped it on load, so nothing read it.
+describe('what the registry keeps in localStorage', () => {
+  it('is each record, never the document', () => {
+    useConnectionStore.getState().setToken(tokenForWs('ws-a'));
+    const r = useDocumentRegistry.getState();
+    r.registerLocal(meta('mine', 'Mine'));
+    r.registerRemote(meta('theirs', 'Theirs'), 'relay.example:9876', 'owner', 'synced');
+    const content = (id: string) =>
+      ({ ...meta(id), version: 2, pages: {}, pageOrder: [], activePageId: '', secret: 'only in memory' }) as never;
+    r.setDocumentContent('mine', content('mine'));
+    r.setDocumentContent('theirs', content('theirs'));
+    expect(useDocumentRegistry.getState().getDocumentContent('theirs')).toBeDefined();
+
+    const saved = localStorage.getItem('docushark-document-registry') ?? '';
+    expect(saved).not.toContain('only in memory');
+    const { entries } = JSON.parse(saved).state as { entries: Record<string, { record: { id: string } }> };
+    expect(Object.keys(entries).sort()).toEqual(['mine', 'theirs']);
+    expect(entries['theirs']?.record.id).toBe('theirs');
+  });
+});
