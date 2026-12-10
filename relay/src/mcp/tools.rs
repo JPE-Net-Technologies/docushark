@@ -2768,7 +2768,7 @@ fn create_document(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Strin
         SaveOutcome::Created { .. } | SaveOutcome::Updated { .. } => {}
         SaveOutcome::QuotaExceeded { .. } => return Err(err_storage_quota()),
         SaveOutcome::DocTooLarge { size, max } => return Err(err_doc_too_large(size, max)),
-        SaveOutcome::VersionConflict { .. } | SaveOutcome::Tombstoned => {
+        SaveOutcome::VersionConflict { .. } | SaveOutcome::Tombstoned | SaveOutcome::IdNotCreatable => {
             return Err("ERR_INTERNAL: create_document: unexpected save outcome for a fresh id".to_string());
         }
     }
@@ -5618,6 +5618,14 @@ fn mutate_with_retry<R>(
             SaveOutcome::QuotaExceeded { .. } => return Err(err_storage_quota()),
             SaveOutcome::DocTooLarge { size, max } => {
                 return Err(err_doc_too_large(size, max));
+            }
+            // MCP writes edit an existing document; one that vanished mid-write
+            // is reported as deleted (DSK-324 refuses only new documents).
+            SaveOutcome::IdNotCreatable => {
+                return Err(format!(
+                    "ERR_DELETED: document '{}' no longer exists — re-read and try again",
+                    doc_id.as_str()
+                ));
             }
         }
     }

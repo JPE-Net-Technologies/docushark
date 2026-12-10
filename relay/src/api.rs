@@ -1988,6 +1988,11 @@ async fn save_doc_handler(
         }
     }
 
+    // DSK-324: whether a new document may take this id is the store's rule
+    // (`SaveOutcome::IdNotCreatable`, answered 400 below, before anything is
+    // written). A tombstoned id is the tombstone's to answer first (410, or
+    // 403); its override is checked before the tombstone is cleared.
+
     // JP-375: a tombstoned id is normally refused with 410 (resurrection guard).
     // A returning offline editor's transfer / a stale PUT must not silently
     // re-create a deleted doc. The deliberate `overrideTombstone=true` lifts it —
@@ -2020,6 +2025,14 @@ async fn save_doc_handler(
                 ApiError::body(
                     "only the document owner or a workspace admin can restore a deleted document",
                 ),
+            )
+                .into_response();
+        }
+        // DSK-324: refused before the tombstone is cleared, so it stays.
+        if !state.doc_store().id_is_storable(&ws, &doc_id) {
+            return (
+                StatusCode::BAD_REQUEST,
+                ApiError::body("invalid document id: no new document may have this id"),
             )
                 .into_response();
         }
@@ -2092,6 +2105,12 @@ async fn save_doc_handler(
         SaveOutcome::Tombstoned => (
             StatusCode::GONE,
             ApiError::body("document was deleted; pass overrideTombstone=true to restore it"),
+        )
+            .into_response(),
+        // DSK-324: same status and wording as an id that fails validation.
+        SaveOutcome::IdNotCreatable => (
+            StatusCode::BAD_REQUEST,
+            ApiError::body("invalid document id: no new document may have this id"),
         )
             .into_response(),
         SaveOutcome::VersionConflict { current } => (
@@ -2311,6 +2330,18 @@ async fn publish_doc_handler(
         state.enforce_private_docs(),
     ) {
         return permission_error_response(&e);
+    }
+
+    // DSK-324: a published copy is stored under the document's id, so a
+    // document whose stored objects another document shares, listed or
+    // recently deleted, can't be published. An existing document whose id no
+    // new one may have can, if nothing shares its objects.
+    if state.doc_store().twin_listed(&ws, &doc_id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            ApiError::body("invalid document id: another document shares this one's stored objects"),
+        )
+            .into_response();
     }
 
     // Flush a resident doc's live CRDT state into the JSON body first —
