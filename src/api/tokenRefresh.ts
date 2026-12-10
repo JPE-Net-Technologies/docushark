@@ -31,9 +31,11 @@ export type TokenRefresher = () => Promise<RefreshedToken | null>;
 export type RefreshOutcome = 'renewed' | 'superseded' | 'failed';
 
 let refresher: TokenRefresher | null = null;
-let inFlight: Promise<RefreshOutcome> | null = null;
+/** The renewal under way, with the token and session change it started from. */
+let inFlight: { promise: Promise<RefreshOutcome>; token: string | null; epoch: number } | null = null;
 let sessionEpoch = 0;
-let changesUnderWay = 0;
+/** Session changes begun and not yet ended (see `beginSessionChange`). */
+const openChanges = new Set<symbol>();
 
 /**
  * Mark a sign-in or a workspace switch as under way, before it saves its new
@@ -46,12 +48,10 @@ let changesUnderWay = 0;
  */
 export function beginSessionChange(): () => void {
   sessionEpoch += 1;
-  changesUnderWay += 1;
-  let done = false;
+  const change = Symbol('session change');
+  openChanges.add(change);
   return () => {
-    if (done) return;
-    done = true;
-    changesUnderWay -= 1;
+    openChanges.delete(change);
   };
 }
 
@@ -80,16 +80,19 @@ export function attemptTokenRefresh(): Promise<boolean> {
 
 /** `attemptTokenRefresh`, saying how it ended. Shares its single flight. */
 export function attemptTokenRefreshOutcome(): Promise<RefreshOutcome> {
-  if (inFlight) return inFlight;
+  const { token } = useConnectionStore.getState();
+  const epoch = sessionEpoch;
+  // Join the renewal under way only if it is for this session: one the
+  // previous session started would come back overtaken (DSK-320).
+  if (inFlight && inFlight.token === token && inFlight.epoch === epoch) return inFlight.promise;
   if (!refresher) return Promise.resolve('failed');
   // A sign-in or a switch is under way and brings its own token: there's
   // nothing of this session's to renew (DSK-320).
-  if (changesUnderWay > 0) return Promise.resolve('superseded');
+  if (openChanges.size > 0) return Promise.resolve('superseded');
 
   const run = refresher;
-  const { token } = useConnectionStore.getState();
-  const epoch = sessionEpoch;
-  inFlight = (async (): Promise<RefreshOutcome> => {
+  const attempt = { token, epoch, promise: null as unknown as Promise<RefreshOutcome> };
+  attempt.promise = (async (): Promise<RefreshOutcome> => {
     try {
       let result: RefreshedToken | null;
       try {
@@ -106,16 +109,19 @@ export function attemptTokenRefreshOutcome(): Promise<RefreshOutcome> {
       return 'renewed';
     } catch {
       return 'failed';
-    } finally {
-      inFlight = null;
     }
   })();
-  return inFlight;
+  inFlight = attempt;
+  // Cleared once settled, unless a later session's renewal has taken its place.
+  void attempt.promise.finally(() => {
+    if (inFlight === attempt) inFlight = null;
+  });
+  return attempt.promise;
 }
 
 /** Test-only: clear the registered refresher and any in-flight attempt. */
 export function __resetForTests(): void {
   refresher = null;
   inFlight = null;
-  changesUnderWay = 0;
+  openChanges.clear();
 }

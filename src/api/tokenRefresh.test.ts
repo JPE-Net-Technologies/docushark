@@ -104,6 +104,41 @@ describe('attemptTokenRefresh', () => {
     expect(refresher).toHaveBeenCalledTimes(1);
   });
 
+  it("a caller on a new session doesn't join the previous session's renewal (DSK-320)", async () => {
+    const answers: Array<(value: { token: string; expiresAt: null }) => void> = [];
+    const refresher = vi.fn(() => new Promise<{ token: string; expiresAt: null }>((resolve) => answers.push(resolve)));
+    registerTokenRefresher(refresher);
+    useConnectionStore.getState().setToken('OLD', null);
+    const previous = attemptTokenRefreshOutcome();
+    useConnectionStore.getState().setToken('NEW', null); // a sign-in completed meanwhile
+    const current = attemptTokenRefreshOutcome();
+    expect(refresher).toHaveBeenCalledTimes(2);
+
+    answers[0]!({ token: 'OLD-RENEWED', expiresAt: null });
+    expect(await previous).toBe('superseded');
+    // The previous renewal settling leaves the current one shared.
+    const joined = attemptTokenRefreshOutcome();
+    expect(refresher).toHaveBeenCalledTimes(2);
+    answers[1]!({ token: 'NEW-RENEWED', expiresAt: null });
+    expect(await current).toBe('renewed');
+    expect(await joined).toBe('renewed');
+    expect(useConnectionStore.getState().token).toBe('NEW-RENEWED');
+  });
+
+  it('an end from before a reset leaves later changes open (DSK-320)', async () => {
+    const stale = beginSessionChange();
+    __resetForTests();
+    stale();
+    const refresher = vi.fn(async () => ({ token: 'RENEWED', expiresAt: null }));
+    registerTokenRefresher(refresher);
+    useConnectionStore.getState().setToken('OLD', null);
+    const end = beginSessionChange();
+    stale();
+    expect(await attemptTokenRefreshOutcome()).toBe('superseded');
+    end();
+    expect(await attemptTokenRefreshOutcome()).toBe('renewed');
+  });
+
   it('runs a fresh attempt after the previous one settles', async () => {
     const refresher = vi.fn(async () => ({ token: 'Y', expiresAt: null }));
     registerTokenRefresher(refresher);
