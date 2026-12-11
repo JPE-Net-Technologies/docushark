@@ -286,7 +286,7 @@ export function recoverFromTrash(id: string): RecoveryResult {
 
 /** Whether a pending move's copy still waits for the workspace's answer. */
 function isPending(item: TrashItem, now: number): boolean {
-  return item.pendingSince !== undefined && now - item.pendingSince < PENDING_MOVE_MS;
+  return item.pendingSince !== undefined && Math.abs(now - item.pendingSince) < PENDING_MOVE_MS;
 }
 
 /**

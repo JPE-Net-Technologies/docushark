@@ -494,6 +494,21 @@ describe('pending moves and the limit (DSK-315)', () => {
     }
   });
 
+  it('a clock set back can’t hold a move pending for longer than five minutes', () => {
+    for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
+    expect(trash('pending', { pending: true })).toBe(true);
+    const realNow = Date.now;
+    const earlier = realNow() - 5 * 60 * 1000 - 1;
+    Date.now = () => earlier;
+    try {
+      expect(trash('newest')).toBe(true);
+      expect(getTrashItems()).toHaveLength(50);
+      expect(getTrashItem('old-1')).toBeUndefined();
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
   it('removing one item keeps an expired one listed, so the sweep removes it with its copy', () => {
     expect(moveToTrash(createTestDocument('expiring', 'E'), createTestMetadata('expiring', 'E'), 1)).toBe(true);
     expect(trash('other')).toBe(true);

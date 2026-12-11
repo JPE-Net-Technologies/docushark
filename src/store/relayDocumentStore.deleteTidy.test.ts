@@ -28,6 +28,7 @@ import { getTrashItem, getTrashItems, moveToTrash } from '../storage/TrashStorag
 import { registerAutoSaveFlush } from './autoSaveGuard';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { RelayError } from '../api/relayClient';
+import { webClient } from '../api/webClient';
 
 const provider = (deleteDocument: () => Promise<void>) => ({ deleteDocument }) as unknown as DocumentProvider;
 
@@ -66,7 +67,7 @@ describe('deleteFromHost', () => {
 
     await useRelayDocumentStore
       .getState()
-      .deleteFromHost('doc-a', { kept: { copy: { id: 'doc-a', modifiedAt: 5 } as never, isStored: false } });
+      .deleteFromHost('doc-a', { kept: { copy: { id: 'doc-a', modifiedAt: 5 } as never, holdsStored: false } });
     expect(localStorage.getItem('docushark-doc-doc-a')).not.toBeNull();
     expect(JSON.parse(localStorage.getItem('docushark-refused-saves')!)).toEqual({ 'doc-a': 1 });
   });
@@ -156,6 +157,22 @@ describe('deleteFromHost', () => {
     } finally {
       usePersistenceStore.setState({ currentDocumentId: persistence.currentDocumentId, newDocument: persistence.newDocument } as never);
       useCollaborationStore.setState({ leaveDocument: collaboration.leaveDocument } as never);
+    }
+  });
+
+  it('doesn’t wait on a share-link revoke that never answers: the delete goes ahead', async () => {
+    vi.useFakeTimers();
+    const revoke = vi.spyOn(webClient, 'revokeShareLink').mockImplementation(() => new Promise(() => {}));
+    const deleteDocument = vi.fn(async () => undefined);
+    useRelayDocumentStore.getState().setProvider({ deleteDocument } as unknown as DocumentProvider);
+    try {
+      const deleting = useRelayDocumentStore.getState().deleteFromHost('doc-a');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await deleting;
+      expect(deleteDocument).toHaveBeenCalledWith('doc-a');
+    } finally {
+      revoke.mockRestore();
+      vi.useRealTimers();
     }
   });
 
@@ -399,6 +416,113 @@ describe('trashRelayDocument (DSK-315)', () => {
       const trashed = JSON.parse(localStorage.getItem('docushark-trash-doc-doc-a')!);
       expect(trashed.name).toBe('Editor work');
       expect(trashed.isRelayDocument).toBe(true);
+    } finally {
+      usePersistenceStore.setState({
+        currentDocumentId: persistence.currentDocumentId,
+        currentDocumentName: persistence.currentDocumentName,
+        isDirty: persistence.isDirty,
+        newDocument: persistence.newDocument,
+      } as never);
+    }
+  });
+
+  it('the editor’s copy holds a refused save’s stored copy: the stored copy and its mark go with the document', async () => {
+    useRelayDocumentStore.getState().setProvider(provider(async () => undefined));
+    localStorage.setItem('docushark-doc-doc-a', JSON.stringify(docA({ name: 'Stored (refused save)', modifiedAt: 1 })));
+    localStorage.setItem('docushark-refused-saves', JSON.stringify({ 'doc-a': 1 }));
+    registerAutoSaveFlush(() => {});
+    const persistence = usePersistenceStore.getState();
+    usePersistenceStore.setState({
+      currentDocumentId: 'doc-a',
+      currentDocumentName: 'Editor work',
+      isDirty: true,
+      relayDocContentPending: false,
+      documents: { ...persistence.documents, 'doc-a': { id: 'doc-a', name: 'Stored', modifiedAt: 1, createdAt: 0, isRelayDocument: true } },
+      newDocument: vi.fn(() => usePersistenceStore.setState({ currentDocumentId: null })),
+    } as never);
+    try {
+      await useRelayDocumentStore.getState().trashRelayDocument('doc-a');
+      const trashed = JSON.parse(localStorage.getItem('docushark-trash-doc-doc-a')!);
+      expect(trashed.name).toBe('Editor work');
+      // As a save would, it carries the files it references.
+      expect(trashed.blobReferences).toEqual([]);
+      expect(localStorage.getItem('docushark-doc-doc-a')).toBeNull();
+      expect(JSON.parse(localStorage.getItem('docushark-refused-saves') ?? '{}')['doc-a']).toBeUndefined();
+      expect('doc-a' in usePersistenceStore.getState().documents).toBe(false);
+    } finally {
+      usePersistenceStore.setState({
+        currentDocumentId: persistence.currentDocumentId,
+        currentDocumentName: persistence.currentDocumentName,
+        isDirty: persistence.isDirty,
+        documents: persistence.documents,
+        newDocument: persistence.newDocument,
+      } as never);
+    }
+  });
+
+  it('a second Move to Trash of the same document waits for the first: refused, both cost Trash nothing', async () => {
+    fillTrash(50);
+    let refuse: (e: unknown) => void = () => {};
+    const deleteDocument = vi.fn(() => new Promise<void>((_, reject) => (refuse = reject)));
+    useRelayDocumentStore.getState().setProvider({ deleteDocument } as unknown as DocumentProvider);
+    useRelayDocumentStore.setState({ documentCache: { 'doc-a': docA({ name: 'Plan', modifiedAt: 1 }) as never } });
+
+    const first = useRelayDocumentStore.getState().trashRelayDocument('doc-a');
+    await vi.waitFor(() => expect(deleteDocument).toHaveBeenCalledTimes(1));
+    const second = useRelayDocumentStore.getState().trashRelayDocument('doc-a');
+    expect(second).toBe(first);
+    refuse(new RelayError(403, '/documents/doc-a', 'Forbidden'));
+    await expect(first).rejects.toBeInstanceOf(RelayError);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(deleteDocument).toHaveBeenCalledTimes(1);
+    expect(getTrashItem('doc-a')).toBeUndefined();
+    expect(getTrashItems()).toHaveLength(50);
+    expect(getTrashItem('old-0')).toBeDefined();
+  });
+
+  it('leaves an entry another tab’s move wrote meanwhile when its own delete is refused', async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    useRelayDocumentStore.getState().setProvider(
+      provider(async () => {
+        clock.mockReturnValue(now + 5);
+        expect(
+          useTrashStore.getState().trashStranded(docA({ name: 'Other tab', modifiedAt: 2 }) as never, { relayId: 'relay' }, undefined, { pending: true }),
+        ).toBe(true);
+        throw new RelayError(403, '/documents/doc-a', 'Forbidden');
+      }),
+    );
+    useRelayDocumentStore.setState({ documentCache: { 'doc-a': docA({ name: 'Plan', modifiedAt: 1 }) as never } });
+    try {
+      await expect(useRelayDocumentStore.getState().trashRelayDocument('doc-a')).rejects.toBeInstanceOf(RelayError);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // Still that move's, and still waiting for its own answer.
+      expect(JSON.parse(localStorage.getItem('docushark-trash-doc-doc-a')!).name).toBe('Other tab');
+      expect(getTrashItem('doc-a')?.pendingSince).toBeDefined();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('puts the editor’s own copy in Trash for an open document deleted elsewhere whose last save failed', async () => {
+    useRelayDocumentStore.setState({ documentCache: { 'doc-a': docA({ name: 'In memory', modifiedAt: 1 }) as never } });
+    localStorage.setItem('docushark-doc-doc-a', JSON.stringify(docA({ name: 'Stored (refused save)', modifiedAt: 2 })));
+    localStorage.setItem('docushark-refused-saves', JSON.stringify({ 'doc-a': 2 }));
+    registerAutoSaveFlush(() => {});
+    const persistence = usePersistenceStore.getState();
+    usePersistenceStore.setState({
+      currentDocumentId: 'doc-a',
+      currentDocumentName: 'Editor work',
+      isDirty: true,
+      relayDocContentPending: false,
+      newDocument: vi.fn(() => usePersistenceStore.setState({ currentDocumentId: null })),
+    } as never);
+    try {
+      useRelayDocumentStore.getState().strandOrDemoteDeletedDoc('doc-a');
+      await vi.waitFor(() => expect(localStorage.getItem('docushark-trash-doc-doc-a')).not.toBeNull());
+      expect(JSON.parse(localStorage.getItem('docushark-trash-doc-doc-a')!).name).toBe('Editor work');
+      // It holds the stored copy's work, refused save and all.
+      expect(localStorage.getItem('docushark-doc-doc-a')).toBeNull();
     } finally {
       usePersistenceStore.setState({
         currentDocumentId: persistence.currentDocumentId,

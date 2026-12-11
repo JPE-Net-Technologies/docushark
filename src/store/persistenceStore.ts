@@ -33,7 +33,13 @@ import { useFieldStore } from './fieldStore';
 import { settingsForSave, useDocumentSettingsStore } from './documentSettingsStore';
 import { useUserStore } from './userStore';
 import { isRelayAuthenticated, relaySessionUsable, useConnectionStore } from './connectionStore';
-import { useRelayDocumentStore, getDocProvider, getEffectivePermission, hasRelayDocumentProvider } from './relayDocumentStore';
+import {
+  useRelayDocumentStore,
+  getDocProvider,
+  getEffectivePermission,
+  hasRelayDocumentProvider,
+  wasDeletedHere,
+} from './relayDocumentStore';
 import { useCollectionStore } from './collectionStore';
 import { stampCollectionMembership } from './collectionMembership';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
@@ -236,6 +242,10 @@ function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
     (err) => {
       const message = err instanceof Error ? err.message : String(err);
       const status = (err as { status?: unknown }).status;
+      // This device deleted it while the save was on its way, and Trash took
+      // its latest work first (DSK-315): queued, its replay would only bring
+      // the document back into Trash.
+      if (status === 410 && wasDeletedHere(doc.id)) return;
       const terminal =
         err instanceof VersionConflictError ||
         status === 507 ||
