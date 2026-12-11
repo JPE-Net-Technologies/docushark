@@ -1012,6 +1012,9 @@ impl DocumentStore {
 
     /// JP-231: snapshot the present cache entries for the eviction sweep.
     pub(crate) fn cache_snapshot(&self) -> Vec<CacheEntrySnapshot> {
+        let Some(shared) = self.stems_with_forms() else {
+            return Vec::new();
+        };
         let Ok(cache) = self.cache.read() else {
             return Vec::new();
         };
@@ -1024,16 +1027,42 @@ impl DocumentStore {
                 let Ok(doc_id) = DocId::from_body_id(id.clone()) else {
                     continue;
                 };
+                let has_form_twin = shared.get(ws).is_some_and(|stems| stems.contains(&doc_id.object_stem()));
                 out.push(CacheEntrySnapshot {
                     ws: ws.clone(),
                     doc_id,
                     last_access_ms: e.last_access_ms,
-                    evictable_by_gen: e.mirrored_gen >= e.local_gen,
+                    evictable_by_gen: e.mirrored_gen >= e.local_gen && !has_form_twin,
                     size_bytes: e.size_bytes,
                 });
             }
         }
         out
+    }
+
+    /// Per workspace, the stems two or more listed ids share: ids in different
+    /// Unicode forms of one another (DSK-324). Storage holds one body and one
+    /// sidecar for all of them, whichever form wrote last, so none of them is
+    /// evicted: restored from storage, a form would get another's content, or
+    /// none. `None` when the index can't be read.
+    fn stems_with_forms(&self) -> Option<HashMap<WorkspaceId, HashSet<ObjectStem>>> {
+        let index = self.index.read().ok()?;
+        let mut out = HashMap::new();
+        for (ws, docs) in index.iter() {
+            let mut seen = HashSet::new();
+            let mut shared = HashSet::new();
+            for id in docs.keys() {
+                let Ok(doc_id) = DocId::from_body_id(id.clone()) else { continue };
+                let stem = doc_id.object_stem();
+                if !seen.insert(stem.clone()) {
+                    shared.insert(stem);
+                }
+            }
+            if !shared.is_empty() {
+                out.insert(ws.clone(), shared);
+            }
+        }
+        Some(out)
     }
 
     /// JP-231: evict a doc's local files (json + ydoc + recovery), **keeping** the
@@ -3205,6 +3234,13 @@ impl DocumentStore {
         if let Some(observer) = &self.version_observer {
             observer.all_versions_removed(ws, doc_id);
         }
+        // Its cache entry too: it counted bytes no longer here, and the
+        // eviction sweep could pick it.
+        if let Ok(mut cache) = self.cache.write() {
+            if let Some(docs) = cache.get_mut(ws) {
+                docs.remove(doc_id.as_str());
+            }
+        }
 
         // Remove from this workspace's index, and see which listed documents
         // are this one in another Unicode form: object storage names objects
@@ -3263,14 +3299,16 @@ impl DocumentStore {
             return;
         };
         self.note_local_write(ws, &owner, true);
-        self.enqueue_mirror(MirrorOp::Put {
-            ws: ws.clone(),
-            doc_id: owner.clone(),
-            ext: "json",
-        });
+        // The sidecar first: the body's upload confirms the owner, and only
+        // then may it be evicted, so its sidecar is synced while it is here.
         self.enqueue_mirror(MirrorOp::SyncSidecar {
             ws: ws.clone(),
+            doc_id: owner.clone(),
+        });
+        self.enqueue_mirror(MirrorOp::Put {
+            ws: ws.clone(),
             doc_id: owner,
+            ext: "json",
         });
     }
 
@@ -4340,7 +4378,7 @@ mod tests {
 
                 assert!(!store.upload_unconfirmed(&ws, &twin_id), "restored from storage: confirmed");
                 assert!(store.delete_document(&ws, &gone_id).unwrap());
-                assert_eq!(mirror_log(&mut rx), vec![format!("put json {twin}"), format!("sync ydoc {twin}")], "{gone:?}");
+                assert_eq!(mirror_log(&mut rx), vec![format!("sync ydoc {twin}"), format!("put json {twin}")], "{gone:?}");
                 assert!(store.upload_unconfirmed(&ws, &twin_id), "{gone:?}: evictable before its upload lands");
                 // Here, the twin keeps its own files.
                 assert!(store.doc_path(&ws, &twin_id).exists());
@@ -4394,6 +4432,35 @@ mod tests {
     }
 
     #[test]
+    fn listed_forms_of_one_id_are_never_evicted() {
+        // DSK-324: storage holds one body and one sidecar for ids in different
+        // Unicode forms, whichever wrote last. Evicted, a form would come back
+        // with the other's content, or none, so neither goes while both are
+        // listed. A plain document, or a form whose twin is gone, may.
+        let dir = tempdir().unwrap();
+        let (store, ws, mut rx) = store_with_legacy(dir.path(), &["doc-K", "doc-\u{212A}", "plain"]);
+        let evictable = |store: &DocumentStore| -> Vec<String> {
+            let mut ids: Vec<String> = store
+                .cache_snapshot()
+                .into_iter()
+                .filter(|e| e.evictable_by_gen)
+                .map(|e| e.doc_id.as_str().to_string())
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(evictable(&store), vec!["plain".to_string()]);
+
+        assert!(store.delete_document(&ws, &DocId::from_http_path("doc-\u{212A}".into()).unwrap()).unwrap());
+        mirror_log(&mut rx);
+        // Its objects are being written again; once that's confirmed, it may go.
+        let kept = DocId::from_http_path("doc-K".into()).unwrap();
+        assert_eq!(evictable(&store), vec!["plain".to_string()]);
+        store.set_mirrored_gen(&ws, &kept, u64::MAX);
+        assert_eq!(evictable(&store), vec!["doc-K".to_string(), "plain".to_string()]);
+    }
+
+    #[test]
     fn with_three_forms_the_first_twin_in_byte_order_keeps_the_objects() {
         // Å precomposed, A with a combining ring, and the angstrom sign: all
         // one object in storage. Which twin's objects are written doesn't
@@ -4404,7 +4471,7 @@ mod tests {
         let (store, ws, mut rx) = store_with_legacy(dir.path(), &forms);
         mirror_log(&mut rx);
         assert!(store.delete_document(&ws, &DocId::from_http_path(forms[0].into()).unwrap()).unwrap());
-        assert_eq!(mirror_log(&mut rx), vec!["put json doc-A\u{30A}".to_string(), "sync ydoc doc-A\u{30A}".to_string()]);
+        assert_eq!(mirror_log(&mut rx), vec!["sync ydoc doc-A\u{30A}".to_string(), "put json doc-A\u{30A}".to_string()]);
         let owner = DocId::from_http_path(forms[1].into()).unwrap();
         let other = DocId::from_http_path(forms[2].into()).unwrap();
         assert!(store.upload_unconfirmed(&ws, &owner));

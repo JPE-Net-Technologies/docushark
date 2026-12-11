@@ -59,6 +59,9 @@ struct FakeS3 {
     slow: Arc<AtomicU64>,
     /// Answers a listing with a 500.
     unlistable: Arc<AtomicBool>,
+    /// Answers the next writes (PUT or DELETE) of the object whose key ends
+    /// so with a 500, as many as the count says.
+    failing: Arc<Mutex<Option<(&'static str, usize)>>>,
 }
 
 impl FakeS3 {
@@ -101,6 +104,15 @@ impl FakeS3 {
             let unreadable = s.unreadable.lock().unwrap().is_some_and(|end| method == Method::GET && path.ends_with(end));
             if unreadable || s.down.load(Ordering::SeqCst) {
                 return Ax::INTERNAL_SERVER_ERROR.into_response();
+            }
+            if method == Method::PUT || method == Method::DELETE {
+                let mut failing = s.failing.lock().unwrap();
+                if let Some((end, left)) = failing.as_mut() {
+                    if path.ends_with(*end) && *left > 0 {
+                        *left -= 1;
+                        return Ax::INTERNAL_SERVER_ERROR.into_response();
+                    }
+                }
             }
             match method {
                 Method::PUT => {
@@ -418,10 +430,11 @@ async fn boot(dir: &Path, issuer: &OidcTestIssuer, endpoint: &str) -> (String, A
 /// Deleting a document whose id has a twin in another Unicode form keeps the
 /// twin's stored objects (DSK-324). Object storage names objects in NFC, so
 /// the two share one body and one sidecar there: the twin's own replace the
-/// deleted document's, and a sidecar the twin doesn't have goes.
+/// deleted document's, and a sidecar the twin doesn't have goes, even when
+/// storage refuses the first try (the storage client tries again).
 #[tokio::test]
 async fn deleting_a_twin_in_another_form_keeps_the_others_stored_objects() {
-    for twin_has_sidecar in [false, true] {
+    for (twin_has_sidecar, first_try_fails) in [(false, false), (true, false), (false, true), (true, true)] {
         let (fake, endpoint) = FakeS3::serve().await;
         let issuer = OidcTestIssuer::new().await;
         let dir = tempfile::tempdir().expect("tempdir");
@@ -444,15 +457,22 @@ async fn deleting_a_twin_in_another_form_keeps_the_others_stored_objects() {
         relay.fake.put("docs/doc-K.json", &json!({ "id": "doc-\u{212A}", "name": "Deleted", "ownerId": "alice" }));
         let sidecar = format!("{BUCKET}/docs/{WS}/docs/doc-K.ydoc");
         relay.fake.upload(sidecar.clone(), b"deleted".to_vec());
+        if first_try_fails {
+            *relay.fake.failing.lock().unwrap() = Some(("doc-K.ydoc", 1));
+        }
 
         let (status, _) = relay.as_owner(Method::DELETE, "/api/docs/doc-%E2%84%AA", None).await;
         assert_eq!(status, StatusCode::OK);
         // Stopping drains the mirror queue: what storage holds now is final.
         relay.server.stop().await.expect("stop");
+        let case = format!("sidecar here: {twin_has_sidecar}, first try fails: {first_try_fails}");
+        if first_try_fails {
+            assert_eq!(relay.fake.failing.lock().unwrap().map(|(_, left)| left), Some(0), "{case}: the failure was used");
+        }
         let body = relay.fake.json("docs/doc-K.json");
-        assert_eq!(body.as_ref().map(|b| b["name"].clone()), Some(json!("Kept")), "sidecar here: {twin_has_sidecar}");
+        assert_eq!(body.as_ref().map(|b| b["name"].clone()), Some(json!("Kept")), "{case}");
         let stored = relay.fake.objects.lock().unwrap().get(&sidecar).cloned();
-        assert_eq!(stored.as_deref(), twin_has_sidecar.then_some(&b"kept"[..]), "sidecar here: {twin_has_sidecar}");
+        assert_eq!(stored.as_deref(), twin_has_sidecar.then_some(&b"kept"[..]), "{case}");
     }
 }
 
