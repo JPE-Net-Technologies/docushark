@@ -6,7 +6,7 @@ name: Relay Image Build & Gated Publish
 # production source: PRs into it get a build-check (verify the Dockerfile, no
 # publish), and the production image is *promoted* from a tested GHCR digest to
 # the production registry on a `relay-v*` tag by a separate release workflow
-# (deferred — see Linear "Release Channels & Artifact Promotion").
+# (not built yet; production pins a tested `:sha-<short>` tag meanwhile).
 on:
   push:
     branches: [staging]
