@@ -1609,9 +1609,11 @@ export function canEdit(record: DocumentRecord, _userId?: string, userRole?: str
 }
 
 /**
- * Check if user can manage permissions on a document. `isInRelayMode` is a
- * usable session with its provider up (`cloudSignedIn`), not a live socket:
- * sharing runs over the REST provider.
+ * Check if user can manage permissions on a document. `isInRelayMode` is
+ * `cloudSignedIn`: a usable token, and the `authenticated` flag, which every
+ * dropped socket connection clears while the REST provider stays up. So Edit
+ * permissions hide while the connection is down, though sharing runs over the
+ * REST provider. The Share menu reads the provider itself (`shareBlock`).
  */
 export function canManagePermissions(
   record: DocumentRecord,

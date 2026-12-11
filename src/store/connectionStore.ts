@@ -233,7 +233,8 @@ const MAX_TIMER_MS = 2_147_483_647;
  * is read again. A timer that fires before then (the longest a timer waits,
  * a clock set back) is set again; an `at` already past when the effect runs
  * (the render came just before it) renders once more. Nothing when it's null,
- * or not a number (an expiry the server didn't send), which never passes.
+ * or not a number (an expiry the server didn't send): the rule reads such a
+ * session as lapsed already, so there's no moment to wait for.
  */
 export function useRerenderAt(at: number | null): void {
   const [tick, rerender] = useReducer((n: number) => n + 1, 0);
