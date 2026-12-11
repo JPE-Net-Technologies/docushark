@@ -28,6 +28,8 @@ function open(record: Partial<DocumentRecord> | null): void {
 function signIn(role: string | null): void {
   useConnectionStore.setState({ token: role ? 'token' : null, tokenExpiresAt: null });
   useRelayDocumentStore.setState({ authenticated: role !== null });
+  // The provider that reaches the workspace; the session stands it up.
+  useRelayDocumentStore.getState().setProvider(role ? ({} as never) : null);
   useUserStore.setState({ currentUser: role ? ({ id: 'me', role } as never) : null });
 }
 
@@ -72,8 +74,34 @@ describe('shareBlock', () => {
     // Documents hides Edit permissions then; the Share menu offered it, and Save failed.
     open({ type: 'remote', permission: 'owner' });
     signIn('member');
-    useRelayDocumentStore.setState({ authenticated: false });
+    // What ending the session does.
+    useRelayDocumentStore.getState().setProvider(null);
+    useRelayDocumentStore.getState().setAuthenticated(false);
     expect(shareBlock()).toBe('signedOut');
+    // Signing in again comes before connecting.
+    open({ type: 'cached', permission: 'owner' });
+    expect(shareBlock()).toBe('signedOut');
+  });
+
+  it('says to sign in once the token lapses, its provider not yet gone (DSK-94)', () => {
+    open({ type: 'remote', permission: 'owner' });
+    signIn('member');
+    useConnectionStore.setState({ tokenExpiresAt: Date.now() - 1 });
+    expect(shareBlock()).toBe('signedOut');
+  });
+
+  it('says to connect, not to sign in, when the connection drops (DSK-94)', () => {
+    open({ type: 'remote', permission: 'owner' });
+    signIn('member');
+    // A drop clears `authenticated` while the session and its provider go on.
+    useRelayDocumentStore.getState().setHostConnected(false);
+    expect(useRelayDocumentStore.getState().authenticated).toBe(false);
+    // Connecting again: sharing goes over the provider, not the socket.
+    expect(shareBlock()).toBeNull();
+    // The open document is kept as a copy until the connection is back.
+    useDocumentRegistry.getState().convertToCached(DOC);
+    expect(useDocumentRegistry.getState().entries[DOC]?.record.type).toBe('cached');
+    expect(shareBlock()).toBe('offline');
   });
 
   it('has a reason for every block', () => {

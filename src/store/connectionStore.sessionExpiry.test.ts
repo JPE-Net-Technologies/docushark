@@ -77,3 +77,13 @@ it('renders once more for a time already past when its effect runs', () => {
   expect(renders).toBe(2);
 });
 
+it('waits for nothing when the time is not a number', () => {
+  // An expiry the server didn't send comes through as NaN: it never passes.
+  let renders = 0;
+  renderHook(() => {
+    renders += 1;
+    useRerenderAt(Number.NaN);
+  });
+  act(() => void vi.advanceTimersByTime(1_000));
+  expect(renders).toBe(1);
+});

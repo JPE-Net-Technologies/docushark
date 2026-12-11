@@ -26,6 +26,8 @@ function openDocument(record: Partial<DocumentRecord>, role: string | null): voi
   usePersistenceStore.setState({ currentDocumentId: 'doc-1' });
   useConnectionStore.setState({ token: role ? 'token' : null, tokenExpiresAt: null });
   useRelayDocumentStore.setState({ authenticated: role !== null });
+  // The provider that reaches the workspace; the session stands it up.
+  useRelayDocumentStore.getState().setProvider(role ? ({} as never) : null);
   useUserStore.setState({ currentUser: role ? ({ id: 'me', role } as never) : null });
 }
 

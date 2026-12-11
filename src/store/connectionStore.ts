@@ -232,13 +232,15 @@ const MAX_TIMER_MS = 2_147_483_647;
  * Render again once `at` (epoch ms) has passed, so a rule that reads the clock
  * is read again. A timer that fires before then (the longest a timer waits,
  * a clock set back) is set again; an `at` already past when the effect runs
- * (the render came just before it) renders once more. Nothing when it's null.
+ * (the render came just before it) renders once more. Nothing when it's null,
+ * or not a number (an expiry the server didn't send), which never passes.
  */
 export function useRerenderAt(at: number | null): void {
   const [tick, rerender] = useReducer((n: number) => n + 1, 0);
   const renderedPast = useRef<number | null>(null);
   useEffect(() => {
-    if (at === null) return;
+    // A timer for NaN fired at once and rendered again without end.
+    if (at === null || Number.isNaN(at)) return;
     const wait = at - Date.now();
     if (wait < 0) {
       if (renderedPast.current !== at) {

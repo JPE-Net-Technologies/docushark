@@ -13,7 +13,8 @@
 import { Download, Globe, Users } from 'lucide-react';
 import { registerCommandSource, type Command } from '../engine/CommandRegistry';
 import { getActiveDocumentRecord, isActiveDocReadOnly } from '../store/documentRegistry';
-import { isCloudSignedIn } from '../store/relayDocumentStore';
+import { relaySessionUsable } from '../store/connectionStore';
+import { hasRelayDocumentProvider } from '../store/relayDocumentStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { usePersistenceStore } from '../store/persistenceStore';
 import { flushPendingPageDeletes } from '../store/pendingPageDeleteStore';
@@ -30,18 +31,21 @@ function managesWorkspace(role: string | undefined): boolean {
 export type ShareBlock = 'noDocument' | 'local' | 'offline' | 'external' | 'signedOut' | 'notOwner';
 
 /**
- * Whether the open document can be shared with people, or why not. The same
- * rule Documents applies to Manage access: a workspace document, a usable
- * session, and its owner or a workspace owner.
+ * Whether the open document can be shared with people, or why not: a
+ * workspace document, a session that can reach the workspace, and its owner or
+ * a workspace owner.
  */
 export function shareBlock(): ShareBlock | null {
   const record = getActiveDocumentRecord();
   if (!record) return 'noDocument';
   if (record.type === 'local') return 'local';
   if (record.type === 'external') return 'external';
-  // The session check Documents makes (`isCloudSignedIn`): a usable token, and
-  // a provider to reach the workspace with. A token alone failed at Save.
-  if (!isCloudSignedIn()) return 'signedOut';
+  // A usable token and the provider that reaches the workspace, as creating
+  // and deleting workspace documents check: a token alone failed at Save. Not
+  // the `authenticated` flag, which every dropped connection clears while the
+  // provider stays up: the menu then asked a signed-in owner to sign in. The
+  // provider goes when the session ends, its token kept until it expires.
+  if (!relaySessionUsable() || !hasRelayDocumentProvider()) return 'signedOut';
   if (record.type === 'cached') return 'offline';
   if (record.permission !== 'owner' && !managesWorkspace(useUserStore.getState().currentUser?.role)) return 'notOwner';
   return null;
