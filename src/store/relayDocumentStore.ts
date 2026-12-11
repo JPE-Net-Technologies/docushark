@@ -45,7 +45,6 @@ import { usePendingSyncPages } from './pendingSyncPages';
 import { serializeDocForRest } from './serializeDocForRest';
 import { useNotificationStore } from './notificationStore';
 import { useTrashStore } from './trashStore';
-import { useCollectionStore } from './collectionStore';
 import { getTrashItem, type TrashOrigin } from '../storage/TrashStorage';
 import type { BlobSyncProgress, BlobSyncResult } from '../collaboration/BlobSyncService';
 import { RelayError } from '../api/relayClient';
@@ -58,7 +57,7 @@ import type {
 } from '../api/relayClient';
 import { useUploadStatusStore } from './uploadStatusStore';
 import { forgetKeptFiles } from './keptFiles';
-import { forgetRefusedSaves, holdsRefusedSave } from './refusedSaves';
+import { forgetRefusedSaves, hasRefusedSaveMark, holdsRefusedSave } from './refusedSaves';
 
 /**
  * The editor's mirror of the relay's document authorization (JP-458).
@@ -248,16 +247,42 @@ function strandWriter(docId: string): (key: string, value: string) => boolean {
 /**
  * The stored copy, when it holds a save the workspace refused for good
  * (`refusedSaves.ts`): it is the one to keep in Trash, whatever a copy from
- * elsewhere's time, since no other copy has that work.
+ * elsewhere's time, since no other copy has that work. Only a mark that can be
+ * read says so: unreadable marks say nothing of this document, so the newer
+ * copy goes to Trash, and `dropStoredCopy` keeps the stored one all the same.
  */
 function refusedCopyOf(docId: string, stored: DiagramDocument | null): DiagramDocument | null {
-  return stored?.isRelayDocument && holdsRefusedSave(docId) ? stored : null;
+  return stored?.isRelayDocument && hasRefusedSaveMark(docId) ? stored : null;
 }
 
 /** The copy Trash took for a document, and whether it is the stored one. */
 export interface KeptCopy {
   copy: DiagramDocument;
   isStored: boolean;
+}
+
+/** How `deleteFromHost` treats this device once the workspace deleted the document. */
+export interface DeleteFromHostOptions {
+  /** What Trash took for it: the stored copy stays when it holds more (`dropStoredCopy`). */
+  kept?: KeptCopy;
+  /**
+   * Leave the document if it's open, before its stored copy goes. Move to
+   * Trash and Delete permanently pass it. Move to Personal doesn't: the open
+   * document is the personal copy.
+   */
+  leaveOpenDocument?: boolean;
+}
+
+/**
+ * Leave a deleted document when it's open, without saving it on the way out:
+ * with its stored copy going, a save would write it back as a personal
+ * document. The relay's notice of the delete, which would leave it otherwise,
+ * never comes to a session without a socket (DSK-292).
+ */
+function leaveDeletedDocument(docId: string): void {
+  if (usePersistenceStore.getState().currentDocumentId !== docId) return;
+  useCollaborationStore.getState().leaveDocument();
+  usePersistenceStore.getState().newDocument(undefined, { discardOpen: true });
 }
 
 /** Move to Trash refused: Trash had no room for the copy, so nothing was deleted. */
@@ -641,7 +666,7 @@ interface RelayDocumentActions {
    * Delete a relay document from host. `kept` is the copy Trash took for it,
    * which decides whether the stored copy may go (DSK-315).
    */
-  deleteFromHost: (docId: string, kept?: KeptCopy) => Promise<void>;
+  deleteFromHost: (docId: string, options?: DeleteFromHostOptions) => Promise<void>;
 
   /**
    * "Delete" a relay document (non-permanent): hard-delete it on the relay
@@ -1192,7 +1217,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       }
     },
 
-    deleteFromHost: async (docId, kept) => {
+    deleteFromHost: async (docId, options) => {
       if (!docProvider) {
         throw new Error('Not connected to host');
       }
@@ -1221,6 +1246,10 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // failure here (an IndexedDB request refused) isn't a failed delete, and
       // reporting it as one also kept the Trash copy from being stashed.
       try {
+        // First, while its stored copy is still there: a save after this
+        // would write the document back as a personal one.
+        if (options?.leaveOpenDocument) leaveDeletedDocument(docId);
+
         // Remove from local state
         set((state) => {
           const relayDocuments = { ...state.relayDocuments };
@@ -1238,7 +1267,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // Its stored copy, and what was kept for it, go too: nothing lists a
         // deleted document, so nothing else would ever remove them (DSK-315).
         // Unless it holds more than the copy Trash took (`kept`).
-        dropStoredCopy(docId, kept);
+        dropStoredCopy(docId, options?.kept);
         forgetKeptFiles([docId]);
 
         // Delete succeeded on the relay — drop any pending-sync markers for
@@ -1260,7 +1289,10 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
 
       // The copy Trash keeps: a refused save is in the stored copy alone
       // (DSK-315); otherwise the newer of memory and the stored copy; otherwise
-      // the relay's, read before the delete.
+      // the relay's, read before the delete. An open document is saved first:
+      // until then its latest work is in the editor alone, as when a document
+      // is deleted elsewhere (DSK-320).
+      if (usePersistenceStore.getState().currentDocumentId === docId) flushAutoSaveNow();
       const loaded = get().documentCache[docId] ?? registry.getDocumentContent(docId);
       const stored = loadDocumentFromStorage(docId);
       let copy =
@@ -1282,36 +1314,32 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // Trash takes the copy before the relay deletes the document: with no
       // room in Trash nothing is deleted, as for a personal document, and the
       // caller says so. Deleting first lost the only copy when Trash then
-      // refused it (DSK-315).
+      // refused it (DSK-315). The move stays pending until the delete: no older
+      // item leaves Trash to make room, and the document keeps its collection.
       const hadTrashEntry = getTrashItem(docId) !== undefined;
-      const collection = useCollectionStore.getState().assignments[docId] ?? null;
-      if (copy && !useTrashStore.getState().trashStranded(copy, origin, strandWriter(docId))) {
+      if (copy && !useTrashStore.getState().trashStranded(copy, origin, strandWriter(docId), { pending: true })) {
         throw new NoRoomInTrashError(copy.name);
       }
 
       // Hard-delete on the relay (clears our relay maps + offline cache + the
-      // Deleted broadcast). The self-broadcast back here is skipped by the
-      // self-initiated guard in strandOrDemoteDeletedDoc.
+      // Deleted broadcast), leaving the document if it's open. The
+      // self-broadcast back here is skipped by the self-initiated guard in
+      // strandOrDemoteDeletedDoc.
       try {
-        await get().deleteFromHost(docId, copy ? { copy, isStored: copy === stored } : undefined);
+        await get().deleteFromHost(docId, {
+          ...(copy ? { kept: { copy, isStored: copy === stored } } : {}),
+          leaveOpenDocument: true,
+        });
       } catch (error) {
         // Not deleted: the document stays, so its copy leaves Trash again,
-        // unless it replaced an older copy there, and it keeps its collection.
-        if (copy) {
-          if (!hadTrashEntry) void useTrashStore.getState().purge(docId);
-          if (collection) useCollectionStore.getState().assignDocument(docId, collection);
-        }
+        // unless it replaced an older copy there.
+        if (copy && !hadTrashEntry) void useTrashStore.getState().purge(docId);
         throw error;
       }
 
-      // Leave the deleted document when it's open, without saving it on the
-      // way out: with its stored copy gone, a save would write it back as a
-      // personal document. The relay's notice of the delete, which would leave
-      // it otherwise, never comes to a session without a socket (DSK-292).
-      if (usePersistenceStore.getState().currentDocumentId === docId) {
-        useCollaborationStore.getState().leaveDocument();
-        usePersistenceStore.getState().newDocument(undefined, { discardOpen: true });
-      }
+      // Deleted: Trash keeps to its limit again, and the document leaves its
+      // collection.
+      if (copy) void useTrashStore.getState().settle(docId);
     },
 
     updateDocumentShares: async (docId, shares) => {

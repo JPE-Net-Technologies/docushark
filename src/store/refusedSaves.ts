@@ -43,6 +43,15 @@ export function holdsRefusedSave(docId: string): boolean {
   return refused === null || refused[docId] !== undefined;
 }
 
+/**
+ * Whether a refused save of the document is written down. Unlike
+ * `holdsRefusedSave`, unreadable marks don't count: they say nothing of this
+ * document, so they mustn't put its stored copy before a newer one.
+ */
+export function hasRefusedSaveMark(docId: string): boolean {
+  return readRefusedSaves()?.[docId] !== undefined;
+}
+
 /** The refused saves with one more, or null when there's nothing to write: the document's newer one is already there, or the marks are unreadable. */
 export function withRefusedSave(docId: string, modifiedAt: number): Record<string, number> | null {
   const refused = readRefusedSaves();

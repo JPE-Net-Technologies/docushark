@@ -96,6 +96,12 @@ export interface MoveToTrashOptions {
    * a plain write, which a full storage refuses.
    */
   write?: (key: string, value: string) => boolean;
+  /**
+   * Leave items over the limit for `enforceTrashLimit`. Move to Trash takes the
+   * copy before the workspace deletes the document, and a delete it then
+   * refuses mustn't have cost Trash its oldest item (DSK-315).
+   */
+  keepOverflow?: boolean;
 }
 
 function plainWrite(key: string, value: string): boolean {
@@ -206,7 +212,7 @@ export function moveToTrash(
     items.unshift(trashItem);
 
     // Enforce max items (remove oldest beyond limit)
-    const removed = items.length > MAX_TRASH_ITEMS ? items.splice(MAX_TRASH_ITEMS) : [];
+    const removed = !options.keepOverflow && items.length > MAX_TRASH_ITEMS ? items.splice(MAX_TRASH_ITEMS) : [];
 
     // Listed, or it isn't in Trash: a body nothing lists is never shown, nor
     // ever cleared.
@@ -259,6 +265,24 @@ export function recoverFromTrash(id: string): RecoveryResult {
     console.error('[Trash] Failed to recover document:', error);
     return { success: false, error: 'Failed to recover document' };
   }
+}
+
+/**
+ * Delete the oldest items over the limit, once the list no longer names them.
+ * Returns how many went: none when the shorter list can't be written.
+ */
+export function enforceTrashLimit(): number {
+  const items = getTrashItems();
+  if (items.length <= MAX_TRASH_ITEMS) return 0;
+  const removed = items.splice(MAX_TRASH_ITEMS);
+  try {
+    localStorage.setItem(TRASH_KEY, JSON.stringify(items));
+  } catch (error) {
+    console.error('[Trash] Failed to trim the trash list:', error);
+    return 0;
+  }
+  for (const item of removed) permanentlyDeleteTrashItem(item.id);
+  return removed.length;
 }
 
 /**

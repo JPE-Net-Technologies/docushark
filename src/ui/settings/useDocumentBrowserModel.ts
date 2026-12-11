@@ -719,7 +719,9 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         });
         if (!ok) return;
         try {
-          await deleteFromHost(docId);
+          // Its stored copy goes with it: the open document is left first,
+          // or its next save would bring it back as a personal one.
+          await deleteFromHost(docId, { leaveOpenDocument: true });
         } catch (error) {
           console.error('Failed to permanently delete relay document:', error);
           const refusal = refusalOf(error);

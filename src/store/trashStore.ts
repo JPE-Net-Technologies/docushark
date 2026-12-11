@@ -36,6 +36,7 @@ import {
   getTrashItem,
   getTrashedBlobReferences,
   moveToTrash,
+  enforceTrashLimit,
   recoverFromTrash,
   permanentlyDeleteFromTrash,
   emptyTrash,
@@ -124,7 +125,15 @@ interface TrashActions {
     doc: DiagramDocument,
     origin: TrashOrigin,
     write?: (key: string, value: string) => boolean,
+    options?: { pending?: boolean },
   ) => boolean;
+
+  /**
+   * Finish a `pending` move once the document was deleted: Trash keeps to its
+   * limit again, and the document leaves its collection. Until then a refused
+   * delete costs nothing: no older item went, and the collection stayed.
+   */
+  settle: (id: string) => Promise<void>;
 
   /**
    * Restore a trashed document. Both kinds come back as a *local* document — a
@@ -165,18 +174,28 @@ export const useTrashStore = create<TrashState & TrashActions>((set, get) => ({
     return true;
   },
 
-  trashStranded: (doc, origin, write) => {
+  trashStranded: (doc, origin, write, options) => {
+    const pending = options?.pending === true;
     const kept = moveToTrash(doc, getDocumentMetadata(doc), undefined, {
       kind: 'stranded',
       origin,
       blobReferences: collectBlobReferences(doc),
       ...(write ? { write } : {}),
+      ...(pending ? { keepOverflow: true } : {}),
     });
     if (!kept) return false;
     get().refresh();
     // See trashLocal: drop collection enrollment for the stranded doc (JP-418).
-    useCollectionStore.getState().assignDocument(doc.id, null);
+    // A pending move keeps it until `settle`.
+    if (!pending) useCollectionStore.getState().assignDocument(doc.id, null);
     return true;
+  },
+
+  settle: async (id) => {
+    const evicted = enforceTrashLimit();
+    get().refresh();
+    useCollectionStore.getState().assignDocument(id, null);
+    if (evicted > 0) await reclaimOrphanedBlobs();
   },
 
   restore: async (id) => {

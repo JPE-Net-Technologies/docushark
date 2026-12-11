@@ -356,6 +356,17 @@ describe('a delete the relay refuses says why, and keeps the local writing cache
     expect(messages('error')).toEqual(['“Plan” wasn’t deleted. Check your connection and try again.']);
   });
 
+  it('a permanent delete leaves the document first if it is open: its stored copy goes with it', async () => {
+    signIn();
+    seedRemote('r1', 'Plan');
+    const { result } = renderHook(() => useDocumentBrowserModel());
+
+    await answering(true, () => result.current.handlePermanentDelete('r1'));
+    await settle();
+
+    expect(hardDelete).toHaveBeenCalledWith('r1', { leaveOpenDocument: true });
+  });
+
   it('a delete that succeeds still reports success and purges the cache', async () => {
     signIn();
     seedRemote('r1', 'Plan');
