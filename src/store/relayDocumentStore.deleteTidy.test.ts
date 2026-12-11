@@ -12,6 +12,7 @@ const cacheMock = vi.hoisted(() => ({
   getCachedIdsForHost: vi.fn(() => [] as string[]),
   getMeta: vi.fn(() => null),
   remove: vi.fn(async () => {}),
+  list: vi.fn(() => [] as unknown[]),
 }));
 vi.mock('../storage/RelayDocumentCache', () => ({ RelayDocumentCache: cacheMock }));
 vi.mock('../api/webClient', async (importOriginal) => {
@@ -29,6 +30,7 @@ import { registerAutoSaveFlush } from './autoSaveGuard';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { RelayError } from '../api/relayClient';
 import { webClient } from '../api/webClient';
+import { usePageStore } from './pageStore';
 
 const provider = (deleteDocument: () => Promise<void>) => ({ deleteDocument }) as unknown as DocumentProvider;
 
@@ -432,6 +434,25 @@ describe('trashRelayDocument (DSK-315)', () => {
     localStorage.setItem('docushark-refused-saves', JSON.stringify({ 'doc-a': 1 }));
     registerAutoSaveFlush(() => {});
     const persistence = usePersistenceStore.getState();
+    const pages = usePageStore.getState().getSnapshot();
+    const file = 'c'.repeat(64);
+    // On a page that isn't the active one: the snapshot takes the active
+    // page's shapes from the canvas.
+    usePageStore.setState({
+      pages: {
+        'page-1': {
+          id: 'page-1',
+          name: 'Page 1',
+          shapes: { f1: { id: 'f1', type: 'file', x: 0, y: 0, width: 40, height: 40, blobRef: file } },
+          shapeOrder: ['f1'],
+          createdAt: 0,
+          modifiedAt: 0,
+        },
+        'page-2': { id: 'page-2', name: 'Page 2', shapes: {}, shapeOrder: [], createdAt: 0, modifiedAt: 0 },
+      },
+      pageOrder: ['page-1', 'page-2'],
+      activePageId: 'page-2',
+    } as never);
     usePersistenceStore.setState({
       currentDocumentId: 'doc-a',
       currentDocumentName: 'Editor work',
@@ -445,7 +466,7 @@ describe('trashRelayDocument (DSK-315)', () => {
       const trashed = JSON.parse(localStorage.getItem('docushark-trash-doc-doc-a')!);
       expect(trashed.name).toBe('Editor work');
       // As a save would, it carries the files it references.
-      expect(trashed.blobReferences).toEqual([]);
+      expect(trashed.blobReferences).toEqual([file]);
       expect(localStorage.getItem('docushark-doc-doc-a')).toBeNull();
       expect(JSON.parse(localStorage.getItem('docushark-refused-saves') ?? '{}')['doc-a']).toBeUndefined();
       expect('doc-a' in usePersistenceStore.getState().documents).toBe(false);
@@ -457,6 +478,7 @@ describe('trashRelayDocument (DSK-315)', () => {
         documents: persistence.documents,
         newDocument: persistence.newDocument,
       } as never);
+      usePageStore.setState(pages as never);
     }
   });
 
@@ -528,6 +550,67 @@ describe('trashRelayDocument (DSK-315)', () => {
         currentDocumentId: persistence.currentDocumentId,
         currentDocumentName: persistence.currentDocumentName,
         isDirty: persistence.isDirty,
+        newDocument: persistence.newDocument,
+      } as never);
+    }
+  });
+
+  it('puts the editor’s own copy in Trash for an open document deleted elsewhere, even with saves queued and an offline copy', async () => {
+    useRelayDocumentStore.setState({ documentCache: { 'doc-a': docA({ name: 'In memory', modifiedAt: 1 }) as never } });
+    localStorage.setItem('docushark-doc-doc-a', JSON.stringify(docA({ name: 'Stored', modifiedAt: 2 })));
+    cacheMock.get.mockResolvedValueOnce(docA({ name: 'Offline copy', modifiedAt: 3 }));
+    getSyncStateManager().queueSave(docA({ name: 'Queued', modifiedAt: 3 }) as never, 'relay');
+    registerAutoSaveFlush(() => {});
+    const persistence = usePersistenceStore.getState();
+    const newDocument = vi.fn(() => usePersistenceStore.setState({ currentDocumentId: null }));
+    usePersistenceStore.setState({
+      currentDocumentId: 'doc-a',
+      currentDocumentName: 'Editor work',
+      isDirty: true,
+      relayDocContentPending: false,
+      newDocument,
+    } as never);
+    try {
+      useRelayDocumentStore.getState().strandOrDemoteDeletedDoc('doc-a');
+      await vi.waitFor(() => expect(localStorage.getItem('docushark-trash-doc-doc-a')).not.toBeNull());
+      expect(JSON.parse(localStorage.getItem('docushark-trash-doc-doc-a')!).name).toBe('Editor work');
+      expect(localStorage.getItem('docushark-doc-doc-a')).toBeNull();
+      expect(getSyncStateManager().hasPendingChanges('doc-a')).toBe(false);
+      expect(newDocument).toHaveBeenCalledWith(undefined, { discardOpen: true });
+    } finally {
+      getSyncStateManager().discardPending('doc-a');
+      usePersistenceStore.setState({
+        currentDocumentId: persistence.currentDocumentId,
+        currentDocumentName: persistence.currentDocumentName,
+        isDirty: persistence.isDirty,
+        newDocument: persistence.newDocument,
+      } as never);
+    }
+  });
+
+  it('takes the offline copy for an open document whose content is still loading, with saves queued: its stored copy isn’t the editor’s', async () => {
+    useRelayDocumentStore.setState({ documentCache: { 'doc-a': docA({ name: 'In memory', modifiedAt: 1 }) as never } });
+    localStorage.setItem('docushark-doc-doc-a', JSON.stringify(docA({ name: 'Stored', modifiedAt: 2 })));
+    cacheMock.get.mockResolvedValueOnce(docA({ name: 'Offline copy', modifiedAt: 3 }));
+    getSyncStateManager().queueSave(docA({ name: 'Queued', modifiedAt: 3 }) as never, 'relay');
+    registerAutoSaveFlush(() => {});
+    const persistence = usePersistenceStore.getState();
+    usePersistenceStore.setState({
+      currentDocumentId: 'doc-a',
+      isDirty: false,
+      relayDocContentPending: true,
+      newDocument: vi.fn(() => usePersistenceStore.setState({ currentDocumentId: null })),
+    } as never);
+    try {
+      useRelayDocumentStore.getState().strandOrDemoteDeletedDoc('doc-a');
+      await vi.waitFor(() => expect(localStorage.getItem('docushark-trash-doc-doc-a')).not.toBeNull());
+      expect(JSON.parse(localStorage.getItem('docushark-trash-doc-doc-a')!).name).toBe('Offline copy');
+    } finally {
+      getSyncStateManager().discardPending('doc-a');
+      usePersistenceStore.setState({
+        currentDocumentId: persistence.currentDocumentId,
+        isDirty: persistence.isDirty,
+        relayDocContentPending: persistence.relayDocContentPending,
         newDocument: persistence.newDocument,
       } as never);
     }

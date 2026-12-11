@@ -316,16 +316,25 @@ function deletedAlready(error: unknown): boolean {
 }
 
 /**
- * Documents this device deleted in the workspace (DSK-315). A save already on
- * its way when the delete landed is answered 410 afterwards: it isn't queued,
- * and a replay of one isn't kept, since it would only bring the document back
- * into Trash. In memory: such an answer comes within the session.
+ * When this device settled each document's deletion (DSK-315): deleted it in
+ * the workspace, or put it in Trash with its latest work once the workspace
+ * refused it. A save sent before then and answered 410 carries nothing Trash
+ * lacks: it isn't queued, and a replay of one is dropped. Queued, it brought
+ * the document back into Trash, even after Empty Trash or Delete permanently.
+ * A save sent later is handled as any other: the id may have come back (a
+ * restore of the original) and gone again. In memory: such an answer comes
+ * within the session.
  */
-const deletedOnThisDevice = new Set<string>();
+const settledDeletions = new Map<string, number>();
 
-/** Whether this device deleted the document in the workspace (DSK-315). */
-export function wasDeletedHere(docId: string): boolean {
-  return deletedOnThisDevice.has(docId);
+function settleDeletion(docId: string): void {
+  settledDeletions.set(docId, Date.now());
+}
+
+/** Whether this device settled the document's deletion after a save sent at `sentAt` (DSK-315). */
+export function deletionSettledAfter(docId: string, sentAt: number): boolean {
+  const at = settledDeletions.get(docId);
+  return at !== undefined && sentAt <= at;
 }
 
 /**
@@ -504,7 +513,7 @@ export async function strandRefusedWork(
  * strands it itself. Any other error (offline, signed out, the relay busy or
  * full) is left to the queue's retries.
  */
-export async function handleReplayFailure(docId: string, error: unknown): Promise<void> {
+export async function handleReplayFailure(docId: string, error: unknown, sentAt: number): Promise<void> {
   if (!(error instanceof RelayError)) return;
   const reason: RefusalReason | null = error.isForbidden
     ? 'access-revoked'
@@ -512,8 +521,9 @@ export async function handleReplayFailure(docId: string, error: unknown): Promis
       ? 'deleted'
       : null;
   if (!reason) return;
-  // This device deleted it, and Trash took its latest work first (DSK-315).
-  if (reason === 'deleted' && wasDeletedHere(docId)) {
+  // Sent before this device settled its deletion: Trash took its latest work
+  // first (DSK-315).
+  if (reason === 'deleted' && deletionSettledAfter(docId, sentAt)) {
     getSyncStateManager().discardPending(docId);
     return;
   }
@@ -1308,7 +1318,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         set({ error });
         throw e;
       }
-      deletedOnThisDevice.add(docId);
+      settleDeletion(docId);
 
       // The relay deleted it. What follows tidies this device, best-effort: a
       // failure here (an IndexedDB request refused) isn't a failed delete, and
@@ -1584,7 +1594,9 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       if (isOpen && !selfInitiated) flushAutoSaveNow();
       // When that save didn't reach storage, the editor's own copy is the one
       // (DSK-315): no stored copy has its work.
-      const unsaved = isOpen && !selfInitiated && usePersistenceStore.getState().isDirty ? editorCopy(docId) : null;
+      const afterFlush = usePersistenceStore.getState();
+      const unsaved = isOpen && !selfInitiated && afterFlush.isDirty ? editorCopy(docId) : null;
+      const saved = isOpen && !selfInitiated && !afterFlush.isDirty && !afterFlush.relayDocContentPending;
       const loaded = get().documentCache[docId] ?? registry.getDocumentContent(docId);
       const stored = loadDocumentFromStorage(docId);
       // A refused save is in the stored copy alone, whatever a copy from
@@ -1594,6 +1606,10 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         unsaved ??
         refused ??
         (stored?.isRelayDocument && stored.modifiedAt > (loaded?.modifiedAt ?? 0) ? stored : loaded);
+      // An open document's own copy holds all this device saved of it, so its
+      // queued saves and offline copy, which it saved, add nothing (DSK-315):
+      // the editor's, or the stored copy its save just wrote.
+      const ownCopy = unsaved ?? (saved && copy === stored ? stored : null);
       // Saves still queued for it can only be refused from now on, and every
       // reconnect would replay them (DSK-282). They go once their work is kept.
       const sync = getSyncStateManager();
@@ -1632,6 +1648,8 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         }
         // Trash holds the copy now, so the stored one goes, unless it holds more.
         dropStoredCopy(docId, { copy: doc, holdsStored: doc === stored || doc === unsaved });
+        // A save sent before now (the flush above) carries nothing more.
+        settleDeletion(docId);
         leave();
         sync.discardPending(docId);
         registry.removeDocument(docId);
@@ -1677,8 +1695,9 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       };
 
       // With saves queued, the offline cache holds edits the in-memory copy may
-      // predate, so it's read first (`keepableCopy`).
-      if (copy && !queued) {
+      // predate, so it's read first (`keepableCopy`), unless the copy is the
+      // open document's own.
+      if (copy && (!queued || copy === ownCopy)) {
         strandToTrash(copy);
         return;
       }

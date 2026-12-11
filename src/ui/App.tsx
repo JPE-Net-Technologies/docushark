@@ -512,11 +512,12 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
     const syncManager = getSyncStateManager({ autoProcessOnReconnect: true });
     syncManager.setProvider({
       saveDocument: async (doc, expectedVersion) => {
+        const sentAt = Date.now();
         try {
           if (await keepQueuedWorkApart(doc)) return undefined;
           return await useRelayDocumentStore.getState().saveToHost(doc, expectedVersion);
         } catch (e) {
-          await handleReplayFailure(doc.id, e);
+          await handleReplayFailure(doc.id, e, sentAt);
           throw e;
         }
       },

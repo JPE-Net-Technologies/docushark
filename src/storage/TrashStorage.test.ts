@@ -494,6 +494,24 @@ describe('pending moves and the limit (DSK-315)', () => {
     }
   });
 
+  it('a clock set back a little leaves a move pending', () => {
+    for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
+    expect(trash('pending', { pending: true })).toBe(true);
+    const realNow = Date.now;
+    const earlier = realNow() - 1000;
+    Date.now = () => earlier;
+    try {
+      expect(trash('newest')).toBe(true);
+      // Still pending: it neither counts nor goes, so one old item makes room.
+      expect(getTrashItem('pending')).toBeDefined();
+      expect(getTrashItem('old-0')).toBeUndefined();
+      expect(getTrashItem('old-1')).toBeDefined();
+      expect(getTrashItems()).toHaveLength(51);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
   it('a clock set back can’t hold a move pending for longer than five minutes', () => {
     for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
     expect(trash('pending', { pending: true })).toBe(true);
@@ -510,10 +528,18 @@ describe('pending moves and the limit (DSK-315)', () => {
   });
 
   it('removing one item keeps an expired one listed, so the sweep removes it with its copy', () => {
-    expect(moveToTrash(createTestDocument('expiring', 'E'), createTestMetadata('expiring', 'E'), 1)).toBe(true);
-    expect(trash('other')).toBe(true);
+    // One clock for the writes: a millisecond passing between them would let
+    // the second write's trim take the expiring item first.
     const realNow = Date.now;
-    const later = realNow() + 10;
+    const start = realNow();
+    Date.now = () => start;
+    try {
+      expect(moveToTrash(createTestDocument('expiring', 'E'), createTestMetadata('expiring', 'E'), 1)).toBe(true);
+      expect(trash('other')).toBe(true);
+    } finally {
+      Date.now = realNow;
+    }
+    const later = start + 10;
     Date.now = () => later;
     try {
       expect(permanentlyDeleteFromTrash('other')).toBe(true);
@@ -525,10 +551,18 @@ describe('pending moves and the limit (DSK-315)', () => {
   });
 
   it('Empty Trash removes expired copies too, and counts only those Trash showed', () => {
-    expect(moveToTrash(createTestDocument('expiring', 'E'), createTestMetadata('expiring', 'E'), 1)).toBe(true);
-    expect(trash('shown')).toBe(true);
     const realNow = Date.now;
-    const later = realNow() + 10;
+    const start = realNow();
+    Date.now = () => start;
+    try {
+      expect(moveToTrash(createTestDocument('expiring', 'E'), createTestMetadata('expiring', 'E'), 1)).toBe(true);
+      expect(trash('shown')).toBe(true);
+    } finally {
+      Date.now = realNow;
+    }
+    // Still listed, though expired: Empty Trash is what removes it.
+    expect(JSON.parse(localStorageMock.getItem('docushark-trash')!).map((i: { id: string }) => i.id)).toContain('expiring');
+    const later = start + 10;
     Date.now = () => later;
     try {
       expect(emptyTrash()).toBe(1);

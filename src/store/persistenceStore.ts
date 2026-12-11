@@ -38,7 +38,7 @@ import {
   getDocProvider,
   getEffectivePermission,
   hasRelayDocumentProvider,
-  wasDeletedHere,
+  deletionSettledAfter,
 } from './relayDocumentStore';
 import { useCollectionStore } from './collectionStore';
 import { stampCollectionMembership } from './collectionMembership';
@@ -236,16 +236,17 @@ function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
     return;
   }
 
+  const sentAt = Date.now();
   relayStore.saveToHost(doc).then(
     // Taken: the copy holds nothing refused, unless a newer save was (DSK-315).
     () => forgetRefusedSave(doc.id, doc.modifiedAt),
     (err) => {
       const message = err instanceof Error ? err.message : String(err);
       const status = (err as { status?: unknown }).status;
-      // This device deleted it while the save was on its way, and Trash took
-      // its latest work first (DSK-315): queued, its replay would only bring
-      // the document back into Trash.
-      if (status === 410 && wasDeletedHere(doc.id)) return;
+      // This device settled its deletion after the save was sent, and Trash
+      // took its latest work first (DSK-315): queued, its replay would only
+      // bring the document back into Trash.
+      if (status === 410 && deletionSettledAfter(doc.id, sentAt)) return;
       const terminal =
         err instanceof VersionConflictError ||
         status === 507 ||
