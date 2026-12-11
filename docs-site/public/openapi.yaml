@@ -166,10 +166,14 @@ paths:
       security:
         - bearerAuth: []
       responses:
-        '204':
-          description: Deleted.
+        '200':
+          description: 'Deleted. The body is `{"success": true}`.'
         '404':
-          description: Not found.
+          description: Not found, or not visible to the caller.
+        '410':
+          description: |
+            The document was deleted already, and is no longer listed. Unlike
+            404, this is definite: a client may keep its copy in Trash.
 
   /api/docs/{id}/share:
     parameters:

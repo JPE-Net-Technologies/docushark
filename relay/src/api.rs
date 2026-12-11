@@ -2174,8 +2174,10 @@ async fn delete_doc_handler(
     // so a client deleting a document that was deleted meanwhile can tell that
     // from "not here" (a cold index also answers 404). It's asked before the
     // permission check, which finds no metadata for a deleted id, and confirms
-    // only that the id the caller already holds was deleted.
-    if state.doc_store().is_deleted(&ws, &doc_id) {
+    // only that the id the caller already holds was deleted. One still listed
+    // (a save racing its delete can leave one) is deleted again as any listed
+    // document is: answered 410, it could never leave the list.
+    if state.doc_store().is_deleted(&ws, &doc_id) && state.doc_store().get_metadata(&ws, &doc_id).is_none() {
         return (StatusCode::GONE, ApiError::body("document was deleted")).into_response();
     }
     if let Err(resp) = restore_published(&state, &ws).await {

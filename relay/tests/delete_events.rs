@@ -463,8 +463,7 @@ async fn deleting_a_deleted_document_answers_gone() {
         "an unknown id still answers 404"
     );
     // Unchanged: a live document a reader may not delete is still refused.
-    let refused = delete("carol", WorkspaceRole::Member, "doc-live").await;
-    assert!(refused.is_client_error() && refused != reqwest::StatusCode::GONE, "refused with {refused}");
+    assert_eq!(delete("carol", WorkspaceRole::Member, "doc-live").await, reqwest::StatusCode::FORBIDDEN);
     assert_eq!(delete("alice", WorkspaceRole::Owner, "doc-live").await, reqwest::StatusCode::OK);
 }
 
