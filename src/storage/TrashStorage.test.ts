@@ -11,6 +11,7 @@ import {
   getTrashCount,
   getTrashedBlobReferences,
   getStoredTrashDocument,
+  settleTrashMove,
   type TrashItem,
 } from './TrashStorage';
 import type { DiagramDocument, DocumentMetadata } from '../types/Document';
@@ -422,5 +423,91 @@ describe('TrashStorage', () => {
 
       expect(getTrashCount()).toBe(2);
     });
+  });
+});
+
+describe('pending moves and the limit (DSK-315)', () => {
+  beforeEach(() => {
+    localStorageMock.clear();
+  });
+
+  const trash = (id: string, options = {}) =>
+    moveToTrash(createTestDocument(id, id), createTestMetadata(id, id), undefined, options);
+
+  it('a pending move neither counts toward the limit nor goes to make room, until it settles', () => {
+    for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
+    expect(trash('pending', { pending: true })).toBe(true);
+    expect(getTrashItems()).toHaveLength(51);
+    // Another write meanwhile lets one item go, as it would alone.
+    expect(trash('other')).toBe(true);
+    expect(getTrashItem('old-0')).toBeUndefined();
+    expect(getTrashItem('old-1')).toBeDefined();
+    expect(getTrashItems()).toHaveLength(51);
+    // Settled: it counts, and the oldest goes with its body.
+    expect(settleTrashMove('pending')).toBe(1);
+    expect(getTrashItems()).toHaveLength(50);
+    expect(getTrashItem('old-1')).toBeUndefined();
+    expect(localStorageMock.getItem('docushark-trash-doc-old-1')).toBeNull();
+    expect(getTrashItem('pending')).toBeDefined();
+  });
+
+  it('a plain write over a pending move ends it: the item counts again', () => {
+    for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
+    expect(trash('doc', { pending: true })).toBe(true);
+    expect(getTrashItems()).toHaveLength(51);
+    // A strand replaces it, as when the document is deleted elsewhere
+    // meanwhile: it counts at once, and for every later write.
+    expect(trash('doc')).toBe(true);
+    expect(getTrashItems()).toHaveLength(50);
+    expect(getTrashItem('old-0')).toBeUndefined();
+    expect(trash('newest')).toBe(true);
+    expect(getTrashItems()).toHaveLength(50);
+    expect(getTrashItem('old-1')).toBeUndefined();
+  });
+
+  it('removing one item keeps an expired one listed, so the sweep removes it with its copy', () => {
+    expect(moveToTrash(createTestDocument('expiring', 'E'), createTestMetadata('expiring', 'E'), 1)).toBe(true);
+    expect(trash('other')).toBe(true);
+    const realNow = Date.now;
+    const later = realNow() + 10;
+    Date.now = () => later;
+    try {
+      expect(permanentlyDeleteFromTrash('other')).toBe(true);
+      expect(cleanupExpiredTrash()).toBe(1);
+      expect(localStorageMock.getItem('docushark-trash-doc-expiring')).toBeNull();
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it('Empty Trash removes expired copies too, and counts only those Trash showed', () => {
+    expect(moveToTrash(createTestDocument('expiring', 'E'), createTestMetadata('expiring', 'E'), 1)).toBe(true);
+    expect(trash('shown')).toBe(true);
+    const realNow = Date.now;
+    const later = realNow() + 10;
+    Date.now = () => later;
+    try {
+      expect(emptyTrash()).toBe(1);
+      expect(localStorageMock.getItem('docushark-trash-doc-expiring')).toBeNull();
+      expect(localStorageMock.getItem('docushark-trash-doc-shown')).toBeNull();
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it('drops an expired item with its body, rather than leaving the body unlisted', () => {
+    const now = Date.now();
+    expect(moveToTrash(createTestDocument('expiring', 'E'), createTestMetadata('expiring', 'E'), 1)).toBe(true);
+    const later = now + 10;
+    const realNow = Date.now;
+    Date.now = () => later;
+    try {
+      expect(trash('pending', { pending: true })).toBe(true);
+      expect(localStorageMock.getItem('docushark-trash-doc-expiring')).toBeNull();
+      expect(getTrashItem('expiring')).toBeUndefined();
+      expect(settleTrashMove('pending')).toBe(0);
+    } finally {
+      Date.now = realNow;
+    }
   });
 });

@@ -722,7 +722,7 @@ function isPristineUntitled(currentDocumentId: string | null, doc: DiagramDocume
  * Throws `DocumentIntegrityError` if any page's shapes/shapeOrder are
  * inconsistent — saving such a state would persist corruption.
  */
-function createDocumentFromPageStore(
+export function createDocumentFromPageStore(
   id: string,
   name: string,
   existingDoc?: DiagramDocument

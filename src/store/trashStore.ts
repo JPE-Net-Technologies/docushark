@@ -36,7 +36,7 @@ import {
   getTrashItem,
   getTrashedBlobReferences,
   moveToTrash,
-  enforceTrashLimit,
+  settleTrashMove,
   recoverFromTrash,
   permanentlyDeleteFromTrash,
   emptyTrash,
@@ -136,6 +136,13 @@ interface TrashActions {
   settle: (id: string) => Promise<void>;
 
   /**
+   * End a `pending` move whose copy stays in Trash though the document wasn't
+   * deleted (it replaced an older copy there): it counts toward the limit
+   * again. The document keeps its collection.
+   */
+  release: (id: string) => Promise<void>;
+
+  /**
    * Restore a trashed document. Both kinds come back as a *local* document — a
    * stranded relay doc can't return to a relay that deleted it. Returns false
    * if the bytes couldn't be read.
@@ -181,7 +188,7 @@ export const useTrashStore = create<TrashState & TrashActions>((set, get) => ({
       origin,
       blobReferences: collectBlobReferences(doc),
       ...(write ? { write } : {}),
-      ...(pending ? { keepOverflow: true } : {}),
+      ...(pending ? { pending: true } : {}),
     });
     if (!kept) return false;
     get().refresh();
@@ -192,10 +199,16 @@ export const useTrashStore = create<TrashState & TrashActions>((set, get) => ({
   },
 
   settle: async (id) => {
-    const evicted = enforceTrashLimit();
+    const dropped = settleTrashMove(id);
     get().refresh();
     useCollectionStore.getState().assignDocument(id, null);
-    if (evicted > 0) await reclaimOrphanedBlobs();
+    if (dropped > 0) await reclaimOrphanedBlobs();
+  },
+
+  release: async (id) => {
+    const dropped = settleTrashMove(id);
+    get().refresh();
+    if (dropped > 0) await reclaimOrphanedBlobs();
   },
 
   restore: async (id) => {

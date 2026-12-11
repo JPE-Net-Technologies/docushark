@@ -24,6 +24,15 @@ const DEFAULT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 /** Maximum number of items in trash */
 const MAX_TRASH_ITEMS = 50;
 
+/**
+ * Documents in Trash by a Move to Trash the workspace hasn't answered yet
+ * (DSK-315). They neither count toward the limit nor go to make room, so a
+ * delete the workspace refuses costs Trash nothing, whatever else is written
+ * to Trash meanwhile. Settled or purged once the answer comes; a reload
+ * forgets them, and they count again.
+ */
+const pendingTrashMoves = new Set<string>();
+
 // ============ Types ============
 
 /**
@@ -97,11 +106,12 @@ export interface MoveToTrashOptions {
    */
   write?: (key: string, value: string) => boolean;
   /**
-   * Leave items over the limit for `enforceTrashLimit`. Move to Trash takes the
-   * copy before the workspace deletes the document, and a delete it then
-   * refuses mustn't have cost Trash its oldest item (DSK-315).
+   * A Move to Trash the workspace hasn't answered (`pendingTrashMoves`):
+   * Move to Trash takes the copy before the workspace deletes the document,
+   * and a delete it then refuses mustn't have cost Trash an item (DSK-315).
+   * `settleTrashMove` or a purge ends it.
    */
-  keepOverflow?: boolean;
+  pending?: boolean;
 }
 
 function plainWrite(key: string, value: string): boolean {
@@ -208,18 +218,23 @@ export function moveToTrash(
     // twice: its body was just overwritten under the same key, and a document
     // can be stranded twice (deleted elsewhere, then its left-behind saves kept,
     // DSK-282).
-    const items = getTrashItems().filter((item) => item.id !== doc.id);
+    const items = getRawTrashItems().filter((item) => item.id !== doc.id);
     items.unshift(trashItem);
 
-    // Enforce max items (remove oldest beyond limit)
-    const removed = !options.keepOverflow && items.length > MAX_TRASH_ITEMS ? items.splice(MAX_TRASH_ITEMS) : [];
+    // This move replaces whatever move of the document was pending.
+    const pending = new Set(pendingTrashMoves);
+    if (options.pending) pending.add(doc.id);
+    else pending.delete(doc.id);
+    const { kept, dropped } = trimmed(items, pending);
 
     // Listed, or it isn't in Trash: a body nothing lists is never shown, nor
     // ever cleared.
-    if (!write(TRASH_KEY, JSON.stringify(items))) throw new Error('No room to list the document in Trash');
+    if (!write(TRASH_KEY, JSON.stringify(kept))) throw new Error('No room to list the document in Trash');
+    if (options.pending) pendingTrashMoves.add(doc.id);
+    else pendingTrashMoves.delete(doc.id);
 
-    // Permanently delete overflow items, once the list no longer names them.
-    for (const item of removed) {
+    // Permanently delete what the list dropped, once it no longer names them.
+    for (const item of dropped) {
       permanentlyDeleteTrashItem(item.id);
     }
     return true;
@@ -268,21 +283,43 @@ export function recoverFromTrash(id: string): RecoveryResult {
 }
 
 /**
- * Delete the oldest items over the limit, once the list no longer names them.
- * Returns how many went: none when the shorter list can't be written.
+ * The list to keep, newest first, and what it drops: expired items, and the
+ * oldest past the limit. Pending moves neither count nor go.
  */
-export function enforceTrashLimit(): number {
-  const items = getTrashItems();
-  if (items.length <= MAX_TRASH_ITEMS) return 0;
-  const removed = items.splice(MAX_TRASH_ITEMS);
+function trimmed(items: TrashItem[], pending: ReadonlySet<string>): { kept: TrashItem[]; dropped: TrashItem[] } {
+  const now = Date.now();
+  const kept: TrashItem[] = [];
+  const dropped: TrashItem[] = [];
+  let counted = 0;
+  for (const item of items) {
+    if (pending.has(item.id)) kept.push(item);
+    else if (item.expiresAt <= now || counted >= MAX_TRASH_ITEMS) dropped.push(item);
+    else {
+      kept.push(item);
+      counted += 1;
+    }
+  }
+  return { kept, dropped };
+}
+
+/**
+ * End a pending Move to Trash: the workspace answered. Its item now counts
+ * toward the limit, so the oldest items past it go, once the list no longer
+ * names them, with any that expired. Returns how many went: none when the
+ * shorter list can't be written.
+ */
+export function settleTrashMove(id: string): number {
+  pendingTrashMoves.delete(id);
+  const { kept, dropped } = trimmed(getRawTrashItems(), pendingTrashMoves);
+  if (dropped.length === 0) return 0;
   try {
-    localStorage.setItem(TRASH_KEY, JSON.stringify(items));
+    localStorage.setItem(TRASH_KEY, JSON.stringify(kept));
   } catch (error) {
     console.error('[Trash] Failed to trim the trash list:', error);
     return 0;
   }
-  for (const item of removed) permanentlyDeleteTrashItem(item.id);
-  return removed.length;
+  for (const item of dropped) permanentlyDeleteTrashItem(item.id);
+  return dropped.length;
 }
 
 /**
@@ -308,19 +345,22 @@ export function permanentlyDeleteFromTrash(id: string): boolean {
  * @returns Number of items deleted
  */
 export function emptyTrash(): number {
-  const items = getTrashItems();
+  const now = Date.now();
   let deleted = 0;
 
-  for (const item of items) {
+  // Every listed copy goes, expired ones too: once the list is empty nothing
+  // would ever find them (DSK-315). Only those Trash still showed are counted.
+  for (const item of getRawTrashItems()) {
     try {
       permanentlyDeleteTrashItem(item.id);
-      deleted++;
+      if (item.expiresAt > now) deleted++;
     } catch (error) {
       console.error(`[Trash] Failed to delete ${item.id}:`, error);
     }
   }
 
   saveTrashItems([]);
+  pendingTrashMoves.clear();
   return deleted;
 }
 
@@ -425,7 +465,11 @@ export function getTrashedBlobReferences(): Set<string> {
  * Remove an item from the trash list (but not storage).
  */
 function removeFromTrashList(id: string): void {
-  const items = getTrashItems();
+  pendingTrashMoves.delete(id);
+  // The whole list: an expired item stays listed until the sweep removes it
+  // with its copy. Writing back the filtered list left that copy where nothing
+  // would ever find it (DSK-315).
+  const items = getRawTrashItems();
   const filtered = items.filter((item) => item.id !== id);
   saveTrashItems(filtered);
 }
