@@ -79,7 +79,7 @@ import { ensureSignInResumed } from '../api/resumeInterruptedSignIn';
 import { initConnectionNotifications } from '../store/connectionStore';
 import { registerTokenRefresher } from '../api/tokenRefresh';
 import { createCloudTokenRefresher } from '../api/cloudTokenRefresher';
-import { useRelayDocumentStore, isCloudSignedIn, handleReplayFailure } from '../store/relayDocumentStore';
+import { useRelayDocumentStore, isCloudSignedIn, handleReplayFailure, saveStamp } from '../store/relayDocumentStore';
 import { rebuildConnectorRoutes } from '../engine/selectionLayout';
 import { registerRelayListAutoRefresh } from '../services/relayListAutoRefresh';
 import { useTrashStore } from '../store/trashStore';
@@ -512,7 +512,7 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
     const syncManager = getSyncStateManager({ autoProcessOnReconnect: true });
     syncManager.setProvider({
       saveDocument: async (doc, expectedVersion) => {
-        const sentAt = Date.now();
+        const sentAt = saveStamp();
         try {
           if (await keepQueuedWorkApart(doc)) return undefined;
           return await useRelayDocumentStore.getState().saveToHost(doc, expectedVersion);

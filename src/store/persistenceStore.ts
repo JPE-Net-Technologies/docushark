@@ -39,6 +39,7 @@ import {
   getEffectivePermission,
   hasRelayDocumentProvider,
   deletionSettledAfter,
+  saveStamp,
 } from './relayDocumentStore';
 import { useCollectionStore } from './collectionStore';
 import { stampCollectionMembership } from './collectionMembership';
@@ -236,17 +237,18 @@ function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
     return;
   }
 
-  const sentAt = Date.now();
+  const sentAt = saveStamp();
   relayStore.saveToHost(doc).then(
     // Taken: the copy holds nothing refused, unless a newer save was (DSK-315).
     () => forgetRefusedSave(doc.id, doc.modifiedAt),
     (err) => {
+      // This device settled the document's deletion after the save was sent:
+      // Trash took its latest work, or the user deleted it for good (DSK-315).
+      // Whatever the answer, queued, its replay would only bring the document
+      // back into Trash.
+      if (deletionSettledAfter(doc.id, sentAt)) return;
       const message = err instanceof Error ? err.message : String(err);
       const status = (err as { status?: unknown }).status;
-      // This device settled its deletion after the save was sent, and Trash
-      // took its latest work first (DSK-315): queued, its replay would only
-      // bring the document back into Trash.
-      if (status === 410 && deletionSettledAfter(doc.id, sentAt)) return;
       const terminal =
         err instanceof VersionConflictError ||
         status === 507 ||
@@ -2358,11 +2360,15 @@ export async function syncCurrentDocToRelayOnConnect(): Promise<void> {
     return; // integrity guard — never push a corrupt snapshot
   }
 
+  const sentAt = saveStamp();
   try {
     await relayStore.saveToHost(doc, existing.serverVersion);
     saveDocumentToStorage(doc);
     usePersistenceStore.setState({ isDirty: false, lastSavedAt: Date.now() });
   } catch (err) {
+    // As for any save: sent before this device settled the document's
+    // deletion, it carries nothing Trash lacks (DSK-315).
+    if (deletionSettledAfter(docId, sentAt)) return;
     if (err instanceof VersionConflictError) {
       useNotificationStore
         .getState()

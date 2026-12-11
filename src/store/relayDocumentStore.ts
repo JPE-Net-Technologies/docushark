@@ -316,25 +316,47 @@ function deletedAlready(error: unknown): boolean {
 }
 
 /**
+ * The order of saves and settled deletions on this device (DSK-315): a save
+ * stamped before a deletion's settle was sent before it. A counter, not the
+ * clock, which can be set back between the two.
+ */
+let lastStamp = 0;
+export function saveStamp(): number {
+  lastStamp += 1;
+  return lastStamp;
+}
+
+/**
  * When this device settled each document's deletion (DSK-315): deleted it in
- * the workspace, or put it in Trash with its latest work once the workspace
- * refused it. A save sent before then and answered 410 carries nothing Trash
- * lacks: it isn't queued, and a replay of one is dropped. Queued, it brought
- * the document back into Trash, even after Empty Trash or Delete permanently.
- * A save sent later is handled as any other: the id may have come back (a
- * restore of the original) and gone again. In memory: such an answer comes
- * within the session.
+ * the workspace, or put it in Trash once the workspace refused it, with
+ * nothing newer left stored than the copy Trash took. A save sent before then
+ * carries nothing Trash lacks, whatever its answer: it isn't queued, and a
+ * replay of one is dropped. Queued, it brought the document back into Trash,
+ * even after Empty Trash or Delete permanently. A save sent later is handled
+ * as any other: the id may have come back (a restore of the original) and
+ * gone again. In memory: such an answer comes within the session.
  */
 const settledDeletions = new Map<string, number>();
 
 function settleDeletion(docId: string): void {
-  settledDeletions.set(docId, Date.now());
+  settledDeletions.set(docId, saveStamp());
 }
 
-/** Whether this device settled the document's deletion after a save sent at `sentAt` (DSK-315). */
+/**
+ * Settle a deletion unless a stored copy newer than Trash's (`kept`) stays:
+ * work saved after Trash took its copy. Its save's answer must still reach
+ * Trash, through the queue, so nothing settles (DSK-315).
+ */
+function settleUnlessNewerStored(docId: string, kept: DiagramDocument | undefined): void {
+  const left = loadDocumentFromStorage(docId);
+  if (kept && left?.isRelayDocument && left.modifiedAt > kept.modifiedAt) return;
+  settleDeletion(docId);
+}
+
+/** Whether this device settled the document's deletion after a save stamped `sentAt` (DSK-315). */
 export function deletionSettledAfter(docId: string, sentAt: number): boolean {
   const at = settledDeletions.get(docId);
-  return at !== undefined && sentAt <= at;
+  return at !== undefined && sentAt < at;
 }
 
 /**
@@ -522,8 +544,8 @@ export async function handleReplayFailure(docId: string, error: unknown, sentAt:
       : null;
   if (!reason) return;
   // Sent before this device settled its deletion: Trash took its latest work
-  // first (DSK-315).
-  if (reason === 'deleted' && deletionSettledAfter(docId, sentAt)) {
+  // first, or the user deleted it for good (DSK-315).
+  if (deletionSettledAfter(docId, sentAt)) {
     getSyncStateManager().discardPending(docId);
     return;
   }
@@ -1318,7 +1340,6 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         set({ error });
         throw e;
       }
-      settleDeletion(docId);
 
       // The relay deleted it. What follows tidies this device, best-effort: a
       // failure here (an IndexedDB request refused) isn't a failed delete, and
@@ -1356,6 +1377,10 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // deleted document, so nothing else would ever remove them (DSK-315).
         // Unless it holds more than the copy Trash took (`kept`).
         if (!stillOpen) dropStoredCopy(docId, options?.kept);
+        // Settled: a save sent before now carries nothing more, unless a stored
+        // copy newer than Trash's stays. Before anything here waits, so no
+        // answer comes in between.
+        settleUnlessNewerStored(docId, options?.kept?.copy);
         forgetKeptFiles([docId]);
 
         // Delete succeeded on the relay — drop any pending-sync markers for
@@ -1648,8 +1673,9 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         }
         // Trash holds the copy now, so the stored one goes, unless it holds more.
         dropStoredCopy(docId, { copy: doc, holdsStored: doc === stored || doc === unsaved });
-        // A save sent before now (the flush above) carries nothing more.
-        settleDeletion(docId);
+        // A save sent before now (the flush above) carries nothing more, unless
+        // the stored copy left holds more.
+        settleUnlessNewerStored(docId, doc);
         leave();
         sync.discardPending(docId);
         registry.removeDocument(docId);

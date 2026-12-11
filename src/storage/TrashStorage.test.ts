@@ -514,9 +514,11 @@ describe('pending moves and the limit (DSK-315)', () => {
 
   it('a clock set back can’t hold a move pending for longer than five minutes', () => {
     for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
+    // Read before the pending write, so the move is at least this old.
+    const before = Date.now();
     expect(trash('pending', { pending: true })).toBe(true);
     const realNow = Date.now;
-    const earlier = realNow() - 5 * 60 * 1000 - 1;
+    const earlier = before - 5 * 60 * 1000 - 1;
     Date.now = () => earlier;
     try {
       expect(trash('newest')).toBe(true);
