@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   getTrashItems,
   moveToTrash,
@@ -463,6 +463,35 @@ describe('pending moves and the limit (DSK-315)', () => {
     expect(trash('newest')).toBe(true);
     expect(getTrashItems()).toHaveLength(50);
     expect(getTrashItem('old-1')).toBeUndefined();
+  });
+
+  it('another tab, or the app after a reload, sees the pending move too', async () => {
+    for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
+    expect(trash('pending', { pending: true })).toBe(true);
+    // A fresh copy of the module shares nothing in memory with this one.
+    vi.resetModules();
+    const otherTab = await import('./TrashStorage');
+    expect(otherTab.moveToTrash(createTestDocument('other', 'O'), createTestMetadata('other', 'O'))).toBe(true);
+    expect(getTrashItem('old-0')).toBeUndefined();
+    expect(getTrashItem('old-1')).toBeDefined();
+    expect(getTrashItems()).toHaveLength(51);
+  });
+
+  it('a move left unanswered for five minutes counts again: the app may have closed mid-move', () => {
+    for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
+    expect(trash('pending', { pending: true })).toBe(true);
+    const realNow = Date.now;
+    const later = realNow() + 5 * 60 * 1000 + 1;
+    Date.now = () => later;
+    try {
+      expect(trash('newest')).toBe(true);
+      // Both count: the two oldest go.
+      expect(getTrashItems()).toHaveLength(50);
+      expect(getTrashItem('old-1')).toBeUndefined();
+      expect(getTrashItem('pending')).toBeDefined();
+    } finally {
+      Date.now = realNow;
+    }
   });
 
   it('removing one item keeps an expired one listed, so the sweep removes it with its copy', () => {

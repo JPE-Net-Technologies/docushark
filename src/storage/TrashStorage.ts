@@ -25,13 +25,11 @@ const DEFAULT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_TRASH_ITEMS = 50;
 
 /**
- * Documents in Trash by a Move to Trash the workspace hasn't answered yet
- * (DSK-315). They neither count toward the limit nor go to make room, so a
- * delete the workspace refuses costs Trash nothing, whatever else is written
- * to Trash meanwhile. Settled or purged once the answer comes; a reload
- * forgets them, and they count again.
+ * How long a Move to Trash waits for the workspace's answer before its copy
+ * counts toward the limit anyway (DSK-315): the app may have closed mid-move,
+ * and no answer would ever come.
  */
-const pendingTrashMoves = new Set<string>();
+const PENDING_MOVE_MS = 5 * 60 * 1000;
 
 // ============ Types ============
 
@@ -87,6 +85,14 @@ export interface TrashItem {
    * absent falls back to reading the stored document.
    */
   blobReferences?: string[];
+  /**
+   * When a Move to Trash the workspace hasn't answered yet put this copy here
+   * (DSK-315). Until the answer, or `PENDING_MOVE_MS`, the copy neither counts
+   * toward the limit nor goes to make room, so a delete the workspace refuses
+   * costs Trash nothing, whatever else is written meanwhile, by any tab. Kept
+   * in the list, not in memory, so other tabs and a reload see it too.
+   */
+  pendingSince?: number;
 }
 
 /** Options for {@link moveToTrash} beyond the legacy `retentionMs` positional. */
@@ -106,7 +112,7 @@ export interface MoveToTrashOptions {
    */
   write?: (key: string, value: string) => boolean;
   /**
-   * A Move to Trash the workspace hasn't answered (`pendingTrashMoves`):
+   * A Move to Trash the workspace hasn't answered (`TrashItem.pendingSince`):
    * Move to Trash takes the copy before the workspace deletes the document,
    * and a delete it then refuses mustn't have cost Trash an item (DSK-315).
    * `settleTrashMove` or a purge ends it.
@@ -213,6 +219,8 @@ export function moveToTrash(
       blobReferences: options.blobReferences ?? doc.blobReferences ?? [],
     };
     if (options.origin) trashItem.origin = options.origin;
+    // This move replaces whatever move of the document was pending.
+    if (options.pending) trashItem.pendingSince = now;
 
     // Add to trash list. A document already in Trash is replaced, not listed
     // twice: its body was just overwritten under the same key, and a document
@@ -221,17 +229,11 @@ export function moveToTrash(
     const items = getRawTrashItems().filter((item) => item.id !== doc.id);
     items.unshift(trashItem);
 
-    // This move replaces whatever move of the document was pending.
-    const pending = new Set(pendingTrashMoves);
-    if (options.pending) pending.add(doc.id);
-    else pending.delete(doc.id);
-    const { kept, dropped } = trimmed(items, pending);
+    const { kept, dropped } = trimmed(items);
 
     // Listed, or it isn't in Trash: a body nothing lists is never shown, nor
     // ever cleared.
     if (!write(TRASH_KEY, JSON.stringify(kept))) throw new Error('No room to list the document in Trash');
-    if (options.pending) pendingTrashMoves.add(doc.id);
-    else pendingTrashMoves.delete(doc.id);
 
     // Permanently delete what the list dropped, once it no longer names them.
     for (const item of dropped) {
@@ -282,17 +284,22 @@ export function recoverFromTrash(id: string): RecoveryResult {
   }
 }
 
+/** Whether a pending move's copy still waits for the workspace's answer. */
+function isPending(item: TrashItem, now: number): boolean {
+  return item.pendingSince !== undefined && now - item.pendingSince < PENDING_MOVE_MS;
+}
+
 /**
  * The list to keep, newest first, and what it drops: expired items, and the
  * oldest past the limit. Pending moves neither count nor go.
  */
-function trimmed(items: TrashItem[], pending: ReadonlySet<string>): { kept: TrashItem[]; dropped: TrashItem[] } {
+function trimmed(items: TrashItem[]): { kept: TrashItem[]; dropped: TrashItem[] } {
   const now = Date.now();
   const kept: TrashItem[] = [];
   const dropped: TrashItem[] = [];
   let counted = 0;
   for (const item of items) {
-    if (pending.has(item.id)) kept.push(item);
+    if (isPending(item, now)) kept.push(item);
     else if (item.expiresAt <= now || counted >= MAX_TRASH_ITEMS) dropped.push(item);
     else {
       kept.push(item);
@@ -309,9 +316,15 @@ function trimmed(items: TrashItem[], pending: ReadonlySet<string>): { kept: Tras
  * shorter list can't be written.
  */
 export function settleTrashMove(id: string): number {
-  pendingTrashMoves.delete(id);
-  const { kept, dropped } = trimmed(getRawTrashItems(), pendingTrashMoves);
-  if (dropped.length === 0) return 0;
+  let settled = false;
+  const items = getRawTrashItems().map((item) => {
+    if (item.id !== id || item.pendingSince === undefined) return item;
+    settled = true;
+    const { pendingSince: _answered, ...rest } = item;
+    return rest;
+  });
+  const { kept, dropped } = trimmed(items);
+  if (!settled && dropped.length === 0) return 0;
   try {
     localStorage.setItem(TRASH_KEY, JSON.stringify(kept));
   } catch (error) {
@@ -360,7 +373,6 @@ export function emptyTrash(): number {
   }
 
   saveTrashItems([]);
-  pendingTrashMoves.clear();
   return deleted;
 }
 
@@ -465,7 +477,6 @@ export function getTrashedBlobReferences(): Set<string> {
  * Remove an item from the trash list (but not storage).
  */
 function removeFromTrashList(id: string): void {
-  pendingTrashMoves.delete(id);
   // The whole list: an expired item stays listed until the sweep removes it
   // with its copy. Writing back the filtered list left that copy where nothing
   // would ever find it (DSK-315).
