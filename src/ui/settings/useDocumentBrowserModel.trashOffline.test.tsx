@@ -10,7 +10,7 @@
  * reported as done, and the document's local writing cache was purged all the
  * same. A local document the Trash had no room for was lost outright.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 
 const h = vi.hoisted(() => ({ purge: vi.fn(), trashWrites: true }));
@@ -42,6 +42,9 @@ import { useConfirmStore, type ConfirmRequest } from '../confirm/confirmStore';
 import { getDocumentMetadata, type DiagramDocument } from '../../types/Document';
 import { toCachedDocument, type RemoteDocument } from '../../types/DocumentRegistry';
 import { RelayError } from '../../api/relayClient';
+
+// What `ReturnType<typeof vi.fn>` was before Vitest 4: callable with anything.
+type AnyMock = Mock<(...args: any[]) => any>;
 
 const HOUR = 60 * 60 * 1000;
 
@@ -134,9 +137,9 @@ async function askingNothing(action: () => Promise<void>) {
 /** Let the lazily imported notifications land. */
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
-let trash: ReturnType<typeof vi.fn>;
-let hardDelete: ReturnType<typeof vi.fn>;
-let refreshList: ReturnType<typeof vi.fn>;
+let trash: AnyMock;
+let hardDelete: AnyMock;
+let refreshList: AnyMock;
 
 beforeEach(() => {
   cleanup();

@@ -277,6 +277,9 @@ describe('the Storage page overview (DSK-310)', () => {
           await vi.advanceTimersByTimeAsync(10);
         });
         const measured = vi.spyOn(useDeviceStorageStore.getState(), 'measure');
+        // The store copies the spied function into each new state, and Vitest
+        // 4 hands back the same spy, still counting, when it's spied on again.
+        measured.mockClear();
         if (leave) unmount();
 
         await act(async () => {
@@ -285,6 +288,7 @@ describe('the Storage page overview (DSK-310)', () => {
         expect(measured).toHaveBeenCalledTimes(1);
       } finally {
         vi.useRealTimers();
+        vi.resetAllMocks();
         vi.restoreAllMocks();
       }
     });

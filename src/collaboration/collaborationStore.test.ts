@@ -15,7 +15,7 @@ import type { DocumentMetadata } from '../types/Document';
 // Mock dependencies
 const ydoc = vi.hoisted(() => ({ hasShapes: false }));
 vi.mock('./YjsDocument', () => ({
-  YjsDocument: vi.fn().mockImplementation(() => ({
+  YjsDocument: vi.fn().mockImplementation(function () { return ({
     getDoc: vi.fn().mockReturnValue({}),
     setShape: vi.fn(),
     setShapes: vi.fn(),
@@ -40,11 +40,11 @@ vi.mock('./YjsDocument', () => ({
     canRedo: vi.fn(() => false),
     closeUndoStep: vi.fn(),
     clearUndoHistory: vi.fn(),
-  })),
+  }); }),
 }));
 
 vi.mock('./UnifiedSyncProvider', () => ({
-  UnifiedSyncProvider: vi.fn().mockImplementation(() => ({
+  UnifiedSyncProvider: vi.fn().mockImplementation(function () { return ({
     connect: vi.fn(),
     disconnect: vi.fn(),
     destroy: vi.fn(),
@@ -59,7 +59,7 @@ vi.mock('./UnifiedSyncProvider', () => ({
     nudgeLiveness: vi.fn(),
     setToken: vi.fn(),
     dropForReconnect: vi.fn(),
-  })),
+  }); }),
 }));
 
 // Stable mock object so spies (clearRelayDocuments / setProvider) persist across

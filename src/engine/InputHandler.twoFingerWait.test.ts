@@ -3,9 +3,12 @@
  * moment, so a pinch or two-finger pan that starts on a shape never reaches the
  * tool as a press. A tap, a drag and a still hold reach it unchanged.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { InputHandler, type NormalizedPointerEvent } from './InputHandler';
 import { Camera } from './Camera';
+
+// What `ReturnType<typeof vi.fn>` was before Vitest 4: callable with anything.
+type AnyMock = Mock<(...args: any[]) => any>;
 
 function mockCanvas() {
   const listeners: Record<string, EventListener[]> = {};
@@ -30,7 +33,7 @@ function mockCanvas() {
 const WAIT = 120;
 let canvas: ReturnType<typeof mockCanvas>;
 let seen: NormalizedPointerEvent[];
-let longPress: ReturnType<typeof vi.fn>;
+let longPress: AnyMock;
 let handler: InputHandler;
 let wait = WAIT;
 
