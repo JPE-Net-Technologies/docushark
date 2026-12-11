@@ -142,6 +142,13 @@ governor = "0.7"
 # (y-crdt/y-crdt#637) we previously carried as a vendored patch.
 yrs = "0.27.3"
 
+# Whether a new document id is in Unicode NFC (DSK-324). Already in the tree
+# through `idna` with this one feature, so taking it directly adds no crate.
+icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
+# Whether a character is assigned in this build's Unicode data (DSK-324). Also
+# already in the tree through `idna`, with this one feature.
+icu_properties = { version = "2.2", default-features = false, features = ["compiled_data"] }
+
 # statvfs for the /metrics volume-usage gauges (JP-443). Already in the tree
 # transitively; taken directly for the one syscall wrapper rather than a
 # higher-level fs-stats crate (matches the hand-rolled /proc RSS stance).
