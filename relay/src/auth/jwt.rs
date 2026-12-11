@@ -302,7 +302,7 @@ mod tests {
         let token = encode(
             &Header::new(Algorithm::HS256),
             &claims,
-            &EncodingKey::from_secret(b"shared-secret"),
+            &EncodingKey::from_secret(b"shared-secret").expect("hmac key"),
         )
         .unwrap();
 

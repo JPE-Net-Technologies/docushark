@@ -10,12 +10,13 @@ authors = ["DocuShark Team"]
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/JPE-Net-Technologies/docushark"
 edition = "2021"
-# MSRV floor is 1.85: locked deps using the `edition2024` Cargo feature (e.g.
-# `time-macros` 0.2.27) won't even parse their manifests on older toolchains,
-# which is why the Dockerfile builder is `rust:1.88`. (History: 1.77.2 → 1.82
-# came first with JP-34's `yrs` 0.26 + thiserror 2.x / icu4x 2.x stack; the
-# edition2024 dep then pushed the real floor to 1.85.)
-rust-version = "1.85"
+# Declared floor 1.88: jsonwebtoken 12 declares it. The real one is higher:
+# yrs 0.27 needs 1.96 without declaring it, which is why the Dockerfile's
+# builder is `rust:1.96` (see its note). (History: 1.77.2 → 1.82 came first
+# with JP-34's `yrs` 0.26 + thiserror 2.x / icu4x 2.x stack; locked deps using
+# the `edition2024` Cargo feature, e.g. `time-macros` 0.2.27, then pushed it
+# to 1.85.)
+rust-version = "1.88"
 
 # Independent crate. Not a workspace member of `src-tauri/`. Built with
 # its own `cargo build` / `cargo test` from this directory.
@@ -33,7 +34,7 @@ path = "src/lib.rs"
 # integration tests under `tests/` can drive auth without spinning up a
 # real OIDC issuer. Implicit `test-only` carrier — never enable on a
 # production build.
-test-helpers = ["dep:rsa"]
+test-helpers = ["dep:rsa", "dep:getrandom"]
 
 [dependencies]
 # Core
@@ -76,7 +77,7 @@ tokio-stream = "0.1"
 # jsonwebtoken 10 needs exactly one crypto backend named, or it panics on the
 # first token it checks. `rust_crypto` is pure Rust: no C toolchain in the
 # image, and its rsa/hmac/sha2 crates are already in the tree.
-jsonwebtoken = { version = "10.3", features = ["rust_crypto"] }
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 nanoid = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 dashmap = "6"
@@ -84,7 +85,10 @@ chrono = { version = "0.4", default-features = false, features = ["serde", "cloc
 # Optional, only pulled in when `test-helpers` is enabled — the lib's
 # `test_support` module uses it to mint RSA keypairs for fake OIDC
 # issuers in integration tests.
-rsa = { version = "0.9", features = ["sha2", "pem"], optional = true }
+rsa = { version = "0.10", optional = true }
+# Its random source: rsa 0.10 takes a rand_core 0.10 RNG, which `rand` 0.8
+# doesn't provide. Already in the tree through rsa itself.
+getrandom = { version = "0.4", features = ["sys_rng"], optional = true }
 
 # LAN IP detection (used by server bind helpers — kept until Slice D
 # removes the legacy LAN-discovery code path)
