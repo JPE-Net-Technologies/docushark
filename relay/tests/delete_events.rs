@@ -437,3 +437,33 @@ async fn reading_a_deleted_document_answers_gone() {
     assert_eq!(get("doc-never").await, reqwest::StatusCode::NOT_FOUND, "an unknown id still answers 404");
 }
 
+/// Deleting a document that was deleted meanwhile answers 410 too, so a client
+/// can tell its document went from "not here", and keep its copy as for any
+/// document deleted elsewhere. It used to answer 404, from the permission
+/// check, which finds no metadata for a deleted id.
+#[tokio::test]
+async fn deleting_a_deleted_document_answers_gone() {
+    let h = Harness::start().await;
+    h.put_doc("alice", "doc-old", "Old").await;
+    h.put_doc("alice", "doc-live", "Live").await;
+    h.share("alice", "doc-old", &[("carol", "view")]).await;
+    h.share("alice", "doc-live", &[("carol", "view")]).await;
+    h.delete_doc("alice", "doc-old").await;
+
+    let delete = |sub: &'static str, role: WorkspaceRole, id: &'static str| {
+        let url = format!("{}/api/docs/{}", h.base, id);
+        let token = h.token(sub, role);
+        async move { reqwest::Client::new().delete(url).bearer_auth(token).send().await.expect("delete").status() }
+    };
+    assert_eq!(delete("alice", WorkspaceRole::Owner, "doc-old").await, reqwest::StatusCode::GONE, "its owner, again");
+    assert_eq!(delete("carol", WorkspaceRole::Member, "doc-old").await, reqwest::StatusCode::GONE, "a reader of it");
+    assert_eq!(
+        delete("alice", WorkspaceRole::Owner, "doc-never").await,
+        reqwest::StatusCode::NOT_FOUND,
+        "an unknown id still answers 404"
+    );
+    // Unchanged: a live document a reader may not delete is still refused.
+    assert_eq!(delete("carol", WorkspaceRole::Member, "doc-live").await, reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(delete("alice", WorkspaceRole::Owner, "doc-live").await, reqwest::StatusCode::OK);
+}
+

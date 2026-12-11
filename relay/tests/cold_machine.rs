@@ -591,6 +591,32 @@ async fn a_deleted_document_is_not_listed_again() {
     relay.fake.put("index.json", &before);
     relay.replace().await;
     assert_eq!(relay.listed().await, ["budget", "notes"]);
+    assert_eq!(
+        relay.as_owner(Method::DELETE, "/api/docs/plan", None).await.0,
+        StatusCode::GONE,
+        "deleting it again on a new machine says it was deleted"
+    );
+}
+
+/// A deleted document that is still listed (a save racing its delete can
+/// leave one) is deleted again, as any listed document is; only then does a
+/// delete of it answer 410.
+#[tokio::test]
+async fn a_deleted_document_still_listed_is_deleted_again() {
+    let mut relay = Relay::running().await;
+    let (index, body) = (relay.on_volume("index.json"), relay.on_volume("docs/plan.json"));
+    let before = (std::fs::read(&index).expect("the volume's index"), std::fs::read(&body).expect("the body"));
+    assert_eq!(relay.as_owner(Method::DELETE, "/api/docs/plan", None).await.0, StatusCode::OK);
+    // What the race leaves: the tombstone, and the document listed again.
+    relay.server.stop().await.expect("stop");
+    std::fs::write(&index, &before.0).expect("index back");
+    std::fs::write(&body, &before.1).expect("body back");
+    relay.restart().await;
+    assert!(relay.listed().await.contains(&"plan".to_string()), "listed though deleted");
+
+    assert_eq!(relay.as_owner(Method::DELETE, "/api/docs/plan", None).await.0, StatusCode::OK, "deleted again");
+    assert!(!relay.listed().await.contains(&"plan".to_string()));
+    assert_eq!(relay.as_owner(Method::DELETE, "/api/docs/plan", None).await.0, StatusCode::GONE);
 }
 
 /// A delete as the first request deletes the document and no other.
