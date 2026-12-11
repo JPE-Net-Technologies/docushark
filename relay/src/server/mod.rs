@@ -292,10 +292,21 @@ async fn run_doc_mirror_worker(
                     }
                 }
             }
-            MirrorOp::DeleteObject { ws, doc_id, ext } => {
-                let key = s3.doc_object_key(&ws, &doc_id, ext);
-                if let Err(e) = s3.delete_object_at(&key).await {
-                    log::warn!("R2 doc mirror DELETE failed for {}: {}", key, e);
+            MirrorOp::SyncSidecar { ws, doc_id } => {
+                // DSK-324: whatever is here when it runs, not when it was
+                // queued, so a sidecar written meanwhile isn't deleted.
+                let key = s3.doc_object_key(&ws, &doc_id, "ydoc");
+                match doc_store.read_doc_object(&ws, &doc_id, "ydoc") {
+                    Some(bytes) => {
+                        if let Err(e) = s3.put_object_at(&key, bytes, "application/octet-stream").await {
+                            log::warn!("R2 doc mirror PUT failed for {}: {}", key, e);
+                        }
+                    }
+                    None => {
+                        if let Err(e) = s3.delete_object_at(&key).await {
+                            log::warn!("R2 doc mirror DELETE failed for {}: {}", key, e);
+                        }
+                    }
                 }
             }
             MirrorOp::Flush(ack) => {

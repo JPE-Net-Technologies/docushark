@@ -20,8 +20,9 @@ use docushark_relay::auth::WorkspaceRole;
 use docushark_relay::config::{S3StorageConfig, StorageConfig, TenancyConfig, TenancyMode};
 use docushark_relay::mcp::{DocChangedSink, DocDeletedSink, PublicMount};
 use docushark_relay::server::blobs::BlobStore;
+use docushark_relay::server::documents::DocumentStore;
 use docushark_relay::server::protocol::{
-    encode_message, MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE, MESSAGE_ERROR, MESSAGE_JOIN_DOC, PROTOCOL_VERSION,
+    encode_message, WorkspaceId, MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE, MESSAGE_ERROR, MESSAGE_JOIN_DOC, PROTOCOL_VERSION,
 };
 use docushark_relay::server::{NetworkMode, ServerConfig, WebSocketServer};
 use docushark_relay::test_support::OidcTestIssuer;
@@ -73,6 +74,9 @@ impl FakeS3 {
             Query(query): Query<HashMap<String, String>>,
             body: axum::body::Bytes,
         ) -> Response {
+            // Object storage names objects in NFC (DSK-324): ids in two
+            // Unicode forms name one object.
+            let path = icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(&path).into_owned();
             if path == BUCKET {
                 return match s.down.load(Ordering::SeqCst) || s.unlistable.load(Ordering::SeqCst) {
                     true => Ax::INTERNAL_SERVER_ERROR.into_response(),
@@ -410,6 +414,47 @@ async fn boot(dir: &Path, issuer: &OidcTestIssuer, endpoint: &str) -> (String, A
 }
 
 // ───────────────────────────────── tests ────────────────────────────────────
+
+/// Deleting a document whose id has a twin in another Unicode form keeps the
+/// twin's stored objects (DSK-324). Object storage names objects in NFC, so
+/// the two share one body and one sidecar there: the twin's own replace the
+/// deleted document's, and a sidecar the twin doesn't have goes.
+#[tokio::test]
+async fn deleting_a_twin_in_another_form_keeps_the_others_stored_objects() {
+    for twin_has_sidecar in [false, true] {
+        let (fake, endpoint) = FakeS3::serve().await;
+        let issuer = OidcTestIssuer::new().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Both stored before DSK-324's rule.
+        {
+            let ws: WorkspaceId = serde_json::from_value(json!(WS)).unwrap();
+            let store = DocumentStore::new(dir.path().to_path_buf());
+            for (id, name) in [("doc-K", "Kept"), ("doc-\u{212A}", "Deleted")] {
+                let body = serde_json::to_vec(&json!({ "id": id, "name": name, "ownerId": "alice" })).unwrap();
+                let sidecar = (twin_has_sidecar && id == "doc-K").then_some(&b"kept"[..]);
+                store.install_restored_doc(&ws, &body, sidecar).expect("seed");
+            }
+        }
+        let (base, server) = boot(dir.path(), &issuer, &endpoint).await;
+        let relay = Relay { issuer, fake, endpoint, dir, base, server };
+        // The startup backfill uploads every document, then the index: once
+        // the index is stored, the backfill is done. Then the Kelvin-sign id
+        // is the one that wrote the shared objects last.
+        relay.fake.wait_for("the startup backfill", |s| s.index().len() == 2).await;
+        relay.fake.put("docs/doc-K.json", &json!({ "id": "doc-\u{212A}", "name": "Deleted", "ownerId": "alice" }));
+        let sidecar = format!("{BUCKET}/docs/{WS}/docs/doc-K.ydoc");
+        relay.fake.upload(sidecar.clone(), b"deleted".to_vec());
+
+        let (status, _) = relay.as_owner(Method::DELETE, "/api/docs/doc-%E2%84%AA", None).await;
+        assert_eq!(status, StatusCode::OK);
+        // Stopping drains the mirror queue: what storage holds now is final.
+        relay.server.stop().await.expect("stop");
+        let body = relay.fake.json("docs/doc-K.json");
+        assert_eq!(body.as_ref().map(|b| b["name"].clone()), Some(json!("Kept")), "sidecar here: {twin_has_sidecar}");
+        let stored = relay.fake.objects.lock().unwrap().get(&sidecar).cloned();
+        assert_eq!(stored.as_deref(), twin_has_sidecar.then_some(&b"kept"[..]), "sidecar here: {twin_has_sidecar}");
+    }
+}
 
 /// Whatever document is opened first, the whole workspace is listed after.
 #[tokio::test]
