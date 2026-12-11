@@ -80,6 +80,11 @@ pub enum MirrorOp {
     PutDeleted { ws: WorkspaceId },
     /// Delete a doc's objects (`json` + `ydoc`) from R2.
     Delete { ws: WorkspaceId, doc_id: DocId },
+    /// Make R2's sidecar this machine's: upload the local one, or delete R2's
+    /// when there is none here. For a twin in another Unicode form, whose
+    /// stored sidecar may be a deleted document's (DSK-324). Decided when the
+    /// worker runs, so a sidecar written after it was queued is uploaded.
+    SyncSidecar { ws: WorkspaceId, doc_id: DocId },
     /// Drain marker: the worker acks once every prior op has been processed.
     Flush(oneshot::Sender<()>),
 }
@@ -1007,6 +1012,9 @@ impl DocumentStore {
 
     /// JP-231: snapshot the present cache entries for the eviction sweep.
     pub(crate) fn cache_snapshot(&self) -> Vec<CacheEntrySnapshot> {
+        let Some(shared) = self.stems_with_forms() else {
+            return Vec::new();
+        };
         let Ok(cache) = self.cache.read() else {
             return Vec::new();
         };
@@ -1019,16 +1027,42 @@ impl DocumentStore {
                 let Ok(doc_id) = DocId::from_body_id(id.clone()) else {
                     continue;
                 };
+                let has_form_twin = shared.get(ws).is_some_and(|stems| stems.contains(&doc_id.object_stem()));
                 out.push(CacheEntrySnapshot {
                     ws: ws.clone(),
                     doc_id,
                     last_access_ms: e.last_access_ms,
-                    evictable_by_gen: e.mirrored_gen >= e.local_gen,
+                    evictable_by_gen: e.mirrored_gen >= e.local_gen && !has_form_twin,
                     size_bytes: e.size_bytes,
                 });
             }
         }
         out
+    }
+
+    /// Per workspace, the stems two or more listed ids share: ids in different
+    /// Unicode forms of one another (DSK-324). Storage holds one body and one
+    /// sidecar for all of them, whichever form wrote last, so none of them is
+    /// evicted: restored from storage, a form would get another's content, or
+    /// none. `None` when the index can't be read.
+    fn stems_with_forms(&self) -> Option<HashMap<WorkspaceId, HashSet<ObjectStem>>> {
+        let index = self.index.read().ok()?;
+        let mut out = HashMap::new();
+        for (ws, docs) in index.iter() {
+            let mut seen = HashSet::new();
+            let mut shared = HashSet::new();
+            for id in docs.keys() {
+                let Ok(doc_id) = DocId::from_body_id(id.clone()) else { continue };
+                let stem = doc_id.object_stem();
+                if !seen.insert(stem.clone()) {
+                    shared.insert(stem);
+                }
+            }
+            if !shared.is_empty() {
+                out.insert(ws.clone(), shared);
+            }
+        }
+        Some(out)
     }
 
     /// JP-231: evict a doc's local files (json + ydoc + recovery), **keeping** the
@@ -3149,7 +3183,10 @@ impl DocumentStore {
         // owner for the tombstone record.
         let (last_server_version, owner_id) = {
             let index = self.index.read().map_err(|e| e.to_string())?;
-            match index.get(ws).and_then(|m| m.get(doc_id.as_str())) {
+            let Some(ws_map) = index.get(ws) else {
+                return Ok(false);
+            };
+            match ws_map.get(doc_id.as_str()) {
                 Some(meta) => (meta.server_version.unwrap_or(0), meta.owner_id.clone()),
                 None => return Ok(false),
             }
@@ -3197,20 +3234,42 @@ impl DocumentStore {
         if let Some(observer) = &self.version_observer {
             observer.all_versions_removed(ws, doc_id);
         }
-
-        // Remove from this workspace's index.
-        {
-            let mut index = self.index.write().map_err(|e| e.to_string())?;
-            if let Some(workspace_index) = index.get_mut(ws) {
-                workspace_index.remove(doc_id.as_str());
+        // Its cache entry too: it counted bytes no longer here, and the
+        // eviction sweep could pick it.
+        if let Ok(mut cache) = self.cache.write() {
+            if let Some(docs) = cache.get_mut(ws) {
+                docs.remove(doc_id.as_str());
             }
         }
 
+        // Remove from this workspace's index, and see which listed documents
+        // are this one in another Unicode form: object storage names objects
+        // in NFC, so they share its body and sidecar there (DSK-324). Read in
+        // the same lock as the removal, so of two such documents deleted at
+        // once, the later finds no twin and deletes the shared objects.
+        let form_twins: Vec<String> = {
+            let mut index = self.index.write().map_err(|e| e.to_string())?;
+            match index.get_mut(ws) {
+                Some(listed) => {
+                    listed.remove(doc_id.as_str());
+                    let stem = doc_id.object_stem();
+                    listed.keys().filter(|k| stem.is_form_of(k)).cloned().collect()
+                }
+                None => Vec::new(),
+            }
+        };
+
         self.save_workspace_index(ws)?;
-        self.enqueue_mirror(MirrorOp::Delete {
-            ws: ws.clone(),
-            doc_id: doc_id.clone(),
-        });
+        if form_twins.is_empty() {
+            self.enqueue_mirror(MirrorOp::Delete {
+                ws: ws.clone(),
+                doc_id: doc_id.clone(),
+            });
+        } else {
+            // Deleting the shared objects would delete the twins' durable
+            // copies. A twin's own are written there instead (DSK-324).
+            self.keep_twin_objects(ws, &form_twins);
+        }
 
         // JP-375: record the tombstone so the id can't be silently resurrected
         // by a stale offline rejoin or a blind re-create.
@@ -3218,6 +3277,39 @@ impl DocumentStore {
 
         log::info!("Deleted relay document: {}/{}", ws.as_str(), doc_id.as_str());
         Ok(true)
+    }
+
+    /// Keep the objects that a deleted document shared with its twins in
+    /// another Unicode form (DSK-324): one twin's own body and sidecar replace
+    /// whatever object storage holds there, the deleted document's included,
+    /// and a sidecar it doesn't have is removed. The twin is the first in byte
+    /// order, whatever order the index lists them in, and its body counts as
+    /// unconfirmed until that upload lands, so it isn't evicted on the strength
+    /// of a stored copy that may be the deleted one's. When a twin's body isn't
+    /// on this machine, storage may hold its only copy, so it is left alone.
+    fn keep_twin_objects(&self, ws: &WorkspaceId, twins: &[String]) {
+        let mut local: Vec<DocId> = Vec::with_capacity(twins.len());
+        for twin in twins {
+            match DocId::from_body_id(twin.clone()) {
+                Ok(id) if self.doc_path(ws, &id).exists() => local.push(id),
+                _ => return,
+            }
+        }
+        let Some(owner) = local.into_iter().min_by(|a, b| a.as_str().cmp(b.as_str())) else {
+            return;
+        };
+        self.note_local_write(ws, &owner, true);
+        // The sidecar first: the body's upload confirms the owner, and only
+        // then may it be evicted, so its sidecar is synced while it is here.
+        self.enqueue_mirror(MirrorOp::SyncSidecar {
+            ws: ws.clone(),
+            doc_id: owner.clone(),
+        });
+        self.enqueue_mirror(MirrorOp::Put {
+            ws: ws.clone(),
+            doc_id: owner,
+            ext: "json",
+        });
     }
 
     /// Make the next delete of this document fail, as a full disk or a
@@ -4232,6 +4324,187 @@ mod tests {
         }
     }
 
+    /// The document mirror ops sent since the last call, described.
+    fn mirror_log(rx: &mut tokio::sync::mpsc::UnboundedReceiver<MirrorOp>) -> Vec<String> {
+        let mut log = Vec::new();
+        while let Ok(op) = rx.try_recv() {
+            log.push(match op {
+                MirrorOp::Put { doc_id, ext, .. } => format!("put {ext} {}", doc_id.as_str()),
+                MirrorOp::Delete { doc_id, .. } => format!("delete {}", doc_id.as_str()),
+                MirrorOp::SyncSidecar { doc_id, .. } => format!("sync ydoc {}", doc_id.as_str()),
+                _ => continue,
+            });
+        }
+        log
+    }
+
+    /// A store with a mirror sink, holding legacy documents under these ids,
+    /// stored before DSK-324's rule.
+    fn store_with_legacy(
+        dir: &std::path::Path,
+        ids: &[&str],
+    ) -> (DocumentStore, WorkspaceId, tokio::sync::mpsc::UnboundedReceiver<MirrorOp>) {
+        let mut store = DocumentStore::new(dir.to_path_buf());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        store.set_mirror_sink(tx);
+        let ws = WorkspaceId::single_tenant();
+        for id in ids {
+            let body = serde_json::to_vec(&serde_json::json!({ "id": id, "name": id })).unwrap();
+            store.install_restored_doc(&ws, &body, None).unwrap();
+        }
+        (store, ws, rx)
+    }
+
+    #[test]
+    fn a_delete_leaves_the_objects_a_twin_in_another_form_shares() {
+        // DSK-324: object storage names objects in NFC, so a listed document
+        // that is this one in another Unicode form shares its body and sidecar
+        // there. Deleting them deleted the twin's durable copy. The twin's own
+        // are written there instead (the worker uploads its sidecar, or
+        // deletes the stored one when it has none), and its body counts as
+        // unconfirmed until then, so eviction waits for that upload. Either of
+        // the two may be the one deleted.
+        for (gone, twin) in [("doc-K", "doc-\u{212A}"), ("doc-\u{212A}", "doc-K")] {
+            for twin_has_sidecar in [true, false] {
+                let dir = tempdir().unwrap();
+                let (store, ws, mut rx) = store_with_legacy(dir.path(), &["doc-K", "doc-\u{212A}"]);
+                let gone_id = DocId::from_http_path(gone.into()).unwrap();
+                let twin_id = DocId::from_http_path(twin.into()).unwrap();
+                store.persist_ydoc_binary(&ws, &gone_id, b"gone").unwrap();
+                if twin_has_sidecar {
+                    store.persist_ydoc_binary(&ws, &twin_id, b"twin").unwrap();
+                }
+                mirror_log(&mut rx);
+
+                assert!(!store.upload_unconfirmed(&ws, &twin_id), "restored from storage: confirmed");
+                assert!(store.delete_document(&ws, &gone_id).unwrap());
+                assert_eq!(mirror_log(&mut rx), vec![format!("sync ydoc {twin}"), format!("put json {twin}")], "{gone:?}");
+                assert!(store.upload_unconfirmed(&ws, &twin_id), "{gone:?}: evictable before its upload lands");
+                // Here, the twin keeps its own files.
+                assert!(store.doc_path(&ws, &twin_id).exists());
+                assert_eq!(store.ydoc_path(&ws, &twin_id).exists(), twin_has_sidecar);
+            }
+        }
+    }
+
+    #[test]
+    fn a_delete_leaves_storage_alone_for_a_twin_held_only_there() {
+        // DSK-324: a twin whose body isn't on this machine (evicted, JP-231)
+        // may have its only copy in object storage.
+        let dir = tempdir().unwrap();
+        let (store, ws, mut rx) = store_with_legacy(dir.path(), &["doc-K", "doc-\u{212A}"]);
+        let twin = DocId::from_http_path("doc-\u{212A}".into()).unwrap();
+        std::fs::remove_file(store.doc_path(&ws, &twin)).unwrap();
+        mirror_log(&mut rx);
+
+        assert!(store.delete_document(&ws, &DocId::from_http_path("doc-K".into()).unwrap()).unwrap());
+        assert_eq!(mirror_log(&mut rx), Vec::<String>::new());
+    }
+
+    #[test]
+    fn deleting_twins_at_once_still_deletes_their_objects() {
+        // DSK-324: each reads its twins as it unlists itself, so the later of
+        // two deletes at once finds none and deletes the shared objects. Read
+        // earlier, each found the other and neither did: they stayed in
+        // storage, to come back once the tombstones expire.
+        for _ in 0..25 {
+            let dir = tempdir().unwrap();
+            let (store, ws, mut rx) = store_with_legacy(dir.path(), &["doc-K", "doc-\u{212A}"]);
+            mirror_log(&mut rx);
+            let store = std::sync::Arc::new(store);
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let deletes: Vec<_> = ["doc-K", "doc-\u{212A}"]
+                .into_iter()
+                .map(|which| {
+                    let (store, barrier, ws) = (store.clone(), barrier.clone(), ws.clone());
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        store.delete_document(&ws, &DocId::from_http_path(which.into()).unwrap()).unwrap()
+                    })
+                })
+                .collect();
+            for delete in deletes {
+                assert!(delete.join().unwrap());
+            }
+            let log = mirror_log(&mut rx);
+            assert_eq!(log.iter().filter(|op| op.starts_with("delete doc-")).count(), 1, "{log:?}");
+        }
+    }
+
+    #[test]
+    fn listed_forms_of_one_id_are_never_evicted() {
+        // DSK-324: storage holds one body and one sidecar for ids in different
+        // Unicode forms, whichever wrote last. Evicted, a form would come back
+        // with the other's content, or none, so neither goes while both are
+        // listed. A plain document, or a form whose twin is gone, may.
+        let dir = tempdir().unwrap();
+        let (store, ws, mut rx) = store_with_legacy(dir.path(), &["doc-K", "doc-\u{212A}", "plain"]);
+        let evictable = |store: &DocumentStore| -> Vec<String> {
+            let mut ids: Vec<String> = store
+                .cache_snapshot()
+                .into_iter()
+                .filter(|e| e.evictable_by_gen)
+                .map(|e| e.doc_id.as_str().to_string())
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(evictable(&store), vec!["plain".to_string()]);
+
+        assert!(store.delete_document(&ws, &DocId::from_http_path("doc-\u{212A}".into()).unwrap()).unwrap());
+        mirror_log(&mut rx);
+        // Its objects are being written again; once that's confirmed, it may go.
+        let kept = DocId::from_http_path("doc-K".into()).unwrap();
+        assert_eq!(evictable(&store), vec!["plain".to_string()]);
+        store.set_mirrored_gen(&ws, &kept, u64::MAX);
+        assert_eq!(evictable(&store), vec!["doc-K".to_string(), "plain".to_string()]);
+    }
+
+    #[test]
+    fn with_three_forms_the_first_twin_in_byte_order_keeps_the_objects() {
+        // Å precomposed, A with a combining ring, and the angstrom sign: all
+        // one object in storage. Which twin's objects are written doesn't
+        // depend on the index's order; a twin only in storage leaves storage
+        // alone.
+        let forms = ["doc-\u{C5}", "doc-A\u{30A}", "doc-\u{212B}"];
+        let dir = tempdir().unwrap();
+        let (store, ws, mut rx) = store_with_legacy(dir.path(), &forms);
+        mirror_log(&mut rx);
+        assert!(store.delete_document(&ws, &DocId::from_http_path(forms[0].into()).unwrap()).unwrap());
+        assert_eq!(mirror_log(&mut rx), vec!["sync ydoc doc-A\u{30A}".to_string(), "put json doc-A\u{30A}".to_string()]);
+        let owner = DocId::from_http_path(forms[1].into()).unwrap();
+        let other = DocId::from_http_path(forms[2].into()).unwrap();
+        assert!(store.upload_unconfirmed(&ws, &owner));
+        assert!(!store.upload_unconfirmed(&ws, &other), "only the twin whose objects are written waits for them");
+
+        let dir = tempdir().unwrap();
+        let (store, ws, mut rx) = store_with_legacy(dir.path(), &forms);
+        std::fs::remove_file(store.doc_path(&ws, &DocId::from_http_path(forms[2].into()).unwrap())).unwrap();
+        mirror_log(&mut rx);
+        assert!(store.delete_document(&ws, &DocId::from_http_path(forms[0].into()).unwrap()).unwrap());
+        assert_eq!(mirror_log(&mut rx), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_delete_still_deletes_its_objects_beside_a_manifest_twin_or_a_deleted_one() {
+        // A `.manifest` twin shares only the published copy, not the body or
+        // its sidecar; and a twin deleted earlier is no longer listed, so
+        // nothing needs its objects.
+        let k = DocId::from_http_path("doc-K".into()).unwrap();
+        let dir = tempdir().unwrap();
+        let (store, ws, mut rx) = store_with_legacy(dir.path(), &["doc-K", "doc-K.manifest"]);
+        mirror_log(&mut rx);
+        assert!(store.delete_document(&ws, &k).unwrap());
+        assert_eq!(mirror_log(&mut rx), vec!["delete doc-K".to_string()]);
+
+        let dir = tempdir().unwrap();
+        let (store, ws, mut rx) = store_with_legacy(dir.path(), &["doc-K", "doc-\u{212A}"]);
+        assert!(store.delete_document(&ws, &DocId::from_http_path("doc-\u{212A}".into()).unwrap()).unwrap());
+        mirror_log(&mut rx);
+        assert!(store.delete_document(&ws, &k).unwrap());
+        assert_eq!(mirror_log(&mut rx), vec!["delete doc-K".to_string()]);
+    }
+
     #[tokio::test]
     async fn a_restore_ignores_a_body_that_is_another_documents() {
         // DSK-324: object storage NFC-normalizes keys, so asked for a twin id
@@ -4362,6 +4635,7 @@ mod tests {
                 MirrorOp::PutStyleProfiles { .. } => {}
                 MirrorOp::PutDeleted { .. } => {}
                 MirrorOp::Delete { .. } => deletes += 1,
+                MirrorOp::SyncSidecar { .. } => {}
                 MirrorOp::Flush(_) => {}
             }
         }
