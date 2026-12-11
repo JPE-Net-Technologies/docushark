@@ -17,7 +17,7 @@ import type { DocumentMetadata, DiagramDocument } from '../types/Document';
 import type { DocEvent } from '../collaboration/protocol';
 import { webClient } from '../api/webClient';
 import { useDocumentRegistry } from './documentRegistry';
-import { useConnectionStore } from './connectionStore';
+import { useConnectionStore, useRelaySessionUsable } from './connectionStore';
 import { useUserStore } from './userStore';
 import { isCachedDocument, isRemoteDocument, type Permission } from '../types/DocumentRegistry';
 import {
@@ -1677,14 +1677,12 @@ export function isCloudSignedIn(): boolean {
 /**
  * Reactive hook for `isCloudSignedIn` — subscribes to BOTH the relay-doc auth
  * flag and the connection token/expiry so components re-render on change.
- * (Expiry-by-elapsed-time isn't reactive, same as the prior `relaySessionUsable`;
- * a real expiry surfaces via the 401 → `onUnauthorized` path that clears auth.)
+ * It renders again when the token lapses, though nothing else changes then
+ * (DSK-94).
  */
 export function useIsCloudSignedIn(): boolean {
   const authed = useRelayDocumentStore((s) => s.authenticated);
-  const tokenUsable = useConnectionStore(
-    (s) => s.token !== null && (s.tokenExpiresAt === null || Date.now() < s.tokenExpiresAt),
-  );
+  const tokenUsable = useRelaySessionUsable();
   return authed && tokenUsable;
 }
 

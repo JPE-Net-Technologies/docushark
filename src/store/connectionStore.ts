@@ -7,6 +7,7 @@
  * Phase 14.1 Collaboration Overhaul
  */
 
+import { useEffect, useReducer, useRef } from 'react';
 import { create } from 'zustand';
 import type { Notification, NotificationOptions } from './notificationStore';
 import { rememberWorkspaceId } from './activeWorkspace';
@@ -216,7 +217,45 @@ export function useIsConnected(): boolean {
  * affordances (transfers, version history) key off this, not connectivity.
  */
 export function useRelaySessionUsable(): boolean {
-  return useConnectionStore(relaySessionUsableFrom);
+  const token = useConnectionStore((s) => s.token);
+  const tokenExpiresAt = useConnectionStore((s) => s.tokenExpiresAt);
+  // A selector that reads the clock keeps its answer until the store changes,
+  // and nothing changes when a token lapses: look again then (DSK-94).
+  useRerenderAt(token === null ? null : tokenExpiresAt);
+  return relaySessionUsableFrom({ token, tokenExpiresAt });
+}
+
+/** The longest wait a timer takes; a longer one fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/**
+ * Render again once `at` (epoch ms) has passed, so a rule that reads the clock
+ * is read again. A timer that fires before then (the longest a timer waits,
+ * a clock set back) is set again; an `at` already past when the effect runs
+ * (the render came just before it) renders once more. Nothing when it's null,
+ * or not a number (an expiry the server didn't send): the rule reads such a
+ * session as lapsed already, so there's no moment to wait for.
+ */
+export function useRerenderAt(at: number | null): void {
+  const [tick, rerender] = useReducer((n: number) => n + 1, 0);
+  const renderedPast = useRef<number | null>(null);
+  useEffect(() => {
+    // A timer for NaN fired at once and rendered again without end.
+    if (at === null || Number.isNaN(at)) return;
+    const wait = at - Date.now();
+    if (wait < 0) {
+      if (renderedPast.current !== at) {
+        renderedPast.current = at;
+        rerender();
+      }
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (Date.now() >= at) renderedPast.current = at;
+      rerender();
+    }, Math.min(wait + 1, MAX_TIMER_MS));
+    return () => clearTimeout(timer);
+  }, [at, tick]);
 }
 
 /** The rule itself, so the hook and the imperative reader cannot drift. */

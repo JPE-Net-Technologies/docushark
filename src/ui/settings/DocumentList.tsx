@@ -87,7 +87,7 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
     handleDelete,
     handlePermanentDelete,
     handleRename,
-    isInRelayMode,
+    cloudSignedIn,
     relaySessionUsable,
     handlePublishToRelay,
     handleMoveToPersonal,
@@ -143,7 +143,7 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
         }
         onRename={canEdit(record, currentUser?.id, currentUser?.role) ? handleRename : undefined}
         onEditPermissions={
-          canManagePermissions(record, isInRelayMode, currentUser?.id, currentUser?.role)
+          canManagePermissions(record, cloudSignedIn, currentUser?.id, currentUser?.role)
             ? (id: string) => openAccessPanel({ scope: 'document', documentId: id })
             : undefined
         }

@@ -231,7 +231,11 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
     [documentId, transferDocumentOwnership, updateRecord],
   );
 
-  const canManage = record.permission === 'owner';
+  // The relay replaces the whole share list on a save, so it can't be edited
+  // before the workspace's listing has brought it: a save would drop every
+  // share not on the screen (DSK-94).
+  const sharesLoaded = metadata !== undefined;
+  const canManage = record.permission === 'owner' && sharesLoaded;
 
   return (
     <div className="access-rung__content">
@@ -376,7 +380,11 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
           </div>
         </>
       ) : (
-        <p className="access-panel__hint">Only the document’s owner can change who has access.</p>
+        <p className="access-panel__hint">
+          {sharesLoaded
+            ? 'Only the document’s owner can change who has access.'
+            : 'Who has access shows here, and can be changed, once the workspace’s documents have loaded.'}
+        </p>
       )}
 
       {error ? (
