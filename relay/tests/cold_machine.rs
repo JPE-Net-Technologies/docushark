@@ -20,8 +20,9 @@ use docushark_relay::auth::WorkspaceRole;
 use docushark_relay::config::{S3StorageConfig, StorageConfig, TenancyConfig, TenancyMode};
 use docushark_relay::mcp::{DocChangedSink, DocDeletedSink, PublicMount};
 use docushark_relay::server::blobs::BlobStore;
+use docushark_relay::server::documents::DocumentStore;
 use docushark_relay::server::protocol::{
-    encode_message, MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE, MESSAGE_ERROR, MESSAGE_JOIN_DOC, PROTOCOL_VERSION,
+    encode_message, WorkspaceId, MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE, MESSAGE_ERROR, MESSAGE_JOIN_DOC, PROTOCOL_VERSION,
 };
 use docushark_relay::server::{NetworkMode, ServerConfig, WebSocketServer};
 use docushark_relay::test_support::OidcTestIssuer;
@@ -58,6 +59,9 @@ struct FakeS3 {
     slow: Arc<AtomicU64>,
     /// Answers a listing with a 500.
     unlistable: Arc<AtomicBool>,
+    /// Answers the next writes (PUT or DELETE) of the object whose key ends
+    /// so with a 500, as many as the count says.
+    failing: Arc<Mutex<Option<(&'static str, usize)>>>,
 }
 
 impl FakeS3 {
@@ -73,6 +77,9 @@ impl FakeS3 {
             Query(query): Query<HashMap<String, String>>,
             body: axum::body::Bytes,
         ) -> Response {
+            // Object storage names objects in NFC (DSK-324): ids in two
+            // Unicode forms name one object.
+            let path = icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(&path).into_owned();
             if path == BUCKET {
                 return match s.down.load(Ordering::SeqCst) || s.unlistable.load(Ordering::SeqCst) {
                     true => Ax::INTERNAL_SERVER_ERROR.into_response(),
@@ -97,6 +104,15 @@ impl FakeS3 {
             let unreadable = s.unreadable.lock().unwrap().is_some_and(|end| method == Method::GET && path.ends_with(end));
             if unreadable || s.down.load(Ordering::SeqCst) {
                 return Ax::INTERNAL_SERVER_ERROR.into_response();
+            }
+            if method == Method::PUT || method == Method::DELETE {
+                let mut failing = s.failing.lock().unwrap();
+                if let Some((end, left)) = failing.as_mut() {
+                    if path.ends_with(*end) && *left > 0 {
+                        *left -= 1;
+                        return Ax::INTERNAL_SERVER_ERROR.into_response();
+                    }
+                }
             }
             match method {
                 Method::PUT => {
@@ -411,6 +427,55 @@ async fn boot(dir: &Path, issuer: &OidcTestIssuer, endpoint: &str) -> (String, A
 
 // ───────────────────────────────── tests ────────────────────────────────────
 
+/// Deleting a document whose id has a twin in another Unicode form keeps the
+/// twin's stored objects (DSK-324). Object storage names objects in NFC, so
+/// the two share one body and one sidecar there: the twin's own replace the
+/// deleted document's, and a sidecar the twin doesn't have goes, even when
+/// storage refuses the first try (the storage client tries again).
+#[tokio::test]
+async fn deleting_a_twin_in_another_form_keeps_the_others_stored_objects() {
+    for (twin_has_sidecar, first_try_fails) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (fake, endpoint) = FakeS3::serve().await;
+        let issuer = OidcTestIssuer::new().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Both stored before DSK-324's rule.
+        {
+            let ws: WorkspaceId = serde_json::from_value(json!(WS)).unwrap();
+            let store = DocumentStore::new(dir.path().to_path_buf());
+            for (id, name) in [("doc-K", "Kept"), ("doc-\u{212A}", "Deleted")] {
+                let body = serde_json::to_vec(&json!({ "id": id, "name": name, "ownerId": "alice" })).unwrap();
+                let sidecar = (twin_has_sidecar && id == "doc-K").then_some(&b"kept"[..]);
+                store.install_restored_doc(&ws, &body, sidecar).expect("seed");
+            }
+        }
+        let (base, server) = boot(dir.path(), &issuer, &endpoint).await;
+        let relay = Relay { issuer, fake, endpoint, dir, base, server };
+        // The startup backfill uploads every document, then the index: once
+        // the index is stored, the backfill is done. Then the Kelvin-sign id
+        // is the one that wrote the shared objects last.
+        relay.fake.wait_for("the startup backfill", |s| s.index().len() == 2).await;
+        relay.fake.put("docs/doc-K.json", &json!({ "id": "doc-\u{212A}", "name": "Deleted", "ownerId": "alice" }));
+        let sidecar = format!("{BUCKET}/docs/{WS}/docs/doc-K.ydoc");
+        relay.fake.upload(sidecar.clone(), b"deleted".to_vec());
+        if first_try_fails {
+            *relay.fake.failing.lock().unwrap() = Some(("doc-K.ydoc", 1));
+        }
+
+        let (status, _) = relay.as_owner(Method::DELETE, "/api/docs/doc-%E2%84%AA", None).await;
+        assert_eq!(status, StatusCode::OK);
+        // Stopping drains the mirror queue: what storage holds now is final.
+        relay.server.stop().await.expect("stop");
+        let case = format!("sidecar here: {twin_has_sidecar}, first try fails: {first_try_fails}");
+        if first_try_fails {
+            assert_eq!(relay.fake.failing.lock().unwrap().map(|(_, left)| left), Some(0), "{case}: the failure was used");
+        }
+        let body = relay.fake.json("docs/doc-K.json");
+        assert_eq!(body.as_ref().map(|b| b["name"].clone()), Some(json!("Kept")), "{case}");
+        let stored = relay.fake.objects.lock().unwrap().get(&sidecar).cloned();
+        assert_eq!(stored.as_deref(), twin_has_sidecar.then_some(&b"kept"[..]), "{case}");
+    }
+}
+
 /// Whatever document is opened first, the whole workspace is listed after.
 #[tokio::test]
 async fn opening_one_document_first_leaves_the_others_listed() {
@@ -526,6 +591,32 @@ async fn a_deleted_document_is_not_listed_again() {
     relay.fake.put("index.json", &before);
     relay.replace().await;
     assert_eq!(relay.listed().await, ["budget", "notes"]);
+    assert_eq!(
+        relay.as_owner(Method::DELETE, "/api/docs/plan", None).await.0,
+        StatusCode::GONE,
+        "deleting it again on a new machine says it was deleted"
+    );
+}
+
+/// A deleted document that is still listed (a save racing its delete can
+/// leave one) is deleted again, as any listed document is; only then does a
+/// delete of it answer 410.
+#[tokio::test]
+async fn a_deleted_document_still_listed_is_deleted_again() {
+    let mut relay = Relay::running().await;
+    let (index, body) = (relay.on_volume("index.json"), relay.on_volume("docs/plan.json"));
+    let before = (std::fs::read(&index).expect("the volume's index"), std::fs::read(&body).expect("the body"));
+    assert_eq!(relay.as_owner(Method::DELETE, "/api/docs/plan", None).await.0, StatusCode::OK);
+    // What the race leaves: the tombstone, and the document listed again.
+    relay.server.stop().await.expect("stop");
+    std::fs::write(&index, &before.0).expect("index back");
+    std::fs::write(&body, &before.1).expect("body back");
+    relay.restart().await;
+    assert!(relay.listed().await.contains(&"plan".to_string()), "listed though deleted");
+
+    assert_eq!(relay.as_owner(Method::DELETE, "/api/docs/plan", None).await.0, StatusCode::OK, "deleted again");
+    assert!(!relay.listed().await.contains(&"plan".to_string()));
+    assert_eq!(relay.as_owner(Method::DELETE, "/api/docs/plan", None).await.0, StatusCode::GONE);
 }
 
 /// A delete as the first request deletes the document and no other.

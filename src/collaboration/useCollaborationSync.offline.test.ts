@@ -12,15 +12,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Doc as YDoc, applyUpdate, encodeStateAsUpdate } from 'yjs';
 
 vi.mock('./UnifiedSyncProvider', () => ({
-  UnifiedSyncProvider: vi.fn(() => ({
+  UnifiedSyncProvider: vi.fn(function () { return ({
     connect: vi.fn(), disconnect: vi.fn(), destroy: vi.fn(), joinDocument: vi.fn(), requestSync: vi.fn(),
     setLocalAwareness: vi.fn(), setLocalUser: vi.fn(), updateCursor: vi.fn(), updateSelection: vi.fn(),
     onAwarenessChange: () => () => {}, getAwareness: () => ({ setLocalState: vi.fn(), on: vi.fn(), off: vi.fn(), getStates: () => new Map() }),
-  })),
+  }); }),
 }));
 vi.mock('y-indexeddb', () => ({
   // Loaded when the test says so (`_setIdbSynced`).
-  IndexeddbPersistence: vi.fn(() => ({ whenSynced: new Promise(() => {}), destroy: vi.fn() })),
+  IndexeddbPersistence: vi.fn(function () { return ({ whenSynced: new Promise(() => {}), destroy: vi.fn() }); }),
 }));
 const getYdoc = vi.hoisted(() => vi.fn<(docId: string) => Promise<Uint8Array | null>>());
 vi.mock('../store/relayDocumentStore', () => ({

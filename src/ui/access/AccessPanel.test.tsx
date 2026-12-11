@@ -226,6 +226,20 @@ describe('AccessPanel — permission gating', () => {
     expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
   });
 
+  it('offers no change before the workspace’s listing has brought the share list (DSK-94)', async () => {
+    // A save replaces the whole list on the relay: one made now would drop every share not shown.
+    h.relayDocuments = {};
+    render(<AccessPanel scope="document" documentId={DOC_ID} onClose={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getByText(/once the workspace’s documents have loaded/)).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
+  });
+
+  it('offers the owner changes once the share list is here', async () => {
+    render(<AccessPanel scope="document" documentId={DOC_ID} onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Add' })).toBeTruthy());
+  });
+
   it('explains that a local document cannot be shared', async () => {
     h.entries = {
       [DOC_ID]: { record: { type: 'local', id: DOC_ID, name: 'Scratch' } },

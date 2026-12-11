@@ -28,6 +28,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.resetAllMocks();
   vi.restoreAllMocks();
 });
 

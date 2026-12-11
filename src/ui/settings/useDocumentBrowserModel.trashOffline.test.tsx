@@ -10,7 +10,7 @@
  * reported as done, and the document's local writing cache was purged all the
  * same. A local document the Trash had no room for was lost outright.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 
 const h = vi.hoisted(() => ({ purge: vi.fn(), trashWrites: true }));
@@ -34,7 +34,7 @@ vi.mock('../../storage/TrashStorage', async (importOriginal) => {
 import { canDelete, useDocumentBrowserModel } from './useDocumentBrowserModel';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { loadDocumentFromStorage, saveDocumentToStorage } from '../../store/persistenceStore';
-import { useRelayDocumentStore, type DocumentProvider } from '../../store/relayDocumentStore';
+import { NoRoomInTrashError, useRelayDocumentStore, type DocumentProvider } from '../../store/relayDocumentStore';
 import { useConnectionStore } from '../../store/connectionStore';
 import { useCollectionStore } from '../../store/collectionStore';
 import { useNotificationStore } from '../../store/notificationStore';
@@ -42,6 +42,9 @@ import { useConfirmStore, type ConfirmRequest } from '../confirm/confirmStore';
 import { getDocumentMetadata, type DiagramDocument } from '../../types/Document';
 import { toCachedDocument, type RemoteDocument } from '../../types/DocumentRegistry';
 import { RelayError } from '../../api/relayClient';
+
+// What `ReturnType<typeof vi.fn>` was before Vitest 4: callable with anything.
+type AnyMock = Mock<(...args: any[]) => any>;
 
 const HOUR = 60 * 60 * 1000;
 
@@ -134,9 +137,9 @@ async function askingNothing(action: () => Promise<void>) {
 /** Let the lazily imported notifications land. */
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
-let trash: ReturnType<typeof vi.fn>;
-let hardDelete: ReturnType<typeof vi.fn>;
-let refreshList: ReturnType<typeof vi.fn>;
+let trash: AnyMock;
+let hardDelete: AnyMock;
+let refreshList: AnyMock;
 
 beforeEach(() => {
   cleanup();
@@ -280,6 +283,8 @@ describe('a delete the relay refuses says why, and keeps the local writing cache
     ['a document not found just now (404)', new RelayError(404, '/docs/r1', 'not found'), 'error', '“Plan” couldn’t be found in the workspace just now. Try again in a moment.'],
     ['a refusal (403), which may be permission', new RelayError(403, '/docs/r1', 'forbidden'), 'error', 'The workspace refused to delete “Plan”: you may not have permission.'],
     ['a session to renew (401)', new RelayError(401, '/docs/r1', 'unauthorized'), 'error', '“Plan” wasn’t deleted: your session needed renewing. Try again.'],
+    // Trash is tried first: with no room for the copy, nothing is deleted (DSK-315).
+    ['no room in the Trash for its copy', new NoRoomInTrashError('Plan'), 'error', '“Plan” wasn’t deleted: there’s no room on this device to keep it in the Trash.'],
   ];
 
   for (const [what, error, severity, message] of refusals) {
@@ -352,6 +357,17 @@ describe('a delete the relay refuses says why, and keeps the local writing cache
     expect(h.purge).not.toHaveBeenCalled();
     expect(useCollectionStore.getState().assignments['r1']).toBe(collection);
     expect(messages('error')).toEqual(['“Plan” wasn’t deleted. Check your connection and try again.']);
+  });
+
+  it('a permanent delete leaves the document first if it is open: its stored copy goes with it', async () => {
+    signIn();
+    seedRemote('r1', 'Plan');
+    const { result } = renderHook(() => useDocumentBrowserModel());
+
+    await answering(true, () => result.current.handlePermanentDelete('r1'));
+    await settle();
+
+    expect(hardDelete).toHaveBeenCalledWith('r1', { leaveOpenDocument: true });
   });
 
   it('a delete that succeeds still reports success and purges the cache', async () => {

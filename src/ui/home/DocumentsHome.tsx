@@ -400,6 +400,19 @@ export function DocumentsHome({
     ? (collections.find((c) => c.id === collectionFilter)?.name ?? 'Collection')
     : NAV_LABELS[nav];
 
+  // A view whose sidebar entry has gone, when the session ends (Cloud, Shared
+  // with me) or the last offline document is back in sync, returns to All
+  // documents rather than showing a list that nothing in the sidebar names
+  // (DSK-94).
+  const viewGone =
+    (!isInRelayMode && (nav === 'cloud' || nav === 'shared')) ||
+    (nav === 'cached' && documentCounts.cached === 0);
+  useEffect(() => {
+    if (!viewGone) return;
+    setNav('all');
+    setFilterMode('all');
+  }, [viewGone, setFilterMode]);
+
   const navItems: { id: NavId; label: string; icon: typeof FolderOpen; count: number | null }[] = [
     { id: 'all', label: NAV_LABELS.all, icon: FolderOpen, count: documentCounts.total },
     { id: 'recents', label: NAV_LABELS.recents, icon: Clock, count: null },
@@ -408,9 +421,10 @@ export function DocumentsHome({
   if (isInRelayMode) {
     navItems.push({ id: 'cloud', label: NAV_LABELS.cloud, icon: Cloud, count: documentCounts.relay });
     navItems.push({ id: 'shared', label: NAV_LABELS.shared, icon: Users, count: documentCounts.shared });
-    if (documentCounts.cached > 0) {
-      navItems.push({ id: 'cached', label: NAV_LABELS.cached, icon: Database, count: documentCounts.cached });
-    }
+  }
+  // Copies kept on this device: they're there signed in or not (DSK-94).
+  if (documentCounts.cached > 0) {
+    navItems.push({ id: 'cached', label: NAV_LABELS.cached, icon: Database, count: documentCounts.cached });
   }
 
   const onNew = () => {

@@ -36,6 +36,7 @@ import {
   getTrashItem,
   getTrashedBlobReferences,
   moveToTrash,
+  settleTrashMove,
   recoverFromTrash,
   permanentlyDeleteFromTrash,
   emptyTrash,
@@ -115,7 +116,31 @@ interface TrashActions {
    * Strand a relay document into the trash (category 3): it was hard-deleted on
    * the relay, but we keep our last local copy here rather than wiping it.
    */
-  trashStranded: (doc: DiagramDocument, origin: TrashOrigin) => void;
+  /**
+   * Keep a workspace document's copy in Trash. False when Trash couldn't take
+   * it (storage full): nothing changed, and the copy is still all there is.
+   * `write` makes room for it (DSK-315).
+   */
+  trashStranded: (
+    doc: DiagramDocument,
+    origin: TrashOrigin,
+    write?: (key: string, value: string) => boolean,
+    options?: { pending?: boolean },
+  ) => boolean;
+
+  /**
+   * Finish a `pending` move once the document was deleted: Trash keeps to its
+   * limit again, and the document leaves its collection. Until then a refused
+   * delete costs nothing: no older item went, and the collection stayed.
+   */
+  settle: (id: string) => Promise<void>;
+
+  /**
+   * End a `pending` move whose copy stays in Trash though the document wasn't
+   * deleted (it replaced an older copy there): it counts toward the limit
+   * again. The document keeps its collection.
+   */
+  release: (id: string) => Promise<void>;
 
   /**
    * Restore a trashed document. Both kinds come back as a *local* document — a
@@ -156,15 +181,34 @@ export const useTrashStore = create<TrashState & TrashActions>((set, get) => ({
     return true;
   },
 
-  trashStranded: (doc, origin) => {
-    moveToTrash(doc, getDocumentMetadata(doc), undefined, {
+  trashStranded: (doc, origin, write, options) => {
+    const pending = options?.pending === true;
+    const kept = moveToTrash(doc, getDocumentMetadata(doc), undefined, {
       kind: 'stranded',
       origin,
       blobReferences: collectBlobReferences(doc),
+      ...(write ? { write } : {}),
+      ...(pending ? { pending: true } : {}),
     });
+    if (!kept) return false;
     get().refresh();
     // See trashLocal: drop collection enrollment for the stranded doc (JP-418).
-    useCollectionStore.getState().assignDocument(doc.id, null);
+    // A pending move keeps it until `settle`.
+    if (!pending) useCollectionStore.getState().assignDocument(doc.id, null);
+    return true;
+  },
+
+  settle: async (id) => {
+    const dropped = settleTrashMove(id);
+    get().refresh();
+    useCollectionStore.getState().assignDocument(id, null);
+    if (dropped > 0) await reclaimOrphanedBlobs();
+  },
+
+  release: async (id) => {
+    const dropped = settleTrashMove(id);
+    get().refresh();
+    if (dropped > 0) await reclaimOrphanedBlobs();
   },
 
   restore: async (id) => {

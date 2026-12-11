@@ -30,6 +30,8 @@ import { useDeviceStorageStore } from '../store/deviceStorageStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { pendingPagesForDoc, usePendingSyncPages } from '../store/pendingSyncPages';
 import { deleteDocumentFromStorage, loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
+import { forgetKeptFiles, hasWhiteboardNotes, keptFilesOf } from '../store/storageRoom';
+import { holdsRefusedSave } from '../store/refusedSaves';
 import { getDocProvider, useRelayDocumentStore } from '../store/relayDocumentStore';
 import { reclaimOrphanedBlobs } from '../store/trashStore';
 import { STORAGE_KEYS, type DiagramDocument } from '../types/Document';
@@ -61,12 +63,7 @@ function openedHere(docId: string): DiagramDocument | null {
   return doc?.isRelayDocument ? doc : null;
 }
 
-export function hasWhiteboardNotes(doc: DiagramDocument | null): boolean {
-  const whiteboard = doc?.whiteboard as { boards?: Record<string, { notes?: object }>; notes?: object } | undefined;
-  // `notes` on its own is the single-board format older documents have.
-  const boards = [...Object.values(whiteboard?.boards ?? {}), { notes: whiteboard?.notes }];
-  return boards.some((board) => Object.keys(board.notes ?? {}).length > 0);
-}
+export { hasWhiteboardNotes };
 
 /** The boards and their notes, without which board is open and whether they show. */
 export function notesOf(doc: DiagramDocument): unknown {
@@ -97,14 +94,16 @@ export async function removeOfflineCopy(docId: string, { settings = false } = {}
     return getSyncStateManager().hasPendingChanges(docId) || pendingPagesForDoc(docId).length > 0 || Object.values(pending).includes(docId);
   };
   if (isOpen()) return 'open';
-  if (isQueued()) return 'unsynced';
+  // A save the workspace refused for good is in the stored copy alone (DSK-315).
+  if (isQueued() || holdsRefusedSave(docId)) return 'unsynced';
   const workspaceId = activeWorkspaceId();
   // What's judged below must still be what's stored when it goes: sending a
   // file can take minutes, and a note written meanwhile is nowhere else.
   const stored = () => localStorage.getItem(STORAGE_KEYS.DOCUMENT_PREFIX + docId);
   const judged = stored();
   const copies = [openedHere(docId), await RelayDocumentCache.get(workspaceId, docId)].filter((copy) => copy !== null);
-  const files = [...new Set(copies.flatMap(collectBlobReferences))];
+  // A stored copy that went to make room left its files behind (DSK-315).
+  const files = [...new Set([...copies.flatMap(collectBlobReferences), ...keptFilesOf(docId)])];
 
   let workspace: Uint8Array | null;
   let room: string;
@@ -128,7 +127,11 @@ export async function removeOfflineCopy(docId: string, { settings = false } = {}
     const needed = files.filter((hash) => state === null || state.includes(hash));
     if (needed.length > 0 && (await provider.uploadBlobs(needed)).failed > 0) return 'files';
   } catch (error) {
-    return error instanceof RelayError && [403, 404, 410].includes(error.status) ? 'gone' : 'unreachable';
+    if (!(error instanceof RelayError && [403, 404, 410].includes(error.status))) return 'unreachable';
+    // Files a copy left behind can't reach a document that's gone, and no copy
+    // that stays uses them: those it uses, it counts itself (DSK-315).
+    forgetKeptFiles([docId]);
+    return 'gone';
   }
 
   // Asked again here: it may have been opened, or edited, while the workspace
@@ -153,6 +156,8 @@ export async function removeOfflineCopy(docId: string, { settings = false } = {}
       return { documents };
     });
   }
+  // They're in the workspace now, or no longer used.
+  forgetKeptFiles([docId]);
   await reclaimOrphanedBlobs(files);
   void useDeviceStorageStore.getState().measure();
   useDeviceStorageStore.getState().measureLater();

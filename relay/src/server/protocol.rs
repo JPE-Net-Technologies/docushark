@@ -271,6 +271,7 @@ impl DocId {
 }
 
 /// A document id in NFC, as object storage names its objects (DSK-324).
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ObjectStem(String);
 
 impl ObjectStem {

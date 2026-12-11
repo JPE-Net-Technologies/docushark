@@ -11,7 +11,7 @@
  * Failure mapping renders the SERVER's numbers (413 body) — no client copy
  * of the cap exists to drift.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import {
   publishDocument,
   unpublishDocument,
@@ -23,6 +23,9 @@ import {
 } from './publishFlow';
 import { RelayError } from '../api/relayClient';
 import { WebClientError } from '../api/webClient';
+
+// What `ReturnType<typeof vi.fn>` was before Vitest 4: callable with anything.
+type AnyMock = Mock<(...args: any[]) => any>;
 
 const calls: string[] = [];
 
@@ -47,7 +50,7 @@ vi.mock('../api/webClient', async (importOriginal) => {
         if (prop in webMock) {
           return (...args: unknown[]) => {
             calls.push(prop);
-            return (webMock as Record<string, ReturnType<typeof vi.fn>>)[prop]!(...args);
+            return (webMock as Record<string, AnyMock>)[prop]!(...args);
           };
         }
         return (target as Record<string, unknown>)[prop];
@@ -87,6 +90,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.resetAllMocks();
   vi.restoreAllMocks();
 });
 

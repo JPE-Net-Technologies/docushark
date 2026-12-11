@@ -25,6 +25,8 @@ import {
   usePersistenceStore,
 } from '../store/persistenceStore';
 import { usePendingSyncPages } from '../store/pendingSyncPages';
+import { forgetKeptFiles } from '../store/storageRoom';
+import { forgetRefusedSaves } from '../store/refusedSaves';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { purgeLocalDocRoom } from '../collaboration/ensureCollabSession';
 import { clearConnection } from '../api/relayConnection';
@@ -69,6 +71,9 @@ export async function removeCurrentWorkspace(): Promise<void> {
   //    document can have the same id: it was moved out of the workspace.
   const stored = [...docIds].filter((id) => loadDocumentFromStorage(id)?.isRelayDocument);
   stored.forEach(deleteDocumentFromStorage);
+  // …and the files of those that went to make room (DSK-315).
+  forgetKeptFiles(docIds);
+  forgetRefusedSaves(docIds);
   usePersistenceStore.setState(({ documents }) => ({
     documents: Object.fromEntries(Object.entries(documents).filter(([id]) => !stored.includes(id))),
   }));

@@ -27,7 +27,8 @@ const h = vi.hoisted(() => ({
   removeDocument: vi.fn(),
   notifyError: vi.fn(),
   notifyInfo: vi.fn(),
-  trashStranded: vi.fn(),
+  /** Trash takes the copy unless a test says it has no room. */
+  trashStranded: vi.fn((..._args: unknown[]) => true),
   isLocalDocument: vi.fn(() => false),
   getDocument: vi.fn(),
   registerRemote: vi.fn(),
@@ -86,6 +87,7 @@ import {
   useRelayDocumentStore,
   RelayDocumentAccessRevokedError,
   handleReplayFailure,
+  saveStamp,
 } from './relayDocumentStore';
 import { usePersistenceStore } from './persistenceStore';
 
@@ -153,11 +155,48 @@ describe('a 403 on open', () => {
     useRelayDocumentStore.setState({ relayDocuments: { [DOC]: { modifiedAt: 200 } as never } });
     await useRelayDocumentStore.getState().loadRelayDocument(DOC).catch(() => {});
 
-    expect(h.trashStranded).toHaveBeenCalledWith(cached, expect.objectContaining({ relayId: expect.any(String) }));
+    expect(h.trashStranded).toHaveBeenCalledWith(cached, expect.objectContaining({ relayId: expect.any(String) }), expect.any(Function));
     expect(h.discardPending).toHaveBeenCalledWith(DOC);
     expect(h.cacheRemove).toHaveBeenCalled();
     expect(h.notifyInfo).toHaveBeenCalledWith(expect.stringContaining('Trash'));
     expect(h.notifyError).not.toHaveBeenCalled();
+  });
+
+  it('removes the stored copy and its refused save once Trash holds the work, unless it is newer (DSK-315)', async () => {
+    const cached = { id: DOC, name: 'Field notes', pages: {}, pageOrder: [], modifiedAt: 100 };
+    h.hasPendingChanges.mockReturnValue(true);
+    h.cacheGet.mockResolvedValue(cached);
+    const storedKey = `docushark-doc-${DOC}`;
+    localStorage.setItem(storedKey, JSON.stringify({ ...cached, isRelayDocument: true }));
+    localStorage.setItem('docushark-refused-saves', JSON.stringify({ [DOC]: 100 }));
+    useRelayDocumentStore.setState({ relayDocuments: { [DOC]: { modifiedAt: 200 } as never } });
+    await useRelayDocumentStore.getState().loadRelayDocument(DOC).catch(() => {});
+    expect(localStorage.getItem(storedKey)).toBeNull();
+    expect(localStorage.getItem('docushark-refused-saves')).toBeNull();
+
+    // Newer than what Trash got: it stays.
+    const newer = JSON.stringify({ ...cached, isRelayDocument: true, modifiedAt: 150 });
+    localStorage.setItem(storedKey, newer);
+    useRelayDocumentStore.setState({ relayDocuments: { [DOC]: { modifiedAt: 200 } as never } });
+    await useRelayDocumentStore.getState().loadRelayDocument(DOC).catch(() => {});
+    expect(localStorage.getItem(storedKey)).toBe(newer);
+    localStorage.removeItem(storedKey);
+  });
+
+  it('keeps the work queued, cached and listed when Trash has no room, and says so (DSK-315)', async () => {
+    const cached = { id: DOC, name: 'Field notes', pages: {}, pageOrder: [], modifiedAt: 100 };
+    h.hasPendingChanges.mockReturnValue(true);
+    h.cacheGet.mockResolvedValue(cached);
+    h.trashStranded.mockReturnValueOnce(false);
+    useRelayDocumentStore.setState({ relayDocuments: { [DOC]: { modifiedAt: 200 } as never } });
+    await useRelayDocumentStore.getState().loadRelayDocument(DOC).catch(() => {});
+
+    expect(h.trashStranded).toHaveBeenCalledTimes(1);
+    expect(h.discardPending).not.toHaveBeenCalled();
+    expect(h.cacheRemove).not.toHaveBeenCalled();
+    expect(h.removeDocument).not.toHaveBeenCalled();
+    expect(h.notifyInfo).not.toHaveBeenCalled();
+    expect(h.notifyError).toHaveBeenCalledWith(expect.stringContaining('no room'), expect.anything());
   });
 
   it('KEEPS the offline copy when there are pending edits but no readable copy', async () => {
@@ -183,10 +222,11 @@ describe('a refused replay of a queued save (DSK-13)', () => {
   });
 
   it('moves the work to Trash and drops its queued saves', async () => {
-    await handleReplayFailure(DOC, forbidden());
+    await handleReplayFailure(DOC, forbidden(), saveStamp());
     expect(h.trashStranded).toHaveBeenCalledWith(
       expect.objectContaining({ id: DOC, name: 'Field notes' }),
       expect.objectContaining({ relayId: expect.any(String) }),
+      expect.any(Function),
     );
     expect(h.discardPending).toHaveBeenCalledWith(DOC);
     expect(h.notifyInfo).toHaveBeenCalledWith(expect.stringContaining('Trash'));
@@ -194,27 +234,28 @@ describe('a refused replay of a queued save (DSK-13)', () => {
 
   it('leaves the open document to the collaboration layer', async () => {
     usePersistenceStore.setState({ currentDocumentId: DOC });
-    await handleReplayFailure(DOC, forbidden());
+    await handleReplayFailure(DOC, forbidden(), saveStamp());
     expect(h.trashStranded).not.toHaveBeenCalled();
     expect(h.discardPending).not.toHaveBeenCalled();
   });
 
   it('leaves any other failure to the queue’s retries', async () => {
-    await handleReplayFailure(DOC, new RelayError(500, `/api/docs/${DOC}`, 'ERR_INTERNAL'));
-    await handleReplayFailure(DOC, new RelayError(503, `/api/docs/${DOC}`, 'unavailable'));
-    await handleReplayFailure(DOC, new RelayError(429, `/api/docs/${DOC}`, 'ERR_RATE_LIMIT'));
-    await handleReplayFailure(DOC, new RelayError(401, `/api/docs/${DOC}`, 'expired'));
-    await handleReplayFailure(DOC, new RelayError(507, `/api/docs/${DOC}`, 'storage full'));
-    await handleReplayFailure(DOC, new Error('Network down'));
+    await handleReplayFailure(DOC, new RelayError(500, `/api/docs/${DOC}`, 'ERR_INTERNAL'), saveStamp());
+    await handleReplayFailure(DOC, new RelayError(503, `/api/docs/${DOC}`, 'unavailable'), saveStamp());
+    await handleReplayFailure(DOC, new RelayError(429, `/api/docs/${DOC}`, 'ERR_RATE_LIMIT'), saveStamp());
+    await handleReplayFailure(DOC, new RelayError(401, `/api/docs/${DOC}`, 'expired'), saveStamp());
+    await handleReplayFailure(DOC, new RelayError(507, `/api/docs/${DOC}`, 'storage full'), saveStamp());
+    await handleReplayFailure(DOC, new Error('Network down'), saveStamp());
     expect(h.trashStranded).not.toHaveBeenCalled();
     expect(h.discardPending).not.toHaveBeenCalled();
   });
 
   it('treats a 410 the same way: the document was deleted, or replaced by a restored version (DSK-282)', async () => {
-    await handleReplayFailure(DOC, gone());
+    await handleReplayFailure(DOC, gone(), saveStamp());
     expect(h.trashStranded).toHaveBeenCalledWith(
       expect.objectContaining({ id: DOC, name: 'Field notes' }),
       expect.objectContaining({ relayId: expect.any(String) }),
+      expect.any(Function),
     );
     expect(h.discardPending).toHaveBeenCalledWith(DOC);
     expect(h.removeDocument).toHaveBeenCalledWith(DOC);
@@ -225,7 +266,7 @@ describe('a refused replay of a queued save (DSK-13)', () => {
 
   it('leaves the open document to the collaboration layer on a 410 too', async () => {
     usePersistenceStore.setState({ currentDocumentId: DOC });
-    await handleReplayFailure(DOC, gone());
+    await handleReplayFailure(DOC, gone(), saveStamp());
     expect(h.trashStranded).not.toHaveBeenCalled();
     expect(h.discardPending).not.toHaveBeenCalled();
   });
@@ -235,7 +276,7 @@ describe('a refused replay of a queued save (DSK-13)', () => {
     // the same id. Its old workspace saves can only be refused; the document
     // itself is the user's own and must stay where it is.
     h.isLocalDocument.mockReturnValue(true);
-    await handleReplayFailure(DOC, forbidden());
+    await handleReplayFailure(DOC, forbidden(), saveStamp());
     expect(h.trashStranded).not.toHaveBeenCalled();
     expect(h.removeDocument).not.toHaveBeenCalled();
     expect(h.discardPending).toHaveBeenCalledWith(DOC);
@@ -247,7 +288,7 @@ describe('a refused replay of a queued save (DSK-13)', () => {
     const app = readFileSync(resolve(__dirname, '../ui/App.tsx'), 'utf-8');
     const provider = app.slice(app.indexOf('syncManager.setProvider({'), app.indexOf('syncManager.initialize()'));
     expect(provider).toContain('saveToHost(');
-    expect(provider).toContain('handleReplayFailure(doc.id, e)');
+    expect(provider).toContain('handleReplayFailure(doc.id, e, sentAt)');
     // DSK-320: a document the workspace already has is never replaced.
     expect(provider.indexOf('if (await keepQueuedWorkApart(doc)) return')).toBeGreaterThan(0);
     expect(provider.indexOf('keepQueuedWorkApart(doc)')).toBeLessThan(provider.indexOf('saveToHost('));
@@ -268,14 +309,14 @@ describe('queued saves left behind by a document that already went (DSK-282)', (
 
   it('keeps the queued body in Trash when Trash has nothing as new, then drops the saves', async () => {
     h.getTrashItem.mockReturnValue({ id: DOC, originalMetadata: { modifiedAt: 200 } });
-    await handleReplayFailure(DOC, gone());
-    expect(h.trashStranded).toHaveBeenCalledWith(queued, expect.objectContaining({ relayId: expect.any(String) }));
+    await handleReplayFailure(DOC, gone(), saveStamp());
+    expect(h.trashStranded).toHaveBeenCalledWith(queued, expect.objectContaining({ relayId: expect.any(String) }), expect.any(Function));
     expect(h.discardPending).toHaveBeenCalledWith(DOC);
   });
 
   it('only drops the saves when Trash already holds a copy at least as new', async () => {
     h.getTrashItem.mockReturnValue({ id: DOC, originalMetadata: { modifiedAt: 300 } });
-    await handleReplayFailure(DOC, gone());
+    await handleReplayFailure(DOC, gone(), saveStamp());
     expect(h.trashStranded).not.toHaveBeenCalled();
     expect(h.notifyInfo).not.toHaveBeenCalled();
     expect(h.discardPending).toHaveBeenCalledWith(DOC);

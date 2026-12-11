@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
 import * as Y from 'yjs';
 import * as syncProtocol from 'y-protocols/sync';
 import * as encoding from 'lib0/encoding';
@@ -20,6 +20,9 @@ import {
   type ErrorResponse,
   type JoinDocRequest,
 } from './protocol';
+
+// What `ReturnType<typeof vi.fn>` was before Vitest 4: callable with anything.
+type AnyMock = Mock<(...args: any[]) => any>;
 
 // Mock WebSocket class
 class MockWebSocket {
@@ -153,10 +156,10 @@ function restoreWebSocket(): void {
 describe('UnifiedSyncProvider', () => {
   let doc: Y.Doc;
   let provider: UnifiedSyncProvider;
-  let onStatusChange: ReturnType<typeof vi.fn>;
-  let onSynced: ReturnType<typeof vi.fn>;
-  let onAuthenticated: ReturnType<typeof vi.fn>;
-  let onDocumentEvent: ReturnType<typeof vi.fn>;
+  let onStatusChange: AnyMock;
+  let onSynced: AnyMock;
+  let onAuthenticated: AnyMock;
+  let onDocumentEvent: AnyMock;
 
   function createProvider(overrides: Partial<UnifiedSyncProviderOptions> = {}): UnifiedSyncProvider {
     const options: UnifiedSyncProviderOptions = {

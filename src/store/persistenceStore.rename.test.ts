@@ -35,6 +35,7 @@ describe('applyRemoteDocumentName', () => {
       currentDocumentName: 'Old Name',
       documents: { 'doc-1': meta('doc-1', 'Old Name') },
     } as never);
+    vi.resetAllMocks();
     vi.restoreAllMocks();
   });
 
@@ -79,6 +80,7 @@ describe('applyRemoteDocumentName', () => {
 
 describe('renameDocument durability (JP-324 #9)', () => {
   beforeEach(() => {
+    vi.resetAllMocks();
     vi.restoreAllMocks();
   });
 

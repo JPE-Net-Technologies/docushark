@@ -31,6 +31,7 @@ import {
   useIsCloudSignedIn,
   isCloudSignedIn,
   getDocProvider,
+  NoRoomInTrashError,
 } from '../../store/relayDocumentStore';
 import { RelayError } from '../../api/relayClient';
 import { ensureCollabSessionForDoc } from '../../collaboration/ensureCollabSession';
@@ -247,6 +248,12 @@ export interface DocumentBrowserModel {
   offlineProgress: Map<string, OfflineProgress>;
   // Flags / identity
   isInRelayMode: boolean;
+  /**
+   * A usable session whose provider is up: sharing and the other REST actions
+   * reach the workspace. A session that ended keeps its token until it lapses
+   * (DSK-94).
+   */
+  cloudSignedIn: boolean;
   isConnectedToHost: boolean;
   isHost: boolean;
   relaySessionUsable: boolean;
@@ -385,7 +392,12 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   // documents changes no entry, so it's watched too (DSK-320).
   const workspaceId = useConnectionStore(activeWorkspaceId);
 
-  const isInRelayMode = isRelayLive;
+  // The workspace's views (Cloud, Shared with me, Offline) and sharing follow a
+  // usable session, not the live socket. The socket is connected only while a
+  // workspace document is open, and drops with the network, while the list is
+  // the registry's either way (DSK-94). Sharing goes through the REST provider,
+  // as transfers do (JP-211).
+  const isInRelayMode = relaySessionUsable;
   const isConnectedToHost = isRelayLive && authenticated;
   const isHost = false;
 
@@ -396,7 +408,9 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     if (filterMode === 'local') {
       filtered = allDocs.filter((d) => d.type === 'local');
     } else if (filterMode === 'relay') {
-      filtered = allDocs.filter((d) => d.type === 'remote');
+      // The workspace's documents, in offline mode too: a dropped connection
+      // makes each a cached record, and they're the same documents (DSK-94).
+      filtered = allDocs.filter(isSyncedDocument);
     } else if (filterMode === 'cached') {
       filtered = allDocs.filter((d) => d.type === 'cached');
     } else if (filterMode === 'shared') {
@@ -517,7 +531,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     return {
       total: allDocs.length,
       local: allDocs.filter((d) => d.type === 'local').length,
-      relay: allDocs.filter((d) => d.type === 'remote').length,
+      relay: allDocs.filter(isSyncedDocument).length,
       cached: allDocs.filter((d) => d.type === 'cached').length,
       shared: allDocs.filter((d) => isSharedWithMe(d, currentUser?.id)).length,
     };
@@ -718,7 +732,9 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         });
         if (!ok) return;
         try {
-          await deleteFromHost(docId);
+          // Its stored copy goes with it: the open document is left first,
+          // or its next save would bring it back as a personal one.
+          await deleteFromHost(docId, { leaveOpenDocument: true });
         } catch (error) {
           console.error('Failed to permanently delete relay document:', error);
           const refusal = refusalOf(error);
@@ -1378,6 +1394,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     offlineStatuses,
     offlineProgress,
     isInRelayMode,
+    cloudSignedIn: signedIn,
     isConnectedToHost,
     isHost,
     relaySessionUsable,
@@ -1471,6 +1488,8 @@ export function workspaceDeleteBlocked(): DeleteRefusal | null {
 
 /** What a failed relay delete stands for. */
 function refusalOf(error: unknown): DeleteRefusal {
+  // Trash had no room for the copy, so the workspace document wasn't deleted.
+  if (error instanceof NoRoomInTrashError) return 'no-room';
   if (error instanceof RelayError) {
     if (error.status === 410) return 'gone';
     if (error.status === 404) return 'not-found';
@@ -1594,7 +1613,13 @@ export function canEdit(record: DocumentRecord, _userId?: string, userRole?: str
   return false;
 }
 
-/** Check if user can manage permissions on a document */
+/**
+ * Check if user can manage permissions on a document. `isInRelayMode` is
+ * `cloudSignedIn`: a usable token, and the `authenticated` flag, which every
+ * dropped socket connection clears while the REST provider stays up. So Edit
+ * permissions hide while the connection is down, though sharing runs over the
+ * REST provider. The Share menu reads the provider itself (`shareBlock`).
+ */
 export function canManagePermissions(
   record: DocumentRecord,
   isInRelayMode: boolean,
