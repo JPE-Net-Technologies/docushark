@@ -292,6 +292,12 @@ async fn run_doc_mirror_worker(
                     }
                 }
             }
+            MirrorOp::DeleteObject { ws, doc_id, ext } => {
+                let key = s3.doc_object_key(&ws, &doc_id, ext);
+                if let Err(e) = s3.delete_object_at(&key).await {
+                    log::warn!("R2 doc mirror DELETE failed for {}: {}", key, e);
+                }
+            }
             MirrorOp::Flush(ack) => {
                 // FIFO ⇒ every prior op has been processed; release the drainer.
                 let _ = ack.send(());
