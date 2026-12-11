@@ -750,8 +750,16 @@ export const useDocumentRegistry = create<DocumentRegistryState & DocumentRegist
         // a share-link snapshot is render state for one tab, and persisting it
         // would leave a "Shared with you" ghost in the visitor's storage across
         // sessions (JP-464).
+        //
+        // The record alone (DSK-315). The whole entry was written, so every
+        // document opened here was stored a second time, in this one key, and
+        // rewritten on every change to the registry — never read back, since
+        // `merge` drops it. A large document filled localStorage, and then this
+        // write threw.
         entries: Object.fromEntries(
-          Object.entries(state.entries).filter(([, e]) => e.record.type !== 'external'),
+          Object.entries(state.entries)
+            .filter(([, e]) => e.record.type !== 'external')
+            .map(([id, e]) => [id, { record: e.record, isLoading: false }]),
         ),
         // Don't persist: activeDocumentId, lastSyncAt, isFetchingRemote, error
       }),

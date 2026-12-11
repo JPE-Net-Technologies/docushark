@@ -45,8 +45,12 @@ interface CachedDocumentRefs {
 /** A file's id, its content's hash, wherever it's written. */
 const FILE_ID = /[0-9a-f]{64}/g;
 
-/** The keys of what uses files in localStorage: stored documents, the Trash's, and the PDF defaults (their logo). */
-const USES_FILES = /^docushark-((trash-)?doc-|pdf-export$)/;
+/**
+ * The keys of what uses files in localStorage: stored documents, the Trash's,
+ * the PDF defaults (their logo), and the files of copies that went to make
+ * room (DSK-315, `KEPT_FILES_KEY`).
+ */
+const USES_FILES = /^docushark-((trash-)?doc-|pdf-export$|kept-files$)/;
 
 /**
  * Check if a blob is an icon (SVG file).
@@ -210,6 +214,8 @@ export class BlobGarbageCollector {
    *   misses one another tab made, a damaged one can't be parsed, and a PDF's
    *   logo isn't among a document's references.
    * - The PDF defaults' logo, and the shapes saved to a library.
+   * - The files of stored copies that went to make room (DSK-315): they may
+   *   not have reached the workspace yet.
    */
   private async addReferencesElsewhere(references: Set<string>): Promise<void> {
     getTrashedBlobReferences().forEach((id) => references.add(id));

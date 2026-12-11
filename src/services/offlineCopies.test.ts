@@ -115,6 +115,12 @@ const STAYS: [string, CopyStays, () => void][] = [
   ['it is open here', 'open', () => void usePersistenceStore.setState({ currentDocumentId: 'plan' })],
   ['a save is queued for it', 'unsynced', () => void (mocks.pending = true)],
   ['a page made offline is still to be sent', 'unsynced', () => usePendingSyncPages.getState().markPending('p9', 'plan')],
+  [
+    'a save of it was refused for good (DSK-315)',
+    'unsynced',
+    () => localStorage.setItem('docushark-refused-saves', JSON.stringify({ plan: 1 })),
+  ],
+  ["the refused saves can't be read", 'unsynced', () => localStorage.setItem('docushark-refused-saves', '{torn')],
   ["the workspace can't be asked", 'unreachable', () => void mocks.getDocument.mockRejectedValue(new Error('offline'))],
   ["its state can't be read", 'unreachable', () => void mocks.getYdoc.mockRejectedValue(new Error('offline'))],
   ...[403, 404, 410].map((status): [string, CopyStays, () => void] => [
@@ -162,6 +168,17 @@ describe('removing an offline copy (DSK-310)', () => {
     expect(mocks.reclaim).toHaveBeenCalledExactlyOnceWith([PHOTO, OLD_PHOTO]);
   });
 
+  it('has the files its stored copy left behind sent too, and then forgets them (DSK-315)', async () => {
+    synced({ type: 'file', blobRef: PHOTO });
+    // Its stored copy went to make room, leaving its files behind.
+    localStorage.removeItem('docushark-doc-plan');
+    localStorage.setItem('docushark-kept-files', JSON.stringify({ plan: [PHOTO] }));
+    expect(await removeOfflineCopy('plan')).toBeNull();
+    expect(mocks.upload).toHaveBeenCalledExactlyOnceWith([PHOTO]);
+    expect(mocks.reclaim).toHaveBeenCalledExactlyOnceWith([PHOTO]);
+    expect(localStorage.getItem('docushark-kept-files')).toBeNull();
+  });
+
   it('has all its files sent when the workspace keeps no sync state for it', async () => {
     mocks.getYdoc.mockResolvedValue(null);
     mocks.room = [];
@@ -190,6 +207,21 @@ describe('removing an offline copy (DSK-310)', () => {
     mocks.whileRemoving = () => usePersistenceStore.setState({ currentDocumentId: 'plan' });
     expect(await removeOfflineCopy('plan')).toBeNull();
     expect(here()).toMatchObject({ cached: false, stored: true, listed: true });
+  });
+
+  it.each([403, 404, 410])("forgets the files left behind by a copy of a document that's gone (%i), and keeps the rest (DSK-315)", async (status) => {
+    localStorage.setItem('docushark-kept-files', JSON.stringify({ plan: [PHOTO], other: [OLD_PHOTO] }));
+    mocks.getDocument.mockRejectedValue(new RelayError(status, '/api/docs/plan', 'no'));
+    expect(await removeOfflineCopy('plan')).toBe('gone');
+    expect(JSON.parse(localStorage.getItem('docushark-kept-files')!)).toEqual({ other: [OLD_PHOTO] });
+    expect(here()).toEqual(EVERYTHING);
+  });
+
+  it("keeps the files left behind when the workspace can't be asked", async () => {
+    localStorage.setItem('docushark-kept-files', JSON.stringify({ plan: [PHOTO] }));
+    mocks.getDocument.mockRejectedValue(new Error('offline'));
+    expect(await removeOfflineCopy('plan')).toBe('unreachable');
+    expect(JSON.parse(localStorage.getItem('docushark-kept-files')!)).toEqual({ plan: [PHOTO] });
   });
 
   it.each(STAYS)('keeps all of it when %s', async (_, why, arrange) => {

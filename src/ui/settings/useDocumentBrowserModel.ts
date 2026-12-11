@@ -31,6 +31,7 @@ import {
   useIsCloudSignedIn,
   isCloudSignedIn,
   getDocProvider,
+  NoRoomInTrashError,
 } from '../../store/relayDocumentStore';
 import { RelayError } from '../../api/relayClient';
 import { ensureCollabSessionForDoc } from '../../collaboration/ensureCollabSession';
@@ -731,7 +732,9 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         });
         if (!ok) return;
         try {
-          await deleteFromHost(docId);
+          // Its stored copy goes with it: the open document is left first,
+          // or its next save would bring it back as a personal one.
+          await deleteFromHost(docId, { leaveOpenDocument: true });
         } catch (error) {
           console.error('Failed to permanently delete relay document:', error);
           const refusal = refusalOf(error);
@@ -1485,6 +1488,8 @@ export function workspaceDeleteBlocked(): DeleteRefusal | null {
 
 /** What a failed relay delete stands for. */
 function refusalOf(error: unknown): DeleteRefusal {
+  // Trash had no room for the copy, so the workspace document wasn't deleted.
+  if (error instanceof NoRoomInTrashError) return 'no-room';
   if (error instanceof RelayError) {
     if (error.status === 410) return 'gone';
     if (error.status === 404) return 'not-found';

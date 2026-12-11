@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   getTrashItems,
   moveToTrash,
@@ -11,6 +11,7 @@ import {
   getTrashCount,
   getTrashedBlobReferences,
   getStoredTrashDocument,
+  settleTrashMove,
   type TrashItem,
 } from './TrashStorage';
 import type { DiagramDocument, DocumentMetadata } from '../types/Document';
@@ -125,6 +126,57 @@ describe('TrashStorage', () => {
       expect(getTrashItems().filter((item) => item.id === 'doc-1')).toHaveLength(1);
       expect(getTrashItem('doc-1')?.name).toBe('New copy');
       expect(getStoredTrashDocument('doc-1')?.name).toBe('New copy');
+    });
+
+    describe('when storage has no room (DSK-315)', () => {
+      const TRASH_LIST = 'docushark-trash';
+      const BODY = 'docushark-trash-doc-doc-1';
+      /** A writer for which the named keys don't fit. */
+      const writerRefusing = (...full: string[]) => (key: string, value: string) => {
+        if (full.includes(key)) return false;
+        localStorage.setItem(key, value);
+        return true;
+      };
+
+      it('writes through the writer it is given', () => {
+        const writes: string[] = [];
+        const write = (key: string, value: string) => {
+          writes.push(key);
+          localStorage.setItem(key, value);
+          return true;
+        };
+        expect(moveToTrash(createTestDocument('doc-1', 'Doc'), createTestMetadata('doc-1', 'Doc'), undefined, { write })).toBe(true);
+        expect(writes).toEqual([BODY, TRASH_LIST]);
+      });
+
+      it('changes nothing when the document doesn’t fit', () => {
+        const write = writerRefusing(BODY);
+        expect(moveToTrash(createTestDocument('doc-1', 'Doc'), createTestMetadata('doc-1', 'Doc'), undefined, { write })).toBe(false);
+        expect(localStorage.getItem(BODY)).toBeNull();
+        expect(getTrashItems()).toEqual([]);
+      });
+
+      it('leaves no document nothing lists when the list doesn’t fit', () => {
+        const write = writerRefusing(TRASH_LIST);
+        expect(moveToTrash(createTestDocument('doc-1', 'Doc'), createTestMetadata('doc-1', 'Doc'), undefined, { write })).toBe(false);
+        expect(localStorage.getItem(BODY)).toBeNull();
+      });
+
+      it('puts back the copy already in Trash when the list doesn’t fit', () => {
+        moveToTrash(createTestDocument('doc-1', 'Old copy'), createTestMetadata('doc-1', 'Old copy'));
+        const write = writerRefusing(TRASH_LIST);
+        expect(moveToTrash(createTestDocument('doc-1', 'New copy'), createTestMetadata('doc-1', 'New copy'), undefined, { write })).toBe(false);
+        expect(getStoredTrashDocument('doc-1')?.name).toBe('Old copy');
+        expect(getTrashItem('doc-1')?.name).toBe('Old copy');
+      });
+
+      it('deletes no older item when the list doesn’t fit', () => {
+        for (let i = 0; i < 50; i++) moveToTrash(createTestDocument(`doc-${i}`, `Doc ${i}`), createTestMetadata(`doc-${i}`, `Doc ${i}`));
+        const write = writerRefusing(TRASH_LIST);
+        expect(moveToTrash(createTestDocument('doc-new', 'New'), createTestMetadata('doc-new', 'New'), undefined, { write })).toBe(false);
+        expect(getTrashItems()).toHaveLength(50);
+        expect(getTrashItems().every((item) => getStoredTrashDocument(item.id) !== null)).toBe(true);
+      });
     });
 
     it('enforces max items limit', () => {
@@ -371,5 +423,171 @@ describe('TrashStorage', () => {
 
       expect(getTrashCount()).toBe(2);
     });
+  });
+});
+
+describe('pending moves and the limit (DSK-315)', () => {
+  beforeEach(() => {
+    localStorageMock.clear();
+  });
+
+  const trash = (id: string, options = {}) =>
+    moveToTrash(createTestDocument(id, id), createTestMetadata(id, id), undefined, options);
+
+  it('a pending move neither counts toward the limit nor goes to make room, until it settles', () => {
+    for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
+    expect(trash('pending', { pending: true })).toBe(true);
+    expect(getTrashItems()).toHaveLength(51);
+    // Another write meanwhile lets one item go, as it would alone.
+    expect(trash('other')).toBe(true);
+    expect(getTrashItem('old-0')).toBeUndefined();
+    expect(getTrashItem('old-1')).toBeDefined();
+    expect(getTrashItems()).toHaveLength(51);
+    // Settled: it counts, and the oldest goes with its body.
+    expect(settleTrashMove('pending')).toBe(1);
+    expect(getTrashItems()).toHaveLength(50);
+    expect(getTrashItem('old-1')).toBeUndefined();
+    expect(localStorageMock.getItem('docushark-trash-doc-old-1')).toBeNull();
+    expect(getTrashItem('pending')).toBeDefined();
+  });
+
+  it('a plain write over a pending move ends it: the item counts again', () => {
+    for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
+    expect(trash('doc', { pending: true })).toBe(true);
+    expect(getTrashItems()).toHaveLength(51);
+    // A strand replaces it, as when the document is deleted elsewhere
+    // meanwhile: it counts at once, and for every later write.
+    expect(trash('doc')).toBe(true);
+    expect(getTrashItems()).toHaveLength(50);
+    expect(getTrashItem('old-0')).toBeUndefined();
+    expect(trash('newest')).toBe(true);
+    expect(getTrashItems()).toHaveLength(50);
+    expect(getTrashItem('old-1')).toBeUndefined();
+  });
+
+  it('another tab, or the app after a reload, sees the pending move too', async () => {
+    for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
+    expect(trash('pending', { pending: true })).toBe(true);
+    // A fresh copy of the module shares nothing in memory with this one.
+    vi.resetModules();
+    const otherTab = await import('./TrashStorage');
+    expect(otherTab.moveToTrash(createTestDocument('other', 'O'), createTestMetadata('other', 'O'))).toBe(true);
+    expect(getTrashItem('old-0')).toBeUndefined();
+    expect(getTrashItem('old-1')).toBeDefined();
+    expect(getTrashItems()).toHaveLength(51);
+  });
+
+  it('a move left unanswered for five minutes counts again: the app may have closed mid-move', () => {
+    for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
+    expect(trash('pending', { pending: true })).toBe(true);
+    const realNow = Date.now;
+    const later = realNow() + 5 * 60 * 1000 + 1;
+    Date.now = () => later;
+    try {
+      expect(trash('newest')).toBe(true);
+      // Both count: the two oldest go.
+      expect(getTrashItems()).toHaveLength(50);
+      expect(getTrashItem('old-1')).toBeUndefined();
+      expect(getTrashItem('pending')).toBeDefined();
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it('a clock set back a little leaves a move pending', () => {
+    for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
+    expect(trash('pending', { pending: true })).toBe(true);
+    const realNow = Date.now;
+    const earlier = realNow() - 1000;
+    Date.now = () => earlier;
+    try {
+      expect(trash('newest')).toBe(true);
+      // Still pending: it neither counts nor goes, so one old item makes room.
+      expect(getTrashItem('pending')).toBeDefined();
+      expect(getTrashItem('old-0')).toBeUndefined();
+      expect(getTrashItem('old-1')).toBeDefined();
+      expect(getTrashItems()).toHaveLength(51);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it('a clock set back can’t hold a move pending for longer than five minutes', () => {
+    for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
+    // Read before the pending write, so the move is at least this old.
+    const before = Date.now();
+    expect(trash('pending', { pending: true })).toBe(true);
+    const realNow = Date.now;
+    const earlier = before - 5 * 60 * 1000 - 1;
+    Date.now = () => earlier;
+    try {
+      expect(trash('newest')).toBe(true);
+      expect(getTrashItems()).toHaveLength(50);
+      expect(getTrashItem('old-1')).toBeUndefined();
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it('removing one item keeps an expired one listed, so the sweep removes it with its copy', () => {
+    // One clock for the writes: a millisecond passing between them would let
+    // the second write's trim take the expiring item first.
+    const realNow = Date.now;
+    const start = realNow();
+    Date.now = () => start;
+    try {
+      expect(moveToTrash(createTestDocument('expiring', 'E'), createTestMetadata('expiring', 'E'), 1)).toBe(true);
+      expect(trash('other')).toBe(true);
+    } finally {
+      Date.now = realNow;
+    }
+    const later = start + 10;
+    Date.now = () => later;
+    try {
+      expect(permanentlyDeleteFromTrash('other')).toBe(true);
+      expect(cleanupExpiredTrash()).toBe(1);
+      expect(localStorageMock.getItem('docushark-trash-doc-expiring')).toBeNull();
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it('Empty Trash removes expired copies too, and counts only those Trash showed', () => {
+    const realNow = Date.now;
+    const start = realNow();
+    Date.now = () => start;
+    try {
+      expect(moveToTrash(createTestDocument('expiring', 'E'), createTestMetadata('expiring', 'E'), 1)).toBe(true);
+      expect(trash('shown')).toBe(true);
+    } finally {
+      Date.now = realNow;
+    }
+    // Still listed, though expired: Empty Trash is what removes it.
+    expect(JSON.parse(localStorageMock.getItem('docushark-trash')!).map((i: { id: string }) => i.id)).toContain('expiring');
+    const later = start + 10;
+    Date.now = () => later;
+    try {
+      expect(emptyTrash()).toBe(1);
+      expect(localStorageMock.getItem('docushark-trash-doc-expiring')).toBeNull();
+      expect(localStorageMock.getItem('docushark-trash-doc-shown')).toBeNull();
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it('drops an expired item with its body, rather than leaving the body unlisted', () => {
+    const now = Date.now();
+    expect(moveToTrash(createTestDocument('expiring', 'E'), createTestMetadata('expiring', 'E'), 1)).toBe(true);
+    const later = now + 10;
+    const realNow = Date.now;
+    Date.now = () => later;
+    try {
+      expect(trash('pending', { pending: true })).toBe(true);
+      expect(localStorageMock.getItem('docushark-trash-doc-expiring')).toBeNull();
+      expect(getTrashItem('expiring')).toBeUndefined();
+      expect(settleTrashMove('pending')).toBe(0);
+    } finally {
+      Date.now = realNow;
+    }
   });
 });
