@@ -2169,6 +2169,15 @@ async fn delete_doc_handler(
     if let Err(resp) = restore_doc(&state, &ws, &doc_id).await {
         return resp;
     }
+
+    // A deleted id answers 410, as a read of it and a write to it do (DSK-269),
+    // so a client deleting a document that was deleted meanwhile can tell that
+    // from "not here" (a cold index also answers 404). It's asked before the
+    // permission check, which finds no metadata for a deleted id, and confirms
+    // only that the id the caller already holds was deleted.
+    if state.doc_store().is_deleted(&ws, &doc_id) {
+        return (StatusCode::GONE, ApiError::body("document was deleted")).into_response();
+    }
     if let Err(resp) = restore_published(&state, &ws).await {
         return resp;
     }

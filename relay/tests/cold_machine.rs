@@ -526,6 +526,11 @@ async fn a_deleted_document_is_not_listed_again() {
     relay.fake.put("index.json", &before);
     relay.replace().await;
     assert_eq!(relay.listed().await, ["budget", "notes"]);
+    assert_eq!(
+        relay.as_owner(Method::DELETE, "/api/docs/plan", None).await.0,
+        StatusCode::GONE,
+        "deleting it again on a new machine says it was deleted"
+    );
 }
 
 /// A delete as the first request deletes the document and no other.

@@ -1,0 +1,1651 @@
+   Compiling docushark-relay v1.0.0-beta.1 (/tmp/claude-1000/s/590900870983/scratchpad/wt-del410/relay)
+warning: function `a_credential_in_a_LOGENTRY_is_dropped` should have a snake case name
+   --> src/observability.rs:206:8
+    |
+206 |     fn a_credential_in_a_LOGENTRY_is_dropped() {
+    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: convert the identifier to snake case: `a_credential_in_a_logentry_is_dropped`
+    |
+    = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: `docushark-relay` (lib test) generated 1 warning
+warning: unused dependency `rpassword`
+   --> Cargo.toml:113:1
+    |
+113 | rpassword = "7"
+    | ^^^^^^^^^^^^^^^
+    |
+    = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `rpassword`
+warning: unused dependency `tokio-stream`
+  --> Cargo.toml:71:1
+   |
+71 | tokio-stream = "0.1"
+   | ^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `tokio-stream`
+warning: `docushark-relay` (manifest) generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 32s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src/lib.rs (target/debug/build/docushark-relay/184a7f93d40f6e56/out/docushark_relay-184a7f93d40f6e56)
+
+running 1200 tests
+test auth::jwt::tests::lifetime_ceiling_accepts_within_and_rejects_over ... ok
+test api::blob_ref_fixture_tests::matches_the_shared_fixtures ... ok
+test auth::jwt::tests::rejects_unknown_kid_when_cache_empty ... ok
+test auth::jwt::tests::workspace_claim_limit_fields_round_trip ... ok
+test auth::revocation::tests::revoke_and_check ... ok
+test auth::revocation::tests::revoke_is_idempotent ... ok
+test auth::revocation::tests::since_filters_and_sorts ... ok
+test api::tests::append_capped_accepts_up_to_max_then_rejects ... ok
+test config::tests::auth_validate_rejects_plaintext_jwks_url ... ok
+test api::tests::append_capped_rejects_single_oversized_chunk ... ok
+test config::tests::default_auth_requires_population ... ok
+test config::tests::env_overlay_empty_is_noop ... ok
+test config::tests::defaults_fill_missing_sections ... ok
+test config::tests::env_overlay_explicit_backend_pin_overrides_auto_select ... ok
+test config::tests::env_overlay_parses_port_and_network_mode ... ok
+test config::tests::env_overlay_partial_r2_does_not_select_s3 ... ok
+test config::tests::deny_unknown_top_level_keys ... ok
+test config::tests::env_overlay_r2_credentials_auto_select_s3_backend ... ok
+test config::tests::env_overlay_rejects_bad_limit_values ... ok
+test api::tests::blob_hash_validation_accepts_sha256_and_rejects_path_tricks ... ok
+test config::tests::env_overlay_rejects_bad_r2_backend_and_ttl ... ok
+test config::tests::env_overlay_sets_storage_and_editor_limits ... ok
+test config::tests::env_overlay_rejects_bad_values ... ok
+test config::tests::env_overlay_rejects_bad_version_capture_values ... ok
+test config::tests::env_overlay_sets_auth_and_tenancy ... ok
+test api::tests::collect_blob_references_derives_from_content_ignoring_stale_array ... ok
+test api::tests::ingest_auth_header_treats_blank_as_absent ... ok
+test api::tests::ingest_blocks_private_and_loopback_ip_literals ... ok
+test api::tests::ingest_host_matching_exact_and_wildcard ... ok
+test config::tests::env_overlay_sets_version_capture_knobs ... ok
+test config::tests::has_revocation_transport_detects_either_channel ... ok
+test config::tests::jwks_url_requires_https_except_localhost ... ok
+test config::tests::limits_defaults_are_unlimited ... ok
+test config::tests::fresh_config_round_trips_through_toml ... ok
+test config::tests::load_existing_file_returns_some ... ok
+test api::tests::ingest_url_ok_enforces_https_allowlist_and_ip_block ... ok
+test config::tests::load_missing_file_returns_none ... ok
+test auth::jwt::tests::rejects_malformed_token ... ok
+test api::tests::save_blob_refs_unions_array_and_content ... ok
+test config::tests::mcp_env_overlay_sets_expose_enabled_and_port ... ok
+test config::tests::populated_auth_validates ... ok
+test config::tests::mcp_expose_rejects_unknown_value ... ok
+test config::tests::version_capture_defaults ... ok
+test mcp::adapter::tests::connector_arrow_styles_round_trip_and_mirror_boolean ... ok
+test config::tests::version_capture_toml_round_trip ... ok
+test mcp::adapter::tests::auto_sentinel_is_normalized_case_insensitively ... ok
+test auth::jwt::tests::rejects_hs256_before_key_lookup ... ok
+test auth::jwt::tests::accepted_audiences_adds_resource_when_configured ... ok
+test api::tests::stored_mime_normalization_rejects_header_injection_and_junk ... ok
+test mcp::adapter::tests::connector_arrow_style_none_clears_legacy_boolean ... ok
+test api::tests::stored_mime_normalization_preserves_legitimate_types ... ok
+test api::tests::stored_mime_normalization_disarms_script_capable_types ... ok
+test mcp::adapter::tests::connector_invalid_arrow_style_falls_back_to_default ... ok
+test mcp::adapter::tests::connector_omits_routed_path_fields_when_unset ... ok
+test mcp::adapter::tests::dsl_fixes_reports_present_but_invalid_modes ... ok
+test mcp::adapter::tests::dsl_reads_round_coordinates_sizes_and_waypoints ... ok
+test mcp::adapter::tests::ellipse_converts_diameter_to_radius ... ok
+test mcp::adapter::tests::icon_fields_build_patch_and_reverse_map ... ok
+test mcp::adapter::tests::label_is_propagated_for_rectangle ... ok
+test mcp::adapter::tests::basic_shapes_and_frames_are_made_as_the_editor_makes_them ... ok
+test mcp::adapter::tests::library_shape_is_the_editors_new_shape_at_the_given_place ... ok
+test mcp::adapter::tests::library_shape_takes_size_style_and_checked_settings ... ok
+test mcp::adapter::tests::patch_text_kind_updates_text_not_label ... ok
+test mcp::adapter::tests::patch_updates_ellipse_radius_via_w_h ... ok
+test mcp::adapter::tests::patch_updates_known_fields_and_reports_paths ... ok
+test mcp::adapter::tests::patching_a_text_shapes_label_colour_sets_its_fill ... ok
+test mcp::adapter::tests::library_shape_needs_a_known_type ... ok
+test mcp::adapter::tests::rectangle_defaults_match_typescript ... ok
+test mcp::adapter::tests::rectangle_and_ellipse_labels_default_to_auto ... ok
+test mcp::adapter::tests::reverse_mapping_round_trips_basics ... ok
+test mcp::adapter::tests::reverse_mapping_returns_none_for_unknown_type ... ok
+test mcp::adapter::tests::text_colour_is_the_callers_label_colour_or_fill ... ok
+test mcp::adapter::tests::reverse_mapping_surfaces_routed_path_fields ... ok
+test mcp::adapter::tests::text_shape_carries_the_editor_text_shape_fields ... ok
+test mcp::adapter::tests::text_shape_reads_back_its_text ... ok
+test mcp::adapter::tests::text_shape_written_before_dsk76_still_reads_back ... ok
+test mcp::citations::tests::add_references_appends_to_existing_library ... ok
+test config::tests::shared_fallback_unlimited_flags_fail_open ... ok
+test config::tests::the_orphan_scan_reports_by_default_and_takes_its_mode_from_the_env ... ok
+test mcp::citations::tests::add_references_dedups_by_doi_and_id ... ok
+test mcp::citations::tests::add_references_does_not_grow_a_duplicate_order_entry ... ok
+test mcp::citations::tests::add_references_generates_no_id_errors ... ok
+test mcp::citations::tests::is_valid_doi_matches_shape ... ok
+test mcp::citations::tests::list_references_empty_when_absent ... ok
+test mcp::citations::tests::list_references_returns_ordered_items ... ok
+test mcp::citations::tests::normalize_doi_strips_prefixes ... ok
+test mcp::citations::tests::normalize_item_sets_id_and_type ... ok
+test mcp::config::tests::defaults_to_local_access_on ... ok
+test mcp::adapter::tests::connector_custom_anchors_propagate ... ok
+test mcp::adapter::tests::connector_drops_invalid_routing_mode_and_clamps_label_position ... ok
+test mcp::citations::tests::list_references_dedupes_a_doubled_order ... ok
+test mcp::adapter::tests::connector_emits_routed_path_fields_when_set ... ok
+test mcp::adapter::tests::connector_reverse_mapping_preserves_endpoints ... ok
+test mcp::adapter::tests::connector_uses_default_arrows_and_anchors ... ok
+test mcp::adapter::tests::dsl_fixes_clamps_out_of_range_label_position_only ... ok
+test mcp::adapter::tests::dsl_fixes_empty_for_fully_populated_valid_shape ... ok
+test mcp::adapter::tests::dsl_fixes_reports_unknown_keys_top_level_and_nested_style ... ok
+test mcp::adapter::tests::dsl_patch_fixes_reports_unknown_and_invalid_only ... ok
+test mcp::config::tests::corrupt_file_falls_back_to_default ... ok
+test mcp::config::tests::set_persists_across_loads ... ok
+test mcp::adapter::tests::editing_a_text_shape_with_no_colour_gives_it_one ... ok
+test mcp::adapter::tests::patch_keeps_fields_it_does_not_know ... ok
+test mcp::adapter::tests::patch_text_kind_moves_a_pre_dsk76_content_to_text ... ok
+test mcp::adapter::tests::text_defaults_to_an_automatic_colour_and_no_stroke ... ok
+test mcp::connector_geometry::tests::a_batch_connector_meets_shapes_written_with_it ... ok
+test mcp::connector_geometry::tests::a_group_that_contains_itself_does_not_loop ... ok
+test mcp::connector_geometry::tests::a_read_keeps_the_end_the_editor_stored_on_a_library_shape ... ok
+test mcp::connector_geometry::tests::a_written_orthogonal_connector_routes_around_the_shape_between ... ok
+test mcp::connector_geometry::tests::an_ellipse_is_measured_by_its_radii ... ok
+test mcp::connector_geometry::tests::a_read_reroutes_only_when_an_end_has_moved ... ok
+test mcp::connector_geometry::tests::a_straight_connector_gets_its_ends_but_no_route ... ok
+test mcp::connector_geometry::tests::anchors_and_bounds_turn_with_the_shape ... ok
+test mcp::connector_geometry::tests::bounds_follow_the_editor_for_text_groups_and_lines ... ok
+test mcp::fields::tests::set_fields_repairs_a_malformed_library ... ok
+test mcp::connector_geometry::tests::given_waypoints_are_kept_on_write ... ok
+test mcp::connector_geometry::tests::shapes_without_anchors_and_custom_anchors_keep_the_stored_end ... ok
+test mcp::connector_geometry::tests::standard_anchors_sit_at_the_centre_and_the_middle_of_each_side ... ok
+test mcp::fields::tests::list_fields_dedupes_a_doubled_order ... ok
+test mcp::fields::tests::set_fields_updates_value_without_duplicating_order ... ok
+test mcp::fields::tests::list_fields_returns_ordered_payload ... ok
+test mcp::fields::tests::list_fields_tolerates_missing_library ... ok
+test mcp::fields::tests::set_fields_creates_library_and_appends_order ... ok
+test mcp::frames::tests::a_frame_whose_title_sticks_out_is_not_inside ... ok
+test mcp::frames::tests::a_page_without_frames_is_left_as_it_was ... ok
+test mcp::frames::tests::marks_what_lies_entirely_inside_with_its_innermost_frame ... ok
+test mcp::icons::tests::catalog_parses_and_is_nonempty ... ok
+test mcp::icons::tests::contains_known_and_rejects_unknown ... ok
+test mcp::icons::tests::empty_query_is_ignored_not_zero_results ... ok
+test mcp::frames::tests::connectors_count_by_their_ends_and_bends ... ok
+test mcp::layout::rank::tests::isolated_nodes_stay_at_layer_zero ... ok
+test mcp::layout::acyclic::tests::acyclic_graph_reverses_nothing ... ok
+test mcp::layout::acyclic::tests::result_is_acyclic_after_reversal ... ok
+test mcp::layout::acyclic::tests::three_cycle_reverses_exactly_one_edge_deterministically ... ok
+test mcp::layout::acyclic::tests::two_cycle_reverses_one_edge ... ok
+test mcp::layout::coords::tests::layers_separated_by_row_gap ... ok
+test mcp::layout::coords::tests::minimum_real_center_is_origin ... ok
+test mcp::layout::coords::tests::no_two_real_nodes_overlap ... ok
+test mcp::layout::coords::tests::single_parent_centers_over_children ... ok
+test mcp::layout::order::tests::k22_keeps_exactly_one_crossing ... ok
+test mcp::layout::order::tests::ordering_is_deterministic ... ok
+test mcp::layout::order::tests::ordering_removes_the_x_crossing ... ok
+test mcp::layout::order::tests::parallel_edges_count_zero_crossings ... ok
+test mcp::layout::rank::tests::longest_path_layers_a_chain ... ok
+test mcp::layout::order::tests::x_pattern_counts_one_crossing ... ok
+test mcp::layout::rank::tests::normalization_inserts_span_minus_one_dummies ... ok
+test mcp::layout::rank::tests::tightening_pulls_sources_next_to_successors ... ok
+test mcp::layout::tests::a_nodes_routing_box_includes_half_its_outline ... ok
+test mcp::layout::tests::back_edges_route_via_the_right_flank ... ok
+test mcp::layout::tests::crossing_minimization_orders_siblings_under_their_parents ... ok
+test mcp::layout::tests::forward_edges_get_bottom_to_top_anchors ... ok
+test mcp::layout::tests::grid_edges_use_dominant_axis_anchors ... ok
+test mcp::icons::tests::filters_by_query_and_category_and_caps_results ... ok
+test mcp::layout::tests::grid_places_all_nodes_starting_at_origin ... ok
+test mcp::layout::tests::layered_handles_a_cycle_without_hanging ... ok
+test mcp::layout::tests::layered_increases_depth_along_edges ... ok
+test mcp::layout::tests::layered_siblings_share_a_row_but_differ_in_x ... ok
+test mcp::layout::tests::layout_diagram_is_deterministic ... ok
+test mcp::layout::tests::parallel_edges_stagger_their_labels ... ok
+test mcp::layout::tests::routed_paths_stay_clear_of_other_nodes ... ok
+test mcp::local_mirror::tests::get_returns_full_doc ... ok
+test mcp::layout::tests::layout_and_route_is_deterministic ... ok
+test mcp::layout::tests::self_loop_gets_a_fixed_loop_path ... ok
+test mcp::layout::tests::self_loops_use_right_to_bottom ... ok
+test mcp::layout::tests::single_edges_keep_the_default_label_position ... ok
+test mcp::layout::tests::unknown_endpoints_fall_back_to_center ... ok
+test mcp::library::tests::catalogue_loads_and_finds_types ... ok
+test mcp::library::tests::props_are_checked_by_kind ... ok
+test mcp::local_mirror::tests::clear_all_wipes_every_workspace ... ok
+test mcp::local_mirror::tests::legacy_flat_layout_migrates_into_default_workspace ... ok
+test mcp::outline::tests::skips_invalid_heading_like_tokens ... ok
+test mcp::outline::tests::strip_tags_handles_inline_markup ... ok
+test mcp::route::tests::a_route_round_a_joined_shape_sees_the_shapes_beside_it ... ok
+test mcp::route::tests::avoiding_is_deterministic ... ok
+test mcp::route::tests::avoiding_returns_none_when_graph_too_large ... ok
+test mcp::route::tests::avoiding_returns_none_without_obstacles ... ok
+test mcp::route::tests::avoiding_routes_around_a_wall ... ok
+test mcp::route::tests::blocked_canonical_falls_through_to_a_clear_candidate ... ok
+test mcp::route::tests::clear_field_uses_the_canonical_route ... ok
+test mcp::route::tests::connected_shapes_invalidate_middle_segments ... ok
+test mcp::route::tests::parity_stacked_seam_matches_ts_router ... ok
+test mcp::route::tests::parity_vertical_corridor_matches_ts_router ... ok
+test mcp::outline::tests::attr_in_chunk_requires_a_word_boundary ... ok
+test mcp::route::tests::parity_wall_detour_matches_ts_router ... ok
+test mcp::route::tests::perpendicular_anchors_make_an_l_path ... ok
+test mcp::outline::tests::heading_attrs_round_trip_through_parse_and_to_html ... ok
+test mcp::route::tests::route_orthogonal_is_deterministic ... ok
+test mcp::route::tests::vertical_anchor_pair_makes_a_z_path ... ok
+test mcp::skills::tests::catalogue_lists_every_recipe_and_the_contract ... ok
+test mcp::skills::tests::known_slug_returns_its_body ... ok
+test mcp::skills::tests::unknown_and_traversal_slugs_return_none ... ok
+test mcp::skills::tests::vendored_skills_match_source ... ok
+test mcp::outline::tests::level_clamps_at_bounds ... ok
+test mcp::outline::tests::moving_a_section_reorders_heading_and_body ... ok
+test mcp::outline::tests::no_headings_means_all_prefix ... ok
+test mcp::outline::tests::parse_extracts_prefix_and_sections ... ok
+test mcp::outline::tests::parse_then_to_html_round_trips ... ok
+test mcp::outline::tests::promote_and_move_preserve_heading_attrs ... ok
+test mcp::outline::tests::promote_demote_relevels_only_that_heading ... ok
+test mcp::local_mirror::tests::mirror_and_list ... ok
+test mcp::local_mirror::tests::scan_disk_rebuilds_index_across_workspaces ... ok
+test mcp::route::parity_fixture::every_case_routes_as_in_the_editor ... ok
+test mcp::route::parity_fixture::every_core_case_routes_as_in_the_editor ... ok
+test mcp::local_mirror::tests::workspaces_are_isolated ... ok
+test mcp::token::tests::generates_and_persists_on_first_load ... ok
+test mcp::token::tests::reloads_existing_token ... ok
+test mcp::token::tests::regenerate_changes_token_and_invalidates_old ... ok
+test mcp::token::tests::empty_file_triggers_regeneration ... ok
+test mcp::token::tests::set_rejects_bad_characters ... ok
+test mcp::local_mirror::tests::unmirror_removes ... ok
+test mcp::token::tests::set_accepts_valid_user_token_and_persists ... ok
+test mcp::token::tests::set_rejects_long_token ... ok
+test mcp::token::tests::set_rejects_short_token ... ok
+test mcp::token::tests::validate_constant_time_equal_and_unequal ... ok
+test mcp::token::tests::set_rejects_empty_after_trim ... ok
+test mcp::tools::tests::a_page_id_of_the_other_kind_is_named ... ok
+test mcp::tools::tests::add_file_refuses_missing_source_bad_hash_and_unstored_blob ... ok
+test mcp::tools::tests::add_file_attach_only_builds_editor_parity_shape_and_registers_ref ... ok
+test mcp::tools::tests::add_reference_requires_items_or_doi ... ok
+test mcp::tools::tests::add_shape_live_mutates_ydoc_broadcasts_and_skips_json ... ok
+test mcp::tools::tests::add_prose_page_surfaces_in_live_prose_page_list_when_resident ... ok
+test mcp::tools::tests::add_canvas_page_surfaces_in_live_canvas_page_list_when_resident ... ok
+test mcp::tools::tests::add_shape_refuses_local_docs_with_clear_message ... ok
+test mcp::tools::tests::add_shape_persists_and_appears_in_get_page ... ok
+test mcp::tools::tests::add_file_live_path_broadcasts_and_registers_ref ... ok
+test mcp::tools::tests::add_reference_items_persist_and_list ... ok
+test mcp::tools::tests::add_prose_page_renders_markdown_to_html ... ok
+test mcp::tools::tests::add_shape_non_resident_uses_json_and_no_broadcast ... ok
+test mcp::tools::tests::add_shape_rejects_duplicate_id ... ok
+test mcp::tools::tests::add_shape_reports_fixes_on_both_resident_and_json_paths ... ok
+test mcp::tools::tests::a_read_places_an_older_connectors_ends_on_its_shapes ... ok
+test mcp::tools::tests::add_shape_warns_when_doc_is_locked ... ok
+test mcp::tools::tests::add_shape_reports_unknown_key_and_clean_write_is_quiet ... ok
+test mcp::tools::tests::add_shapes_batch_persists_all ... ok
+test mcp::tools::tests::add_shape_fix_is_observational_not_behavioral ... ok
+test mcp::tools::tests::add_reference_dedups_against_existing_library ... ok
+test mcp::tools::tests::a_bibliographys_escaped_markup_is_not_a_citation ... ok
+test mcp::tools::tests::a_forced_delete_does_not_make_the_next_one_lie ... ok
+test mcp::tools::tests::add_shapes_is_all_or_nothing ... ok
+test mcp::tools::tests::a_read_reroutes_an_orthogonal_connector_whose_shape_moved ... ok
+test mcp::tools::tests::add_shapes_routes_a_connector_around_shapes_written_with_it ... ok
+test mcp::tools::tests::agent_prose_stamps::an_id_less_rewrite_keeps_repeated_headings_on_their_own_ids ... ok
+test mcp::tools::tests::agent_prose_stamps::a_move_to_where_the_block_already_was_stamps_nothing ... ok
+test mcp::tools::tests::add_shapes_tags_fixes_with_shape_index ... ok
+test mcp::tools::tests::agent_prose_stamps::an_id_less_reorder_keeps_the_moved_blocks_id_and_stamps_it ... ok
+test mcp::tools::tests::agent_prose_stamps::a_write_that_changes_nothing_stamps_nothing ... ok
+test mcp::tools::tests::agent_prose_stamps::a_whole_page_write_stamps_only_what_changed ... ok
+test mcp::tools::tests::base64_decode_matches_rfc4648_vectors_and_rejects_garbage ... ok
+test mcp::tools::tests::base64_encode_matches_rfc4648_vectors ... ok
+test mcp::tools::tests::agent_prose_stamps::move_block_stamps_the_moved_block ... ok
+test mcp::tools::tests::agent_prose_stamps::moving_a_block_past_its_neighbour_stamps_the_block_that_moved ... ok
+test mcp::tools::tests::cascade_delete_ids_includes_referencing_connectors ... ok
+test mcp::tools::tests::agent_prose_stamps::deleting_a_block_nobody_stamped_writes_no_stamp ... ok
+test mcp::tools::tests::an_agent_can_place_an_empty_bibliography_in_markdown ... ok
+test mcp::tools::tests::agent_prose_stamps::an_id_less_rewrite_keeps_unchanged_blocks_ids_and_their_stamps ... ok
+test mcp::tools::tests::an_agent_can_place_an_empty_bibliography_in_html ... ok
+test mcp::tools::tests::agent_prose_stamps::indenting_a_list_item_stamps_it ... ok
+test mcp::tools::tests::block_verbs_require_anchor_or_id ... ok
+test mcp::tools::tests::canvas_and_document_refusals_are_coded ... ok
+test mcp::tools::tests::agent_prose_stamps::restructure_outline_stamps_the_section_it_moves ... ok
+test mcp::tools::tests::agent_prose_stamps::insert_section_stamps_the_heading_and_its_body ... ok
+test mcp::tools::tests::agent_prose_stamps::delete_block_removes_its_stamp ... ok
+test mcp::tools::tests::agent_prose_stamps::insert_block_stamps_the_new_block ... ok
+test mcp::tools::tests::connect_live_validates_endpoints_against_ydoc ... ok
+test mcp::tools::tests::agent_prose_stamps::set_prose_by_id_stamps_that_block ... ok
+test mcp::tools::tests::connect_rejects_missing_endpoint ... ok
+test mcp::tools::tests::connect_on_a_live_doc_routes_as_the_editor_does_and_reads_back_whole ... ok
+test mcp::tools::tests::connect_requires_existing_endpoints ... ok
+test mcp::tools::tests::agent_prose_stamps::moving_a_big_section_below_a_small_one_stamps_the_big_one ... ok
+test mcp::tools::tests::create_document_defaults_name_and_starts_with_a_prose_page ... ok
+test mcp::tools::tests::create_document_stamps_the_authenticated_user_as_owner ... ok
+test mcp::tools::tests::create_document_via_static_token_is_service_owned_not_world_readable ... ok
+test mcp::tools::tests::create_document_persists_and_is_listable ... ok
+test mcp::tools::tests::create_document_then_add_shape_round_trips ... ok
+test mcp::tools::tests::delete_canvas_page_deletes_then_refuses_the_last ... ok
+test mcp::tools::tests::delete_document_missing_errors_and_skips_sink ... ok
+test mcp::tools::tests::delete_document_evicts_resident_without_resurrecting ... ok
+test mcp::tools::tests::delete_document_removes_doc_and_fires_sink ... ok
+test mcp::tools::tests::create_document_returns_its_page_ids ... ok
+test mcp::tools::tests::connect_straight_stores_the_ends_on_the_shapes_it_joins ... ok
+test mcp::tools::tests::delete_canvas_page_evicts_resident_active_page ... ok
+test mcp::tools::tests::detect_file_category_matches_ts_twin ... ok
+test mcp::tools::tests::delete_shape_live_cascades_connectors_and_broadcasts ... ok
+test mcp::tools::tests::delete_shapes_is_all_or_nothing ... ok
+test mcp::tools::tests::delete_prose_page_deletes_then_refuses_the_last ... ok
+test mcp::tools::tests::document_manage_tools_refuse_local_docs ... ok
+test mcp::tools::tests::agent_prose_stamps::edit_table_stamps_the_cells_it_adds ... ok
+test mcp::tools::tests::delete_shapes_live_removes_them_and_their_connectors_in_one_write ... ok
+test mcp::tools::tests::delete_file_shape_releases_its_ref_via_write_parity ... ok
+test mcp::tools::tests::delete_reference_uncited_succeeds_without_force ... ok
+test mcp::tools::tests::edit_table_rejects_local_document ... ok
+test mcp::tools::tests::dsk67_a_new_page_reports_what_its_content_lost_by_block_id ... ok
+test mcp::tools::tests::every_tool_has_an_intended_permission_classification ... ok
+test mcp::tools::tests::file_shape_serializes_with_metadata_not_unmapped ... ok
+test mcp::tools::tests::delete_shapes_cold_path_removes_them_from_the_stored_document ... ok
+test mcp::tools::tests::generate_diagram_rejects_bad_graph ... ok
+test mcp::tools::tests::generate_diagram_creates_shapes_and_connectors ... ok
+test mcp::tools::tests::delete_reference_refuses_while_cited_then_force_deletes ... ok
+test mcp::tools::tests::dsk67_an_anchored_write_to_an_open_document_names_each_fix_too ... ok
+test mcp::tools::tests::dsk67_an_anchored_write_names_each_fix_by_the_block_it_wrote ... ok
+test mcp::tools::tests::dsk67_an_insert_names_each_fix_by_the_id_it_minted ... ok
+test mcp::tools::tests::generate_diagram_routes_around_intervening_nodes ... ok
+test mcp::tools::tests::generate_diagram_with_a_key_refuses_a_repeat_on_a_live_document ... ok
+test mcp::tools::tests::generate_diagram_straight_routing_omits_routed_fields ... ok
+test mcp::tools::tests::edit_table_live_path_updates_the_resident_fragment ... ok
+test mcp::tools::tests::dsk67_a_whole_page_write_names_each_fix_by_its_block_id ... ok
+test mcp::tools::tests::get_document_falls_back_to_local ... ok
+test mcp::tools::tests::get_document_lists_pages ... ok
+test mcp::tools::tests::get_document_local_blocked_when_disabled ... ok
+test mcp::tools::tests::edit_table_add_row_persists_and_fills_ids_cold ... ok
+test mcp::tools::tests::edit_table_selector_and_arg_errors ... ok
+test mcp::tools::tests::generate_diagram_without_a_key_keeps_generated_ids ... ok
+test mcp::tools::tests::get_file_refuses_unreferenced_blob_and_bad_hash ... ok
+test mcp::tools::tests::get_shape_returns_one_shape_or_not_found ... ok
+test mcp::tools::tests::generate_diagram_is_deterministic_across_documents ... ok
+test mcp::tools::tests::get_file_prefers_file_shape_mime_when_index_is_generic ... ok
+test mcp::tools::tests::get_file_inlines_small_files_on_filesystem_backend ... ok
+test mcp::tools::tests::get_storage_reports_usage_quota_and_backend ... ok
+test mcp::tools::tests::edit_table_merge_then_split_round_trips ... ok
+test mcp::tools::tests::list_fields_empty_for_fresh_doc ... ok
+test mcp::tools::tests::get_file_caps_inline_size ... ok
+test mcp::tools::tests::list_shapes_finds_library_shapes_by_query_and_category ... ok
+test mcp::tools::tests::generate_diagram_with_a_key_refuses_a_repeat ... ok
+test mcp::tools::tests::list_documents_reports_canvas_and_prose_split ... ok
+test mcp::tools::tests::loose_list_markdown_bakes_interior_newline ... ok
+test mcp::tools::tests::markdown_block_math_becomes_div ... ok
+test mcp::tools::tests::markdown_block_math_does_not_absorb_following_text ... ok
+test mcp::tools::tests::markdown_block_math_preserves_backslash_escapes ... ok
+test mcp::tools::tests::markdown_field_token_bakes_a_known_value ... ok
+test mcp::tools::tests::markdown_field_token_becomes_span ... ok
+test mcp::tools::tests::markdown_field_token_in_a_link_destination_resolves ... ok
+test mcp::tools::tests::markdown_field_token_in_an_image_destination_resolves ... ok
+test mcp::tools::tests::markdown_field_token_in_code_is_untouched_even_with_a_value ... ok
+test mcp::tools::tests::markdown_field_token_left_literal_in_code ... ok
+test mcp::tools::tests::markdown_field_token_without_a_value_stays_label_less ... ok
+test mcp::tools::tests::markdown_field_value_is_escaped ... ok
+test mcp::tools::tests::markdown_inline_dollar_dollar_is_not_inline_math ... ok
+test mcp::tools::tests::markdown_inline_math_becomes_span ... ok
+test mcp::tools::tests::markdown_inline_math_keeps_subscript_braces ... ok
+test mcp::tools::tests::markdown_malformed_field_token_stays_literal ... ok
+test mcp::tools::tests::markdown_math_in_fenced_and_inline_code_stays_literal_after_prepass ... ok
+test mcp::tools::tests::markdown_math_left_literal_in_code ... ok
+test mcp::tools::tests::markdown_prose_dollars_stay_literal ... ok
+test mcp::tools::tests::markdown_unresolvable_link_token_is_left_alone ... ok
+test mcp::tools::tests::get_outline_lists_headings_in_order ... ok
+test mcp::tools::tests::mime_from_file_name_matches_ts_twin ... ok
+test mcp::tools::tests::next_default_page_name_matches_ts_twin ... ok
+test mcp::tools::tests::edit_table_refuses_a_target_outside_a_table_before_the_op ... ok
+test mcp::tools::tests::list_hides_local_when_disabled ... ok
+test mcp::tools::tests::get_page_and_get_document_read_live_shapes_when_resident ... ok
+test mcp::tools::tests::list_references_empty_for_fresh_doc ... ok
+test mcp::tools::tests::list_returns_seeded_doc ... ok
+test mcp::tools::tests::list_files_reports_canvas_and_prose_files ... ok
+test mcp::tools::tests::jwt_caller_is_gated_on_a_private_doc ... ok
+test mcp::tools::tests::prose_writes_refuse_local_docs ... ok
+test mcp::tools::tests::list_unions_relay_and_local_when_enabled ... ok
+test mcp::tools::tests::mcp_doc_writes_refuse_over_quota_and_over_doc_cap ... ok
+test mcp::tools::tests::get_table_returns_span_aware_grid_with_cell_ids ... ok
+test mcp::tools::tests::page_reads::each_filter_selects_exactly_the_matching_shapes ... ok
+test mcp::tools::tests::page_reads::fields_project_each_shape_and_unknown_fields_are_refused ... ok
+test mcp::tools::tests::page_reads::summary_counts_by_kind_and_bounds_the_matching_shapes ... ok
+test mcp::tools::tests::insert_section_reports_level_clamp_and_persists_h6 ... ok
+test mcp::tools::tests::live_first_seed_skips_id_minting_then_next_write_fills ... ok
+test mcp::tools::tests::rename_document_is_idempotent_for_same_name ... ok
+test mcp::tools::tests::insert_section_places_at_position_and_after_index ... ok
+test mcp::tools::tests::reorder_shapes_live_sets_zorder_and_broadcasts ... ok
+test mcp::tools::tests::rename_document_validates_name_and_target ... ok
+test mcp::tools::tests::prose_writes_reject_oversized_content ... ok
+test mcp::tools::tests::rename_document_updates_name_in_get_and_list_and_bumps_modified ... ok
+test mcp::tools::tests::rename_document_title_survives_save_evict_rejoin ... ok
+test mcp::tools::tests::restack_shapes_live_moves_them_without_the_whole_order ... ok
+test mcp::tools::tests::set_fields_resident_writes_ydoc_and_broadcasts ... ok
+test mcp::tools::tests::set_fields_requires_non_empty_name ... ok
+test mcp::tools::tests::reorder_prose_pages_reorders_and_renumbers ... ok
+test mcp::tools::tests::rename_document_resident_broadcasts_title_nonresident_does_not ... ok
+test mcp::tools::tests::set_fields_rejects_local_document ... ok
+test mcp::tools::tests::restructure_outline_errors_on_bad_index_and_missing_to_index ... ok
+test mcp::tools::tests::outline_verbs_mint_and_preserve_heading_ids ... ok
+test mcp::tools::tests::set_fields_cold_persists_and_lists ... ok
+test mcp::tools::tests::rename_prose_page_updates_name_and_get_document_lists_prose ... ok
+test mcp::tools::tests::reorder_canvas_page_reorders_and_validates ... ok
+test mcp::tools::tests::restack_shapes_cold_path_matches ... ok
+test mcp::tools::tests::page_reads::a_large_generated_page_fits_the_read_budget ... ok
+test mcp::tools::tests::stale_writes::a_stale_whole_page_write_is_refused_and_the_concurrent_edit_survives_resident ... ok
+test mcp::tools::tests::set_prose_rejects_unknown_format_and_missing_page ... ok
+test mcp::tools::tests::stale_writes::revision_is_stable_and_changes_with_any_content_change ... ok
+test mcp::tools::tests::set_fields_upserts_value_in_place ... ok
+test mcp::tools::tests::stale_writes::expected_revision_is_refused_on_targeted_writes ... ok
+test mcp::tools::tests::stale_writes::a_no_op_round_trip_keeps_the_revision_cold_and_resident ... ok
+test mcp::tools::tests::tool_names_match_connector_pattern ... ok
+test mcp::tools::tests::set_fields_distinguishes_added_from_updated ... ok
+test mcp::tools::tests::set_prose_replaces_content_and_html_passthrough_works ... ok
+test mcp::tools::tests::stale_writes::the_first_live_write_into_an_empty_page_reports_the_live_revision ... ok
+test mcp::tools::tests::unknown_tool_errors ... ok
+test mcp::tools::tests::stale_writes::without_expected_revision_a_whole_page_write_stays_unconditional ... ok
+test mcp::tools::tests::stale_writes::a_stale_whole_page_write_is_refused_cold ... ok
+test mcp::tools::tests::restructure_outline_promotes_demotes_and_moves ... ok
+test mcp::tools::tests::static_token_bypasses_the_gate ... ok
+test mcp::tools::tests::set_prose_by_id_edits_the_right_block ... ok
+test mcp::tools::tests::validate_order_accepts_permutation_rejects_otherwise ... ok
+test mcp::tools::tests::update_shape_live_patches_ydoc_and_broadcasts ... ok
+test mcp::tools::tool_hint_tests::annotations_carry_write_hints_only_for_writes ... ok
+test mcp::tools::tests::write_tools_all_refuse_local_docs ... ok
+test mcp::tools::tests::stale_writes::every_read_reports_the_same_revision_for_one_page_state ... ok
+test mcp::tools::tests::update_reference_merges_fields_by_default ... ok
+test mcp::tools::tool_hint_tests::deletes_are_destructive_writes ... ok
+test mcp::tools::tool_hint_tests::read_only_hint_matches_the_read_naming_convention ... ok
+test mcp::tools::tests::stale_writes::structural_writes_refuse_a_stale_expected_revision ... ok
+test mcp::tools::tool_hint_tests::tools_callable_without_editor_access_are_read_only ... ok
+test mcp::tools::tests::update_reference_replaces_whole_item_when_asked ... ok
+test mcp::tools::tests::write_retries_and_preserves_concurrent_edit ... ok
+test mcp::tools::tool_hint_tests::every_descriptor_resolves_its_own_hints ... ok
+test mcp::transport::tests::add_file_rejects_zero_or_multiple_sources ... ok
+test mcp::transport::tests::initialize_advertises_protocol_version ... ok
+test mcp::tools::tests::update_shape_errors_on_empty_patch ... ok
+test mcp::transport::tests::every_tool_that_changes_state_is_metered_as_a_write ... ok
+test mcp::transport::tests::public_router_omits_root_info_but_serves_metadata ... ok
+test mcp::transport::tests::public_mode_refuses_static_token ... ok
+test mcp::tools::tests::update_reference_null_clears_a_field_and_unknown_id_is_refused ... ok
+test mcp::transport::tests::tools_list_annotations_agree_with_metering ... ok
+test mcp::transport::tests::missing_token_returns_401 ... ok
+test mcp::transport::tests::wrong_token_returns_401 ... ok
+test observability::durability_tests::a_fresh_monitor_shows_no_outage_and_no_success_yet ... ok
+test observability::durability_tests::a_new_outage_after_recovery_is_announced_again ... ok
+test observability::durability_tests::an_ongoing_outage_re_announces_after_the_window_with_a_running_count ... ok
+test observability::durability_tests::further_failures_inside_the_window_stay_quiet ... ok
+test observability::durability_tests::recovery_reports_how_bad_the_outage_got ... ok
+test observability::durability_tests::success_while_healthy_says_nothing ... ok
+test observability::durability_tests::the_failure_count_resets_on_recovery ... ok
+test observability::durability_tests::the_first_failure_is_announced ... ok
+test observability::durability_tests::the_metrics_say_whether_writes_are_failing_and_since_when ... ok
+test observability::durability_tests::the_snapshot_counts_failures_and_keeps_the_last_success ... ok
+test observability::tests::a_credential_in_a_LOGENTRY_is_dropped ... ok
+test mcp::tools::tests::update_shape_reports_unknown_patch_key_and_keeps_changes ... ok
+test mcp::tools::tests::stale_writes::a_structural_edit_reapplies_itself_when_the_page_changes_mid_edit ... ok
+test mcp::transport::tests::add_file_validates_target_before_storing_bytes ... ok
+test mcp::tools::tests::audited_constructs::every_audited_construct_round_trips_on_both_write_paths ... ok
+test observability::tests::an_ordinary_logentry_is_sent ... ok
+test mcp::transport::tests::unauthenticated_mcp_returns_www_authenticate_challenge ... ok
+test mcp::transport::tests::protected_resource_metadata_advertises_issuer ... ok
+test mcp::transport::tests::add_file_enforces_storage_quota ... ok
+test mcp::transport::tests::tools_list_returns_foundation_tools ... ok
+test observability::tests::credential_bearing_messages_are_dropped ... ok
+test observability::tests::environment_never_guesses_production ... ok
+test observability::tests::ordinary_messages_are_sent ... ok
+test server::blob_backend::s3::tests::a_listing_sends_the_query_it_signs ... ok
+test server::blob_backend::s3::tests::a_signed_listing_matches_aws_documented_vector ... ok
+test server::blob_backend::s3::tests::backoff_grows_and_stays_inside_its_window ... ok
+test server::blob_backend::s3::tests::backoff_is_jittered_not_fixed ... ok
+test server::blob_backend::s3::tests::backoff_survives_an_attempt_cap_someone_raises_later ... ok
+test server::blob_backend::s3::tests::blob_ledger_key_sits_beside_the_doc_index ... ok
+test server::blob_backend::s3::tests::client_errors_and_success_are_terminal ... ok
+test server::blob_backend::s3::tests::doc_object_key_mirrors_local_layout_and_avoids_index_collision ... ok
+test server::blob_backend::s3::tests::jp232_blob_ledger_survives_volume_loss_against_live_endpoint ... ok
+test server::blob_backend::s3::tests::object_key_is_workspace_scoped_and_sharded ... ok
+test server::blob_backend::s3::tests::only_a_blob_key_of_the_workspace_reads_back_as_its_hash ... ok
+test server::blob_backend::s3::tests::presign_get_matches_aws_documented_vector ... ok
+test server::blob_backend::s3::tests::presign_put_pins_content_type_only ... ok
+test server::blob_backend::s3::tests::s3_doc_object_roundtrip_against_live_endpoint ... ok
+test server::blob_backend::s3::tests::s3_ledger_and_typed_head_roundtrip_against_live_endpoint ... ok
+test server::blob_backend::s3::tests::s3_presigned_roundtrip_against_live_endpoint ... ok
+test server::blob_backend::s3::tests::the_canonical_query_encodes_what_a_continuation_token_carries ... ok
+test server::blob_backend::s3::tests::the_whole_retry_budget_is_bounded ... ok
+test server::blob_backend::s3::tests::transient_statuses_are_retried ... ok
+test observability::tests::release_ties_an_event_to_an_exact_binary ... ok
+test server::blob_backend::s3::tests::uri_encode_preserves_unreserved_and_handles_slash ... ok
+test observability::tests::scrub_event_drops_unsafe_and_passes_the_rest ... ok
+test observability::tests::the_marker_match_is_case_insensitive ... ok
+test server::blob_backend::s3::tests::a_listing_reads_keys_sizes_dates_and_the_next_token ... ok
+test server::blob_backend::filesystem::tests::missing_bytes_surface_as_not_found ... ok
+test server::blob_backend::filesystem::tests::put_get_delete_roundtrip ... ok
+test mcp::tools::tests::update_shape_patches_known_fields ... ok
+test server::blob_backend::filesystem::tests::sharded_path_uses_two_levels ... ok
+test server::blobs::tests::a_publish_never_grants_a_blob_by_its_hash_alone ... ok
+test server::blobs::tests::a_kept_version_keeps_an_image_its_document_dropped_until_the_version_goes ... ok
+test server::blobs::tests::a_published_copy_in_another_workspace_does_not_keep_this_ones_blob ... ok
+test server::blobs::tests::a_version_kept_in_another_workspace_does_not_keep_this_ones_blob ... ok
+test server::blobs::tests::a_restore_copies_what_the_versions_keep_to_the_new_document ... ok
+test server::blobs::tests::a_pending_reclaim_is_restored_and_waits_a_full_grace ... ok
+test server::blobs::tests::a_published_copy_keeps_an_image_its_document_dropped_until_it_ends ... ok
+test server::blobs::tests::a_regrant_cancels_a_saved_reclaim ... ok
+test server::blobs::tests::a_restored_reclaim_still_yields_to_a_grant ... ok
+test server::blobs::tests::add_doc_ref_is_additive_and_idempotent ... ok
+test server::blobs::tests::doc_refs_persist_across_reload ... ok
+test server::blobs::tests::gc_grace_secs_getter_round_trips ... ok
+test server::blobs::tests::hash_referenced_by_another_doc_in_same_workspace_is_kept ... ok
+test mcp::tools::tests::write_gives_up_after_max_attempts ... ok
+test mcp::transport::tests::tool_result_text_is_compact_and_equals_structured_content ... ok
+test server::blobs::tests::dedup_preserves_acl_per_workspace ... ok
+test server::blobs::tests::only_workspaces_with_bookkeeping_here_are_judged ... ok
+test server::blobs::tests::gc_grace_defers_reclaim_and_regrant_cancels_it ... ok
+test server::blobs::tests::ledger_round_trips_acls_refs_quota_and_survives_gc ... ok
+test server::blobs::tests::deleting_a_document_lets_go_of_what_its_versions_kept ... ok
+test server::blobs::tests::gc_grace_zero_reclaims_immediately ... ok
+test server::blobs::tests::cross_workspace_blob_load_returns_not_found ... ok
+test server::blobs::tests::docs_referencing_is_workspace_scoped_reverse_of_doc_refs ... ok
+test server::blobs::tests::delete_doc_releases_acls_and_reclaims_bytes ... ok
+test server::blobs::tests::blobs_in_version_finds_both_reference_shapes_and_only_known_blobs ... ok
+test mcp::transport::tests::add_file_base64_uploads_attaches_and_survives_sweep ... ok
+test server::blobs::tests::a_republish_without_a_file_lets_it_go ... ok
+test server::blobs::tests::s3_a_published_copy_keeps_its_workspace_object ... ok
+test mcp::transport::tests::add_file_url_source_requires_allowlist ... ok
+test server::blobs::tests::s3_a_refinalize_cancels_a_saved_delete ... ok
+test server::blobs::tests::quota_allows_under_and_rejects_over ... ok
+test server::blobs::tests::s3_a_publish_takes_back_its_own_object_whose_delete_is_pending ... ok
+test server::blobs::tests::s3_release_reclaims_only_the_releasing_workspaces_object ... ok
+test server::blobs::tests::quota_dedup_reupload_of_granted_hash_adds_zero ... ok
+test server::blobs::tests::quota_is_per_workspace_isolated ... ok
+test server::blobs::tests::s3_release_enqueues_object_delete_and_prunes_index ... ok
+test server::blobs::tests::s3_the_scan_judges_a_workspaces_objects_by_that_workspace_alone ... ok
+test server::blobs::tests::reconstruct_doc_blobs_seeds_refs_acls_and_quota ... ok
+test server::blobs::tests::published_refs_persist_across_reload ... ok
+test server::blobs::tests::save_dropping_a_hash_releases_only_that_one ... ok
+test server::blobs::tests::startup_forgets_ended_copies_only_in_workspaces_it_knows ... ok
+test server::blobs::tests::s3_grace_defers_object_delete_and_refinalize_cancels_it ... ok
+test server::blobs::tests::record_finalized_blob_grants_acl_and_meters_head_size ... ok
+test server::blobs::tests::record_finalized_blob_is_workspace_scoped_and_dedup_safe ... ok
+test server::blobs::tests::release_still_frees_aged_blobs_after_grace ... ok
+test server::blobs::tests::test_compute_hash ... ok
+test server::blobs::tests::test_hash_mismatch ... ok
+test server::blobs::tests::test_deduplication ... ok
+test server::blobs::tests::version_refs_persist_across_reload_and_forget_versions_gone_from_disk ... ok
+test server::chunk::tests::duplicate_seq_is_ignored ... ok
+test server::chunk::tests::prunes_stale_partials ... ok
+test server::chunk::tests::reassembles_in_order_and_byte_identical ... ok
+test server::chunk::tests::reassembles_out_of_order ... ok
+test server::chunk::tests::rejects_bad_total_and_seq ... ok
+test server::chunk::tests::rejects_too_many_inflight ... ok
+test server::blobs::tests::shared_blob_survives_until_last_workspace_drops ... ok
+test server::documents::tests::a_dot_id_cannot_be_saved ... ok
+test server::blobs::tests::sweep_skips_freshly_uploaded_unreferenced_blob_under_grace ... ok
+test server::blobs::tests::test_blob_store_lifecycle ... ok
+test server::blobs::tests::workspace_size_full_attribution_per_grant ... ok
+test server::blobs::tests::release_skips_recently_uploaded_blob_within_grace ... ok
+test server::blobs::tests::s3_a_pending_delete_asks_for_the_ledger_to_be_rewritten ... ok
+test server::blobs::tests::s3_a_pending_delete_is_restored_and_waits_a_full_grace ... ok
+test server::blobs::tests::the_ledger_carries_pending_deletes_and_reads_one_from_before_them ... ok
+test server::blobs::tests::sweep_reclaims_unreferenced_uploads_but_keeps_referenced ... ok
+test server::documents::tests::a_new_document_is_refused_the_twin_of_an_existing_one ... ok
+test server::blobs::tests::test_persistence ... ok
+test server::documents::tests::a_new_document_is_refused_an_id_that_could_share_another_ones_objects ... ok
+test server::blobs::tests::the_ledger_carries_published_copies_and_reads_one_from_before_them ... ok
+test server::blobs::tests::the_scan_releases_a_stranded_blob_through_the_grace ... ok
+test server::documents::tests::a_restore_ignores_a_body_that_is_another_documents ... ok
+test server::documents::tests::a_marker_that_wont_go_writes_the_state_anew ... ok
+test server::blobs::tests::the_scan_counts_a_stored_blob_only_when_nothing_holds_it ... ok
+test mcp::tools::tests::stale_writes::outline_verbs_by_id_hit_the_intended_heading_after_a_concurrent_insert ... ok
+test server::documents::tests::an_account_id_in_a_name_field_is_recognised_and_a_name_is_not ... ok
+test server::documents::tests::collection_def_serializes_camelcase ... ok
+test server::documents::tests::a_stale_index_entry_alone_never_rewrites_a_document ... ok
+test server::documents::tests::an_existing_document_keeps_an_id_no_new_one_may_have ... ok
+test server::documents::tests::a_restore_keeps_a_copy_saved_here_whatever_storage_answered ... ok
+test server::documents::tests::a_version_is_never_older_than_the_newest ... ok
+test server::documents::tests::a_version_from_bytes_is_kept_like_any_other ... ok
+test server::documents::tests::collections_presence_guard_and_probe_memoization ... ok
+test server::documents::tests::collections_expected_version_gates_the_write ... ok
+test server::documents::tests::collections_legacy_bare_array_loads_as_v0_and_upgrades_on_write ... ok
+test server::documents::tests::a_version_being_restored_stays_in_a_full_ring ... ok
+test server::documents::tests::an_ordinary_capture_says_what_it_did ... ok
+test server::documents::tests::a_leftover_marker_doesnt_make_a_new_version_on_demand ... ok
+test server::documents::tests::an_on_demand_version_being_restored_is_not_replaced ... ok
+test server::documents::tests::doc_save_gate_lenient_when_legacy_old_size_unknown ... ok
+test server::documents::tests::collection_membership_set_and_clear ... ok
+test server::documents::tests::cross_workspace_lookup_returns_not_found ... ok
+test server::documents::tests::collections_registry_round_trips_and_sorts ... ok
+test server::documents::tests::a_capture_equal_to_the_on_demand_version_keeps_it ... ok
+test server::documents::tests::a_new_document_is_refused_the_twin_of_a_recently_deleted_one ... ok
+test server::documents::tests::an_upload_is_unconfirmed_until_the_mirror_has_it ... ok
+test server::documents::tests::doc_save_gate_refuses_growth_over_quota ... ok
+test server::documents::tests::load_workspace_index_backfills_legacy_entry_prose_count ... ok
+test server::documents::tests::an_index_that_says_nothing_is_not_mirrored_at_start_up ... ok
+test server::documents::tests::migration_moves_legacy_layout_into_default_workspace ... ok
+test server::documents::tests::load_workspace_index_backfills_legacy_size_bytes ... ok
+test server::documents::tests::page_counts_of_counts_both_collections ... ok
+test server::documents::tests::metadata_page_count_is_canvas_plus_prose ... ok
+test server::documents::tests::prune_deleted_records_drops_only_aged ... ok
+test server::documents::tests::projected_style_profiles_bytes_matches_what_gets_written ... ok
+test server::documents::tests::doc_save_gate_refuses_doc_over_max_doc_bytes ... ok
+test server::documents::tests::evict_then_restore_round_trip ... ok
+test server::documents::tests::recovery_ring_prunes_to_configured_depth ... ok
+test server::documents::tests::delete_document_clears_recovery_points ... ok
+test server::documents::tests::doc_save_gate_allows_shrinking_save_while_over_quota ... ok
+test server::documents::tests::no_version_from_bytes_once_the_body_is_gone ... ok
+test server::documents::tests::has_local_body_tracks_the_body_not_the_index ... ok
+test server::documents::tests::evict_doc_files_drops_local_keeps_index_no_mirror ... ok
+test server::documents::tests::mirror_sink_absent_is_noop ... ok
+test server::documents::tests::restore_absent_doc_returns_false ... ok
+test server::documents::tests::mirror_enqueues_expected_ops_without_duplicate_index ... ok
+test server::documents::tests::restore_collections_from_object_store ... ok
+test server::documents::tests::a_restore_installs_no_sidecar_while_a_twin_in_another_form_is_listed ... ok
+test server::documents::tests::select_victims_empty_when_under_budget_or_disabled ... ok
+test server::documents::tests::select_victims_picks_coldest_mirrored_non_resident_until_low_water ... ok
+test server::documents::tests::sanitize_collection_defs_dedupes_and_rejects ... ok
+test server::documents::tests::restore_refuses_an_invalid_doc_id ... ok
+test server::documents::tests::replacing_the_on_demand_version_reports_the_old_one_removed ... ok
+test server::documents::tests::recovery_point_push_and_list ... ok
+test server::documents::tests::test_document_not_found ... ok
+test server::documents::tests::style_profiles_restore_from_object_store_on_cold_machine ... ok
+test server::documents::tests::style_profiles_survive_a_reload_and_track_config_bytes ... ok
+test server::documents::tests::push_recovery_point_if_changed_dedupes_identical_sidecar ... ok
+test server::documents::tests::restore_tombstones_from_object_store ... ok
+test server::documents::tests::style_profiles_expected_version_gates_the_write ... ok
+test server::documents::tests::saved_doc_is_dirty_until_mirror_confirmed ... ok
+test server::documents::tests::restore_does_not_re_enqueue_a_mirror ... ok
+test server::documents::tests::restore_doc_missing_ydoc_still_restores_json ... ok
+test server::documents::tests::restore_doc_from_object_store_on_local_miss ... ok
+test server::documents::tests::save_records_size_bytes_and_snapshot_updates_it ... ok
+test server::documents::tests::test_document_store_lifecycle ... ok
+test server::documents::tests::on_demand_versions_replace_each_other_and_push_nothing_out ... ok
+test server::documents::tests::persist_snapshot_preserves_server_version ... ok
+test server::permissions::tests::enforcement_off_opens_documents_but_keeps_the_viewer_cap ... ok
+test server::permissions::tests::matrix_fixture_matches_the_resolver ... ok
+test server::permissions::tests::membership_alone_grants_nothing ... ok
+test server::documents::tests::tombstone_persists_across_store_reload ... ok
+test server::permissions::tests::owner_outranks_a_self_share ... ok
+test server::permissions::tests::service_and_anonymous_are_opposites ... ok
+test server::permissions::tests::test_permission_as_str ... ok
+test server::documents::tests::tags_lift_into_metadata ... ok
+test server::permissions::tests::test_permission_from_str ... ok
+test server::permissions::tests::test_permission_ordering ... ok
+test server::permissions::tests::unowned_count_reports_the_carve_out_population ... ok
+test server::permissions::tests::test_permission_capabilities ... ok
+test server::protocol::tests::an_unchecked_wire_id_can_be_validated ... ok
+test server::protocol::fixture_tests::protocol_version_is_set ... ok
+test server::permissions::tests::unowned_document_is_workspace_visible_and_writable ... ok
+test server::permissions::tests::viewer_role_caps_an_edit_share ... ok
+test server::permissions::tests::viewer_role_caps_even_document_ownership ... ok
+test server::permissions::tests::workspace_role_has_a_single_spelling ... ok
+test server::protocol::tests::a_new_document_may_only_take_an_id_that_shares_no_stored_object ... ok
+test server::protocol::tests::doc_id_serializes_as_bare_string ... ok
+test server::protocol::tests::doc_id_validation_rejects_path_traversal ... ok
+test server::protocol::tests::ids_made_only_of_dots_are_refused ... ok
+test server::protocol::tests::ids_that_would_share_stored_objects ... ok
+test server::protocol::tests::only_a_single_plain_component_names_a_folder ... ok
+test server::protocol::tests::workspace_id_from_configured_accepts_legal ... ok
+test server::protocol::tests::test_encode_decode_doc_event ... ok
+test server::publish::tests::counts_span_canvas_and_prose ... ok
+test server::publish::tests::manifest_blob_hashes_reads_back_what_the_manifest_lists ... ok
+test server::documents::tests::version_files_are_refused_for_an_id_that_names_no_folder_of_its_own ... ok
+test server::protocol::tests::workspace_id_from_configured_rejects_path_traversal ... ok
+test server::publish::tests::blob_hashes_come_from_the_projection_not_the_source ... ok
+test server::publish::tests::manifest_lists_exactly_the_provided_blob_keys ... ok
+test server::publish::tests::projection_drops_fields_added_after_the_allowlist_was_written ... ok
+test server::publish::tests::projection_keeps_only_allowlisted_fields ... ok
+test server::protocol::fixture_tests::fixtures_round_trip_through_rust_types ... ok
+test server::documents::tests::the_index_of_an_unrestored_workspace_goes_nowhere ... ok
+test server::documents::tests::write_atomic_lands_content_and_leaves_no_temp_residue ... ok
+test server::documents::tests::tombstone_blocks_resave_and_override_clears_it ... ok
+test server::publish::tests::projection_serialization_carries_no_identity_strings ... ok
+test server::publish::tests::projection_strips_mirror_provenance_from_prose_pages ... ok
+test server::publish::tests::registry_file_round_trips ... ok
+test server::publish::tests::sharded_key_matches_backend_shard_layout ... ok
+test server::style_profiles::tests::dedupes_duplicate_ids_keep_first ... ok
+test server::style_profiles::tests::preserves_unknown_property_keys_verbatim ... ok
+test server::style_profiles::tests::rejects_a_malformed_file ... ok
+test server::documents::tests::without_a_sidecar_an_on_demand_version_stays_one ... ok
+test server::tests::a_large_frame_gets_longer_to_reach_a_client ... ok
+test server::tests::a_long_drain_shortens_the_flush_to_keep_the_stop_in_budget ... ok
+test server::style_profiles::tests::rejects_structural_violations ... ok
+test server::style_profiles::tests::rejects_an_oversized_set ... ok
+test server::style_profiles::tests::round_trips_through_the_file_shape ... ok
+test server::tests::a_client_that_stops_reading_does_not_hold_up_the_others ... ok
+test server::documents::tests::version_ring_changes_are_reported_to_the_observer ... ok
+test server::tests::a_deleted_documents_session_writes_nothing ... ok
+test server::tests::a_prose_wipe_with_no_sidecar_is_caught_and_kept ... ok
+test server::tests::a_first_sidecar_is_followed_by_the_body_eviction_waits_for ... ok
+test server::tests::a_connection_with_a_backlog_is_sent_no_more_state ... ok
+test server::tests::a_page_emptied_of_older_shapes_is_reported ... ok
+test server::tests::a_page_emptied_of_freshly_drawn_shapes_is_backed_up_quietly ... ok
+test server::tests::a_prose_wipe_over_a_sidecar_behind_the_body_is_caught_and_kept ... ok
+test server::tests::a_rename_and_a_snapshot_take_turns ... ok
+test server::tests::a_page_emptied_after_a_real_restore_is_reported ... ok
+test server::tests::a_rename_not_yet_flushed_survives_a_restore ... ok
+test server::tests::a_restore_whose_save_fails_leaves_the_document_alone ... ok
+test server::tests::a_restore_that_drops_writing_pages_is_not_reported ... ok
+test server::tests::a_sweep_waiting_on_the_lock_leaves_the_document_to_a_restore ... ok
+test server::tests::a_restores_result_answers_only_an_unchanged_document ... ok
+test server::tests::a_wipe_over_a_corrupt_sidecar_keeps_the_body_alone ... ok
+test server::tests::a_restore_that_empties_a_canvas_is_not_reported ... ok
+test server::tests::a_restore_keeps_a_write_made_while_the_document_was_closed ... ok
+test server::documents::tests::concurrent_saves_all_land_in_the_index ... ok
+test server::tests::a_restores_result_isnt_served_after_a_write_made_while_closed ... ok
+test server::tests::a_wipe_inside_a_restore_is_still_reported ... ok
+test server::tests::a_wipe_with_no_sidecar_keeps_the_stored_body_as_a_version ... ok
+test server::tests::check_tenancy_dedicated_pinned_to_default_when_blank ... ok
+test server::tests::check_tenancy_dedicated_rejects_mismatch ... ok
+test server::tests::check_tenancy_shared_accepts_any_workspace ... ok
+test server::tests::a_wipe_over_a_sidecar_missing_a_shape_keeps_the_body_too ... ok
+test server::tests::editor_cap_none_is_unlimited ... ok
+test server::tests::editor_cap_rejects_extra_editors_but_not_viewers ... ok
+test server::tests::editor_viewer_counts_split_and_balance ... ok
+test server::tests::a_wipe_with_a_sidecar_keeps_the_sidecar ... ok
+test server::tests::handle_join_doc_accepts_known_doc_id ... ok
+test server::tests::a_wipe_over_a_poisoned_sidecar_keeps_the_body_too ... ok
+test server::tests::handle_join_doc_rejects_unknown_doc_id ... ok
+test server::tests::handle_message_catches_panic_and_increments_counter ... ok
+test server::tests::a_wipe_over_a_sidecar_behind_the_body_keeps_the_body_too ... ok
+test server::tests::handle_join_doc_enforces_per_document_read_access ... ok
+test server::tests::handle_message_echoes_heartbeat ... ok
+test server::tests::jwks_unavailable_maps_to_503_not_401 ... ok
+test server::tests::an_edit_made_during_a_restore_is_kept_in_a_version ... ok
+test server::tests::an_on_demand_version_does_not_hold_off_the_periodic_one ... ok
+test server::tests::only_auth_and_heartbeats_are_handled_before_authentication ... ok
+test server::tests::a_writing_page_wipe_right_after_a_restore_is_reported ... ok
+test server::tests::panic_message_extracts_str_string_and_falls_back ... ok
+test server::tests::a_restore_waits_for_a_snapshot_under_way ... ok
+test server::tests::a_page_nobody_wrote_is_left_alone ... ok
+test server::tests::an_idle_open_document_takes_no_periodic_version ... ok
+test server::tests::malformed_state_request_still_draws_from_the_bucket ... ok
+test server::tests::closing_a_document_waits_for_its_restore ... ok
+test server::tests::a_new_name_or_tags_leave_the_rest_of_a_document_alone ... ok
+test server::tests::handle_sync_gates_writes_by_permission ... ok
+test server::tests::opening_version_history_during_a_restore_saves_nothing ... ok
+test server::tests::keeping_an_edit_made_during_a_restore_writes_only_the_sidecar ... ok
+test server::tests::resolve_limits_claim_overrides_config_and_zero_is_unlimited ... ok
+test server::tests::keeping_the_on_demand_version_is_not_counted_as_a_new_one ... ok
+test server::tests::session_recheck_flags_revoked_and_expired_tokens ... ok
+test server::tests::reading_a_json_only_document_keeps_the_identities_it_loaded_with ... ok
+test server::tests::reading_a_document_brings_its_index_entry_back_in_step ... ok
+test server::tests::reading_a_document_brings_a_body_left_behind_up_to_date ... ok
+test server::tests::reading_a_document_an_agent_drew_in_does_not_mark_it_modified ... ok
+test server::tests::restoring_a_version_that_isnt_there_changes_nothing ... ok
+test server::tests::an_emptied_page_stays_empty ... ok
+test server::tests::reading_a_document_puts_a_time_ahead_of_the_clock_right ... ok
+test server::tests::state_request_without_an_authoritative_doc_is_metered ... ok
+test server::tests::state_request_is_answered_when_the_write_bucket_is_empty ... ok
+test server::tests::state_requests_are_unlimited_without_a_read_quota ... ok
+test server::tests::an_edit_during_the_restores_flush_is_kept_in_a_version ... ok
+test server::tests::test_server_status ... ok
+test server::tests::state_requests_draw_from_their_own_bucket ... ok
+test server::tests::workspace_limiter_runs_on_the_monotonic_clock ... ok
+test sync::agent_prose::tests::a_delete_removes_the_block_and_any_nested_ones ... ok
+test server::tests::reading_a_document_does_not_mark_it_modified ... ok
+test sync::agent_prose::tests::a_move_stamps_only_the_block_moved ... ok
+test sync::agent_prose::tests::a_move_that_keeps_the_order_of_blocks_is_still_a_move ... ok
+test sync::agent_prose::tests::a_move_to_where_the_block_already_was_stamps_nothing ... ok
+test sync::agent_prose::tests::a_rewrite_with_fresh_ids_stamps_only_what_changed_and_carries_the_rest ... ok
+test sync::agent_prose::tests::a_new_block_repeating_an_existing_one_is_still_new ... ok
+test sync::agent_prose::tests::a_write_that_names_what_it_moved_stamps_exactly_that ... ok
+test server::tests::workspace_client_counts_respect_cap ... ok
+test sync::agent_prose::tests::apply_moves_stamps_with_their_content_and_prunes_old_ones ... ok
+test sync::agent_prose::tests::attribute_order_is_not_a_change ... ok
+test sync::agent_prose::tests::blocks_without_ids_are_never_stamped ... ok
+test sync::agent_prose::tests::an_edit_in_place_stamps_that_block_only ... ok
+test sync::agent_prose::tests::an_insert_stamps_the_new_blocks ... ok
+test server::tests::shapes_loaded_from_the_sidecar_count_as_older ... ok
+test sync::agent_prose::tests::formatting_counts_as_a_change ... ok
+test sync::agent_prose::tests::longest_increasing_keeps_one_longest_run ... ok
+test sync::agent_prose::tests::no_change_is_empty ... ok
+test sync::agent_prose::tests::never_adds_the_field_to_a_document_without_stamps ... ok
+test sync::agent_prose::tests::round_trips_through_the_live_map ... ok
+test sync::agent_prose::tests::seeds_only_an_empty_map ... ok
+test sync::agent_prose::tests::stamp_json_writes_the_page_and_drops_an_emptied_one ... ok
+test sync::agent_prose::tests::stamps_written_while_closed_survive_the_reopen ... ok
+test sync::agent_prose::tests::the_overlay_takes_a_body_without_stamps_as_no_opinion_and_rewrites_nothing_equal ... ok
+test sync::agent_prose::tests::the_overlay_takes_newer_stamps_and_drops_pages_the_body_lacks ... ok
+test sync::binary::tests::corrupt_update_errors_not_panics ... ok
+test sync::binary::tests::hydration_preserves_identity_so_concurrent_edits_merge ... ok
+test sync::binary::tests::non_shape_shared_types_survive ... ok
+test sync::binary::tests::oversized_client_id_in_sidecar_errors_not_panics ... ok
+test sync::binary::tests::rejects_bad_magic_wrong_format_and_short ... ok
+test sync::decode_guard::tests::converts_panic_into_err ... ok
+test sync::binary::tests::round_trips_state_and_version ... ok
+test sync::decode_guard::tests::passes_through_ok_and_err ... ok
+test sync::flatten::tests::a_body_says_the_same_whatever_the_stamped_times ... ok
+test sync::flatten::tests::crdt_cleared_tags_remove_body_key ... ok
+test sync::flatten::tests::crdt_rename_flattens_to_name ... ok
+test sync::flatten::tests::absent_metadata_tags_leave_body_untouched ... ok
+test sync::flatten::tests::crdt_tags_flatten_to_body ... ok
+test sync::flatten::tests::empty_prose_is_a_noop ... ok
+test sync::flatten::tests::jp330_flatten_dedupes_doubled_order ... ok
+test sync::flatten::tests::flattens_live_only_page_into_a_skeleton ... ok
+test sync::flatten::tests::flattens_all_pages ... ok
+test sync::flatten::tests::jp337_flatten_dedupes_doubled_field_order ... ok
+test sync::flatten::tests::jp337_flatten_dedupes_doubled_reference_order ... ok
+test sync::flatten::tests::missing_page_skips ... ok
+test sync::flatten::tests::project_canvas_pages_empty_map_is_noop_never_wipes ... ok
+test sync::flatten::tests::project_canvas_pages_merges_metadata_preserving_shapes ... ok
+test sync::flatten::tests::project_canvas_pages_prunes_a_deleted_page_and_repoints_active ... ok
+test sync::flatten::tests::project_fields_round_trips_fields_and_order ... ok
+test sync::flatten::tests::project_fields_writes_empty_on_full_deletion ... ok
+test sync::flatten::tests::project_prose_pages_empty_map_does_not_synthesize_richtextpages ... ok
+test sync::flatten::tests::project_prose_pages_empty_map_is_noop_never_wipes ... ok
+test sync::flatten::tests::project_prose_pages_merges_metadata_preserving_content ... ok
+test sync::flatten::tests::project_prose_pages_prunes_a_deleted_page_and_repoints_active ... ok
+test sync::flatten::tests::project_references_round_trips_items_order_style ... ok
+test sync::flatten::tests::project_references_skips_synthesizing_for_pre_jp89_docs ... ok
+test sync::flatten::tests::project_references_writes_empty_on_full_deletion ... ok
+test sync::flatten::tests::projects_live_only_page_with_defaults ... ok
+test sync::flatten::tests::projects_prose_content_preserving_metadata ... ok
+test sync::flatten::tests::stale_tags_do_not_clobber_rest_tag_save ... ok
+test sync::flatten::tests::stale_title_does_not_clobber_rest_rename ... ok
+test sync::flatten::tests::a_fraction_reads_back_as_it_was_written ... ok
+test sync::flatten::tests::jp340_offpage_edit_does_not_contaminate_active_page ... ok
+test sync::hydration::tests::empty_pages_hydrate_empty ... ok
+test server::tests::reading_a_document_adds_no_version ... ok
+test sync::hydration::tests::hydrates_tags_into_metadata_map ... ok
+test sync::hydration::tests::jp328_json_prose_to_ydoc_self_heals_malformed_content ... ok
+test sync::hydration::tests::hydrates_all_pages ... ok
+test sync::hydration::tests::jp330_doubled_source_json_hydrates_clean ... ok
+test sync::hydration::tests::jp330_dual_origin_merge_still_doubles_live_array ... ok
+test sync::hydration::tests::jp330_rehydration_no_longer_doubles ... ok
+test sync::hydration::tests::json_canvas_pages_to_ydoc_dedupes_doubled_order ... ok
+test sync::hydration::tests::json_canvas_pages_to_ydoc_is_idempotent_only_seeds_empty ... ok
+test sync::hydration::tests::json_canvas_pages_to_ydoc_noop_without_pages ... ok
+test sync::hydration::tests::json_fields_to_ydoc_noop_without_fields ... ok
+test sync::hydration::tests::json_canvas_pages_to_ydoc_seeds_metadata_and_order_without_shapes ... ok
+test sync::hydration::tests::json_fields_to_ydoc_dedupes_doubled_order ... ok
+test sync::hydration::tests::json_fields_to_ydoc_is_idempotent_only_seeds_empty ... ok
+test sync::hydration::tests::json_prose_pages_to_ydoc_is_idempotent_only_seeds_empty ... ok
+test sync::hydration::tests::json_prose_pages_to_ydoc_seeds_metadata_and_order_without_content ... ok
+test sync::hydration::tests::json_prose_to_ydoc_is_idempotent_only_fills_empty_fragments ... ok
+test sync::hydration::tests::json_fields_to_ydoc_seeds_map_and_order ... ok
+test sync::hydration::tests::json_prose_to_ydoc_noop_without_richtextpages ... ok
+test sync::hydration::tests::json_prose_to_ydoc_seeds_fragments_from_richtextpages ... ok
+test sync::hydration::tests::json_references_to_ydoc_dedupes_doubled_order ... ok
+test sync::hydration::tests::json_references_to_ydoc_is_idempotent_only_seeds_empty ... ok
+test sync::hydration::tests::json_references_to_ydoc_noop_without_references ... ok
+test sync::hydration::tests::shape_ids_in_json_collects_every_page ... ok
+test sync::hydration::tests::json_references_to_ydoc_seeds_map_order_style ... ok
+test sync::hydration::tests::tolerates_missing_pages_and_active_id ... ok
+test sync::hydration::tests::total_shape_count_tolerates_malformed ... ok
+test sync::hydration::tests::untagged_body_seeds_no_tags_key ... ok
+test sync::hydration::tests::json_prose_pages_to_ydoc_noop_without_richtextpages ... ok
+test sync::hydration::tests::total_shape_count_sums_all_pages ... ok
+test sync::lifecycle_tests::an_unreadable_sidecar_matches_only_its_own_bytes ... ok
+test sync::lifecycle_tests::a_citation_style_picked_offline_survives_a_reload ... ok
+test sync::hydration::tests::json_prose_pages_to_ydoc_dedupes_doubled_order ... ok
+test sync::lifecycle_tests::editor_lineage_fixture_flattens_to_pinned_projection ... ok
+test sync::lifecycle_tests::clear_page_then_rewrite_identical_content_is_not_silently_empty ... ok
+test sync::lifecycle_tests::editor_lineage_projection_is_a_seed_fixed_point ... ok
+test sync::lifecycle_tests::regenerate_editor_lineage ... ignored, regenerates tests/editor-lineage/projection.html from update.bin
+test sync::lifecycle_tests::loading_a_document_writes_nothing ... ok
+test sync::lifecycle_tests::out_of_band_json_change_overlays_and_converges ... ok
+test sync::flatten::tests::project_fields_skips_synthesizing_for_pre_phase3_docs ... ok
+test server::tests::shapes_only_ever_saved_as_json_are_reported_when_wiped ... ok
+test sync::prose_block::dsk67_written_ids::a_replacement_reports_the_id_it_inherited_and_an_insert_the_ids_it_minted ... ok
+test sync::prose_block::tests::a_bullet_stays_a_bullet_when_replaced_with_a_paragraph ... ok
+test sync::lifecycle_tests::reseed_appended_content_does_not_duplicate ... ok
+test sync::prose_block::tests::a_deeply_nested_leaf_is_edited_without_touching_its_ancestors ... ok
+test sync::prose_block::tests::ambiguous_is_an_error ... ok
+test sync::prose_block::tests::anchor_accepts_the_blocks_html ... ok
+test sync::lifecycle_tests::reseed_evolved_content_stays_convergent ... ok
+test server::tests::the_sweeper_leaves_a_restore_in_flight_to_the_restore ... ok
+test sync::lifecycle_tests::stale_binary_plus_doubled_json_heals_to_single ... ok
+test sync::prose_block::tests::anchor_until_spans_sibling_leaves_in_one_parent ... ok
+test sync::prose_block::tests::clearing_a_bullets_text_keeps_an_empty_bullet ... ok
+test sync::prose_block::tests::cross_parent_range_is_refused ... ok
+test sync::prose_block::tests::delete_a_line_in_a_blockquote_keeps_the_quote ... ok
+test sync::prose_block::tests::delete_a_middle_bullet_keeps_the_others ... ok
+test sync::prose_block::tests::delete_a_nested_sub_bullet_removes_the_emptied_sub_list ... ok
+test sync::prose_block::tests::delete_a_top_level_paragraph_keeps_siblings ... ok
+test sync::prose_block::tests::delete_the_only_bullet_removes_the_empty_list ... ok
+test sync::prose_block::tests::delete_with_a_bad_anchor_errors ... ok
+test sync::prose_block::tests::delete_and_move_resolve_by_id ... ok
+test sync::prose_block::tests::delete_the_last_quote_line_reseeds_inside_the_quote ... ok
+test sync::prose_block::tests::delete_the_only_block_reseeds_an_empty_paragraph ... ok
+test sync::prose_block::tests::duplicate_ids_are_ambiguous ... ok
+test sync::prose_block::tests::edit_touches_only_the_matched_unit ... ok
+test sync::prose_block::tests::emptying_the_page_reseeds_a_paragraph ... ok
+test sync::prose_block::tests::explicit_replacement_id_wins_over_continuity ... ok
+test sync::prose_block::tests::id_addresses_an_empty_text_block ... ok
+test sync::prose_block::tests::id_anchor_mismatch_is_refused ... ok
+test sync::prose_block::tests::id_targeted_move_survives_reintegration_with_foreign_seed_lineage ... ok
+test sync::prose_block::tests::id_with_agreeing_anchor_resolves ... ok
+test sync::prose_block::tests::identical_bullets_are_ambiguous ... ok
+test sync::prose_block::tests::insert_after_a_bullet_creates_a_sibling_bullet ... ok
+test sync::prose_block::tests::insert_after_a_nested_bullet_stays_in_the_sub_list ... ok
+test sync::prose_block::tests::inner_lines_of_a_blockquote_are_addressable_and_isolated ... ok
+test sync::prose_block::tests::insert_after_a_top_level_paragraph ... ok
+test sync::prose_block::tests::insert_before_a_bullet ... ok
+test sync::prose_block::tests::insert_after_a_task_item_creates_an_unchecked_task_item ... ok
+test sync::prose_block::tests::insert_before_lands_before_despite_a_prior_deletes_tombstone ... ok
+test sync::prose_block::tests::insert_before_survives_reintegration_with_foreign_seed_lineage ... ok
+test sync::lifecycle_tests::a_document_saved_again_is_the_same_and_a_changed_one_is_not ... ok
+test sync::prose_block::tests::insert_by_id_fills_inserted_blocks ... ok
+test sync::prose_block::tests::insert_inside_a_blockquote_stays_inside ... ok
+test server::tests::the_shutdown_flush_waits_for_restores ... ok
+test sync::prose_block::tests::insert_of_empty_content_is_an_error ... ok
+test sync::prose_block::tests::mint_fills_new_blocks_after_continuity ... ok
+test sync::prose_block::tests::mint_remints_ids_stolen_from_other_live_blocks ... ok
+test sync::prose_block::tests::missing_both_anchor_and_id_is_refused ... ok
+test sync::prose_block::tests::insert_with_a_bad_anchor_errors_and_changes_nothing ... ok
+test server::tests::restoring_the_oldest_version_of_a_full_history ... ok
+test sync::prose_block::tests::move_a_bullet_across_lists_removes_the_emptied_source_list ... ok
+test sync::prose_block::tests::move_cross_context_is_refused ... ok
+test sync::prose_block::tests::move_into_own_child_is_refused ... ok
+test sync::prose_block::tests::move_a_bullet_down_within_a_list ... ok
+test sync::prose_block::tests::move_a_bullet_up_within_a_list ... ok
+test sync::prose_block::tests::move_onto_itself_is_refused ... ok
+test sync::prose_block::tests::move_reorders_top_level_blocks ... ok
+test sync::prose_block::tests::move_a_bullet_with_its_children_preserves_the_subtree ... ok
+test sync::prose_block::tests::move_to_front_survives_reintegration_with_foreign_seed_lineage ... ok
+test sync::prose_block::tests::jp328_anchored_write_heals_a_srcless_image ... ok
+test sync::prose_block::tests::move_with_a_bad_anchor_errors ... ok
+test server::tests::shapes_put_back_by_a_restore_count_as_older ... ok
+test sync::prose_block::tests::nested_sub_bullet_is_addressed_independently_of_its_parent ... ok
+test sync::prose_block::tests::not_found_is_an_error ... ok
+test sync::prose_block::tests::range_replaces_inclusive_span ... ok
+test sync::prose_block::tests::replaces_a_single_bullet_leaving_the_list_and_siblings ... ok
+test sync::prose_block::tests::replacement_can_expand_to_multiple_blocks ... ok
+test sync::prose_block::tests::replaces_a_single_table_cell_keeping_the_row ... ok
+test sync::prose_block::tests::resolves_by_id_and_replacement_inherits_the_id ... ok
+test sync::prose_block::tests::reversed_range_is_an_error ... ok
+test sync::prose_block::tests::stale_id_fails_hard_even_with_a_valid_anchor ... ok
+test sync::prose_block::tests::pasted_back_own_block_keeps_its_id_under_mint ... ok
+test sync::prose_block::tests::jp328_anchored_write_rebuilds_a_ragged_table ... ok
+test sync::prose_block::tests::untouched_blocks_are_preserved_verbatim ... ok
+test sync::prose_block::tests::replaces_single_matched_paragraph ... ok
+test sync::prose_block::tests::marks_dont_block_a_text_match ... ok
+test sync::prose_block::tests::whitespace_is_normalized_for_matching ... ok
+test sync::prose_fixture_tests::every_custom_prose_node_is_covered_by_a_fixture ... ok
+test sync::prose_fixture_tests::every_declared_atom_is_an_atom_to_the_validator ... ok
+test sync::prose_fixture_tests::every_relay_mark_tag_is_covered_by_a_synonym_case ... ok
+test sync::prose_fixture_tests::every_case_leaves_declared_atoms_childless ... ok
+test sync::prose_fixture_tests::every_case_parses_into_the_declared_node_model ... ok
+test sync::prose_fixture_tests::every_mark_synonym_parses_to_the_editors_marks ... ok
+test sync::prose_block::tests::deep_resident_fragment_does_not_overflow_the_anchor_walk ... ok
+test sync::prose_fixture_tests::every_case_round_trips_through_the_seed_path ... ok
+test sync::prose_fixture_tests::every_case_round_trips_through_the_replace_path ... ok
+test sync::prose_html::tests::bibliography_serializes_with_escaped_html ... ok
+test sync::prose_html::tests::bibliography_without_html_is_bare ... ok
+test sync::prose_fixture_tests::every_case_is_stable_under_a_second_pass ... ok
+test sync::prose_fixture_tests::guard_tests::attr_token_match_does_not_confuse_a_prefix_for_a_whole_attribute ... ok
+test sync::prose_html::tests::empty_fragment_is_empty_string ... ok
+test sync::prose_html::tests::heading_uses_level_attribute ... ok
+test sync::prose_html::tests::field_ref_omits_empty_label ... ok
+test sync::prose_html::tests::field_ref_serializes_with_name_and_label ... ok
+test sync::prose_html::tests::citation_inline_omits_empty_optional_attrs ... ok
+test sync::prose_html::tests::ordered_list_default_start_is_omitted ... ok
+test sync::prose_html::tests::citation_inline_serializes_with_attrs_and_label ... ok
+test sync::prose_html::tests::link_wraps_outermost_with_href ... ok
+test sync::prose_html::tests::math_block_serializes_with_latex ... ok
+test sync::prose_html::tests::math_inline_serializes_with_latex ... ok
+test sync::prose_html::tests::text_is_html_escaped ... ok
+test sync::prose_html::tests::paragraph_with_inline_marks ... ok
+test sync::prose_html::tests::nested_bullet_list ... ok
+test sync::prose_html::tests::ordered_list_non_default_start_is_kept ... ok
+test sync::prose_html::tests::unknown_node_degrades_to_children ... ok
+test sync::prose_html::tests::stacked_marks_nest_deterministically ... ok
+test sync::prose_html::tests::code_block_wraps_pre_code ... ok
+test sync::prose_ids::tests::a_page_that_held_an_id_twice_hands_it_out_once ... ok
+test sync::prose_html::tests::void_nodes_self_close ... ok
+test sync::prose_fixture_tests::no_canonical_case_reports_a_parse_loss ... ok
+test sync::prose_ids::tests::a_cluster_cites_each_of_its_references_once ... ok
+test sync::prose_ids::tests::a_reordered_block_keeps_its_id ... ok
+test sync::prose_ids::tests::a_rewrite_gives_unchanged_blocks_their_ids_back ... ok
+test sync::prose_ids::tests::blank_spacers_keep_their_own_ids ... ok
+test sync::prose_ids::tests::collects_leaf_ids_in_document_order_keeping_duplicates ... ok
+test sync::prose_ids::tests::fills_nested_leaves_and_empty_id_values ... ok
+test sync::prose_ids::tests::fills_only_missing_ids_and_keeps_existing ... ok
+test sync::prose_ids::tests::an_id_the_new_content_keeps_or_one_taken_elsewhere_is_not_handed_out ... ok
+test sync::prose_ids::tests::identical_cells_keep_their_own_ids_when_a_row_goes ... ok
+test sync::prose_ids::tests::increasing_chain_keeps_one_longest_run_in_order ... ok
+test sync::prose_ids::tests::moved_repeated_blocks_keep_their_ids_when_another_copy_goes ... ok
+test sync::prose_ids::tests::only_anchors_whose_gaps_lean_opposite_ways_are_dropped ... ok
+test server::tests::test_server_lifecycle ... ok
+test sync::prose_ids::tests::an_id_the_new_content_names_later_is_not_handed_to_an_earlier_block ... ok
+test sync::prose_ids::tests::anchors_are_content_found_once_on_each_side ... ok
+test sync::prose_ids::tests::past_both_limits_crossing_unique_content_stays_in_order ... ok
+test sync::prose_ids::tests::past_both_limits_pairs_stay_in_order ... ok
+test sync::prose_html::tests::deeply_nested_fragment_serializes_without_overflow ... ok
+test sync::prose_ids::tests::greedy_in_order_never_crosses ... ok
+test sync::prose_ids::tests::edit_path_finds_a_longest_common_subsequence ... ok
+test sync::prose_block::tests::generative_anchored_edits_never_lose_sibling_content ... ok
+test sync::prose_ids::tests::remints_ids_colliding_with_taken ... ok
+test sync::prose_ids::tests::remints_later_in_content_duplicates_keeping_the_first ... ok
+test sync::prose_ids::tests::repeated_blocks_take_the_old_ids_in_order_and_never_twice ... ok
+test sync::prose_ids::tests::repeated_content_keeps_its_own_ids_when_an_earlier_copy_goes ... ok
+test sync::prose_ids::tests::returns_input_unchanged_when_nothing_to_fill ... ok
+test sync::prose_ids::tests::the_middle_matches_repeated_content_in_order ... ok
+test sync::prose_parse::tests::attribute_context_preserves_legacy_url_query_strings ... ok
+test sync::prose_parse::tests::attribute_entity_with_semicolon_does_decode ... ok
+test sync::prose_parse::tests::bibliography_div_parses_to_block_node ... ok
+test sync::prose_parse::tests::citation_omits_absent_optional_attrs ... ok
+test sync::prose_parse::tests::citation_span_parses_to_inline_node ... ok
+test sync::prose_parse::tests::citation_without_ref_id_degrades_to_text ... ok
+test sync::prose_parse::tests::code_block_unwraps_inner_code ... ok
+test sync::prose_parse::tests::dsk67_a_later_declaration_wins_between_the_shorthand_and_a_longhand ... ok
+test sync::prose_parse::tests::dsk67_a_refused_link_is_reported_and_its_text_kept ... ok
+test sync::prose_parse::tests::dsk67_font_shorthand_sets_style_and_weight_as_a_browser_reads_it ... ok
+test sync::prose_parse::tests::dsk67_link_addresses_follow_tiptaps_is_allowed_uri ... ok
+test sync::prose_parse::tests::field_and_citation_spans_survive_in_a_table_cell ... ok
+test sync::prose_parse::tests::field_span_omits_absent_label ... ok
+test sync::prose_parse::tests::field_span_parses_to_inline_node ... ok
+test sync::prose_parse::tests::field_span_without_name_degrades_to_text ... ok
+test sync::prose_parse::tests::hard_break_is_a_node ... ok
+test sync::prose_parse::tests::heading_level_and_entities ... ok
+test sync::prose_parse::tests::inline_run_in_list_item_coalesces_into_one_paragraph ... ok
+test sync::prose_parse::tests::inline_run_in_table_cell_coalesces_into_one_paragraph ... ok
+test sync::prose_parse::tests::intentional_multi_paragraph_list_item_is_preserved ... ok
+test sync::prose_parse::tests::jp356_full_issue_html_has_no_stray_newlines ... ok
+test sync::prose_parse::tests::jp356_hardbreak_keeps_break_drops_following_newline ... ok
+test sync::prose_parse::tests::jp356_loose_list_item_strips_leading_newline ... ok
+test sync::prose_parse::tests::jp356_pulldown_softwrap_collapses_interior_newline ... ok
+test sync::prose_parse::tests::jp514_a_list_that_is_not_all_tasks_stays_a_bullet_list_and_reports_the_checkbox ... ok
+test sync::prose_parse::tests::jp514_a_mark_tag_holding_blocks_keeps_the_blocks_and_carries_its_mark_down ... ok
+test sync::prose_parse::tests::jp514_a_span_whose_style_the_editor_fully_parses_is_not_a_loss ... ok
+test sync::prose_parse::tests::jp514_an_unknown_inline_element_stays_in_its_paragraph ... ok
+test sync::prose_parse::tests::jp514_block_styles_reach_inline_content_but_not_a_code_block ... ok
+test sync::prose_parse::tests::jp514_gfm_task_lists_become_task_items_with_their_checked_state ... ok
+test sync::prose_parse::tests::jp514_google_docs_paste_keeps_its_paragraphs_and_only_its_real_formatting ... ok
+test sync::prose_parse::tests::jp514_loose_markdown_task_lists_keep_their_checked_state ... ok
+test sync::prose_parse::tests::jp514_losses_name_the_kind_the_element_and_the_block ... ok
+test sync::prose_parse::tests::jp514_markdown_task_lists_and_strikethrough_survive ... ok
+test sync::prose_parse::tests::jp514_nothing_the_relay_or_the_editor_writes_is_reported_as_a_loss ... ok
+test server::tests::one_detail_changed_leaves_the_newer_other_one ... ok
+test sync::prose_ids::tests::past_the_cap_unchanged_blocks_keep_their_ids ... ok
+test sync::prose_parse::tests::jp514_only_the_validation_parse_collects_losses ... ok
+test sync::prose_parse::tests::jp514_void_tags_no_longer_swallow_what_follows ... ok
+test sync::prose_parse::tests::link_carries_href ... ok
+test sync::prose_parse::tests::loose_list_item_wraps_text_in_paragraph ... ok
+test sync::prose_parse::tests::markdown_and_html_paths_agree_on_entities ... ok
+test sync::prose_parse::tests::math_block_div_parses_to_block_atom ... ok
+test sync::prose_parse::tests::math_inline_span_parses_to_inline_atom ... ok
+test sync::prose_parse::tests::named_entities_decode_in_attribute_values ... ok
+test sync::prose_parse::tests::named_entities_decode_in_text ... ok
+test sync::prose_parse::tests::numeric_and_predefined_entities_keep_decoding ... ok
+test sync::prose_parse::tests::math_without_latex_degrades_to_text ... ok
+test sync::prose_parse::tests::nested_list ... ok
+test sync::prose_parse::tests::paragraph_with_bold ... ok
+test sync::prose_parse::tests::plain_div_still_unwraps_children ... ok
+test sync::prose_parse::tests::plain_span_still_unwraps ... ok
+test sync::prose_parse::tests::stacked_marks ... ok
+test sync::prose_parse::tests::whitespace_between_inline_marks_keeps_one_paragraph ... ok
+test sync::prose_parse::tests::unknown_block_tag_unwraps_children ... ok
+test sync::prose_table::tests::add_column_grows_the_crossing_colspan_and_inserts_fresh_cells ... ok
+test sync::prose_table::tests::add_row_after_grows_the_crossing_rowspan ... ok
+test sync::prose_table::tests::all_empty_rows_pad_to_one_column ... ok
+test sync::prose_ids::tests::past_the_cap_an_all_repeated_page_keeps_its_ids ... ok
+test sync::prose_table::tests::colwidth_length_mismatch_and_garbage_are_dropped ... ok
+test sync::prose_ids::tests::past_the_cap_a_block_moved_to_the_front_keeps_the_run_in_place ... ok
+test sync::prose_table::tests::delete_column_shrinks_spans_and_removes_single_cells ... ok
+test sync::prose_table::tests::delete_last_row_and_column_are_refused ... ok
+test sync::prose_table::tests::delete_row_moves_the_rowspan_remainder_down ... ok
+test sync::prose_table::tests::delete_row_shrinks_a_span_from_above ... ok
+test sync::prose_table::tests::edit_reports_sanitize_fixes_on_mangled_input ... ok
+test sync::prose_table::tests::garbage_span_attrs_reset_to_one ... ok
+test sync::prose_table::tests::grid_build_rejects_unrectified_tables ... ok
+test sync::prose_table::tests::grid_build_resolves_coverage ... ok
+test sync::prose_table::tests::colliding_colspan_shrinks_with_colwidth_splice_and_pad ... ok
+test sync::prose_table::tests::grid_view_reports_span_aware_cells_with_ids ... ok
+test sync::prose_table::tests::logically_short_rows_pad_at_end_with_row_role ... ok
+test sync::prose_table::tests::merge_partial_span_is_refused ... ok
+test sync::prose_table::tests::merge_cells_concatenates_content_and_removes_covered_cells ... ok
+test sync::prose_table::tests::merge_rect_expands_to_the_covering_cell_like_a_cell_selection ... ok
+test sync::prose_table::tests::merged_rows_are_not_padded ... ok
+test sync::prose_table::tests::add_row_at_edges_seeds_colwidth_consensus ... ok
+test sync::prose_table::tests::nested_table_is_selectable_and_opaque_to_outer_ops ... ok
+test sync::prose_table::tests::moves_reorder_and_refuse_merged_tables ... ok
+test sync::prose_table::tests::out_of_range_coordinates_are_hard_errors ... ok
+test sync::prose_table::tests::overlong_rowspan_is_clamped ... ok
+test sync::prose_table::tests::rectify_is_idempotent_on_spanned_tables ... ok
+test sync::prose_table::tests::rowspan_covered_row_keeps_zero_own_cells ... ok
+test sync::prose_table::tests::selector_errors_and_addressing ... ok
+test sync::prose_table::tests::split_cell_restores_slots_and_distributes_colwidth ... ok
+test sync::prose_table::tests::toggle_header_row_demotion_drops_scope ... ok
+test sync::prose_table::tests::toggle_header_row_and_column_flip_roles ... ok
+test sync::prose_validate::tests::a_blank_item_or_quote_has_a_paragraph_to_type_in ... ok
+test sync::prose_validate::tests::cell_with_bare_text_gets_a_paragraph ... ok
+test sync::prose_table::tests::set_column_width_writes_through_spans_and_clears ... ok
+test sync::prose_validate::tests::clean_prose_is_unchanged_and_reports_no_fixes ... ok
+test sync::prose_validate::tests::atom_with_children_is_stripped ... ok
+test sync::prose_table::tests::set_cell_attrs_sets_clears_and_guards_scope ... ok
+test sync::prose_validate::tests::dsk67_a_refused_link_is_its_own_fix ... ok
+test sync::prose_validate::tests::empty_table_is_dropped ... ok
+test sync::prose_validate::tests::image_with_src_survives ... ok
+test sync::prose_validate::tests::sanitize_is_idempotent ... ok
+test sync::prose_validate::tests::ragged_table_is_rectangularized ... ok
+test sync::prose_validate::tests::src_less_image_is_dropped ... ok
+test sync::prose_validate::tests::table_with_non_row_child_drops_the_stray_and_rebuilds ... ok
+test sync::prose_validate::tests::unknown_type_is_unwrapped_to_children ... ok
+test sync::prose_validate::tests::well_formed_table_is_unchanged ... ok
+test sync::protocol::tests::decodes_hand_framed_yprotocols_update ... ok
+test sync::protocol::tests::doc_still_serves_sync_after_rejecting_an_oversized_client_id ... ok
+test sync::protocol::tests::oversized_client_id_in_sync_step1_is_rejected_not_panicked ... ok
+test sync::protocol::tests::oversized_client_id_in_update_is_rejected_not_panicked ... ok
+test sync::protocol::tests::sync_step1_is_answered_with_step2_state ... ok
+test sync::protocol::tests::update_is_applied_and_rebroadcast ... ok
+test sync::roundtrip_tests::bibliography_scope_round_trips ... ok
+test sync::roundtrip_tests::bibliography_with_browser_escaped_bib_html_survives ... ok
+test sync::restore_contract_tests::a_restore_brings_back_the_crdt_fields_and_keeps_todays_others ... ok
+test sync::roundtrip_tests::callout_wrapping_bibliography_keeps_structure ... ok
+test sync::roundtrip_tests::citation_and_field_in_table_cell_round_trip ... ok
+test sync::roundtrip_tests::code_block_language_round_trips ... ok
+test sync::roundtrip_tests::code_block_without_language_stays_bare ... ok
+test sync::roundtrip_tests::embedded_group_survives_round_trip ... ok
+test sync::roundtrip_tests::default_spans_normalize_away_and_are_stable ... ok
+test sync::protocol::tests::chunked_update_reassembles_and_applies_like_a_single_frame ... ok
+test sync::roundtrip_tests::explicit_block_ids_round_trip_and_are_a_fixed_point ... ok
+test sync::roundtrip_tests::gallery_with_unusable_images_degrades_without_taking_siblings ... ok
+test sync::roundtrip_tests::gallery_round_trips_with_trailing_content ... ok
+test sync::roundtrip_tests::highlight_and_text_colour_round_trip ... ok
+test sync::roundtrip_tests::figure_round_trips_and_srcless_figure_degrades ... ok
+test sync::roundtrip_tests::image_alt_with_raw_angle_brackets_survives ... ok
+test sync::roundtrip_tests::inline_image_lift::gallery_and_figure_images_are_untouched_by_the_lift ... ok
+test sync::roundtrip_tests::inline_image_lift::image_only_paragraph_lifts_to_bare_image ... ok
+test sync::roundtrip_tests::inline_image_lift::inline_image_is_lifted_not_deleted ... ok
+test sync::roundtrip_tests::inline_image_lift::nested_inline_image_lifts_from_any_depth ... ok
+test sync::roundtrip_tests::inline_image_lift::markdown_image_survives_the_seed_pipeline ... ok
+test sync::roundtrip_tests::inline_image_lift::marked_text_around_an_inline_image_keeps_its_marks ... ok
+test sync::roundtrip_tests::live_array_colwidth_serializes ... ok
+test sync::roundtrip_tests::math_only_page_has_substance_and_seeds ... ok
+test sync::roundtrip_tests::mark_formatting_round_trip_is_a_fixed_point ... ok
+test sync::roundtrip_tests::live_numeric_image_attrs_serialize ... ok
+test sync::roundtrip_tests::ordered_list_start_round_trips ... ok
+test sync::roundtrip_tests::ordered_list_type_round_trips ... ok
+test sync::roundtrip_tests::merged_table_spans_and_colwidth_round_trip ... ok
+test sync::roundtrip_tests::paragraph_and_heading_text_align_round_trip ... ok
+test sync::roundtrip_tests::plain_span_and_bare_marks_stay_bare ... ok
+test sync::roundtrip_tests::reconstruction::non_empty_prose_root_overlays_the_version_content ... ok
+test sync::roundtrip_tests::reconstruction::pages_absent_from_the_point_are_left_untouched ... ok
+test sync::roundtrip_tests::registry_every_mark_attr_round_trips ... ok
+test sync::roundtrip_tests::sanitize_drops_imageless_gallery_before_it_reaches_a_client ... ok
+test sync::roundtrip_tests::sync_layer_never_mints_ids ... ok
+test sync::roundtrip_tests::formatting_round_trip_is_a_fixed_point ... ok
+test sync::roundtrip_tests::reconstruction::present_but_empty_root_restores_the_cleared_state ... ok
+test server::tests::reading_a_document_tries_a_failed_upload_again ... ok
+test sync::roundtrip_tests::unformatted_block_stays_bare_no_spurious_markup ... ok
+test sync::settings::tests::an_emptied_map_writes_an_empty_object ... ok
+test sync::roundtrip_tests::registry_every_block_attr_round_trips ... ok
+test sync::settings::tests::caps_the_number_of_settings ... ok
+test sync::settings::tests::drops_an_oversized_value_and_keeps_the_rest ... ok
+test sync::settings::tests::ignores_settings_that_are_not_an_object ... ok
+test sync::settings::tests::never_adds_settings_to_a_document_without_them ... ok
+test sync::settings::tests::round_trips_every_key_including_unknown_ones ... ok
+test sync::settings::tests::seeds_only_an_empty_map ... ok
+test sync::settings::tests::the_overlay_empties_the_map_for_an_empty_object ... ok
+test sync::settings::tests::the_overlay_makes_no_edit_when_nothing_changed ... ok
+test sync::settings::tests::the_overlay_takes_a_body_without_settings_as_no_opinion ... ok
+test sync::settings::tests::the_overlay_writes_changed_and_new_keys_and_removes_the_rest ... ok
+test sync::tests::an_older_sidecar_without_settings_is_backfilled_from_json ... ok
+test sync::tests::binary_backstop_backfills_references_without_wiping ... ok
+test sync::tests::binary_nonzero_json_empty_keeps_binary ... ok
+test sync::tests::both_empty_is_not_a_false_poison ... ok
+test sync::tests::collection_id_survives_hydrate_and_flatten ... ok
+test sync::tests::canvas_page_list_round_trips_through_hydrate_handle_and_flatten ... ok
+test sync::tests::concurrent_mcp_and_author_adds_both_survive ... ok
+test sync::tests::custom_prose_nodes_survive_hydration ... ok
+test sync::tests::doc_prose_count_counts_only_non_empty_prose_pages ... ok
+test sync::tests::document_settings_come_from_the_sidecar_when_it_has_them ... ok
+test sync::tests::document_settings_survive_flatten_and_rehydration_with_unknown_keys ... ok
+test sync::tests::dsk67_a_fix_names_its_blocks_id_where_the_html_carries_one ... ok
+test sync::tests::dsk67_fixes_are_named_by_the_written_ids_only_when_the_blocks_line_up ... ok
+test sync::tests::ensure_is_idempotent_then_evicts ... ok
+test sync::tests::hydrate_prefers_binary_when_version_matches ... ok
+test sync::tests::hydrate_binary_backstop_fills_only_empty_prose_fragments ... ok
+test sync::tests::hydrate_stale_binary_keeps_prose_lineage_and_overlays_json ... ok
+test sync::tests::hydrate_stale_binary_without_json_prose_keeps_binary_prose ... ok
+test sync::tests::hydrate_uses_json_when_no_binary ... ok
+test sync::prose_ids::tests::past_the_cap_repeated_cells_keep_their_own_ids_when_a_row_goes ... ok
+test sync::roundtrip_tests::table_cell_background_align_and_scope_round_trip ... ok
+test sync::tests::jp319_2d_figure_without_image_degrades_safely ... ok
+test sync::tests::jp319_2d_structural_blocks_round_trip ... ok
+test sync::roundtrip_tests::task_list_and_checked_state_round_trip ... ok
+test sync::tests::jp319_image_attrs_survive_the_mcp_round_trip ... ok
+test sync::roundtrip_tests::task_list_round_trip_is_a_fixed_point ... ok
+test sync::prose_ids::tests::past_both_limits_a_lone_moved_anchor_keeps_the_run_in_place ... ok
+test sync::tests::jp319_src_less_image_is_not_seeded_as_a_naked_atom ... ok
+test sync::tests::jp441_duplicate_blocks_still_converge ... ok
+test sync::tests::jp441_insert_and_delete_windows_are_surgical ... ok
+test sync::tests::jp441_middle_edit_emits_a_surgical_delta ... ok
+test sync::tests::jp319_json_seed_lineage_churn_does_not_duplicate_on_merge ... ok
+test sync::tests::jp328_validate_prose_html_reports_a_diff_for_malformed_input ... ok
+test sync::tests::jp338_collapse_doubled_prose_heals_exact_double ... ok
+test sync::tests::jp338_collapse_is_strict_no_false_positives ... ok
+test sync::tests::jp441_noop_rewrite_is_empty_and_does_not_mark_dirty ... ok
+test sync::tests::jp338_first_seed_dedupes_with_rehydration ... ok
+test sync::tests::jp338_hydration_heals_already_doubled_richtextpages ... ok
+test sync::tests::jp495_file_ref_spacing_is_preserved_mid_sentence ... ok
+test sync::tests::jp514_validate_reports_parse_losses_aggregated_with_counts ... ok
+test sync::tests::jp495_file_ref_survives_inside_a_table_cell ... ok
+test sync::tests::moving_shapes_in_place_keeps_a_concurrent_reorder ... ok
+test sync::tests::poison_binary_zero_json_nonzero_prefers_json_and_self_heals ... ok
+test sync::tests::jp495_file_ref_survives_the_flatten_round_trip ... ok
+test sync::tests::prose_count_in_binary_roundtrips ... ok
+test sync::tests::poison_guard_off_serves_binary_empty ... ok
+test sync::tests::prose_html_serializes_live_fragment ... ok
+test sync::tests::references_round_trip_through_hydrate_and_flatten ... ok
+test sync::tests::move_in_shape_order_matches_restacked ... ok
+test sync::tests::replace_prose_empty_yields_single_paragraph ... ok
+test sync::tests::prose_count_in_body_counts_pages_with_text ... ok
+test sync::tests::replace_prose_clears_prior_content ... ok
+test sync::tests::restacked_moves_a_block_keeping_its_order ... ok
+test sync::tests::shapes_drawn_live_are_fresh_for_ten_minutes ... ok
+test sync::tests::prose_page_list_round_trips_through_hydrate_handle_and_flatten ... ok
+test sync::tests::suspicious_prose_zeroing_needs_two_pages_emptied ... ok
+test sync::tests::suspicious_zeroing_only_fires_on_n_to_zero ... ok
+test sync::tests::version_point_due_gates_on_interval ... ok
+test sync::tests::jp495_file_ref_keeps_its_blob_discoverable_by_the_reference_walk ... ok
+test sync::tests::jp441_table_edit_leaves_surrounding_prose_untouched ... ok
+test sync::tests::replace_prose_round_trips_through_the_serializer ... ok
+test sync::prose_parse::tests::pathologically_deep_input_is_bounded_not_overflow ... ok
+test sync::prose_ids::tests::past_both_limits_a_long_table_keeps_its_ids ... ok
+test sync::prose_ids::tests::past_the_cap_few_edits_shuffle_nothing ... ok
+test sync::prose_ids::tests::past_the_cap_repeated_spacers_keep_their_own_ids ... ok
+test sync::prose_ids::tests::a_long_page_with_one_change_keeps_every_other_id ... ok
+test sync::prose_ids::tests::past_both_limits_a_table_and_a_moved_anchor_on_one_page ... ok
+test server::tests::two_saves_at_once_are_both_kept ... ok
+test server::tests::a_page_without_text_is_not_an_empty_page ... ok
+test mcp::tools::tests::connect_orthogonal_stores_the_editors_route_for_every_fixture_case ... ok
+
+test result: ok. 1199 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 8.71s
+
+     Running unittests src/main.rs (target/debug/build/docushark-relay/e99b79a4ffa87a6c/out/relay-e99b79a4ffa87a6c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/blob_download_url.rs (target/debug/build/docushark-relay/759070267f3053a8/out/blob_download_url-759070267f3053a8)
+
+running 2 tests
+test download_url_rejects_malformed_hash_400 ... ok
+test download_url_409_presign_unsupported_on_filesystem_backend ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.33s
+
+     Running tests/blob_gc.rs (target/debug/build/docushark-relay/b423469846b4b54e/out/blob_gc-b423469846b4b54e)
+
+running 1 test
+test deleting_a_doc_releases_acls_and_shared_blob_survives_until_last_drop ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.00s
+
+     Running tests/blob_orphans.rs (target/debug/build/docushark-relay/1ea1a8a90e291a13/out/blob_orphans-1ea1a8a90e291a13)
+
+running 7 tests
+test the_scan_reports_stranded_objects_and_by_default_changes_nothing ... ok
+test a_pending_reclaim_survives_a_restart ... ok
+test a_recycled_machine_still_deletes_what_was_pending ... ok
+test a_pending_object_delete_survives_a_restart ... ok
+test the_scan_finds_a_blob_a_lost_reclaim_left_on_disk ... ok
+test the_scan_in_reclaim_mode_releases_only_what_nothing_holds ... ok
+test metrics_show_durable_write_health_only_with_an_object_store ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.09s
+
+     Running tests/blob_presign_flow.rs (target/debug/build/docushark-relay/55858f3ceec383f4/out/blob_presign_flow-55858f3ceec383f4)
+
+running 1 test
+test presigned_blob_flow_end_to_end ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/blob_upload_limit.rs (target/debug/build/docushark-relay/02d63afc9ad1fc8f/out/blob_upload_limit-02d63afc9ad1fc8f)
+
+running 2 tests
+test blob_upload_allows_over_2mib_when_cap_is_higher ... ok
+test blob_upload_enforces_configured_max_not_axum_default ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.33s
+
+     Running tests/client_deadlines.rs (target/debug/build/docushark-relay/30a005e265b5d7fd/out/client_deadlines-30a005e265b5d7fd)
+
+running 3 tests
+test an_authenticated_connection_outlives_the_deadline ... ok
+test an_unauthenticated_connection_may_only_authenticate_and_is_closed_in_time ... ok
+test a_client_that_stops_reading_is_dropped_and_the_others_carry_on ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.45s
+
+     Running tests/cold_machine.rs (target/debug/build/docushark-relay/75bff45d9bf8afb2/out/cold_machine-75bff45d9bf8afb2)
+
+running 30 tests
+test a_deleted_document_is_not_listed_again ... ok
+test a_delete_waits_to_know_whether_there_is_a_public_copy ... ok
+test a_document_the_stored_index_missed_is_still_there ... ok
+test a_save_brings_the_documents_sidecar_back_first ... ok
+test a_machine_with_the_workspace_carries_on_while_storage_is_down ... ok
+test a_restore_outlives_the_request_that_began_it ... ok
+test collections_that_cannot_be_read_are_not_taken_for_none ... ok
+test a_listed_document_without_a_body_comes_back_from_a_tab ... ok
+test an_unreadable_document_is_not_a_missing_one ... ok
+test a_save_keeps_to_the_documents_own_access ... ok
+test a_file_first_joins_the_workspaces_own ... ok
+test a_member_who_left_is_removed_from_documents_in_storage_too ... ok
+test a_burst_of_first_requests_restores_once ... ok
+test many_kinds_of_first_request_at_once ... ok
+test a_machine_with_an_empty_workspace_carries_on_too ... ok
+test a_tab_rejoining_its_document_first_leaves_the_others_listed ... ok
+test a_part_on_the_volume_is_not_read_from_storage ... ok
+test a_slow_read_undoes_neither_a_save_nor_a_delete ... ok
+test deleting_one_document_first_deletes_only_that_one ... ok
+test saving_one_document_first_keeps_the_others_in_the_stored_index ... ok
+test an_agent_starting_with_one_document_changes_only_that_one ... ok
+test files_are_found_again_from_every_document_or_not_yet ... ok
+test documents_without_a_stored_index_are_still_there ... ok
+test what_a_failed_delete_left_behind_stays_deleted ... ok
+test a_document_in_storage_gets_a_new_name ... ok
+test opening_one_document_first_leaves_the_others_listed ... ok
+test with_storage_down_nothing_is_taken_for_missing ... ok
+test a_list_that_cannot_be_parsed_is_not_an_empty_one has been running for over 60 seconds
+test an_agent_sees_the_workspace_and_adds_to_it ... ok
+test a_list_that_cannot_be_parsed_is_not_an_empty_one ... ok
+test one_unreadable_object_is_waited_for ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 82.92s
+
+     Running tests/collections_api.rs (target/debug/build/docushark-relay/6220c481f7079fe5/out/collections_api-6220c481f7079fe5)
+
+running 2 tests
+test collections_versioned_put_roundtrip_and_conflict ... ok
+test collections_put_sanitizes_and_rejects ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.31s
+
+     Running tests/cross_tenant_isolation.rs (target/debug/build/docushark-relay/50357dad86680c17/out/cross_tenant_isolation-50357dad86680c17)
+
+running 7 tests
+test harness_self_test_known_bad_seed_trips_assertions ... ok
+test fuzz_doc_id_traversal ... ok
+test fuzz_dedicated_mode_isolation ... ok
+test fuzz_body_path_id_mismatch ... ok
+test fuzz_cross_workspace_blob_access ... ok
+test fuzz_ws_awareness_and_mcp_workspace_mismatch ... ok
+test fuzz_cross_workspace_doc_visibility has been running for over 60 seconds
+test fuzz_cross_workspace_doc_visibility ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 88.26s
+
+     Running tests/delete_events.rs (target/debug/build/docushark-relay/74674dcbd0b39abe/out/delete_events-74674dcbd0b39abe)
+
+running 7 tests
+test reading_a_deleted_document_answers_gone ... ok
+test deleting_a_deleted_document_answers_gone ... ok
+test a_write_to_a_deleted_document_is_answered_with_err_deleted ... ok
+test a_rest_delete_reaches_a_reader_with_only_the_library_open ... ok
+test an_agents_delete_reaches_the_documents_readers_and_no_one_else ... ok
+test a_rest_delete_reaches_the_documents_readers_and_no_one_else ... ok
+test a_restore_in_place_reaches_readers_as_a_change_not_a_deletion ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.58s
+
+     Running tests/document_privacy.rs (target/debug/build/docushark-relay/4854a1a6fe488b6e/out/document_privacy-4854a1a6fe488b6e)
+
+running 19 tests
+test restoring_a_legacy_document_keeps_it_open_to_the_workspace ... ok
+test creator_can_read_back_their_own_document ... ok
+test agent_writes_to_a_private_document_reach_only_its_readers ... ok
+test an_editor_cannot_seize_ownership_via_the_document_body ... ok
+test rest_reads_do_not_make_a_document_resident ... ok
+test workspace_owner_inherits_owner_on_every_document ... ok
+test owned_document_is_refused_to_an_unshared_member ... ok
+test document_body_cannot_rewrite_recorded_ownership ... ok
+test restoring_a_recovery_point_leaves_the_new_document_owned ... ok
+test flag_off_lets_an_unshared_member_write_over_websocket ... ok
+test flag_on_grants_exactly_the_shared_level ... ok
+test flag_off_surfaces_agree_with_each_other ... ok
+test flag_on_denies_every_surface_to_an_unshared_member ... ok
+test doc_events_for_a_private_document_do_not_reach_other_members ... ok
+test version_history_needs_edit_access ... ok
+test writing_a_legacy_unowned_document_does_not_seize_it ... ok
+test workspace_viewer_cannot_write_even_with_an_edit_share ... ok
+test flag_on_refuses_a_view_share_write_over_websocket ... ok
+test workspace_viewer_cannot_be_promoted_by_share_on_join ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.28s
+
+     Running tests/document_publish.rs (target/debug/build/docushark-relay/2b808ac6b85bed8a/out/document_publish-2b808ac6b85bed8a)
+
+running 20 tests
+test manifest_authorizes_only_blobs_the_projection_references ... ok
+test published_artifact_carries_no_identity_and_no_novel_fields ... ok
+test document_delete_ends_the_publication_and_frees_the_meter ... ok
+test an_in_place_restore_leaves_the_publication_as_it_was ... ok
+test an_existing_document_whose_id_no_new_one_may_have_still_publishes ... ok
+test over_cap_publish_is_refused_with_the_cap_and_leaves_the_live_snapshot ... ok
+test a_new_document_may_not_take_a_recently_deleted_ones_objects ... ok
+test a_document_whose_stored_objects_another_shares_is_not_published ... ok
+test published_bytes_join_the_storage_meter_and_leave_on_unpublish ... ok
+test publish_of_a_missing_document_is_404 ... ok
+test a_refused_id_leaves_its_tombstone ... ok
+test publish_and_unpublish_are_owner_only_status_is_read_scoped ... ok
+test publish_refuses_when_the_quota_cannot_hold_a_second_copy ... ok
+test restore_of_an_unpublished_doc_reports_no_carry ... ok
+test a_tombstoned_id_is_answered_by_its_tombstone_first ... ok
+test published_artifact_strips_mirror_provenance ... ok
+test an_id_no_new_document_may_have_is_neither_created_nor_published ... ok
+test status_flags_stale_after_a_source_edit_and_clears_on_republish ... ok
+test published_state_and_meter_survive_a_relay_restart ... ok
+test cold_machine_delete_tears_down_the_publication ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.67s
+
+     Running tests/env_reference.rs (target/debug/build/docushark-relay/d4c88e1f6483af72/out/env_reference-d4c88e1f6483af72)
+
+running 2 tests
+test extractor_understands_quoting_and_wildcards ... ok
+test every_relay_env_var_is_documented_in_the_readme ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/free_tier_enforcement.rs (target/debug/build/docushark-relay/9486fcd3d0213628/out/free_tier_enforcement-9486fcd3d0213628)
+
+running 9 tests
+test blob_upload_returns_507_over_quota_but_dedup_reupload_is_free ... ok
+test doc_bytes_count_toward_usage_and_507_is_delta_aware ... ok
+test ws_editor_cap_refuses_third_editor_but_viewer_still_joins ... ok
+test metrics_expose_doc_bytes_and_volume_series ... ok
+test usage_reports_claim_limits_and_is_workspace_scoped ... ok
+test doc_save_413_over_minted_max_doc_bytes ... ok
+test large_doc_body_not_413_by_default ... ok
+test usage_omits_unlimited_quota_as_null ... ok
+test blob_upload_507_when_docs_consume_quota ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.12s
+
+     Running tests/graceful_drain.rs (target/debug/build/docushark-relay/81d05df630094689/out/graceful_drain-81d05df630094689)
+
+running 3 tests
+test stopping_asks_each_client_to_close_with_service_restart ... ok
+test a_client_that_never_answers_is_dropped_when_the_drain_ends ... ok
+test an_edit_that_arrives_as_the_relay_stops_is_on_disk_when_stop_returns ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.09s
+
+     Running tests/index_no_clobber.rs (target/debug/build/docushark-relay/e941d4851764886b/out/index_no_clobber-e941d4851764886b)
+
+running 1 test
+test mcp_create_and_editor_save_dont_clobber_the_index ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.68s
+
+     Running tests/jwks_cold_start.rs (target/debug/build/docushark-relay/49b1f19e65f190ab/out/jwks_cold_start-49b1f19e65f190ab)
+
+running 2 tests
+test is_ready_and_warm_up_reflect_cache_state ... ok
+test cold_jwks_returns_503_not_401 ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.96s
+
+     Running tests/metering_conn_counts.rs (target/debug/build/docushark-relay/d341c3a91a946445/out/metering_conn_counts-d341c3a91a946445)
+
+running 1 test
+test ws_connections_classify_into_editor_and_viewer_buckets ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.79s
+
+     Running tests/metrics_gate.rs (target/debug/build/docushark-relay/bab14c35955f8099/out/metrics_gate-bab14c35955f8099)
+
+running 3 tests
+test with_a_control_plane_metrics_need_its_bearer ... ok
+test an_empty_bearer_is_no_bearer ... ok
+test without_a_control_plane_metrics_stay_open ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.60s
+
+     Running tests/panic_isolation.rs (target/debug/build/docushark-relay/f8949b171cd2b78f/out/panic_isolation-f8949b171cd2b78f)
+
+running 1 test
+test metrics_endpoint_exposes_panic_counter_in_prometheus_format ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.18s
+
+     Running tests/public_mcp.rs (target/debug/build/docushark-relay/a7d65b8a641cf84f/out/public_mcp-a7d65b8a641cf84f)
+
+running 1 test
+test public_mcp_rides_main_listener_and_requires_jwt ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.65s
+
+     Running tests/published_blobs.rs (target/debug/build/docushark-relay/0becce12d69edd73/out/published_blobs-0becce12d69edd73)
+
+running 7 tests
+test unpublishing_lets_go_of_what_only_the_published_copy_kept ... ok
+test deleting_a_published_document_lets_go_of_its_copys_images ... ok
+test a_workspace_whose_registry_isnt_loaded_keeps_its_copies_held ... ok
+test a_restore_carries_the_published_copys_images_with_it ... ok
+test a_published_copy_keeps_an_image_its_document_removed ... ok
+test published_copies_from_before_the_upgrade_are_read_at_startup ... ok
+test republishing_without_an_image_lets_it_go ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.51s
+
+     Running tests/purge_member_shares.rs (target/debug/build/docushark-relay/06527f66bb879dcd/out/purge_member_shares-06527f66bb879dcd)
+
+running 5 tests
+test purge_is_idempotent ... ok
+test purge_rejects_wrong_bearer ... ok
+test purge_rejects_malformed_workspace_id ... ok
+test purge_removes_user_everywhere_and_keeps_other_grants_verbatim ... ok
+test purge_returns_503_when_transport_disabled ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.34s
+
+     Running tests/rate_limits.rs (target/debug/build/docushark-relay/b324343dfc59bf84/out/rate_limits-b324343dfc59bf84)
+
+running 6 tests
+test limiter_isolates_workspaces ... ok
+test mcp_writes_burst_then_rate_limit_with_429 ... ok
+test mcp_reads_burst_then_rate_limit_independent_of_writes ... ok
+test mcp_add_file_draws_from_the_write_bucket ... ok
+test mcp_edit_table_draws_from_the_write_bucket ... ok
+test every_tool_annotated_as_a_write_draws_from_the_write_bucket ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.04s
+
+     Running tests/resource_aud.rs (target/debug/build/docushark-relay/8c67377bff8a86c0/out/resource_aud-8c67377bff8a86c0)
+
+running 2 tests
+test resource_only_token_is_isolated_to_its_pod ... ok
+test array_aud_is_accepted_by_resource_pod_and_legacy_pod ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.66s
+
+     Running tests/retain_member_grants.rs (target/debug/build/docushark-relay/1a0a8e9e1930eacd/out/retain_member_grants-1a0a8e9e1930eacd)
+
+running 4 tests
+test a_dry_run_counts_and_changes_nothing ... ok
+test an_empty_member_list_is_refused ... ok
+test it_keeps_members_grants_verbatim_and_drops_the_rest ... ok
+test it_is_gated_like_purge_member ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.51s
+
+     Running tests/safe_restore.rs (target/debug/build/docushark-relay/fd5030c0347fb64f/out/safe_restore-fd5030c0347fb64f)
+
+running 13 tests
+test a_restore_right_after_the_panel_opens_keeps_what_it_replaced ... ok
+test a_restore_clears_stamps_the_version_does_not_have ... ok
+test opening_version_history_on_a_document_never_opened_saves_it ... ok
+test a_save_from_before_the_restore_is_refused ... ok
+test a_document_nobody_had_open_reopens_restored ... ok
+test a_restore_brings_the_version_back_into_the_same_document ... ok
+test a_restore_over_the_size_ceiling_changes_nothing ... ok
+test a_restore_keeps_what_the_document_held_as_a_version ... ok
+test a_retried_restore_returns_the_first_result ... ok
+test opening_version_history_keeps_a_write_made_while_closed ... ok
+test the_version_list_says_restores_go_in_place ... ok
+test two_restores_at_once_restore_once ... ok
+test a_restore_brings_back_the_versions_stamps ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.19s
+
+     Running tests/smoke.rs (target/debug/build/docushark-relay/a0637e6d3e36d958/out/smoke-a0637e6d3e36d958)
+
+running 3 tests
+test relay_rejects_missing_bearer ... ok
+test relay_rejects_revoked_token ... ok
+test relay_docs_crud_roundtrip ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.90s
+
+     Running tests/style_profiles_api.rs (target/debug/build/docushark-relay/f075dd8b83d3e1a0/out/style_profiles_api-f075dd8b83d3e1a0)
+
+running 5 tests
+test style_profiles_versioned_put_roundtrip_and_conflict ... ok
+test style_profiles_are_metered_as_config_bytes_and_gated_on_quota ... ok
+test style_profiles_put_sanitizes_and_rejects ... ok
+test style_profiles_are_workspace_scoped ... ok
+test style_profiles_preserve_an_opaque_property_bag ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.28s
+
+     Running tests/tenancy_modes.rs (target/debug/build/docushark-relay/48938c9ef073f6c9/out/tenancy_modes-48938c9ef073f6c9)
+
+running 3 tests
+test shared_mode_accepts_multi_workspace ... ok
+test dedicated_blank_workspace_preserves_default ... ok
+test dedicated_mode_pins_to_configured_workspace ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.05s
+
+     Running tests/version_blobs.rs (target/debug/build/docushark-relay/784f4fa7ce6a29e9/out/version_blobs-784f4fa7ce6a29e9)
+
+running 4 tests
+test versions_kept_before_the_upgrade_are_read_at_startup ... ok
+test the_restored_documents_versions_keep_their_images_too ... ok
+test deleting_the_document_lets_go_of_what_its_versions_kept ... ok
+test an_image_removed_since_a_version_comes_back_when_the_version_is_restored ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.24s
+
+     Running tests/yjs_authority.rs (target/debug/build/docushark-relay/236874ef38b5294e/out/yjs_authority-236874ef38b5294e)
+
+running 25 tests
+test jp320_generate_diagram_persists_on_cold_doc ... ok
+test jp342_list_icons_and_icon_apply_round_trip ... ok
+test jp246_delete_shape_reaches_connected_editor ... ok
+test document_settings_persist_through_eviction_and_reach_a_later_client ... ok
+test automatic_version_capture_on_edit_and_session_end ... ok
+test jp239_cold_authored_prose_seeds_into_joining_editor ... ok
+test jp320_add_and_rename_canvas_page_round_trip ... ok
+test jp201_mcp_get_prose_reads_live_prose_fragment ... ok
+test jp320_concurrent_delete_and_generate_no_loss ... ok
+test jp201_flatten_projects_prose_into_json_on_evict ... ok
+test join_on_deleted_doc_is_rejected_with_err_deleted ... ok
+test jp35_mcp_live_write_reaches_connected_client ... ok
+test evict_flush_persists_without_rest_save ... ok
+test join_delivers_authoritative_state_without_duplication ... ok
+test jp320_generate_diagram_reaches_connected_client ... ok
+test jp429_anchored_edit_reaches_a_nested_bullet ... ok
+test jp239_mcp_anchored_set_prose_replaces_only_matched_block ... ok
+test update_from_one_client_reaches_the_other ... ok
+test restore_recovery_point_restores_in_place_without_a_tombstone ... ok
+test on_demand_capture_preserves_gallery_and_trailing_prose ... ok
+test tombstoned_recreate_is_410_until_owner_override ... ok
+test ydoc_endpoint_serves_authoritative_binary_sidecar ... ok
+test prose_survives_eviction_via_binary_sidecar ... ok
+test jp238_mcp_set_prose_reaches_connected_editor ... ok
+test snapshot_skips_when_active_page_diverged ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.44s
+
+     Running tests/yjs_fixtures.rs (target/debug/build/docushark-relay/e99dd3307945c57f/out/yjs_fixtures-e99dd3307945c57f)
+
+running 2 tests
+test regenerate_yjs_fixtures ... ignored
+test committed_fixtures_match_regeneration ... ok
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests docushark_relay
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+relay suite exit 0
