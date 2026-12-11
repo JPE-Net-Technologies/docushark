@@ -6,7 +6,7 @@
  * persisted by the relay. `loadDocument` already left on the relay→local exit
  * (JP-188); all three paths now share that exit.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
 
 const cacheMock = vi.hoisted(() => ({
   put: vi.fn(async () => {}),
@@ -28,9 +28,12 @@ import { useRichTextPagesStore } from './richTextPagesStore';
 import { useCollaborationStore } from '../collaboration';
 import { readOpenDocumentId } from '../collaboration/openDocumentSource';
 
+// What `ReturnType<typeof vi.fn>` was before Vitest 4: callable with anything.
+type AnyMock = Mock<(...args: any[]) => any>;
+
 describe('DSK-192: local transitions leave the relay session', () => {
   const realLeave = useCollaborationStore.getState().leaveDocument;
-  let leaveDocument: ReturnType<typeof vi.fn>;
+  let leaveDocument: AnyMock;
 
   beforeEach(() => {
     localStorage.clear();

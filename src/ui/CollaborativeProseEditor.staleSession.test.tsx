@@ -11,7 +11,7 @@ import { render, act, cleanup } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 
 vi.mock('../collaboration/UnifiedSyncProvider', () => ({
-  UnifiedSyncProvider: vi.fn(() => ({
+  UnifiedSyncProvider: vi.fn(function () { return ({
     connect: vi.fn(),
     destroy: vi.fn(),
     isReady: () => false,
@@ -21,10 +21,10 @@ vi.mock('../collaboration/UnifiedSyncProvider', () => ({
     updateSelection: vi.fn(),
     joinDocument: vi.fn(),
     requestSync: vi.fn(),
-  })),
+  }); }),
 }));
 vi.mock('y-indexeddb', () => ({
-  IndexeddbPersistence: vi.fn(() => ({ whenSynced: Promise.resolve(), destroy: vi.fn() })),
+  IndexeddbPersistence: vi.fn(function () { return ({ whenSynced: Promise.resolve(), destroy: vi.fn() }); }),
 }));
 vi.mock('../store/relayDocumentStore', () => ({
   useRelayDocumentStore: {

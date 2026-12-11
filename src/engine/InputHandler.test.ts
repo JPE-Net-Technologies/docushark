@@ -1,7 +1,10 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { InputHandler, NormalizedPointerEvent } from './InputHandler';
 import { Camera } from './Camera';
 import { Vec2 } from '../math/Vec2';
+
+// What `ReturnType<typeof vi.fn>` was before Vitest 4: callable with anything.
+type AnyMock = Mock<(...args: any[]) => any>;
 
 /** Extended mock canvas type with test helpers */
 interface MockCanvas extends HTMLCanvasElement {
@@ -118,7 +121,7 @@ function createKeyboardEvent(
 }
 
 /** Helper to get the first argument from the first call of a mock function */
-function getFirstCallArg<T>(mockFn: ReturnType<typeof vi.fn>): T {
+function getFirstCallArg<T>(mockFn: AnyMock): T {
   const calls = mockFn.mock.calls;
   if (calls.length === 0) throw new Error('Mock was not called');
   const firstCall = calls[0];
@@ -127,7 +130,7 @@ function getFirstCallArg<T>(mockFn: ReturnType<typeof vi.fn>): T {
 }
 
 /** Helper to get all arguments from the first call of a mock function */
-function getFirstCallArgs(mockFn: ReturnType<typeof vi.fn>): unknown[] {
+function getFirstCallArgs(mockFn: AnyMock): unknown[] {
   const calls = mockFn.mock.calls;
   if (calls.length === 0) throw new Error('Mock was not called');
   const firstCall = calls[0];
@@ -138,9 +141,9 @@ function getFirstCallArgs(mockFn: ReturnType<typeof vi.fn>): unknown[] {
 describe('InputHandler', () => {
   let canvas: MockCanvas;
   let camera: Camera;
-  let pointerCallback: ReturnType<typeof vi.fn>;
-  let keyCallback: ReturnType<typeof vi.fn>;
-  let wheelCallback: ReturnType<typeof vi.fn>;
+  let pointerCallback: AnyMock;
+  let keyCallback: AnyMock;
+  let wheelCallback: AnyMock;
   let handler: InputHandler;
 
   beforeEach(() => {
@@ -255,11 +258,11 @@ describe('InputHandler', () => {
 
     it('does nothing on second destroy call', () => {
       handler.destroy();
-      const removeCallCount = (canvas.removeEventListener as ReturnType<typeof vi.fn>).mock.calls.length;
+      const removeCallCount = (canvas.removeEventListener as AnyMock).mock.calls.length;
 
       handler.destroy();
 
-      expect((canvas.removeEventListener as ReturnType<typeof vi.fn>).mock.calls.length).toBe(removeCallCount);
+      expect((canvas.removeEventListener as AnyMock).mock.calls.length).toBe(removeCallCount);
     });
 
     it('stops handling events after destroy', () => {
@@ -727,7 +730,7 @@ describe('InputHandler', () => {
   describe('canvas offset handling', () => {
     it('accounts for canvas position in viewport', () => {
       // Canvas positioned at (50, 100) from viewport
-      (canvas.getBoundingClientRect as ReturnType<typeof vi.fn>).mockReturnValue({
+      (canvas.getBoundingClientRect as AnyMock).mockReturnValue({
         left: 50,
         top: 100,
         width: 800,
@@ -821,7 +824,7 @@ describe('InputHandler', () => {
       keyCallback.mockImplementationOnce((ev: KeyboardEvent) => ev.preventDefault());
       const e = keydown('ArrowUp'); // e.g. a pan key the engine consumes
       // preventDefault was called once (by the handler), not a second time here.
-      expect((e.preventDefault as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1);
+      expect((e.preventDefault as AnyMock).mock.calls.length).toBe(1);
     });
 
     it('leaves Ctrl/Meta combos alone so global/browser shortcuts still fire', () => {

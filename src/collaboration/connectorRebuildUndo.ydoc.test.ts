@@ -16,7 +16,7 @@ import * as Y from 'yjs';
 import type { Shape } from '../shapes/Shape';
 
 vi.mock('./UnifiedSyncProvider', () => ({
-  UnifiedSyncProvider: vi.fn(() => ({
+  UnifiedSyncProvider: vi.fn(function () { return ({
     connect: vi.fn(),
     destroy: vi.fn(),
     isReady: () => false,
@@ -26,10 +26,10 @@ vi.mock('./UnifiedSyncProvider', () => ({
     updateSelection: vi.fn(),
     joinDocument: vi.fn(),
     requestSync: vi.fn(),
-  })),
+  }); }),
 }));
 vi.mock('y-indexeddb', () => ({
-  IndexeddbPersistence: vi.fn(() => ({ whenSynced: Promise.resolve(), destroy: vi.fn() })),
+  IndexeddbPersistence: vi.fn(function () { return ({ whenSynced: Promise.resolve(), destroy: vi.fn() }); }),
 }));
 vi.mock('../store/relayDocumentStore', () => ({
   useRelayDocumentStore: {
