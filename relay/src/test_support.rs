@@ -15,11 +15,10 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use rand::rngs::OsRng;
 use rsa::pkcs1::EncodeRsaPublicKey;
 use rsa::pkcs8::EncodePrivateKey;
 use rsa::traits::PublicKeyParts;
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use sha2::{Digest, Sha256};
 
 use crate::auth::{
@@ -43,15 +42,15 @@ impl OidcTestIssuer {
     /// within a Tokio runtime (every integration test in this crate is
     /// `#[tokio::test]`, so this is the typical path).
     pub async fn new() -> Self {
-        let private_key = RsaPrivateKey::new(&mut OsRng, 2048).expect("rsa keygen");
+        let private_key = PrivateKey::new(&mut getrandom::SysRng, 2048).expect("rsa keygen");
         let public_key = private_key.to_public_key();
         let pem = private_key
             .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
             .expect("pkcs8 pem");
         let encoding_key = EncodingKey::from_rsa_pem(pem.as_bytes()).expect("encoding key");
 
-        let n = public_key.n().to_bytes_be();
-        let e = public_key.e().to_bytes_be();
+        let n = public_key.n_bytes();
+        let e = public_key.e_bytes();
         let kid_input = public_key
             .to_pkcs1_der()
             .expect("pkcs1 der")
