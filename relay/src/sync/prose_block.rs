@@ -1259,6 +1259,17 @@ mod tests {
     }
 
     #[test]
+    fn a_headless_item_after_the_first_block_is_refused_too() {
+        let beside_a_bullet =
+            ins("<ul><li><p>a</p></li></ul>", "a", InsertSide::After, "<p>ok</p><ul><li><h2>x</h2></li></ul>")
+                .unwrap_err();
+        assert!(beside_a_bullet.starts_with("ERR_INSERT_ITEM_HEAD"), "{beside_a_bullet}");
+        let at_the_top =
+            ins("<p>a</p>", "a", InsertSide::After, "<p>ok</p><ul><li><pre><code>c</code></pre></li></ul>").unwrap_err();
+        assert!(at_the_top.starts_with("ERR_INSERT_ITEM_HEAD"), "{at_the_top}");
+    }
+
+    #[test]
     fn a_list_item_that_starts_with_a_code_block_is_refused_at_the_top_level_too() {
         let err = ins("<p>a</p>", "a", InsertSide::After, "<ul><li><pre><code>c</code></pre></li></ul>").unwrap_err();
         assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{err}");
