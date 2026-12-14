@@ -687,7 +687,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_insert_block",
             hints: ToolHints::WRITE,
             description:
-                "Insert a NEW block beside an existing one without rewriting the page — the additive companion to set_prose's anchored edit (use this to ADD a bullet/paragraph/heading; use set_prose+anchor to CHANGE one). Pass 'anchor' — the current text of a block you can see — and the new 'content'; it's placed as a structural sibling of that block. Anchoring a bullet makes the new content a sibling bullet (a task item under a task list); a list in the content gives up its items, which join the anchored list at the anchored item's level; a line of a list item's own (not one inside a quote or table within it) anchors the whole item, so the content lands beside the item. A list item must start with a line of text, so beside a bullet a heading, table, code block, quote or rule is refused (ERR_INSERT_ITEM_HEAD): anchor a block outside the list instead, or add a heading and its body with insert_section. Anchoring a top-level paragraph/heading inserts at the top level; anchoring a line inside a blockquote/table cell inserts within it. 'side' is \"before\" or \"after\" (default \"after\"). The anchor must match exactly one line (else an ERR_ANCHOR_* error). Content is Markdown by default (set format:\"html\"). Refuses local (renderer-owned) documents.",
+                "Insert a NEW block beside an existing one without rewriting the page — the additive companion to set_prose's anchored edit (use this to ADD a bullet/paragraph/heading; use set_prose+anchor to CHANGE one). Pass 'anchor' — the current text of a block you can see — and the new 'content'; it's placed as a structural sibling of that block. Anchoring a bullet makes the new content a sibling bullet (a task item under a task list); a list in the content gives up its items, which join the anchored list at the anchored item's level; a line of a list item's own (not one inside a quote or table within it) anchors the whole item, so the content lands beside the item. A list item must start with a line of text: beside a bullet, a block after a line (an image, code block, heading, table or quote) joins that line's new bullet, and content that begins with such a block, or holds a list item that does, is refused (ERR_INSERT_ITEM_HEAD). To place one outside the list, anchor a block outside it, or add a heading and its body with insert_section. Anchoring a top-level paragraph/heading inserts at the top level; anchoring a line inside a blockquote/table cell inserts within it. 'side' is \"before\" or \"after\" (default \"after\"). The anchor must match exactly one line (else an ERR_ANCHOR_* error). Content is Markdown by default (set format:\"html\"). Refuses local (renderer-owned) documents.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -696,7 +696,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                     "anchor": {"type": "string", "description": "The current text of the block to insert beside — a bullet, heading, or paragraph you can see. Must match exactly one line; whitespace is normalized and styling/marks are ignored. Give this and/or 'id'."},
                     "id": {"type": "string", "description": "The anchor block's durable id (from get_prose / get_outline) — drift-proof alternative to 'anchor'; with both, they must agree (ERR_ID_ANCHOR_MISMATCH)."},
                     "side": {"type": "string", "enum": ["before", "after"], "description": "Insert before or after the anchored block. Default: \"after\"."},
-                    "content": {"type": "string", "maxLength": MAX_PROSE_CONTENT_BYTES, "description": "The new block(s) to insert. Markdown unless format is \"html\". Inserted beside a bullet, each block becomes a new bullet automatically, so each must be a line of text or a list. Capped at ~1 MiB."},
+                    "content": {"type": "string", "maxLength": MAX_PROSE_CONTENT_BYTES, "description": "The new block(s) to insert. Markdown unless format is \"html\". Inserted beside a bullet, each line becomes a new bullet automatically, and any other block joins the bullet before it, so the content must begin with a line of text or a list. Capped at ~1 MiB."},
                     "format": {"type": "string", "enum": ["markdown", "html"], "description": "Interpretation of content. Default: \"markdown\"."}
                 },
                 "required": ["docId", "pageId", "content"],
@@ -9614,6 +9614,17 @@ mod tests {
         .unwrap_err();
         assert!(refused.starts_with("ERR_INSERT_ITEM_HEAD"), "{refused}");
         assert_eq!(read(&f), "<ul><li><p>beta</p></li><li><p>omega</p></li></ul>");
+
+        // A line with an image: the image stays under its line, in the new bullet.
+        dispatch(
+            &f.ctx(true),
+            "docushark_insert_block",
+            &json!({"docId": "doc1", "pageId": page, "anchor": "omega", "content": "see ![x](https://example.invalid/x.png)"}),
+        )
+        .unwrap();
+        let after = read(&f);
+        assert!(after.starts_with("<ul><li><p>beta</p></li><li><p>omega</p></li><li><p>see</p><img "), "{after}");
+        assert!(after.ends_with("</li></ul>") && after.matches("<li>").count() == 3, "{after}");
     }
 
     #[test]

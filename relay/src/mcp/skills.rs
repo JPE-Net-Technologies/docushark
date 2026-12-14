@@ -109,8 +109,9 @@ pub const CONTENT_CONTRACT: &str = r#"# DocuShark content contract (read before 
   beside a bullet, a top-level block beside one), side "before"/"after". A list in
   the content joins the anchored list at the anchored bullet's level, and any line
   of a list item anchors the whole item. A list item must start with a line of
-  text, so a heading, table, code block or quote beside a bullet is refused
-  (ERR_INSERT_ITEM_HEAD): anchor a block outside the list, or use insert_section
+  text: beside a bullet, a block after a line (an image, code block, heading)
+  joins that line's new bullet, and content that begins with one is refused
+  (ERR_INSERT_ITEM_HEAD); anchor a block outside the list, or use insert_section
   for a heading. Rule of thumb: set_prose+anchor CHANGES a line, insert_block ADDS
   one.
 - To REMOVE a block, use delete_block with anchor = the line: it removes the block

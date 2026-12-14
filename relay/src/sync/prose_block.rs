@@ -223,11 +223,12 @@ pub enum InsertSide {
 /// **structural unit** ([`resolve_structural_unit`]) and inserts beside it. When
 /// the unit is a list item, inserted blocks are wrapped as new items of the same
 /// kind, so "insert after this bullet" makes a new bullet — not a bare paragraph
-/// dropped into the list. A new item must start with a line of text, as the
-/// editor's schema requires, so a heading, table, code block, quote or rule
-/// beside a list item is refused (`ERR_INSERT_ITEM_HEAD`): the editor would drop
-/// such an item. Resolution happens before any mutation, so an `Err` leaves the
-/// fragment untouched.
+/// dropped into the list. A list item must start with a line of text, as the
+/// editor's schema requires (it drops an item that doesn't): beside a list
+/// item, a block after a line joins that line's new item, and content that
+/// begins with another block, or holds a list item that does, is refused
+/// (`ERR_INSERT_ITEM_HEAD`). Resolution happens before any mutation, so an
+/// `Err` leaves the fragment untouched.
 ///
 /// Returns the durable id each inserted block carries ([`written_block_ids`];
 /// for content wrapped into a list item, the content's), for the MCP tool
@@ -257,21 +258,21 @@ pub fn insert_block_in_fragment_with_ids(
     // Wrap into list items of the unit's kind (never re-sanitize the wrapper — a
     // bare listItem/taskItem is invalid at top level, so the gate would unwrap it).
     let mut blocks = match &unit.wrap {
-        Some(item_type) => {
-            let items = wrap_as_items(new_blocks, item_type);
-            if let Some(item) = items.iter().find(|item| !starts_with_line(item)) {
-                return Err(format!(
-                    "ERR_INSERT_ITEM_HEAD: beside a list item, each new block becomes a list item, \
-                     and a list item must start with a line of text; this content would start one \
-                     with {}. Anchor a block outside the list to place it there, or add a heading \
-                     and its body with insert_section.",
-                    item_head(item)
-                ));
-            }
-            items
-        }
+        Some(item_type) => wrap_as_items(new_blocks, item_type),
         None => new_blocks,
     };
+    // A list item must start with a line of text, as the editor's schema
+    // (`paragraph block*`) requires: the editor drops an item that doesn't.
+    // Every item in the content is checked, nested ones included.
+    if let Some(item) = blocks.iter().find_map(first_headless_item) {
+        return Err(format!(
+            "ERR_INSERT_ITEM_HEAD: a list item must start with a line of text, and this content \
+             would make one that starts with {}. Begin the content, and each list item in it, \
+             with a line of text (beside a list item, a block after a line joins that line's \
+             item), or anchor a block outside the list; insert_section adds a heading with its body.",
+            item_head(item)
+        ));
+    }
     if blocks.is_empty() {
         return Err("ERR_INSERT_EMPTY: no insertable content".into());
     }
@@ -383,14 +384,23 @@ fn attach_id_to_first_leaf(blocks: &mut [PmNode], id: &str) {
 /// A list among the blocks gives up its items instead, and they join the
 /// anchor's list at the anchor's level (DSK-335): wrapping the list whole would
 /// nest it, one level too deep, under a new item with no text of its own.
+///
+/// Any other block that can't start a list item (anything but a paragraph)
+/// joins the new item before it, as the editor keeps an image or a code block
+/// under a bullet's line. One that comes first stays its own item, for the
+/// caller to refuse.
 fn wrap_as_items(blocks: Vec<PmNode>, item_type: &str) -> Vec<PmNode> {
-    let mut items = Vec::new();
+    let mut items: Vec<PmNode> = Vec::new();
     for block in blocks {
         if matches!(block.node_type.as_str(), "bulletList" | "orderedList" | "taskList") {
             for child in block.children {
                 if let PmChild::Node(item) = child {
                     items.push(as_item(item, item_type));
                 }
+            }
+        } else if block.node_type != "paragraph" && !items.is_empty() {
+            if let Some(last) = items.last_mut() {
+                last.children.push(PmChild::Node(block));
             }
         } else {
             items.push(as_item(block, item_type));
@@ -425,10 +435,33 @@ fn starts_with_line(item: &PmNode) -> bool {
     matches!(item.children.first(), Some(PmChild::Node(first)) if first.node_type == "paragraph")
 }
 
-/// What would head a list item that doesn't start with a line, for a refusal.
+/// The first list item, in document order, in `node`'s subtree (`node`
+/// included) that doesn't start with a line of text.
+fn first_headless_item(node: &PmNode) -> Option<&PmNode> {
+    if matches!(node.node_type.as_str(), "listItem" | "taskItem") && !starts_with_line(node) {
+        return Some(node);
+    }
+    node.children.iter().find_map(|child| match child {
+        PmChild::Node(n) => first_headless_item(n),
+        PmChild::Text { .. } => None,
+    })
+}
+
+/// What would head a list item that doesn't start with a line, in words, for a
+/// refusal.
 fn item_head(item: &PmNode) -> String {
     match item.children.first() {
-        Some(PmChild::Node(first)) => format!("a {}", first.node_type),
+        Some(PmChild::Node(first)) => match first.node_type.as_str() {
+            "heading" => "a heading".to_string(),
+            "codeBlock" => "a code block".to_string(),
+            "blockquote" => "a quote".to_string(),
+            "table" => "a table".to_string(),
+            "horizontalRule" => "a rule".to_string(),
+            "image" => "an image".to_string(),
+            "callout" => "a callout".to_string(),
+            "bulletList" | "orderedList" | "taskList" => "a nested list".to_string(),
+            other => format!("a {other} block"),
+        },
         Some(PmChild::Text { .. }) => "bare text".to_string(),
         None => "nothing".to_string(),
     }
@@ -1199,9 +1232,37 @@ mod tests {
     }
 
     #[test]
-    fn a_line_with_a_heading_after_it_is_refused_whole() {
-        let err = ins("<ul><li><p>a</p></li></ul>", "a", InsertSide::After, "<p>line</p><h2>Title</h2>").unwrap_err();
+    fn a_block_after_a_line_joins_that_lines_item() {
+        let out = ins("<ul><li><p>a</p></li></ul>", "a", InsertSide::After, "<p>line</p><h2>Title</h2>").unwrap();
+        assert_eq!(out, "<ul><li><p>a</p></li><li><p>line</p><h2>Title</h2></li></ul>");
+    }
+
+    #[test]
+    fn a_line_with_an_image_keeps_the_image_in_its_item() {
+        // The parser makes the image a block of its own; it stays under its line,
+        // as the editor keeps it.
+        let out = ins("<ul><li><p>a</p></li></ul>", "a", InsertSide::After, "<p>see <img src=\"x.png\"></p>").unwrap();
+        assert_eq!(out, "<ul><li><p>a</p></li><li><p>see</p><img src=\"x.png\"></li></ul>");
+    }
+
+    #[test]
+    fn a_nested_item_that_starts_with_a_heading_is_refused() {
+        let err = ins(
+            "<ul><li><p>a</p></li></ul>",
+            "a",
+            InsertSide::After,
+            "<ul><li><p>p</p><ul><li><h2>x</h2></li></ul></li></ul>",
+        )
+        .unwrap_err();
         assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{err}");
+        assert!(err.contains("starts with a heading"), "the refusal names the block in words: {err}");
+    }
+
+    #[test]
+    fn a_list_item_that_starts_with_a_code_block_is_refused_at_the_top_level_too() {
+        let err = ins("<p>a</p>", "a", InsertSide::After, "<ul><li><pre><code>c</code></pre></li></ul>").unwrap_err();
+        assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{err}");
+        assert!(err.contains("starts with a code block"), "{err}");
     }
 
     #[test]
@@ -1554,6 +1615,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out, "<ul><li><p>two</p></li></ul>");
+    }
+
+    #[test]
+    fn whole_item_on_a_lists_only_item_removes_the_emptied_list() {
+        let out = del_item("<p>a</p><ul><li><p>only</p><p>more</p></li></ul>", "only").unwrap();
+        assert_eq!(out, "<p>a</p>");
+    }
+
+    #[test]
+    fn whole_item_on_the_only_item_in_a_quote_or_cell_leaves_an_empty_line() {
+        let quoted = del_item("<blockquote><ul><li><p>only</p></li></ul></blockquote>", "only").unwrap();
+        assert_eq!(quoted, "<blockquote><p></p></blockquote>");
+        let cell = del_item("<table><tbody><tr><td><ul><li><p>only</p></li></ul></td></tr></tbody></table>", "only").unwrap();
+        assert_eq!(cell, "<table><tr><td><p></p></td></tr></table>");
     }
 
     #[test]
