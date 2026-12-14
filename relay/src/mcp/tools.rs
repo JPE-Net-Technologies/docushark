@@ -687,7 +687,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_insert_block",
             hints: ToolHints::WRITE,
             description:
-                "Insert a NEW block beside an existing one without rewriting the page — the additive companion to set_prose's anchored edit (use this to ADD a bullet/paragraph/heading; use set_prose+anchor to CHANGE one). Pass 'anchor' — the current text of a block you can see — and the new 'content'; it's placed as a structural sibling of that block. Anchoring a bullet makes the new content a sibling bullet (a task item under a task list); anchoring a top-level paragraph/heading inserts at the top level; anchoring a line inside a blockquote/table cell inserts within it. 'side' is \"before\" or \"after\" (default \"after\"). The anchor must match exactly one line (else an ERR_ANCHOR_* error). Content is Markdown by default (set format:\"html\"). Refuses local (renderer-owned) documents.",
+                "Insert a NEW block beside an existing one without rewriting the page — the additive companion to set_prose's anchored edit (use this to ADD a bullet/paragraph/heading; use set_prose+anchor to CHANGE one). Pass 'anchor' — the current text of a block you can see — and the new 'content'; it's placed as a structural sibling of that block. Anchoring a bullet makes the new content a sibling bullet (a task item under a task list); a list in the content gives up its items, which join the anchored list at the anchored item's level; a line of a list item's own (not one inside a quote or table within it) anchors the whole item, so the content lands beside the item. A list item must start with a line of text: beside a bullet, a block after a line (an image, code block, heading, table or quote) joins that line's new bullet, and content that begins with such a block, or holds a list item that does, is refused (ERR_INSERT_ITEM_HEAD). To place one outside the list, anchor a block outside it, or add a heading and its body with insert_section. Anchoring a top-level paragraph/heading inserts at the top level; anchoring a line inside a blockquote/table cell inserts within it. 'side' is \"before\" or \"after\" (default \"after\"). The anchor must match exactly one line (else an ERR_ANCHOR_* error). Content is Markdown by default (set format:\"html\"). Refuses local (renderer-owned) documents.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -696,7 +696,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                     "anchor": {"type": "string", "description": "The current text of the block to insert beside — a bullet, heading, or paragraph you can see. Must match exactly one line; whitespace is normalized and styling/marks are ignored. Give this and/or 'id'."},
                     "id": {"type": "string", "description": "The anchor block's durable id (from get_prose / get_outline) — drift-proof alternative to 'anchor'; with both, they must agree (ERR_ID_ANCHOR_MISMATCH)."},
                     "side": {"type": "string", "enum": ["before", "after"], "description": "Insert before or after the anchored block. Default: \"after\"."},
-                    "content": {"type": "string", "maxLength": MAX_PROSE_CONTENT_BYTES, "description": "The new block(s) to insert. Markdown unless format is \"html\". Inserted beside a bullet, each block becomes a new bullet automatically. Capped at ~1 MiB."},
+                    "content": {"type": "string", "maxLength": MAX_PROSE_CONTENT_BYTES, "description": "The new block(s) to insert. Markdown unless format is \"html\". Inserted beside a bullet, each line becomes a new bullet automatically, and any other block joins the bullet before it, so the content must begin with a line of text or a list. Capped at ~1 MiB."},
                     "format": {"type": "string", "enum": ["markdown", "html"], "description": "Interpretation of content. Default: \"markdown\"."}
                 },
                 "required": ["docId", "pageId", "content"],
@@ -707,14 +707,15 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_delete_block",
             hints: ToolHints::DESTRUCTIVE_IDEMPOTENT,
             description:
-                "Delete a whole block by anchoring it — remove a bullet (and its nested sub-items), a paragraph, a heading, or a table cell's line, without rewriting the page. Pass 'anchor' — the current text of the block. Removes the entire structural unit, not just its text: deleting the last bullet removes the now-empty list, and the page never goes truly empty (a last-block delete leaves one empty paragraph). The anchor must match exactly one line (else an ERR_ANCHOR_* error). Refuses local (renderer-owned) documents.",
+                "Delete a whole block by anchoring it — remove a paragraph, a heading, a bullet, or a table cell's line, without rewriting the page. Pass 'anchor' — the current text of the block. Removes the block, not just its text: deleting the last bullet removes the now-empty list, and the page never goes truly empty (a last-block delete leaves one empty paragraph). Inside a list item: anchoring the item's only line removes the bullet; anchoring one line of an item that holds more (other lines, nested items) removes just that line; pass wholeItem: true to remove the whole item with everything in it, nested items included. Deleting an item's first line is refused (ERR_DELETE_ITEM_HEAD) when the block after it isn't a line of text (a nested list, heading, code block, table, quote or callout would then head the item), since an item must start with a line of text; pass wholeItem: true, or delete or move those blocks first. The anchor must match exactly one line (else an ERR_ANCHOR_* error). Refuses local (renderer-owned) documents.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "docId": {"type": "string"},
                     "pageId": {"type": "string"},
                     "anchor": {"type": "string", "description": "The current text of the block to delete — a bullet, heading, or paragraph you can see. Must match exactly one line; whitespace is normalized and styling/marks are ignored. Give this and/or 'id'."},
-                    "id": {"type": "string", "description": "The block's durable id (from get_prose / get_outline) — drift-proof alternative to 'anchor'; with both, they must agree (ERR_ID_ANCHOR_MISMATCH)."}
+                    "id": {"type": "string", "description": "The block's durable id (from get_prose / get_outline) — drift-proof alternative to 'anchor'; with both, they must agree (ERR_ID_ANCHOR_MISMATCH)."},
+                    "wholeItem": {"type": "boolean", "description": "Optional. true: delete the nearest list item holding the block (also from a line inside a quote or table within the item), with all its lines and nested items. Default false: inside an item that holds more, only the anchored line goes. No effect outside a list."}
                 },
                 "required": ["docId", "pageId"],
                 "additionalProperties": false
@@ -3709,18 +3710,25 @@ struct DeleteBlockArgs {
     anchor: Option<String>,
     /// JP-432 Pillar C: the block's durable id; with `anchor`, both must agree.
     id: Option<String>,
+    /// DSK-335: delete the nearest list item holding the block, nested items
+    /// included, even from a line inside a quote or table within it. No effect
+    /// outside a list.
+    #[serde(rename = "wholeItem", default)]
+    whole_item: bool,
 }
 
 /// JP-435 (Pillar B): structural delete. Resolves `anchor` to a leaf, walks up to
-/// its structural unit, and removes the whole unit — a bullet + its subtree, a
-/// paragraph, a heading — pruning an emptied list and keeping the page non-empty.
+/// its structural unit, and removes it — a paragraph, a heading, a bullet's only
+/// line with the bullet — pruning an emptied list and keeping the page non-empty.
+/// Inside an item that holds more, only the anchored line goes, unless
+/// `wholeItem` asks for the item (DSK-335; `delete_block_in_fragment`).
 fn delete_block(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: DeleteBlockArgs =
         serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
     let target = target_spec(&parsed.id, &parsed.anchor, "anchor")?;
     let before = current_prose_html(ctx, &parsed.doc_id, &parsed.page_id);
-    write_delete_block_live_or_json(ctx, &parsed.doc_id, &parsed.page_id, target)?;
+    write_delete_block_live_or_json(ctx, &parsed.doc_id, &parsed.page_id, target, parsed.whole_item)?;
     stamp_agent_prose(ctx, &parsed.doc_id, &parsed.page_id, &before, None);
     Ok(ToolOutcome {
         result: json!({"pageId": parsed.page_id, "ok": true}),
@@ -5417,16 +5425,17 @@ fn write_delete_block_live_or_json(
     doc_id: &DocId,
     page_id: &str,
     target: crate::sync::TargetSpec<'_>,
+    whole_item: bool,
 ) -> Result<(), String> {
     if let Some(handle) = resident_handle(ctx, doc_id) {
-        let framed = handle.delete_prose_block(page_id, target)?;
+        let framed = handle.delete_prose_block(page_id, target, whole_item)?;
         ctx.broadcast_update(doc_id, framed);
         Ok(())
     } else {
         mutate_with_retry(ctx, doc_id, |doc| {
             let now = now_ms();
             let current = read_prose_content(doc, page_id)?;
-            let new_html = crate::sync::delete_block_in_html(&current, target)?;
+            let new_html = crate::sync::delete_block_in_html(&current, target, whole_item)?;
             let rtp = rich_text_pages_mut(doc)?;
             let page = rtp
                 .get_mut("pages")
@@ -9496,6 +9505,126 @@ mod tests {
         )
         .unwrap_err();
         assert!(both.contains("not both"), "{both}");
+    }
+
+    /// Prose HTML without its block ids, for comparing structure.
+    fn strip_ids(html: &str) -> String {
+        let mut out = String::new();
+        let mut rest = html;
+        while let Some(i) = rest.find(" id=\"") {
+            out.push_str(&rest[..i]);
+            let after = &rest[i + 5..];
+            let end = after.find('"').expect("an id attribute is quoted");
+            rest = &after[end + 1..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// DSK-335, through the tools, on a closed document (the stored page).
+    #[test]
+    fn list_edits_land_at_the_anchored_level() {
+        list_edits(false);
+    }
+
+    /// DSK-335, through the tools, on a document open in the relay (the live
+    /// Y.Doc fragment).
+    #[test]
+    fn list_edits_land_at_the_anchored_level_live() {
+        list_edits(true);
+    }
+
+    /// A Markdown list inserted beside a bullet joins its list at the bullet's
+    /// level, and delete_block removes one line of a list item unless told to
+    /// take the whole item.
+    fn list_edits(resident: bool) {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let added = dispatch(&f.ctx(true), "docushark_add_prose_page", &json!({"docId": "doc1", "name": "Lists"}))
+            .unwrap();
+        let page = added.result["id"].as_str().unwrap().to_string();
+        dispatch(
+            &f.ctx(true),
+            "docushark_set_prose",
+            &json!({"docId": "doc1", "pageId": page, "format": "html", "content":
+                "<ul><li><p>alpha</p><p>alpha note</p><ul><li><p>alpha child</p></li></ul></li>\
+                 <li><p>omega</p></li></ul>"}),
+        )
+        .unwrap();
+        if resident {
+            f.make_resident("doc1");
+        }
+        let read = |f: &Fixture| -> String {
+            let got = dispatch(&f.ctx(true), "docushark_get_prose", &json!({"docId": "doc1", "pageId": page})).unwrap();
+            strip_ids(got.result["page"]["content"].as_str().unwrap())
+        };
+
+        // A Markdown list beside a bullet: two sibling bullets, after the whole item.
+        dispatch(
+            &f.ctx(true),
+            "docushark_insert_block",
+            &json!({"docId": "doc1", "pageId": page, "anchor": "alpha", "content": "- beta\n- gamma"}),
+        )
+        .unwrap();
+        assert_eq!(
+            read(&f),
+            "<ul><li><p>alpha</p><p>alpha note</p><ul><li><p>alpha child</p></li></ul></li>\
+             <li><p>beta</p></li><li><p>gamma</p></li><li><p>omega</p></li></ul>"
+        );
+
+        // One line of an item that holds more: only that line goes.
+        dispatch(&f.ctx(true), "docushark_delete_block", &json!({"docId": "doc1", "pageId": page, "anchor": "alpha note"}))
+            .unwrap();
+        assert_eq!(
+            read(&f),
+            "<ul><li><p>alpha</p><ul><li><p>alpha child</p></li></ul></li>\
+             <li><p>beta</p></li><li><p>gamma</p></li><li><p>omega</p></li></ul>"
+        );
+
+        // The line heading nested items is refused, and nothing changes.
+        let refused = dispatch(
+            &f.ctx(true),
+            "docushark_delete_block",
+            &json!({"docId": "doc1", "pageId": page, "anchor": "alpha"}),
+        )
+        .unwrap_err();
+        assert!(refused.starts_with("ERR_DELETE_ITEM_HEAD"), "{refused}");
+        assert!(read(&f).contains("<p>alpha child</p>"));
+
+        // wholeItem takes the item with its nested items.
+        dispatch(
+            &f.ctx(true),
+            "docushark_delete_block",
+            &json!({"docId": "doc1", "pageId": page, "anchor": "alpha", "wholeItem": true}),
+        )
+        .unwrap();
+        assert_eq!(read(&f), "<ul><li><p>beta</p></li><li><p>gamma</p></li><li><p>omega</p></li></ul>");
+
+        // The only line of an item still removes the bullet.
+        dispatch(&f.ctx(true), "docushark_delete_block", &json!({"docId": "doc1", "pageId": page, "anchor": "gamma"}))
+            .unwrap();
+        assert_eq!(read(&f), "<ul><li><p>beta</p></li><li><p>omega</p></li></ul>");
+
+        // A heading can't start a list item: refused, and nothing changes.
+        let refused = dispatch(
+            &f.ctx(true),
+            "docushark_insert_block",
+            &json!({"docId": "doc1", "pageId": page, "anchor": "omega", "content": "## Next"}),
+        )
+        .unwrap_err();
+        assert!(refused.starts_with("ERR_INSERT_ITEM_HEAD"), "{refused}");
+        assert_eq!(read(&f), "<ul><li><p>beta</p></li><li><p>omega</p></li></ul>");
+
+        // A line with an image: the image stays under its line, in the new bullet.
+        dispatch(
+            &f.ctx(true),
+            "docushark_insert_block",
+            &json!({"docId": "doc1", "pageId": page, "anchor": "omega", "content": "see ![x](https://example.invalid/x.png)"}),
+        )
+        .unwrap();
+        let after = read(&f);
+        assert!(after.starts_with("<ul><li><p>beta</p></li><li><p>omega</p></li><li><p>see</p><img "), "{after}");
+        assert!(after.ends_with("</li></ul>") && after.matches("<li>").count() == 3, "{after}");
     }
 
     #[test]
