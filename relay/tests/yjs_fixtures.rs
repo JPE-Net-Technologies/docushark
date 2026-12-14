@@ -202,7 +202,7 @@ fn structural_verbs() -> Scenario {
             ("insert-before-first", &|h: &DocHandle| {
                 h.insert_prose_block(PAGE, TargetSpec::text("alpha block"), InsertSide::Before, "<p>omega block</p>", None)
             }),
-            ("delete", &|h: &DocHandle| h.delete_prose_block(PAGE, TargetSpec::text("beta block"))),
+            ("delete", &|h: &DocHandle| h.delete_prose_block(PAGE, TargetSpec::text("beta block"), false)),
             ("move-to-front", &|h: &DocHandle| {
                 h.move_prose_block(PAGE, TargetSpec::text("gamma block"), TargetSpec::text("omega block"), InsertSide::Before)
             }),

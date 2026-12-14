@@ -2118,20 +2118,22 @@ impl DocHandle {
         Ok((protocol::frame_update(update), ids))
     }
 
-    /// Anchored, structural delete (JP-435 / B4): remove the whole block the
-    /// `anchor` resolves to (a bullet + its subtree, a paragraph, a heading), not
-    /// just blank its text. Returns the framed CRDT delta; marks dirty. An `Err`
-    /// leaves the live fragment untouched. See [`prose_block`].
+    /// Anchored, structural delete (JP-435 / B4): remove the block the `anchor`
+    /// resolves to (a paragraph, a heading, a bullet; inside a list item that
+    /// holds more, just that line unless `whole_item`; DSK-335), not just blank
+    /// its text. Returns the framed CRDT delta; marks dirty. An `Err` leaves the
+    /// live fragment untouched. See [`prose_block::delete_block_in_fragment`].
     pub fn delete_prose_block(
         &self,
         page_id: &str,
         target: prose_block::TargetSpec<'_>,
+        whole_item: bool,
     ) -> Result<Vec<u8>, String> {
         let name = format!("prose:{page_id}");
         let frag = self.doc.get_or_insert_xml_fragment(name.as_str());
         let mut txn = self.doc.transact_mut();
         let before = txn.before_state().clone();
-        prose_block::delete_block_in_fragment(&frag, &mut txn, target)?;
+        prose_block::delete_block_in_fragment(&frag, &mut txn, target, whole_item)?;
         let update = txn.encode_state_as_update_v1(&before);
         drop(txn);
         self.dirty.store(true, Ordering::Relaxed);
