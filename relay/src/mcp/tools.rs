@@ -9518,11 +9518,23 @@ mod tests {
         out
     }
 
-    /// DSK-335, through the tools: a Markdown list inserted beside a bullet joins
-    /// its list at the bullet's level, and delete_block removes one line of a list
-    /// item unless told to take the whole item.
+    /// DSK-335, through the tools, on a closed document (the stored page).
     #[test]
     fn list_edits_land_at_the_anchored_level() {
+        list_edits(false);
+    }
+
+    /// DSK-335, through the tools, on a document open in the relay (the live
+    /// Y.Doc fragment).
+    #[test]
+    fn list_edits_land_at_the_anchored_level_live() {
+        list_edits(true);
+    }
+
+    /// A Markdown list inserted beside a bullet joins its list at the bullet's
+    /// level, and delete_block removes one line of a list item unless told to
+    /// take the whole item.
+    fn list_edits(resident: bool) {
         let dir = TempDir::new().unwrap();
         let f = seed(&dir.path().to_path_buf());
         let added = dispatch(&f.ctx(true), "docushark_add_prose_page", &json!({"docId": "doc1", "name": "Lists"}))
@@ -9536,6 +9548,9 @@ mod tests {
                  <li><p>omega</p></li></ul>"}),
         )
         .unwrap();
+        if resident {
+            f.make_resident("doc1");
+        }
         let read = |f: &Fixture| -> String {
             let got = dispatch(&f.ctx(true), "docushark_get_prose", &json!({"docId": "doc1", "pageId": page})).unwrap();
             strip_ids(got.result["page"]["content"].as_str().unwrap())
