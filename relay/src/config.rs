@@ -39,10 +39,8 @@ pub const DEFAULT_AUDIENCE: &str = "docushark-relay";
 
 // ---- Phase 21.5 + 21.3: tenancy + per-workspace limits ----
 //
-// Default limit values track the Free-Tier Enforcement Spec § 3.
-// That spec lives in the private project board and is intentionally
-// not linked from OSS code (CLAUDE.md one-way-link discipline). If you
-// change these defaults, propose the matching change in the spec.
+// Defaults for the `[tenancy.limits]` config section: what each workspace
+// gets when a deployment's config sets no value of its own.
 
 /// Default token-bucket refill rate (writes / sec) per workspace.
 pub const DEFAULT_WRITES_PER_SEC: u32 = 40;
