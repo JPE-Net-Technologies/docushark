@@ -605,7 +605,10 @@ fn contains_block(nodes: &[HtmlNode]) -> bool {
 // Scope: only the inline-content text blocks (`p`, `h1..h6`, `figcaption`)
 // split. Block containers (cells, list items, quotes, callouts) already route
 // stray imgs through `map_blocks`, which maps them as block images; the
-// gallery / figure arms own their imgs explicitly and are untouched.
+// gallery / figure arms own their imgs explicitly and are untouched. A split
+// drops an empty text half, except a list item's first `<p>`: an item must
+// start with a line of text, so `<li><p><img></p></li>` keeps `p`, `image`,
+// as the editor parses it (DSK-337).
 
 /// Blocks whose PM content model is inline-only — the ones an inline img must
 /// split rather than inhabit.
@@ -630,15 +633,30 @@ fn contains_liftable_img(nodes: &[HtmlNode]) -> bool {
 }
 
 fn lift_inline_images(nodes: Vec<HtmlNode>) -> Vec<HtmlNode> {
+    lift_inline_images_in(nodes, false)
+}
+
+/// [`lift_inline_images`] over a list of siblings. `item_children`: they are a
+/// list item's (`<li>`) children, which must start with a line of text
+/// (`paragraph block*`). There, a first `<p>` whose split begins with an image
+/// keeps an empty paragraph before it, as the editor parses `<li><p><img></p>`
+/// to `paragraph, image` (DSK-337); elsewhere the empty half is dropped.
+fn lift_inline_images_in(nodes: Vec<HtmlNode>, item_children: bool) -> Vec<HtmlNode> {
     let mut out = Vec::with_capacity(nodes.len());
+    // Until the first element or text, the next `<p>` heads the list item.
+    let mut at_head = item_children;
     for node in nodes {
         match node {
-            HtmlNode::Text(_) => out.push(node),
+            HtmlNode::Text(ref s) => {
+                at_head &= s.trim().is_empty();
+                out.push(node);
+            }
             HtmlNode::Element { tag, attrs, children } => {
+                let heads_item = std::mem::replace(&mut at_head, false) && tag == "p";
                 // Bottom-up: nested block structures transform first.
-                let children = lift_inline_images(children);
+                let children = lift_inline_images_in(children, tag == "li");
                 if is_inline_content_block(&tag) && contains_liftable_img(&children) {
-                    out.extend(split_block_by_images(tag, attrs, children));
+                    out.extend(split_block_by_images(tag, attrs, children, heads_item));
                 } else {
                     out.push(HtmlNode::Element { tag, attrs, children });
                 }
@@ -702,7 +720,9 @@ fn split_inline_run(children: Vec<HtmlNode>) -> Vec<LiftPart> {
 
 /// True when a run would produce a visible block half: any element, or any
 /// non-whitespace text. A whitespace-only remnant is dropped rather than
-/// minting an empty paragraph (`<p><img></p>` yields the image alone).
+/// minting an empty paragraph (`<p><img></p>` yields the image alone), except
+/// before an image that would otherwise head a list item (`keep_empty_head` in
+/// [`split_block_by_images`]).
 fn run_has_substance(run: &[HtmlNode]) -> bool {
     run.iter().any(|n| match n {
         HtmlNode::Text(s) => !s.trim().is_empty(),
@@ -714,10 +734,15 @@ fn run_has_substance(run: &[HtmlNode]) -> bool {
 /// text half keeps the block's attrs (its durable id stays addressable);
 /// continuation halves are bare, matching the editor's parse of the same HTML
 /// (probed: `<p id=x>a<img>b</p>` → `p(id=x)`, `image`, `p(no id)`).
+///
+/// `keep_empty_head`: the block heads a list item, so when the split begins
+/// with an image an empty block (with the attrs) stays before it, and the item
+/// still starts with a line of text.
 fn split_block_by_images(
     tag: String,
     attrs: Vec<(String, String)>,
     children: Vec<HtmlNode>,
+    keep_empty_head: bool,
 ) -> Vec<HtmlNode> {
     let mut out = Vec::new();
     let mut attrs = Some(attrs);
@@ -729,7 +754,16 @@ fn split_block_by_images(
                 children: run,
             }),
             LiftPart::Run(_) => {}
-            LiftPart::Img(img) => out.push(img),
+            LiftPart::Img(img) => {
+                if keep_empty_head && out.is_empty() {
+                    out.push(HtmlNode::Element {
+                        tag: tag.clone(),
+                        attrs: attrs.take().unwrap_or_default(),
+                        children: Vec::new(),
+                    });
+                }
+                out.push(img);
+            }
         }
     }
     out

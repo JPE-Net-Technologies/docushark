@@ -45,6 +45,10 @@ pub enum FixAction {
     /// DSK-67: a link with no address, or an address the editor refuses
     /// (`javascript:`, `data:`), kept as plain text.
     RefusedLink,
+    /// DSK-337: a list item began with another block (named in `node_type`),
+    /// so an empty line was added before it: an item must start with a line of
+    /// text (`paragraph block*`). Whole-content writes only.
+    AddedLine,
 }
 
 /// One healed structural defect, surfaced to the writer + logged on self-heal.
