@@ -120,8 +120,8 @@ pub const CONTENT_CONTRACT: &str = r#"# DocuShark content contract (read before 
   text: beside a bullet, a block after a line (an image, code block, table or
   quote) joins that line's new bullet, and content that begins with one is
   refused (ERR_INSERT_ITEM_HEAD); anchor a block outside the list, or use
-  insert_section for a heading. Rule of thumb: set_prose+anchor CHANGES a line, insert_block ADDS
-  one.
+  insert_section for a heading. Rule of thumb: set_prose+anchor CHANGES a line,
+  insert_block ADDS one.
 - To REMOVE a block, use delete_block with anchor = the line: it removes the block
   (a paragraph, a heading, a bullet), not just the text — deleting the last bullet
   removes the empty list; the page never goes fully empty. Inside a list item that

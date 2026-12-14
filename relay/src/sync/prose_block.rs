@@ -740,9 +740,9 @@ const KEPT_BY_THE_GATE: &[&str] = &[
 
 /// The type of the block that will head `item` once the write gate
 /// ([`super::prose_validate::sanitize_blocks`]) has run: its first child the
-/// gate keeps. The gate drops an image with no src, and replaces a block it
-/// has no node for with what it holds. `None` when the gate keeps nothing,
-/// and then gives the item an empty line itself.
+/// gate keeps, as the gate may drop a block (an empty table) or replace one
+/// with what it holds. `None` when the gate keeps nothing, and then gives the
+/// item an empty line itself.
 fn gated_head(item: &PmNode) -> Option<String> {
     item.children.iter().find_map(|child| match child {
         PmChild::Node(n) if KEPT_BY_THE_GATE.contains(&n.node_type.as_str()) => {
@@ -1854,24 +1854,39 @@ mod tests {
     }
 
     #[test]
-    fn an_item_the_write_gate_heads_with_a_line_is_left_as_given() {
-        // Decided as the write gate will leave the item: it gives a blank item
-        // an empty line, makes bare text in a tight list a line, unwraps a
-        // wrapper it has no node for, and drops an image with no src.
+    fn an_item_headed_by_a_line_once_parsed_and_gated_is_left_as_given() {
+        // Decided as the item will be stored. The parser makes bare text in a
+        // tight list a line, unwraps a wrapper it has no node for, drops an
+        // image with no src, and makes a figure with no image, or a caption
+        // outside one, a line; the write gate gives a blank item an empty line
+        // and drops an empty table.
         for html in [
             "<ul><li></li></ul>",
             "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"false\"></li></ul>",
             "<ul><li>tight</li></ul>",
             "<ul><li><div><p>a</p></div></li></ul>",
             "<ul><li><img alt=\"no src\"><p>a</p></li></ul>",
+            "<ul><li><figure><figcaption>words</figcaption></figure></li></ul>",
+            "<ul><li><figcaption>cap</figcaption><pre><code>c</code></pre></li></ul>",
+            "<ul><li><table></table><p>a</p></li></ul>",
         ] {
             assert_eq!(repair_list_item_heads(html), (html.to_string(), Vec::new()), "{html}");
         }
-        // An image with no src before a code block: the code block heads the item.
-        let (out, fixes) =
-            repaired("<ul><li><img alt=\"no src\"><pre><code>c</code></pre></li></ul>");
-        assert!(out.starts_with("<ul><li><p></p>"), "{out}");
-        assert_eq!(fixes, [fix("0/bulletList/0/listItem", "codeBlock")]);
+        // Before a code block, an image with no src (the parser drops it) or an
+        // empty table (the gate drops it) leaves the code block heading the
+        // item: the fix names it.
+        for html in [
+            "<ul><li><img alt=\"no src\"><pre><code>c</code></pre></li></ul>",
+            "<ul><li><table></table><pre><code>c</code></pre></li></ul>",
+        ] {
+            let (out, fixes) = repaired(html);
+            assert!(out.starts_with("<ul><li><p></p>"), "{out}");
+            assert_eq!(
+                fixes,
+                [fix("0/bulletList/0/listItem", "codeBlock")],
+                "{html}"
+            );
+        }
     }
 
     #[test]
