@@ -38,12 +38,14 @@ pub const CONTENT_CONTRACT: &str = r#"# DocuShark content contract (read before 
   fixes.
 - Atoms carry NO children: image, horizontalRule, hardBreak, an inline citation,
   a field reference, an inline/block math node. Never nest content inside them.
-- A list item must start with a line of text (a paragraph). An image, code block,
-  heading, table, quote or nested list may follow that line inside the item, but
-  never lead it: content holding an item that begins with one is refused
-  (ERR_INSERT_ITEM_HEAD) by set_prose, add_prose_page, insert_section and
-  insert_block, and so is an anchored set_prose that would leave an item starting
-  with one. Put a line of text first, or move the block out of the list.
+- A list item must start with a line of text (a paragraph); an image, code block,
+  table, quote or nested list may follow that line in the item. When you write
+  whole content (set_prose without anchor or id, add_prose_page, the body of
+  insert_section), an item that begins with another block gets an empty first
+  line, reported in fixes as `added_line`. An anchored write (set_prose with
+  anchor or id, insert_block) that would leave an item starting with another
+  block is refused (ERR_INSERT_ITEM_HEAD), naming the item. Keep headings out of
+  list items: get_outline and the section tools treat every heading as a section.
 - LaTeX math: write `$$ … $$` on its own line for a block (display) equation, or
   `$ … $` for inline math — e.g. `$$\frac{a}{b}$$` or "cost is $O(n \log n)$".
   Backslash commands and subscripts survive verbatim (`\frac`, `\,`, `\%`,
@@ -115,10 +117,10 @@ pub const CONTENT_CONTRACT: &str = r#"# DocuShark content contract (read before 
   beside a bullet, a top-level block beside one), side "before"/"after". A list in
   the content joins the anchored list at the anchored bullet's level, and any line
   of a list item anchors the whole item. A list item must start with a line of
-  text: beside a bullet, a block after a line (an image, code block, heading)
-  joins that line's new bullet, and content that begins with one is refused
-  (ERR_INSERT_ITEM_HEAD); anchor a block outside the list, or use insert_section
-  for a heading. Rule of thumb: set_prose+anchor CHANGES a line, insert_block ADDS
+  text: beside a bullet, a block after a line (an image, code block, table or
+  quote) joins that line's new bullet, and content that begins with one is
+  refused (ERR_INSERT_ITEM_HEAD); anchor a block outside the list, or use
+  insert_section for a heading. Rule of thumb: set_prose+anchor CHANGES a line, insert_block ADDS
   one.
 - To REMOVE a block, use delete_block with anchor = the line: it removes the block
   (a paragraph, a heading, a bullet), not just the text — deleting the last bullet
@@ -154,7 +156,9 @@ malformed prose, **dropped** an unrecognized/invalid field (`dropped_unknown` /
 has no equivalent for is reported too: `unwrapped_element` (replaced by its
 text), `removed_element` (kept nothing) and `stripped_atom_text` (text inside a
 field, citation, file or math atom, which keeps its value in an attribute),
-each with the element in `nodeType` and a `count`. Each entry has an `action` +
+each with the element in `nodeType` and a `count`. `added_line` means a list
+item began with another block (its type in `nodeType`, the item in `path`), so
+it got an empty first line. Each entry has an `action` +
 `reason` (shape fixes also name the `field`). Read it, correct the source, and
 re-send so nothing is silently lost."#;
 

@@ -753,5 +753,77 @@ mod inline_image_lift {
         );
         assert_eq!(f.matches("<img").count(), 1, "figure image disturbed: {f}");
     }
+
+    // ---- DSK-337: a list item keeps the line its first `<p>` had ----
+
+    #[test]
+    fn a_list_items_image_only_first_paragraph_keeps_an_empty_line() {
+        // Markdown's loose image bullet (`- ![d](src)` then a blank line) is
+        // `<li><p><img></p></li>`: the editor parses `paragraph, image`, and so
+        // does the relay now; dropping the empty half left the item headless.
+        assert_eq!(
+            seed_round_trip(
+                "<ul><li><p><img src=\"blob://a\"></p></li><li><p>second</p></li></ul>"
+            ),
+            "<ul><li><p></p><img src=\"blob://a\"></li><li><p>second</p></li></ul>"
+        );
+        let task = seed_round_trip(
+            "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"false\">\
+             <p><img src=\"blob://a\"></p></li></ul>",
+        );
+        assert!(
+            task.contains("data-checked=\"false\"><p></p><img src=\"blob://a\">"),
+            "{task}"
+        );
+    }
+
+    #[test]
+    fn the_kept_line_carries_the_paragraphs_attributes() {
+        // As at the top level, the first half keeps the block's attrs (its id):
+        // here that half is the empty line.
+        assert_eq!(
+            seed_round_trip("<ul><li><p id=\"blk-x\"> <img src=\"blob://a\">after</p></li></ul>"),
+            "<ul><li><p id=\"blk-x\"></p><img src=\"blob://a\"><p>after</p></li></ul>"
+        );
+    }
+
+    #[test]
+    fn only_a_list_items_first_paragraph_keeps_its_empty_line() {
+        for (html, expected) in [
+            // Not the item's first block: the item already starts with a line.
+            (
+                "<ul><li><p>a</p><p><img src=\"blob://a\"></p></li></ul>",
+                "<ul><li><p>a</p><img src=\"blob://a\"></li></ul>",
+            ),
+            // Text before it forms the item's first line.
+            (
+                "<ul><li>text<p><img src=\"blob://a\"></p></li></ul>",
+                "<ul><li><p>text</p><img src=\"blob://a\"></li></ul>",
+            ),
+            // Text before the image: the split keeps it, as before.
+            (
+                "<ul><li><p>see <img src=\"blob://a\"></p></li></ul>",
+                "<ul><li><p>see</p><img src=\"blob://a\"></li></ul>",
+            ),
+            // Outside a list item nothing changes: the page, and a quote.
+            ("<p><img src=\"blob://a\"></p>", "<img src=\"blob://a\">"),
+            (
+                "<blockquote><p><img src=\"blob://a\"></p></blockquote>",
+                "<blockquote><img src=\"blob://a\"></blockquote>",
+            ),
+            // A tight bullet has no `<p>`, so no line: the writes repair or refuse it.
+            (
+                "<ul><li><img src=\"blob://a\"></li></ul>",
+                "<ul><li><img src=\"blob://a\"></li></ul>",
+            ),
+        ] {
+            assert_eq!(seed_round_trip(html), expected, "{html}");
+        }
+        // Whitespace before the first `<p>` doesn't count as a line.
+        assert_eq!(
+            seed_round_trip("<ul><li>\n  <p><img src=\"blob://a\"></p></li></ul>"),
+            "<ul><li><p></p><img src=\"blob://a\"></li></ul>"
+        );
+    }
 }
 
