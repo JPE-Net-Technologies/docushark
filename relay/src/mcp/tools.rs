@@ -648,7 +648,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_add_prose_page",
             hints: ToolHints::WRITE,
             description:
-                "Add a new prose page to a document and return its id. Content is Markdown by default (set format:\"html\" to pass HTML through). Use this to start a new section/chapter of the written document. Unsure what valid content looks like? Call get_skills first for the content contract.",
+                "Add a new prose page to a document and return its id. Content is Markdown by default (set format:\"html\" to pass HTML through). Use this to start a new section/chapter of the written document. A list item must start with a line of text: content holding one that begins with an image, code block, heading, table, quote or nested list is refused (ERR_INSERT_ITEM_HEAD) and no page is added; such a block may follow the item's line. Unsure what valid content looks like? Call get_skills first for the content contract.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -665,7 +665,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_set_prose",
             hints: ToolHints::DESTRUCTIVE_IDEMPOTENT,
             description:
-                "Write a prose page. By default replaces the entire page body with 'content'. For a TARGETED edit, pass 'anchor' — the current text of the line you want to change — and/or 'id' — the block's durable id (the id=\"blk-…\" attribute get_prose returns; survives text edits): 'content' then replaces only that block, leaving the rest of the page (and all its formatting) untouched. This reaches a single bullet, numbered item, table cell, heading, or paragraph anywhere on the page (the surrounding list/table/quote passes through) — strongly preferred over rewriting the whole page. The anchor must match exactly one line (it doubles as a confirmation lock; none or several → an ERR_ANCHOR_* error, so read the page first and copy the line's text; whitespace is normalized and styling/marks are ignored); with both 'id' and 'anchor', they must agree. A rewrite keeps the block's id (continuity), so links keep working. Content is Markdown by default (set format:\"html\"). Block formatting (cell colour/alignment, heading/paragraph alignment, ordered-list start/type) round-trips — as do table cell spans + column widths (colspan/rowspan/colwidth), inline highlight + text colour (<mark style=\"background-color:…\">, <span style=\"color:…\">), task lists (<ul data-type=\"taskList\">), and a code block's language — so you set them by writing the styled HTML with format:\"html\". The editor's other forms are accepted too (<b>, <i>, <del>, <strike>, styled spans as in a Google Docs paste, Markdown and GFM checkbox task lists); HTML the editor has no equivalent for degrades to its text and is reported in 'fixes'. For STRUCTURAL table changes (rows/columns/merges/headers/widths) prefer get_table + edit_table over rewriting table HTML. A whole-page write returns the page's new 'revision'; pass expectedRevision from your last read whenever the document may be open in an editor. Refuses local (renderer-owned) documents. Unsure what valid content looks like? Call get_skills first for the content contract.",
+                "Write a prose page. By default replaces the entire page body with 'content'. For a TARGETED edit, pass 'anchor' — the current text of the line you want to change — and/or 'id' — the block's durable id (the id=\"blk-…\" attribute get_prose returns; survives text edits): 'content' then replaces only that block, leaving the rest of the page (and all its formatting) untouched. This reaches a single bullet, numbered item, table cell, heading, or paragraph anywhere on the page (the surrounding list/table/quote passes through) — strongly preferred over rewriting the whole page. The anchor must match exactly one line (it doubles as a confirmation lock; none or several → an ERR_ANCHOR_* error, so read the page first and copy the line's text; whitespace is normalized and styling/marks are ignored); with both 'id' and 'anchor', they must agree. A rewrite keeps the block's id (continuity), so links keep working. Content is Markdown by default (set format:\"html\"). Block formatting (cell colour/alignment, heading/paragraph alignment, ordered-list start/type) round-trips — as do table cell spans + column widths (colspan/rowspan/colwidth), inline highlight + text colour (<mark style=\"background-color:…\">, <span style=\"color:…\">), task lists (<ul data-type=\"taskList\">), and a code block's language — so you set them by writing the styled HTML with format:\"html\". The editor's other forms are accepted too (<b>, <i>, <del>, <strike>, styled spans as in a Google Docs paste, Markdown and GFM checkbox task lists); HTML the editor has no equivalent for degrades to its text and is reported in 'fixes'. A list item must start with a line of text: content holding one that begins with an image, code block, heading, table, quote or nested list is refused (ERR_INSERT_ITEM_HEAD), as is a targeted edit that would leave the item starting with one (replacing its first line with such a block, or with nothing when one follows); a block after an item's line stays in that item. For STRUCTURAL table changes (rows/columns/merges/headers/widths) prefer get_table + edit_table over rewriting table HTML. A whole-page write returns the page's new 'revision'; pass expectedRevision from your last read whenever the document may be open in an editor. Refuses local (renderer-owned) documents. Unsure what valid content looks like? Call get_skills first for the content contract.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -837,7 +837,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_insert_section",
             hints: ToolHints::WRITE,
             description:
-                "Insert a new section (a heading plus optional body) into a prose page. Body is Markdown by default (set format:\"html\"). Place it right after an existing section with afterId (that heading's id from get_outline; preferred) or afterIndex, or at position:\"start\"|\"end\" (default \"end\"). Returns the new section, the updated outline and the page's new revision. Refuses local documents.",
+                "Insert a new section (a heading plus optional body) into a prose page. Body is Markdown by default (set format:\"html\"). A list item in the body must start with a line of text: one that begins with an image, code block, heading, table, quote or nested list is refused (ERR_INSERT_ITEM_HEAD) and nothing is written. Place it right after an existing section with afterId (that heading's id from get_outline; preferred) or afterIndex, or at position:\"start\"|\"end\" (default \"end\"). Returns the new section, the updated outline and the page's new revision. Refuses local documents.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -3444,6 +3444,9 @@ fn add_prose_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String
         }
         None => String::new(),
     };
+    // DSK-337: each list item starts with a line of text, as insert_block
+    // requires of its content; refused before the page exists.
+    crate::sync::check_list_item_heads(&given)?;
     // JP-432 Pillar C: fill ids unconditionally — the JSON write below persists
     // BEFORE the resident seed of the new fragment, so the deterministic seed's
     // input IS the stored HTML-with-ids (JP-338-safe by construction).
@@ -3570,6 +3573,13 @@ fn set_prose(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     check_prose_size(&parsed.content)?;
     let fields = resolve_field_values(ctx, &parsed.doc_id);
     let html = content_to_html(&parsed.content, parsed.format.as_deref(), &fields)?;
+    // DSK-337: the content of a whole-page write is every list item on the page,
+    // and each starts with a line of text, as insert_block requires of its
+    // content; refused before anything is written. An anchored write is checked
+    // where it lands (`replace_block_in_fragment_with_ids`).
+    if !targeted {
+        crate::sync::check_list_item_heads(&html)?;
+    }
     // JP-328: report what the structural gate healed, so the author sees it.
     let mut fixes = crate::sync::validate_prose_html(&html);
 
@@ -4243,6 +4253,9 @@ fn insert_section(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String
         }
         None => String::new(),
     };
+    // DSK-337: each list item in the body starts with a line of text, as
+    // insert_block requires of its content; refused before any write.
+    crate::sync::check_list_item_heads(&body_html)?;
 
     // Read the current page content (live if resident, else JSON), apply the
     // insert, then write the whole page back live-or-JSON (JP-238) — conditioned
@@ -9625,6 +9638,294 @@ mod tests {
         let after = read(&f);
         assert!(after.starts_with("<ul><li><p>beta</p></li><li><p>omega</p></li><li><p>see</p><img "), "{after}");
         assert!(after.ends_with("</li></ul>") && after.matches("<li>").count() == 3, "{after}");
+    }
+
+    /// DSK-337: a list item that starts with each block that can't start one, in
+    /// Markdown as an agent writes it, with the block as the refusal names it.
+    const HEADLESS_MARKDOWN_LISTS: &[(&str, &str)] = &[
+        ("- ![x](https://example.invalid/x.png)", "an image"),
+        ("- ```\n  code\n  ```", "a code block"),
+        ("- ## Title", "a heading"),
+        ("- | a | b |\n  | - | - |\n  | 1 | 2 |", "a table"),
+        ("- > quoted", "a quote"),
+        ("- - deep", "a nested list"),
+    ];
+
+    /// A well-formed list with each kind of block after an item's line, every
+    /// line named by its id, so a write fills nothing and stores it as given.
+    const WELL_FORMED_LIST: &str = "<ul><li><p id=\"blk-dsk337line\">line</p>\
+        <img src=\"https://example.invalid/x.png\"><pre id=\"blk-dsk337code\"><code>code</code></pre>\
+        <h3 id=\"blk-dsk337head\">Sub</h3><table><tr><td><p id=\"blk-dsk337cell\">cell</p></td></tr></table>\
+        <blockquote><p id=\"blk-dsk337quot\">quoted</p></blockquote></li>\
+        <li><p id=\"blk-dsk337next\">next</p><ul><li><p id=\"blk-dsk337nest\">nested</p></li></ul></li></ul>";
+
+    /// DSK-337, set_prose replacing the whole page of a closed document (the
+    /// stored page).
+    #[test]
+    fn a_whole_page_write_keeps_each_list_item_headed_by_a_line() {
+        whole_page_list_rule(false);
+    }
+
+    /// DSK-337, set_prose replacing the whole page of a document open in the
+    /// relay (the live Y.Doc fragment).
+    #[test]
+    fn a_whole_page_write_keeps_each_list_item_headed_by_a_line_live() {
+        whole_page_list_rule(true);
+    }
+
+    /// set_prose without an anchor refuses a list item that starts with a block,
+    /// as insert_block refuses the same content, and writes nothing; a
+    /// well-formed list is still stored exactly as given.
+    fn whole_page_list_rule(resident: bool) {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let page = seed_prose(&f, "- kept");
+        if resident {
+            f.make_resident("doc1");
+        }
+        let read = |f: &Fixture| -> Value {
+            let got = dispatch(
+                &f.ctx(true),
+                "docushark_get_prose",
+                &json!({"docId": "doc1", "pageId": page}),
+            )
+            .unwrap();
+            got.result["page"].clone()
+        };
+        let before = read(&f);
+        let sent = f.broadcasts().len();
+
+        for (content, head) in HEADLESS_MARKDOWN_LISTS {
+            let refused = dispatch(
+                &f.ctx(true),
+                "docushark_set_prose",
+                &json!({"docId": "doc1", "pageId": page, "content": content}),
+            )
+            .unwrap_err();
+            assert!(
+                refused.starts_with("ERR_INSERT_ITEM_HEAD"),
+                "{content}: {refused}"
+            );
+            assert!(
+                refused.contains(&format!("starts with {head}.")),
+                "{content}: {refused}"
+            );
+        }
+        // A nested item in HTML, at the page's current revision: refused too.
+        let nested = dispatch(
+            &f.ctx(true),
+            "docushark_set_prose",
+            &json!({"docId": "doc1", "pageId": page, "format": "html", "expectedRevision": before["revision"],
+                    "content": "<ul><li><p>parent</p><ul><li><h3>x</h3></li></ul></li></ul>"}),
+        )
+        .unwrap_err();
+        assert!(nested.starts_with("ERR_INSERT_ITEM_HEAD"), "{nested}");
+        // Nothing was written: the page and its revision are as they were, and no
+        // update reached a connected editor.
+        assert_eq!(read(&f), before);
+        assert_eq!(f.broadcasts().len(), sent);
+
+        dispatch(
+            &f.ctx(true),
+            "docushark_set_prose",
+            &json!({"docId": "doc1", "pageId": page, "format": "html", "content": WELL_FORMED_LIST}),
+        )
+        .unwrap();
+        assert_eq!(read(&f)["content"], json!(WELL_FORMED_LIST));
+    }
+
+    /// DSK-337: add_prose_page refuses initial content holding a list item that
+    /// starts with a block before it creates the page; a well-formed list is
+    /// stored as given.
+    #[test]
+    fn a_new_page_keeps_each_list_item_headed_by_a_line() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let pages = |f: &Fixture| -> usize {
+            let got = dispatch(
+                &f.ctx(true),
+                "docushark_get_prose",
+                &json!({"docId": "doc1"}),
+            )
+            .unwrap();
+            got.result["pages"].as_array().unwrap().len()
+        };
+        let count = pages(&f);
+        for (content, head) in HEADLESS_MARKDOWN_LISTS {
+            let refused = dispatch(
+                &f.ctx(true),
+                "docushark_add_prose_page",
+                &json!({"docId": "doc1", "name": "Refused", "content": content}),
+            )
+            .unwrap_err();
+            assert!(
+                refused.starts_with("ERR_INSERT_ITEM_HEAD"),
+                "{content}: {refused}"
+            );
+            assert!(
+                refused.contains(&format!("starts with {head}.")),
+                "{content}: {refused}"
+            );
+        }
+        assert_eq!(pages(&f), count, "a refused page is never created");
+
+        let added = dispatch(
+            &f.ctx(true),
+            "docushark_add_prose_page",
+            &json!({"docId": "doc1", "format": "html", "content": WELL_FORMED_LIST}),
+        )
+        .unwrap();
+        let page = added.result["id"].as_str().unwrap();
+        let got = dispatch(
+            &f.ctx(true),
+            "docushark_get_prose",
+            &json!({"docId": "doc1", "pageId": page}),
+        )
+        .unwrap();
+        assert_eq!(got.result["page"]["content"], json!(WELL_FORMED_LIST));
+        assert_eq!(pages(&f), count + 1);
+    }
+
+    /// DSK-337: insert_section refuses a body holding a list item that starts
+    /// with a block, and writes nothing; a well-formed list body is stored as
+    /// given.
+    #[test]
+    fn a_section_body_keeps_each_list_item_headed_by_a_line() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let page = seed_prose(&f, "# Top");
+        let read = |f: &Fixture| -> Value {
+            let got = dispatch(
+                &f.ctx(true),
+                "docushark_get_prose",
+                &json!({"docId": "doc1", "pageId": page}),
+            )
+            .unwrap();
+            got.result["page"].clone()
+        };
+        let before = read(&f);
+        for (body, head) in HEADLESS_MARKDOWN_LISTS {
+            let refused = dispatch(
+                &f.ctx(true),
+                "docushark_insert_section",
+                &json!({"docId": "doc1", "pageId": page, "level": 2, "title": "Refused", "body": body}),
+            )
+            .unwrap_err();
+            assert!(
+                refused.starts_with("ERR_INSERT_ITEM_HEAD"),
+                "{body}: {refused}"
+            );
+            assert!(
+                refused.contains(&format!("starts with {head}.")),
+                "{body}: {refused}"
+            );
+        }
+        assert_eq!(read(&f), before);
+
+        dispatch(
+            &f.ctx(true),
+            "docushark_insert_section",
+            &json!({"docId": "doc1", "pageId": page, "level": 2, "title": "Lists", "format": "html",
+                    "body": WELL_FORMED_LIST}),
+        )
+        .unwrap();
+        let content = read(&f)["content"].as_str().unwrap().to_string();
+        assert!(
+            content.ends_with(&format!(">Lists</h2>{WELL_FORMED_LIST}")),
+            "{content}"
+        );
+    }
+
+    /// DSK-337, set_prose with an anchor on a closed document.
+    #[test]
+    fn an_anchored_write_keeps_a_list_item_headed_by_a_line() {
+        anchored_list_rule(false);
+    }
+
+    /// DSK-337, set_prose with an anchor on a document open in the relay.
+    #[test]
+    fn an_anchored_write_keeps_a_list_item_headed_by_a_line_live() {
+        anchored_list_rule(true);
+    }
+
+    /// An anchored set_prose that would leave a list item starting with a block
+    /// is refused, as insert_block refuses content that begins with one beside a
+    /// bullet, and writes nothing; a line followed by a block lands in the item.
+    fn anchored_list_rule(resident: bool) {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let added = dispatch(
+            &f.ctx(true),
+            "docushark_add_prose_page",
+            &json!({"docId": "doc1", "name": "Lists"}),
+        )
+        .unwrap();
+        let page = added.result["id"].as_str().unwrap().to_string();
+        dispatch(
+            &f.ctx(true),
+            "docushark_set_prose",
+            &json!({"docId": "doc1", "pageId": page, "format": "html", "content":
+                "<ul><li><p>alpha</p><ul><li><p>alpha child</p></li></ul></li><li><p>omega</p></li></ul>"}),
+        )
+        .unwrap();
+        if resident {
+            f.make_resident("doc1");
+        }
+        let read = |f: &Fixture| -> String {
+            let got = dispatch(
+                &f.ctx(true),
+                "docushark_get_prose",
+                &json!({"docId": "doc1", "pageId": page}),
+            )
+            .unwrap();
+            strip_ids(got.result["page"]["content"].as_str().unwrap())
+        };
+        let before = read(&f);
+        let sent = f.broadcasts().len();
+
+        // The item's only line replaced by a heading.
+        let heading = dispatch(
+            &f.ctx(true),
+            "docushark_set_prose",
+            &json!({"docId": "doc1", "pageId": page, "anchor": "omega", "content": "## Omega"}),
+        )
+        .unwrap_err();
+        assert!(heading.starts_with("ERR_INSERT_ITEM_HEAD"), "{heading}");
+        assert!(heading.contains("starts with a heading."), "{heading}");
+        // The line that heads nested items, emptied: the nested list would head the item.
+        let emptied = dispatch(
+            &f.ctx(true),
+            "docushark_set_prose",
+            &json!({"docId": "doc1", "pageId": page, "anchor": "alpha", "content": ""}),
+        )
+        .unwrap_err();
+        assert!(emptied.starts_with("ERR_INSERT_ITEM_HEAD"), "{emptied}");
+        assert!(emptied.contains("starts with a nested list."), "{emptied}");
+        // Content holding a list item that starts with a code block.
+        let nested = dispatch(
+            &f.ctx(true),
+            "docushark_set_prose",
+            &json!({"docId": "doc1", "pageId": page, "anchor": "alpha child", "format": "html",
+                    "content": "<p>child</p><ul><li><pre><code>c</code></pre></li></ul>"}),
+        )
+        .unwrap_err();
+        assert!(nested.starts_with("ERR_INSERT_ITEM_HEAD"), "{nested}");
+        assert!(nested.contains("starts with a code block."), "{nested}");
+        assert_eq!(read(&f), before);
+        assert_eq!(f.broadcasts().len(), sent);
+
+        // A line with a block after it: both land in the item.
+        dispatch(
+            &f.ctx(true),
+            "docushark_set_prose",
+            &json!({"docId": "doc1", "pageId": page, "anchor": "omega", "content": "omega\n\n## Omega notes"}),
+        )
+        .unwrap();
+        assert_eq!(
+            read(&f),
+            "<ul><li><p>alpha</p><ul><li><p>alpha child</p></li></ul></li>\
+             <li><p>omega</p><h2>Omega notes</h2></li></ul>"
+        );
     }
 
     #[test]

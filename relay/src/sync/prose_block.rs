@@ -90,8 +90,12 @@ pub(super) const TEXT_LEAVES: &[&str] = &["paragraph", "heading", "codeBlock"];
 /// ([`TargetSpec`], JP-432 Pillar C). Because a *leaf* is replaced in its own
 /// container, every sibling and all surrounding structure (lists, tables,
 /// nested blocks) pass through verbatim; a targeted edit can't destroy them.
-/// Resolution happens before any mutation, so an `Err` (no match / ambiguous /
-/// bad range) leaves the fragment untouched. An edit that empties the leaf's
+/// A list item must still start with a line of text afterwards (DSK-337), as
+/// [`insert_block_in_fragment_with_ids`] requires: a replacement that holds an
+/// item starting with another block, or that would leave the anchored item
+/// starting with one, is refused (`ERR_INSERT_ITEM_HEAD`). Resolution happens
+/// before any mutation, so an `Err` (no match / ambiguous / bad range / item
+/// head) leaves the fragment untouched. An edit that empties the leaf's
 /// container (or the page) re-seeds a single empty paragraph (the editor's "a
 /// page is never truly empty" invariant). When the replaced leaf carried an id
 /// and the replacement names none, the id is copied onto the replacement's
@@ -156,6 +160,19 @@ pub fn replace_block_in_fragment_with_ids(
         super::prose_validate::sanitize_blocks(prose_parse::html_to_blocks(new_html));
     if !fixes.is_empty() {
         log::info!("prose_validate healed {} defect(s) in anchored prose write: {fixes:?}", fixes.len());
+    }
+    // A list item must start with a line of text (DSK-337), as insert_block
+    // requires: every item in the replacement, and the item whose first line
+    // it replaces. Before any mutation, so a refusal leaves the fragment as it was.
+    if let Some(head) =
+        headless_after_replace(frag, &*txn, &parent_path, (start_idx, end_idx), &new_blocks)
+    {
+        return Err(item_head_refusal(
+            &head,
+            "Begin the content with a line of text where it replaces a list item's first line (a \
+             block after that line stays in the item), and begin each list item in it with one; \
+             delete_block with wholeItem: true removes a whole item.",
+        ));
     }
 
     // Id continuity (JP-432 Pillar C): a replacement that names no ids of its
@@ -265,12 +282,11 @@ pub fn insert_block_in_fragment_with_ids(
     // (`paragraph block*`) requires: the editor drops an item that doesn't.
     // Every item in the content is checked, nested ones included.
     if let Some(item) = blocks.iter().find_map(first_headless_item) {
-        return Err(format!(
-            "ERR_INSERT_ITEM_HEAD: a list item must start with a line of text, and this content \
-             would make one that starts with {}. Begin the content, and each list item in it, \
-             with a line of text (beside a list item, a block after a line joins that line's \
-             item), or anchor a block outside the list; insert_section adds a heading with its body.",
-            item_head(item)
+        return Err(item_head_refusal(
+            &item_head(item),
+            "Begin the content, and each list item in it, with a line of text (beside a list item, \
+             a block after a line joins that line's item), or anchor a block outside the list; \
+             insert_section adds a heading with its body.",
         ));
     }
     if blocks.is_empty() {
@@ -451,19 +467,91 @@ fn first_headless_item(node: &PmNode) -> Option<&PmNode> {
 /// refusal.
 fn item_head(item: &PmNode) -> String {
     match item.children.first() {
-        Some(PmChild::Node(first)) => match first.node_type.as_str() {
-            "heading" => "a heading".to_string(),
-            "codeBlock" => "a code block".to_string(),
-            "blockquote" => "a quote".to_string(),
-            "table" => "a table".to_string(),
-            "horizontalRule" => "a rule".to_string(),
-            "image" => "an image".to_string(),
-            "callout" => "a callout".to_string(),
-            "bulletList" | "orderedList" | "taskList" => "a nested list".to_string(),
-            other => format!("a {other} block"),
-        },
+        Some(PmChild::Node(first)) => block_name(&first.node_type),
         Some(PmChild::Text { .. }) => "bare text".to_string(),
         None => "nothing".to_string(),
+    }
+}
+
+/// A block of `node_type`, in words, for a refusal.
+fn block_name(node_type: &str) -> String {
+    match node_type {
+        "heading" => "a heading".to_string(),
+        "codeBlock" => "a code block".to_string(),
+        "blockquote" => "a quote".to_string(),
+        "table" => "a table".to_string(),
+        "horizontalRule" => "a rule".to_string(),
+        "image" => "an image".to_string(),
+        "callout" => "a callout".to_string(),
+        "bulletList" | "orderedList" | "taskList" => "a nested list".to_string(),
+        other => format!("a {other} block"),
+    }
+}
+
+/// The refusal for a write that would make a list item start with `head` (a
+/// block, in words), then `advice` for the tool the content came through. The
+/// first sentence is the same for every write.
+fn item_head_refusal(head: &str, advice: &str) -> String {
+    format!(
+        "ERR_INSERT_ITEM_HEAD: a list item must start with a line of text, and this content \
+         would make one that starts with {head}. {advice}"
+    )
+}
+
+/// The list-item rule for content that becomes a whole page or a section's
+/// body (DSK-337): every list item in it, nested ones included, must start with
+/// a line of text, as the editor's schema (`paragraph block*`) requires and
+/// [`insert_block_in_fragment_with_ids`] already refuses (DSK-335). The content
+/// is checked as a write stores it, after the write gate
+/// ([`super::prose_validate::sanitize_blocks`]), which gives an empty item an
+/// empty line. `Err` (`ERR_INSERT_ITEM_HEAD`) names the block that would head
+/// the first such item.
+///
+/// Writes only: no read or hydration path calls it, so a page stored before the
+/// rule still loads as it is.
+pub fn check_list_item_heads(html: &str) -> Result<(), String> {
+    let (blocks, _) = super::prose_validate::sanitize_blocks(prose_parse::html_to_blocks(html));
+    match blocks.iter().find_map(first_headless_item) {
+        Some(item) => Err(item_head_refusal(
+            &item_head(item),
+            "Begin each list item with a line of text (a block after that line stays in its \
+             item), or move the block out of the list.",
+        )),
+        None => Ok(()),
+    }
+}
+
+/// What would head a list item after a replace of the lines `start..=end`
+/// under `parent_path` with `new_blocks`, when it isn't a line of text: the
+/// first such item in the replacement, or the item the lines belong to when the
+/// span starts at its first line (DSK-337). `None` when every item still starts
+/// with a line.
+fn headless_after_replace<T: ReadTxn>(
+    frag: &XmlFragmentRef,
+    txn: &T,
+    parent_path: &[u32],
+    (start, end): (u32, u32),
+    new_blocks: &[PmNode],
+) -> Option<String> {
+    if let Some(item) = new_blocks.iter().find_map(first_headless_item) {
+        return Some(item_head(item));
+    }
+    if start != 0 {
+        return None;
+    }
+    let item = descend(frag, txn, parent_path)
+        .filter(|e| matches!(e.tag().as_ref(), "listItem" | "taskItem"))?;
+    // The item's first block after the write: the replacement's, or with an
+    // empty replacement the block after the span. An item left empty gets an
+    // empty line ([`reseed_if_empty`]).
+    match new_blocks.first() {
+        Some(first) => (first.node_type != "paragraph").then(|| block_name(&first.node_type)),
+        None => match item.get(txn, end + 1)? {
+            XmlOut::Element(next) => {
+                (next.tag().as_ref() != "paragraph").then(|| block_name(next.tag()))
+            }
+            _ => Some("bare text".to_string()),
+        },
     }
 }
 
@@ -1378,6 +1466,338 @@ mod tests {
     fn a_list_beside_a_top_level_paragraph_stays_a_list() {
         let out = ins("<p>a</p>", "a", InsertSide::After, "<ul><li><p>b</p></li></ul>").unwrap();
         assert_eq!(out, "<p>a</p><ul><li><p>b</p></li></ul>");
+    }
+
+    // ---- DSK-337: the list-item rule for a whole page or a section's body ----
+
+    /// A list whose item starts with each block that can't start a list item,
+    /// with the block as a refusal names it.
+    const HEADLESS_LISTS: &[(&str, &str)] = &[
+        ("<ul><li><img src=\"x.png\"></li></ul>", "an image"),
+        (
+            "<ul><li><pre><code>c</code></pre></li></ul>",
+            "a code block",
+        ),
+        ("<ul><li><h2>h</h2></li></ul>", "a heading"),
+        (
+            "<ul><li><table><tbody><tr><td><p>c</p></td></tr></tbody></table></li></ul>",
+            "a table",
+        ),
+        (
+            "<ul><li><blockquote><p>q</p></blockquote></li></ul>",
+            "a quote",
+        ),
+        (
+            "<ul><li><ul><li><p>deep</p></li></ul></li></ul>",
+            "a nested list",
+        ),
+    ];
+
+    #[test]
+    fn a_page_whose_list_item_starts_with_a_block_is_refused() {
+        for (page, head) in HEADLESS_LISTS {
+            let err = check_list_item_heads(page).unwrap_err();
+            assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{page}: {err}");
+            assert!(
+                err.contains(&format!("starts with {head}.")),
+                "the refusal names the block: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_page_check_refuses_what_insert_block_refuses_at_the_top_level() {
+        // The same content, the same code, the same block named: only the advice
+        // after the first sentence differs between the tools.
+        for (content, head) in HEADLESS_LISTS {
+            let named = format!(
+                "ERR_INSERT_ITEM_HEAD: a list item must start with a line of text, and this content \
+                 would make one that starts with {head}."
+            );
+            let inserted = ins("<p>a</p>", "a", InsertSide::After, content).unwrap_err();
+            assert!(inserted.starts_with(&named), "{inserted}");
+            let written = check_list_item_heads(content).unwrap_err();
+            assert!(written.starts_with(&named), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_nested_numbered_or_later_item_that_starts_with_a_block_is_refused_in_a_page() {
+        for (page, head) in [
+            (
+                "<ul><li><p>parent</p><ul><li><h3>x</h3></li></ul></li></ul>",
+                "a heading",
+            ),
+            (
+                "<ol><li><p>one</p></li><li><pre><code>c</code></pre></li></ol>",
+                "a code block",
+            ),
+            (
+                "<p>intro</p><ul><li><p>ok</p></li></ul><ul><li><img src=\"x.png\"></li></ul>",
+                "an image",
+            ),
+        ] {
+            let err = check_list_item_heads(page).unwrap_err();
+            assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{page}: {err}");
+            assert!(
+                err.contains(&format!("starts with {head}.")),
+                "{page}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_task_item_that_starts_with_a_block_is_refused_in_a_page() {
+        let page = "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"false\"><h3>t</h3></li></ul>";
+        let err = check_list_item_heads(page).unwrap_err();
+        assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{err}");
+        assert!(err.contains("starts with a heading."), "{err}");
+    }
+
+    #[test]
+    fn a_headless_item_inside_a_quote_or_a_cell_is_refused_in_a_page() {
+        for (page, head) in [
+            ("<blockquote><ul><li><h2>x</h2></li></ul></blockquote>", "a heading"),
+            ("<table><tbody><tr><td><ul><li><pre><code>c</code></pre></li></ul></td></tr></tbody></table>", "a code block"),
+        ] {
+            let err = check_list_item_heads(page).unwrap_err();
+            assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{page}: {err}");
+            assert!(err.contains(&format!("starts with {head}.")), "{page}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_well_formed_page_passes_the_check() {
+        for page in [
+            "",
+            "<p>a</p><h2>t</h2><pre><code>c</code></pre><img src=\"x.png\">",
+            "<ul><li><p>a</p><img src=\"x.png\"><pre><code>c</code></pre><h3>h</h3><blockquote><p>q</p></blockquote>\
+             <table><tbody><tr><td><p>c</p></td></tr></tbody></table></li><li><p>b</p><ul><li><p>b1</p></li></ul></li></ul>",
+            "<ol><li><p>one</p><ol><li><p>one.one</p></li></ol></li></ol>",
+            "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"true\"><p>done</p></li></ul>",
+        ] {
+            assert_eq!(check_list_item_heads(page), Ok(()), "{page}");
+        }
+    }
+
+    #[test]
+    fn an_item_the_write_gate_heads_with_a_line_passes_the_check() {
+        // Checked as the write stores it, after the write gate: a blank item gets
+        // an empty line, bare text in a tight list becomes a line, and an image
+        // with no src is dropped.
+        for page in [
+            "<ul><li></li></ul>",
+            "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"false\"></li></ul>",
+            "<ul><li>tight</li></ul>",
+            "<ul><li><img alt=\"no src\"></li></ul>",
+        ] {
+            assert_eq!(check_list_item_heads(page), Ok(()), "{page}");
+        }
+    }
+
+    // ---- DSK-337: an anchored replace keeps a list item headed by a line ----
+
+    #[test]
+    fn replacing_an_items_only_line_with_a_block_is_refused() {
+        for (new, head) in [
+            ("<h2>T</h2>", "a heading"),
+            ("<pre><code>c</code></pre>", "a code block"),
+            ("<img src=\"x.png\">", "an image"),
+            (
+                "<table><tbody><tr><td><p>c</p></td></tr></tbody></table>",
+                "a table",
+            ),
+            ("<blockquote><p>q</p></blockquote>", "a quote"),
+            ("<ul><li><p>x</p></li></ul>", "a nested list"),
+        ] {
+            let err = apply("<ul><li><p>a</p></li></ul>", "a", None, new).unwrap_err();
+            assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{new}: {err}");
+            assert!(
+                err.contains(&format!("starts with {head}.")),
+                "{new}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn replacing_a_task_items_line_with_a_heading_is_refused() {
+        let page = "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"false\"><p>open</p></li></ul>";
+        let err = apply(page, "open", None, "<h3>Later</h3>").unwrap_err();
+        assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{err}");
+    }
+
+    #[test]
+    fn a_line_then_a_block_replacing_an_items_first_line_stay_in_the_item() {
+        let out = apply(
+            "<ul><li><p>a</p></li></ul>",
+            "a",
+            None,
+            "<p>line</p><h2>Title</h2>",
+        )
+        .unwrap();
+        assert_eq!(out, "<ul><li><p>line</p><h2>Title</h2></li></ul>");
+    }
+
+    #[test]
+    fn a_line_replacing_an_items_first_line_keeps_the_blocks_after_it() {
+        let out = apply(
+            "<ul><li><p>a</p><img src=\"x.png\"></li></ul>",
+            "a",
+            None,
+            "<p>b</p>",
+        )
+        .unwrap();
+        assert_eq!(out, "<ul><li><p>b</p><img src=\"x.png\"></li></ul>");
+    }
+
+    #[test]
+    fn a_block_replacing_a_later_line_of_an_item_is_kept() {
+        let out = apply(
+            "<ul><li><p>a</p><p>b</p></li></ul>",
+            "b",
+            None,
+            "<h2>Title</h2>",
+        )
+        .unwrap();
+        assert_eq!(out, "<ul><li><p>a</p><h2>Title</h2></li></ul>");
+    }
+
+    #[test]
+    fn a_block_replacing_a_first_line_outside_a_list_item_is_kept() {
+        // Only a list item needs a line first: the page and a quote don't.
+        let top = apply("<p>a</p><p>b</p>", "a", None, "<h2>T</h2>").unwrap();
+        assert_eq!(top, "<h2>T</h2><p>b</p>");
+        let quoted = apply(
+            "<blockquote><p>q</p><p>r</p></blockquote>",
+            "q",
+            None,
+            "<pre><code>c</code></pre>",
+        )
+        .unwrap();
+        assert_eq!(
+            quoted,
+            "<blockquote><pre><code>c</code></pre><p>r</p></blockquote>"
+        );
+        let in_item = apply(
+            "<ul><li><p>a</p><blockquote><p>q</p></blockquote></li></ul>",
+            "q",
+            None,
+            "<h2>T</h2>",
+        )
+        .unwrap();
+        assert_eq!(
+            in_item,
+            "<ul><li><p>a</p><blockquote><h2>T</h2></blockquote></li></ul>"
+        );
+    }
+
+    #[test]
+    fn a_replacement_holding_a_headless_item_is_refused_anywhere() {
+        for (page, anchor, new, head) in [
+            (
+                "<p>a</p>",
+                "a",
+                "<ul><li><pre><code>c</code></pre></li></ul>",
+                "a code block",
+            ),
+            (
+                "<ul><li><p>a</p><p>b</p></li></ul>",
+                "b",
+                "<ul><li><h2>x</h2></li></ul>",
+                "a heading",
+            ),
+            (
+                "<blockquote><p>q</p></blockquote>",
+                "q",
+                "<p>ok</p><ul><li><p>p</p><ul><li><img src=\"x.png\"></li></ul></li></ul>",
+                "an image",
+            ),
+        ] {
+            let err = apply(page, anchor, None, new).unwrap_err();
+            assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{new}: {err}");
+            assert!(
+                err.contains(&format!("starts with {head}.")),
+                "{new}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn emptying_an_items_first_line_before_a_block_is_refused() {
+        for (page, head) in [
+            (
+                "<ul><li><p>parent</p><ul><li><p>child</p></li></ul></li></ul>",
+                "a nested list",
+            ),
+            (
+                "<ul><li><p>parent</p><pre><code>c</code></pre></li></ul>",
+                "a code block",
+            ),
+        ] {
+            let err = apply(page, "parent", None, "").unwrap_err();
+            assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{page}: {err}");
+            assert!(
+                err.contains(&format!("starts with {head}.")),
+                "{page}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn emptying_an_items_first_line_before_another_line_keeps_that_line() {
+        let out = apply("<ul><li><p>one</p><p>two</p></li></ul>", "one", None, "").unwrap();
+        assert_eq!(out, "<ul><li><p>two</p></li></ul>");
+    }
+
+    #[test]
+    fn emptying_an_items_only_line_leaves_an_empty_line() {
+        let out = apply("<ul><li><p>a</p></li><li><p>b</p></li></ul>", "a", None, "").unwrap();
+        assert_eq!(out, "<ul><li><p></p></li><li><p>b</p></li></ul>");
+    }
+
+    #[test]
+    fn a_span_from_an_items_first_line_must_leave_a_line_first() {
+        let page = "<ul><li><p>a</p><p>b</p><p>c</p></li></ul>";
+        let err = apply(page, "a", Some("b"), "<pre><code>x</code></pre>").unwrap_err();
+        assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{err}");
+        let out = apply(page, "a", Some("b"), "<p>x</p><pre><code>y</code></pre>").unwrap();
+        assert_eq!(
+            out,
+            "<ul><li><p>x</p><pre><code>y</code></pre><p>c</p></li></ul>"
+        );
+        let emptied = apply(page, "a", Some("b"), "").unwrap();
+        assert_eq!(emptied, "<ul><li><p>c</p></li></ul>");
+        let nested = "<ul><li><p>a</p><p>b</p><ul><li><p>sub</p></li></ul></li></ul>";
+        let err = apply(nested, "a", Some("b"), "").unwrap_err();
+        assert!(err.contains("starts with a nested list."), "{err}");
+    }
+
+    #[test]
+    fn a_refused_anchored_replace_leaves_the_live_fragment_untouched() {
+        let page = "<ul><li><p>parent</p><ul><li><p>child</p></li></ul></li></ul>";
+        let doc = Doc::new();
+        let frag = doc.get_or_insert_xml_fragment("prose:live");
+        {
+            let mut txn = doc.transact_mut();
+            for node in &prose_parse::html_to_blocks(page) {
+                build_prose_node(&frag, &mut txn, node);
+            }
+        }
+        for new in ["<h2>T</h2>", "", "<ul><li><h2>x</h2></li></ul>"] {
+            let mut txn = doc.transact_mut();
+            let err = replace_block_in_fragment_with_ids(
+                &frag,
+                &mut txn,
+                TargetSpec::text("parent"),
+                None,
+                new,
+                None,
+            )
+            .unwrap_err();
+            assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{new:?}: {err}");
+        }
+        let txn = doc.transact();
+        assert_eq!(prose_html::fragment_to_html(&frag, &txn), page);
     }
 
     #[test]

@@ -38,6 +38,12 @@ pub const CONTENT_CONTRACT: &str = r#"# DocuShark content contract (read before 
   fixes.
 - Atoms carry NO children: image, horizontalRule, hardBreak, an inline citation,
   a field reference, an inline/block math node. Never nest content inside them.
+- A list item must start with a line of text (a paragraph). An image, code block,
+  heading, table, quote or nested list may follow that line inside the item, but
+  never lead it: content holding an item that begins with one is refused
+  (ERR_INSERT_ITEM_HEAD) by set_prose, add_prose_page, insert_section and
+  insert_block, and so is an anchored set_prose that would leave an item starting
+  with one. Put a line of text first, or move the block out of the list.
 - LaTeX math: write `$$ … $$` on its own line for a block (display) equation, or
   `$ … $` for inline math — e.g. `$$\frac{a}{b}$$` or "cost is $O(n \log n)$".
   Backslash commands and subscripts survive verbatim (`\frac`, `\,`, `\%`,
