@@ -106,11 +106,15 @@ pub const CONTENT_CONTRACT: &str = r#"# DocuShark content contract (read before 
   paragraph anywhere on the page, leaving its list/table/quote and siblings intact.
 - To ADD a block without rewriting the page, use insert_block with anchor = a line
   you can see + the new content: it's placed as a structural sibling (a new bullet
-  beside a bullet, a top-level block beside one), side "before"/"after". Rule of
-  thumb: set_prose+anchor CHANGES a line, insert_block ADDS one.
-- To REMOVE a block, use delete_block with anchor = the line: it removes the whole
-  unit (a bullet + its sub-items, a paragraph, a heading), not just the text —
-  deleting the last bullet removes the empty list; the page never goes fully empty.
+  beside a bullet, a top-level block beside one), side "before"/"after". A list in
+  the content joins the anchored list at the anchored bullet's level, and any line
+  of a list item anchors the whole item. Rule of thumb: set_prose+anchor CHANGES a
+  line, insert_block ADDS one.
+- To REMOVE a block, use delete_block with anchor = the line: it removes the block
+  (a paragraph, a heading, a bullet), not just the text — deleting the last bullet
+  removes the empty list; the page never goes fully empty. Inside a list item that
+  holds more than one line or nested items, only the anchored line goes; pass
+  wholeItem: true to remove the item with everything in it.
 - To REORDER a block, use move_block with anchor = the block + targetAnchor = a
   block to move it next to (side "before"/"after"): reposition bullets (within or
   across lists) or top-level blocks — the whole unit moves, sub-items included.

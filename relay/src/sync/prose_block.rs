@@ -257,6 +257,9 @@ pub fn insert_block_in_fragment_with_ids(
         Some(item_type) => wrap_as_items(new_blocks, item_type),
         None => new_blocks,
     };
+    if blocks.is_empty() {
+        return Err("ERR_INSERT_EMPTY: no insertable content".into());
+    }
     // Fill (tool-layer mint only, JP-432 Pillar C): inserted content is purely
     // additive, so every id already on the page is protected from collision.
     if let Some(mint) = mint {
@@ -361,36 +364,94 @@ fn attach_id_to_first_leaf(blocks: &mut [PmNode], id: &str) {
 
 /// Wrap each block as a list item of `item_type` (`listItem` / `taskItem`) unless
 /// it already is one. A new `taskItem` defaults to unchecked.
+///
+/// A list among the blocks gives up its items instead, and they join the
+/// anchor's list at the anchor's level (DSK-335): wrapping the list whole would
+/// nest it, one level too deep, under a new item with no text of its own.
 fn wrap_as_items(blocks: Vec<PmNode>, item_type: &str) -> Vec<PmNode> {
-    blocks
-        .into_iter()
-        .map(|b| {
-            if b.node_type == item_type {
-                return b;
+    let mut items = Vec::new();
+    for block in blocks {
+        if matches!(block.node_type.as_str(), "bulletList" | "orderedList" | "taskList") {
+            for child in block.children {
+                if let PmChild::Node(item) = child {
+                    items.push(as_item(item, item_type));
+                }
             }
-            let attrs = if item_type == "taskItem" {
-                vec![("checked".to_string(), "false".to_string())]
-            } else {
-                Vec::new()
-            };
-            PmNode { node_type: item_type.to_string(), attrs, children: vec![PmChild::Node(b)] }
-        })
-        .collect()
+        } else {
+            items.push(as_item(block, item_type));
+        }
+    }
+    items
 }
 
-/// Delete the structural unit the `anchor` resolves to (JP-435 / B4) — remove a
-/// whole bullet / paragraph / heading, not just blank its text (an empty write
-/// only clears a leaf's inline content). Reuses the same leaf→unit resolution as
-/// insert. Emptied containers are fixed up ([`prune_or_reseed_empty`]): an empty
-/// list is removed, the page and block+ containers never go truly empty.
+/// `node` as a list item of `item_type`: an item of that type as it is; an item
+/// of the other kind converted, keeping its content (a new `taskItem` is
+/// unchecked, a `listItem` has no checkbox); any other block wrapped.
+fn as_item(node: PmNode, item_type: &str) -> PmNode {
+    if node.node_type == item_type {
+        return node;
+    }
+    let attrs = if item_type == "taskItem" {
+        vec![("checked".to_string(), "false".to_string())]
+    } else {
+        Vec::new()
+    };
+    let children = if matches!(node.node_type.as_str(), "listItem" | "taskItem") {
+        node.children
+    } else {
+        vec![PmChild::Node(node)]
+    };
+    PmNode { node_type: item_type.to_string(), attrs, children }
+}
+
+/// Delete the block the `anchor` resolves to (JP-435 / B4) — remove a whole
+/// bullet / paragraph / heading, not just blank its text (an empty write only
+/// clears a leaf's inline content). Emptied containers are fixed up
+/// ([`prune_or_reseed_empty`]): an empty list is removed, the page and block+
+/// containers never go truly empty.
+///
+/// Inside a list item (DSK-335):
+/// - the item's only line removes the item: the bullet goes;
+/// - a line of an item that holds more is removed on its own, so the item keeps
+///   its other lines and its nested items;
+/// - with `whole_item`, the item goes with everything in it, nested items
+///   included: the explicit address for deleting an item that holds more;
+/// - an item's first line followed by anything but a paragraph is refused
+///   (`ERR_DELETE_ITEM_HEAD`): a list item must start with a paragraph, and
+///   guessing would either lose the nested content or leave an empty bullet.
+///
+/// Refusals happen before any mutation, so an `Err` leaves the fragment untouched.
 pub fn delete_block_in_fragment(
     frag: &XmlFragmentRef,
     txn: &mut TransactionMut,
     target: TargetSpec<'_>,
+    whole_item: bool,
 ) -> Result<(), String> {
     let targets = collect_targets(frag, &*txn);
     let leaf_path = resolve_spec(&targets, target, "anchor")?.path.clone();
     let unit = resolve_structural_unit(frag, &*txn, &leaf_path);
+    if unit.wrap.is_some() && !whole_item {
+        let item_path = &leaf_path[..leaf_path.len() - 1];
+        let line = *leaf_path.last().expect("a leaf inside an item has a path");
+        let lines = descend(frag, &*txn, item_path).map_or(1, |item| item.len(&*txn));
+        if lines > 1 {
+            if line == 0 {
+                let mut next = item_path.to_vec();
+                next.push(1);
+                let next_is_paragraph =
+                    descend(frag, &*txn, &next).is_some_and(|e| e.tag().as_ref() == "paragraph");
+                if !next_is_paragraph {
+                    return Err("ERR_DELETE_ITEM_HEAD: that line heads a list item that holds more \
+                        (nested items or other blocks), and a list item must start with a line of \
+                        text. Pass wholeItem: true to delete the item with everything in it, or \
+                        delete or move its other blocks first."
+                        .into());
+                }
+            }
+            splice(frag, txn, item_path, line, 1, &[]);
+            return Ok(());
+        }
+    }
     splice(frag, txn, &unit.parent_path, unit.index, 1, &[]);
     prune_or_reseed_empty(frag, txn, &unit.parent_path);
     Ok(())
@@ -398,7 +459,11 @@ pub fn delete_block_in_fragment(
 
 /// [`delete_block_in_fragment`] on a page's HTML without a live `Doc` — the MCP
 /// cold path, the structural-delete analog of [`replace_block_in_html`].
-pub fn delete_block_in_html(current_html: &str, target: TargetSpec<'_>) -> Result<String, String> {
+pub fn delete_block_in_html(
+    current_html: &str,
+    target: TargetSpec<'_>,
+    whole_item: bool,
+) -> Result<String, String> {
     let doc = Doc::new();
     let frag = doc.get_or_insert_xml_fragment("prose:scratch");
     {
@@ -406,7 +471,7 @@ pub fn delete_block_in_html(current_html: &str, target: TargetSpec<'_>) -> Resul
         for node in &prose_parse::html_to_blocks(current_html) {
             build_prose_node(&frag, &mut txn, node);
         }
-        delete_block_in_fragment(&frag, &mut txn, target)?;
+        delete_block_in_fragment(&frag, &mut txn, target, whole_item)?;
     }
     let txn = doc.transact();
     Ok(prose_html::fragment_to_html(&frag, &txn))
@@ -1053,6 +1118,84 @@ mod tests {
         );
     }
 
+    // ---- DSK-335: a list inserted beside a list item ----
+
+    #[test]
+    fn insert_a_list_beside_a_bullet_adds_sibling_bullets() {
+        let out = ins(
+            "<ul><li><p>a</p></li><li><p>d</p></li></ul>",
+            "a",
+            InsertSide::After,
+            "<ul><li><p>b</p></li><li><p>c</p></li></ul>",
+        )
+        .unwrap();
+        assert_eq!(out, "<ul><li><p>a</p></li><li><p>b</p></li><li><p>c</p></li><li><p>d</p></li></ul>");
+    }
+
+    #[test]
+    fn insert_a_list_beside_a_nested_bullet_stays_at_its_level() {
+        let out = ins(
+            "<ul><li><p>parent</p><ul><li><p>child</p></li></ul></li></ul>",
+            "child",
+            InsertSide::After,
+            "<ul><li><p>sibling</p></li></ul>",
+        )
+        .unwrap();
+        assert_eq!(out, "<ul><li><p>parent</p><ul><li><p>child</p></li><li><p>sibling</p></li></ul></li></ul>");
+    }
+
+    #[test]
+    fn an_inserted_list_keeps_its_own_nesting() {
+        let out = ins(
+            "<ul><li><p>a</p></li></ul>",
+            "a",
+            InsertSide::After,
+            "<ul><li><p>b</p><ul><li><p>b1</p></li></ul></li></ul>",
+        )
+        .unwrap();
+        assert_eq!(out, "<ul><li><p>a</p></li><li><p>b</p><ul><li><p>b1</p></li></ul></li></ul>");
+    }
+
+    #[test]
+    fn a_paragraph_and_a_list_beside_a_bullet_become_bullets() {
+        let out = ins("<ul><li><p>a</p></li></ul>", "a", InsertSide::After, "<p>intro</p><ul><li><p>x</p></li></ul>")
+            .unwrap();
+        assert_eq!(out, "<ul><li><p>a</p></li><li><p>intro</p></li><li><p>x</p></li></ul>");
+    }
+
+    #[test]
+    fn an_ordered_list_beside_a_bullet_joins_as_bullets() {
+        let out = ins("<ul><li><p>a</p></li></ul>", "a", InsertSide::After, "<ol><li><p>one</p></li></ol>").unwrap();
+        assert_eq!(out, "<ul><li><p>a</p></li><li><p>one</p></li></ul>");
+    }
+
+    #[test]
+    fn a_bullet_list_beside_a_task_item_joins_as_unchecked_task_items() {
+        let page = "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"true\"><p>done</p></li></ul>";
+        let out = ins(page, "done", InsertSide::After, "<ul><li><p>todo</p></li></ul>").unwrap();
+        assert_eq!(out.matches("data-type=\"taskItem\"").count(), 2, "{out}");
+        assert!(!out.contains("<ul><li>"), "no plain bullet nested inside: {out}");
+        assert!(out.contains("data-checked=\"false\""), "the new task item is unchecked: {out}");
+    }
+
+    #[test]
+    fn a_task_list_beside_a_bullet_joins_as_plain_bullets() {
+        let out = ins(
+            "<ul><li><p>a</p></li></ul>",
+            "a",
+            InsertSide::After,
+            "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"true\"><p>t</p></li></ul>",
+        )
+        .unwrap();
+        assert_eq!(out, "<ul><li><p>a</p></li><li><p>t</p></li></ul>");
+    }
+
+    #[test]
+    fn a_list_beside_a_top_level_paragraph_stays_a_list() {
+        let out = ins("<p>a</p>", "a", InsertSide::After, "<ul><li><p>b</p></li></ul>").unwrap();
+        assert_eq!(out, "<p>a</p><ul><li><p>b</p></li></ul>");
+    }
+
     #[test]
     fn insert_before_a_bullet() {
         let out = ins("<ul><li><p>a</p></li></ul>", "a", InsertSide::Before, "<p>zero</p>").unwrap();
@@ -1077,7 +1220,7 @@ mod tests {
         }
         {
             let mut txn = doc.transact_mut();
-            delete_block_in_fragment(&frag, &mut txn, TargetSpec::text("Make edits")).unwrap();
+            delete_block_in_fragment(&frag, &mut txn, TargetSpec::text("Make edits"), false).unwrap();
         }
         {
             let mut txn = doc.transact_mut();
@@ -1144,7 +1287,7 @@ mod tests {
         }
         {
             let mut txn = doc.transact_mut();
-            delete_block_in_fragment(&frag, &mut txn, TargetSpec::text("Make edits")).unwrap();
+            delete_block_in_fragment(&frag, &mut txn, TargetSpec::text("Make edits"), false).unwrap();
         }
         {
             let mut txn = doc.transact_mut();
@@ -1232,7 +1375,67 @@ mod tests {
     // ---- JP-435 (Pillar B): structural delete ----
 
     fn del(current: &str, anchor: &str) -> Result<String, String> {
-        delete_block_in_html(current, TargetSpec::text(anchor))
+        delete_block_in_html(current, TargetSpec::text(anchor), false)
+    }
+
+    fn del_item(current: &str, anchor: &str) -> Result<String, String> {
+        delete_block_in_html(current, TargetSpec::text(anchor), true)
+    }
+
+    // ---- DSK-335: a line inside a list item ----
+
+    #[test]
+    fn delete_one_line_of_an_item_keeps_its_other_lines_and_nested_items() {
+        let out = del(
+            "<ul><li><p>one</p><p>two</p><ul><li><p>sub</p></li></ul></li><li><p>next</p></li></ul>",
+            "two",
+        )
+        .unwrap();
+        assert_eq!(out, "<ul><li><p>one</p><ul><li><p>sub</p></li></ul></li><li><p>next</p></li></ul>");
+    }
+
+    #[test]
+    fn delete_an_items_first_line_keeps_the_line_after_it() {
+        let out = del("<ul><li><p>one</p><p>two</p></li></ul>", "one").unwrap();
+        assert_eq!(out, "<ul><li><p>two</p></li></ul>");
+    }
+
+    #[test]
+    fn delete_a_line_heading_nested_items_is_refused_and_changes_nothing() {
+        let err = del("<ul><li><p>parent</p><ul><li><p>child</p></li></ul></li></ul>", "parent").unwrap_err();
+        assert!(err.starts_with("ERR_DELETE_ITEM_HEAD"), "{err}");
+        assert!(err.contains("wholeItem"), "the refusal names the explicit address: {err}");
+    }
+
+    #[test]
+    fn whole_item_deletes_the_item_with_its_nested_items() {
+        let out = del_item(
+            "<ul><li><p>parent</p><ul><li><p>child</p></li></ul></li><li><p>other</p></li></ul>",
+            "parent",
+        )
+        .unwrap();
+        assert_eq!(out, "<ul><li><p>other</p></li></ul>");
+    }
+
+    #[test]
+    fn whole_item_from_a_later_line_deletes_the_whole_item() {
+        let out = del_item("<ul><li><p>one</p><p>two</p></li><li><p>next</p></li></ul>", "two").unwrap();
+        assert_eq!(out, "<ul><li><p>next</p></li></ul>");
+    }
+
+    #[test]
+    fn whole_item_outside_a_list_deletes_just_the_block() {
+        let out = del_item("<p>a</p><p>b</p>", "b").unwrap();
+        assert_eq!(out, "<p>a</p>");
+    }
+
+    #[test]
+    fn delete_one_line_of_a_task_item_keeps_the_item() {
+        let page = "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"false\">\
+                    <p>first</p><p>second</p></li></ul>";
+        let out = del(page, "second").unwrap();
+        assert!(out.contains("<p>first</p>") && !out.contains("second"), "{out}");
+        assert!(out.contains("data-type=\"taskItem\""), "the task item stays: {out}");
     }
 
     #[test]
@@ -1924,6 +2127,7 @@ mod tests {
         let out = delete_block_in_html(
             "<p id=\"blk-a\">a</p><p id=\"blk-b\">b</p>",
             TargetSpec::by_id("blk-a"),
+            false,
         )
         .unwrap();
         assert_eq!(out, "<p id=\"blk-b\">b</p>");
