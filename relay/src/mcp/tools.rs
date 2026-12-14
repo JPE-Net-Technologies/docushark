@@ -687,7 +687,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_insert_block",
             hints: ToolHints::WRITE,
             description:
-                "Insert a NEW block beside an existing one without rewriting the page — the additive companion to set_prose's anchored edit (use this to ADD a bullet/paragraph/heading; use set_prose+anchor to CHANGE one). Pass 'anchor' — the current text of a block you can see — and the new 'content'; it's placed as a structural sibling of that block. Anchoring a bullet makes the new content a sibling bullet (a task item under a task list); a list in the content gives up its items, which join the anchored list at the anchored item's level; any line of a list item anchors the whole item, so the content lands beside the item; anchoring a top-level paragraph/heading inserts at the top level; anchoring a line inside a blockquote/table cell inserts within it. 'side' is \"before\" or \"after\" (default \"after\"). The anchor must match exactly one line (else an ERR_ANCHOR_* error). Content is Markdown by default (set format:\"html\"). Refuses local (renderer-owned) documents.",
+                "Insert a NEW block beside an existing one without rewriting the page — the additive companion to set_prose's anchored edit (use this to ADD a bullet/paragraph/heading; use set_prose+anchor to CHANGE one). Pass 'anchor' — the current text of a block you can see — and the new 'content'; it's placed as a structural sibling of that block. Anchoring a bullet makes the new content a sibling bullet (a task item under a task list); a list in the content gives up its items, which join the anchored list at the anchored item's level; a line of a list item's own (not one inside a quote or table within it) anchors the whole item, so the content lands beside the item. A list item must start with a line of text, so beside a bullet a heading, table, code block, quote or rule is refused (ERR_INSERT_ITEM_HEAD): anchor a block outside the list instead, or add a heading and its body with insert_section. Anchoring a top-level paragraph/heading inserts at the top level; anchoring a line inside a blockquote/table cell inserts within it. 'side' is \"before\" or \"after\" (default \"after\"). The anchor must match exactly one line (else an ERR_ANCHOR_* error). Content is Markdown by default (set format:\"html\"). Refuses local (renderer-owned) documents.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -696,7 +696,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                     "anchor": {"type": "string", "description": "The current text of the block to insert beside — a bullet, heading, or paragraph you can see. Must match exactly one line; whitespace is normalized and styling/marks are ignored. Give this and/or 'id'."},
                     "id": {"type": "string", "description": "The anchor block's durable id (from get_prose / get_outline) — drift-proof alternative to 'anchor'; with both, they must agree (ERR_ID_ANCHOR_MISMATCH)."},
                     "side": {"type": "string", "enum": ["before", "after"], "description": "Insert before or after the anchored block. Default: \"after\"."},
-                    "content": {"type": "string", "maxLength": MAX_PROSE_CONTENT_BYTES, "description": "The new block(s) to insert. Markdown unless format is \"html\". Inserted beside a bullet, each block becomes a new bullet automatically. Capped at ~1 MiB."},
+                    "content": {"type": "string", "maxLength": MAX_PROSE_CONTENT_BYTES, "description": "The new block(s) to insert. Markdown unless format is \"html\". Inserted beside a bullet, each block becomes a new bullet automatically, so each must be a line of text or a list. Capped at ~1 MiB."},
                     "format": {"type": "string", "enum": ["markdown", "html"], "description": "Interpretation of content. Default: \"markdown\"."}
                 },
                 "required": ["docId", "pageId", "content"],
@@ -707,7 +707,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_delete_block",
             hints: ToolHints::DESTRUCTIVE_IDEMPOTENT,
             description:
-                "Delete a whole block by anchoring it — remove a paragraph, a heading, a bullet, or a table cell's line, without rewriting the page. Pass 'anchor' — the current text of the block. Removes the block, not just its text: deleting the last bullet removes the now-empty list, and the page never goes truly empty (a last-block delete leaves one empty paragraph). Inside a list item: anchoring the item's only line removes the bullet; anchoring one line of an item that holds more (other lines, nested items) removes just that line; pass wholeItem: true to remove the whole item with everything in it, nested items included. The first line of an item that also holds nested items is refused (ERR_DELETE_ITEM_HEAD) unless wholeItem is true, since an item must start with a line of text. The anchor must match exactly one line (else an ERR_ANCHOR_* error). Refuses local (renderer-owned) documents.",
+                "Delete a whole block by anchoring it — remove a paragraph, a heading, a bullet, or a table cell's line, without rewriting the page. Pass 'anchor' — the current text of the block. Removes the block, not just its text: deleting the last bullet removes the now-empty list, and the page never goes truly empty (a last-block delete leaves one empty paragraph). Inside a list item: anchoring the item's only line removes the bullet; anchoring one line of an item that holds more (other lines, nested items) removes just that line; pass wholeItem: true to remove the whole item with everything in it, nested items included. Deleting an item's first line is refused (ERR_DELETE_ITEM_HEAD) when the block after it isn't a line of text (a nested list, heading, code block, table, quote or callout would then head the item), since an item must start with a line of text; pass wholeItem: true, or delete or move those blocks first. The anchor must match exactly one line (else an ERR_ANCHOR_* error). Refuses local (renderer-owned) documents.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -715,7 +715,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                     "pageId": {"type": "string"},
                     "anchor": {"type": "string", "description": "The current text of the block to delete — a bullet, heading, or paragraph you can see. Must match exactly one line; whitespace is normalized and styling/marks are ignored. Give this and/or 'id'."},
                     "id": {"type": "string", "description": "The block's durable id (from get_prose / get_outline) — drift-proof alternative to 'anchor'; with both, they must agree (ERR_ID_ANCHOR_MISMATCH)."},
-                    "wholeItem": {"type": "boolean", "description": "Optional. true: delete the whole list item the block is in, with all its lines and nested items. Default false: inside an item that holds more, only the anchored line goes. No effect outside a list."}
+                    "wholeItem": {"type": "boolean", "description": "Optional. true: delete the nearest list item holding the block (also from a line inside a quote or table within the item), with all its lines and nested items. Default false: inside an item that holds more, only the anchored line goes. No effect outside a list."}
                 },
                 "required": ["docId", "pageId"],
                 "additionalProperties": false
@@ -3710,15 +3710,18 @@ struct DeleteBlockArgs {
     anchor: Option<String>,
     /// JP-432 Pillar C: the block's durable id; with `anchor`, both must agree.
     id: Option<String>,
-    /// DSK-335: delete the whole list item the block is in, nested items
-    /// included. No effect outside a list.
+    /// DSK-335: delete the nearest list item holding the block, nested items
+    /// included, even from a line inside a quote or table within it. No effect
+    /// outside a list.
     #[serde(rename = "wholeItem", default)]
     whole_item: bool,
 }
 
 /// JP-435 (Pillar B): structural delete. Resolves `anchor` to a leaf, walks up to
-/// its structural unit, and removes the whole unit — a bullet + its subtree, a
-/// paragraph, a heading — pruning an emptied list and keeping the page non-empty.
+/// its structural unit, and removes it — a paragraph, a heading, a bullet's only
+/// line with the bullet — pruning an emptied list and keeping the page non-empty.
+/// Inside an item that holds more, only the anchored line goes, unless
+/// `wholeItem` asks for the item (DSK-335; `delete_block_in_fragment`).
 fn delete_block(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: DeleteBlockArgs =
         serde_json::from_value(args.clone()).map_err(invalid_args)?;
@@ -9600,6 +9603,16 @@ mod tests {
         // The only line of an item still removes the bullet.
         dispatch(&f.ctx(true), "docushark_delete_block", &json!({"docId": "doc1", "pageId": page, "anchor": "gamma"}))
             .unwrap();
+        assert_eq!(read(&f), "<ul><li><p>beta</p></li><li><p>omega</p></li></ul>");
+
+        // A heading can't start a list item: refused, and nothing changes.
+        let refused = dispatch(
+            &f.ctx(true),
+            "docushark_insert_block",
+            &json!({"docId": "doc1", "pageId": page, "anchor": "omega", "content": "## Next"}),
+        )
+        .unwrap_err();
+        assert!(refused.starts_with("ERR_INSERT_ITEM_HEAD"), "{refused}");
         assert_eq!(read(&f), "<ul><li><p>beta</p></li><li><p>omega</p></li></ul>");
     }
 

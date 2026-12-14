@@ -223,8 +223,11 @@ pub enum InsertSide {
 /// **structural unit** ([`resolve_structural_unit`]) and inserts beside it. When
 /// the unit is a list item, inserted blocks are wrapped as new items of the same
 /// kind, so "insert after this bullet" makes a new bullet — not a bare paragraph
-/// dropped into the list. Resolution happens before any mutation, so an `Err`
-/// leaves the fragment untouched.
+/// dropped into the list. A new item must start with a line of text, as the
+/// editor's schema requires, so a heading, table, code block, quote or rule
+/// beside a list item is refused (`ERR_INSERT_ITEM_HEAD`): the editor would drop
+/// such an item. Resolution happens before any mutation, so an `Err` leaves the
+/// fragment untouched.
 ///
 /// Returns the durable id each inserted block carries ([`written_block_ids`];
 /// for content wrapped into a list item, the content's), for the MCP tool
@@ -254,7 +257,19 @@ pub fn insert_block_in_fragment_with_ids(
     // Wrap into list items of the unit's kind (never re-sanitize the wrapper — a
     // bare listItem/taskItem is invalid at top level, so the gate would unwrap it).
     let mut blocks = match &unit.wrap {
-        Some(item_type) => wrap_as_items(new_blocks, item_type),
+        Some(item_type) => {
+            let items = wrap_as_items(new_blocks, item_type);
+            if let Some(item) = items.iter().find(|item| !starts_with_line(item)) {
+                return Err(format!(
+                    "ERR_INSERT_ITEM_HEAD: beside a list item, each new block becomes a list item, \
+                     and a list item must start with a line of text; this content would start one \
+                     with {}. Anchor a block outside the list to place it there, or add a heading \
+                     and its body with insert_section.",
+                    item_head(item)
+                ));
+            }
+            items
+        }
         None => new_blocks,
     };
     if blocks.is_empty() {
@@ -404,6 +419,31 @@ fn as_item(node: PmNode, item_type: &str) -> PmNode {
     PmNode { node_type: item_type.to_string(), attrs, children }
 }
 
+/// True when a list item starts with a paragraph, as the editor's schema
+/// (`paragraph block*`) requires.
+fn starts_with_line(item: &PmNode) -> bool {
+    matches!(item.children.first(), Some(PmChild::Node(first)) if first.node_type == "paragraph")
+}
+
+/// What would head a list item that doesn't start with a line, for a refusal.
+fn item_head(item: &PmNode) -> String {
+    match item.children.first() {
+        Some(PmChild::Node(first)) => format!("a {}", first.node_type),
+        Some(PmChild::Text { .. }) => "bare text".to_string(),
+        None => "nothing".to_string(),
+    }
+}
+
+/// The nearest list item holding the leaf at `leaf_path`, even through a quote,
+/// callout or table within the item: its list's path and its index there.
+/// `None` outside any list.
+fn enclosing_item<T: ReadTxn>(frag: &XmlFragmentRef, txn: &T, leaf_path: &[u32]) -> Option<(Vec<u32>, u32)> {
+    (1..leaf_path.len()).rev().find_map(|end| {
+        let tag = descend(frag, txn, &leaf_path[..end]).map(|e| e.tag().to_string())?;
+        matches!(tag.as_str(), "listItem" | "taskItem").then(|| (leaf_path[..end - 1].to_vec(), leaf_path[end - 1]))
+    })
+}
+
 /// Delete the block the `anchor` resolves to (JP-435 / B4) — remove a whole
 /// bullet / paragraph / heading, not just blank its text (an empty write only
 /// clears a leaf's inline content). Emptied containers are fixed up
@@ -414,11 +454,14 @@ fn as_item(node: PmNode, item_type: &str) -> PmNode {
 /// - the item's only line removes the item: the bullet goes;
 /// - a line of an item that holds more is removed on its own, so the item keeps
 ///   its other lines and its nested items;
-/// - with `whole_item`, the item goes with everything in it, nested items
-///   included: the explicit address for deleting an item that holds more;
+/// - with `whole_item`, the nearest item holding the block goes with everything
+///   in it, nested items included, even from a line inside a quote, callout or
+///   table within the item: the explicit address for deleting an item that
+///   holds more;
 /// - an item's first line followed by anything but a paragraph is refused
 ///   (`ERR_DELETE_ITEM_HEAD`): a list item must start with a paragraph, and
-///   guessing would either lose the nested content or leave an empty bullet.
+///   guessing would either lose the nested content or invent an empty line to
+///   head the item.
 ///
 /// Refusals happen before any mutation, so an `Err` leaves the fragment untouched.
 pub fn delete_block_in_fragment(
@@ -429,8 +472,15 @@ pub fn delete_block_in_fragment(
 ) -> Result<(), String> {
     let targets = collect_targets(frag, &*txn);
     let leaf_path = resolve_spec(&targets, target, "anchor")?.path.clone();
+    if whole_item {
+        if let Some((list_path, index)) = enclosing_item(frag, &*txn, &leaf_path) {
+            splice(frag, txn, &list_path, index, 1, &[]);
+            prune_or_reseed_empty(frag, txn, &list_path);
+            return Ok(());
+        }
+    }
     let unit = resolve_structural_unit(frag, &*txn, &leaf_path);
-    if unit.wrap.is_some() && !whole_item {
+    if unit.wrap.is_some() {
         let item_path = &leaf_path[..leaf_path.len() - 1];
         let line = *leaf_path.last().expect("a leaf inside an item has a path");
         let lines = descend(frag, &*txn, item_path).map_or(1, |item| item.len(&*txn));
@@ -1118,6 +1168,62 @@ mod tests {
         );
     }
 
+    // ---- DSK-335 review: a block that can't start a list item ----
+
+    #[test]
+    fn insert_a_heading_beside_a_bullet_is_refused() {
+        let err = ins("<ul><li><p>a</p></li></ul>", "a", InsertSide::After, "<h2>Title</h2>").unwrap_err();
+        assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{err}");
+        assert!(err.contains("a heading"), "the refusal names what can't head an item: {err}");
+        assert!(err.contains("insert_section"), "the refusal names a way forward: {err}");
+    }
+
+    #[test]
+    fn insert_beside_a_bullet_refuses_each_block_that_cant_start_an_item() {
+        for new in [
+            "<pre><code>x</code></pre>",
+            "<blockquote><p>q</p></blockquote>",
+            "<table><tbody><tr><td><p>c</p></td></tr></tbody></table>",
+            "<ul><li><ul><li><p>deep</p></li></ul></li></ul>",
+        ] {
+            let err = ins("<ul><li><p>a</p></li></ul>", "a", InsertSide::After, new).unwrap_err();
+            assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{new}: {err}");
+        }
+    }
+
+    #[test]
+    fn insert_beside_a_task_item_refuses_a_heading_too() {
+        let page = "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"false\"><p>open</p></li></ul>";
+        let err = ins(page, "open", InsertSide::After, "<h3>Later</h3>").unwrap_err();
+        assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{err}");
+    }
+
+    #[test]
+    fn a_line_with_a_heading_after_it_is_refused_whole() {
+        let err = ins("<ul><li><p>a</p></li></ul>", "a", InsertSide::After, "<p>line</p><h2>Title</h2>").unwrap_err();
+        assert!(err.starts_with("ERR_INSERT_ITEM_HEAD"), "{err}");
+    }
+
+    #[test]
+    fn a_heading_beside_a_top_level_paragraph_is_still_inserted() {
+        let out = ins("<p>a</p>", "a", InsertSide::After, "<h2>Title</h2>").unwrap();
+        assert_eq!(out, "<p>a</p><h2>Title</h2>");
+    }
+
+    #[test]
+    fn a_checked_task_item_inserted_beside_a_task_item_stays_checked() {
+        let page = "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"false\"><p>open</p></li></ul>";
+        let out = ins(
+            page,
+            "open",
+            InsertSide::After,
+            "<ul data-type=\"taskList\"><li data-type=\"taskItem\" data-checked=\"true\"><p>done</p></li></ul>",
+        )
+        .unwrap();
+        assert!(out.contains("data-checked=\"true\"><p>done</p>"), "{out}");
+        assert!(out.contains("data-checked=\"false\"><p>open</p>"), "{out}");
+    }
+
     // ---- DSK-335: a list inserted beside a list item ----
 
     #[test]
@@ -1419,6 +1525,45 @@ mod tests {
         assert!(ordered.starts_with("ERR_DELETE_ITEM_HEAD"), "{ordered}");
         let quoted = del("<ul><li><p>head</p><blockquote><p>q</p></blockquote></li></ul>", "head").unwrap_err();
         assert!(quoted.starts_with("ERR_DELETE_ITEM_HEAD"), "{quoted}");
+    }
+
+    #[test]
+    fn delete_a_line_heading_a_heading_or_code_block_is_refused() {
+        for second in ["<h2>h</h2>", "<pre><code>c</code></pre>"] {
+            let page = format!("<ul><li><p>a</p>{second}</li></ul>");
+            let err = del(&page, "a").unwrap_err();
+            assert!(err.starts_with("ERR_DELETE_ITEM_HEAD"), "{second}: {err}");
+        }
+    }
+
+    #[test]
+    fn whole_item_from_a_line_inside_a_quote_in_the_item_deletes_the_item() {
+        let out = del_item(
+            "<ul><li><p>bullet one</p><blockquote><p>quoted</p></blockquote></li><li><p>two</p></li></ul>",
+            "quoted",
+        )
+        .unwrap();
+        assert_eq!(out, "<ul><li><p>two</p></li></ul>");
+    }
+
+    #[test]
+    fn whole_item_from_a_table_cell_in_the_item_deletes_the_item() {
+        let out = del_item(
+            "<ul><li><p>one</p><table><tbody><tr><td><p>cell</p></td></tr></tbody></table></li><li><p>two</p></li></ul>",
+            "cell",
+        )
+        .unwrap();
+        assert_eq!(out, "<ul><li><p>two</p></li></ul>");
+    }
+
+    #[test]
+    fn whole_item_on_a_nested_item_deletes_only_that_item() {
+        let out = del_item(
+            "<ul><li><p>parent</p><ul><li><p>child</p></li><li><p>sibling</p></li></ul></li></ul>",
+            "child",
+        )
+        .unwrap();
+        assert_eq!(out, "<ul><li><p>parent</p><ul><li><p>sibling</p></li></ul></li></ul>");
     }
 
     #[test]
