@@ -1191,6 +1191,12 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_list_beside_a_bullet_is_refused() {
+        let err = ins("<ul><li><p>a</p></li></ul>", "a", InsertSide::After, "<ul></ul>").unwrap_err();
+        assert!(err.starts_with("ERR_INSERT_EMPTY"), "{err}");
+    }
+
+    #[test]
     fn a_list_beside_a_top_level_paragraph_stays_a_list() {
         let out = ins("<p>a</p>", "a", InsertSide::After, "<ul><li><p>b</p></li></ul>").unwrap();
         assert_eq!(out, "<p>a</p><ul><li><p>b</p></li></ul>");
@@ -1405,6 +1411,14 @@ mod tests {
         let err = del("<ul><li><p>parent</p><ul><li><p>child</p></li></ul></li></ul>", "parent").unwrap_err();
         assert!(err.starts_with("ERR_DELETE_ITEM_HEAD"), "{err}");
         assert!(err.contains("wholeItem"), "the refusal names the explicit address: {err}");
+    }
+
+    #[test]
+    fn delete_a_line_heading_any_non_paragraph_block_is_refused() {
+        let ordered = del("<ul><li><p>head</p><ol><li><p>n</p></li></ol></li></ul>", "head").unwrap_err();
+        assert!(ordered.starts_with("ERR_DELETE_ITEM_HEAD"), "{ordered}");
+        let quoted = del("<ul><li><p>head</p><blockquote><p>q</p></blockquote></li></ul>", "head").unwrap_err();
+        assert!(quoted.starts_with("ERR_DELETE_ITEM_HEAD"), "{quoted}");
     }
 
     #[test]
