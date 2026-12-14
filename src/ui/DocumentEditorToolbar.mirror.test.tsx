@@ -43,7 +43,7 @@ const MIRROR: PageMirrorMeta = {
 };
 
 function openPage(mirror?: PageMirrorMeta) {
-  const pageId = useRichTextPagesStore.getState().createPage('Docs-Dogfooding');
+  const pageId = useRichTextPagesStore.getState().createPage('Mirror page');
   if (mirror) useRichTextPagesStore.getState().setPageMirror(pageId, mirror);
   useRichTextPagesStore.getState().setActivePage(pageId);
 }
