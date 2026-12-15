@@ -717,6 +717,23 @@ mod inline_image_lift {
     }
 
     #[test]
+    fn markdown_block_math_in_a_list_item_survives_the_seed_pipeline() {
+        // The MCP markdown path keeps a formula inside its list item; the
+        // stored page must too (the editor's item is `paragraph block*`).
+        let html = crate::mcp::tools::markdown_to_html_for_tests(
+            "- Ends with a colon:\n\n  $$x^2$$\n\n  Continuation.\n- Second\n",
+        );
+        let out = seed_round_trip(&html);
+        assert_eq!(out.matches("<ul>").count(), 1, "one list: {out}");
+        let first = &out[out.find("<li>").expect("an item")..out.find("</li>").expect("closed")];
+        assert!(
+            first.contains(r#"data-math-block"#) && first.contains("Continuation."),
+            "the formula and the text after it stay in the first item: {out}"
+        );
+        assert!(out.contains("Second"), "{out}");
+    }
+
+    #[test]
     fn marked_text_around_an_inline_image_keeps_its_marks() {
         let out = seed_round_trip(
             "<p><strong>bold before</strong><img src=\"blob://a\"><em>italic after</em></p>",

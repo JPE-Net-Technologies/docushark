@@ -48,6 +48,8 @@ pub const CONTENT_CONTRACT: &str = r#"# DocuShark content contract (read before 
   list items: get_outline and the section tools treat every heading as a section.
 - LaTeX math: write `$$ … $$` on its own line for a block (display) equation, or
   `$ … $` for inline math — e.g. `$$\frac{a}{b}$$` or "cost is $O(n \log n)$".
+  Inside a list item, indent the `$$ … $$` line like the item's text and the
+  equation stays in the item.
   Backslash commands and subscripts survive verbatim (`\frac`, `\,`, `\%`,
   `x_{i}`). To keep prose dollars literal, an inline `$` only opens before a
   non-space, non-digit and closes after a non-space — so "$5 and $10" stays
