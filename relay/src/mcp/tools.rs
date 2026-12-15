@@ -11842,6 +11842,26 @@ mod tests {
     }
 
     #[test]
+    fn markdown_block_math_closes_items_as_its_blank_lines_do() {
+        // A formula is written with a blank line before and after it, even when
+        // the source has none, so it closes items the way a blank line does. A
+        // later formula must not be placed in an item that is already closed,
+        // where its indentation would read as code.
+        for md in [
+            // The first formula is past the outer item's text but short of the
+            // inner item's, so it closes the inner item.
+            "- Outer:\n  - Inner\n   $$a$$\n\n        $$b$$\n- Next\n",
+            // After the formula's blank line, text indented less than the
+            // item's text closes the list.
+            "- Item:\n  $$a$$\n Text.\n\n    $$c$$\n",
+        ] {
+            let html = markdown_to_html(md);
+            assert!(!html.contains("<pre>"), "no formula became code: {md:?} gave {html}");
+            assert_eq!(html.matches("data-math-block").count(), 2, "{md:?} gave {html}");
+        }
+    }
+
+    #[test]
     fn markdown_block_math_outside_a_list_starts_at_column_zero() {
         // Outside a list an indented formula stays a formula, as before, rather
         // than becoming code. A paragraph or a thematic break is not a list item.
