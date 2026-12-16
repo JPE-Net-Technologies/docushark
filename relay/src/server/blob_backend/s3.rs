@@ -1809,6 +1809,55 @@ mod tests {
         }
     }
 
+    /// Counts the writes under way, and notes the count at each attempt.
+    #[derive(Default)]
+    struct Counting {
+        under_way: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        at_attempts: std::sync::Mutex<Vec<usize>>,
+    }
+
+    /// A write under way, as [`Counting`] counts it.
+    struct Counted(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl WriteGate for Counting {
+        fn begin(&self, _: &WorkspaceId) -> Option<Box<dyn Send>> {
+            self.under_way.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(Box::new(Counted(self.under_way.clone())))
+        }
+
+        fn writable(&self, _: &WorkspaceId) -> bool {
+            self.at_attempts.lock().unwrap().push(self.under_way.load(std::sync::atomic::Ordering::SeqCst));
+            true
+        }
+    }
+
+    /// A write to a workspace's objects is under way, as the gate counts it,
+    /// through every attempt, and not once it has ended: what closing waits
+    /// for.
+    #[tokio::test]
+    async fn a_write_is_counted_through_every_attempt() {
+        for put in [true, false] {
+            let backend = unreachable_backend("p/");
+            let gate = std::sync::Arc::new(Counting::default());
+            backend.gate_writes(gate.clone());
+            let key = backend.doc_object_key(&WorkspaceId::from_configured("w1").unwrap(), &DocId::from_http_path("d1".to_string()).unwrap(), "json");
+            let written = match put {
+                true => backend.put_object_at(&key, b"x".to_vec(), "application/json").await,
+                false => backend.delete_object_at(&key).await,
+            };
+            assert!(written.is_err(), "put {put}: storage can't be reached");
+            let at_attempts = gate.at_attempts.lock().unwrap().clone();
+            assert_eq!(at_attempts, vec![1; R2_MAX_ATTEMPTS as usize], "put {put}: under way at every attempt");
+            assert_eq!(gate.under_way.load(std::sync::atomic::Ordering::SeqCst), 0, "put {put}: not after it ended");
+        }
+    }
+
     /// Nothing is written to the objects of a workspace the gate refuses,
     /// whoever asks: the write is refused before anything is sent. Another
     /// workspace's writes, and the closure record, go out as usual (here, to a
