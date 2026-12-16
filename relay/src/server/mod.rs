@@ -2698,16 +2698,23 @@ impl ServerState {
     /// snapshots are on (`snapshots`, the sweeper's tick), then reclaim cold,
     /// R2-confirmed docs from the volume cache (JP-231), then reclaim deferred
     /// orphans whose grace has elapsed (JP-127 follow-up; no-op when grace is
-    /// 0 or nothing is pending).
+    /// 0 or nothing is pending). Each runs on its own ([`sweep_passes`]).
     pub(crate) fn sweep(&self, snapshots: Option<std::time::Duration>, doc_cache_max_bytes: u64) {
-        if let Some(tick) = snapshots {
-            self.sweep_snapshots(tick);
-        }
-        self.evict_cold_docs_if_over_budget(doc_cache_max_bytes);
-        let reclaimed = self.blob_store.reclaim_expired_orphans();
-        if reclaimed > 0 {
-            log::info!("sweeper reclaimed {} expired orphan blob(s)", reclaimed);
-        }
+        let passes: [(&str, &dyn Fn()); 3] = [
+            ("snapshot", &|| {
+                if let Some(tick) = snapshots {
+                    self.sweep_snapshots(tick);
+                }
+            }),
+            ("volume-cache", &|| self.evict_cold_docs_if_over_budget(doc_cache_max_bytes)),
+            ("orphan-reclaim", &|| {
+                let reclaimed = self.blob_store.reclaim_expired_orphans();
+                if reclaimed > 0 {
+                    log::info!("sweeper reclaimed {} expired orphan blob(s)", reclaimed);
+                }
+            }),
+        ];
+        sweep_passes(&passes);
     }
 
     /// Make a document's binary state current before a version is taken
@@ -2989,6 +2996,18 @@ async fn run_sweeper<T>(mut ticks: impl futures_util::Stream<Item = T> + Unpin, 
     while ticks.next().await.is_some() {
         if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&sweep)) {
             log::error!("snapshot sweep panicked: {}", panic_message(&panic));
+        }
+    }
+}
+
+/// Run the sweeper's passes in turn, each on its own: a pass that panics is
+/// logged, and the passes after it run all the same. Caught for the whole
+/// sweep, a volume-cache pass that panicked at every tick also kept the
+/// orphan reclaim from ever running.
+fn sweep_passes(passes: &[(&str, &dyn Fn())]) {
+    for (name, pass) in passes {
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pass)) {
+            log::error!("the sweeper's {name} pass panicked: {}", panic_message(&panic));
         }
     }
 }
@@ -7649,6 +7668,21 @@ mod tests {
         }
         *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         assert_eq!(*tried.lock().unwrap(), [1, 3, 6, 11, 16, 21, 22, 24]);
+    }
+
+    /// The sweeper's passes run each on its own: one that panics is logged,
+    /// and the passes after it still run. Before, a volume-cache pass that
+    /// panicked at every tick also kept the orphan reclaim from ever running.
+    #[test]
+    fn a_sweep_pass_that_panics_leaves_the_next_ones_to_run() {
+        let ran = std::sync::Mutex::new(Vec::new());
+        let passes: [(&str, &dyn Fn()); 3] = [
+            ("first", &|| ran.lock().unwrap().push("first")),
+            ("failing", &|| panic!("a pass fails")),
+            ("last", &|| ran.lock().unwrap().push("last")),
+        ];
+        sweep_passes(&passes);
+        assert_eq!(*ran.lock().unwrap(), ["first", "last"]);
     }
 
     /// A sweeper fed by the ticks sent on the returned sender.
