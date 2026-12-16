@@ -4,7 +4,7 @@ import { ChevronsDownUp, ChevronsUpDown, MousePointerClick, ArrowRight, GitFork,
 import { useSessionStore } from '../store/sessionStore';
 import { useDocumentStore } from '../store/documentStore';
 import { pushEditHistory } from '../store/historyStore';
-import { useActiveDocReadOnly } from '../store/documentRegistry';
+import { isActiveDocReadOnly, useActiveDocReadOnly } from '../store/documentRegistry';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 import { useActivePanelState, useLayoutActions } from './layout/useLayout';
 import {
@@ -1607,6 +1607,10 @@ function PropertyPanelBody({ layersTab = false }: { layersTab?: boolean }) {
   // that was just edited (DSK-229).
   const updateShape = useCallback(
     (id: string, updates: Partial<Shape>) => {
+      // Gated where it writes, as well as by the frame's fieldset: a control that
+      // was already open when the document turned read-only (a picker's popover,
+      // a row's drag handle) changes nothing either.
+      if (isActiveDocReadOnly()) return;
       pushEditHistory('Edit properties');
       writeShape(id, updates);
     },
@@ -3141,10 +3145,13 @@ function PropertyPanelFrame({ className, layersTab = false, tabRowInHeader = fal
   const setSidePanelTab = useUIPreferencesStore((s) => s.setSidePanelTab);
   const showingLayers = layersTab && storedTab === 'layers';
   const showProperties = useCallback(() => setSidePanelTab('properties'), [setSidePanelTab]);
-  // JP-370: read-only entry clears the selection (so this normally renders the
-  // empty state), but if a selection lingers a frame, neutralize edit controls
-  // defensively — pointer-events:none over the `inert` attribute, which is
-  // unreliable on WebKitGTK/Tauri.
+  // A read-only document can still hold a selection (Select all selects there),
+  // so its properties show, out of reach: the body sits in a disabled fieldset,
+  // which takes its native controls from the keyboard as well as the pointer
+  // (`pointer-events` alone left Tab and F6 a way in; `inert` is unreliable on
+  // WebKitGTK/Tauri), and `pointer-events: none` there covers the rest. The tab
+  // row and the resize handle stay in reach: they change no shape. The Layers
+  // list keeps selecting, and disables its own edits.
   const isReadOnly = useActiveDocReadOnly();
 
   // Width is sourced from the layout store now — single source of truth so
@@ -3203,14 +3210,17 @@ function PropertyPanelFrame({ className, layersTab = false, tabRowInHeader = fal
   // Docked left, the handle is on the panel's right edge; docked right, on its left.
   const isLeftDock = className?.includes('property-panel-left-dock') ?? false;
 
-  // The read-only neutralizing (JP-370) covers a lingering selection's
-  // properties, as before; the Layers list keeps selecting in a view-only
-  // document, and disables its own edits.
-  const style: React.CSSProperties =
-    isReadOnly && hasSelection && !showingLayers ? { width, pointerEvents: 'none', opacity: 0.6 } : { width };
+  const body = (tabbed: boolean) =>
+    isReadOnly && hasSelection ? (
+      <fieldset className="property-panel-readonly" disabled>
+        <PropertyPanelBody layersTab={tabbed} />
+      </fieldset>
+    ) : (
+      <PropertyPanelBody layersTab={tabbed} />
+    );
 
   return (
-    <div className={`property-panel ${className ?? ''}`} style={style}>
+    <div className={`property-panel ${className ?? ''}`} style={{ width }}>
       <EdgeResizeHandle
         className="property-panel-resize-handle"
         edge={isLeftDock ? 'right' : 'left'}
@@ -3237,15 +3247,11 @@ function PropertyPanelFrame({ className, layersTab = false, tabRowInHeader = fal
             id={SIDE_PANEL_TABPANEL_ID}
             aria-labelledby={sidePanelTabElementId(showingLayers ? 'layers' : 'properties')}
           >
-            {showingLayers ? (
-              <LayerPanel embedded onShowProperties={showProperties} />
-            ) : (
-              <PropertyPanelBody layersTab />
-            )}
+            {showingLayers ? <LayerPanel embedded onShowProperties={showProperties} /> : body(true)}
           </div>
         </>
       ) : (
-        <PropertyPanelBody />
+        body(false)
       )}
     </div>
   );
