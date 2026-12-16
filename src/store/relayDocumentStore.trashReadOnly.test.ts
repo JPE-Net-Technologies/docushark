@@ -34,8 +34,11 @@ vi.mock('../api/webClient', async (importOriginal) => {
 });
 
 import { usePersistenceStore } from './persistenceStore';
-import { useRelayDocumentStore } from './relayDocumentStore';
+import { NoRoomInTrashError, useRelayDocumentStore } from './relayDocumentStore';
+import { useDocumentStore } from './documentStore';
+import { useTrashStore } from './trashStore';
 import {
+  isActiveDocMovingToTrash,
   isActiveDocReadOnly,
   useActiveDocMovingToTrash,
   useActiveDocReadOnly,
@@ -55,21 +58,45 @@ function doc(modifiedAt: number) {
   };
 }
 
-/** The open workspace document, owned by this user, with the workspace's delete given. */
-function openWorkspaceDocument(deleteDocument: () => Promise<void>): void {
-  const d = doc(100);
+/** The workspace document, owned by this user, with the workspace's delete given. */
+function workspaceDocument(deleteDocument: () => Promise<void>): void {
   const meta = { id: ID, name: 'Plan', pageCount: 1, createdAt: 1, modifiedAt: 100 };
-  useRelayDocumentStore.setState({ documentCache: { [ID]: d as never }, relayDocuments: { [ID]: meta as never } });
+  useRelayDocumentStore.setState({ documentCache: { [ID]: doc(100) as never }, relayDocuments: { [ID]: meta as never } });
   useDocumentRegistry.getState().registerRemote(meta as never, 'relay-1', 'owner' as never);
-  usePersistenceStore.getState().loadRemoteDocument(d as never);
+  useRelayDocumentStore.getState().setProvider({ deleteDocument } as never);
+}
+
+/** Open it in the editor. */
+function openIt(): void {
+  usePersistenceStore.getState().loadRemoteDocument(doc(100) as never);
   useDocumentRegistry.getState().setActiveDocument(ID);
   expect(usePersistenceStore.getState().currentDocumentId).toBe(ID);
-  useRelayDocumentStore.getState().setProvider({ deleteDocument } as never);
+}
+
+/** The open workspace document, owned by this user, with the workspace's delete given. */
+function openWorkspaceDocument(deleteDocument: () => Promise<void>): void {
+  workspaceDocument(deleteDocument);
+  openIt();
+}
+
+/** A delete the workspace answers only when the test says so. */
+function slowDelete() {
+  let started = false;
+  let answer = () => {};
+  const deleteDocument = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        started = true;
+        answer = resolve;
+      }),
+  );
+  return { deleteDocument, started: () => started, finish: () => answer() };
 }
 
 beforeEach(() => {
   localStorage.clear();
   usePersistenceStore.setState({ currentDocumentId: null, documents: {}, isDirty: false });
+  useDocumentRegistry.setState({ activeDocumentId: null });
   useMovingToTrashStore.setState({ moving: {} });
 });
 afterEach(() => {
@@ -111,6 +138,8 @@ describe('Move to Trash of the open workspace document', () => {
     expect(usePersistenceStore.getState().currentDocumentId).toBe(ID);
     expect(isActiveDocReadOnly()).toBe(false);
     expect(isMovingToTrash(ID)).toBe(false);
+    expect(useDocumentStore.getState().shapeOrder).toEqual(['s1']);
+    expect(useDocumentStore.getState().shapes['s1']).toMatchObject({ type: 'rectangle', text: 'plan' });
   });
 
   it('marks only the document moving: another one opened meanwhile is editable', async () => {
@@ -124,15 +153,71 @@ describe('Move to Trash of the open workspace document', () => {
         }),
     );
     const move = useRelayDocumentStore.getState().trashRelayDocument(ID);
+    const readOnly = renderHook(() => useActiveDocReadOnly());
+    const moving = renderHook(() => useActiveDocMovingToTrash());
     expect(isActiveDocReadOnly()).toBe(true);
+    expect([readOnly.result.current, moving.result.current, isActiveDocMovingToTrash()]).toEqual([true, true, true]);
 
-    useDocumentRegistry.getState().registerLocal({ id: 'mine', name: 'Mine', pageCount: 1, createdAt: 1, modifiedAt: 1 } as never);
-    useDocumentRegistry.getState().setActiveDocument('mine');
+    act(() => {
+      useDocumentRegistry.getState().registerLocal({ id: 'mine', name: 'Mine', pageCount: 1, createdAt: 1, modifiedAt: 1 } as never);
+      useDocumentRegistry.getState().setActiveDocument('mine');
+    });
     expect(isActiveDocReadOnly()).toBe(false);
+    expect([readOnly.result.current, moving.result.current, isActiveDocMovingToTrash()]).toEqual([false, false, false]);
 
     await vi.waitFor(() => expect(deleting).toBe(true));
     finish();
     await move.catch(() => {});
+  });
+
+  it('a document opened while it moves is read-only too', async () => {
+    const workspace = slowDelete();
+    workspaceDocument(workspace.deleteDocument);
+    // Moved from the Documents list, with nothing open.
+    const move = useRelayDocumentStore.getState().trashRelayDocument(ID);
+    await vi.waitFor(() => expect(workspace.started()).toBe(true));
+
+    openIt();
+    const readOnly = renderHook(() => useActiveDocReadOnly());
+    expect(isActiveDocReadOnly()).toBe(true);
+    expect(readOnly.result.current).toBe(true);
+
+    workspace.finish();
+    await move;
+    expect(isMovingToTrash(ID)).toBe(false);
+  });
+
+  it('a second Move to Trash while the first runs joins it, and the document stays read-only', async () => {
+    const workspace = slowDelete();
+    openWorkspaceDocument(workspace.deleteDocument);
+    const move = useRelayDocumentStore.getState().trashRelayDocument(ID);
+    await vi.waitFor(() => expect(workspace.started()).toBe(true));
+
+    expect(useRelayDocumentStore.getState().trashRelayDocument(ID)).toBe(move);
+    await Promise.resolve();
+    expect(isActiveDocReadOnly()).toBe(true);
+
+    workspace.finish();
+    await move;
+    expect(workspace.deleteDocument).toHaveBeenCalledTimes(1);
+    expect(isMovingToTrash(ID)).toBe(false);
+  });
+
+  it('no room in Trash: nothing is deleted, and the document is editable again', async () => {
+    const deleteDocument = vi.fn(async () => undefined);
+    openWorkspaceDocument(deleteDocument);
+    const trashStranded = useTrashStore.getState().trashStranded;
+    useTrashStore.setState({ trashStranded: () => false });
+    try {
+      await expect(useRelayDocumentStore.getState().trashRelayDocument(ID)).rejects.toBeInstanceOf(NoRoomInTrashError);
+    } finally {
+      useTrashStore.setState({ trashStranded });
+    }
+
+    expect(deleteDocument).not.toHaveBeenCalled();
+    expect(usePersistenceStore.getState().currentDocumentId).toBe(ID);
+    expect(isMovingToTrash(ID)).toBe(false);
+    expect(isActiveDocReadOnly()).toBe(false);
   });
 
   it('the editing surfaces follow the mark: read-only, and the toolbar says why', () => {
