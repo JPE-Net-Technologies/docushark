@@ -636,6 +636,9 @@ pub struct ServerState {
     client_deadlines: ClientDeadlines,
     /// DSK-73: how long a stopping relay gives its connections and its flush.
     shutdown_timing: ShutdownTiming,
+    /// How long a close waits for the writes to the workspace's objects that
+    /// were already under way before it answers "try again" (see `closure`).
+    close_wait: std::time::Duration,
     /// DSK-73: set once the relay starts stopping. Every connection watches it,
     /// asks its client to close, and new ones are turned away.
     draining: tokio::sync::watch::Sender<bool>,
@@ -859,8 +862,8 @@ impl ServerState {
                     tokio::spawn(async move {
                         run_doc_mirror_worker(rx, worker_store, worker_s3).await
                     });
-                    // Worker is up: push any pre-existing on-volume corpus to R2.
-                    ds.backfill_mirror();
+                    // The pre-existing on-volume corpus is pushed to R2 once the
+                    // closures in storage have been read (`read_closures`).
                     (ds, Some(tx))
                 }
                 None => (Arc::new(ds), None),
@@ -914,6 +917,7 @@ impl ServerState {
             state_request_rejections: AtomicU64::new(0),
             client_deadlines: ClientDeadlines::default(),
             shutdown_timing: ShutdownTiming::default(),
+            close_wait: CLOSE_WAIT,
             draining: tokio::sync::watch::channel(false).0,
             metering_debug_log,
             binary_persistence,
@@ -1063,44 +1067,78 @@ impl ServerState {
         self.doc_store.closures().check(ws)
     }
 
+    /// Read which workspaces are closed from object storage, then push the
+    /// volume's documents to storage (the JP-200 start-up backfill). Until the
+    /// closures are read no workspace is open (see `closure`): on a relay whose
+    /// storage can't be listed now, they're read in the background, trying
+    /// again until they can be.
+    async fn read_closures(self: &Arc<Self>) {
+        let Some(s3) = self.s3.clone() else { return };
+        self.doc_store.closures().await_listing();
+        if self.list_closures(&s3).await {
+            return;
+        }
+        let state = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut wait = CLOSURES_RETRY_FIRST;
+            loop {
+                tokio::time::sleep(wait).await;
+                let Some(state) = state.upgrade() else { return };
+                if *state.draining.borrow() || state.list_closures(&s3).await {
+                    return;
+                }
+                wait = (wait * 2).min(CLOSURES_RETRY_MOST);
+            }
+        });
+    }
+
+    /// One reading of the closed workspaces in object storage, and the
+    /// start-up backfill after it. Whether they could be read.
+    async fn list_closures(&self, s3: &S3Backend) -> bool {
+        match tokio::time::timeout(CLOSURES_LIST_WAIT, closure::listed_in_storage(s3)).await {
+            Ok(Ok(closed)) => {
+                log::info!("{} closed workspace(s) recorded in storage", closed.len());
+                self.doc_store.closures().listed(closed);
+                // Now that a closed workspace can be told apart, the volume's
+                // documents go to storage; a closed workspace's don't.
+                self.doc_store.backfill_mirror();
+                true
+            }
+            Ok(Err(e)) => {
+                log::warn!("the closed workspaces in storage can't be listed ({e}); no workspace is open until they are");
+                false
+            }
+            Err(_) => {
+                log::warn!("listing the closed workspaces in storage took over {CLOSURES_LIST_WAIT:?}; no workspace is open until they are listed");
+                false
+            }
+        }
+    }
+
     /// Close `ws`, for good (see [`closure`]); returns when it was first
     /// closed, in Unix milliseconds. In order:
     ///
     /// 1. the closure, in memory: from here on nothing of the workspace is
-    ///    served, and nothing more of it is written to object storage, queued
-    ///    work included;
+    ///    served, and no write to its objects in storage begins, queued work
+    ///    included;
     /// 2. its record, on the volume and in object storage, keeping an earlier
     ///    closure's time;
     /// 3. its open documents are dropped unsaved, and its connections are
-    ///    told and let go.
+    ///    told and let go;
+    /// 4. a wait, bounded by `close_wait`, for the writes to its objects that
+    ///    were already under way: once the close is answered, the relay writes
+    ///    nothing more of the workspace to storage.
     ///
     /// It doesn't need the workspace restored: it reads and changes nothing of
     /// it, and a workspace this machine never had is closed all the same, so
-    /// that it can't be made or served later. An `Err` says a record couldn't
-    /// be written: the workspace is closed here all the same, and closing it
-    /// again writes it.
+    /// that it can't be made or served later. An `Err` says why the close
+    /// can't be answered yet (a record unwritten, a write still under way):
+    /// the workspace is closed here all the same, and closing it again
+    /// finishes the job.
     pub(crate) async fn close_workspace(&self, ws: &WorkspaceId) -> Result<u64, String> {
         let closures = self.doc_store.closures();
         closures.mark_closed(ws);
-        let mut kept: Result<(), String> = Ok(());
-        let record = match closures.on_volume(ws) {
-            Ok(Some(record)) => record,
-            // None here, or one that can't be read: the one in storage,
-            // from a closure on an earlier machine, else a new one.
-            _ => {
-                let earlier = match &self.s3 {
-                    Some(s3) => closure::in_storage(s3, ws).await.ok().flatten(),
-                    None => None,
-                };
-                let record = earlier.unwrap_or_else(|| closure::ClosureRecord::now(ws));
-                kept = closures.keep_on_volume(ws, &record);
-                record
-            }
-        };
-        if let Some(s3) = &self.s3 {
-            let stored = s3.put_object_at(&s3.closure_key(ws), record.to_bytes(), "application/json").await;
-            kept = kept.and(stored);
-        }
+        let recorded = self.record_closure(ws).await;
 
         for ((open_ws, doc_id), _) in self.sync_registry.entries() {
             if &open_ws == ws {
@@ -1108,23 +1146,59 @@ impl ServerState {
             }
         }
         closures.announce();
-        log::info!("workspace {} closed{}", ws.as_str(), if kept.is_ok() { "" } else { "; its record isn't all written yet" });
-        kept.map(|()| record.closed_at)
+        let closed_at = recorded.inspect_err(|e| {
+            log::warn!("workspace {} closed, but its record isn't all written: {}", ws.as_str(), e);
+        })?;
+        if !closures.writes_done(ws, self.close_wait).await {
+            log::warn!("workspace {} closed, but writes to its objects are still under way", ws.as_str());
+            return Err(format!("writes to its objects are still under way after {:?}", self.close_wait));
+        }
+        log::info!("workspace {} closed", ws.as_str());
+        Ok(closed_at)
+    }
+
+    /// Write the record of `ws`'s closure to the volume and to object storage:
+    /// the volume's own record if it has one, else an earlier closure's from
+    /// storage, else a new one. Returns when the workspace was first closed.
+    async fn record_closure(&self, ws: &WorkspaceId) -> Result<u64, String> {
+        let closures = self.doc_store.closures();
+        let record = match closures.on_volume(ws) {
+            Ok(Some(record)) => record,
+            // None here, or one that can't be read: the one in storage, else a
+            // new one.
+            _ => {
+                let earlier = match &self.s3 {
+                    Some(s3) => closure::in_storage(s3, ws).await.unwrap_or(closure::InStorage::Nothing),
+                    None => closure::InStorage::Nothing,
+                };
+                let record = match earlier {
+                    closure::InStorage::Record(record) => record,
+                    closure::InStorage::Nothing | closure::InStorage::Unparsed => closure::ClosureRecord::now(ws),
+                };
+                closures.keep_on_volume(ws, &record)?;
+                record
+            }
+        };
+        if let Some(s3) = &self.s3 {
+            s3.put_object_at(&s3.closure_key(ws), record.to_bytes(), "application/json").await?;
+        }
+        Ok(record.closed_at)
     }
 
     /// Whether `ws` is known to be closed, for a caller that reads nothing of
     /// it: a sign-in, or an agent's tool that needs no workspace. A machine
-    /// that doesn't hold the workspace asks storage. A closure that can't be
-    /// read doesn't count: such a caller is given nothing of the workspace,
-    /// and everything that would read it is refused until the closure can be
-    /// read.
+    /// that doesn't hold the workspace asks storage, in one attempt of a
+    /// couple of seconds at most, so the client isn't kept waiting. A closure
+    /// that can't be read doesn't count: such a caller is given nothing of the
+    /// workspace, and everything that would read it is refused until the
+    /// closure can be read.
     async fn known_closed(&self, ws: &WorkspaceId) -> bool {
         match self.doc_store.closures().status(ws) {
             closure::Closure::Closed => true,
             closure::Closure::Unknown => false,
             closure::Closure::Open => match &self.cold_start {
                 Some(cold_start) if !self.doc_store.is_restored(ws) => {
-                    cold_start.closed_in_storage(ws).await.unwrap_or(false)
+                    cold_start.closed_in_storage_quickly(ws).await.unwrap_or(false)
                 }
                 _ => false,
             },
@@ -1327,6 +1401,12 @@ impl ServerState {
     /// DSK-73: replace the shutdown timing (tests shorten it).
     fn with_shutdown_timing(mut self, timing: ShutdownTiming) -> Self {
         self.shutdown_timing = timing;
+        self
+    }
+
+    /// Replace how long a close waits for writes under way (tests shorten it).
+    fn with_close_wait(mut self, wait: std::time::Duration) -> Self {
+        self.close_wait = wait;
         self
     }
 
@@ -2805,6 +2885,9 @@ pub struct WebSocketServer {
     client_deadlines: RwLock<ClientDeadlines>,
     /// DSK-73: shutdown timing handed to `ServerState` in `start()`.
     shutdown_timing: RwLock<ShutdownTiming>,
+    /// How long a close waits for writes under way, handed to `ServerState`
+    /// in `start()`.
+    close_wait: RwLock<std::time::Duration>,
     /// Shared panic counter handed out to subsystems (MCP) and read
     /// by `/metrics`. Constructed once per `WebSocketServer` instance
     /// so the relay binary's `WebSocketServer` and `McpServer` see
@@ -2862,6 +2945,7 @@ impl WebSocketServer {
             write_limiter: RwLock::new(None),
             client_deadlines: RwLock::new(ClientDeadlines::default()),
             shutdown_timing: RwLock::new(ShutdownTiming::default()),
+            close_wait: RwLock::new(CLOSE_WAIT),
             panic_count: Arc::new(AtomicU64::new(0)),
             rate_limit_rejections: Arc::new(AtomicU64::new(0)),
             metering_debug_log: AtomicBool::new(false),
@@ -2911,6 +2995,14 @@ impl WebSocketServer {
     #[doc(hidden)]
     pub async fn set_shutdown_timing(&self, timing: ShutdownTiming) {
         *self.shutdown_timing.write().await = timing;
+    }
+
+    /// Replace how long closing a workspace waits for the writes to its
+    /// objects already under way before it answers "try again". Must precede
+    /// `start()`. The default suits production; tests shorten it.
+    #[doc(hidden)]
+    pub async fn set_close_wait(&self, wait: std::time::Duration) {
+        *self.close_wait.write().await = wait;
     }
 
     /// Replace the persistence config (JP-36). Must precede `start()`.
@@ -3204,6 +3296,7 @@ impl WebSocketServer {
 
         let client_deadlines = *self.client_deadlines.read().await;
         let shutdown_timing = *self.shutdown_timing.read().await;
+        let close_wait = *self.close_wait.read().await;
 
         // Create server state with document store
         let server_state = Arc::new(ServerState::new(
@@ -3224,13 +3317,17 @@ impl WebSocketServer {
             enforce_private_docs,
             #[cfg(debug_assertions)]
             panic_tenant_trigger,
-        ).with_client_deadlines(client_deadlines).with_shutdown_timing(shutdown_timing));
+        ).with_client_deadlines(client_deadlines).with_shutdown_timing(shutdown_timing).with_close_wait(close_wait));
 
         // DSK-314: MCP restores workspaces through the document store it shares.
         if server_state.s3.is_some() {
             let restorer: Arc<dyn Restorer> = server_state.clone();
             server_state.doc_store.set_restorer(Arc::downgrade(&restorer));
         }
+
+        // Which workspaces are closed, before anything is swept, restored,
+        // served or uploaded (see `closure`).
+        server_state.read_closures().await;
 
         // JP-120: seed the blob refcount from the documents already on disk,
         // then sweep orphaned blobs. Done once at startup before serving.
@@ -4185,6 +4282,18 @@ async fn ws_handler(
     ws.max_message_size(16 * 1024 * 1024)
         .on_upgrade(move |socket| handle_socket(socket, state))
 }
+
+/// How long closing a workspace waits for the writes to its objects already
+/// under way before it answers "try again" (see `closure`).
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The most one reading of the closed workspaces in storage may take.
+const CLOSURES_LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// While storage can't be listed at start-up, the first wait before reading
+/// the closed workspaces again, doubled each time up to the second.
+const CLOSURES_RETRY_FIRST: std::time::Duration = std::time::Duration::from_millis(250);
+const CLOSURES_RETRY_MOST: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Handle an individual WebSocket connection
 /// AU-3 (JP-300): cadence of the live-session token recheck. Matches the

@@ -22,7 +22,9 @@ info:
     for good: every REST and file route answers `410` with
     `errorCode: WORKSPACE_CLOSED` (the `410` for a deleted document carries no
     `errorCode`), MCP tool calls fail with `ERR_WORKSPACE_CLOSED`, and
-    WebSocket connections are refused as `/ws` describes.
+    WebSocket connections are refused as `/ws` describes. A relay with object
+    storage reads which workspaces are closed when it starts; until it has, it
+    answers about every workspace as while storage can't be read.
 
 servers:
   - url: http://localhost:9876
@@ -1037,26 +1039,33 @@ paths:
 
         The closure is recorded first, on the relay's volume
         (`relay_documents/closed/{ws}.json`) and in object storage
-        (`closed/{ws}.json` under the configured key prefix). From then on the
-        relay refuses the workspace everywhere: REST and file routes answer
-        `410` with `errorCode: WORKSPACE_CLOSED`, MCP tool calls fail with
+        (`closed/{ws}.json` under the configured key prefix, the id in Unicode
+        NFC). From then on the relay refuses the workspace everywhere, under
+        any Unicode form of its id: REST and file routes answer `410` with
+        `errorCode: WORKSPACE_CLOSED`, MCP tool calls fail with
         `ERR_WORKSPACE_CLOSED`, a WebSocket sign-in is refused and open
-        connections are closed with code `4410` (see `/ws`). Nothing more of
-        the workspace is written to object storage, including work already
-        queued; what is stored stays as it is. A relay starting later over the
-        same storage reads the record before it would restore the workspace,
-        and refuses it too.
+        connections are closed with code `4410` (see `/ws`). No write to the
+        workspace's objects in object storage begins, queued work included,
+        and the close is answered only once the relay's writes already under
+        way have ended: after the answer, the relay writes nothing more of the
+        workspace to storage. An upload URL handed out before the close
+        (`POST /api/v1/blobs/{hash}/upload-url`) stays usable until it
+        expires; a file uploaded through it can't be finalized, so no document
+        refers to it. What is stored stays as it is. A relay with object storage lists the
+        closure records there when it starts, before it serves anything, so a
+        relay starting later over the same storage refuses the workspace too.
 
         Idempotent: closing a closed workspace succeeds again and keeps the
         first closure's time. A workspace this relay has never seen is closed
         all the same, so that it can't be created or served later. The relay
         has no way to reopen a workspace.
 
-        A closure record that can't be read is not taken for an open
-        workspace: the workspace is treated as while storage can't be read
+        A closure record on the volume that can't be read is not taken for an
+        open workspace: the workspace is treated as while storage can't be read
         (REST answers `503` with `Retry-After`, a JOIN_DOC is put off with
         `ERR_RATE_LIMIT`), and nothing of it is written to storage, until the
-        record can be read or the workspace is closed again.
+        record can be read or the workspace is closed again. A record in
+        object storage that doesn't parse closes its workspace all the same.
       security:
         - revocationBearer: []
       parameters:
@@ -1068,7 +1077,9 @@ paths:
           description: The workspace id.
       responses:
         '200':
-          description: Closed, and recorded on the volume and in object storage.
+          description: |
+            Closed: recorded on the volume and in object storage, and the
+            writes to the workspace's objects that were under way have ended.
           content:
             application/json:
               schema:
@@ -1089,9 +1100,11 @@ paths:
         '503':
           description: |
             The control-plane transport isn't configured on this relay (no
-            `revocation_push_bearer`), or the record couldn't be written in
-            both places (with `Retry-After`). In the second case the workspace
-            is already closed on this relay: call again to finish recording it.
+            `revocation_push_bearer`), or the close isn't done yet (with
+            `Retry-After`): a record couldn't be written, or writes to the
+            workspace's objects were still under way after the relay's wait. In
+            the second case the workspace is already closed on this relay: call
+            again to finish.
 
   /api/v1/docs/{id}/preview.png:
     parameters:

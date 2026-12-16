@@ -24,10 +24,11 @@ use super::style_profiles::{
 /// file, never a torn destination — load paths that treat a malformed file as
 /// empty (e.g. the collections registry) can't be tripped by a partial write.
 /// The temp suffix is unique per process+call because writers of the *same*
-/// path (doc saves) are not serialized by any per-doc lock. Directory fsync is
-/// deliberately skipped: the worst post-crash case is "rename not yet durable"
-/// (file absent), the same exposure as a plain write, and the R2 mirror
-/// restore path covers it.
+/// path (doc saves) are not serialized by any per-doc lock. The directory isn't
+/// synced, so after a crash the rename may not have reached the disk: the file
+/// is then as it was before the write, or absent if it is new, as after a plain
+/// write. A caller that can't accept that syncs the directory itself, as the
+/// record of a workspace's closure does.
 pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

@@ -123,10 +123,20 @@ pub struct PresignedUpload {
     pub expires_at: u64,
 }
 
-/// Says which workspaces' objects may be written. The relay's is its record of
-/// closed workspaces: nothing more of a closed one is written.
+/// Says which workspaces' objects may be written, and counts the writes under
+/// way. The relay's is its record of closed workspaces: nothing more of a
+/// closed one is written, and closing waits for the writes already under way.
 pub trait WriteGate: Send + Sync {
+    /// Begin a write to `ws`'s objects: `None` refuses it. The write is under
+    /// way until the returned value is dropped.
+    fn begin(&self, ws: &WorkspaceId) -> Option<Box<dyn Send>>;
+    /// Whether a write under way may send another attempt.
     fn writable(&self, ws: &WorkspaceId) -> bool;
+}
+
+/// Why a write to `key`, an object of `ws`, isn't sent.
+fn refused(key: &str, ws: &WorkspaceId) -> String {
+    format!("R2 write to {key} refused: workspace {} isn't open", ws.as_str())
 }
 
 /// S3/R2-backed blob bytes. Holds the credentials + a `reqwest` client and
@@ -169,11 +179,12 @@ impl S3Backend {
     }
 
     /// Refuse every write (PUT or DELETE) to the objects of a workspace `gate`
-    /// doesn't call writable, before anything is sent. Every write funnels
-    /// through [`Self::put_object_at`] and [`Self::delete_object_at`], so no
-    /// writer can miss it: a queue's, a request's still under way when the
-    /// workspace closed, or a future one. Objects outside a workspace's
-    /// folders, such as a closure record, aren't gated. Set once.
+    /// doesn't call writable, before each attempt is sent, and have `gate`
+    /// count the writes under way. Every write funnels through
+    /// [`Self::put_object_at`] and [`Self::delete_object_at`], so no writer
+    /// can miss it: a queue's, a request's still under way when the workspace
+    /// closed, or a future one. Objects outside a workspace's folders, such as
+    /// a closure record, aren't gated. Set once.
     pub fn gate_writes(&self, gate: std::sync::Arc<dyn WriteGate>) {
         let _ = self.gate.set(gate);
     }
@@ -186,13 +197,26 @@ impl S3Backend {
         rest.split_once('/').map(|(ws, _)| ws)
     }
 
-    /// `Err` for a write to the objects of a workspace that isn't writable.
+    /// Begin a write to `key`: refused (`Err`) when it's an object of a
+    /// workspace that isn't open, and otherwise under way, as far as the gate
+    /// counts, until the returned value is dropped.
+    fn begin_write(&self, key: &str) -> Result<Option<Box<dyn Send>>, String> {
+        let Some(gate) = self.gate.get() else { return Ok(None) };
+        match self.workspace_of_key(key).and_then(WorkspaceId::from_configured) {
+            Some(ws) => match gate.begin(&ws) {
+                Some(under_way) => Ok(Some(under_way)),
+                None => Err(refused(key, &ws)),
+            },
+            None => Ok(None),
+        }
+    }
+
+    /// `Err` for another attempt of a write to the objects of a workspace that
+    /// isn't writable any more.
     fn check_write(&self, key: &str) -> Result<(), String> {
         let Some(gate) = self.gate.get() else { return Ok(()) };
         match self.workspace_of_key(key).and_then(WorkspaceId::from_configured) {
-            Some(ws) if !gate.writable(&ws) => {
-                Err(format!("R2 write to {key} refused: workspace {} isn't open", ws.as_str()))
-            }
+            Some(ws) if !gate.writable(&ws) => Err(refused(key, &ws)),
             _ => Ok(()),
         }
     }
@@ -318,10 +342,17 @@ impl S3Backend {
     }
 
     /// Object key for the record of a workspace's **closure**:
-    /// `{prefix}closed/{ws}.json`. Outside the workspace's `docs/{ws}/` and
-    /// `ws/{ws}/` folders, so it outlasts them (see `server::closure`).
+    /// `{prefix}closed/{ws}.json`, the id in Unicode NFC as storage names it.
+    /// Outside the workspace's `docs/{ws}/` and `ws/{ws}/` folders, so it
+    /// outlasts them (see `server::closure`).
     pub fn closure_key(&self, ws: &WorkspaceId) -> String {
-        format!("{}closed/{}.json", self.config.key_prefix, ws.as_str())
+        let id = icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(ws.as_str());
+        format!("{}{}.json", self.closures_prefix(), id)
+    }
+
+    /// Where the closure records are: `{prefix}closed/`.
+    pub fn closures_prefix(&self) -> String {
+        format!("{}closed/", self.config.key_prefix)
     }
 
     /// Canonical request URI (path-style): `/{bucket}/{uri-encoded-key}`, with
@@ -473,7 +504,7 @@ impl S3Backend {
         data: Vec<u8>,
         content_type: &str,
     ) -> Result<(), String> {
-        self.check_write(key)?;
+        let _under_way = self.begin_write(key)?;
         let payload_hash = hex::encode(Sha256::digest(&data));
         let resp = self
             .send_signed(
@@ -508,8 +539,20 @@ impl S3Backend {
     /// GET bytes at an **explicit key** (JP-200). `Ok(None)` on 404 so callers can
     /// treat a truly-absent object distinctly from a transient failure.
     pub async fn get_object_at(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
+        self.get_object_within(key, R2_MAX_ATTEMPTS).await
+    }
+
+    /// [`Self::get_object_at`] in one attempt, answered within `within`: for a
+    /// caller that mustn't keep a client waiting on storage.
+    pub async fn get_object_at_once(&self, key: &str, within: Duration) -> Result<Option<Vec<u8>>, String> {
+        tokio::time::timeout(within, self.get_object_within(key, 1))
+            .await
+            .unwrap_or_else(|_| Err(format!("R2 GET {}: no answer within {:?}", key, within)))
+    }
+
+    async fn get_object_within(&self, key: &str, attempts: u32) -> Result<Option<Vec<u8>>, String> {
         let resp = self
-            .send_signed("GET", key, Bytes::new(), EMPTY_SHA256, &[])
+            .send_signed_with("GET", key, &self.canonical_uri(key), &[], Bytes::new(), EMPTY_SHA256, &[], attempts)
             .await?;
         if resp.status().as_u16() == 404 {
             return Ok(None);
@@ -525,7 +568,7 @@ impl S3Backend {
 
     /// DELETE the object at an **explicit key** (JP-200). 404 = success (idempotent).
     pub async fn delete_object_at(&self, key: &str) -> Result<(), String> {
-        self.check_write(key)?;
+        let _under_way = self.begin_write(key)?;
         let resp = self
             .send_signed("DELETE", key, Bytes::new(), EMPTY_SHA256, &[])
             .await?;
@@ -681,11 +724,34 @@ impl S3Backend {
         payload_hash: &str,
         extra_headers: &[(String, String)],
     ) -> Result<reqwest::Response, String> {
+        self.send_signed_with(method, key, canonical_uri, query, body, payload_hash, extra_headers, R2_MAX_ATTEMPTS)
+            .await
+    }
+
+    /// [`Self::send_signed_to`] in at most `attempts` attempts. A write (PUT or
+    /// DELETE) is checked with the gate before every attempt, so one that
+    /// failed isn't sent again once its workspace has closed.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_signed_with(
+        &self,
+        method: &str,
+        key: &str,
+        canonical_uri: &str,
+        query: &[(String, String)],
+        body: Bytes,
+        payload_hash: &str,
+        extra_headers: &[(String, String)],
+        attempts: u32,
+    ) -> Result<reqwest::Response, String> {
         let m = reqwest::Method::from_bytes(method.as_bytes())
             .map_err(|e| format!("bad method {}: {}", method, e))?;
+        let write = m == reqwest::Method::PUT || m == reqwest::Method::DELETE;
 
         let mut attempt = 1;
         loop {
+            if write {
+                self.check_write(key)?;
+            }
             let (url, signed) =
                 self.signed_parts(method, canonical_uri, query, payload_hash, extra_headers, Utc::now());
             // `Bytes::clone` is a refcount bump, not a copy of the payload.
@@ -705,7 +771,7 @@ impl S3Backend {
                 Ok(resp) => status_is_retryable(resp.status()),
                 Err(_) => true,
             };
-            if !retryable || attempt >= R2_MAX_ATTEMPTS {
+            if !retryable || attempt >= attempts {
                 return outcome.map_err(|e| format!("R2 {} {}: {}", method, key, e));
             }
 
@@ -718,7 +784,7 @@ impl S3Backend {
                 method,
                 key,
                 attempt,
-                R2_MAX_ATTEMPTS,
+                attempts,
                 match &outcome {
                     Ok(r) => r.status().to_string(),
                     Err(e) => e.to_string(),
@@ -1688,14 +1754,58 @@ mod tests {
             assert!(!key.starts_with(backend.workspace_index_key(&ws).trim_end_matches("index.json")), "{key}");
             assert_eq!(backend.workspace_of_key(&key), None, "{key}");
         }
+        // Named in Unicode NFC, as storage names objects: one record for both
+        // spellings of an id.
+        let backend = unreachable_backend("");
+        let (composed, decomposed) = (WorkspaceId::from_configured("w\u{e9}").unwrap(), WorkspaceId::from_configured("we\u{301}").unwrap());
+        assert_eq!(backend.closure_key(&decomposed), "closed/w\u{e9}.json");
+        assert_eq!(backend.closure_key(&composed), backend.closure_key(&decomposed));
+        assert_eq!(backend.closures_prefix(), "closed/");
     }
 
     /// Calls a workspace writable unless it's the one named.
     struct AllBut(&'static str);
 
     impl WriteGate for AllBut {
+        fn begin(&self, ws: &WorkspaceId) -> Option<Box<dyn Send>> {
+            self.writable(ws).then(|| Box::new(()) as Box<dyn Send>)
+        }
+
         fn writable(&self, ws: &WorkspaceId) -> bool {
             ws.as_str() != self.0
+        }
+    }
+
+    /// Lets a write begin, and its first attempt be sent, then calls every
+    /// workspace closed: one closing while a write is under way.
+    struct ClosesAfterTheFirstAttempt(std::sync::atomic::AtomicUsize);
+
+    impl WriteGate for ClosesAfterTheFirstAttempt {
+        fn begin(&self, _: &WorkspaceId) -> Option<Box<dyn Send>> {
+            Some(Box::new(()))
+        }
+
+        fn writable(&self, _: &WorkspaceId) -> bool {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+        }
+    }
+
+    /// A write whose attempt failed isn't sent again once its workspace has
+    /// closed: the gate is asked before every attempt, not only the first.
+    #[tokio::test]
+    async fn a_failed_write_is_not_sent_again_once_its_workspace_closes() {
+        for put in [true, false] {
+            let backend = unreachable_backend("p/");
+            let gate = std::sync::Arc::new(ClosesAfterTheFirstAttempt(Default::default()));
+            backend.gate_writes(gate.clone());
+            let key = backend.doc_object_key(&WorkspaceId::from_configured("w1").unwrap(), &DocId::from_http_path("d1".to_string()).unwrap(), "json");
+            let failed = match put {
+                true => backend.put_object_at(&key, b"x".to_vec(), "application/json").await,
+                false => backend.delete_object_at(&key).await,
+            };
+            let failed = failed.unwrap_err();
+            assert!(failed.contains("isn't open"), "put {put}: the second attempt was refused, not sent: {failed}");
+            assert_eq!(gate.0.load(std::sync::atomic::Ordering::SeqCst), 2, "put {put}: asked before each attempt");
         }
     }
 

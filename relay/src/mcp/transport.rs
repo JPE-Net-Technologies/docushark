@@ -1183,6 +1183,25 @@ mod tests {
         body_json(resp).await
     }
 
+    /// Without object storage (the filesystem backend), a closed workspace
+    /// refuses every tool, also one that reads nothing of it.
+    #[tokio::test]
+    async fn without_object_storage_a_closed_workspace_refuses_every_tool() {
+        let dir = TempDir::new().unwrap();
+        let (state, token) = make_state(&dir);
+        seed_canvas_doc(&state, "fdoc", "p1");
+        let closures = state.doc_store.closures().clone();
+        let app = router(state);
+        let listed = call_tool(app.clone(), &token, "docushark_list_documents", json!({})).await;
+        assert!(listed.to_string().contains("fdoc"), "open: {listed}");
+        closures.mark_closed(&WorkspaceId::single_tenant());
+        for name in ["docushark_list_documents", "docushark_get_skills"] {
+            let reply = call_tool(app.clone(), &token, name, json!({})).await;
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap_or_default();
+            assert!(text.starts_with("ERR_WORKSPACE_CLOSED"), "{name}: {reply}");
+        }
+    }
+
     /// The full base64 upload path: preflight decodes + stores + injects, the
     /// sync tool attaches, the parity fix registers the reference — so the
     /// blob survives a destructive sweep at grace 0.

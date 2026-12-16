@@ -62,10 +62,12 @@ impl ColdStart {
     }
 
     /// Whether storage holds a record of `ws`'s closure, which is then kept
-    /// here too. For a workspace this machine doesn't hold: the ones it holds
-    /// it knows about.
-    pub async fn closed_in_storage(&self, ws: &WorkspaceId) -> Result<bool, StorageUnreadable> {
-        self.stores.closure(ws).await
+    /// here too, asked in one quick attempt: for a sign-in to a workspace this
+    /// machine doesn't hold, which a closure made by another machine since this
+    /// one started would close. An error when storage didn't answer in time.
+    pub async fn closed_in_storage_quickly(&self, ws: &WorkspaceId) -> Result<bool, StorageUnreadable> {
+        let stored = closure::in_storage_quickly(&self.stores.s3, ws).await?;
+        Ok(self.stores.docs.closures().noted(ws, stored))
     }
 
     /// The restore of `ws` under way, or a new one. It's a task of its own, so
@@ -137,14 +139,8 @@ impl Stores {
     /// Whether storage holds a record of `ws`'s closure. One found is kept here
     /// as well, on the volume and in memory, and announced to the connections.
     async fn closure(&self, ws: &WorkspaceId) -> Result<bool, StorageUnreadable> {
-        match closure::in_storage(&self.s3, ws).await? {
-            Some(record) => {
-                log::info!("{} was closed: its closure record is in storage", ws.as_str());
-                self.docs.closures().found(ws, &record);
-                Ok(true)
-            }
-            None => Ok(false),
-        }
+        let stored = closure::in_storage(&self.s3, ws).await?;
+        Ok(self.docs.closures().noted(ws, stored))
     }
 
     /// The workspace's file bookkeeping (JP-232): who may read each file, and

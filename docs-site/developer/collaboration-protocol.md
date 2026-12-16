@@ -157,7 +157,9 @@ The relay keeps one connection from holding up the others:
   again.
 - **A join can be put off.** A relay that has to bring the document back from
   object storage, and can't read it, answers `JOIN_DOC` with `ERR_RATE_LIMIT`
-  too: back off and join again. Any other refusal is final for the connection.
+  too, as does one that has started but can't yet read which workspaces are
+  closed: back off and join again. Any other refusal is final for the
+  connection.
 
 ### Closed workspaces
 
