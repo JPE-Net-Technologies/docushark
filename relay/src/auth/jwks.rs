@@ -2,9 +2,12 @@
 //!
 //! Behaviour matches `relay/docs/api/token-format.md`:
 //! - In-memory cache, 5-minute refresh interval.
-//! - Background refresh task; misses do not block request validation.
+//! - Background refresh task. The periodic refresh never blocks a request;
+//!   an unknown `kid`'s one-shot refresh does, up to the fetch timeout.
 //! - If the JWKS endpoint is unreachable, cached keys stay valid until a
-//!   successful refresh replaces the key set, however long the outage.
+//!   successful refresh replaces the key set, however long the outage, for
+//!   as long as the process runs: the cache is in memory, so a restart
+//!   starts empty.
 //!   Only a `kid` that isn't cached is refused: [`JwksCache::get`] answers
 //!   `Ok(None)` within the 1-hour grace after the last success (the caller
 //!   then refreshes once), and `JwksUnavailable` after it or before the

@@ -120,17 +120,17 @@ A failure at any step results in a `401` (or `403` if the workspace/region check
 
 ## JWKS caching + failure mode
 
-- **In-memory cache, refreshed every 5 minutes** in the background. A refresh never blocks a request. Cached keys stay until a successful refresh replaces the key set.
-- **An unknown `kid`** triggers one debounced refresh, so a newly rotated key is picked up without waiting for the next tick.
-- **If the JWKS endpoint is unreachable,** the relay keeps validating with the keys it last fetched. An issuer outage therefore doesn't knock the relay offline, however long it lasts.
+- **In-memory cache, refreshed every 5 minutes** in the background. The periodic refresh never blocks a request. Cached keys stay until a successful refresh replaces the key set.
+- **An unknown `kid`** triggers one debounced refresh, so a newly rotated key is picked up without waiting for the next tick. The request waits for that refresh, up to the 10-second fetch timeout.
+- **If the JWKS endpoint is unreachable,** the relay keeps validating with the keys it last fetched, so an issuer outage doesn't knock a running relay offline.
 
 During an outage:
 
-- A token signed with a cached key is accepted for as long as the outage lasts.
-- A token whose `kid` isn't cached is refused with `401` within one hour of the last successful fetch, and with `503` after that hour.
-- Until the relay has fetched the key set once (a cold start with the endpoint down), every token is refused with `503`.
+- A token signed with a cached key is accepted for as long as the relay keeps running.
+- A token whose `kid` isn't cached is refused. Within one hour of the last successful fetch, REST and MCP answer `401` and the WebSocket an `AUTH_RESPONSE` error. After that hour REST answers `503`; MCP still answers `401`, and the WebSocket an `AUTH_RESPONSE` error.
+- The cache lives in memory. A restart, including a stop when an idle machine scales to zero, starts with an empty cache. The relay waits up to 10 seconds for a first fetch before it listens, then refuses every token until a fetch succeeds: a well-formed one with `503` on REST, `401` on MCP and an `AUTH_RESPONSE` error on the WebSocket.
 
-To stop accepting a key, remove it from the issuer's key set: the next successful refresh drops it. The new set must still hold at least one usable key, because a fetch with none keeps the previous cache; to withdraw the only key, publish its replacement in the same set. A key can't be withdrawn while the endpoint is unreachable, so revoke the tokens that matter (see [Token Revocation](./revocation)).
+To stop accepting a key, remove it from the issuer's key set: the next successful refresh drops it. The new set must still hold at least one usable key, because a fetch with none keeps the previous cache; to withdraw the only key, publish its replacement in the same set. While the endpoint is unreachable, only a restart drops a cached key, and the relay then refuses every token until the endpoint is back. Revoking tokens doesn't help against a leaked key: revocation goes by token id, and whoever holds the key can sign new tokens.
 
 ## Tenancy modes
 

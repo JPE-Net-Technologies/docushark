@@ -288,7 +288,7 @@ async fn run_serve(
     // until this pod is truly ready). Skipped when no JWKS URL is configured
     // (static-token-only deployments). Fail-open: on timeout we log and proceed —
     // the background refresher keeps trying and `JwksUnavailable` surfaces as a
-    // 503 (not a 401) meanwhile.
+    // 503 on REST (not a 401) meanwhile.
     if !config.auth.jwks_url.trim().is_empty() {
         let warm_started = std::time::Instant::now();
         if jwks_cache
@@ -306,7 +306,8 @@ async fn run_serve(
     }
 
     // Spawn the periodic JWKS refresh (5-min steady cadence, short cold-retry
-    // until the first success, + 1-h fail-open grace; see `token-format.md`).
+    // until the first success; an uncached `kid` gets `JwksUnavailable` an
+    // hour after the last success; see `token-format.md`).
     let _jwks_refresh_handle = jwks_cache.start_background_refresh();
 
     // Optional polling fallback for revocations. Push transport lives
