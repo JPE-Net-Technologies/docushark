@@ -26,7 +26,7 @@ mod prose_block;
 mod prose_html;
 mod prose_ids;
 mod prose_parse;
-mod prose_schema;
+pub(crate) mod prose_schema;
 mod prose_table;
 mod prose_validate;
 mod protocol;
