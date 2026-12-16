@@ -750,8 +750,10 @@ impl Default for SyncConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct PermissionsConfig {
     /// When true, document access is gated by the document's owner/share set.
-    /// When false, access is workspace-scoped: any member may read and edit any
-    /// document in their workspace.
+    /// When false, every member of a workspace may read its documents, and
+    /// every member but a workspace Viewer may edit them. Either way a Viewer
+    /// may not edit or delete an existing document, and deleting one takes
+    /// owner access to it: its owner, a workspace owner, or an owner share.
     pub enforce_private_docs: bool,
 }
 
