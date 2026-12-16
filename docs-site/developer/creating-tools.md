@@ -162,7 +162,6 @@ export class StampTool extends BaseTool {
     if (event.button !== 'left') return;
 
     const { x, y } = event.worldPoint;
-    const halfSize = STAMP_SIZE / 2;
 
     // Create undo checkpoint before mutation
     ctx.pushHistory('Stamp shape');
@@ -172,8 +171,8 @@ export class StampTool extends BaseTool {
     ctx.addShape({
       id,
       type: 'rectangle',
-      x: x - halfSize,
-      y: y - halfSize,
+      x, // a shape's x and y are its centre
+      y,
       width: STAMP_SIZE,
       height: STAMP_SIZE,
       cornerRadius: 0,
@@ -360,7 +359,6 @@ Always handle `Escape` to cancel in-progress operations. Always call `ctx.setIsI
 
 - Call `ctx.setIsInteracting(true)` on pointer down when starting a drag gesture.
 - Call `ctx.setIsInteracting(false)` on pointer up or cancel.
-- This flag tells the engine to skip certain optimizations (like spatial index rebuilds) during active drags.
 
 ### Coordinate Hygiene
 

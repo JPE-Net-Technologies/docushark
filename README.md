@@ -56,7 +56,7 @@ bun run tauri:build  # desktop build
 src/                 React canvas editor (also the PWA target)
 src-tauri/           Tauri v2 desktop wrapper (Rust)
 relay/               docushark-relay — standalone sync + REST + MCP server (Rust)
-docs-site/           VitePress source for dev.docushark.app
+docs-site/           VitePress source for docs.docushark.app
 ```
 
 See [`AGENTS.md`](AGENTS.md) for tech stack details, dev commands, testing

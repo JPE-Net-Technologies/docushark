@@ -25,7 +25,7 @@ Open a workspace document and you join everyone else who has it open:
 
 Edits merge on their own, even when two people change the same thing at once, so there's never a "their version or yours" choice to make. **Undo** takes back only your own changes.
 
-**When the connection drops,** keep working. Your changes wait on this device, even if you close the app, and sync when the connection returns. The status bar shows **Connected**, **Reconnecting** or **Offline**; for documents you need on a trip, see [Offline](./organize#offline).
+**When the connection drops,** keep working. Your changes wait on this device, even if you close the app, and sync when the connection returns. While the connection is down, the status bar shows **Offline**, or **Reconnecting…** while it tries again; for documents you need on a trip, see [Offline](./organize#offline).
 
 If changes aren't syncing, check the status bar, make sure the document is in your workspace (local documents don't sync), and if all else fails, sign out and back in. A large document takes a moment to arrive the first time you open it; after that, changes are quick.
 
@@ -61,7 +61,7 @@ The panel reads top to bottom in the order access works: the **workspace** (its 
 
 The **Workspace** section of the access panel lists everyone in your workspace and their role. As the workspace's owner, you can:
 
-- **Create an invite link** for a **Member**, who can edit documents shared with them, or a **Viewer**, who can only read, even on a document shared with them to edit. Anyone with the link can join until it expires or you revoke it.
+- **Create invite link** for a **Member**, who can edit documents shared with them, or a **Viewer**, who can only read, even on a document shared with them to edit. Anyone with the link can join until it expires or you revoke it.
 - **Copy** or **revoke** a pending invite.
 - **Remove a member.** They lose access to the workspace and everything shared with them, though copies already on their device stay there. Unsaved changes they had made to a shared document go to their **Trash**, where they can restore them as a personal copy. You can invite them again later.
 

@@ -42,6 +42,7 @@ panelExtensions.registerPropertySection({
 ```typescript
 import type { LibraryShapeDefinition } from '../shapes/library/ShapeLibraryTypes';
 import { createStandardProperties } from '../shapes/ShapeMetadata';
+import { RecordedPath } from '../shapes/path/RecordedPath';
 
 export const myShapes: LibraryShapeDefinition[] = [
   {
@@ -58,9 +59,9 @@ export const myShapes: LibraryShapeDefinition[] = [
       defaultHeight: 86,
       description: 'Regular hexagon shape',
     },
-    // PathBuilder: receives width & height, returns a Path2D in local space (centered at origin)
+    // PathBuilder: receives width & height, returns a RecordedPath in local space (centered at origin)
     pathBuilder: (width, height) => {
-      const path = new Path2D();
+      const path = new RecordedPath();
       const hw = width / 2;
       const hh = height / 2;
       const qw = width / 4;

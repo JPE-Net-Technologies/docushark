@@ -24,8 +24,8 @@ makes them not break for the next helper.
 |---|---|---|
 | **Serialization discipline** | A self-describing node that survives reload in WebKitGTK/Tauri (jsdom tests alone miss this) | the rules below + `src/tiptap/CitationExtension.ts` as the worked example |
 | **Projection foundation** | Derived/async-rendered content that doesn't corrupt local persistence | `src/tiptap/proseProjection.ts` |
-| **Relay round-trip** | The node survives the collaborative Y.Doc (HTML → Y.Doc → HTML) | `relay/src/sync/prose_schema.rs` (`CUSTOM_PROSE_NODES`), `prose_parse.rs`, `prose_html.rs`, `hydration.rs` |
-| **Export** | Renders in PDF + MCP `get_prose` | `src/utils/pdfExport/` (`nodes.ts`, `text.ts`) |
+| **Relay round-trip** | The node survives the collaborative Y.Doc (HTML → Y.Doc → HTML) | `relay/src/sync/prose_schema.rs` (`CUSTOM_PROSE_NODES`), `prose_parse.rs`, `prose_html.rs`, `prose_validate.rs` |
+| **Export** | Renders in PDF export | `src/utils/pdfExport/` (`nodes.ts`, `text.ts`) |
 
 ## Pick your category first
 
@@ -51,7 +51,9 @@ WebKit/Tauri (they survive jsdom, so unit tests alone won't catch it). The rules
 learned the hard way:
 
 1. **Store state in `data-*` attributes**, each with its own `parseHTML` /
-   `renderHTML` in `addAttributes` — no bare auto-rendered attrs.
+   `renderHTML` in `addAttributes` — no bare auto-rendered attrs. `renderHTML`
+   returns a fresh object with fixed keys, never a value taken from the document
+   (`src/tiptap/attributeRenderers.test.ts` checks every renderer).
 2. **Never name an attribute `content`** — it's a reserved ProseMirror schema
    keyword.
 3. **Array-form `renderHTML`** (`['span', {...}]`), never a
@@ -111,9 +113,11 @@ node is **dropped** (inline → unwrapped to text; block → unwrapped to childr
 3. **`prose_html.rs`** (PM → HTML) — add a `block_for` arm returning
    `Block::Void(your_html(el, txn))`; write attrs in a **fixed order**, escaped
    with `escape_attr`. Model it on `citation_html` / `image_html`.
-4. **`hydration.rs`** — add your node type to `block_has_substance` so a block
-   that's childless-but-meaningful (or a paragraph containing only your inline
-   atom) seeds instead of being mistaken for the empty-page placeholder.
+4. **`prose_validate.rs`** — add the type to `is_known_type`, and to `is_atom`
+   if it is an atom. A type missing from `is_known_type` is unwrapped to its
+   children, so an atom is deleted.
+5. Add a case to `relay/tests/prose-fixtures/cases.json`; the relay and editor
+   suites both load it.
 
 ::: warning A new node attribute needs the relay round-trip to be durable in collab
 A custom attribute (beyond the ones already wired) survives local docs via
@@ -133,20 +137,12 @@ node). Add a full **HTML → `html_to_blocks` → `build_prose_node` →
 `fragment_to_html`** round-trip test — that's the regression that proves it
 survives the collaborative pipeline, not just jsdom.
 
-::: tip
-The parse/serialize handlers are explicit per node today (the two citation nodes
-differ in shape: inline-atom-with-text-child vs childless block). When a third or
-fourth node makes them feel repetitive, data-drive them off `CUSTOM_PROSE_NODES`
-— it's a clean, low-risk refactor. `mathInline`/`mathBlock` is the named next
-entry.
-:::
-
 ### 4. Export
 
 Register a renderer in `src/utils/pdfExport/nodes.ts` (`pdfNodeRenderers.register`;
 block renderers live beside it in `blocks.ts`) and handle the node in
 `extractSegments` (`src/utils/pdfExport/text.ts`), so the node appears in PDF
-export and is carried through MCP `get_prose`. `src/utils/pdfExportGolden.test.ts`
+export. `src/utils/pdfExportGolden.test.ts`
 shows what an export contains; add a corpus case and run it with
 `UPDATE_PDF_GOLDEN=1` to record the new node's output.
 
@@ -195,8 +191,8 @@ Two invariants make concurrent edits safe:
 - [ ] (if derived) projection write-back via `PROSE_PROJECTION_META` +
       `setContentSilently`
 - [ ] `CUSTOM_PROSE_NODES` row + `prose_parse` arm + `prose_html` arm +
-      `block_has_substance` entry
+      `is_known_type`/`is_atom` entries and a `cases.json` case
 - [ ] Relay HTML → Y.Doc → HTML round-trip test
-- [ ] PDF/`get_prose` renderer
+- [ ] PDF renderer
 - [ ] (data-backed only) Y.Doc shared type + binding + the two invariants +
       a concurrency test

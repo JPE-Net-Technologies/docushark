@@ -16,12 +16,14 @@
  */
 
 import { useDocumentRegistry } from '../store/documentRegistry';
-import { usePersistenceStore } from '../store/persistenceStore';
+import { NoRoomToOpenError, usePersistenceStore } from '../store/persistenceStore';
+import { DocumentVersionError } from '../migrations/documentMigrations';
 import {
   useRelayDocumentStore,
   RelayDocumentUnavailableOfflineError,
 } from '../store/relayDocumentStore';
 import { useNotificationStore } from '../store/notificationStore';
+import { cancelPendingAutoSave } from '../store/autoSaveGuard';
 
 /**
  * Load `docId` into the editor. Resolves once the document is open, or after
@@ -47,6 +49,12 @@ export async function openDocumentById(docId: string): Promise<void> {
     const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId);
     usePersistenceStore.getState().loadRemoteDocument(doc);
   } catch (error) {
+    // Refused before anything moved (no room for its copy, or newer than this
+    // build): the refusal says why in its own words.
+    if (error instanceof NoRoomToOpenError || error instanceof DocumentVersionError) {
+      useNotificationStore.getState().error(error.message);
+      return;
+    }
     console.error('Failed to load relay document:', error);
     // Being offline is a different problem with a different fix, and the user
     // can only act on the right one.
@@ -61,4 +69,58 @@ export async function openDocumentById(docId: string): Promise<void> {
           : 'Couldn’t open this document. Check your connection and try again.',
       );
   }
+}
+
+/**
+ * After a version restore (DSK-43): reload the document in place, or open the
+ * restored copy (older relays). Like openDocumentById it never rejects: on a
+ * failure it says why, and opens Documents.
+ *
+ * In place, a failed reload leaves the editor showing the document as it was
+ * before the restore. Its next save would write that back over the restore, so
+ * the document closes unsaved, as a deleted document does (DSK-292). The
+ * workspace keeps the restored version.
+ *
+ * For the same reason, an edit to the open view still waiting to be saved is
+ * dropped, before the restored version is fetched and again before it loads:
+ * saved, it would go to the workspace over the restore. (The panel reloads in
+ * place only without a live session, so those saves go over REST.)
+ */
+export async function openRestoredDocument(
+  docId: string,
+  how: { inPlace: boolean },
+  openDocuments?: () => void,
+): Promise<void> {
+  const supersededView = () => how.inPlace && usePersistenceStore.getState().currentDocumentId === docId;
+  try {
+    if (supersededView()) cancelPendingAutoSave();
+    const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId);
+    if (supersededView()) cancelPendingAutoSave();
+    usePersistenceStore.getState().loadRemoteDocument(doc);
+  } catch (error) {
+    console.error('Failed to open restored document:', error);
+    const persistence = usePersistenceStore.getState();
+    const closed = how.inPlace && persistence.currentDocumentId === docId;
+    if (closed) persistence.newDocument(undefined, { discardOpen: true });
+    useNotificationStore.getState().error(restoredNotShown(error, how.inPlace, closed));
+    openDocuments?.();
+  }
+}
+
+/** Why a restored document isn't shown, in the restore's words. */
+function restoredNotShown(error: unknown, inPlace: boolean, closed: boolean): string {
+  const what = inPlace ? 'this document couldn’t be reloaded' : 'the new copy couldn’t be opened';
+  const andClosed = closed ? ', so it was closed' : '';
+  if (error instanceof NoRoomToOpenError) {
+    return (
+      `Restored, but ${what}: this browser’s storage has no room for it${andClosed}. ` +
+      'Settings → Storage shows what uses the space.'
+    );
+  }
+  if (error instanceof DocumentVersionError) {
+    return `Restored, but ${what}: a newer version of DocuShark saved it${andClosed}. Update DocuShark to open it.`;
+  }
+  return inPlace
+    ? `Restored, but this document couldn’t be reloaded${andClosed}. Reopen it from Documents.`
+    : 'Restored, but the new copy couldn’t be opened. Find it in Documents.';
 }

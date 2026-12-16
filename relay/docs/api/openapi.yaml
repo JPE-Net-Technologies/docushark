@@ -80,9 +80,13 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/DocumentMetadata'
+                type: object
+                required: [documents]
+                properties:
+                  documents:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DocumentMetadata'
 
   /api/docs/{id}:
     parameters:
@@ -139,7 +143,15 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/DocumentMetadata'
+                type: object
+                required: [success, newVersion]
+                properties:
+                  success:
+                    type: boolean
+                  newVersion:
+                    type: integer
+                    format: int64
+                    description: The document's `serverVersion` after this save.
         '409':
           description: Version conflict.
         '410':
@@ -180,7 +192,11 @@ paths:
       - $ref: '#/components/parameters/DocId'
     post:
       tags: [docs]
-      summary: Issue a share link for a document
+      summary: Replace a document's per-user shares
+      description: |
+        Replaces the document's `sharedWith` list with the entries given: a
+        user left out, or sent with permission `none`, loses access. Issues no
+        link. Owner-only: the document's owner or a workspace owner.
       security:
         - bearerAuth: []
       requestBody:
@@ -191,11 +207,11 @@ paths:
               $ref: '#/components/schemas/ShareRequest'
       responses:
         '200':
-          description: Share link issued.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ShareLink'
+          description: 'Shares replaced. The body is `{"success": true}`.'
+        '403':
+          description: The caller is neither the document's owner nor a workspace owner.
+        '404':
+          description: Document not found in the caller's workspace.
 
   /api/docs/{id}/transfer:
     parameters:
@@ -411,32 +427,30 @@ paths:
       - $ref: '#/components/parameters/RecoveryPointId'
     post:
       tags: [docs]
-      summary: Restore a recovery point as a new document
+      summary: Restore a recovery point in place
       description: |
-        Writes the recovery point as a NEW document and deletes + tombstones the
-        source id (JP-183). Owner-scoped (it deletes the source). Connected
-        clients receive the source's `Deleted` event (and strand their copy to
-        Trash) and the new document's `Created` event.
+        Writes the version into the same document as ordinary edits, after
+        keeping the current state as a recovery point. `serverVersion` moves
+        on, so a save based on the old state gets 409. `newDocId` echoes this
+        document's id. Owner-scoped: the restore rewrites the document for
+        everyone who has it. Open editors converge on the restored state as on
+        any edit, and document lists receive an `Updated` event.
 
-        Before the source is retired, what it holds then is kept as the newest
-        version in the new document's history. The new document keeps the
-        source's owner; a source with no owner gives a copy with no owner.
-        One restore of a document runs at a time, and repeating a restore you
-        just made returns the same result rather than another copy. If the
-        source can't be retired, the new document is removed again and the
-        source is left as it was.
+        The document keeps its current name and tags. One restore of a
+        document runs at a time, and repeating a restore you just made returns
+        the same result rather than restoring again. If the restored version
+        can't be saved, the document is left as it was.
 
-        The new document is named after the source with one " (Restored)"
-        suffix: restoring a restored document doesn't add a second. If the
-        source is published, its frozen publication moves to the new id
-        unchanged (JP-470), and the response says so.
+        A published document keeps its publication; the response reports it
+        as carried, with its current keys.
       security:
         - bearerAuth: []
       responses:
         '200':
           description: |
-            Restored as a new document. A repeat of a restore this caller made
-            in the last 10 minutes returns the same body.
+            Restored in place. A repeat of a restore this caller made in the
+            last 60 seconds returns the same body, if the document hasn't
+            changed since.
           content:
             application/json:
               schema:
@@ -445,28 +459,29 @@ paths:
                 properties:
                   newDocId:
                     type: string
+                    description: This document's id.
                   serverVersion:
                     type: integer
                     format: int64
-                    description: Always 1, the new document's first version.
+                    description: The document's `serverVersion` after the restore.
                   publishCarried:
                     type: boolean
-                    description: Whether the source's publication moved to the new document.
+                    description: Whether the document is published.
                   publishArtifactKey:
                     type: [string, 'null']
                     description: |
-                      Present when `publishCarried`: the moved artifact's object
-                      key, or null on the filesystem storage backend.
+                      Present when `publishCarried`: the artifact's object key,
+                      or null on the filesystem storage backend.
                   publishManifestKey:
                     type: [string, 'null']
                     description: |
-                      Present when `publishCarried`: the moved manifest's object
-                      key, or null on the filesystem storage backend.
+                      Present when `publishCarried`: the manifest's object key,
+                      or null on the filesystem storage backend.
                   publishBytes:
                     type: integer
                     format: int64
                     description: |
-                      Present when `publishCarried`: the moved publication's size.
+                      Present when `publishCarried`: the publication's size.
         '400':
           description: The id isn't a valid document id, or `pointId` isn't a recovery point id.
         '401':
@@ -482,9 +497,9 @@ paths:
           description: A restore of this document is already running.
         '413':
           description: |
-            The version is larger than the per-document size ceiling allows a
-            new document to be (the workspace's storage quota doesn't apply,
-            so an over-quota workspace can still restore).
+            The version is larger than the per-document size ceiling allows
+            (the workspace's storage quota doesn't apply, so an over-quota
+            workspace can still restore).
           content:
             application/json:
               schema:
@@ -493,10 +508,9 @@ paths:
           description: The recovery point is corrupt.
         '500':
           description: |
-            The restore failed. When the source couldn't be retired, the new
-            document is removed again and nothing is changed. A version
-            incompatible with the document's current structure also answers
-            500.
+            The restore failed. When the save fails, the document is left as
+            it was. A version incompatible with the document's current
+            structure also answers 500.
 
   /api/collections:
     get:
@@ -920,13 +934,15 @@ paths:
       summary: WebSocket upgrade for CRDT sync + awareness
       description: |
         WebSocket endpoint multiplexing SYNC, AWARENESS, AUTH, AUTH_RESPONSE,
-        JOIN_DOC, DOC_EVENT, and ERROR frames. Protocol version negotiated
-        on connect — see `relay/src/server/protocol.rs` and the fixture set
-        at `relay/tests/protocol-fixtures/`.
+        JOIN_DOC, DOC_EVENT, and ERROR frames. The client sends its protocol
+        version as the `protocolVersion` query parameter; a mismatch is
+        refused with HTTP 426 `ERR_PROTOCOL_VERSION_MISMATCH` — see
+        `relay/src/server/protocol.rs` and the fixture set at
+        `relay/tests/protocol-fixtures/`.
 
-        Token verification follows `token-format.md`. Connections whose
-        token region does not match the relay's configured region are
-        rejected with a 403 close.
+        Token verification follows `token-format.md`. A token whose region
+        does not match the relay's configured region gets an AUTH_RESPONSE
+        with `error: "forbidden"`, and the socket stays open.
 
         A JOIN_DOC frame is answered with an ERROR frame (the connection stays
         open) when the document is unknown (`ERR_UNKNOWN_DOC`) or deleted
@@ -943,15 +959,25 @@ paths:
         SYNC frames dropped with `ERR_EDIT_FORBIDDEN` while still receiving
         state.
       parameters:
-        - name: Sec-WebSocket-Protocol
-          in: header
+        - name: protocolVersion
+          in: query
           required: false
           schema:
-            type: string
-            description: Protocol-version negotiation token.
+            type: integer
+          description: |
+            The client's wire-protocol version (`PROTOCOL_VERSION` in
+            `relay/src/server/protocol.rs`).
       responses:
         '101':
           description: WebSocket upgrade.
+        '426':
+          description: |
+            `protocolVersion` doesn't match the relay's. The body starts with
+            `ERR_PROTOCOL_VERSION_MISMATCH`.
+          content:
+            text/plain:
+              schema:
+                type: string
 
   /mcp:
     post:
@@ -1164,23 +1190,27 @@ components:
 
     DocumentMetadata:
       type: object
-      required: [id, title, updated_at]
+      required: [id, name, modifiedAt]
       properties:
         id:
           type: string
-        title:
+        name:
           type: string
-        updated_at:
+        modifiedAt:
+          type: integer
+          format: int64
+          description: Last modification time, in milliseconds since the Unix epoch.
+        ownerId:
           type: string
-          format: date-time
-        owner_id:
-          type: string
-        workspace_id:
-          type: string
-          description: Present in multi-workspace deployments.
-        is_relay_document:
+        isRelayDocument:
           type: boolean
           description: Wire-field for clients to distinguish local-only vs relay-stored.
+        serverVersion:
+          type: integer
+          format: int64
+          description: |
+            Moves on with every successful save. `PUT /api/docs/{id}` compares
+            `expectedVersion` against it.
         collectionId:
           type: string
           nullable: true
@@ -1237,11 +1267,22 @@ components:
 
     ShareRequest:
       type: object
+      required: [shares]
+      description: The complete per-user share list; it replaces the current one.
       properties:
-        expires_at:
-          type: string
-          format: date-time
-          nullable: true
+        shares:
+          type: array
+          items:
+            type: object
+            required: [userId, userName, permission]
+            properties:
+              userId:
+                type: string
+              userName:
+                type: string
+              permission:
+                type: string
+                description: '`view` or `edit`; `none` drops the entry.'
 
     ShareLink:
       type: object
@@ -1259,9 +1300,11 @@ components:
 
     TransferRequest:
       type: object
-      required: [to_user_id]
+      required: [newOwnerId, newOwnerName]
       properties:
-        to_user_id:
+        newOwnerId:
+          type: string
+        newOwnerName:
           type: string
 
     RevocationPush:

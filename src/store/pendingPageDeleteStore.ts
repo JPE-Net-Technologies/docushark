@@ -19,7 +19,7 @@
 
 import { useMemo } from 'react';
 import { create } from 'zustand';
-import { onBeforeDocumentSwitch } from './autoSaveGuard';
+import { onAfterDocumentReload, onBeforeDocumentSwitch } from './autoSaveGuard';
 import { useNotificationStore } from './notificationStore';
 import { usePageStore } from './pageStore';
 import { useRichTextPagesStore } from './richTextPagesStore';
@@ -201,6 +201,28 @@ export function flushPendingPageDeletes(): void {
 
 // A page deleted just before another document opens is deleted in its own.
 onBeforeDocumentSwitch(flushPendingPageDeletes);
+
+/**
+ * After the open document reloads in place, the page it shows may be one
+ * waiting to be deleted: the fresh copy still has it. Its neighbour is shown
+ * instead, as when the deletion was asked for, and Undo shows it again.
+ */
+function showNeighbourOfPendingActive(): void {
+  const { pending } = usePendingPageDeletes.getState();
+  for (const kind of ['canvas', 'prose'] as const) {
+    const list = pageList(kind);
+    const active = list.activeId;
+    if (active === null || !(active in pending)) continue;
+    const at = list.order.indexOf(active);
+    const onShow = (id: string) => !(id in pending);
+    const after = list.order.slice(at + 1).find(onShow);
+    const before = list.order.slice(0, Math.max(0, at)).reverse().find(onShow);
+    const neighbour = after ?? before;
+    if (neighbour) list.open(neighbour);
+  }
+}
+
+onAfterDocumentReload(showNeighbourOfPendingActive);
 
 /** The ids of pages waiting to be deleted, for lists to leave out. */
 export function usePendingDeleteIds(): ReadonlySet<string> {
