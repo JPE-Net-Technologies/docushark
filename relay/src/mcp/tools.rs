@@ -2933,11 +2933,8 @@ fn markdown_to_html(md: &str) -> String {
 /// An unresolvable name is left exactly as written in both contexts rather than
 /// guessed at.
 fn markdown_to_html_with_fields(md: &str, fields: &FieldMap) -> String {
-    use pulldown_cmark::{html, CowStr, Event, Options, Parser, Tag, TagEnd};
-    let mut opts = Options::empty();
-    opts.insert(Options::ENABLE_TABLES);
-    opts.insert(Options::ENABLE_STRIKETHROUGH);
-    opts.insert(Options::ENABLE_TASKLISTS);
+    use pulldown_cmark::{html, CowStr, Event, Parser, Tag, TagEnd};
+    let opts = markdown_options();
 
     // Math first (raw + code-aware), then the field-token pass over the parsed
     // event stream. `protect_math` already emitted math as raw HTML, so pulldown
@@ -3000,16 +2997,65 @@ fn markdown_to_html_with_fields(md: &str, fields: &FieldMap) -> String {
 /// HTML passes through pulldown verbatim (a leading `<div>` is an HTML block; an
 /// inline `<span>` is raw inline HTML). Note: indented (4-space) code blocks are
 /// not detected — agent prose uses fences, and a `$` there would still convert.
+///
+/// A block formula whose line CommonMark reads inside a list item is written at
+/// that item's text column, so it stays in the item; at column 0, CommonMark
+/// would end the list there. The result is parsed once more, and each indented
+/// formula must be read as an HTML block of its own. One that landed in code
+/// goes back to column 0, which ends its items before the code. If one landed
+/// in a raw HTML block begun earlier (a `<pre>`, a comment), or a second pass
+/// still fails, every formula goes to column 0, which is exactly what this
+/// function wrote before it read list items: moving that one alone could end
+/// its item inside the block and leave a comment open over the rest of the page.
 fn protect_math(md: &str) -> String {
+    let mut at_zero = std::collections::HashSet::new();
+    if !md.contains("$$") {
+        return write_math(md, &[], &at_zero).0;
+    }
+    let items = list_item_columns(md);
+    for _ in 0..2 {
+        let (out, indented) = write_math(md, &items, &at_zero);
+        match check_formulas(&out, &indented) {
+            FormulaCheck::Clean => return out,
+            FormulaCheck::InCode(lines) => at_zero.extend(lines),
+            FormulaCheck::InRawHtml => break,
+        }
+    }
+    write_math(md, &[], &at_zero).0
+}
+
+/// A block formula `write_math` wrote indented: its line number in the source,
+/// and where its line and its `<div` start in the output.
+struct IndentedFormula {
+    line: usize,
+    line_start: usize,
+    div: usize,
+}
+
+/// One pass of `protect_math`. A block formula is written at the text column of
+/// the innermost item in `items` that holds its line, unless its line number is
+/// in `at_zero`. Returns the text and the formulas written indented.
+fn write_math(
+    md: &str,
+    items: &[(std::ops::Range<usize>, usize)],
+    at_zero: &std::collections::HashSet<usize>,
+) -> (String, Vec<IndentedFormula>) {
     let mut out = String::with_capacity(md.len());
+    let mut indented = Vec::new();
     // Open fenced-code state: the fence marker byte (`` ` `` or `~`) + run length.
     let mut fence: Option<(u8, usize)> = None;
-    let mut first = true;
-    for line in md.split('\n') {
-        if !first {
+    // The items that may still hold the current line, outermost first, and the
+    // first item not yet reached. Items come in document order, each nested one
+    // inside its parent's range.
+    let mut open: Vec<&(std::ops::Range<usize>, usize)> = Vec::new();
+    let mut next = 0;
+    let mut line_start = 0;
+    for (number, line) in md.split('\n').enumerate() {
+        if number > 0 {
             out.push('\n');
         }
-        first = false;
+        let offset = line_start;
+        line_start += line.len() + 1;
         let trimmed = line.trim_start();
 
         if let Some((fc, flen)) = fence {
@@ -3030,10 +3076,29 @@ fn protect_math(md: &str) -> String {
         if t.len() >= 5 && t.starts_with("$$") && t.ends_with("$$") {
             let inner = t[2..t.len() - 2].trim();
             if !inner.is_empty() && !inner.contains("$$") {
+                while let Some(item) = items.get(next).filter(|item| item.0.start <= offset) {
+                    while open.last().is_some_and(|o| o.0.end <= item.0.start) {
+                        open.pop();
+                    }
+                    open.push(item);
+                    next += 1;
+                }
+                while open.last().is_some_and(|o| o.0.end <= offset) {
+                    open.pop();
+                }
+                let column = match open.last() {
+                    Some(item) if !at_zero.contains(&number) => item.1,
+                    _ => 0,
+                };
                 // Wrap the block in blank lines: a CommonMark HTML block runs
                 // until a blank line, so without the trailing blank a following
                 // non-blank line would be absorbed into the raw `<div>`.
                 out.push('\n');
+                let formula_line = out.len();
+                out.push_str(&" ".repeat(column));
+                if column > 0 {
+                    indented.push(IndentedFormula { line: number, line_start: formula_line, div: out.len() });
+                }
                 out.push_str("<div data-math-block data-latex=\"");
                 out.push_str(&escape_field_attr(inner));
                 out.push_str("\"></div>");
@@ -3044,7 +3109,172 @@ fn protect_math(md: &str) -> String {
 
         protect_inline_math_in_line(line, &mut out);
     }
-    out
+    (out, indented)
+}
+
+/// The pulldown-cmark extensions the MCP Markdown path uses.
+fn markdown_options() -> pulldown_cmark::Options {
+    use pulldown_cmark::Options;
+    let mut opts = Options::empty();
+    opts.insert(Options::ENABLE_TABLES);
+    opts.insert(Options::ENABLE_STRIKETHROUGH);
+    opts.insert(Options::ENABLE_TASKLISTS);
+    opts
+}
+
+/// Each list item of `md` that may hold a block formula, as CommonMark reads
+/// it: its byte range and the column its text starts at. Items in a block
+/// quote are left out: a formula's line carries no `>`, so a quote could not
+/// hold it. So are items nested deeper than the relay stores prose
+/// (`MAX_PROSE_DEPTH` counts a list and an item per level): a formula there
+/// would be dropped with them, so it goes to the deepest item that is kept.
+fn list_item_columns(md: &str) -> Vec<(std::ops::Range<usize>, usize)> {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    const MAX_LEVELS: usize = crate::sync::prose_schema::MAX_PROSE_DEPTH / 2 - 1;
+    let mut items = Vec::new();
+    let mut quotes = 0usize;
+    // For each open item, whether it counts as a level (it is outside quotes).
+    let mut open: Vec<bool> = Vec::new();
+    let mut levels = 0usize;
+    // An offset and the column there, carried from item to item, so a line
+    // that holds many markers is read once.
+    let mut cursor = (0usize, 0usize);
+    for (event, range) in Parser::new_ext(md, markdown_options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::BlockQuote(_)) => quotes += 1,
+            Event::End(TagEnd::BlockQuote(_)) => quotes = quotes.saturating_sub(1),
+            Event::Start(Tag::Item) => {
+                let counts = quotes == 0;
+                open.push(counts);
+                if !counts {
+                    continue;
+                }
+                levels += 1;
+                if levels > MAX_LEVELS {
+                    continue;
+                }
+                let column = column_at(md, &mut cursor, range.start);
+                if let Some(text) = item_text_column(&md[range.start..], column) {
+                    items.push((range, text));
+                }
+            }
+            Event::End(TagEnd::Item) => {
+                if open.pop() == Some(true) {
+                    levels -= 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    items
+}
+
+/// The column at offset `to` of `md`, counted on from `cursor` (an earlier
+/// offset and its column), which then moves to `to`.
+fn column_at(md: &str, cursor: &mut (usize, usize), to: usize) -> usize {
+    if to < cursor.0 {
+        // Out of document order (not expected): count from the line's start.
+        let line_start = md[..to].rfind(['\n', '\r']).map_or(0, |i| i + 1);
+        *cursor = (line_start, 0);
+    }
+    let column = md[cursor.0..to].chars().fold(cursor.1, next_column);
+    *cursor = (to, column);
+    column
+}
+
+/// The column after `c` when it is read at `column`: a line ending (`\n`, or
+/// a lone `\r`) starts column 0, and a tab advances to the next multiple of
+/// four, as in CommonMark.
+fn next_column(column: usize, c: char) -> usize {
+    match c {
+        '\n' | '\r' => 0,
+        '\t' => column / 4 * 4 + 4,
+        _ => column + 1,
+    }
+}
+
+/// The column a list item's text starts at. `rest` is the source from where
+/// pulldown starts the item (its marker, or the indentation before it), and
+/// `column` the column there. Only the indentation, the marker and the space
+/// after it are read.
+fn item_text_column(rest: &str, column: usize) -> Option<usize> {
+    let marker_at = rest.trim_start_matches([' ', '\t']);
+    let mut column = rest[..rest.len() - marker_at.len()].chars().fold(column, next_column);
+    // The marker: a bullet, or up to nine digits and `.` or `)`.
+    let width = match marker_at.as_bytes().first()? {
+        b'-' | b'*' | b'+' => 1,
+        b'0'..=b'9' => {
+            let digits = marker_at.bytes().take(10).take_while(u8::is_ascii_digit).count();
+            if digits > 9 || !matches!(marker_at.as_bytes().get(digits), Some(b'.' | b')')) {
+                return None;
+            }
+            digits + 1
+        }
+        _ => return None,
+    };
+    column += width;
+    let after = &marker_at[width..];
+    let text = after.trim_start_matches([' ', '\t']);
+    let gap = after[..after.len() - text.len()].chars().fold(column, next_column) - column;
+    // The text starts one to four columns after the marker. An item blank on its
+    // first line, or whose text starts further in (as code), starts one column
+    // after it.
+    let blank = matches!(text.as_bytes().first(), None | Some(b'\n' | b'\r'));
+    Some(if blank || gap > 4 { column + 1 } else { column + gap })
+}
+
+/// How the output reads the formulas `write_math` wrote indented.
+enum FormulaCheck {
+    /// Each is an HTML block that starts on the formula's own line.
+    Clean,
+    /// Some landed in code: their source line numbers.
+    InCode(Vec<usize>),
+    /// One landed in a raw HTML block begun on an earlier line, or elsewhere.
+    InRawHtml,
+}
+
+/// Reads `out`, from `write_math`, for the formulas in `indented`. A formula
+/// in code or in a raw HTML block begun earlier (a `<pre>`, a comment) would be
+/// shown as text or dropped.
+fn check_formulas(out: &str, indented: &[IndentedFormula]) -> FormulaCheck {
+    use pulldown_cmark::{Event, Parser, Tag};
+    if indented.is_empty() {
+        return FormulaCheck::Clean;
+    }
+    let mut html_starts = Vec::new();
+    let mut code = Vec::new();
+    for (event, range) in Parser::new_ext(out, markdown_options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::HtmlBlock) => html_starts.push(range.start),
+            Event::Start(Tag::CodeBlock(_)) => code.push(range),
+            _ => {}
+        }
+    }
+    // The formulas and both kinds of block are in document order, and blocks
+    // of each kind don't nest, so one walk over each list is enough.
+    let (mut html, mut next_code) = (0, 0);
+    let mut in_code = Vec::new();
+    for formula in indented {
+        while html_starts.get(html).is_some_and(|&start| start < formula.line_start) {
+            html += 1;
+        }
+        if html_starts.get(html).is_some_and(|&start| start <= formula.div) {
+            continue;
+        }
+        while code.get(next_code).is_some_and(|range| range.end <= formula.div) {
+            next_code += 1;
+        }
+        if code.get(next_code).is_some_and(|range| range.start <= formula.div) {
+            in_code.push(formula.line);
+        } else {
+            return FormulaCheck::InRawHtml;
+        }
+    }
+    if in_code.is_empty() {
+        FormulaCheck::Clean
+    } else {
+        FormulaCheck::InCode(in_code)
+    }
 }
 
 /// `(marker, len)` if `trimmed` opens a fenced code block (3+ `` ` `` or `~`).
@@ -11612,6 +11842,250 @@ mod tests {
         let html = markdown_to_html("$$E = mc^2$$\nThe rest of the story.");
         assert!(html.contains(r#"<div data-math-block data-latex="E = mc^2"></div>"#), "got: {html}");
         assert!(html.contains("<p>The rest of the story.</p>"), "following text stays a paragraph: {html}");
+    }
+
+    /// The first list item's HTML: from its `<li>` to the first `</li>`.
+    fn first_item(html: &str) -> &str {
+        let start = html.find("<li>").expect("a list item");
+        let end = html.find("</li>").expect("a closed list item");
+        &html[start..end]
+    }
+
+    #[test]
+    fn markdown_block_math_in_a_list_item_stays_in_the_item() {
+        // A formula on its own line inside a list item used to end the list:
+        // its `<div>` was written at column 0, and CommonMark ends a list item
+        // at an unindented block after a blank line. The page then read list,
+        // formula, loose paragraph, second list.
+        let html = markdown_to_html(
+            "- First bullet ends with a colon:\n\n  $$x^2 + y^2 = r^2$$\n\n  Continuation paragraph.\n- Second bullet\n",
+        );
+        assert_eq!(html.matches("<ul>").count(), 1, "one list, not two: {html}");
+        let item = first_item(&html);
+        assert!(
+            item.contains(r#"<div data-math-block data-latex="x^2 + y^2 = r^2"></div>"#),
+            "the formula stays in the first item: {html}"
+        );
+        assert!(item.contains("Continuation paragraph."), "so does the text after it: {html}");
+        assert!(html.contains("Second bullet"), "{html}");
+    }
+
+    #[test]
+    fn markdown_block_math_right_under_a_bullet_stays_in_it() {
+        // No blank line between the bullet and the formula, nor after it.
+        let html = markdown_to_html("- Area:\n  $$A = \\pi r^2$$\n- Next\n");
+        assert_eq!(html.matches("<ul>").count(), 1, "one list: {html}");
+        assert!(first_item(&html).contains(r#"data-latex="A = \pi r^2""#), "{html}");
+    }
+
+    #[test]
+    fn markdown_block_math_indented_with_a_tab_stays_in_the_item() {
+        // A tab counts to the next multiple of four columns, as in CommonMark.
+        let html = markdown_to_html("- Tabbed:\n\n\t$$t = 0$$\n- Next\n");
+        assert_eq!(html.matches("<ul>").count(), 1, "one list: {html}");
+        assert!(first_item(&html).contains(r#"data-latex="t = 0""#), "{html}");
+        assert!(!html.contains("<pre>"), "not code: {html}");
+    }
+
+    #[test]
+    fn markdown_block_math_in_an_ordered_item_stays_in_it() {
+        let html = markdown_to_html("1. Step one:\n\n   $$x = 1$$\n\n   After.\n2. Step two\n");
+        assert_eq!(html.matches("<ol>").count(), 1, "one list: {html}");
+        let item = first_item(&html);
+        assert!(item.contains(r#"data-latex="x = 1""#) && item.contains("After."), "{html}");
+    }
+
+    #[test]
+    fn markdown_block_math_in_a_nested_item_stays_in_it() {
+        let html = markdown_to_html("- Outer\n  - Inner:\n\n    $$y = 2$$\n- Next\n");
+        assert_eq!(html.matches("<ul>").count(), 2, "the outer list and one inner list: {html}");
+        let inner_start = html.match_indices("<li>").nth(1).expect("the inner item").0;
+        let inner_end = html.find("</li>").expect("the inner item closes first");
+        assert!(html[inner_start..inner_end].contains(r#"data-latex="y = 2""#), "{html}");
+    }
+
+    #[test]
+    fn markdown_block_math_after_a_nested_list_stays_in_the_outer_item() {
+        let html = markdown_to_html("- Outer:\n  - Inner\n\n  $$z = 3$$\n- Next\n");
+        assert_eq!(html.matches("<ul>").count(), 2, "{html}");
+        let inner_list_end = html.find("</ul>").expect("the inner list");
+        let outer_item_end =
+            inner_list_end + html[inner_list_end..].find("</li>").expect("the outer item");
+        assert!(
+            html[inner_list_end..outer_item_end].contains(r#"data-latex="z = 3""#),
+            "the formula follows the inner list, inside the outer item: {html}"
+        );
+    }
+
+    #[test]
+    fn markdown_block_math_indented_deep_in_an_item_is_not_code() {
+        // Four columns past the item's text would make CommonMark read code;
+        // the formula is written at most three columns in.
+        let html = markdown_to_html("- Deep:\n\n          $$w$$\n- Next\n");
+        assert!(!html.contains("<pre>") && !html.contains("<code>"), "not a code block: {html}");
+        assert_eq!(html.matches("<ul>").count(), 1, "{html}");
+        assert!(first_item(&html).contains(r#"data-latex="w""#), "{html}");
+    }
+
+    #[test]
+    fn markdown_block_math_is_never_code_where_it_was_not() {
+        // A formula outside every list item stays at column 0, so an indented
+        // one never becomes an indented code block that shows raw HTML. Each
+        // input has text CommonMark does not read as a list item, or an item
+        // that a later line closes.
+        for md in [
+            // An ordered item can interrupt a paragraph only if it starts at 1.
+            "The remaining steps:\n10. Compute the mean:\n\n    $$x$$\n",
+            "Continuing:\n2. Integrate:\n\n    $$x$$",
+            // An empty item cannot interrupt a paragraph.
+            "Text\n*\n\n    $$x$$",
+            // A setext underline, not an item.
+            "Title\n-\n\n    $$x$$",
+            // Markers indented too far to start an item.
+            "- a\n      - b\n\n        $$x$$",
+            "- Note:\n  2. more\n\n      $$x$$",
+            "Text\n\t- a\n\n\t  $$x$$",
+            // A less-indented block start closes the item.
+            "- a\n # Heading\n\n     $$x$$",
+            "1. a\n  > quote\n\n    $$x$$",
+            // An HTML block and a table hold their lines.
+            "<div>\n- a\n\n    $$x$$",
+            "a | b\n- | -\n\n    $$x$$",
+            // The blank lines written around a formula end lazy text, which
+            // closes the item that text kept open; the formula after it goes
+            // back to column 0.
+            "- a\n  - b:\n    $$x$$\ntext\n\n    $$x$$",
+            "- Outer:\n  - Inner\n   $$x$$\n\n        $$x$$\n- Next\n",
+            "- Item:\n  $$x$$\n Text.\n\n    $$x$$\n",
+        ] {
+            let html = markdown_to_html(md);
+            assert!(!html.contains("<pre>"), "no formula became code: {md:?} gave {html}");
+            assert!(
+                html.contains(r#"<div data-math-block data-latex="x"></div>"#),
+                "{md:?} gave {html}"
+            );
+        }
+    }
+
+    #[test]
+    fn markdown_block_math_goes_in_the_innermost_item() {
+        // Several markers on one line open nested items; the formula and the
+        // text after it belong to the innermost.
+        for (md, inner) in [
+            ("- - - a\n\n      $$x$$\n\n      more\n", 2),
+            ("- 10. a\n\n      $$x$$\n\n      more\n", 1),
+        ] {
+            let html = markdown_to_html(md);
+            let start = html.match_indices("<li>").nth(inner).expect("the innermost item").0;
+            let end = html.find("</li>").expect("the innermost item closes first");
+            let item = &html[start..end];
+            assert!(item.contains(r#"data-latex="x""#) && item.contains("more"), "{md:?} gave {html}");
+        }
+    }
+
+    #[test]
+    fn markdown_block_math_follows_the_items_own_text_column() {
+        // The column comes from the item's marker and the space after it: two
+        // spaces after `1.` put the text at column 4, and so does a tab after `-`,
+        // or a list indented two columns.
+        for md in [
+            "1.  Wide gap:\n\n    $$x$$\n2.  Next\n",
+            "-\tTabbed marker:\n\n    $$x$$\n-\tNext\n",
+            "  - Indented list:\n\n    $$x$$\n  - Next\n",
+            // An item blank on its marker line takes its text one column after
+            // the marker.
+            "-\n  Blank marker line:\n\n  $$x$$\n- Next\n",
+        ] {
+            let html = markdown_to_html(md);
+            let lists = html.matches("</ol>").count() + html.matches("</ul>").count();
+            assert_eq!(lists, 1, "one list: {md:?} gave {html}");
+            assert!(first_item(&html).contains(r#"data-latex="x""#), "{md:?} gave {html}");
+        }
+    }
+
+    #[test]
+    fn markdown_block_math_in_code_moves_alone() {
+        // The blank lines around `x` end the lazy `text`, which closes both
+        // items, so `y` lands in code at its item's column. It goes back to
+        // column 0 on its own; `x` stays in its item.
+        let html = markdown_to_html("- a\n  - b:\n    $$x$$\ntext\n\n    $$y$$");
+        assert!(!html.contains("<pre>"), "{html}");
+        let x = html.find(r#"data-latex="x""#).expect("x");
+        let y = html.find(r#"data-latex="y""#).expect("y");
+        assert!(x < html.find("</ul>").expect("a list"), "x stays in its item: {html}");
+        assert!(y > html.rfind("</ul>").expect("a list"), "y follows the list: {html}");
+    }
+
+    #[test]
+    fn markdown_block_math_reads_a_lone_cr_as_a_line_ending() {
+        // CommonMark ends a line at a `\r` with no `\n` after it, so the item's
+        // text column counts from there.
+        for md in ["para\r- a\r\n\r\n  $$x$$\r\n", "-\r  foo\n\n  $$x$$\n"] {
+            let html = markdown_to_html(md);
+            assert_eq!(html.matches("<ul>").count(), 1, "one list: {md:?} gave {html}");
+            assert!(first_item(&html).contains(r#"data-latex="x""#), "{md:?} gave {html}");
+        }
+    }
+
+    #[test]
+    fn protect_math_stays_linear_on_a_page_of_list_formulas() {
+        // A write may carry 1 MiB. The page opens with one line of 50,000
+        // nested markers (reading each item's whole line once cost minutes),
+        // then items that each hold a formula and a code block. These passes
+        // take well under a second in a debug build; the bound only catches a
+        // blowup.
+        let mut md = "- ".repeat(50_000);
+        md.push_str("a\n\n  $$x$$\n\n");
+        md.push_str(&"- a\n\n  $$x$$\n\n      code\n\n".repeat(35_000));
+        let started = std::time::Instant::now();
+        let out = protect_math(&md);
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+        assert_eq!(out.matches("\n  <div data-math-block").count(), 35_001);
+    }
+
+    #[test]
+    fn markdown_block_math_on_a_lazy_line_stays_in_its_item() {
+        // A line indented less than its item's text still continues the item's
+        // paragraph (a lazy continuation line), so the formula stays there.
+        let html = markdown_to_html("1. a\n  $$x$$\n2. b\n");
+        assert_eq!(html.matches("<ol").count(), 1, "one list: {html}");
+        assert!(!html.contains("start="), "the list doesn't restart: {html}");
+        assert!(first_item(&html).contains(r#"data-latex="x""#), "{html}");
+
+        let html = markdown_to_html("- a\n  - b\n   $$x$$\n  - c\n");
+        assert_eq!(html.matches("<ul>").count(), 2, "the inner list isn't split: {html}");
+        let b = html.match_indices("<li>").nth(1).expect("item b").0;
+        let b_end = html.find("</li>").expect("item b closes first");
+        assert!(html[b..b_end].contains(r#"data-latex="x""#), "the formula is in b: {html}");
+    }
+
+    #[test]
+    fn markdown_block_math_outside_a_list_starts_at_column_zero() {
+        // Outside a list an indented formula stays a formula, as before, rather
+        // than becoming code. A paragraph or a thematic break is not a list item.
+        for md in [
+            "    $$v = 4$$",
+            "Text\n  $$v = 4$$",
+            "- a\n\nTop level.\n\n    $$v = 4$$",
+            // Text indented less than the item's text, after a blank line,
+            // closes the item.
+            "- a\n\n b\n\n    $$v = 4$$",
+            "* * *\n\n    $$v = 4$$",
+        ] {
+            let html = markdown_to_html(md);
+            assert!(
+                html.contains(r#"<div data-math-block data-latex="v = 4"></div>"#),
+                "{md:?} gave {html}"
+            );
+            assert!(!html.contains("<pre>"), "not code: {md:?} gave {html}");
+        }
+        // A list that a top-level paragraph closed doesn't take the formula back.
+        let html = markdown_to_html("- a\n\nTop level.\n\n  $$v = 4$$");
+        assert!(
+            html.find("</ul>").unwrap() < html.find("data-math-block").unwrap(),
+            "the formula follows the closed list: {html}"
+        );
     }
 
     #[test]

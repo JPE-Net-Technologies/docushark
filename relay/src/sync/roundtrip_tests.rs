@@ -717,6 +717,77 @@ mod inline_image_lift {
     }
 
     #[test]
+    fn markdown_block_math_in_a_list_item_survives_the_seed_pipeline() {
+        // The MCP markdown path keeps a formula inside its list item; the
+        // stored page must too (the editor's item is `paragraph block*`).
+        let html = crate::mcp::tools::markdown_to_html_for_tests(
+            "- Ends with a colon:\n\n  $$x^2$$\n\n  Continuation.\n- Second\n",
+        );
+        let out = seed_round_trip(&html);
+        assert_eq!(out.matches("<ul>").count(), 1, "one list: {out}");
+        let first = &out[out.find("<li>").expect("an item")..out.find("</li>").expect("closed")];
+        assert!(
+            first.contains(r#"data-math-block"#) && first.contains("Continuation."),
+            "the formula and the text after it stay in the first item: {out}"
+        );
+        assert!(out.contains("Second"), "{out}");
+    }
+
+    #[test]
+    fn markdown_block_math_survives_lists_nested_past_the_stored_depth() {
+        // The relay keeps 31 levels of list items. A formula in a deeper item
+        // goes to the deepest item kept, rather than being dropped with its own.
+        // (Past 32 levels the relay's parser lifts what follows the dropped
+        // items, so only survival is checked there.)
+        let level_of_formula = |html: &str| {
+            let at = html.find(r#"data-latex="x""#)?;
+            Some(html[..at].matches("<li").count() - html[..at].matches("</li>").count())
+        };
+        for n in 1..=50usize {
+            let mut md = String::new();
+            for level in 1..=n {
+                md.push_str(&format!("{}- l{level}\n", "  ".repeat(level - 1)));
+            }
+            md.push_str(&format!("\n{}$$x$$\n", "  ".repeat(n)));
+            let out = seed_round_trip(&crate::mcp::tools::markdown_to_html_for_tests(&md));
+            let level = level_of_formula(&out);
+            assert!(level.is_some(), "the formula is kept at {n} levels: {out}");
+            if n <= 32 {
+                assert_eq!(level, Some(n.min(31)), "at {n} levels: {out}");
+            }
+        }
+    }
+
+    #[test]
+    fn markdown_block_math_in_a_raw_html_block_in_an_item_survives_the_seed_pipeline() {
+        // A `<pre>` block runs to `</pre>`, past blank lines, and the relay
+        // drops a `<div>` inside it. The formula goes back to column 0, which
+        // ends the item and the block, as it did before formulas followed items.
+        let html =
+            crate::mcp::tools::markdown_to_html_for_tests("- a\n\n  <pre>\n  b\n  $$x$$\n- c\n");
+        let out = seed_round_trip(&html);
+        assert!(out.contains(r#"data-latex="x""#), "the formula is kept: {out}");
+        assert!(out.contains(">c<"), "{out}");
+    }
+
+    #[test]
+    fn markdown_block_math_in_a_comment_in_an_item_keeps_the_rest_of_the_page() {
+        // `y` sits in a comment inside the item. Moving it alone to column 0
+        // would end the item between `<!--` and `-->`, leaving the comment open
+        // over the rest of the page. Every formula goes to column 0 instead, as
+        // before formulas followed items; the comment stays whole.
+        for md in [
+            "- a\n  $$x$$\n\n  <!--\n  $$y$$\n  -->\n\n  $$z$$\n- b\n\nAfter.\n",
+            "- a\n  $$x$$\n\n      code\n\n  <!--\n  $$y$$\n  -->\n\n  $$z$$\n- b\n\nAfter.\n",
+        ] {
+            let out = seed_round_trip(&crate::mcp::tools::markdown_to_html_for_tests(md));
+            for kept in [r#"data-latex="x""#, r#"data-latex="z""#, ">b<", "After."] {
+                assert!(out.contains(kept), "{kept} is kept from {md:?}: {out}");
+            }
+        }
+    }
+
+    #[test]
     fn marked_text_around_an_inline_image_keeps_its_marks() {
         let out = seed_round_trip(
             "<p><strong>bold before</strong><img src=\"blob://a\"><em>italic after</em></p>",
