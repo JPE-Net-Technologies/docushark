@@ -28,7 +28,7 @@ use super::style_profiles::{
 /// deliberately skipped: the worst post-crash case is "rename not yet durable"
 /// (file absent), the same exposure as a plain write, and the R2 mirror
 /// restore path covers it.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = match path.parent() {
@@ -87,6 +87,22 @@ pub enum MirrorOp {
     SyncSidecar { ws: WorkspaceId, doc_id: DocId },
     /// Drain marker: the worker acks once every prior op has been processed.
     Flush(oneshot::Sender<()>),
+}
+
+impl MirrorOp {
+    /// The workspace the op writes to; none for a flush.
+    pub fn workspace(&self) -> Option<&WorkspaceId> {
+        match self {
+            MirrorOp::Put { ws, .. }
+            | MirrorOp::PutIndex { ws }
+            | MirrorOp::PutCollections { ws }
+            | MirrorOp::PutStyleProfiles { ws }
+            | MirrorOp::PutDeleted { ws }
+            | MirrorOp::Delete { ws, .. }
+            | MirrorOp::SyncSidecar { ws, .. } => Some(ws),
+            MirrorOp::Flush(_) => None,
+        }
+    }
 }
 
 /// Document share entry for tracking who has access
@@ -622,12 +638,30 @@ pub struct DocumentStore {
     restored: RwLock<HashSet<WorkspaceId>>,
     /// Set on a relay with object storage; see [`Restorer`].
     restorer: std::sync::OnceLock<std::sync::Weak<dyn Restorer>>,
+    /// The workspaces closed for good, kept under `closed/`; see
+    /// [`super::closure`].
+    closures: Arc<super::closure::Closures>,
 }
 
 /// Object storage couldn't be read, so what it holds is unknown (DSK-314).
 /// Never to be taken for "nothing there": the caller says to try again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StorageUnreadable;
+
+/// Why nothing may be done in a workspace now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceUnavailable {
+    /// What storage holds of it can't be read: try again.
+    Unreadable,
+    /// It was closed, for good (see [`super::closure`]).
+    Closed,
+}
+
+impl From<StorageUnreadable> for WorkspaceUnavailable {
+    fn from(_: StorageUnreadable) -> Self {
+        Self::Unreadable
+    }
+}
 
 /// Brings a workspace back from object storage onto a machine that doesn't
 /// have it, and a document in it (DSK-314): the server state. MCP, which
@@ -637,7 +671,11 @@ pub trait Restorer: Send + Sync {
         &'a self,
         ws: &'a WorkspaceId,
         doc_id: Option<&'a DocId>,
-    ) -> futures_util::future::BoxFuture<'a, Result<(), StorageUnreadable>>;
+    ) -> futures_util::future::BoxFuture<'a, Result<(), WorkspaceUnavailable>>;
+
+    /// Whether `ws` is known to be closed, storage asked if this machine
+    /// doesn't hold it; see [`DocumentStore::is_closed`].
+    fn closed<'a>(&'a self, ws: &'a WorkspaceId) -> futures_util::future::BoxFuture<'a, bool>;
 }
 
 /// A version kept out of pruning while this is held (DSK-311). See
@@ -697,6 +735,7 @@ impl DocumentStore {
             protected_points: std::sync::Mutex::new(HashMap::new()),
             restored: RwLock::new(HashSet::new()),
             restorer: std::sync::OnceLock::new(),
+            closures: Arc::new(super::closure::Closures::new(&documents_dir)),
         };
 
         // Eagerly preload every workspace index (and collection registry) so
@@ -719,11 +758,28 @@ impl DocumentStore {
 
     /// Bring `ws` back from object storage if this machine doesn't have it,
     /// and then `doc_id` (DSK-314). Await this before acting on a workspace or
-    /// a document outside the REST handlers, which do it on their way in.
-    pub async fn ensure_restored(&self, ws: &WorkspaceId, doc_id: Option<&DocId>) -> Result<(), StorageUnreadable> {
+    /// a document outside the REST handlers, which do it on their way in. A
+    /// closed workspace is refused, with or without object storage.
+    pub async fn ensure_restored(&self, ws: &WorkspaceId, doc_id: Option<&DocId>) -> Result<(), WorkspaceUnavailable> {
         match self.restorer.get().and_then(std::sync::Weak::upgrade) {
             Some(restorer) => restorer.restore(ws, doc_id).await,
-            None => Ok(()),
+            None => self.closures.check(ws),
+        }
+    }
+
+    /// The workspaces closed for good; see [`super::closure`].
+    pub fn closures(&self) -> &Arc<super::closure::Closures> {
+        &self.closures
+    }
+
+    /// Whether `ws` is known to be closed, for a caller that reads nothing of
+    /// it and so needs it neither restored nor readable. Storage is asked when
+    /// this machine doesn't hold the workspace; a closure that can't be read
+    /// doesn't count.
+    pub async fn is_closed(&self, ws: &WorkspaceId) -> bool {
+        match self.restorer.get().and_then(std::sync::Weak::upgrade) {
+            Some(restorer) => restorer.closed(ws).await,
+            None => self.closures.status(ws) == super::closure::Closure::Closed,
         }
     }
 
@@ -4792,8 +4848,12 @@ mod tests {
                 &'a self,
                 _: &'a WorkspaceId,
                 _: Option<&'a DocId>,
-            ) -> futures_util::future::BoxFuture<'a, Result<(), StorageUnreadable>> {
+            ) -> futures_util::future::BoxFuture<'a, Result<(), WorkspaceUnavailable>> {
                 Box::pin(async { Ok(()) })
+            }
+
+            fn closed<'a>(&'a self, _: &'a WorkspaceId) -> futures_util::future::BoxFuture<'a, bool> {
+                Box::pin(async { false })
             }
         }
         let dir = tempdir().unwrap();

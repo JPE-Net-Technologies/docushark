@@ -123,12 +123,21 @@ pub struct PresignedUpload {
     pub expires_at: u64,
 }
 
+/// Says which workspaces' objects may be written. The relay's is its record of
+/// closed workspaces: nothing more of a closed one is written.
+pub trait WriteGate: Send + Sync {
+    fn writable(&self, ws: &WorkspaceId) -> bool;
+}
+
 /// S3/R2-backed blob bytes. Holds the credentials + a `reqwest` client and
 /// exposes the presign / HEAD / DELETE / proxy-transfer operations the relay
 /// needs. All object keys are workspace-scoped (see the module docs).
 pub struct S3Backend {
     config: S3Config,
     http: reqwest::Client,
+    /// Asked before every write to a workspace's objects; see
+    /// [`Self::gate_writes`].
+    gate: std::sync::OnceLock<std::sync::Arc<dyn WriteGate>>,
 }
 
 impl S3Backend {
@@ -155,6 +164,36 @@ impl S3Backend {
                 // Only fails if the TLS backend cannot initialize, which is
                 // exactly when `Client::new()` would have panicked anyway.
                 .expect("R2 HTTP client"),
+            gate: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Refuse every write (PUT or DELETE) to the objects of a workspace `gate`
+    /// doesn't call writable, before anything is sent. Every write funnels
+    /// through [`Self::put_object_at`] and [`Self::delete_object_at`], so no
+    /// writer can miss it: a queue's, a request's still under way when the
+    /// workspace closed, or a future one. Objects outside a workspace's
+    /// folders, such as a closure record, aren't gated. Set once.
+    pub fn gate_writes(&self, gate: std::sync::Arc<dyn WriteGate>) {
+        let _ = self.gate.set(gate);
+    }
+
+    /// The workspace whose documents (`docs/<ws>/`) or files (`ws/<ws>/`) `key`
+    /// names. A workspace id holds no `/`.
+    fn workspace_of_key<'k>(&self, key: &'k str) -> Option<&'k str> {
+        let rest = key.strip_prefix(self.config.key_prefix.as_str())?;
+        let rest = rest.strip_prefix("docs/").or_else(|| rest.strip_prefix("ws/"))?;
+        rest.split_once('/').map(|(ws, _)| ws)
+    }
+
+    /// `Err` for a write to the objects of a workspace that isn't writable.
+    fn check_write(&self, key: &str) -> Result<(), String> {
+        let Some(gate) = self.gate.get() else { return Ok(()) };
+        match self.workspace_of_key(key).and_then(WorkspaceId::from_configured) {
+            Some(ws) if !gate.writable(&ws) => {
+                Err(format!("R2 write to {key} refused: workspace {} isn't open", ws.as_str()))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -276,6 +315,13 @@ impl S3Backend {
     /// the same paired bucket so a region migration carries it along.
     pub fn blob_ledger_key(&self, ws: &WorkspaceId) -> String {
         format!("{}docs/{}/blob_ledger.json", self.config.key_prefix, ws.as_str())
+    }
+
+    /// Object key for the record of a workspace's **closure**:
+    /// `{prefix}closed/{ws}.json`. Outside the workspace's `docs/{ws}/` and
+    /// `ws/{ws}/` folders, so it outlasts them (see `server::closure`).
+    pub fn closure_key(&self, ws: &WorkspaceId) -> String {
+        format!("{}closed/{}.json", self.config.key_prefix, ws.as_str())
     }
 
     /// Canonical request URI (path-style): `/{bucket}/{uri-encoded-key}`, with
@@ -427,6 +473,7 @@ impl S3Backend {
         data: Vec<u8>,
         content_type: &str,
     ) -> Result<(), String> {
+        self.check_write(key)?;
         let payload_hash = hex::encode(Sha256::digest(&data));
         let resp = self
             .send_signed(
@@ -478,6 +525,7 @@ impl S3Backend {
 
     /// DELETE the object at an **explicit key** (JP-200). 404 = success (idempotent).
     pub async fn delete_object_at(&self, key: &str) -> Result<(), String> {
+        self.check_write(key)?;
         let resp = self
             .send_signed("DELETE", key, Bytes::new(), EMPTY_SHA256, &[])
             .await?;
@@ -1611,5 +1659,75 @@ mod tests {
             .map(|a| R2_RETRY_BASE_DELAY * (1 << (a - 1)))
             .sum();
         assert!(worst < Duration::from_secs(1), "retry budget {worst:?} too slow");
+    }
+
+    /// A backend with `prefix`, pointed at a port nothing listens on.
+    fn unreachable_backend(prefix: &str) -> S3Backend {
+        S3Backend::new(S3Config {
+            endpoint: "http://127.0.0.1:9".to_string(),
+            bucket: "blobs".to_string(),
+            region: "auto".to_string(),
+            access_key_id: "k".to_string(),
+            secret_access_key: "s".to_string(),
+            key_prefix: prefix.to_string(),
+            put_ttl_secs: 3600,
+            get_ttl_secs: 3600,
+        })
+    }
+
+    /// A workspace's closure record sits under the backend's key prefix, and
+    /// outside the workspace's own folders, so removing those leaves it.
+    #[test]
+    fn a_closure_record_is_outside_the_workspaces_folders() {
+        let ws = WorkspaceId::from_configured("w1").unwrap();
+        for (prefix, expected) in [("", "closed/w1.json"), ("tenant-a/", "tenant-a/closed/w1.json"), ("tenant-a", "tenant-a/closed/w1.json")] {
+            let backend = unreachable_backend(prefix);
+            let key = backend.closure_key(&ws);
+            assert_eq!(key, expected, "prefix {prefix:?}");
+            assert!(!key.starts_with(&backend.workspace_blob_prefix(&ws)), "{key}");
+            assert!(!key.starts_with(backend.workspace_index_key(&ws).trim_end_matches("index.json")), "{key}");
+            assert_eq!(backend.workspace_of_key(&key), None, "{key}");
+        }
+    }
+
+    /// Calls a workspace writable unless it's the one named.
+    struct AllBut(&'static str);
+
+    impl WriteGate for AllBut {
+        fn writable(&self, ws: &WorkspaceId) -> bool {
+            ws.as_str() != self.0
+        }
+    }
+
+    /// Nothing is written to the objects of a workspace the gate refuses,
+    /// whoever asks: the write is refused before anything is sent. Another
+    /// workspace's writes, and the closure record, go out as usual (here, to a
+    /// port nothing listens on, so they fail on the way).
+    #[tokio::test]
+    async fn a_refused_workspaces_objects_are_never_written() {
+        let backend = unreachable_backend("p/");
+        backend.gate_writes(std::sync::Arc::new(AllBut("w1")));
+        let (closed, open) = (WorkspaceId::from_configured("w1").unwrap(), WorkspaceId::from_configured("w2").unwrap());
+        let doc = DocId::from_http_path("d1".to_string()).unwrap();
+        let hash = "a".repeat(64);
+        let refused = |e: &str| e.contains("isn't open");
+        for key in [
+            backend.doc_object_key(&closed, &doc, "json"),
+            backend.workspace_index_key(&closed),
+            backend.blob_ledger_key(&closed),
+            backend.doc_public_key(&closed, &doc, "json"),
+            backend.object_key(&closed, &hash),
+        ] {
+            let put = backend.put_object_at(&key, b"x".to_vec(), "application/json").await.unwrap_err();
+            assert!(refused(&put), "PUT {key}: {put}");
+            let delete = backend.delete_object_at(&key).await.unwrap_err();
+            assert!(refused(&delete), "DELETE {key}: {delete}");
+        }
+        assert!(refused(&backend.put_object(&closed, &hash, b"x".to_vec(), "image/png").await.unwrap_err()));
+        assert!(refused(&backend.delete_object(&closed, &hash).await.unwrap_err()));
+        for key in [backend.doc_object_key(&open, &doc, "json"), backend.closure_key(&closed)] {
+            let sent = backend.put_object_at(&key, b"x".to_vec(), "application/json").await.unwrap_err();
+            assert!(!refused(&sent), "{key} goes out: {sent}");
+        }
     }
 }

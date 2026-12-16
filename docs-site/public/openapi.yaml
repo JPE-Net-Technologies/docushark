@@ -18,6 +18,12 @@ info:
     While storage can't be read, the answer is a `503` with `Retry-After`:
     nothing is taken for missing.
 
+    A closed workspace (see `/api/v1/internal/workspace/{ws}/close`) is refused
+    for good: every REST and file route answers `410` with
+    `errorCode: WORKSPACE_CLOSED` (the `410` for a deleted document carries no
+    `errorCode`), MCP tool calls fail with `ERR_WORKSPACE_CLOSED`, and
+    WebSocket connections are refused as `/ws` describes.
+
 servers:
   - url: http://localhost:9876
     description: Default self-hosted relay
@@ -942,6 +948,14 @@ paths:
         (a `view` share, or the workspace `viewer` role) has its write-bearing
         SYNC frames dropped with `ERR_EDIT_FORBIDDEN` while still receiving
         state.
+
+        A closed workspace is refused for good. AUTH for it is answered with an
+        AUTH_RESPONSE whose `error` is `ERR_WORKSPACE_CLOSED`, and the relay
+        then closes the connection with code `4410`, reason
+        `workspace closed`; a JOIN_DOC in it gets the same close. A connection
+        open in a workspace when it closes is closed the same way at once, and
+        what the relay hadn't saved of its edits by then is not saved. Code
+        `4410` is final: a client shouldn't reconnect to that workspace.
       parameters:
         - name: Sec-WebSocket-Protocol
           in: header
@@ -1011,6 +1025,73 @@ paths:
           description: Bad shared bearer.
         '503':
           description: Push transport not configured on this relay (no `revocation_push_bearer`).
+
+  /api/v1/internal/workspace/{ws}/close:
+    post:
+      tags: [internal]
+      summary: Close a workspace, for good
+      description: |
+        Server-to-server. Called by the operator's control plane, authenticated
+        with the shared `revocation_push_bearer` secret like
+        `/api/v1/internal/revoke`. No request body.
+
+        The closure is recorded first, on the relay's volume
+        (`relay_documents/closed/{ws}.json`) and in object storage
+        (`closed/{ws}.json` under the configured key prefix). From then on the
+        relay refuses the workspace everywhere: REST and file routes answer
+        `410` with `errorCode: WORKSPACE_CLOSED`, MCP tool calls fail with
+        `ERR_WORKSPACE_CLOSED`, a WebSocket sign-in is refused and open
+        connections are closed with code `4410` (see `/ws`). Nothing more of
+        the workspace is written to object storage, including work already
+        queued; what is stored stays as it is. A relay starting later over the
+        same storage reads the record before it would restore the workspace,
+        and refuses it too.
+
+        Idempotent: closing a closed workspace succeeds again and keeps the
+        first closure's time. A workspace this relay has never seen is closed
+        all the same, so that it can't be created or served later. The relay
+        has no way to reopen a workspace.
+
+        A closure record that can't be read is not taken for an open
+        workspace: the workspace is treated as while storage can't be read
+        (REST answers `503` with `Retry-After`, a JOIN_DOC is put off with
+        `ERR_RATE_LIMIT`), and nothing of it is written to storage, until the
+        record can be read or the workspace is closed again.
+      security:
+        - revocationBearer: []
+      parameters:
+        - name: ws
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The workspace id.
+      responses:
+        '200':
+          description: Closed, and recorded on the volume and in object storage.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [closed, closed_at]
+                properties:
+                  closed:
+                    type: boolean
+                    const: true
+                  closed_at:
+                    type: integer
+                    format: int64
+                    description: When the workspace was first closed, in Unix milliseconds.
+        '400':
+          description: Not a valid workspace id.
+        '401':
+          description: Bad shared bearer.
+        '503':
+          description: |
+            The control-plane transport isn't configured on this relay (no
+            `revocation_push_bearer`), or the record couldn't be written in
+            both places (with `Retry-After`). In the second case the workspace
+            is already closed on this relay: call again to finish recording it.
 
   /api/v1/docs/{id}/preview.png:
     parameters:

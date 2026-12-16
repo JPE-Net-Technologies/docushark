@@ -159,6 +159,22 @@ The relay keeps one connection from holding up the others:
   object storage, and can't read it, answers `JOIN_DOC` with `ERR_RATE_LIMIT`
   too: back off and join again. Any other refusal is final for the connection.
 
+### Closed workspaces
+
+The relay's operator can close a workspace for good. From then on the relay
+refuses it:
+
+- `AUTH` for it is answered with an `AUTH_RESPONSE` whose `error` is
+  `ERR_WORKSPACE_CLOSED`, and the relay then closes the connection with code
+  `4410`, reason `workspace closed`. A `JOIN_DOC` in it gets the same close.
+- A connection open in the workspace when it closes is closed the same way, at
+  once. What the relay hadn't saved of its edits by then is not saved.
+- REST requests for it are answered with `410` and
+  `errorCode: WORKSPACE_CLOSED`, and MCP tool calls fail with
+  `ERR_WORKSPACE_CLOSED`.
+
+Code `4410` is final: a client shouldn't reconnect to that workspace.
+
 ## Offline Support
 
 DocuShark is offline-first. Collaboration features degrade gracefully when the
