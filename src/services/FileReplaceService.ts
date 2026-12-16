@@ -19,6 +19,7 @@ import {
 } from '../utils/fileUtils';
 import { generateThumbnail, type ThumbnailResult } from './ThumbnailGenerator';
 import { validateFileIntegrity } from './FileIntegrityValidator';
+import { canImportIntoDocument } from './FileImportService';
 
 export interface ReplaceResult {
   success: boolean;
@@ -45,6 +46,10 @@ export async function replaceFileContents(
   shapeId: string,
   newFile: File
 ): Promise<ReplaceResult> {
+  // The read-only gate, here for every surface that replaces or re-uploads (the
+  // file viewer, the canvas menu, the Properties panel), including one that was
+  // open before the document turned read-only. It says why.
+  if (!canImportIntoDocument()) return { success: false, error: 'The document is read-only' };
   const shapes = useDocumentStore.getState().shapes;
   const shape = shapes[shapeId];
 

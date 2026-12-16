@@ -14,7 +14,7 @@ import { useDocumentStore } from '../store/documentStore';
 import { useHistoryStore } from '../store/historyStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { useSessionStore } from '../store/sessionStore';
-import { activeDocReadOnlyReason, readOnlyNotice } from '../store/documentRegistry';
+import { activeDocReadOnlyReason, cannotAddNotice } from '../store/documentRegistry';
 import {
   detectFileCategory,
   getMimeType,
@@ -56,7 +56,7 @@ export interface ImportContext {
 export function canImportIntoDocument(): boolean {
   const reason = activeDocReadOnlyReason();
   if (reason === null) return true;
-  useNotificationStore.getState().info(`${readOnlyNotice(reason)}, so nothing can be added to it.`);
+  useNotificationStore.getState().info(cannotAddNotice(reason));
   return false;
 }
 

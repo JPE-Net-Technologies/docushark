@@ -6,6 +6,8 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { ReferenceManagerDialog } from './ReferenceManagerDialog';
 import { useReferenceStore } from '../store/referenceStore';
 import { useNotificationStore } from '../store/notificationStore';
+import { setMovingToTrash } from '../store/movingToTrash';
+import { closeDocument, OPEN_DOC_ID, openEditableDocument } from '../test/openDocument';
 
 beforeEach(() => useReferenceStore.getState().clear());
 afterEach(() => {
@@ -72,5 +74,35 @@ describe('ReferenceManagerDialog', () => {
 
     await waitFor(() => expect(errorSpy).toHaveBeenCalled());
     expect(useReferenceStore.getState().itemOrder).toHaveLength(0);
+  });
+
+  // The manager closes on a read-only document, but a lookup it started can end
+  // after the switch: it adds nothing, and says why rather than "Added 0".
+  it('a DOI lookup that ends after the document turned read-only adds nothing, and says why', async () => {
+    openEditableDocument();
+    try {
+      useNotificationStore.setState({ notifications: [] });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          setMovingToTrash(OPEN_DOC_ID, true);
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ DOI: '10.1000/xyz', type: 'article-journal', title: 'Resolved' }),
+          };
+        }),
+      );
+      render(<ReferenceManagerDialog onClose={noop} />);
+
+      fireEvent.change(screen.getByLabelText('Add by DOI'), { target: { value: '10.1000/xyz' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Look up' }));
+
+      const messages = () => useNotificationStore.getState().notifications.map((n) => n.message);
+      await waitFor(() => expect(messages()).toEqual(['This document is moving to Trash, so nothing can be added to it.']));
+      expect(useReferenceStore.getState().itemOrder).toHaveLength(0);
+    } finally {
+      closeDocument();
+    }
   });
 });

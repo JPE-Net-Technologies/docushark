@@ -905,6 +905,11 @@ export function readOnlyNotice(reason: ReadOnlyReason): string {
   return reason === 'moving-to-trash' ? 'This document is moving to Trash' : 'This document is view only';
 }
 
+/** What every surface that adds to the document says when it can't. */
+export function cannotAddNotice(reason: ReadOnlyReason): string {
+  return `${readOnlyNotice(reason)}, so nothing can be added to it.`;
+}
+
 /**
  * The active document's record, imperatively. Mirrors `useActiveDocumentRecord`
  * for callers outside React (a command's `canExecute`).

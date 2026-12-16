@@ -1,9 +1,11 @@
 /**
  * Tests for reference import + dedup (JP-89 slice 2).
  */
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dedupeReferences, importReferences } from './referenceImport';
+import { citeDoi, citeMinimal } from './citePdf';
 import { useReferenceStore } from '../../store/referenceStore';
+import { closeDocument, openEditableDocument, openReadOnlyDocument } from '../../test/openDocument';
 import type { CSLItem } from '../../types/Citation';
 
 function item(id: string, extra: Partial<CSLItem> = {}): CSLItem {
@@ -54,5 +56,47 @@ describe('importReferences', () => {
     const result = importReferences([item('a-again', { DOI: '10.1/x' }), item('c')]);
     expect(result).toEqual({ added: 1, duplicates: 1 });
     expect(useReferenceStore.getState().listReferences().map((r) => r.id)).toEqual(['a', 'c']);
+  });
+});
+
+// Every import into the library lands here, so the read-only gate is here: a
+// lookup that outlives the moment it was asked in (a DOI takes a while) adds
+// nothing to a document that turned read-only meanwhile.
+describe.each(['view-only', 'moving-to-trash'] as const)('importReferences on a read-only document (%s)', (why) => {
+  beforeEach(() => {
+    useReferenceStore.getState().clear();
+    openReadOnlyDocument(why);
+  });
+  afterEach(() => {
+    closeDocument();
+    vi.unstubAllGlobals();
+  });
+
+  it('adds nothing, and says the document is read-only', () => {
+    expect(importReferences([item('a'), item('b')])).toEqual({ added: 0, duplicates: 0, readOnly: why });
+    expect(useReferenceStore.getState().listReferences()).toEqual([]);
+  });
+
+  it('the cite helpers report it, rather than a duplicate', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ DOI: '10.1000/xyz', type: 'article-journal', title: 'Resolved' }) })),
+    );
+    expect(citeMinimal('paper.pdf', null)).toBe('read-only');
+    expect(await citeDoi('10.1000/xyz')).toBe('read-only');
+    expect(useReferenceStore.getState().listReferences()).toEqual([]);
+  });
+});
+
+describe('importReferences on an editable document (for contrast)', () => {
+  beforeEach(() => {
+    useReferenceStore.getState().clear();
+    openEditableDocument();
+  });
+  afterEach(() => closeDocument());
+
+  it('adds, and the cite helper says so', () => {
+    expect(importReferences([item('a')])).toEqual({ added: 1, duplicates: 0 });
+    expect(citeMinimal('paper.pdf', null)).toBe('added');
   });
 });
