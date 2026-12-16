@@ -2631,8 +2631,37 @@ impl ServerState {
                 continue;
             }
             // Checked again under the document's snapshot lock, which a
-            // restore that took the document meanwhile may hold.
-            self.snapshot_doc_inner(&ws, &doc_id, &handle, ProseBaseline::Sidecar, true);
+            // restore that took the document meanwhile may hold. A snapshot
+            // that panics may have taken the dirty flag without saving: the
+            // document is marked dirty again for the next sweep, and this one
+            // carries on with the others, then the sweeper's other passes.
+            let snapshot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.snapshot_doc_inner(&ws, &doc_id, &handle, ProseBaseline::Sidecar, true)
+            }));
+            if let Err(panic) = snapshot {
+                handle.mark_dirty();
+                log::error!(
+                    "snapshot of {}/{} panicked, and it stays dirty: {}",
+                    ws.as_str(),
+                    doc_id.as_str(),
+                    panic_message(&panic)
+                );
+            }
+        }
+    }
+
+    /// One pass of the sweeper: flatten dirty Y.Docs first (JP-36), when
+    /// `snapshots` are on, then reclaim cold, R2-confirmed docs from the volume
+    /// cache (JP-231), then reclaim deferred orphans whose grace has elapsed
+    /// (JP-127 follow-up; no-op when grace is 0 or nothing is pending).
+    pub(crate) fn sweep(&self, snapshots: bool, doc_cache_max_bytes: u64) {
+        if snapshots {
+            self.sweep_snapshots();
+        }
+        self.evict_cold_docs_if_over_budget(doc_cache_max_bytes);
+        let reclaimed = self.blob_store.reclaim_expired_orphans();
+        if reclaimed > 0 {
+            log::info!("sweeper reclaimed {} expired orphan blob(s)", reclaimed);
         }
     }
 
@@ -2901,6 +2930,20 @@ impl ServerState {
                 doc_id.as_str(),
                 e
             );
+        }
+    }
+}
+
+/// The snapshot sweeper's loop (JP-36): one `sweep` per tick, until the ticks
+/// end. A sweep that panics is logged, and the next tick sweeps again: the
+/// panic used to end the sweeper for the life of the process, and dirty
+/// documents were then saved only as their last client left. The sweep runs
+/// on the async worker, as one sequence: its passes check, then act, and on a
+/// one-worker runtime nothing else of the relay lands in between.
+async fn run_sweeper<T>(mut ticks: impl futures_util::Stream<Item = T> + Unpin, sweep: impl Fn()) {
+    while ticks.next().await.is_some() {
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&sweep)) {
+            log::error!("snapshot sweep panicked: {}", panic_message(&panic));
         }
     }
 }
@@ -3435,21 +3478,11 @@ impl WebSocketServer {
                     tokio::time::interval(std::time::Duration::from_secs(tick_secs));
                 // Skip the immediate first tick; nothing is dirty at startup.
                 ticker.tick().await;
-                loop {
-                    ticker.tick().await;
-                    // Flatten dirty Y.Docs first (JP-36), then reclaim cold,
-                    // R2-confirmed docs from the volume cache (JP-231).
-                    if snapshot_interval_secs > 0 {
-                        sweeper_state.sweep_snapshots();
-                    }
-                    sweeper_state.evict_cold_docs_if_over_budget(doc_cache_max_bytes);
-                    // JP-127 follow-up: reclaim deferred orphans whose grace has
-                    // elapsed (no-op when grace is 0 or nothing is pending).
-                    let reclaimed = sweeper_state.blob_store.reclaim_expired_orphans();
-                    if reclaimed > 0 {
-                        log::info!("sweeper reclaimed {} expired orphan blob(s)", reclaimed);
-                    }
-                }
+                let snapshots = snapshot_interval_secs > 0;
+                run_sweeper(tokio_stream::wrappers::IntervalStream::new(ticker), move || {
+                    sweeper_state.sweep(snapshots, doc_cache_max_bytes)
+                })
+                .await;
             });
             *self.snapshot_task.write().await = Some(handle);
         }
@@ -7438,6 +7471,63 @@ mod tests {
         sweeper.join().unwrap();
         assert!(handle.take_dirty(), "still dirty: the restore snapshots it");
         drop(slot);
+    }
+
+    /// A snapshot that panics in a sweep, after taking the dirty flag, leaves
+    /// its document dirty for the next sweep, and the sweep carries on: the
+    /// other documents are saved, and the volume-cache pass runs.
+    #[tokio::test]
+    async fn a_snapshot_that_panics_keeps_its_document_dirty_and_the_sweep_carries_on() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, _, failing) = resident_doc_with(&state, "failing-doc", &["s1"]).await;
+        let (_, saved_id, saved) = resident_doc_with(&state, "saved-doc", &["s1"]).await;
+        for handle in [&failing, &saved] {
+            handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+            handle.mark_dirty();
+        }
+        // Uploaded and cold: the volume-cache pass deletes its files, if it runs.
+        let cold_id = DocId::from_http_path("cold-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, body_with_shapes("cold-doc", &["s1"])).unwrap();
+        let uploaded = state.doc_store().current_local_gen(&ws, &cold_id);
+        state.doc_store().set_mirrored_gen(&ws, &cold_id, uploaded);
+        let target = Arc::as_ptr(&failing) as usize;
+        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, handle: &DocHandle| {
+            if at == "after-take-dirty" && std::ptr::eq(handle, target as *const DocHandle) {
+                panic!("a snapshot fails after taking the dirty flag");
+            }
+        }));
+        state.sweep(true, 1);
+        *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        assert!(failing.take_dirty(), "the failing document stays dirty");
+        let stored = state.doc_store().get_document(&ws, &saved_id).unwrap();
+        assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "the other document was saved");
+        assert!(state.doc_store().get_document(&ws, &cold_id).is_err(), "the volume-cache pass ran");
+    }
+
+    /// A sweeper fed by the ticks sent on the returned sender.
+    fn sweeper_on_ticks(sweep: impl Fn() + Send + 'static) -> (mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+        let (ticks, received) = mpsc::channel(1);
+        let sweeper = tokio::spawn(run_sweeper(tokio_stream::wrappers::ReceiverStream::new(received), sweep));
+        (ticks, sweeper)
+    }
+
+    /// A sweep that panics doesn't end the sweeper: the next tick sweeps
+    /// again. Before, the panic ended it for the life of the process, and
+    /// dirty documents were saved only as their last client left.
+    #[tokio::test]
+    async fn a_sweep_that_panics_does_not_end_the_sweeper() {
+        let sweeps = Arc::new(AtomicU64::new(0));
+        let s = Arc::clone(&sweeps);
+        let (ticks, sweeper) = sweeper_on_ticks(move || {
+            if s.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("a sweep failed");
+            }
+        });
+        ticks.send(()).await.unwrap();
+        ticks.send(()).await.expect("the sweeper still takes ticks");
+        drop(ticks);
+        sweeper.await.expect("the sweeper ended with its ticks, not with the panic");
+        assert_eq!(sweeps.load(Ordering::SeqCst), 2);
     }
 
     /// DSK-307: a document only ever saved as JSON has no sidecar for the
