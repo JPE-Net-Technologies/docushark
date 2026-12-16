@@ -7479,9 +7479,9 @@ mod tests {
     #[tokio::test]
     async fn a_snapshot_that_panics_keeps_its_document_dirty_and_the_sweep_carries_on() {
         let state = test_server_state_with(TenancyConfig::default(), false).await;
-        let (ws, _, failing) = resident_doc_with(&state, "failing-doc", &["s1"]).await;
-        let (_, saved_id, saved) = resident_doc_with(&state, "saved-doc", &["s1"]).await;
-        for handle in [&failing, &saved] {
+        let (ws, first_id, first) = resident_doc_with(&state, "first-doc", &["s1"]).await;
+        let (_, second_id, second) = resident_doc_with(&state, "second-doc", &["s1"]).await;
+        for handle in [&first, &second] {
             handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
             handle.mark_dirty();
         }
@@ -7490,16 +7490,26 @@ mod tests {
         state.doc_store().save_document(&ws, body_with_shapes("cold-doc", &["s1"])).unwrap();
         let uploaded = state.doc_store().current_local_gen(&ws, &cold_id);
         state.doc_store().set_mirrored_gen(&ws, &cold_id, uploaded);
-        let target = Arc::as_ptr(&failing) as usize;
+        // The sweep's first snapshot fails, whichever document it takes first.
+        let failed = Arc::new(std::sync::Mutex::new(None::<usize>));
+        let f = Arc::clone(&failed);
         *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, handle: &DocHandle| {
-            if at == "after-take-dirty" && std::ptr::eq(handle, target as *const DocHandle) {
+            let mut first_failure = f.lock().unwrap();
+            if at == "after-take-dirty" && first_failure.is_none() {
+                *first_failure = Some(handle as *const DocHandle as usize);
+                drop(first_failure);
                 panic!("a snapshot fails after taking the dirty flag");
             }
         }));
         state.sweep(true, 1);
         *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let failed = failed.lock().unwrap().expect("a snapshot failed");
+        let (failing, other_id) = match failed == Arc::as_ptr(&first) as usize {
+            true => (&first, &second_id),
+            false => (&second, &first_id),
+        };
         assert!(failing.take_dirty(), "the failing document stays dirty");
-        let stored = state.doc_store().get_document(&ws, &saved_id).unwrap();
+        let stored = state.doc_store().get_document(&ws, other_id).unwrap();
         assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "the other document was saved");
         assert!(state.doc_store().get_document(&ws, &cold_id).is_err(), "the volume-cache pass ran");
     }
