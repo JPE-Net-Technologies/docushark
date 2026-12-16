@@ -22,7 +22,7 @@ The distributable artifacts carry **independent SemVer** — they ship and versi
 ### What this means right now (pre-GA, `-beta` pre-releases)
 
 - **Breaking changes are allowed** if a tested document migration in `/src/migrations/` lands in the same change. The bar is "no developer or future user is surprised by silent data loss," not "the wire/storage format is frozen."
-- Migrations must be **idempotent**, **logged**, and **tested** against a fixture of the pre-change format. See `src/migrations/teamDocumentMigration.ts` + its tests as the canonical pattern.
+- Migrations must be **idempotent**, **logged**, and **tested** against a fixture of the pre-change format. Format changes go through `src/migrations/documentMigrations.ts`: bump `DOCUMENT_VERSION` in `src/types/Document.ts`, write a pure `migrateVNToVN1`, append it to `MIGRATIONS`, and add an old-format fixture to `documentMigrations.test.ts`.
 - Wire-protocol changes still bump `PROTOCOL_VERSION` in both `src/collaboration/protocol.ts` and `relay/src/server/protocol.rs`, with matching fixtures under `relay/tests/protocol-fixtures/`.
 
 ### What this means at GA (the first stable release and after)
@@ -49,8 +49,8 @@ Once a stable (non-`-beta`) release ships:
 ## Technology Stack
 
 - **Runtime**: Bun (package manager and JS runtime — not Node.js)
-- **Desktop**: Tauri v2 (Rust backend: Axum + Tokio WebSocket server, JWT auth, file system)
-- **Language**: TypeScript (strict mode), Rust (Tauri backend)
+- **Desktop**: Tauri v2 (Rust shell: windows, file system and bundled docs; a client of the relay)
+- **Language**: TypeScript (strict mode), Rust (Tauri shell and relay)
 - **UI Framework**: React 18+ (UI chrome only — canvas rendering is pure Canvas 2D API)
 - **State Management**: Zustand with Immer middleware
 - **Collaboration**: Yjs CRDTs over WebSocket
@@ -64,6 +64,9 @@ Once a stable (non-`-beta`) release ships:
 ```bash
 # Install dependencies
 bun install
+
+# The desktop crate bundles the offline docs. Build them once.
+cd docs-site && bun install && bun run build:offline && cd ..
 
 # Development server (web only)
 bun run dev
@@ -95,11 +98,14 @@ bun run tauri:build
 # Check Rust backend compiles
 cargo check --manifest-path src-tauri/Cargo.toml
 
-# Run Rust tests
+# Run Rust tests (desktop)
 cargo test --manifest-path src-tauri/Cargo.toml
+
+# Run Rust tests (relay)
+cargo test --manifest-path relay/Cargo.toml --locked
 ```
 
-A `Taskfile.yml` is also available for use with [Task](https://taskfile.dev/) — `task check` runs typecheck + all tests.
+A `Taskfile.yml` is also available for use with [Task](https://taskfile.dev/) — `task check` runs the typecheck and the frontend and desktop tests; it skips the docs build and the relay tests, which CI also runs.
 
 ### Tauri Requirements
 
@@ -115,7 +121,7 @@ Desktop development requires Rust toolchain (via [rustup](https://rustup.rs/)) a
 
 Tests use Vitest with jsdom environment. Config is inline in `vite.config.ts` (no separate vitest config file). Test globals (`describe`, `it`, `expect`) are available without imports.
 
-Test files live alongside source code with `.test.ts` suffix (1045 tests across 32 files):
+Test files live alongside source code with `.test.ts` suffix:
 - `/src/math/` — Vec2, Mat3, Box, geometry (204 tests)
 - `/src/engine/` — Camera, InputHandler, Renderer, SpatialIndex, HitTester
 - `/src/store/` — DocumentStore, SessionStore, PageStore, HistoryStore, connectionStore
@@ -137,7 +143,7 @@ Store Layer (Zustand stores — see below)
     ↓
 Storage Layer (localStorage for state, IndexedDB for blobs via BlobStorage)
     ↓
-Tauri Backend (src-tauri/ — native file system, WebSocket server, authentication)
+Tauri Backend (src-tauri/ — native file system, windowing; a client of the relay)
 ```
 
 ### Store Separation
@@ -147,8 +153,8 @@ Zustand stores are split by responsibility:
 **Core stores** (`/src/store/`):
 - **DocumentStore**: Shape data, connections, groups — the single source of truth for document content
 - **SessionStore**: Selection, camera state, active tool, cursor — ephemeral UI state. The engine moves its own camera (wheel, Pan tool, keys) and tells the store once per drawn frame (`Engine.syncCameraToStore` via the Renderer's frame-start hook), so UI that reads the camera keeps up; don't sync it anywhere else
-- **HistoryStore**: Undo/redo with complete document snapshots
-- **PageStore**: Multi-page document structure and ordering
+- **HistoryStore**: Undo/redo: per-page snapshots for local documents; the Yjs `UndoManager` in a collaboration session
+- **PageStore**: Diagram pages and their order; writing pages are in `richTextPagesStore`
 - **PersistenceStore**: Document save/load, auto-save, localStorage management
 
 **Collaboration stores** (`/src/store/` and `/src/collaboration/`):
@@ -181,14 +187,18 @@ Real-time multi-user editing runs through the **standalone relay** (`relay/`, Ax
 
 **Authoritative relay Y.Doc (JP-34):** the standalone relay (`relay/src/sync/`)
 now holds an authoritative server-side `Y.Doc` (the `yrs` crate) per active
-document. On `JOIN_DOC` it hydrates the doc's active page from the JSON snapshot
+document. On `JOIN_DOC` it hydrates every page from the JSON snapshot
 and answers the joining client's `SyncStep1` with authoritative state; inbound
 SYNC frames are applied to the Y.Doc and rebroadcast to peers. This makes the
 relay the source of truth (removing whole-document last-write-wins) — it is a
 **behavior** change only: the wire frames are unchanged lib0-v1 sync bodies and
 `PROTOCOL_VERSION` does **not** move. The relay Y.Doc's shared types
-(`shapes` map, `shapeOrder` array, `metadata` and `settings` maps) must keep mirroring
-`src/collaboration/YjsDocument.ts`. One root only the relay writes: the
+must keep mirroring `src/collaboration/YjsDocument.ts`: per page, the
+`shapes:<pageId>` map, the `shapeOrder:<pageId>` array and the `prose:<pageId>`
+fragment; per document, the `metadata` and `settings` maps, and the
+`references`, `fields`, `prosePages` and `canvasPages` maps, each with its order
+array (`referenceOrder`, `fieldOrder`, `prosePageOrder`, `canvasPageOrder`). One
+root only the relay writes: the
 `agentProse` map (`relay/src/sync/agent_prose.rs`, DSK-14), page id → { block id
 → ms }, the prose blocks an MCP write created, changed or moved, for the editor
 to highlight until they're seen. It's flattened to the JSON's `agentProse`, read
@@ -198,7 +208,7 @@ each dirty Y.Doc back to its JSON snapshot on a configurable interval
 graceful shutdown (SIGINT/SIGTERM) — keeping `serverVersion` and emitting no
 `DocEvent`, so durability no longer depends on a client REST save. Since JP-340
 the flatten writes **every** page's shape surface back to its `pages[id]` object
-(not just the hydrated `activePageId`), so a live page-switch mid-session no
+(not just the active page's), so a live page-switch mid-session no
 longer risks dropping the other pages' edits.
 
 **One connection can't hold up the others (DSK-232):** the relay never waits on
@@ -220,7 +230,7 @@ All coordinate transforms flow through the Camera class. Never manually apply pa
 ```
 Screen Space (canvas pixels)
   → camera.screenToWorld(point) → World Space (infinite 2D plane)
-  → shape.worldToLocal(point)   → Local Space (for rotated shapes)
+  → worldToLocal(point, shape)  → Local Space (for rotated shapes)
 ```
 
 ### Shape System
@@ -238,7 +248,7 @@ Shape library tiers: basic shapes (Rectangle, Ellipse, Line, Text, Connector, Gr
 
 - Tools are state machines responding to normalized input events (`NormalizedPointerEvent` with both screenPoint and worldPoint)
 - One tool active at a time via ToolManager
-- Tools receive `ToolContext` with camera, stores, hitTester, requestRender
+- Tools receive `ToolContext` with the camera, hitTester, requestRender and accessor functions, not the stores
 - Tools can render overlays (selection boxes, guides) in screen space
 
 ## Critical Implementation Rules
@@ -251,6 +261,7 @@ Shape library tiers: basic shapes (Rectangle, Ellipse, Line, Text, Connector, Gr
 - **Incoming shapes**: a shape from the Y.Doc replaces the store's copy (`replaceShape`), never merges. It is one whole value there, so a field it has lost is simply absent, and a merge would keep that field and write it back with the next edit.
 - **Input handling**: InputHandler normalizes mouse/touch/pen. Handle pointer capture on down, release on up. Prevent default on wheel events.
 - **Prose attribute renderers**: an extension attribute's `renderHTML` returns a fresh object with fixed keys, such as `{ 'data-x': String(value) }`, never a value taken from the document. Tiptap 2's `mergeAttributes` turns an own `__proto__` key into inherited DOM attributes, `onerror` included (GHSA-cp6q-959q-f8rh, fixed only in Tiptap 3). `src/tiptap/attributeRenderers.test.ts` checks every renderer.
+- **Platform boundary**: only `src/platform/` imports `@tauri-apps/*`; `src/platform/importBoundary.test.ts` enforces this.
 
 ## MCP (Model Context Protocol) Integration
 
@@ -306,7 +317,7 @@ Active and future work is tracked in the project's internal board, not in this r
 
 ## Keeping docs-site Current
 
-`docs-site/` (VitePress) is published, public documentation — treat it as part of the feature, not an afterthought. When a change adds, renames, moves, or removes user-facing behavior (a Settings tab, a shortcut, a guide-level workflow), update the relevant `docs-site/guide/` page in the **same PR**. The guide is one page per job (Start here, Write, Draw, Organize, Share and collaborate, Make it yours, Export and import, Keyboard shortcuts) and each reads top to bottom, so add a section to the page a feature belongs to rather than a new page. If a page or section moves, keep its old URL working in `docs-site/.vitepress/redirects.ts`; `scripts/docs-guides.test.ts` checks every link, anchor and redirect. UI copy and settings structure drift fast — grep `docs-site/` for the old name before renaming or relocating anything customer-visible, and don't assume an existing doc page is still accurate just because it exists.
+`docs-site/` (VitePress) is published, public documentation — treat it as part of the feature, not an afterthought. When a change adds, renames, moves, or removes user-facing behavior (a Settings tab, a shortcut, a guide-level workflow), update the relevant `docs-site/guide/` page in the **same PR**. The guide is one page per job (Start here, Start with what you do, Write, Draw, Organize, Share and collaborate, Make it yours, Export and import, Keyboard shortcuts) and each reads top to bottom, so add a section to the page a feature belongs to rather than a new page. If a page or section moves, keep its old URL working in `docs-site/.vitepress/redirects.ts`; `scripts/docs-guides.test.ts` checks every link, anchor and redirect. UI copy and settings structure drift fast — grep `docs-site/` for the old name before renaming or relocating anything customer-visible, and don't assume an existing doc page is still accurate just because it exists.
 
 The **Build** section (`docs-site/developer/`, customer-facing label "Build") is the same deal for **developers**: when a change adds, renames, or removes an **extension surface** (a shape/tool/UI-panel API — `ShapeRegistry`, `ToolManager`, `PanelExtensions`) or a **public API** surface (a REST route, an MCP tool, a token/wire-protocol field), update the matching `docs-site/developer/` page in the **same PR**, and grep `docs-site/developer/` for a renamed symbol before you rename it. The Build section is scoped to **extend + integrate**; engine-core and relay CRDT/sync *internals* are deliberately **not** a documented extension surface, so a change there updates AGENTS.md + the OSS Spec, **not** Build. Where a Build reference page is a hand-maintained duplicate of a `relay/docs/*` source (the MCP tool list, token format), a drift-guard test pins it — keep both in sync or the guard fails CI.
 
@@ -475,7 +486,7 @@ only its handler.
 
 Layout is an **app-level** concern — a single active mode for the whole editor,
 not keyed per document. All layout state lives in the `layout` slice on
-`uiPreferencesStore` (`docushark-ui-preferences` localStorage key, version 3):
+`uiPreferencesStore` (`docushark-ui-preferences` localStorage key, version 14):
 
 - `defaultMode` — the single active layout for the app.
 - `modeOverrides[mode][panelId]` — user customization deltas scoped per
@@ -515,7 +526,7 @@ slice.)
 
 ### Conventions when adding panels
 
-Phase A treats `'document' | 'properties' | 'layers'` as the addressable
+Phase A treats `'document' | 'properties' | 'layers' | 'navigator'` as the addressable
 panel ids. Adding a new panel (e.g. an MCP tools panel) means:
 
 1. Extend `PanelId` in `types.ts` and add the panel to `LAYOUT_PRESETS`

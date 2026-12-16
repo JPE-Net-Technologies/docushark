@@ -4,7 +4,7 @@ Bug reports can be easily added as an issue. Reporting bugs is highly-encouraged
 
 ## Help Develop
 
-If you'd like to help develop DocuShark, please see the page in the [app's documentation](https://jpe-net-technologies.github.io/docushark/developer/contributing/).
+If you'd like to help develop DocuShark, please see the page in the [app's documentation](https://docs.docushark.app/developer/contributing).
 
 ## Licensing of contributions (inbound = outbound)
 

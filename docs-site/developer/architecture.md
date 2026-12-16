@@ -105,8 +105,8 @@ Zustand + Immer; mutate only through Immer, never in place.
 |-------|----------------|
 | `documentStore` | Shapes (connectors and groups are *shapes*) + their z-order (`shapeOrder`) — the single source of truth for content |
 | `sessionStore` | Ephemeral UI state: `selectedIds` (a `Set`), `camera`, `hoveredId`, `activeTool`, `cursor` |
-| `historyStore` | Undo/redo — `push(description?)` snapshots the document; `undo()` / `redo()` |
-| `pageStore` | Multi-page structure and ordering |
+| `historyStore` | Undo/redo: per-page snapshots for local documents (`push(description?)`, `undo()` / `redo()`); the Yjs `UndoManager` in a collaboration session |
+| `pageStore` | Diagram pages and their order; writing pages are in `richTextPagesStore` |
 | `persistenceStore` | Save/load, auto-save, localStorage |
 
 Collaboration adds `relayDocumentStore` (workspace/relay-stored documents; cached

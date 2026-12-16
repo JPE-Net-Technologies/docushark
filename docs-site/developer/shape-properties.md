@@ -9,7 +9,7 @@ Every shape in DocuShark has properties that control its appearance and behavior
 
 ## Common Properties
 
-These properties are available on all shapes:
+These properties are available on all shapes, except where a row says otherwise:
 
 ### Position & Size
 
@@ -17,9 +17,11 @@ These properties are available on all shapes:
 |----------|------|-------------|
 | `x` | number | X coordinate (world space) |
 | `y` | number | Y coordinate (world space) |
-| `width` | number | Shape width in pixels |
-| `height` | number | Shape height in pixels |
+| `width` | number | Shape width in pixels (not on ellipses, lines, connectors or groups) |
+| `height` | number | Shape height in pixels (not on ellipses, lines, connectors or groups) |
 | `rotation` | number | Rotation angle in **radians** (the property panel edits it in degrees) |
+
+Ellipses are sized by `radiusX` and `radiusY`, lines and connectors run from `x`, `y` to `x2`, `y2`, and a group's extent comes from its `childIds`.
 
 ### Appearance
 
@@ -263,14 +265,16 @@ values in `src/shapes/ShapeMetadata.ts`):
 Access shape properties via the document store:
 
 ```javascript
+import { useDocumentStore } from '@/store/documentStore';
+
 // Get a shape
-const shape = documentStore.getShape(shapeId);
+const shape = useDocumentStore.getState().getShape(shapeId);
 
 // Read properties
 console.log(shape.fill, shape.strokeWidth);
 
 // Update properties
-documentStore.updateShape(shapeId, {
+useDocumentStore.getState().updateShape(shapeId, {
   fill: '#ff0000',
   strokeWidth: 2
 });
