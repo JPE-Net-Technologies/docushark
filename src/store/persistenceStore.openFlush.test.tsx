@@ -324,7 +324,10 @@ describe('a restore whose document can\'t be shown (DSK-315)', () => {
         return doc;
       }),
     } as never);
-  const lastMessage = () => useNotificationStore.getState().notifications.at(-1)?.message ?? '';
+  const lastMessage = () => {
+    const { notifications } = useNotificationStore.getState();
+    return notifications[notifications.length - 1]?.message ?? '';
+  };
 
   it('in place, refused for lack of room: the document closes unsaved, so its old view never goes back over the restore', async () => {
     render(<Harness />);
