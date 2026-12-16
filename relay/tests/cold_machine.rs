@@ -1422,6 +1422,30 @@ async fn a_connected_tab_is_told_and_let_go_and_its_edit_stays_unsaved() {
     assert_eq!(relay.fake.writes_to(WS, since), Vec::<String>::new(), "written after the closure");
 }
 
+/// The workspace is closed from the closure's first step: a tab that asks for
+/// a document while the record is still being written is given nothing, and
+/// is told and let go once it is written.
+#[tokio::test]
+async fn a_join_while_the_closure_is_recorded_is_not_answered() {
+    let relay = Relay::running().await;
+    let (mut tab, answer) = relay.sign_in(WS).await;
+    assert_eq!(answer["success"], json!(true), "{answer}");
+    // Storage takes its time over the record of the closure.
+    let release = relay.fake.hold_write(format!("closed/{WS}.json"));
+    let joining = async {
+        relay.fake.asked_write().await;
+        let join = encode_message(MESSAGE_JOIN_DOC, &json!({ "docId": "plan" })).unwrap();
+        tab.send(WsMessage::Binary(join)).await.unwrap();
+        let answered = tokio::time::timeout(Duration::from_millis(500), tab.next()).await;
+        release.notify_one();
+        answered
+    };
+    let ((status, _), answered) = tokio::join!(relay.close(), joining);
+    assert_eq!(status, StatusCode::OK);
+    assert!(answered.is_err(), "the join was answered: {answered:?}");
+    assert_eq!(closed_with(&mut tab).await, (CLOSED.0, CLOSED.1.to_string()));
+}
+
 /// Work queued for storage before the closure is dropped, not uploaded:
 /// nothing of the workspace reaches storage after it, also when the relay
 /// stops and flushes. Another workspace's work goes on.

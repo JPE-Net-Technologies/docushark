@@ -4524,10 +4524,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
     // gets the drain window to do it. Until then it is read as usual, so what it
     // sent before it saw the request is merged.
     let mut closing = false;
-    // Told its workspace is closed, the client is asked to close the same way,
-    // but nothing more it sends is read: nothing more of the workspace is
-    // taken in.
-    let mut refusing = false;
+    // Or told its workspace is closed, it's asked to close the same way. What
+    // it sends meanwhile is read as usual: nothing of a closed workspace is
+    // taken in or answered.
+    let mut told_closed = false;
     let mut send_done = false;
     let drain_deadline = tokio::time::sleep(state.shutdown_timing.drain);
     tokio::pin!(drain_deadline);
@@ -4541,7 +4541,6 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
             incoming = ws_receiver.next() => {
                 let Some(Ok(msg)) = incoming else { break };
                 match msg {
-                    Message::Binary(_) if refusing => {}
                     Message::Binary(data) => {
                         // JP-309: enforce the inbound per-message cap here so an
                         // over-cap frame is gracefully rejected (tell the client,
@@ -4637,7 +4636,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
                     .reset(tokio::time::Instant::now() + state.shutdown_timing.drain);
             }
             _ = &mut drain_deadline, if closing => {
-                if refusing {
+                if told_closed {
                     log::info!("Client {} dropped: it did not close once told its workspace is closed", client_id);
                 } else {
                     log::info!("Client {} dropped: it did not close within the shutdown drain", client_id);
@@ -4669,7 +4668,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
         }
         if let Some(close) = tell.filter(|_| !closing) {
             closing = true;
-            refusing = true;
+            told_closed = true;
             if let Some(tx) = close_tx.take() {
                 let _ = tx.send(close);
             }
