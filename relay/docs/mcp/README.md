@@ -14,9 +14,7 @@ spec lives next door in [`../api/`](../api/README.md).
 ## Endpoint & transport
 
 - **HTTP endpoint:** `POST /mcp`. JSON-RPC 2.0 over HTTP (streamable-HTTP MCP).
-- **Send `Accept: application/json`.** If you send
-  `Accept: text/event-stream`, the server replies with SSE framing; plain
-  JSON clients should not advertise the event-stream type.
+- **Responses** to `POST /mcp` are always JSON.
 
 ### Where it listens — `[mcp].expose`
 
@@ -35,7 +33,8 @@ Every request carries `Authorization: Bearer <token>`. Two credential types
 are accepted, tried in this order:
 
 1. **Static MCP token** — a per-host bearer (generated on first run, persisted
-   to `mcp_token` under the data dir, logged at startup). Authenticates as the
+   to `mcp_token` under the data dir, its last four characters logged at
+   startup; set `RELAY_SHOW_MCP_TOKEN=1` to log it in full). Authenticates as the
    single-tenant (`default`) workspace. This is the desktop / local default.
    **Refused when `expose = "public"`** — it resolves to the catch-all
    `default` workspace, so a network-reachable (potentially multi-tenant) pod
@@ -86,7 +85,7 @@ All tools are namespaced `docushark_*`.
 | -- | -- |
 | `list_documents` | List documents in the workspace (`id`, `name`, `modifiedAt`, `source`, and page counts). `pageCount` is the **canvas + prose total**; `canvasPageCount` and `prosePageCount` give the breakdown (a document has a diagram canvas and a separate prose body). |
 | `get_document` | Document metadata + canvas `pages` summary + `prosePages` summary + `fields` (the document's `{{name}}` values). The map of what exists. |
-| `get_page` | The shapes on one canvas page, as DSL objects in z-order; coordinates are shape centres, rounded to 2 decimals. Optional filters combine: `ids`, `kinds`, `text` (case-insensitive substring) and `region` (`{minX, minY, maxX, maxY}`; connectors attached to a selected shape come along). `fields` projects each shape to the listed keys (`id` is always kept), and `summary: true` returns the matching count by kind and bounding box instead of the shapes. Read a large page summary-first. |
+| `get_page` | The shapes on one canvas page, as DSL objects in z-order; coordinates are shape centres, rounded to 2 decimals. Optional filters combine: `ids`, `kinds`, `text` (case-insensitive substring) and `region` (`{minX, minY, maxX, maxY}`; connectors attached to a selected shape come along). `fields` projects each shape to the listed keys (`id` is always kept), and `summary: true` returns the matching count by kind and bounding box instead of the shapes. Read a large page summary-first. A shape lying entirely inside a frame (a titled region) carries `frame`, the innermost frame's id, and each frame carries `contains`, the shapes it holds; moving a frame's contents is up to you. |
 | `get_shape` | One shape on a page, by id, as a DSL object (the read-one companion to `get_page`). A connector reads whole: its start `x`, `y`, its `waypoints` and its end `x2`, `y2`, placed on the shapes it joins as the editor draws it. If a joined shape has moved since an orthogonal route was stored, the read gives the route the editor draws now. |
 | `get_prose` | All prose pages (or one, with `pageId`): `id`, `name`, `order`, HTML `content`, and `revision` (a hash of that content, for the whole-page writers' `expectedRevision`). Embedded images appear as `blob://<hash>` references — list them with `list_files`, fetch bytes with `get_file`. |
 | `list_files` | Every file attached to the document: canvas file shapes (`fileName`, `mimeType`, `sizeBytes`, `fileCategory`) and prose-embedded images, each with its `blobRef` (content hash) and whether the bytes are `inStore` on this relay. |
@@ -99,6 +98,7 @@ All tools are namespaced `docushark_*`.
 | `get_storage` | Workspace storage stats: `usedBytes` (documents + files combined — the metered total), its halves `docBytes`/`blobBytes`, `quotaBytes` (`null` = unlimited), `maxBlobBytes` (per-file ceiling), `maxDocBytes` (per-document ceiling, `null` = none), `backend`. Check headroom before a large `add_file` upload or a big write. |
 | `get_skills` | Agent onboarding: with no args, the **content contract** (rules for valid prose + shapes) plus a recipe catalogue; with `{ skill }`, that recipe's full steps. Call it first if unsure how a tool expects its input — authoring valid content avoids the relay having to heal it. |
 | `list_icons` | Discover icon IDs to put on shapes: `{ id, name, category }` entries plus the match `total` and available `categories`. Filter with `query` (substring over id + name) and/or `category`; cap with `limit` (default 50, max 200). Apply an id via `add_shape`/`update_shape` (`iconId`). |
+| `list_shapes` | Discover the library shapes you can add by type (flowchart, UML use case, class, sequence and activity, ERD, and the basic shapes and frames): `{ type, name, category, width, height, description, props }` entries and the `categories`; each prop is `{ key, type, min?, max?, options? }`. Filter with `query` (substring over type, name and description) and/or `category`. |
 
 ### Author
 
@@ -132,7 +132,7 @@ All tools are namespaced `docushark_*`.
 | -- | -- |
 | `add_canvas_page` | Append a blank canvas page; returns `{ id }`. Target it with the returned id in `add_shape(s)`/`generate_diagram` to build a second diagram in the same document. |
 | `rename_canvas_page` | Rename a canvas page. |
-| `add_shape` | Add one shape (rectangle, ellipse, text, connector). Rectangles/ellipses may carry an icon: `iconId` (from `list_icons`), `iconDisplayMode` (`inside`/`badge`/`icon-only`), `iconSize`. A connector's ends are stored on the shapes it joins; with `routingMode: "orthogonal"` the relay routes it around the shapes in between and stores the route. |
+| `add_shape` | Add one shape (rectangle, ellipse, text, connector, or a library shape: `kind: "library"` with a `type` from `list_shapes` and its `props`; an unknown type is refused, and an unknown or unaccepted prop is dropped and reported in `fixes`). Rectangles/ellipses may carry an icon: `iconId` (from `list_icons`), `iconDisplayMode` (`inside`/`badge`/`icon-only`), `iconSize`. A connector's ends are stored on the shapes it joins; with `routingMode: "orthogonal"` the relay routes it around the shapes in between and stores the route. |
 | `add_shapes` | Add many shapes in one all-or-nothing call. A connector may join, and route around, shapes added in the same call. |
 | `connect` | Connect two existing shapes with a connector, its ends on their anchors. `routing: "orthogonal"` routes it around the shapes in between and stores the route; `"straight"`, the default, draws a line between the anchors. |
 | `update_shape` | Patch an existing shape (`x`, `y`, `w`, `h`, `text`, `style`, and icon fields `iconId`/`iconDisplayMode`/`iconSize` — an empty `iconId` clears it). |
@@ -260,7 +260,7 @@ reload):
 
 - **Shape** tools (`add_shape`/`add_shapes`/`connect`/`update_shape`/
   `delete_shape`/`delete_shapes`/`reorder_shapes`/`restack_shapes`/`generate_diagram`) write the live shape map
-  when the doc is resident *and* the target page is the active page. (Canvas
+  when the doc is resident, on any canvas page. (Canvas
   page-list tools — `add_canvas_page`/`rename_canvas_page` — are JSON-only,
   like the prose page list; a new page's *tab* may lag until reload.)
 - **Prose** tools (`set_prose`/`add_prose_page`/`insert_section`/
@@ -343,12 +343,17 @@ the code, not the words, which may change.
 | `ERR_CORRUPT_DOCUMENT` | The stored document isn't in the shape the tools expect. Retrying won't help: report it. |
 | `ERR_UNKNOWN_TOOL`, `ERR_INTERNAL` | No tool by that name; a fault in the relay. |
 
-The prose, table, file and size codes are described with their tools above
+The prose, table, file, size and skill codes come from the tools above
 (`ERR_STALE_WRITE`, `ERR_ANCHOR_*`, `ERR_ID_*`, `ERR_TARGET_*`, `ERR_TABLE_*`,
-`ERR_CELL_RANGE`, `ERR_FILE_*`, `ERR_BAD_BASE64`, `ERR_STORAGE_QUOTA`,
-`ERR_DOC_TOO_LARGE`, `ERR_PROSE_TOO_LARGE`, `ERR_RATE_LIMIT`). Permission refusals
-are `ERR_ACCESS_DENIED`, `ERR_VIEW_FORBIDDEN`, `ERR_EDIT_FORBIDDEN` and
-`ERR_DELETE_FORBIDDEN`.
+`ERR_CELL_RANGE`, `ERR_CELL_ATTR`, `ERR_MERGE_*`, `ERR_SPLIT_NOT_MERGED`,
+`ERR_MOVE_*`, `ERR_INSERT_EMPTY`, `ERR_FILE_*`, `ERR_BAD_*`,
+`ERR_INGEST_NOT_CONFIGURED`, `ERR_URL_NOT_ALLOWED`, `ERR_FETCH_FAILED`,
+`ERR_STORE_UNAVAILABLE`, `ERR_STORAGE_QUOTA`, `ERR_QUOTA_EXCEEDED`,
+`ERR_DOC_TOO_LARGE`, `ERR_PROSE_TOO_LARGE`, `ERR_RATE_LIMIT`,
+`ERR_SKILL_NOT_FOUND`). A document write that would exceed the workspace
+storage quota gets `ERR_STORAGE_QUOTA`; an `add_file` upload over it gets
+`ERR_QUOTA_EXCEEDED`. Permission refusals are `ERR_ACCESS_DENIED`,
+`ERR_VIEW_FORBIDDEN`, `ERR_EDIT_FORBIDDEN` and `ERR_DELETE_FORBIDDEN`.
 
 ## Limits & current constraints
 

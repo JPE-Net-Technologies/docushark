@@ -34,10 +34,10 @@ auth they accept.
 ## Smoke-test the connection
 
 ```bash
-curl -s -H "Authorization: Bearer <token>" https://<host>/mcp -d '{}'
+curl -s -H "Authorization: Bearer <token>" -H "Content-Type: application/json" https://<host>/mcp -d '{"jsonrpc":"2.0","id":1,"method":"ping"}'
 ```
 
-- A JSON-RPC error (e.g. `"Unknown method"`) means the connection + auth are good.
+- A reply carrying `"result":{}` means the connection and auth are good.
 - A **401** means the token is missing or invalid. If it carries a
   `WWW-Authenticate: Bearer resource_metadata=…` header, that's the relay's OAuth
   discovery pointer — expected on any unauthenticated request, and how OAuth-based

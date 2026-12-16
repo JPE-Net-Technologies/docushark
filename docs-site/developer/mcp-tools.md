@@ -19,9 +19,7 @@ spec lives at [REST API Reference](./rest-api).
 ## Endpoint & transport
 
 - **HTTP endpoint:** `POST /mcp`. JSON-RPC 2.0 over HTTP (streamable-HTTP MCP).
-- **Send `Accept: application/json`.** If you send
-  `Accept: text/event-stream`, the server replies with SSE framing; plain
-  JSON clients should not advertise the event-stream type.
+- **Responses** to `POST /mcp` are always JSON.
 
 ### Where it listens — `[mcp].expose`
 
@@ -39,7 +37,8 @@ Every request carries `Authorization: Bearer <token>`. Two credential types
 are accepted, tried in this order:
 
 1. **Static MCP token** — a per-host bearer (generated on first run, persisted
-   to `mcp_token` under the data dir, logged at startup). Authenticates as the
+   to `mcp_token` under the data dir, its last four characters logged at
+   startup; set `RELAY_SHOW_MCP_TOKEN=1` to log it in full). Authenticates as the
    single-tenant (`default`) workspace. This is the desktop / local default.
    **Refused when `expose = "public"`** — it resolves to the catch-all
    `default` workspace, so a network-reachable (potentially multi-tenant) pod
@@ -92,7 +91,7 @@ All tools are namespaced `docushark_*`.
 | `get_document` | Document metadata + canvas `pages` summary + `prosePages` summary + `fields` (the document's <code v-pre>{{name}}</code> values). The map of what exists. |
 | `get_page` | The shapes on one canvas page, as DSL objects in z-order; coordinates are shape centres, rounded to 2 decimals. Optional filters combine: `ids`, `kinds`, `text` (case-insensitive substring) and `region` (`{minX, minY, maxX, maxY}`; connectors attached to a selected shape come along). `fields` projects each shape to the listed keys (`id` is always kept), and `summary: true` returns the matching count by kind and bounding box instead of the shapes. Read a large page summary-first. A shape lying entirely inside a frame (a titled region) carries `frame`, the innermost frame's id, and each frame carries `contains`, the shapes it holds; moving a frame's contents is up to you. |
 | `get_shape` | One shape on a page, by id, as a DSL object (the read-one companion to `get_page`). A connector reads whole: its start `x`, `y`, its `waypoints` and its end `x2`, `y2`, placed on the shapes it joins as the editor draws it. If a joined shape has moved since an orthogonal route was stored, the read gives the route the editor draws now. |
-| `get_prose` | All prose pages (or one, with `pageId`): `id`, `name`, `order`, HTML `content`, and `revision` (for the whole-page writers' `expectedRevision`). |
+| `get_prose` | All prose pages (or one, with `pageId`): `id`, `name`, `order`, HTML `content`, and `revision` (a hash of that content, for the whole-page writers' `expectedRevision`). Embedded images appear as `blob://<hash>` references — list them with `list_files`, fetch bytes with `get_file`. |
 | `get_outline` | A prose page's heading outline: ordered `{ index, level, title, id }` (`id` is the heading's durable block id), plus the page's `revision`. Name headings by `id` in the structural tools; an `index` shifts when a heading is added above it. |
 | `list_references` | The document's reference library as CSL-JSON in display order, plus the active `style`. |
 | `resolve_doi` | Resolve a `doi` to a CSL-JSON reference via doi.org content negotiation, **without** writing — preview before `add_reference`. |
@@ -100,8 +99,8 @@ All tools are namespaced `docushark_*`.
 | `get_skills` | Agent onboarding: with no args, the **content contract** (rules for valid prose + shapes) plus a recipe catalogue; with `{ skill }`, that recipe's full steps. Call it first if unsure how a tool expects its input — authoring valid content avoids the relay having to heal it. |
 | `list_icons` | Discover icon IDs to put on shapes: `{ id, name, category }` entries plus the match `total` and available `categories`. Filter with `query` (substring over id + name) and/or `category`; cap with `limit` (default 50, max 200). Apply an id via `add_shape`/`update_shape` (`iconId`). |
 | `list_shapes` | Discover the library shapes you can add by type (flowchart, UML use case, class, sequence and activity, ERD, and the basic shapes and frames): `{ type, name, category, width, height, description, props }` entries and the `categories`; each prop is `{ key, type, min?, max?, options? }`. Filter with `query` (substring over type, name and description) and/or `category`. |
-| `list_files` | The document's embedded files/blobs: `{ id, name, mimeType, size }`. Companion to the `blob://<hash>` image refs `get_prose` returns. |
-| `get_file` | One embedded file by id/hash — its metadata (and content where applicable). |
+| `list_files` | Every file attached to the document: canvas file shapes (`fileName`, `mimeType`, `sizeBytes`, `fileCategory`) and prose-embedded images, each with its `blobRef` (content hash) and whether the bytes are `inStore` on this relay. |
+| `get_file` | Fetch an attached file's bytes by `blobRef`. Object-storage backend → a short-lived presigned `url` to GET directly (`expiresAtMs`); filesystem backend → `base64` inline (small files only). The blob must be referenced by the given document. |
 | `get_table` | A prose table's structure — rows, cells, and any `colspan`/`rowspan`/`colwidth` — for span-aware edits via `edit_table`. Also returns the page's `revision`. |
 | `get_storage` | The workspace's storage usage: blob + document bytes against the quota. |
 
@@ -116,11 +115,11 @@ All tools are namespaced `docushark_*`.
 
 | Tool | Purpose |
 | -- | -- |
-| `add_prose_page` | Append a prose page. Markdown by default. |
-| `set_prose` | Write a prose page. Replaces the whole body by default; pass `anchor` (the current text of a block) **or** `id` (a durable `blk-…` block id) to replace **only that block** — a targeted edit. Markdown by default; `format: "html"` supplies styled HTML directly (marks, cell spans, task lists round-trip). A whole-page write returns the page's new `revision` and accepts `expectedRevision` (refused with `ERR_STALE_WRITE` if the page changed after that read; not accepted with `anchor`/`id`, which already check their block). |
-| `insert_block` | Insert a prose block at a position relative to a durable block `id`. |
-| `delete_block` | Delete a prose block by its durable `id`. |
-| `move_block` | Move a prose block to a new position by `id`. |
+| `add_prose_page` | Append a prose page. Markdown by default. A list item that doesn't start with a line of text gets an empty first line, as in a whole-page `set_prose`. |
+| `set_prose` | Write a prose page. Replaces the whole body by default; pass `anchor` (the current text of a line) and/or `id` (the block's durable id) to replace **only that block** — a single bullet, table cell, heading, or paragraph anywhere on the page, with its container + siblings untouched. A rewrite keeps the block's id (continuity), so links/addresses pointing at it survive. Block formatting (cell colour/alignment, heading/paragraph alignment, ordered-list start/type), inline formatting (highlight + text colour, marks), task lists, and a code block's language all round-trip, so they're settable via `format:"html"`. Markdown by default. A whole-page write returns the page's new `revision` and accepts `expectedRevision` (refused with `ERR_STALE_WRITE` if the page changed after that read; not accepted with `anchor`/`id`, which already check their block). A list item must start with a line of text. In a whole-page write, an item that begins with another block (an image, code block, heading, table, quote or nested list) gets an empty first line, reported in `fixes` as `added_line`. An anchored write that would leave an item starting with one is refused (`ERR_INSERT_ITEM_HEAD`), naming the item, as `insert_block` refuses; an image, code block, table or quote after an item's line stays in that item. |
+| `insert_block` | Insert a **new** block beside an existing one without rewriting the page — the additive companion to `set_prose`'s anchored edit (`set_prose`+`anchor`/`id` **changes** a block; `insert_block` **adds** one). Address the neighbor by `anchor` and/or `id`. Anchor a bullet → the content becomes a sibling bullet (a task item under a task list), and a list in the content joins the anchored list at that level; a list item must start with a line of text, so a block after a line (an image, code block, table or quote) joins that line's new bullet, and content that begins with one, or holds a list item that does, is refused (`ERR_INSERT_ITEM_HEAD`), naming the item. Anchor a top-level block, or a line inside a blockquote/cell → inserted at that level. `side` is `before`/`after` (default `after`). Markdown by default. |
+| `delete_block` | Delete a whole block by `anchor` and/or `id` — a paragraph, heading, table-cell line, or a bullet's only line with the bullet — removing the block, not just its text. Inside a list item that holds more (other lines, nested items), only the anchored line goes; `wholeItem: true` removes the nearest item holding the block, with everything in it. Deleting an item's first line is refused (`ERR_DELETE_ITEM_HEAD`) when the block after it isn't a line of text. Deleting the last bullet removes the now-empty list; the page never goes truly empty. |
+| `move_block` | Reorder a block — address the block to move (`anchor`/`id`) plus a target (`targetAnchor`/`targetId`), `side` before/after — to reposition a bullet within or across lists, or reorder top-level blocks (the whole unit moves, nested sub-items included). Same-kind only for now (bullet↔bullet, or top-level↔top-level); bullet↔top-level (lift/sink) is refused. |
 | `rename_prose_page` | Rename a prose page. |
 
 ### Structure (write)
@@ -243,6 +242,13 @@ human `reason`:
   whole page or one block (a replacement that names no id keeps the replaced
   block's), `insert_block` inserted it, or `add_prose_page` created it. A list
   or table has none, and neither does a block the write merged or split.
+- `added_line` — a list item began with another block, so it got an empty first
+  line (a list item must start with a line of text). Reported by the
+  whole-content writes: `set_prose` without `anchor`/`id`, `add_prose_page`, and
+  `insert_section`'s body. `nodeType` is the block that began the item and
+  `path` the item, as index/type pairs: `0/bulletList/2/listItem` is the third
+  item of the list at block 0 (from the body, prefixed `body/`, for
+  `insert_section`).
 
 `add_shapes` tags each fix with the offending `shape` index. Read the array,
 correct the source, and re-send — nothing is silently lost. (Prefer authoring
@@ -257,7 +263,7 @@ reload):
 
 - **Shape** tools (`add_shape`/`add_shapes`/`connect`/`update_shape`/
   `delete_shape`/`delete_shapes`/`reorder_shapes`/`restack_shapes`/`generate_diagram`) write the live shape map
-  when the doc is resident *and* the target page is the active page. (Canvas
+  when the doc is resident, on any canvas page. (Canvas
   page-list tools — `add_canvas_page`/`rename_canvas_page` — are JSON-only,
   like the prose page list; a new page's *tab* may lag until reload.)
 - **Prose** tools (`set_prose`/`add_prose_page`/`insert_section`/
@@ -323,12 +329,17 @@ the code, not the words, which may change.
 | `ERR_CORRUPT_DOCUMENT` | The stored document isn't in the shape the tools expect. Retrying won't help: report it. |
 | `ERR_UNKNOWN_TOOL`, `ERR_INTERNAL` | No tool by that name; a fault in the relay. |
 
-The prose, table, file and size codes are described with their tools above
+The prose, table, file, size and skill codes come from the tools above
 (`ERR_STALE_WRITE`, `ERR_ANCHOR_*`, `ERR_ID_*`, `ERR_TARGET_*`, `ERR_TABLE_*`,
-`ERR_CELL_RANGE`, `ERR_FILE_*`, `ERR_BAD_BASE64`, `ERR_STORAGE_QUOTA`,
-`ERR_DOC_TOO_LARGE`, `ERR_PROSE_TOO_LARGE`, `ERR_RATE_LIMIT`). Permission refusals
-are `ERR_ACCESS_DENIED`, `ERR_VIEW_FORBIDDEN`, `ERR_EDIT_FORBIDDEN` and
-`ERR_DELETE_FORBIDDEN`.
+`ERR_CELL_RANGE`, `ERR_CELL_ATTR`, `ERR_MERGE_*`, `ERR_SPLIT_NOT_MERGED`,
+`ERR_MOVE_*`, `ERR_INSERT_EMPTY`, `ERR_FILE_*`, `ERR_BAD_*`,
+`ERR_INGEST_NOT_CONFIGURED`, `ERR_URL_NOT_ALLOWED`, `ERR_FETCH_FAILED`,
+`ERR_STORE_UNAVAILABLE`, `ERR_STORAGE_QUOTA`, `ERR_QUOTA_EXCEEDED`,
+`ERR_DOC_TOO_LARGE`, `ERR_PROSE_TOO_LARGE`, `ERR_RATE_LIMIT`,
+`ERR_SKILL_NOT_FOUND`). A document write that would exceed the workspace
+storage quota gets `ERR_STORAGE_QUOTA`; an `add_file` upload over it gets
+`ERR_QUOTA_EXCEEDED`. Permission refusals are `ERR_ACCESS_DENIED`,
+`ERR_VIEW_FORBIDDEN`, `ERR_EDIT_FORBIDDEN` and `ERR_DELETE_FORBIDDEN`.
 
 ## Limits & current constraints
 
