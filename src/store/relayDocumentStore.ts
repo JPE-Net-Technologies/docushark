@@ -1401,6 +1401,11 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
     trashRelayDocument: (docId) => {
       const onItsWay = movesToTrash.get(docId);
       if (onItsWay) return onItsWay;
+      // Read-only until the move ends: Trash takes its copy first, and anything
+      // typed after that would miss it, kept only in a stored copy nothing
+      // lists. Leaving at once instead would close the document on a refused
+      // delete, and lose an unsaved editor copy when Trash then let it go.
+      useDocumentRegistry.getState().setMovingToTrash(docId, true);
       const move = (async () => {
         const registry = useDocumentRegistry.getState();
         const connection = useConnectionStore.getState();
@@ -1482,6 +1487,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       movesToTrash.set(docId, move);
       const done = () => {
         if (movesToTrash.get(docId) === move) movesToTrash.delete(docId);
+        useDocumentRegistry.getState().setMovingToTrash(docId, false);
       };
       void move.then(done, done);
       return move;
