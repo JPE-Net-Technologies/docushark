@@ -151,6 +151,9 @@ pub struct S3Backend {
     /// Asked before every write to a workspace's objects; see
     /// [`Self::gate_writes`].
     gate: std::sync::OnceLock<std::sync::Arc<dyn WriteGate>>,
+    /// Told whether each durable write succeeded: the process's monitor, or a
+    /// test's own.
+    durability: &'static crate::observability::DurabilityMonitor,
 }
 
 impl S3Backend {
@@ -178,6 +181,7 @@ impl S3Backend {
                 // exactly when `Client::new()` would have panicked anyway.
                 .expect("R2 HTTP client"),
             gate: std::sync::OnceLock::new(),
+            durability: crate::observability::durability(),
         }
     }
 
@@ -484,7 +488,7 @@ impl S3Backend {
             return Ok(None);
         }
         if !resp.status().is_success() {
-            return Err(format!("R2 HEAD {} -> {}", key, failure(resp).await));
+            return Err(format!("R2 HEAD {} -> {}", key, failure(resp, ERROR_BODY_WAIT).await));
         }
         let content_type = resp
             .headers()
@@ -527,7 +531,7 @@ impl S3Backend {
             )
             .await?;
         if resp.status().is_success() {
-            crate::observability::durability().on_success();
+            self.durability.on_success();
             Ok(())
         } else {
             // Every durable write funnels through here — doc mirrors, the
@@ -541,8 +545,16 @@ impl S3Backend {
             // The monitor decides how loudly: an outage is announced on its
             // first failure and then at intervals, never once per failed write.
             // Call sites keep their own `warn!` with the per-op detail.
-            let err = format!("R2 PUT {} -> {}", key, failure(resp).await);
-            crate::observability::durability().on_failure(key, &err);
+            //
+            // Counted even if this write is cancelled while R2's error is
+            // read: then with the status alone.
+            let failed = FailedWrite {
+                monitor: self.durability,
+                key,
+                err: Some(format!("R2 PUT {} -> {}", key, resp.status())),
+            };
+            let err = format!("R2 PUT {} -> {}", key, failure(resp, ERROR_BODY_WAIT).await);
+            failed.count(&err);
             Err(err)
         }
     }
@@ -550,18 +562,28 @@ impl S3Backend {
     /// GET bytes at an **explicit key** (JP-200). `Ok(None)` on 404 so callers can
     /// treat a truly-absent object distinctly from a transient failure.
     pub async fn get_object_at(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
-        self.get_object_within(key, R2_MAX_ATTEMPTS).await
+        self.get_object_within(key, R2_MAX_ATTEMPTS, None).await
     }
 
     /// [`Self::get_object_at`] in one attempt, answered within `within`: for a
-    /// caller that mustn't keep a client waiting on storage.
+    /// caller that mustn't keep a client waiting on storage. A failure still
+    /// names its status, however long R2's error document takes.
     pub async fn get_object_at_once(&self, key: &str, within: Duration) -> Result<Option<Vec<u8>>, String> {
-        tokio::time::timeout(within, self.get_object_within(key, 1))
+        let by = tokio::time::Instant::now() + within;
+        tokio::time::timeout_at(by, self.get_object_within(key, 1, Some(by)))
             .await
             .unwrap_or_else(|_| Err(format!("R2 GET {}: no answer within {:?}", key, within)))
     }
 
-    async fn get_object_within(&self, key: &str, attempts: u32) -> Result<Option<Vec<u8>>, String> {
+    /// A GET in at most `attempts` attempts. With an answer due `by`, R2's
+    /// error document is waited for through at most half of what's left, so
+    /// the status is reported in time.
+    async fn get_object_within(
+        &self,
+        key: &str,
+        attempts: u32,
+        by: Option<tokio::time::Instant>,
+    ) -> Result<Option<Vec<u8>>, String> {
         let resp = self
             .send_signed_with("GET", key, &self.canonical_uri(key), &[], Bytes::new(), EMPTY_SHA256, &[], attempts)
             .await?;
@@ -569,7 +591,11 @@ impl S3Backend {
             return Ok(None);
         }
         if !resp.status().is_success() {
-            return Err(format!("R2 GET {} -> {}", key, failure(resp).await));
+            let wait = match by {
+                Some(by) => ERROR_BODY_WAIT.min(by.saturating_duration_since(tokio::time::Instant::now()) / 2),
+                None => ERROR_BODY_WAIT,
+            };
+            return Err(format!("R2 GET {} -> {}", key, failure(resp, wait).await));
         }
         resp.bytes()
             .await
@@ -587,7 +613,7 @@ impl S3Backend {
         if resp.status().is_success() || code == 404 {
             Ok(())
         } else {
-            Err(format!("R2 DELETE {} -> {}", key, failure(resp).await))
+            Err(format!("R2 DELETE {} -> {}", key, failure(resp, ERROR_BODY_WAIT).await))
         }
     }
 
@@ -634,7 +660,7 @@ impl S3Backend {
                 .send_signed_to("GET", prefix, &bucket_uri, &query, Bytes::new(), EMPTY_SHA256, &[])
                 .await?;
             if !resp.status().is_success() {
-                return Err(format!("R2 LIST {} -> {}", prefix, failure(resp).await));
+                return Err(format!("R2 LIST {} -> {}", prefix, failure(resp, ERROR_BODY_WAIT).await));
             }
             let body = resp
                 .text()
@@ -977,10 +1003,12 @@ fn parse_list_objects_v2(xml: &str) -> Result<ListPage, String> {
 /// `<Error>` document is a few hundred bytes, and its code comes first.
 const ERROR_BODY_MAX_BYTES: usize = 8 * 1024;
 
-/// The longest a failed answer's body is waited for. The status alone used to
-/// be reported at once, and a failed write mustn't wait on a body that stalls:
-/// past this the error says what had arrived.
-const ERROR_BODY_WAIT: Duration = Duration::from_secs(2);
+/// The longest a failed answer's body is waited for: past this the error says
+/// what had arrived. An error document comes with its status, so this is
+/// short: the status alone used to be reported at once, a failed write
+/// mustn't wait long on a body that stalls, and a caller's own wait on storage
+/// (two seconds for a quick read) must leave time to report the status.
+const ERROR_BODY_WAIT: Duration = Duration::from_millis(500);
 
 /// The most characters of R2's error code, and of its message, an error keeps.
 const ERROR_CODE_MAX_CHARS: usize = 64;
@@ -991,13 +1019,40 @@ const ERROR_MESSAGE_MAX_CHARS: usize = 200;
 /// `409 Conflict (OperationAborted: A conflicting conditional operation is
 /// currently in progress against this resource. Please try again.)`. The status
 /// alone says little: an expired credential, a bad signature, a skewed clock
-/// and a missing permission are all a 403.
-async fn failure(resp: reqwest::Response) -> String {
+/// and a missing permission are all a 403. The document is waited for no
+/// longer than `wait`.
+async fn failure(resp: reqwest::Response, wait: Duration) -> String {
     let status = resp.status();
-    let body = read_capped(resp, ERROR_BODY_MAX_BYTES, ERROR_BODY_WAIT).await;
+    let body = read_capped(resp, ERROR_BODY_MAX_BYTES, wait).await;
     match error_detail(&body) {
         Some(detail) => format!("{status} ({detail})"),
         None => status.to_string(),
+    }
+}
+
+/// A failed durable write, counted once with the durability monitor: by
+/// [`Self::count`] with R2's whole error, or, if the write is dropped first
+/// (its caller cancelled while that error was read), with the error it was
+/// made with, the status alone.
+struct FailedWrite<'a> {
+    monitor: &'a crate::observability::DurabilityMonitor,
+    key: &'a str,
+    /// What's counted if the write is dropped; `None` once it's counted.
+    err: Option<String>,
+}
+
+impl FailedWrite<'_> {
+    fn count(mut self, err: &str) {
+        self.err = None;
+        self.monitor.on_failure(self.key, err);
+    }
+}
+
+impl Drop for FailedWrite<'_> {
+    fn drop(&mut self) {
+        if let Some(err) = self.err.take() {
+            self.monitor.on_failure(self.key, &err);
+        }
     }
 }
 
@@ -1018,44 +1073,62 @@ async fn read_capped(mut resp: reqwest::Response, max: usize, within: Duration) 
 }
 
 /// `Code: Message` from an S3 `<Error>` document, or the code alone, each made
-/// one line of plain text and cut to length. Nothing else of the document:
-/// an S3 `SignatureDoesNotMatch` one also carries the access key id, the
-/// string to sign and the canonical request. `None` when the body isn't an
-/// error document or names no code. A code or message the error reporter
-/// would take for a credential is left out, since the reporter drops the whole
-/// event that carries one (`crate::observability`), and with it the failure.
+/// one line of printable ASCII and cut to length. Nothing else of the
+/// document: an S3 `SignatureDoesNotMatch` one also carries the access key id,
+/// the string to sign and the canonical request. `None` when the body isn't
+/// an error document, names no code, or has a code [`fit_to_report`] refuses;
+/// a message it refuses is left out.
 fn error_detail(body: &[u8]) -> Option<String> {
-    use crate::observability::looks_like_credential;
     let text = String::from_utf8_lossy(body);
     let error = &text[text.find("<Error>")? + "<Error>".len()..];
     let code = plain_text(tag_text(error, "Code")?, ERROR_CODE_MAX_CHARS);
-    if code.is_empty() || looks_like_credential(&code) {
+    if !fit_to_report(&code) {
         return None;
     }
-    let message = tag_text(error, "Message")
+    // Checked joined, as the error reporter reads it: a code that ends in
+    // `Authorization` and its message make `authorization:`.
+    let detail = tag_text(error, "Message")
         .map(|message| plain_text(message, ERROR_MESSAGE_MAX_CHARS))
-        .filter(|message| !message.is_empty() && !looks_like_credential(message));
-    Some(match message {
-        Some(message) => format!("{code}: {message}"),
-        None => code,
-    })
+        .filter(|message| !message.is_empty())
+        .map(|message| format!("{code}: {message}"))
+        .filter(|detail| fit_to_report(detail));
+    Some(detail.unwrap_or(code))
 }
 
-/// An XML element's text as one line of plain text: its entities undone, its
-/// control characters dropped, each run of white space one space, and at most
-/// `max` characters, the last an ellipsis if it was cut.
+/// Whether R2's `text` may go into an error. Not if it's empty. Not if the
+/// error reporter would take it for a credential: the reporter drops the whole
+/// event that carries one (`crate::observability`), and with it the failure.
+/// And not if it names an AWS account: an AWS S3 `AccessDenied` gives the
+/// account id, the principal and the resource's ARN.
+fn fit_to_report(text: &str) -> bool {
+    !text.is_empty() && !crate::observability::looks_like_credential(text) && !names_an_account(text)
+}
+
+/// Whether `text` holds an ARN, or twelve or more digits in a row, which may
+/// be an AWS account id.
+fn names_an_account(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("arn:")
+        || text.split(|c: char| !c.is_ascii_digit()).any(|digits| digits.len() >= 12)
+}
+
+/// An XML element's text as one line of printable ASCII: its references read,
+/// each run of white space one space, any other character that isn't
+/// printable ASCII dropped (a control character, or a format character that
+/// reorders or hides text), and at most `max` characters, the last three
+/// `...` if it was cut.
 fn plain_text(text: &str, max: usize) -> String {
-    let spaced: String = xml_unescape(text)
+    let printable: String = xml_unescape(text)
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control())
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
         .collect();
-    let line = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() <= max {
+    let line = printable.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.len() <= max {
         return line;
     }
-    let mut cut: String = line.chars().take(max.saturating_sub(1)).collect();
-    cut.push('\u{2026}');
+    // ASCII, so any byte is a character's end.
+    let mut cut = line[..max.saturating_sub(3)].to_string();
+    cut.push_str("...");
     cut
 }
 
@@ -1067,14 +1140,51 @@ fn tag_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     Some(&xml[start..start + len])
 }
 
-/// Undo XML's five predefined entities (`&amp;` last, so `&amp;lt;` reads
-/// `&lt;`).
+/// `text` with its XML references read: the five predefined entities, and
+/// references to a character by its number (`&#10;`, `&#xD;`). Each is read
+/// once, so `&amp;lt;` reads `&lt;`. One that isn't among these, or names no
+/// character, stays as it was.
 fn xml_unescape(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        // A reference's name runs to its `;`, with nothing a name can't hold
+        // between: one pass over the text, however many `&` it holds.
+        let len = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '#').unwrap_or(rest.len());
+        match rest[len..].starts_with(';').then(|| referenced(&rest[..len])).flatten() {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[len + 1..];
+            }
+            None => out.push('&'),
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The character the XML reference `&name;` stands for, if any.
+fn referenced(name: &str) -> Option<char> {
+    match name {
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "amp" => Some('&'),
+        _ => {
+            let number = name.strip_prefix('#')?;
+            let (digits, radix) = match number.strip_prefix('x') {
+                Some(hex) => (hex, 16),
+                None => (number, 10),
+            };
+            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+                return None;
+            }
+            char::from_u32(u32::from_str_radix(digits, radix).ok()?)
+        }
+    }
 }
 
 /// RFC3986 URI-encode per AWS SigV4. Unreserved chars pass through; `/` is kept
@@ -2071,15 +2181,45 @@ mod tests {
             "x".repeat(1000)
         );
         let detail = error_detail(body.as_bytes()).unwrap();
-        assert!(!detail.chars().any(char::is_control), "{detail:?}");
+        assert!(detail.bytes().all(|b| (b' '..=b'~').contains(&b)), "{detail:?}");
         let (code, message) = detail.split_once(": ").unwrap();
         assert_eq!(code, "Slow[31mDown");
         assert!(message.starts_with("one two three \"four\" & xxx"), "{message}");
-        assert_eq!(message.chars().count(), ERROR_MESSAGE_MAX_CHARS, "{message}");
-        assert!(message.ends_with('\u{2026}'), "a cut message says so: {message}");
+        assert_eq!(message.len(), ERROR_MESSAGE_MAX_CHARS, "{message}");
+        assert!(message.ends_with("x..."), "a cut message says so: {message}");
 
         let long_code = format!("<Error><Code>{}</Code></Error>", "C".repeat(500));
-        assert_eq!(error_detail(long_code.as_bytes()).unwrap().chars().count(), ERROR_CODE_MAX_CHARS);
+        assert_eq!(error_detail(long_code.as_bytes()).unwrap().len(), ERROR_CODE_MAX_CHARS);
+    }
+
+    #[test]
+    fn only_printable_ascii_is_kept() {
+        // A format character isn't a control character, yet a bidi override
+        // or isolate reorders what a log line shows, and a zero-width one or a
+        // byte-order mark hides in it. R2's codes and messages are ASCII.
+        let body = "<Error><Code>Access\u{202E}Denied</Code>\
+                    <Message>a\u{202E}b\u{2066}c\u{200B}d\u{FEFF}e\u{061C}f\u{200F}g \u{e9}t\u{e9}</Message></Error>";
+        assert_eq!(error_detail(body.as_bytes()).as_deref(), Some("AccessDenied: abcdefg t"));
+        // White space of any kind is a space.
+        let body = "<Error><Code>X</Code><Message>a\u{2028}b\u{2029}c\u{85}d\u{b}e\u{c}f\u{a0}g</Message></Error>";
+        assert_eq!(error_detail(body.as_bytes()).as_deref(), Some("X: a b c d e f g"));
+    }
+
+    #[test]
+    fn character_references_are_read_then_made_plain() {
+        // A reference to a character that can't be one stays as it was.
+        let body = b"<Error><Code>X</Code><Message>a&#10;b&amp;#10;c&#x110000;d&#34;e&#39;f&#xD;g&#x202E;h\
+                     &#xD800;i&#99999999999;j&#;k&#x;l&#+10;m</Message></Error>";
+        assert_eq!(
+            error_detail(body).as_deref(),
+            Some("X: a b&#10;c&#x110000;d\"e'f gh&#xD800;i&#99999999999;j&#;k&#x;l&#+10;m")
+        );
+        // A listing's keys are read the same way.
+        assert_eq!(xml_unescape("a&#38;b&amp;c&lt;&#x2F;"), "a&b&c</");
+        // A number is digits only: no sign, whatever reaches here.
+        assert_eq!(referenced("#+10"), None);
+        assert_eq!(referenced("#x+A"), None);
+        assert_eq!(referenced("#65"), Some('A'));
     }
 
     #[test]
@@ -2089,6 +2229,28 @@ mod tests {
         let body = b"<Error><Code>SignatureDoesNotMatch</Code><Message>Check your secret access key and signing method.</Message></Error>";
         assert_eq!(error_detail(body).as_deref(), Some("SignatureDoesNotMatch"));
         assert_eq!(error_detail(b"<Error><Code>BadPassword</Code><Message>x</Message></Error>"), None);
+        // Neither of these looks like one alone, but joined they make
+        // "authorization:", so the code is given alone.
+        let body = b"<Error><Code>MissingAuthorization</Code><Message>The request carried none.</Message></Error>";
+        assert_eq!(error_detail(body).as_deref(), Some("MissingAuthorization"));
+    }
+
+    #[test]
+    fn a_message_that_names_an_account_is_left_out() {
+        // An AWS S3 AccessDenied names the account, the principal and the
+        // resource. The code alone is kept.
+        let aws = b"<Error><Code>AccessDenied</Code><Message>User: arn:aws:iam::123456789012:user/relay is not \
+                    authorized to perform: s3:PutObject on resource: &quot;arn:aws:s3:::b/docs/ws/doc.json&quot;\
+                    </Message></Error>";
+        assert_eq!(error_detail(aws).as_deref(), Some("AccessDenied"));
+        let an_arn = b"<Error><Code>AccessDenied</Code><Message>No access to arn:aws:s3:::b</Message></Error>";
+        assert_eq!(error_detail(an_arn).as_deref(), Some("AccessDenied"));
+        let an_account = b"<Error><Code>AccessDenied</Code><Message>Account 123456789012 is suspended</Message></Error>";
+        assert_eq!(error_detail(an_account).as_deref(), Some("AccessDenied"));
+        assert_eq!(error_detail(b"<Error><Code>Denied123456789012</Code></Error>"), None);
+        // Eleven digits in a row aren't an account id, nor are twelve apart.
+        let numbers = b"<Error><Code>X</Code><Message>size 12345678901 over 123456 789012</Message></Error>";
+        assert_eq!(error_detail(numbers).as_deref(), Some("X: size 12345678901 over 123456 789012"));
     }
 
     #[tokio::test]
@@ -2106,27 +2268,8 @@ mod tests {
         Stalls(Vec<u8>),
     }
 
-    /// A backend over an object store that answers every request `status`.
-    async fn store_answering(status: u16, answer: Answer) -> S3Backend {
-        use axum::response::IntoResponse;
-        use futures_util::StreamExt;
-        let app = axum::Router::new().route(
-            "/*path",
-            axum::routing::any(move || {
-                let answer = answer.clone();
-                async move {
-                    let status = axum::http::StatusCode::from_u16(status).unwrap();
-                    match answer {
-                        Answer::Body(bytes) => (status, bytes).into_response(),
-                        Answer::Stalls(start) => {
-                            let body = futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from(start))])
-                                .chain(futures_util::stream::pending());
-                            (status, axum::body::Body::from_stream(body)).into_response()
-                        }
-                    }
-                }
-            }),
-        );
+    /// A backend over a fake object store that `app` serves.
+    async fn store_serving(app: axum::Router) -> S3Backend {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.ok() });
@@ -2142,9 +2285,59 @@ mod tests {
         })
     }
 
+    /// A backend over an object store that answers every request `status`.
+    async fn store_answering(status: u16, answer: Answer) -> S3Backend {
+        use axum::response::IntoResponse;
+        use futures_util::StreamExt;
+        store_serving(axum::Router::new().route(
+            "/*path",
+            axum::routing::any(move || {
+                let answer = answer.clone();
+                async move {
+                    let status = axum::http::StatusCode::from_u16(status).unwrap();
+                    match answer {
+                        Answer::Body(bytes) => (status, bytes).into_response(),
+                        Answer::Stalls(start) => {
+                            let body = futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from(start))])
+                                .chain(futures_util::stream::pending());
+                            (status, axum::body::Body::from_stream(body)).into_response()
+                        }
+                    }
+                }
+            }),
+        ))
+        .await
+    }
+
+    /// A backend over an object store that answers every request `status`:
+    /// the first with the first of `bodies`, the second with the second, and
+    /// so on, then with no body.
+    async fn store_answering_in_turn(status: u16, bodies: &[&str]) -> S3Backend {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let bodies: std::sync::Arc<Vec<String>> = std::sync::Arc::new(bodies.iter().map(|b| b.to_string()).collect());
+        let answered = std::sync::Arc::new(AtomicUsize::new(0));
+        store_serving(axum::Router::new().route(
+            "/*path",
+            axum::routing::any(move || {
+                let body = bodies.get(answered.fetch_add(1, Ordering::SeqCst)).cloned().unwrap_or_default();
+                async move { (axum::http::StatusCode::from_u16(status).unwrap(), body) }
+            }),
+        ))
+        .await
+    }
+
+    /// Gives `store` a durability monitor of its own, so that what one test
+    /// counts isn't another's.
+    fn own_monitor(store: &mut S3Backend) -> &'static crate::observability::DurabilityMonitor {
+        let monitor = Box::leak(Box::new(crate::observability::DurabilityMonitor::new(Duration::from_secs(300))));
+        store.durability = monitor;
+        monitor
+    }
+
     #[tokio::test]
     async fn a_failed_write_names_r2_s_error_code() {
-        let store = store_answering(409, Answer::Body(OPERATION_ABORTED.into())).await;
+        let mut store = store_answering(409, Answer::Body(OPERATION_ABORTED.into())).await;
+        let monitor = own_monitor(&mut store);
         let err = store.put_object_at("docs/ws/doc.json", b"{}".to_vec(), "application/json").await.unwrap_err();
         assert_eq!(
             err,
@@ -2153,6 +2346,25 @@ mod tests {
         );
         // The durability report and the call sites' warnings log this string
         // as it is: the error reporter must not drop it.
+        assert!(!crate::observability::looks_like_credential(&err), "{err}");
+        assert_eq!(monitor.snapshot().consecutive_failures, 1, "counted once");
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_cancelled_while_r2_s_error_is_read_is_still_counted() {
+        let mut store = store_answering(403, Answer::Stalls(b"<Error><Code>AccessDenied</Code>".to_vec())).await;
+        let monitor = own_monitor(&mut store);
+        let write = store.put_object_at("docs/ws/doc.json", b"{}".to_vec(), "application/json");
+        assert!(tokio::time::timeout(ERROR_BODY_WAIT / 2, write).await.is_err(), "cut off while the error is read");
+        assert_eq!(monitor.snapshot().consecutive_failures, 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_s_error_is_one_the_reporter_keeps() {
+        let body = "<Error><Code>MissingAuthorization</Code><Message>The request carried none.</Message></Error>";
+        let store = store_answering(403, Answer::Body(body.into())).await;
+        let err = store.put_object_at("docs/ws/doc.json", b"{}".to_vec(), "application/json").await.unwrap_err();
+        assert_eq!(err, "R2 PUT docs/ws/doc.json -> 403 Forbidden (MissingAuthorization)");
         assert!(!crate::observability::looks_like_credential(&err), "{err}");
     }
 
@@ -2172,12 +2384,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_retried_failure_names_the_code_of_its_last_answer() {
-        let slow_down = "<Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message></Error>";
-        let store = store_answering(503, Answer::Body(slow_down.into())).await;
+        let store = store_answering_in_turn(
+            503,
+            &[
+                "<Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message></Error>",
+                "<Error><Code>ServiceUnavailable</Code><Message>Please try again.</Message></Error>",
+                "<Error><Code>InternalError</Code><Message>We encountered an internal error.</Message></Error>",
+            ],
+        )
+        .await;
         let err = store.delete_object_at("docs/ws/doc.json").await.unwrap_err();
         assert_eq!(
             err,
-            "R2 DELETE docs/ws/doc.json -> 503 Service Unavailable (SlowDown: Please reduce your request rate.)"
+            "R2 DELETE docs/ws/doc.json -> 503 Service Unavailable (InternalError: We encountered an internal error.)"
         );
     }
 
@@ -2216,6 +2435,17 @@ mod tests {
         let started = std::time::Instant::now();
         let err = store.get_object_at("k").await.unwrap_err();
         assert_eq!(err, "R2 GET k -> 400 Bad Request (SlowDown)");
-        assert!(started.elapsed() < ERROR_BODY_WAIT + Duration::from_secs(3), "took {:?}", started.elapsed());
+        assert!(started.elapsed() < Duration::from_millis(1500), "took {:?}", started.elapsed());
+    }
+
+    #[tokio::test]
+    async fn a_quick_read_names_the_status_however_long_r2_s_error_takes() {
+        let store = store_answering(403, Answer::Stalls(b"<Error><Code>AccessDenied</Code><Mess".to_vec())).await;
+        // The quick read's own budget, and one shorter than any wait on an
+        // error document.
+        for within in [crate::server::closure::QUICK_READ, ERROR_BODY_WAIT / 2] {
+            let err = store.get_object_at_once("closures/ws.json", within).await.unwrap_err();
+            assert_eq!(err, "R2 GET closures/ws.json -> 403 Forbidden (AccessDenied)", "within {within:?}");
+        }
     }
 }
