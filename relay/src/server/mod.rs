@@ -753,6 +753,34 @@ struct RecentRestore {
 #[cfg(test)]
 type WindowHook = Box<dyn FnMut(&str, &DocHandle) + Send>;
 
+/// A snapshot's hold on its document: one snapshot of a document at a time,
+/// from taking its dirty flag to the last write (DSK-311). A snapshot that
+/// panics puts the flag back as it unwinds, before the hold lets go, so a
+/// flush waiting for the hold (a leave's, a restore's, the shutdown's) finds
+/// the document dirty and saves it. Put back once the hold had let go, the
+/// flag could be found taken by such a flush, which then saved nothing, and
+/// a leave evicted the document with its edits.
+struct SnapshotHold<'a> {
+    handle: &'a DocHandle,
+    _lock: std::sync::MutexGuard<'a, ()>,
+}
+
+impl<'a> SnapshotHold<'a> {
+    fn take(handle: &'a DocHandle) -> Self {
+        Self { handle, _lock: handle.snapshot_guard() }
+    }
+}
+
+impl Drop for SnapshotHold<'_> {
+    /// Runs before the fields drop, so with the lock still held. Nothing here
+    /// may panic: a panic while unwinding aborts the process.
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.handle.mark_dirty();
+        }
+    }
+}
+
 /// What the empty-page guard measures writing pages against (DSK-311).
 #[derive(Clone, Copy)]
 enum ProseBaseline {
@@ -2278,8 +2306,8 @@ impl ServerState {
         // One snapshot of a document at a time, from the dirty flag to the
         // last write (DSK-311): a restore's flush waits for a sweep already
         // under way, rather than finding the flag taken and its sidecar not
-        // yet written.
-        let _snapshotting = handle.snapshot_guard();
+        // yet written. A panic from here on leaves the document dirty.
+        let _snapshotting = SnapshotHold::take(handle);
         if leave_restores && self.restore_in_flight(ws, doc_id) {
             return;
         }
@@ -2632,14 +2660,12 @@ impl ServerState {
             }
             // Checked again under the document's snapshot lock, which a
             // restore that took the document meanwhile may hold. A snapshot
-            // that panics may have taken the dirty flag without saving: the
-            // document is marked dirty again for the next sweep, and this one
-            // carries on with the others, then the sweeper's other passes.
+            // that panics leaves its document dirty ([`SnapshotHold`]), and
+            // this sweep carries on with the others.
             let snapshot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.snapshot_doc_inner(&ws, &doc_id, &handle, ProseBaseline::Sidecar, true)
             }));
             if let Err(panic) = snapshot {
-                handle.mark_dirty();
                 log::error!(
                     "snapshot of {}/{} panicked, and it stays dirty: {}",
                     ws.as_str(),
@@ -7512,6 +7538,52 @@ mod tests {
         let stored = state.doc_store().get_document(&ws, other_id).unwrap();
         assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "the other document was saved");
         assert!(state.doc_store().get_document(&ws, &cold_id).is_err(), "the volume-cache pass ran");
+    }
+
+    /// A flush waiting behind a snapshot that panics saves the edit: the
+    /// snapshot puts its document's dirty flag back before it lets go of the
+    /// document ([`SnapshotHold`]). Here the flush is a leave's, which then
+    /// evicts the document. When the sweep put the flag back only after the
+    /// snapshot had let go, the leave could find it taken, save nothing and
+    /// evict the document, and the edit was lost.
+    #[test]
+    fn a_flush_behind_a_snapshot_that_panics_saves_the_edit() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let state = rt.block_on(test_server_state_with(TenancyConfig::default(), false));
+        let (ws, doc_id, handle) = rt.block_on(resident_doc_with(&state, "flushed-doc", &["s1"]));
+        handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+        handle.mark_dirty();
+        let (has_flag, leaving) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let (h, l) = (Arc::clone(&has_flag), Arc::clone(&leaving));
+        let first = AtomicBool::new(true);
+        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, _: &DocHandle| {
+            if at == "after-take-dirty" && first.swap(false, Ordering::SeqCst) {
+                h.set();
+                l.wait();
+                panic!("the sweep's snapshot fails after taking the dirty flag");
+            }
+        }));
+        let sweeper = {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || state.sweep_snapshots())
+        };
+        assert!(has_flag.wait(), "the sweep holds the flag");
+        // The last client leaving: a snapshot, waiting for the sweep's, then
+        // the eviction.
+        let leaver = {
+            let (state, ws, doc_id, handle) = (Arc::clone(&state), ws.clone(), doc_id.clone(), Arc::clone(&handle));
+            std::thread::spawn(move || {
+                leaving.set();
+                state.snapshot_doc(&ws, &doc_id, &handle);
+                state.sync_registry().evict(&ws, &doc_id);
+            })
+        };
+        leaver.join().unwrap();
+        sweeper.join().unwrap();
+        *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "the leave evicted it");
+        let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "the leave saved the edit");
     }
 
     /// A sweeper fed by the ticks sent on the returned sender.
