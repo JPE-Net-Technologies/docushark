@@ -2609,6 +2609,13 @@ impl DocRegistry {
         Arc::clone(self.docs_mut().entry(key.clone()).or_insert(hydrated))
     }
 
+    /// Tell `hook` of the points of [`Self::at`], from a test of another
+    /// module.
+    #[cfg(test)]
+    pub(crate) fn set_hook(&self, hook: impl Fn(&str, &DocId) + Send + Sync + 'static) {
+        *self.hook.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(hook));
+    }
+
     /// Drop the handle for `(ws, doc_id)`. Called by the server once the last
     /// client on the doc disconnects (the server snapshots it first, JP-36).
     /// A hydration of it under way is waited for, and its handle dropped as
@@ -2630,6 +2637,21 @@ impl DocRegistry {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
+    }
+
+    /// The documents open, and those being opened. [`Self::entries`] lists a
+    /// document only once its hydration is done, though its turn is taken
+    /// from the start. A pass that must reach every document of a workspace
+    /// (closing it), or leave alone those in use (the volume cache), lists
+    /// these instead. Both maps are read under their locks at once, the turns
+    /// first, as nothing else holds the two together: a hydration ending
+    /// meanwhile is in one or the other.
+    pub fn open_or_opening(&self) -> Vec<(WorkspaceId, DocId)> {
+        let turns = self.turns();
+        let docs = self.docs();
+        let mut keys: Vec<DocKey> = docs.keys().cloned().collect();
+        keys.extend(turns.keys().filter(|key| !docs.contains_key(*key)).cloned());
+        keys
     }
 
     /// Number of resident docs. Exposed as `relay_active_docs_total` on
