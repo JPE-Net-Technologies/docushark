@@ -209,8 +209,8 @@ impl ToolContext<'_> {
     /// The resolver decides with enforcement off too, as on the REST and
     /// WebSocket surfaces: `enforce_private_docs` is one of its inputs. Off, it
     /// grants every member Editor, but the workspace Viewer role still caps that
-    /// at read, and deleting still takes the document's owner or a workspace
-    /// owner. Deciding here whether to ask it would let MCP answer differently.
+    /// at read, and deleting still takes owner access. Deciding here whether to
+    /// ask it would let MCP answer differently.
     fn ensure_doc_permission(
         &self,
         doc_id: &DocId,
@@ -1485,11 +1485,24 @@ pub fn dispatch(ctx: &ToolContext, name: &str, args: &Value) -> Result<ToolOutco
     // off it still applies the resolver's caps (see `ensure_doc_permission`).
     // `list_documents` filters its own output below; creation/catalogue tools
     // target no doc.
+    //
+    // A name no descriptor carries is an unknown tool, whoever asks. It's
+    // answered before the gate, so the answer doesn't depend on the caller's
+    // access to the document it names, and a handler without a descriptor
+    // can't run at all.
+    if tool_hints(name).is_none() {
+        return Err(format!("ERR_UNKNOWN_TOOL: Unknown tool: {}", name));
+    }
     if let Some(required) = tool_required_permission(name) {
+        // Read the way every tool reads it (serde's `DocId`, the string as
+        // given, as `transport` reads it too), so the gate checks the very id
+        // the tool acts on, an indexed id the path check would refuse
+        // included. An argument that doesn't parse names no document: the
+        // tool refuses it as well.
         if let Some(doc_id) = args
             .get("docId")
-            .and_then(|v| v.as_str())
-            .and_then(|s| DocId::from_http_path(s.to_string()).ok())
+            .cloned()
+            .and_then(|id| serde_json::from_value::<DocId>(id).ok())
         {
             ctx.ensure_doc_permission(&doc_id, required)?;
         }
@@ -12348,6 +12361,42 @@ mod tests {
         assert!(f.relay.get_metadata(&ws, &owned).is_some(), "the refused delete left it");
         assert!(dispatch(&owner, "docushark_delete_document", &target).is_ok(), "its owner may");
         assert!(f.relay.get_metadata(&ws, &owned).is_none());
+    }
+
+    /// A name no descriptor carries is an unknown tool, whoever calls it: the
+    /// answer doesn't depend on the caller's access to the document it names.
+    #[tokio::test]
+    async fn an_unknown_tool_is_unknown_to_every_caller() {
+        use crate::auth::WorkspaceRole;
+
+        let dir = tempfile::tempdir().unwrap().keep();
+        let f = seed(&dir);
+        f.relay
+            .save_document(
+                &WorkspaceId::single_tenant(),
+                json!({
+                    "id": "owned1", "name": "Owner's doc", "ownerId": "owner-1",
+                    "version": 1, "createdAt": 1u64, "modifiedAt": 1u64,
+                    "activePageId": "p1", "pageOrder": ["p1"],
+                    "pages": { "p1": { "id": "p1", "name": "P", "shapes": {}, "shapeOrder": [] } },
+                }),
+            )
+            .unwrap();
+        assert!(tool_hints("docushark_not_a_tool").is_none());
+        for (caller, role, enforce) in [
+            ("viewer-1", WorkspaceRole::Viewer, false),
+            ("member-2", WorkspaceRole::Member, false),
+            ("viewer-1", WorkspaceRole::Viewer, true),
+            ("member-2", WorkspaceRole::Member, true),
+            ("owner-1", WorkspaceRole::Member, true),
+        ] {
+            let ctx = f.ctx_as(caller, role, enforce);
+            let err = dispatch(&ctx, "docushark_not_a_tool", &json!({ "docId": "owned1" })).err();
+            assert!(
+                err.as_deref().is_some_and(|e| e.starts_with("ERR_UNKNOWN_TOOL")),
+                "{caller} ({role:?}, enforce={enforce}) got {err:?}"
+            );
+        }
     }
 
     // ---- JP-430: MCP-accessible files (read) ----

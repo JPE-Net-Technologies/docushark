@@ -457,6 +457,10 @@ async fn flag_off_surfaces_agree_with_each_other() {
     assert_eq!(mcp_listed.contains(&doc), can_see_in_list, "MCP listing disagrees — {summary}");
     assert_eq!(mcp_get.is_ok(), can_fetch, "MCP read disagrees — {summary}");
     assert_eq!(mcp_write.is_ok(), rest_put.is_success(), "MCP write disagrees — {summary}");
+    // And what they agree on is the flag-off grant: a member who doesn't own
+    // the document reads and writes it everywhere.
+    assert!(can_see_in_list && can_fetch && join.is_ok(), "a member must read it — {summary}");
+    assert!(rest_put.is_success() && mcp_write.is_ok(), "a member must write it — {summary}");
 }
 
 /// With enforcement off, a workspace Viewer still writes on no surface: the
@@ -535,6 +539,80 @@ async fn flag_off_only_an_owner_deletes_on_any_surface() {
         .await;
     assert!(outcome.is_ok(), "the owner's delete must succeed: {outcome:?}");
     assert_eq!(h.doc_name("alice", &doc).await, None, "the owner's delete must take effect");
+}
+
+/// A Viewer's `add_file` is refused before the upload stores anything; a
+/// member who doesn't own the document may add the file (enforcement off).
+#[tokio::test]
+async fn flag_off_a_viewers_add_file_stores_no_bytes() {
+    let h = Harness::start(false).await;
+    h.create_doc_with_page("alice", "doc-files").await;
+    let blobs = h.server.blob_store_handle().await;
+    let before = blobs.get_blob_count();
+    let args = json!({ "docId": "doc-files", "pageId": "p1", "fileName": "a.txt", "base64": "Zm9vYmFy" });
+
+    let viewer = h.mcp("dave", WorkspaceRole::Viewer, "docushark_add_file", args.clone()).await;
+    assert!(viewer.as_ref().is_err_and(|e| e.starts_with("ERR_EDIT_FORBIDDEN")), "{viewer:?}");
+    assert_eq!(blobs.get_blob_count(), before, "a refused add_file stored bytes");
+
+    let member = h.mcp("bob", WorkspaceRole::Member, "docushark_add_file", args).await;
+    assert!(member.is_ok(), "a member's add_file was refused: {member:?}");
+    assert_eq!(blobs.get_blob_count(), before + 1);
+}
+
+/// The MCP gate checks the very id a tool acts on. An indexed id that the path
+/// check would refuse (here one with a tab, as older data can hold) is checked
+/// like any other: with enforcement off a Viewer may read it but not delete
+/// it, with it on an unshared member may do neither, and its owner may.
+#[tokio::test]
+async fn the_mcp_gate_checks_ids_the_path_check_refuses() {
+    for enforce in [false, true] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let data_dir = tmp.path().to_path_buf();
+        let ws_dir = data_dir.join("relay_documents/workspaces").join(WS);
+        let docs = ws_dir.join("docs");
+        std::fs::create_dir_all(&docs).expect("docs dir");
+        let id = "owned\tdoc";
+        assert!(DocId::from_http_path(id.to_string()).is_err(), "the path check must refuse the id");
+        let body = json!({
+            "id": id, "name": "Alice's", "ownerId": "alice", "pageOrder": ["p1"], "activePageId": "p1",
+            "pages": { "p1": { "id": "p1", "shapes": {}, "shapeOrder": [] } }, "serverVersion": 1,
+        });
+        std::fs::write(docs.join(format!("{id}.json")), serde_json::to_vec(&body).unwrap()).unwrap();
+        std::fs::write(
+            ws_dir.join("index.json"),
+            serde_json::to_vec(&json!({ id: {
+                "id": id, "name": "Alice's", "pageCount": 1, "modifiedAt": 1, "createdAt": 1,
+                "isRelayDocument": true, "serverVersion": 1, "ownerId": "alice",
+            }}))
+            .unwrap(),
+        )
+        .unwrap();
+        let h = Harness::boot(enforce, data_dir, Some(tmp)).await;
+
+        let (sub, role) = if enforce { ("bob", WorkspaceRole::Member) } else { ("dave", WorkspaceRole::Viewer) };
+        let read = h.mcp(sub, role, "docushark_get_document", json!({ "docId": id })).await;
+        if enforce {
+            assert!(
+                read.as_ref().is_err_and(|e| e.starts_with("ERR_VIEW_FORBIDDEN")),
+                "enforce={enforce}: {sub} must not read it, got {:?}",
+                read.map(|_| "the document")
+            );
+        } else {
+            assert!(read.is_ok(), "enforce={enforce}: a Viewer may read it: {read:?}");
+        }
+        let deleted = h.mcp(sub, role, "docushark_delete_document", json!({ "docId": id })).await;
+        assert!(
+            deleted.as_ref().is_err_and(|e| e.starts_with("ERR_DELETE_FORBIDDEN")),
+            "enforce={enforce}: {sub} must not delete it, got {deleted:?}"
+        );
+        assert!(
+            h.mcp("alice", WorkspaceRole::Member, "docushark_get_document", json!({ "docId": id }))
+                .await
+                .is_ok(),
+            "enforce={enforce}: its owner reads it"
+        );
+    }
 }
 
 /// Same matrix with enforcement on: every surface must refuse.
@@ -667,6 +745,7 @@ async fn flag_off_lets_an_unshared_member_write_over_websocket() {
         "REST and the live-edit path disagree about whether bob may write \
          (REST denied={rest_denied}, WS denied={ws_denied})"
     );
+    assert!(!ws_denied, "with enforcement off, a member may write over the live-edit path");
 }
 
 /// With enforcement on, the live-edit gate must refuse a view-only share.
