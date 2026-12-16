@@ -36,7 +36,7 @@ use crate::server::permissions::{
     PermissionError, Principal,
 };
 use crate::server::blobs::{BlobStore, SaveBlobError};
-use crate::server::documents::StorageUnreadable;
+use crate::server::documents::{StorageUnreadable, WorkspaceUnavailable};
 use crate::server::protocol::{ClaimLimits, DocEventType, DocId, WorkspaceId};
 use crate::server::ServerState;
 
@@ -49,7 +49,7 @@ use crate::server::ServerState;
 /// The workspace is restored from object storage first if this machine
 /// doesn't have it (DSK-314), so no handler acts on an empty volume; see
 /// [`ServerState::ensure_workspace_restored`]. While storage can't be read,
-/// the answer is a 503.
+/// the answer is a 503; once the workspace is closed, a 410.
 async fn resolve_workspace(
     state: &Arc<ServerState>,
     claims: &OidcClaims,
@@ -63,7 +63,7 @@ async fn resolve_workspace(
     if state.check_tenancy(&ws).is_err() {
         return Err((StatusCode::FORBIDDEN, ApiError::body("forbidden")).into_response());
     }
-    state.ensure_workspace_restored(&ws).await.map_err(storage_unreadable)?;
+    state.ensure_workspace_restored(&ws).await.map_err(unavailable)?;
     Ok((ws, role, limits))
 }
 
@@ -72,11 +72,11 @@ async fn resolve_workspace(
 /// before any permission check or "not found". A 503 when storage can't say
 /// whether the document exists.
 async fn restore_doc(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId) -> Result<(), axum::response::Response> {
-    state.ensure_doc_local(ws, doc_id).await.map(|_| ()).map_err(storage_unreadable)
+    state.ensure_doc_local(ws, doc_id).await.map(|_| ()).map_err(unavailable)
 }
 
 /// Restore several documents, as many as can be read: an error when one can't.
-async fn restore_all(state: &Arc<ServerState>, ws: &WorkspaceId, doc_ids: Vec<DocId>) -> Result<(), StorageUnreadable> {
+async fn restore_all(state: &Arc<ServerState>, ws: &WorkspaceId, doc_ids: Vec<DocId>) -> Result<(), WorkspaceUnavailable> {
     let mut all = Ok(());
     for doc_id in doc_ids {
         if let Err(e) = state.ensure_doc_local(ws, &doc_id).await {
@@ -100,6 +100,26 @@ pub(crate) fn storage_unreadable(_: StorageUnreadable) -> axum::response::Respon
         StatusCode::SERVICE_UNAVAILABLE,
         [(axum::http::header::RETRY_AFTER, "5")],
         ApiError::body("storage can't be read right now; try again shortly"),
+    )
+        .into_response()
+}
+
+/// The answer when nothing may be done in a workspace: a 503 to try again
+/// while storage can't be read, or a 410 once it is closed
+/// ([`workspace_closed`]).
+pub(crate) fn unavailable(e: WorkspaceUnavailable) -> axum::response::Response {
+    match e {
+        WorkspaceUnavailable::Unreadable => storage_unreadable(StorageUnreadable),
+        WorkspaceUnavailable::Closed => workspace_closed(),
+    }
+}
+
+/// The answer for a closed workspace: 410, final. `errorCode` tells it apart
+/// from a deleted document's 410.
+pub(crate) fn workspace_closed() -> axum::response::Response {
+    (
+        StatusCode::GONE,
+        Json(json!({ "error": "workspace closed", "errorCode": "WORKSPACE_CLOSED" })),
     )
         .into_response()
 }
@@ -429,6 +449,10 @@ pub fn routes(max_doc_bytes: u64) -> Router<Arc<ServerState>> {
             "/api/v1/internal/workspace/:ws/retain-members",
             post(retain_members_handler),
         )
+        .route(
+            "/api/v1/internal/workspace/:ws/close",
+            post(close_workspace_handler),
+        )
         .route("/api/v1/usage", get(usage_handler))
         .route("/api/v1/blobs/:hash/upload-url", post(blob_upload_url_handler))
         .route("/api/v1/blobs/:hash/finalize", post(blob_finalize_handler))
@@ -742,9 +766,10 @@ struct PurgeMemberRequest {
 /// nothing about *why* the grants are being dropped. Gated by the same shared
 /// bearer as the revocation push (`revocation_push_bearer`), constant-time
 /// compared. Idempotent — re-running for the same user is a no-op.
-/// The gate on the internal workspace hooks (`purge-member`, `retain-members`):
-/// the control plane's shared bearer (`revocation_push_bearer`), compared in
-/// constant time. 503 when the transport is off, 401 on a wrong bearer.
+/// The gate on the internal workspace hooks (`purge-member`, `retain-members`,
+/// `close`): the control plane's shared bearer (`revocation_push_bearer`),
+/// compared in constant time. 503 when the transport is off, 401 on a wrong
+/// bearer.
 fn control_plane_gate(state: &ServerState, headers: &HeaderMap) -> Result<(), axum::response::Response> {
     let Some(expected) = state.revocation_push_bearer() else {
         return Err((
@@ -810,7 +835,7 @@ async fn purge_member_handler(
     // document's body — restore them from R2 first so the purge reaches every
     // grant.
     if let Err(e) = state.ensure_workspace_restored(&ws).await {
-        return storage_unreadable(e);
+        return unavailable(e);
     }
     let bodies = restore_all(&state, &ws, state.doc_store().documents_shared_with(&ws, &body.user_id)).await;
 
@@ -835,7 +860,7 @@ async fn purge_member_handler(
         purged.len()
     );
     if let Err(e) = bodies {
-        return storage_unreadable(e);
+        return unavailable(e);
     }
 
     (StatusCode::OK, Json(json!({ "purged": purged.len() }))).into_response()
@@ -883,7 +908,7 @@ async fn retain_members_handler(
 
     // Cold-pod safety, as in purge-member: see the workspace's documents first.
     if let Err(e) = state.ensure_workspace_restored(&ws).await {
-        return storage_unreadable(e);
+        return unavailable(e);
     }
     let bodies = restore_all(&state, &ws, state.doc_store().documents_to_review(&ws, &members)).await;
 
@@ -906,7 +931,7 @@ async fn retain_members_handler(
         report.names_cleared
     );
     if let Err(e) = bodies {
-        return storage_unreadable(e);
+        return unavailable(e);
     }
 
     (
@@ -919,6 +944,59 @@ async fn retain_members_handler(
         })),
     )
         .into_response()
+}
+
+/// `POST /api/v1/internal/workspace/:ws/close` — close a workspace, for good
+/// (see `server::closure`). A generic control-plane hook, gated like
+/// `purge-member`: the relay is handed a workspace id and knows nothing about
+/// why it closes. No body.
+///
+/// The closure's record is written first, to the volume and to object storage;
+/// from then on every way in refuses the workspace (REST and files with 410), a
+/// sign-in to it is refused, its connections are told and let go, and nothing
+/// more of it is written to storage, queued work included. Its data stays where
+/// it is.
+///
+/// Idempotent: closing a closed workspace succeeds again, and the record keeps
+/// the first closure's time. A workspace this relay has never seen is closed
+/// all the same, so that it can never be made or served later; that's also why
+/// it isn't restored first, as other hooks do: closing reads and changes
+/// nothing of the workspace.
+///
+/// 200 `{"closed": true, "closed_at": <Unix ms>}` once the record is written
+/// to both places and the writes to the workspace's objects already under way
+/// have ended, so the relay writes nothing more of it to storage (an upload
+/// URL handed out before stays usable until it expires; see `server::closure`).
+/// 503 with `Retry-After` when that isn't so yet: a record couldn't be
+/// written, storage can't be read for an earlier closure's time, or a write is
+/// still under way after the wait. The workspace is closed on this machine all
+/// the same, and the call should be repeated.
+async fn close_workspace_handler(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Path(ws): Path<String>,
+) -> impl IntoResponse {
+    if let Err(resp) = control_plane_gate(&state, &headers) {
+        return resp;
+    }
+    let ws = match WorkspaceId::from_configured(&ws) {
+        Some(w) => w,
+        None => {
+            return (StatusCode::BAD_REQUEST, ApiError::body("invalid workspace id")).into_response();
+        }
+    };
+    match state.close_workspace(&ws).await {
+        Ok(closed_at) => (StatusCode::OK, Json(json!({ "closed": true, "closed_at": closed_at }))).into_response(),
+        Err(e) => {
+            log::warn!("close: workspace {}: the record couldn't be written: {}", ws.as_str(), e);
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(axum::http::header::RETRY_AFTER, "5")],
+                ApiError::body("the closure couldn't be recorded; try again"),
+            )
+                .into_response()
+        }
+    }
 }
 
 // ============ Document CRUD handlers ============
@@ -1051,6 +1129,12 @@ async fn blob_upload_url_handler(
     // JP-474: normalize before signing — this value becomes the R2 object's
     // stored content-type, and the bytes never pass back through the relay.
     let mime = normalize_stored_mime(req.mime_type.as_deref().unwrap_or(""));
+    // Nothing is written to storage before the closed workspaces there are
+    // read (see `server::closure`): not by the relay, and not by a client
+    // through an upload URL it hands out.
+    if !state.doc_store().closures().writable(&ws) {
+        return unavailable(WorkspaceUnavailable::Unreadable);
+    }
     let mint = s3.presign_put(&ws, &hash, &mime);
     let headers_obj: serde_json::Map<String, Value> = mint
         .headers

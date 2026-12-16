@@ -31,8 +31,8 @@ use serde_json::{json, Value};
 
 use crate::auth::{OidcAuthState, WorkspaceRole};
 use crate::server::blobs::BlobStore;
-use crate::server::documents::DocumentStore;
-use crate::server::protocol::{ClaimLimits, DocId, WorkspaceId};
+use crate::server::documents::{DocumentStore, WorkspaceUnavailable};
+use crate::server::protocol::{ClaimLimits, DocId, WorkspaceId, ERR_WORKSPACE_CLOSED};
 use crate::server::{S3Backend, WorkspaceWriteLimiter};
 
 use super::config::McpFeatureConfigStore;
@@ -759,18 +759,29 @@ async fn handle_tools_call(
     // DSK-314: bring the workspace, and the document the call names, back from
     // object storage if this machine doesn't have them. Tools only see what's on
     // the volume, and an empty one looks like an empty workspace. Except for the
-    // ones that need no workspace.
+    // ones that need no workspace. A closed workspace refuses every call, those
+    // too.
     let workspace_free = matches!(name, "docushark_get_skills" | "docushark_list_icons" | "docushark_resolve_doi");
     let doc_id = args.get("docId").cloned().and_then(|id| serde_json::from_value::<DocId>(id).ok());
-    if !workspace_free && state.doc_store.ensure_restored(&ctx.workspace_id, doc_id.as_ref()).await.is_err() {
-        return Json(rpc_result(
-            id,
-            json!({
-                "content": [{"type": "text", "text": "ERR_STORAGE_UNAVAILABLE: storage can't be read right now; try again shortly"}],
-                "isError": true,
-            }),
-        ))
-        .into_response();
+    let gate = if workspace_free {
+        // They read nothing of the workspace, so they need it neither restored
+        // nor readable: refused only once it's known to be closed.
+        match state.doc_store.is_closed(&ctx.workspace_id).await {
+            true => Err(WorkspaceUnavailable::Closed),
+            false => Ok(()),
+        }
+    } else {
+        state.doc_store.ensure_restored(&ctx.workspace_id, doc_id.as_ref()).await
+    };
+    if let Err(e) = gate {
+        let text = match e {
+            WorkspaceUnavailable::Closed => format!("{ERR_WORKSPACE_CLOSED}: this workspace was closed"),
+            WorkspaceUnavailable::Unreadable => {
+                "ERR_STORAGE_UNAVAILABLE: storage can't be read right now; try again shortly".to_string()
+            }
+        };
+        return Json(rpc_result(id, json!({ "content": [{"type": "text", "text": text}], "isError": true })))
+            .into_response();
     }
 
     // JP-89: `resolve_doi` and the DOI form of `add_reference` need an outbound
@@ -1170,6 +1181,25 @@ mod tests {
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         body_json(resp).await
+    }
+
+    /// Without object storage (the filesystem backend), a closed workspace
+    /// refuses every tool, also one that reads nothing of it.
+    #[tokio::test]
+    async fn without_object_storage_a_closed_workspace_refuses_every_tool() {
+        let dir = TempDir::new().unwrap();
+        let (state, token) = make_state(&dir);
+        seed_canvas_doc(&state, "fdoc", "p1");
+        let closures = state.doc_store.closures().clone();
+        let app = router(state);
+        let listed = call_tool(app.clone(), &token, "docushark_list_documents", json!({})).await;
+        assert!(listed.to_string().contains("fdoc"), "open: {listed}");
+        closures.mark_closed(&WorkspaceId::single_tenant());
+        for name in ["docushark_list_documents", "docushark_get_skills"] {
+            let reply = call_tool(app.clone(), &token, name, json!({})).await;
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap_or_default();
+            assert!(text.starts_with("ERR_WORKSPACE_CLOSED"), "{name}: {reply}");
+        }
     }
 
     /// The full base64 upload path: preflight decodes + stores + injects, the

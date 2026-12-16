@@ -348,6 +348,20 @@ pub const ERR_PROTOCOL_VERSION_MISMATCH: &str = "ERR_PROTOCOL_VERSION_MISMATCH";
 /// deliver large updates via MESSAGE_SYNC_CHUNK instead.
 pub const ERR_MESSAGE_TOO_LARGE: &str = "ERR_MESSAGE_TOO_LARGE";
 
+/// Error code for a workspace that was closed, for good: the `error` of the
+/// AUTH_RESPONSE refusing a sign-in to it, and of an MCP tool call made in it.
+/// REST answers such a request with 410 and `errorCode: "WORKSPACE_CLOSED"`.
+pub const ERR_WORKSPACE_CLOSED: &str = "ERR_WORKSPACE_CLOSED";
+
+/// WebSocket close code a connection to a closed workspace is ended with, by
+/// the relay: at sign-in, or once the workspace closes while it is connected.
+/// Final: the workspace won't be served again, so a client stops reconnecting
+/// to it. In the private-use range (4000–4999); 4410 mirrors HTTP 410 Gone.
+pub const CLOSE_WORKSPACE_CLOSED: u16 = 4410;
+
+/// The reason sent with [`CLOSE_WORKSPACE_CLOSED`].
+pub const CLOSE_REASON_WORKSPACE_CLOSED: &str = "workspace closed";
+
 /// Message types for the sync protocol. Must match the TypeScript
 /// MESSAGE_* constants in `protocol.ts`.
 ///
