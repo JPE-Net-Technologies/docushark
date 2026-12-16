@@ -114,7 +114,7 @@ export function MobileDocumentInfo() {
         type="button"
         className={`mobile-doc-info-btn${isDirty ? ' is-dirty' : ''}${untitled ? ' is-untitled' : ''}`}
         onClick={() => (open ? setOpen(false) : openWithPrefill())}
-        title={untitled ? 'Name this document' : currentDocumentName}
+        title={untitled && readOnlyReason === null ? 'Name this document' : currentDocumentName}
         aria-label={`Document: ${currentDocumentName}. ${statusLabel}.`}
         aria-haspopup="dialog"
         aria-expanded={open}

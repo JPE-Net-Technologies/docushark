@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { DocumentInfo } from './UnifiedToolbar';
 import { MobileDocumentInfo } from './mobile/MobileDocumentInfo';
-import { usePersistenceStore } from '../store/persistenceStore';
+import { usePersistenceStore, UNTITLED_DOCUMENT_NAME } from '../store/persistenceStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { setMovingToTrash } from '../store/movingToTrash';
 import { useDocumentNamingStore } from '../services/documentNaming';
@@ -47,6 +47,14 @@ describe.each(['view-only', 'moving-to-trash'] as const)('the title of a read-on
     render(<DocumentInfo />);
     act(() => useDocumentNamingStore.getState().requestTitleEdit());
     expect(nameField()).toBeNull();
+  });
+
+  it('an untitled one is not offered for naming, on the desktop or the phone', () => {
+    usePersistenceStore.setState({ currentDocumentName: UNTITLED_DOCUMENT_NAME });
+    render(<DocumentInfo />);
+    render(<MobileDocumentInfo />);
+    expect(screen.queryByTitle('Name this document')).toBeNull();
+    expect(screen.getByRole('button', { name: /^Document: Untitled Document/ }).getAttribute('title')).toBe(UNTITLED_DOCUMENT_NAME);
   });
 
   it("in the phone's title popover: the name, and no Rename", () => {
@@ -91,6 +99,13 @@ describe('the title of an editable document (for contrast)', () => {
     fireEvent.change(field, { target: { value: 'Renamed' } });
     fireEvent.keyDown(field, { key: 'Enter' });
     expect(usePersistenceStore.getState().currentDocumentName).toBe('Renamed');
+  });
+
+  it('an untitled one invites a name, on the desktop and the phone', () => {
+    usePersistenceStore.setState({ currentDocumentName: UNTITLED_DOCUMENT_NAME });
+    render(<DocumentInfo />);
+    render(<MobileDocumentInfo />);
+    expect(screen.getAllByTitle('Name this document')).toHaveLength(2);
   });
 
   it('renames from the phone popover', () => {
