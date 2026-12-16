@@ -3898,6 +3898,43 @@ mod tests {
         assert!(registry.turns.lock().unwrap().is_empty(), "the last caller out removed it");
     }
 
+    /// Callers waiting for the turn of a hydration that panics, which leaves
+    /// the turn's lock poisoned, carry on: a waiting opener hydrates the
+    /// document itself, a waiting reader answers, and no turn is left.
+    #[test]
+    fn callers_waiting_on_a_hydration_that_panics_carry_on() {
+        let (started, both_waiting) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let waits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (s, b, f, n) = (Arc::clone(&started), Arc::clone(&both_waiting), Arc::clone(&first), Arc::clone(&waits));
+        let registry = hooked_registry(move |point, _| match point {
+            "hydrate" if f.swap(false, Ordering::SeqCst) => {
+                s.set();
+                b.wait();
+                panic!("the first hydration fails while two callers wait for it");
+            }
+            "wait" => {
+                if n.fetch_add(1, Ordering::SeqCst) + 1 == 2 {
+                    b.set();
+                }
+            }
+            _ => {}
+        });
+        let failing = open_elsewhere(&registry, "doc-1");
+        assert!(started.wait(), "the first hydration began");
+        let opener = open_elsewhere(&registry, "doc-1");
+        let reader = {
+            let registry = Arc::clone(&registry);
+            std::thread::spawn(move || registry.get(&WorkspaceId::single_tenant(), &doc_named("doc-1")).is_some())
+        };
+        assert!(failing.join().is_err(), "the first hydration panicked");
+        let opened = opener.join().expect("the waiting opener carried on");
+        reader.join().expect("the waiting reader carried on");
+        let resident = registry.get(&WorkspaceId::single_tenant(), &doc_named("doc-1")).expect("opened");
+        assert!(Arc::ptr_eq(&resident, &opened), "the opener's hydration is the one in");
+        assert!(registry.turns.lock().unwrap().is_empty(), "no turn left");
+    }
+
     // ---- JP-339: prose page-LIST as a shared type ----
 
     #[test]
