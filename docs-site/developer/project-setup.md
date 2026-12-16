@@ -151,7 +151,7 @@ bun run test:ui
 | `/src/shapes/` | Shape handlers, bounds, transforms, library shapes |
 | `/src/collaboration/` | Protocol, sync providers, offline queue, SyncStateManager |
 | `/src/storage/` | RelayDocumentCache, TrashStorage |
-| `/src/types/` | VersionConflict utilities |
+| `/src/types/` | Document model types and validation |
 
 The suite spans well over a thousand tests; run `task check` for the current
 count. (`bun run test --run` reports the exact totals locally.)

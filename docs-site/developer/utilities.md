@@ -9,7 +9,7 @@ DocuShark's core utility modules provide math primitives, color manipulation, fi
 
 ## Math Utilities
 
-Location: `src/math/` — All re-exported from `src/math/index.ts`
+Location: `src/math/`. Import each type from its own module: `Vec2.ts`, `Box.ts`, `Mat3.ts` and `geometry.ts`.
 
 ### Vec2 <Badge type="info" text="src/math/Vec2.ts" />
 
