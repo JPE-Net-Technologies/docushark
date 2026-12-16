@@ -673,99 +673,6 @@ async fn resolve_file_upload(
     }
 }
 
-/// One tool call's context, owned, so the call can run on tokio's blocking
-/// pool: a copy of the request's [`ToolContext`] with `Arc`s of its own.
-struct ToolCallContext {
-    relay: Arc<DocumentStore>,
-    blob_store: Arc<BlobStore>,
-    s3: Option<Arc<S3Backend>>,
-    blob_url_ttl_secs: u64,
-    quota_bytes: Option<u64>,
-    max_blob_bytes: usize,
-    max_doc_bytes: Option<u64>,
-    local: Arc<LocalDocumentMirror>,
-    local_enabled: bool,
-    workspace_id: WorkspaceId,
-    user_id: Option<String>,
-    user_role: Option<WorkspaceRole>,
-    enforce_private_docs: bool,
-    registry: Arc<crate::sync::DocRegistry>,
-    on_doc_update: Arc<super::tools::OnDocUpdate>,
-    on_doc_deleted: Arc<super::DocDeletedSink>,
-}
-
-impl ToolCallContext {
-    /// An owned copy of `ctx`, whose `on_doc_update` is the one given here.
-    fn of(ctx: &ToolContext<'_>, on_doc_update: &Arc<super::tools::OnDocUpdate>) -> Self {
-        Self {
-            relay: Arc::clone(ctx.relay),
-            blob_store: Arc::clone(ctx.blob_store),
-            s3: ctx.s3.cloned(),
-            blob_url_ttl_secs: ctx.blob_url_ttl_secs,
-            quota_bytes: ctx.quota_bytes,
-            max_blob_bytes: ctx.max_blob_bytes,
-            max_doc_bytes: ctx.max_doc_bytes,
-            local: Arc::clone(ctx.local),
-            local_enabled: ctx.local_enabled,
-            workspace_id: ctx.workspace_id.clone(),
-            user_id: ctx.user_id.clone(),
-            user_role: ctx.user_role.clone(),
-            enforce_private_docs: ctx.enforce_private_docs,
-            registry: Arc::clone(ctx.registry),
-            on_doc_update: Arc::clone(on_doc_update),
-            on_doc_deleted: Arc::clone(ctx.on_doc_deleted),
-        }
-    }
-
-    /// The [`ToolContext`] the tools take.
-    fn view(&self) -> ToolContext<'_> {
-        ToolContext {
-            relay: &self.relay,
-            blob_store: &self.blob_store,
-            s3: self.s3.as_ref(),
-            blob_url_ttl_secs: self.blob_url_ttl_secs,
-            quota_bytes: self.quota_bytes,
-            max_blob_bytes: self.max_blob_bytes,
-            max_doc_bytes: self.max_doc_bytes,
-            local: &self.local,
-            local_enabled: self.local_enabled,
-            workspace_id: self.workspace_id.clone(),
-            user_id: self.user_id.clone(),
-            user_role: self.user_role.clone(),
-            enforce_private_docs: self.enforce_private_docs,
-            registry: &self.registry,
-            on_doc_update: self.on_doc_update.as_ref(),
-            on_doc_deleted: &self.on_doc_deleted,
-        }
-    }
-}
-
-/// Run the tool `name` on tokio's blocking pool, off the async workers, and
-/// announce the document it changed. The announcement goes with the tool, on
-/// its thread, once the write has landed and before the answer: a call whose
-/// client goes away part-way still finishes, and its change is still
-/// announced, as when the tool ran on the request's own task. A panic in the
-/// tool comes back as the `JoinError`.
-async fn run_tool(
-    call: ToolCallContext,
-    on_doc_changed: &Arc<super::DocChangedSink>,
-    name: &str,
-    args: Value,
-) -> Result<Result<ToolOutcome, String>, tokio::task::JoinError> {
-    let (on_doc_changed, name) = (Arc::clone(on_doc_changed), name.to_string());
-    tokio::task::spawn_blocking(move || {
-        let outcome = dispatch(&call.view(), &name, &args)?;
-        if let Some(doc_id) = &outcome.changed_doc_id {
-            // JP-235: route the coarse reload nudge to the *writing*
-            // workspace (the request's authenticated workspace), not the
-            // hard-coded `single_tenant()` — correct on a public pod.
-            on_doc_changed(&call.workspace_id, doc_id.clone());
-        }
-        Ok(outcome)
-    })
-    .await
-}
-
 async fn handle_tools_call(
     state: &McpAppState,
     auth: &AuthOutcome,
@@ -928,33 +835,21 @@ async fn handle_tools_call(
             match file {
                 FilePreflight::Error(msg) => Err(msg),
                 FilePreflight::Continue => {
-                    // The tool runs on tokio's blocking pool: it parses, changes
-                    // documents and writes them with fsync, and on a small machine
-                    // one async worker serves every socket and request.
-                    let call = ToolCallContext::of(&ctx, &state.on_doc_update);
-                    // Phase 21.2: a tool panic is the task's `JoinError`, so one bad
-                    // tool call can't take down the MCP HTTP server.
-                    match run_tool(call, &state.on_doc_changed, name, args).await {
+                    // Phase 21.2: catch tool panics so one bad tool call can't take
+                    // down the MCP HTTP server. `dispatch` is sync, so we use the
+                    // stdlib catch_unwind directly (no future combinator needed).
+                    match std::panic::catch_unwind(AssertUnwindSafe(|| dispatch(&ctx, name, &args))) {
                         Ok(result) => result,
-                        Err(failed) => {
+                        Err(panic) => {
+                            state.panic_counter.fetch_add(1, Ordering::Relaxed);
                             let correlation_id = nanoid::nanoid!(10);
-                            if failed.is_panic() {
-                                state.panic_counter.fetch_add(1, Ordering::Relaxed);
-                                log::error!(
-                                    "mcp tool panic tool={} workspace_id={} correlation_id={} panic={}",
-                                    name,
-                                    workspace.as_str(),
-                                    correlation_id,
-                                    crate::server::panic_message(&failed.into_panic()),
-                                );
-                            } else {
-                                log::warn!(
-                                    "mcp tool cancelled tool={} workspace_id={} correlation_id={}",
-                                    name,
-                                    workspace.as_str(),
-                                    correlation_id,
-                                );
-                            }
+                            log::error!(
+                                "mcp tool panic tool={} workspace_id={} correlation_id={} panic={}",
+                                name,
+                                ctx.workspace_id.as_str(),
+                                correlation_id,
+                                crate::server::panic_message(&panic),
+                            );
                             return Json(rpc_result(
                                 id,
                                 json!({
@@ -972,7 +867,12 @@ async fn handle_tools_call(
 
     match outcome {
         Ok(outcome) => {
-            // A changed document was announced by `run_tool`, with the tool.
+            if let Some(doc_id) = outcome.changed_doc_id {
+                // JP-235: route the coarse reload nudge to the *writing*
+                // workspace (the request's authenticated workspace), not the
+                // hard-coded `single_tenant()` — correct on a public pod.
+                (state.on_doc_changed)(workspace, doc_id);
+            }
             // JP-512: compact. The text block is what most clients show the model,
             // and pretty-printing nearly doubled its size on large reads; the
             // same value is also returned as `structuredContent`.
@@ -1624,154 +1524,5 @@ mod tests {
         assert!(!text.contains('\n'), "text must be compact: {text}");
         let parsed: Value = serde_json::from_str(text).expect("the text is JSON");
         assert_eq!(parsed, body["result"]["structuredContent"]);
-    }
-
-    // ---- Tool calls run off the async workers ----
-
-    /// Long enough for anything that isn't stuck: only a failing test waits
-    /// it out.
-    const BOUND: Duration = Duration::from_secs(10);
-
-    /// Set once, and waited on for up to [`BOUND`], from any thread.
-    #[derive(Default)]
-    struct Latch {
-        set: std::sync::Mutex<bool>,
-        changed: std::sync::Condvar,
-    }
-
-    impl Latch {
-        fn set(&self) {
-            *self.set.lock().unwrap() = true;
-            self.changed.notify_all();
-        }
-
-        /// Whether it was set within [`BOUND`].
-        fn wait(&self) -> bool {
-            let set = self.set.lock().unwrap();
-            *self.changed.wait_timeout_while(set, BOUND, |set| !*set).unwrap().0
-        }
-    }
-
-    /// Wait for `latch` without holding up the runtime.
-    async fn reached(latch: &Arc<Latch>) -> bool {
-        let latch = Arc::clone(latch);
-        tokio::task::spawn_blocking(move || latch.wait()).await.unwrap()
-    }
-
-    /// `doc1`, open in the registry: a tool writing to it sends the change to
-    /// its editors from inside the call, through `on_doc_update`.
-    fn open_doc(state: &McpAppState) {
-        seed_canvas_doc(state, "doc1", "p1");
-        let ws = WorkspaceId::single_tenant();
-        let doc = DocId::from_http_path("doc1".to_string()).unwrap();
-        let body = state.doc_store.get_document(&ws, &doc).unwrap();
-        state.sync_registry.ensure(&ws, &doc, &body, None, false);
-    }
-
-    /// An `on_doc_update` that holds the first call until `release` is set:
-    /// the tool is then held part-way through. `in_tool` is set when it's
-    /// held; `by_test` records whether the test let it go (rather than the
-    /// bound running out).
-    fn holding_sink(
-        in_tool: &Arc<Latch>,
-        release: &Arc<Latch>,
-        by_test: &Arc<std::sync::atomic::AtomicBool>,
-    ) -> Arc<crate::mcp::tools::OnDocUpdate> {
-        let (in_tool, release, by_test) = (Arc::clone(in_tool), Arc::clone(release), Arc::clone(by_test));
-        let first = std::sync::atomic::AtomicBool::new(true);
-        Arc::new(move |_: &WorkspaceId, _: &DocId, _: Vec<u8>| {
-            if first.swap(false, Ordering::SeqCst) {
-                in_tool.set();
-                by_test.store(release.wait(), Ordering::SeqCst);
-            }
-        })
-    }
-
-    /// A tool that holds its thread leaves the runtime free: on a
-    /// single-threaded runtime, a timer and another call finish while it runs.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_running_tool_leaves_the_runtime_free() {
-        let dir = TempDir::new().unwrap();
-        let (mut state, token) = make_state(&dir);
-        open_doc(&state);
-        let (in_tool, release) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
-        let by_test = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        state.on_doc_update = holding_sink(&in_tool, &release, &by_test);
-        let app = router(state);
-        let held = {
-            let (app, token) = (app.clone(), token.clone());
-            tokio::spawn(async move {
-                call_tool(app, &token, "docushark_add_prose_page", json!({"docId": "doc1", "name": "Notes"})).await
-            })
-        };
-        assert!(reached(&in_tool).await, "the tool is running");
-
-        tokio::time::sleep(Duration::from_millis(1)).await;
-        let listed = call_tool(app.clone(), &token, "docushark_list_documents", json!({})).await;
-        assert_eq!(listed["result"]["isError"], json!(false), "{listed}");
-        release.set();
-
-        let answer = held.await.unwrap();
-        assert_eq!(answer["result"]["isError"], json!(false), "{answer}");
-        assert!(by_test.load(Ordering::SeqCst), "the tool was still running while the rest ran");
-    }
-
-    /// A tool that panics answers as a failing tool does, `internal error`, the
-    /// panic is counted, and the endpoint goes on serving.
-    #[tokio::test]
-    async fn a_panicking_tool_answers_internal_error_and_the_endpoint_carries_on() {
-        let dir = TempDir::new().unwrap();
-        let (mut state, token) = make_state(&dir);
-        open_doc(&state);
-        state.on_doc_update = Arc::new(|_: &WorkspaceId, _: &DocId, _: Vec<u8>| panic!("a tool failed part-way"));
-        let panics = Arc::clone(&state.panic_counter);
-        let app = router(state);
-
-        let answer = call_tool(app.clone(), &token, "docushark_add_prose_page", json!({"docId": "doc1"})).await;
-        assert_eq!(answer["result"]["isError"], json!(true), "{answer}");
-        assert_eq!(answer["result"]["content"][0]["text"], json!("internal error"));
-        assert_eq!(panics.load(Ordering::SeqCst), 1, "the panic is counted");
-
-        let listed = call_tool(app, &token, "docushark_list_documents", json!({})).await;
-        assert_eq!(listed["result"]["isError"], json!(false), "{listed}");
-    }
-
-    /// A call whose client goes away while the tool runs still finishes, and
-    /// its change is still announced, once the write has landed: the tool and
-    /// the announcement are one piece of work, as they were when the tool ran
-    /// on the request's own task.
-    #[tokio::test]
-    async fn a_dropped_call_still_announces_its_change() {
-        let dir = TempDir::new().unwrap();
-        let (mut state, token) = make_state(&dir);
-        open_doc(&state);
-        let (in_tool, release) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
-        let by_test = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        state.on_doc_update = holding_sink(&in_tool, &release, &by_test);
-        let (announced, heard) = (Arc::new(Latch::default()), Arc::new(std::sync::Mutex::new(Vec::new())));
-        let (store, a, h) = (state.doc_store.clone(), Arc::clone(&announced), Arc::clone(&heard));
-        state.on_doc_changed = Arc::new(move |ws: &WorkspaceId, doc: DocId| {
-            // How many writing pages the stored body has as it's announced.
-            let pages = store
-                .get_document(ws, &doc)
-                .ok()
-                .and_then(|body| body["richTextPages"]["pageOrder"].as_array().map(Vec::len))
-                .unwrap_or(0);
-            h.lock().unwrap().push((ws.clone(), doc, pages));
-            a.set();
-        });
-        let app = router(state);
-        let call = tokio::spawn(async move {
-            call_tool(app, &token, "docushark_add_prose_page", json!({"docId": "doc1", "name": "Notes"})).await
-        });
-        assert!(reached(&in_tool).await, "the tool is running");
-
-        call.abort();
-        let _ = call.await;
-        release.set();
-
-        assert!(reached(&announced).await, "the change was announced");
-        let doc = DocId::from_http_path("doc1".to_string()).unwrap();
-        assert_eq!(*heard.lock().unwrap(), vec![(WorkspaceId::single_tenant(), doc, 1)], "once, after the write");
     }
 }
