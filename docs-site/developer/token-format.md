@@ -76,12 +76,12 @@ Other algorithms are not accepted. In particular:
 
 - `id` — workspace identifier the user belongs to.
 - `role` — one of `owner`, `member`, `viewer`. Relay enforces role on document operations.
-- `region` — region code the workspace is bound to (e.g. `yyz`, `ord`, `nrt`, `fra`). The relay refuses connections whose `region` does not match the relay's configured `region`.
+- `region` — region code the workspace is bound to (e.g. `yyz`, `ord`, `nrt`, `fra`). It must equal the relay's region (`relay serve --region` or `RELAY_REGION`; default `default`). A mismatch is refused on REST (403), MCP (401) and the WebSocket (`AUTH_RESPONSE` error).
 
 Each entry may also carry **optional** per-workspace limit fields. When
 present they are authoritative; when absent the relay falls back to its
 `[tenancy.limits]` config (see [Per-workspace limits](#per-workspace-limits)).
-The relay enforces the raw numbers — it has no notion of plans or tiers.
+The relay enforces the raw numbers in the claim and does not interpret them.
 
 - `quota_bytes` — integer storage-byte quota for the workspace. New blob
   uploads / growing document saves past this return **HTTP 507**.
@@ -107,7 +107,7 @@ Single-workspace deployments may still ship a one-entry `wsp` array — the shap
 
 For each incoming request bearing a token, the relay:
 
-1. Parses the JWT (rejects malformed tokens with `400`).
+1. Parses the JWT (rejects malformed tokens with `401`).
 2. Looks up the signing key in the JWKS cache by `kid`. Refuses unknown `kid` (`401`).
 3. Verifies the RS256 signature.
 4. Checks `iss` and `aud` against configured values.
@@ -116,7 +116,7 @@ For each incoming request bearing a token, the relay:
 7. For workspace-scoped operations: matches the requested workspace against `wsp[].id` and applies role.
 8. For region-scoped connections (WebSocket): matches the relay's configured region against `wsp[].region` for the requested workspace.
 
-A failure at any step results in a `401` (or `403` if the workspace/region check fails).
+A failure at any step results in a `401` (or `403` if the workspace/region check fails; `503` while the JWKS cannot be used).
 
 ## JWKS caching + failure mode
 
@@ -143,7 +143,7 @@ workspace_id = ""
 writes_per_sec = 40
 writes_burst = 80
 max_ws_connections_per_workspace = 25
-max_ws_payload_bytes = 262144
+max_ws_payload_bytes = 1048576
 ```
 
 - `mode = "shared"` — multi-tenant. Routes by the JWT workspace claim. Used by hosted deployments serving many workspaces from one process.
@@ -162,12 +162,12 @@ The `[tenancy.limits]` block configures per-workspace traffic limits, enforced f
 | `writes_per_sec` | Token-bucket refill rate. Applies to WS CRDT sync frames that carry writes and to MCP write tools; a state request (SyncStep1) that the relay answers doesn't draw from it. Over-quota WS frames are dropped with an `ERR_RATE_LIMIT` reply, and the client should back off and re-sync (the editor re-joins the document); over-quota MCP calls return HTTP `429` with `Retry-After`. |
 | `writes_burst` | Token-bucket capacity. Short spikes up to this size pass through without throttling. |
 | `max_ws_connections_per_workspace` | Authenticated WS connection cap per workspace (editors + viewers — the total-connection safety ceiling that also guards pure-viewer flooding). The Nth + 1 connect fails with `ERR_WORKSPACE_CONNECTION_LIMIT` on the `AUTH_RESPONSE`. |
-| `max_ws_payload_bytes` | Per-frame payload size cap. Pathologically large WS frames are rejected before dispatch; the connection is dropped. |
+| `max_ws_payload_bytes` | Per-frame payload size cap. An over-cap frame gets `ERR_MESSAGE_TOO_LARGE` and the connection stays open; more than three drop it. Send large updates as `SYNC_CHUNK` frames. |
 | `storage_quota_bytes` | Per-workspace storage-byte quota. `0` = unlimited. Fallback for the JWT `quota_bytes` claim. |
 | `max_editors_per_workspace` | Per-workspace concurrent-**editor** cap. `0` = unlimited. Fallback for the JWT `editor_limit` claim. |
 | `max_doc_bytes` | Per-document serialized-JSON size ceiling. `0` = no ceiling. Fallback for the JWT `max_doc_bytes` claim. Also raises the doc-route HTTP body limit (128 MiB floor + 25% slack over the configured cap) — a claim minted far above the pod's configured cap may hit the transport limit before the typed 413, so keep pod config ≥ the largest claim you mint. |
 
-Defaults match the project's Free-Tier reference values; self-hosters can override any field. `storage_quota_bytes` and `max_editors_per_workspace` default to `0` (unlimited) so a self-host deploy is unconstrained out of the box.
+The values shown are the defaults; self-hosters can override any field. `storage_quota_bytes` and `max_editors_per_workspace` default to `0` (unlimited) so a self-host deploy is unconstrained out of the box.
 
 ### Effective limit resolution
 
@@ -199,7 +199,7 @@ refused with 413.
 
 ## Token lifetime guidance
 
-- App tokens issued by an external control plane should have a TTL of 30 days or less. The relay does not impose its own ceiling, but the revocation window grows with token TTL.
+- App tokens issued by an external control plane should have a TTL of 30 days or less. The relay refuses a token whose lifetime (`exp` − `iat`) exceeds 90 days. Below that, a shorter lifetime narrows the revocation window.
 - Refresh-token flow is the issuer's responsibility — the relay never sees refresh tokens.
 
 ## No legacy / password auth

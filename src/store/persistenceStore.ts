@@ -57,7 +57,13 @@ import { registerOpenDocumentIdSource } from '../collaboration/openDocumentSourc
 import { useWhiteboardStore } from './whiteboardStore';
 import { blobStorage } from '../storage/BlobStorage';
 import { collectBlobReferences, deriveBlobReferences } from '../storage/AssetBundler';
-import { withAutoSaveSuppressed, flushAutoSaveNow, runBeforeDocumentSwitch, cancelPendingAutoSave } from './autoSaveGuard';
+import {
+  withAutoSaveSuppressed,
+  flushAutoSaveNow,
+  runAfterDocumentReload,
+  runBeforeDocumentSwitch,
+  cancelPendingAutoSave,
+} from './autoSaveGuard';
 import { RelayError, VersionConflictError } from '../api/relayClient';
 import { resetFileThumbnailCaches } from '../shapes/FileShape';
 
@@ -425,7 +431,12 @@ export interface PersistenceActions {
   renameDocumentById: (docId: string, newName: string) => Promise<DetailsResult>;
   /** Set a document's tags by id (handles active/non-active, local/relay; JP-388) */
   setDocumentTags: (docId: string, tags: string[]) => Promise<DetailsResult>;
-  /** Load a remote document (from host) directly into the editor */
+  /**
+   * Load a remote document (from host) directly into the editor. Throws, before
+   * anything moves: `DocumentVersionError` for a document newer than this
+   * build, `NoRoomToOpenError` when this browser's storage has no room for its
+   * copy (DSK-315).
+   */
   loadRemoteDocument: (doc: DiagramDocument) => void;
   /**
    * Load an EXTERNAL document (JP-464 guest view) into the editor: hydrate
@@ -452,6 +463,25 @@ const initialState: PersistenceState = {
   lastSavedAt: null,
   autoSaveEnabled: true,
 };
+
+/**
+ * A workspace document wasn't opened: this browser's storage has no room for
+ * its copy, which other paths read as the document's current content
+ * (DSK-315). `loadRemoteDocument` throws it before anything moves, so the open
+ * document stays as it was, and each caller words it for its own action.
+ */
+export class NoRoomToOpenError extends Error {
+  readonly documentName: string;
+
+  constructor(documentName: string) {
+    super(
+      `No room in this browser’s storage for a copy of “${documentName}”, so it wasn’t opened. ` +
+        'Settings → Storage shows what uses the space.',
+    );
+    this.name = 'NoRoomToOpenError';
+    this.documentName = documentName;
+  }
+}
 
 /**
  * Save a document to localStorage.
@@ -836,8 +866,15 @@ function loadDocumentToPageStore(input: DiagramDocument): void {
   // stores is brought up to the current DOCUMENT_VERSION here, so no load path
   // can operate on an unmigrated document. Throws DocumentVersionError if the
   // document is newer than this build supports — callers surface a notice.
-  const doc = migrateDocument(input);
+  loadMigratedDocumentToPageStore(migrateDocument(input));
+}
 
+/**
+ * The rest of {@link loadDocumentToPageStore}, for a document `migrateDocument`
+ * has already brought up to date. A caller that must check the version before
+ * anything else happens migrates first, then loads with this.
+ */
+function loadMigratedDocumentToPageStore(doc: DiagramDocument): void {
   // Switching documents: drop the previous doc's FileShape thumbnail caches
   // (revoking minted object URLs) so this doc re-resolves its blob:// thumbnails
   // and never shows a stale image or a stale missing-blob overlay.
@@ -1883,9 +1920,21 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
       // Load a remote document (from host) directly into the editor
       loadRemoteDocument: (doc: DiagramDocument) => {
-        // Same rationale as loadDocument: flush before switching so we
-        // don't lose the current doc's pending edit.
-        runBeforeDocumentSwitch();
+        // A switch to another document: work waiting on the open one (a page
+        // deletion's Undo window, DSK-260) finishes, and the open document is
+        // saved, once, before anything else, as loadDocument does. Before the
+        // refusals below: the outgoing document's save takes its room before
+        // the incoming copy does, and nothing writes to storage between that
+        // copy's store and the load. A refused switch so leaves the outgoing
+        // document open with that work done and saved.
+        //
+        // The same document again (a reattach, a reload after an in-place
+        // restore, Move to Personal of the open document): nothing switches.
+        // The waiting work stays, and finishes against the fresh pages. Done
+        // here, it was saved over the fresh copy, or lost when the fresh copy
+        // replaced it.
+        const reloading = get().currentDocumentId === doc.id;
+        if (!reloading) runBeforeDocumentSwitch();
         flushAutoSaveNow();
 
         // Ensure relay document flag is set for documents loaded from host
@@ -1894,19 +1943,27 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           isRelayDocument: true,
         };
 
-        // Load into page store (migration-gated)
+        // Refusals first, before anything moves: the version gate (JP-347,
+        // DocumentVersionError), then the stored copy (DSK-315,
+        // NoRoomToOpenError). Other paths read that copy as the document's
+        // current content, so it can't open without one. Both are thrown: a
+        // caller that opens a document to act on it next (Move to Personal, a
+        // restore) has to stop, and each caller words the refusal. Storing
+        // after loading the pages left them under the previous document's id
+        // when the write threw, and the next save wrote them into it.
+        const migrated = migrateDocument(docWithRelayFlag);
         try {
-          loadDocumentToPageStore(docWithRelayFlag);
+          saveDocumentToStorage(docWithRelayFlag);
         } catch (e) {
-          if (e instanceof DocumentVersionError) {
-            useNotificationStore.getState().error(e.message);
-            return;
-          }
-          throw e;
+          console.error(`[persistence] No room to store ${docWithRelayFlag.id}; it stays closed:`, e);
+          throw new NoRoomToOpenError(docWithRelayFlag.name);
         }
 
-        // Also save to localStorage so it's cached locally
-        saveDocumentToStorage(docWithRelayFlag);
+        loadMigratedDocumentToPageStore(migrated);
+        // The work a reload keeps sees the fresh pages: a page waiting to be
+        // deleted may be the one the fresh copy shows. Showing another page is
+        // no edit: unsuppressed, it scheduled a save of the copy just loaded.
+        if (reloading) withAutoSaveSuppressed(runAfterDocumentReload);
 
         // Update metadata index
         const metadata = getDocumentMetadata(docWithRelayFlag);
@@ -2286,9 +2343,31 @@ export async function reattachAwaitingRelayDocument(): Promise<void> {
 
     usePersistenceStore.getState().loadRemoteDocument(doc);
   } catch (error) {
+    // Refused before anything moved. Said once per document: the reattach runs
+    // again at every reconnect, and the document stays as it is meanwhile.
+    if (error instanceof NoRoomToOpenError || error instanceof DocumentVersionError) {
+      if (!toldOfRefusedReattach.has(docId)) {
+        toldOfRefusedReattach.add(docId);
+        useNotificationStore
+          .getState()
+          .error(
+            !hydrated
+              ? error.message
+              : error instanceof NoRoomToOpenError
+                ? `No room in this browser’s storage for the latest copy of “${error.documentName}”, so this ` +
+                  'device shows the copy it had. Settings → Storage shows what uses the space.'
+                : `A newer version of DocuShark saved “${usePersistenceStore.getState().currentDocumentName}”, so ` +
+                  'this device shows the copy it had. Update DocuShark to see the latest.',
+          );
+      }
+      return;
+    }
     console.warn('[persistence] Failed to reattach relay document on auth:', error);
   }
 }
+
+/** Documents whose reattach was refused, and the user told: once per document (reattachAwaitingRelayDocument). */
+const toldOfRefusedReattach = new Set<string>();
 
 /**
  * On relay (re)connect, push the open relay doc if it has unsynced in-session

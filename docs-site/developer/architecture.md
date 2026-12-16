@@ -39,8 +39,8 @@ path. Extend at the edges; build on the public API.
 ![Architecture layers](/diagrams/architecture-layers.svg)
 
 - **React UI** renders only the chrome (toolbar, panels, modals) — never the
-  canvas. `App.tsx`, `Toolbar.tsx`, `PropertyPanel.tsx`, `LayerPanel.tsx`, and the
-  bridge `CanvasContainer.tsx`.
+  canvas. `App.tsx`, `UnifiedToolbar.tsx`, `CanvasToolbar.tsx`, `PropertyPanel.tsx`,
+  `LayerPanel.tsx`, and the bridge `CanvasContainer.tsx`.
 - **Engine core** is pure TypeScript with no React dependency: `Camera`,
   `Renderer`, `InputHandler`, `ToolManager`, `SpatialIndex`, `HitTester`, plus the
   `ShapeRegistry` (which lives under `src/shapes/`). The render loop is a
@@ -105,8 +105,8 @@ Zustand + Immer; mutate only through Immer, never in place.
 |-------|----------------|
 | `documentStore` | Shapes (connectors and groups are *shapes*) + their z-order (`shapeOrder`) — the single source of truth for content |
 | `sessionStore` | Ephemeral UI state: `selectedIds` (a `Set`), `camera`, `hoveredId`, `activeTool`, `cursor` |
-| `historyStore` | Undo/redo — `push(description?)` snapshots the document; `undo()` / `redo()` |
-| `pageStore` | Multi-page structure and ordering |
+| `historyStore` | Undo/redo: per-page snapshots for local documents (`push(description?)`, `undo()` / `redo()`); the Yjs `UndoManager` in a collaboration session |
+| `pageStore` | Diagram pages and their order; writing pages are in `richTextPagesStore` |
 | `persistenceStore` | Save/load, auto-save, localStorage |
 
 Collaboration adds `relayDocumentStore` (workspace/relay-stored documents; cached

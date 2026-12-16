@@ -1,6 +1,14 @@
 # Webhooks
 
-The relay emits outbound webhooks for events that an operator's control plane or external integration needs to react to. Webhooks are **operator-configured** in `relay.toml` `[webhooks]` — the relay never calls out without an explicit destination.
+> **Not yet implemented — forward spec.** This is a **forward wire spec**, not a
+> shipped feature. The current relay does **not** emit outbound webhooks: there
+> is no `[webhooks]` config wired up and no outbound delivery. `doc.updated` and
+> `revocation.applied` are **reserved** — documented so a control plane can code
+> against a stable contract, but nothing is sent today. Do not add a
+> `[webhooks]` section to `relay.toml`: the relay rejects unknown sections and
+> will not start.
+
+The relay's wire spec defines outbound webhooks for events that an operator's control plane or external integration needs to react to. Webhooks would be **operator-configured** in `relay.toml` `[webhooks]` — the relay never calls out without an explicit destination.
 
 ## Configuration
 

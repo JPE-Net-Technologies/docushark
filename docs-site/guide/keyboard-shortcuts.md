@@ -5,7 +5,7 @@ description: The shortcuts people reach for in DocuShark, grouped by where you a
 
 # Keyboard shortcuts
 
-You don't need to memorize these. Press `?` when you aren't typing to see every shortcut for what's on screen, grouped as here; `?` again or `Esc` closes the list. Or press `Ctrl+K` (`Cmd+K` on a Mac) for the **command palette**, search for any action by name, and it shows the action's shortcut. On a Mac, use `Cmd` wherever this page says `Ctrl`.
+You don't need to memorize these. Press `?` when you aren't typing to see every shortcut for what's on screen, grouped by kind of action; `?` again or `Esc` closes the list. Or press `Ctrl+K` (`Cmd+K` on a Mac) for the **command palette**, search for any action by name, and it shows the action's shortcut. On a Mac, use `Cmd` wherever this page says `Ctrl`.
 
 With nothing typed, the palette lists the actions you picked recently, then every action under its group. The words you type can come in any order: `radial layout` finds **Auto-layout selection (radial)**. When the palette closes, you're back where you were, so the canvas's shortcuts work straight away.
 
@@ -15,10 +15,11 @@ With nothing typed, the palette lists the actions you picked recently, then ever
 |---|---|
 | Command palette | `Ctrl+K` |
 | Keyboard shortcuts (when you aren't typing) | `?` |
+| Open the documentation | `F1` |
 | Save now (DocuShark also saves as you go) | `Ctrl+S` |
 | Undo / Redo | `Ctrl+Z` / `Ctrl+Shift+Z` |
 | Go to Documents | `Ctrl+Shift+O` |
-| Write, Split or Canvas, in turn | `Ctrl+Shift+\` |
+| Write, Split or Canvas, in turn (Relaxed layout) | `Ctrl+Shift+\` |
 | Relaxed, Designer, Technician or Power layout | `Ctrl+Shift+1` to `4` |
 | Whiteboard (when you aren't typing) | `Ctrl+I` |
 | Next page / previous page, writing pages then diagrams | `Alt+PgDn` / `Alt+PgUp` |
@@ -80,6 +81,7 @@ More typing shortcuts, such as `#` for a heading, are in [Write](./write#formatt
 | Rectangle, Ellipse, Line, Pen | `R`, `O`, `L`, `P` |
 | Connector, Text | `C`, `T` |
 | Select all / delete | `Ctrl+A` / `Delete` or `Backspace` |
+| Search shapes | `Ctrl+F` |
 | Copy / paste | `Ctrl+C` / `Ctrl+V` |
 | Copy a shape's style / paste it onto the selected shapes | `Ctrl+Alt+C` / `Ctrl+Alt+V` |
 | Group / ungroup | `Ctrl+G` / `Ctrl+Shift+G` |

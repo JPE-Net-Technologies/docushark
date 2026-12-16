@@ -69,6 +69,8 @@ with a new meaning.
 
 ### Sync Flow
 
+Connect to `/ws?protocolVersion=4`; a mismatch gets HTTP 426.
+
 ```mermaid
 sequenceDiagram
   participant C as Client
@@ -77,9 +79,10 @@ sequenceDiagram
   C->>S: AUTH (JWT bearer token)
   S-->>C: AUTH_RESPONSE (ok / denied)
   C->>S: JOIN_DOC (document ID)
+  C->>S: SYNC step 1 (client state vector)
   S-->>C: SYNC step 1 (authoritative state vector)
   C->>S: SYNC step 2 (missing updates)
-  S-->>C: SYNC step 2 (missing updates)
+  S-->>C: SYNC step 2 (missing updates, in reply to the client's step 1)
   Note over C,S: Fully synced — incremental updates from here
   C->>S: SYNC update (user edits)
   S-->>C: SYNC update (other users' edits)
