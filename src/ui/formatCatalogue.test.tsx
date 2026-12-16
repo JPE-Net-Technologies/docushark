@@ -128,6 +128,10 @@ describe('one declaration (DSK-255 acceptance)', () => {
 describe('the palette', () => {
   const command = (id: string) => formatPaletteCommands().find((c) => c.id === id)!;
 
+  it('declares every tool an edit, so the registry keeps it off a read-only document', () => {
+    expect(formatPaletteCommands().filter((c) => c.edits !== true)).toEqual([]);
+  });
+
   it('offers the tools marked for it, with their shortcut shown and alignment named for text', () => {
     const labels = formatPaletteCommands().map((c) => c.label);
     expect(labels).toEqual(expect.arrayContaining(['Bold', 'Heading 1', 'Bullet list', 'Align text left', 'Justify text']));

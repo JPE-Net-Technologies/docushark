@@ -37,6 +37,10 @@ describe('currentIntegrationActions', () => {
     expect(currentIntegrationActions()[0]?.canExecute).toBe(canAddMirrorPage);
   });
 
+  it('declares an edit: it adds a page, so the registry keeps it off a read-only document', () => {
+    expect(currentIntegrationActions()[0]?.edits).toBe(true);
+  });
+
   it('puts the action on BOTH the palette and the Tools grid', () => {
     expect(currentIntegrationActions()[0]?.surfaces).toEqual(['palette', 'tools']);
   });

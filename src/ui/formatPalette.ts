@@ -47,6 +47,7 @@ export function formatPaletteCommands(): Command[] {
     ...(entry.shortcut ? { shortcut: formatCombo(entry.shortcut) } : {}),
     icon: entry.icon,
     surfaces: ['palette'],
+    edits: true,
     canExecute: () => formatTarget() !== null,
     execute: () => {
       const editor = formatTarget();

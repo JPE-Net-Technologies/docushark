@@ -47,6 +47,7 @@ The panel reads top to bottom in the order access works: the **workspace** (its 
 
 - **Shared with me**, on the left of Documents while you're signed in, lists other people's documents you can open.
 - **Make owner** hands a document to someone who can already edit it. You become an editor; it can't be undone, so DocuShark asks first.
+- A document shared with you to **view** opens read-only, marked **View only**: you can move around it, select and copy, search and export, and its pages, title and Whiteboard stay as they are. A document on its way to the Trash is read-only in the same way until the move ends.
 
 ## Publish a link {#publish}
 
