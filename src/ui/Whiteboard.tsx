@@ -3,11 +3,16 @@
  *
  * Full-viewport overlay for sticky notes, accessible via Ctrl+I.
  * Supports multiple named boards with tab-based navigation.
+ *
+ * The notes are saved with the document, so a document that can't be edited
+ * here (the read-only gate) shows its Whiteboard as it is: boards can be
+ * switched, and nothing can be added, changed, moved or deleted.
  */
 
 import React, { useCallback, useEffect, useState, useRef, useLayoutEffect } from 'react';
 import { NotebookPen } from 'lucide-react';
 import { useWhiteboardStore } from '../store/whiteboardStore';
+import { isActiveDocReadOnly, useActiveDocReadOnlyReason } from '../store/documentRegistry';
 import { StickyNote } from './StickyNote';
 import { device } from '../platform/device';
 import { clampToViewport } from './contextMenuUtils';
@@ -26,6 +31,8 @@ interface BoardContextMenu {
 
 export const Whiteboard: React.FC = () => {
   const isVisible = useWhiteboardStore((state) => state.isVisible);
+  const readOnlyReason = useActiveDocReadOnlyReason();
+  const readOnly = readOnlyReason !== null;
   const setVisibility = useWhiteboardStore((state) => state.setVisibility);
   const addNote = useWhiteboardStore((state) => state.addNote);
 
@@ -114,8 +121,10 @@ export const Whiteboard: React.FC = () => {
     setEditValue(currentName);
   }, []);
 
+  // A rename, or a board menu, can be open when the document turns read-only:
+  // each action is gated where it runs, so it changes nothing then.
   const handleEditSubmit = useCallback(() => {
-    if (editingBoardId && editValue.trim()) {
+    if (editingBoardId && editValue.trim() && !isActiveDocReadOnly()) {
       renameBoard(editingBoardId, editValue.trim());
     }
     setEditingBoardId(null);
@@ -173,7 +182,7 @@ export const Whiteboard: React.FC = () => {
 
   const handleContextRename = useCallback(() => {
     const board = boards[contextMenu.boardId];
-    if (board) {
+    if (board && !isActiveDocReadOnly()) {
       setEditingBoardId(contextMenu.boardId);
       setEditValue(board.name);
     }
@@ -181,12 +190,12 @@ export const Whiteboard: React.FC = () => {
   }, [contextMenu.boardId, boards, closeContextMenu]);
 
   const handleContextDuplicate = useCallback(() => {
-    duplicateBoard(contextMenu.boardId);
+    if (!isActiveDocReadOnly()) duplicateBoard(contextMenu.boardId);
     closeContextMenu();
   }, [contextMenu.boardId, duplicateBoard, closeContextMenu]);
 
   const handleContextDelete = useCallback(() => {
-    if (boardOrder.length > 1) {
+    if (boardOrder.length > 1 && !isActiveDocReadOnly()) {
       deleteBoard(contextMenu.boardId);
     }
     closeContextMenu();
@@ -208,6 +217,11 @@ export const Whiteboard: React.FC = () => {
         <div className="whiteboard-header">
           <div className="whiteboard-header-left">
             <h2 className="whiteboard-title">Whiteboard</h2>
+            {readOnlyReason && (
+              <span className="whiteboard-readonly">
+                {readOnlyReason === 'moving-to-trash' ? 'Moving to Trash' : 'View only'}
+              </span>
+            )}
             {activeBoard && (
               <span className="whiteboard-note-count">
                 {noteCount} {noteCount === 1 ? 'note' : 'notes'}
@@ -238,8 +252,8 @@ export const Whiteboard: React.FC = () => {
                   key={boardId}
                   className={`whiteboard-board-tab ${isActive ? 'active' : ''}`}
                   onClick={() => handleTabClick(boardId)}
-                  onDoubleClick={() => handleTabDoubleClick(boardId, board.name)}
-                  onContextMenu={(e) => handleContextMenu(e, boardId)}
+                  onDoubleClick={readOnly ? undefined : () => handleTabDoubleClick(boardId, board.name)}
+                  onContextMenu={readOnly ? undefined : (e) => handleContextMenu(e, boardId)}
                 >
                   {isEditing ? (
                     <input
@@ -259,25 +273,29 @@ export const Whiteboard: React.FC = () => {
               );
             })}
           </div>
-          <button
-            className="whiteboard-board-tab-add"
-            onClick={handleAddBoard}
-            title="Add new board"
-          >
-            +
-          </button>
+          {!readOnly && (
+            <button
+              className="whiteboard-board-tab-add"
+              onClick={handleAddBoard}
+              title="Add new board"
+            >
+              +
+            </button>
+          )}
         </div>
 
         {/* Notes area */}
         <div
           className="whiteboard-notes"
-          onDoubleClick={handleBoardDoubleClick}
+          onDoubleClick={readOnly ? undefined : handleBoardDoubleClick}
         >
           {noteOrder.length === 0 && (
             <div className="whiteboard-empty-state">
               <div className="whiteboard-empty-icon"><Icon icon={NotebookPen} size={48} /></div>
               <div className="whiteboard-empty-text">
-                {device.isTouch() ? (
+                {readOnly ? (
+                  <>No notes on this board</>
+                ) : device.isTouch() ? (
                   <>Tap <strong>+</strong> to add a note</>
                 ) : (
                   <>Click <strong>+</strong> or double-click to add a note</>
@@ -286,14 +304,16 @@ export const Whiteboard: React.FC = () => {
             </div>
           )}
           {noteOrder.map((noteId) => (
-            <StickyNote key={noteId} id={noteId} />
+            <StickyNote key={noteId} id={noteId} readOnly={readOnly} />
           ))}
         </div>
 
         {/* Add Note button */}
-        <button className="whiteboard-add-btn" onClick={handleAddNote} title="Add note">
-          +
-        </button>
+        {!readOnly && (
+          <button className="whiteboard-add-btn" onClick={handleAddNote} title="Add note">
+            +
+          </button>
+        )}
 
         {/* Board tab context menu */}
         {contextMenu.visible && (() => {

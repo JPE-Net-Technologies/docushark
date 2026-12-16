@@ -22,7 +22,7 @@ import { Vec2 } from '../math/Vec2';
 import { registerCanvasFocus } from './layout/focusRegions';
 import { nanoid } from 'nanoid';
 import type { ImportContext } from '../services/FileImportService';
-import { importFiles } from '../services/FileImportService';
+import { canImportIntoDocument, importFiles } from '../services/FileImportService';
 import { routeImportFiles, importDiagramText } from '../services/importPipeline';
 import { registerViewportImporter } from '../services/canvasImportSeam';
 import { dialog } from '../platform/dialog';
@@ -547,6 +547,9 @@ function CanvasContainerView({
    */
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
+    // A shape or a file dropped on a document that can't be edited here adds
+    // nothing (the read-only gate), and says why.
+    if (!canImportIntoDocument()) return;
 
     const engine = engineRef.current;
     if (!engine) return;

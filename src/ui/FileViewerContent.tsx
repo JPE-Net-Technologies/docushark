@@ -26,6 +26,7 @@ import { Icon } from './icons';
 import type { FileDescriptor } from './fileDescriptor';
 import { citePdf, citeDoi, citeMinimal, type CitePdfStatus } from '../services/citations/citePdf';
 import { useNotificationStore } from '../store/notificationStore';
+import { activeDocReadOnlyReason, cannotAddNotice, useActiveDocReadOnly } from '../store/documentRegistry';
 import './FileViewerModal.css';
 
 // Lazy-load viewer components to keep main bundle small
@@ -79,6 +80,13 @@ export function FileViewerContent({
 
   const blobRef = descriptor.blobRef;
   const fileName = descriptor.fileName ?? '';
+  // The viewer opens on a read-only document to read: what would change the
+  // document (Cite adds a reference; Replace and Re-upload write the file
+  // shape) is not offered there, and goes if the document turns read-only
+  // while it's open. Each is also gated where it writes.
+  const readOnly = useActiveDocReadOnly();
+  const canReplace = descriptor.onReplace !== undefined && !readOnly;
+  const canRecover = descriptor.onRecover !== undefined && !readOnly;
 
   // Load blob on mount. resolveBlobObjectUrl checks the shared object-URL cache,
   // then local IndexedDB, then downloads from the relay/R2 on a miss — so a file
@@ -207,6 +215,9 @@ export function FileViewerContent({
       notifications.warning(
         doi ? `Couldn't resolve DOI ${doi}` : "Couldn't resolve that DOI",
       );
+    } else if (status === 'read-only') {
+      const reason = activeDocReadOnlyReason();
+      if (reason !== null) notifications.info(cannotAddNotice(reason));
     }
   }, []);
 
@@ -294,7 +305,7 @@ export function FileViewerContent({
         </div>
         <div className="file-viewer-header-actions">
           {headerExtras}
-          {resolveViewerCategory(descriptor.fileCategory, descriptor.mimeType) === 'pdf' && (
+          {resolveViewerCategory(descriptor.fileCategory, descriptor.mimeType) === 'pdf' && !readOnly && (
             <button
               className="file-viewer-action-btn"
               onClick={handleCite}
@@ -313,7 +324,7 @@ export function FileViewerContent({
           >
             <Icon icon={Info} size={14} />
           </button>
-          {descriptor.onReplace && (
+          {canReplace && (
           <button
             className="file-viewer-action-btn"
             onClick={handleReplaceClick}
@@ -363,7 +374,7 @@ export function FileViewerContent({
       </div>
 
       {/* Manual-DOI popover — auto-detection found no DOI in the PDF */}
-      {citePrompt && !hideHeader && (
+      {citePrompt && !hideHeader && !readOnly && (
         <div className="file-viewer-info file-viewer-cite" role="dialog" aria-label="Cite this PDF">
           <p className="file-viewer-cite-text">
             No DOI was found in this PDF. Paste one, or add a minimal reference
@@ -456,11 +467,11 @@ export function FileViewerContent({
             <span className="file-viewer-recovery-icon"><Icon icon={FolderOpen} size={28} /></span>
             <span className="file-viewer-recovery-title">File Not Found</span>
             <p className="file-viewer-recovery-message">
-              {descriptor.onRecover
+              {canRecover
                 ? 'The file content is missing from local storage. Re-upload the original file to restore it.'
                 : 'The file content is missing from local storage.'}
             </p>
-            {descriptor.onRecover && (
+            {canRecover && (
               <button
                 className="file-viewer-recovery-btn"
                 onClick={handleRecoveryClick}

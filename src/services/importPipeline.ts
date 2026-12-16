@@ -25,7 +25,7 @@ import { useNotificationStore } from '../store/notificationStore';
 import { pushHistory } from '../store/historyStore';
 import { Vec2 } from '../math/Vec2';
 import { translateShape as translatedShape } from '../shapes/utils/transforms';
-import { importFiles, type ImportContext } from './FileImportService';
+import { canImportIntoDocument, importFiles, type ImportContext } from './FileImportService';
 
 /**
  * File extensions that route to diagram import rather than file-embed. Only the
@@ -253,6 +253,8 @@ export async function applyImportResult(
   result: ImportResult,
   ctx: ImportContext,
 ): Promise<ImportReport> {
+  // Nothing lands on a document that can't be edited here (the read-only gate).
+  if (!canImportIntoDocument()) return { adapterId, shapeCount: 0, warnings: [] };
   const { shapes, libraryDefs, warnings = [] } = result;
 
   // One snapshot before any insertion → one undo reverts the whole import,
@@ -337,6 +339,8 @@ export async function routeImportFiles(
   worldPosition: Vec2,
   ctx: ImportContext,
 ): Promise<void> {
+  // Asked once here, so a drop of diagrams and files says why only once.
+  if (!canImportIntoDocument()) return;
   const remaining = await importDiagramFiles(files, ctx);
   if (remaining.length > 0) await importFiles(remaining, worldPosition, ctx);
 }

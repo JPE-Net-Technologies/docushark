@@ -162,6 +162,8 @@ export class Renderer {
   private shapes: Record<string, Shape> = {};
   private shapeOrder: string[] = [];
   private selectedIds: Set<string> = new Set();
+  /** Whether a selection is drawn with its resize and rotation handles. */
+  private handlesVisible = true;
 
   // Deferred "overlay" shapes collected during the z-order pass and drawn on
   // top afterwards (e.g. connector labels, so they sit above other connectors'
@@ -353,6 +355,14 @@ export class Renderer {
    */
   setSelection(selectedIds: Set<string>): void {
     this.selectedIds = selectedIds;
+  }
+
+  /**
+   * Draw a selection with its resize and rotation handles, or as its box alone:
+   * a read-only canvas can select (to copy), but nothing there resizes or rotates.
+   */
+  setHandlesVisible(visible: boolean): void {
+    this.handlesVisible = visible;
   }
 
   /**
@@ -938,8 +948,8 @@ export class Renderer {
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Draw handles
-        const handles = handler.getHandles(shape);
+        // Draw handles (none on a read-only canvas: see setHandlesVisible)
+        const handles = this.handlesVisible ? handler.getHandles(shape) : [];
         let topHandle: { x: number; y: number } | null = null;
         let rotationHandle: { x: number; y: number } | null = null;
 

@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bookmark, Minimize2, TriangleAlert } from 'lucide-react';
 import { Icon } from '../icons';
-import { useActiveDocumentId } from '../../store/documentRegistry';
+import { useActiveDocReadOnly, useActiveDocumentId } from '../../store/documentRegistry';
 import {
   getFileViewRecord,
   useFileViewStateStore,
@@ -71,6 +71,8 @@ export function PdfViewer({
   // Per-user reading state (skipped entirely when identity is unavailable)
   // ---------------------------------------------------------------------------
   const docId = useActiveDocumentId();
+  // A read-only document's canvas takes no page (the read-only gate).
+  const readOnly = useActiveDocReadOnly();
   const persistId = docId && shapeId && blobHash ? { docId, shapeId, hash: blobHash } : null;
   const upsert = useFileViewStateStore((s) => s.upsert);
   const bookmarks = useFileViewStateStore((s) =>
@@ -262,7 +264,7 @@ export function PdfViewer({
           bookmarkState={
             persistId ? { active: isCurrentBookmarked, onToggle: handleToggleBookmark } : undefined
           }
-          onSendPageToCanvas={handleSendPageToCanvas}
+          onSendPageToCanvas={readOnly ? undefined : handleSendPageToCanvas}
         />
       )}
 

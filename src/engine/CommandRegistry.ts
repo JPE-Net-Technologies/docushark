@@ -210,6 +210,15 @@ export interface Command {
   /** Optional guard — hide command when it returns false / skip dispatch. */
   canExecute?: () => boolean;
   /**
+   * The command changes the open document: its shapes, pages, text, name or
+   * details. The registry then runs it only while the read-only gate
+   * (`isActiveDocReadOnly`) lets the document be edited, on every surface: the
+   * keys, the palette, the Tools grid and the menus all read `canExecute` and
+   * `execute` from `getAllCommands`. Selecting, copying and viewing are not
+   * edits.
+   */
+  edits?: boolean;
+  /**
    * Glyph for surfaces that show one. The tile system's anatomy opens with an
    * icon chip, so a command without an icon cannot appear in the Tools grid —
    * `toolsActions()` drops it rather than rendering a hole.
@@ -275,9 +284,11 @@ function updateShapes(updates: Array<{ id: string; updates: Record<string, unkno
 // ---------------------------------------------------------------------------
 /**
  * Create a default-sized shape at the viewport center.
- * Used by CommandPalette "Add" commands and ShapePicker click-to-add.
+ * Used by CommandPalette "Add" commands and ShapePicker click-to-add. Nothing
+ * on a document that can't be edited here (the read-only gate).
  */
 export function createShapeAtCenter(shapeType: string): void {
+  if (isActiveDocReadOnly()) return;
   const handler = shapeRegistry.getHandler(shapeType);
   const { camera } = useSessionStore.getState();
   const id = nanoid();
@@ -299,9 +310,11 @@ export function createShapeAtCenter(shapeType: string): void {
  * An "icon shape" is a rectangle in `icon-only` display mode — the renderer
  * skips fill/stroke and the icon fills the (square) bounds. This is the same
  * shape the PropertyPanel "display as icon" toggle produces; the toolbar entry
- * just makes it a one-step insert with the chosen icon already set.
+ * just makes it a one-step insert with the chosen icon already set. Nothing on
+ * a document that can't be edited here (the read-only gate).
  */
 export function createIconShapeAtCenter(iconId: string): void {
+  if (isActiveDocReadOnly()) return;
   const handler = shapeRegistry.getHandler('rectangle');
   const { camera } = useSessionStore.getState();
   const id = nanoid();
@@ -340,11 +353,11 @@ function buildCommands(): Command[] {
     { id: 'tool.pan', icon: Hand, label: 'Pan (Hand) tool', category: 'Tools', keys: 'H', scope: 'canvas', reserved: true, execute: () => useSessionStore.getState().setActiveTool('pan') },
 
     // --- Add shape (instant create at viewport center) ---
-    { id: 'add.rectangle', icon: SquarePlus, label: 'Add rectangle', category: 'Editing', canExecute: canvasOnScreen, execute: () => createShapeAtCenter('rectangle') },
-    { id: 'add.ellipse', icon: CirclePlus, label: 'Add ellipse', category: 'Editing', canExecute: canvasOnScreen, execute: () => createShapeAtCenter('ellipse') },
-    { id: 'add.text', icon: TypeOutline, label: 'Add text', category: 'Editing', canExecute: canvasOnScreen, execute: () => createShapeAtCenter('text') },
-    { id: 'add.line', icon: Minus, label: 'Add line', category: 'Editing', canExecute: canvasOnScreen, execute: () => createShapeAtCenter('line') },
-    { id: 'add.connector', icon: Waypoints, label: 'Add connector', category: 'Editing', canExecute: canvasOnScreen, execute: () => createShapeAtCenter('connector') },
+    { id: 'add.rectangle', icon: SquarePlus, label: 'Add rectangle', category: 'Editing', edits: true, canExecute: canvasOnScreen, execute: () => createShapeAtCenter('rectangle') },
+    { id: 'add.ellipse', icon: CirclePlus, label: 'Add ellipse', category: 'Editing', edits: true, canExecute: canvasOnScreen, execute: () => createShapeAtCenter('ellipse') },
+    { id: 'add.text', icon: TypeOutline, label: 'Add text', category: 'Editing', edits: true, canExecute: canvasOnScreen, execute: () => createShapeAtCenter('text') },
+    { id: 'add.line', icon: Minus, label: 'Add line', category: 'Editing', edits: true, canExecute: canvasOnScreen, execute: () => createShapeAtCenter('line') },
+    { id: 'add.connector', icon: Waypoints, label: 'Add connector', category: 'Editing', edits: true, canExecute: canvasOnScreen, execute: () => createShapeAtCenter('connector') },
 
     // --- Import ---
     {
@@ -355,9 +368,9 @@ function buildCommands(): Command[] {
       surfaces: ['palette', 'tools'],
       // The palette can't reach the engine; CanvasContainer opens the picker.
       execute: () => window.dispatchEvent(new CustomEvent('docushark:import-diagram')),
-      // JP-370: import writes into the active doc → unavailable view-only (mirror
-      // the toolbar button's guard, which the palette path otherwise bypasses).
-      canExecute: () => !isActiveDocReadOnly(),
+      // JP-370: import writes into the active doc → unavailable view-only, on
+      // every surface (the toolbar button is hidden there too).
+      edits: true,
     },
 
     // Version history was previously built inline in the toolbar and existed
@@ -438,7 +451,7 @@ function buildCommands(): Command[] {
       // F2 renames the current page (DSK-263): inline on its tab, or in a
       // dialog where the strip isn't showing it. Not in a text field, where
       // F2 is the field's own; a focused tab renames its own page.
-      id: 'page.rename', icon: PencilLine, label: 'Rename this page', category: 'Editing',
+      id: 'page.rename', icon: PencilLine, label: 'Rename this page', category: 'Editing', edits: true,
       keys: 'F2', scope: 'global', whileTyping: true,
       canExecute: canRenameCurrentPage,
       execute: renameCurrentPage,
@@ -449,19 +462,19 @@ function buildCommands(): Command[] {
       id: 'edit.undo', icon: Undo2, label: 'Undo', category: 'Editing', keys: 'Mod+Z', scope: 'canvas',
       surfaces: ['palette', 'canvasMenu'],
       execute: () => { if (useHistoryStore.getState().canUndo()) useHistoryStore.getState().undo(); },
-      // JP-370: undo/redo aren't selection-gated, so the read-only clear-selection
-      // trick doesn't cover them — block them on a view-only doc.
-      canExecute: () => !isActiveDocReadOnly() && useHistoryStore.getState().canUndo(),
+      edits: true,
+      canExecute: () => useHistoryStore.getState().canUndo(),
     },
     {
       id: 'edit.redo', icon: Redo2, label: 'Redo', category: 'Editing', keys: 'Mod+Shift+Z | Mod+Y', scope: 'canvas',
       surfaces: ['palette', 'canvasMenu'],
       execute: () => { if (useHistoryStore.getState().canRedo()) useHistoryStore.getState().redo(); },
-      canExecute: () => !isActiveDocReadOnly() && useHistoryStore.getState().canRedo(),
+      edits: true,
+      canExecute: () => useHistoryStore.getState().canRedo(),
     },
     { id: 'edit.selectAll', icon: BoxSelect, label: 'Select all', category: 'Editing', keys: 'Mod+A', scope: 'canvas', surfaces: ['palette', 'canvasMenu'], execute: () => useSessionStore.getState().selectAll() },
     {
-      id: 'edit.delete', icon: Trash2, label: 'Delete selected', category: 'Editing', keys: 'Delete | Backspace', scope: 'canvas',
+      id: 'edit.delete', icon: Trash2, label: 'Delete selected', category: 'Editing', keys: 'Delete | Backspace', scope: 'canvas', edits: true,
       execute: () => { pushHistory('Delete shapes'); deleteSelected(); },
       canExecute: () => useSessionStore.getState().hasSelection(),
     },
@@ -480,7 +493,7 @@ function buildCommands(): Command[] {
       canExecute: canSelectConnectedChain,
     },
     {
-      id: 'arrange.autoLayoutTB', icon: AlignVerticalJustifyCenter,
+      id: 'arrange.autoLayoutTB', icon: AlignVerticalJustifyCenter, edits: true,
       label: 'Auto-layout selection (top to bottom)',
       category: 'Editing',
       keys: 'Mod+Shift+L', scope: 'canvas',
@@ -488,21 +501,21 @@ function buildCommands(): Command[] {
       canExecute: canAutoLayoutSelection,
     },
     {
-      id: 'arrange.autoLayoutLR', icon: AlignHorizontalJustifyCenter,
+      id: 'arrange.autoLayoutLR', icon: AlignHorizontalJustifyCenter, edits: true,
       label: 'Auto-layout selection (left to right)',
       category: 'Editing',
       execute: () => autoLayoutSelection('LR'),
       canExecute: canAutoLayoutSelection,
     },
     {
-      id: 'arrange.fitToContent', icon: Scaling,
+      id: 'arrange.fitToContent', icon: Scaling, edits: true,
       label: 'Fit to content',
       category: 'Editing',
       execute: () => fitSelectionToContent(),
       canExecute: canFitToContent,
     },
     {
-      id: 'arrange.autoLayoutRadial', icon: Orbit,
+      id: 'arrange.autoLayoutRadial', icon: Orbit, edits: true,
       label: 'Auto-layout selection (radial)',
       category: 'Editing',
       execute: () => radialLayoutSelection(),
@@ -510,7 +523,7 @@ function buildCommands(): Command[] {
     },
     // The whole page (DSK-298): also on the empty canvas's right-click menu.
     {
-      id: 'arrange.autoLayoutCanvasTB', icon: LayoutDashboard,
+      id: 'arrange.autoLayoutCanvasTB', icon: LayoutDashboard, edits: true,
       label: 'Auto-layout canvas (top to bottom)',
       category: 'Editing',
       surfaces: ['palette', 'canvasMenu'],
@@ -518,7 +531,7 @@ function buildCommands(): Command[] {
       canExecute: canAutoLayoutCanvas,
     },
     {
-      id: 'arrange.autoLayoutCanvasLR', icon: LayoutDashboard,
+      id: 'arrange.autoLayoutCanvasLR', icon: LayoutDashboard, edits: true,
       label: 'Auto-layout canvas (left to right)',
       category: 'Editing',
       surfaces: ['palette', 'canvasMenu'],
@@ -579,19 +592,19 @@ function buildCommands(): Command[] {
     {
       id: 'edit.paste', icon: ClipboardPaste, label: 'Paste', category: 'Editing', keys: 'Mod+V', scope: 'canvas',
       execute: () => window.dispatchEvent(new CustomEvent('docushark:paste-shapes')),
-      // JP-370: paste isn't selection-gated either (the engine also guards).
-      canExecute: () => !isActiveDocReadOnly(),
+      // The engine guards its paste too.
+      edits: true,
     },
     {
       id: 'edit.copyStyle', icon: Pipette, label: 'Copy style', category: 'Editing', keys: 'Mod+Alt+C', scope: 'canvas',
       execute: copyStyle, canExecute: canCopyStyle,
     },
     {
-      id: 'edit.pasteStyle', icon: PaintRoller, label: 'Paste style', category: 'Editing', keys: 'Mod+Alt+V', scope: 'canvas',
+      id: 'edit.pasteStyle', icon: PaintRoller, label: 'Paste style', category: 'Editing', keys: 'Mod+Alt+V', scope: 'canvas', edits: true,
       execute: pasteStyle, canExecute: canPasteStyle,
     },
     {
-      id: 'edit.group', icon: Group, label: 'Group selected shapes', category: 'Editing', keys: 'Mod+G', scope: 'canvas',
+      id: 'edit.group', icon: Group, label: 'Group selected shapes', category: 'Editing', keys: 'Mod+G', scope: 'canvas', edits: true,
       execute: () => {
         const ids = useSessionStore.getState().getSelectedIds();
         if (ids.length < 2) return;
@@ -603,7 +616,7 @@ function buildCommands(): Command[] {
       canExecute: () => getSelectedShapes().length >= 2,
     },
     {
-      id: 'edit.ungroup', icon: Ungroup, label: 'Ungroup', category: 'Editing', keys: 'Mod+Shift+G', scope: 'canvas',
+      id: 'edit.ungroup', icon: Ungroup, label: 'Ungroup', category: 'Editing', keys: 'Mod+Shift+G', scope: 'canvas', edits: true,
       execute: () => {
         const ids = useSessionStore.getState().getSelectedIds();
         if (ids.length !== 1) return;
@@ -708,9 +721,27 @@ function buildCommands(): Command[] {
  * palette + help panel can never drift from the real binding.
  */
 export function getAllCommands(): Command[] {
-  return [...buildCommands(), ...contributedCommands()].map((c) =>
-    c.keys ? { ...c, shortcut: formatCombo(c.keys) } : c,
-  );
+  return [...buildCommands(), ...contributedCommands()].map((c) => {
+    const gated = gateEdits(c);
+    return gated.keys ? { ...gated, shortcut: formatCombo(gated.keys) } : gated;
+  });
+}
+
+/**
+ * An editing command runs only on a document this person can edit here: the
+ * read-only gate, applied once for every surface. Both halves are gated, so a
+ * surface that runs a command without asking `canExecute` still edits nothing.
+ */
+function gateEdits(c: Command): Command {
+  if (!c.edits) return c;
+  const { canExecute, execute } = c;
+  return {
+    ...c,
+    canExecute: () => !isActiveDocReadOnly() && (canExecute ? canExecute() : true),
+    execute: () => {
+      if (!isActiveDocReadOnly()) execute();
+    },
+  };
 }
 
 /**
@@ -853,14 +884,14 @@ function alignmentCommands(): Command[] {
   const distGuard = () => getSelectedShapes().length >= 3;
 
   return [
-    { id: 'align.left', icon: AlignStartVertical, label: 'Align left', category: 'Editing', execute: () => { pushHistory('Align shapes'); const u = alignHorizontal(getSelectedShapes(), 'left'); if (u.length) updateShapes(u); }, canExecute: guard },
-    { id: 'align.centerH', icon: AlignCenterVertical, label: 'Align center (horizontal)', category: 'Editing', execute: () => { pushHistory('Align shapes'); const u = alignHorizontal(getSelectedShapes(), 'center'); if (u.length) updateShapes(u); }, canExecute: guard },
-    { id: 'align.right', icon: AlignEndVertical, label: 'Align right', category: 'Editing', execute: () => { pushHistory('Align shapes'); const u = alignHorizontal(getSelectedShapes(), 'right'); if (u.length) updateShapes(u); }, canExecute: guard },
-    { id: 'align.top', icon: AlignStartHorizontal, label: 'Align top', category: 'Editing', execute: () => { pushHistory('Align shapes'); const u = alignVertical(getSelectedShapes(), 'top'); if (u.length) updateShapes(u); }, canExecute: guard },
-    { id: 'align.centerV', icon: AlignCenterHorizontal, label: 'Align middle (vertical)', category: 'Editing', execute: () => { pushHistory('Align shapes'); const u = alignVertical(getSelectedShapes(), 'middle'); if (u.length) updateShapes(u); }, canExecute: guard },
-    { id: 'align.bottom', icon: AlignEndHorizontal, label: 'Align bottom', category: 'Editing', execute: () => { pushHistory('Align shapes'); const u = alignVertical(getSelectedShapes(), 'bottom'); if (u.length) updateShapes(u); }, canExecute: guard },
-    { id: 'align.distributeH', icon: AlignHorizontalSpaceAround, label: 'Distribute horizontally', category: 'Editing', execute: () => { pushHistory('Distribute shapes'); const u = distribute(getSelectedShapes(), 'horizontal'); if (u.length) updateShapes(u); }, canExecute: distGuard },
-    { id: 'align.distributeV', icon: AlignVerticalSpaceAround, label: 'Distribute vertically', category: 'Editing', execute: () => { pushHistory('Distribute shapes'); const u = distribute(getSelectedShapes(), 'vertical'); if (u.length) updateShapes(u); }, canExecute: distGuard },
+    { id: 'align.left', icon: AlignStartVertical, label: 'Align left', category: 'Editing', edits: true, execute: () => { pushHistory('Align shapes'); const u = alignHorizontal(getSelectedShapes(), 'left'); if (u.length) updateShapes(u); }, canExecute: guard },
+    { id: 'align.centerH', icon: AlignCenterVertical, label: 'Align center (horizontal)', category: 'Editing', edits: true, execute: () => { pushHistory('Align shapes'); const u = alignHorizontal(getSelectedShapes(), 'center'); if (u.length) updateShapes(u); }, canExecute: guard },
+    { id: 'align.right', icon: AlignEndVertical, label: 'Align right', category: 'Editing', edits: true, execute: () => { pushHistory('Align shapes'); const u = alignHorizontal(getSelectedShapes(), 'right'); if (u.length) updateShapes(u); }, canExecute: guard },
+    { id: 'align.top', icon: AlignStartHorizontal, label: 'Align top', category: 'Editing', edits: true, execute: () => { pushHistory('Align shapes'); const u = alignVertical(getSelectedShapes(), 'top'); if (u.length) updateShapes(u); }, canExecute: guard },
+    { id: 'align.centerV', icon: AlignCenterHorizontal, label: 'Align middle (vertical)', category: 'Editing', edits: true, execute: () => { pushHistory('Align shapes'); const u = alignVertical(getSelectedShapes(), 'middle'); if (u.length) updateShapes(u); }, canExecute: guard },
+    { id: 'align.bottom', icon: AlignEndHorizontal, label: 'Align bottom', category: 'Editing', edits: true, execute: () => { pushHistory('Align shapes'); const u = alignVertical(getSelectedShapes(), 'bottom'); if (u.length) updateShapes(u); }, canExecute: guard },
+    { id: 'align.distributeH', icon: AlignHorizontalSpaceAround, label: 'Distribute horizontally', category: 'Editing', edits: true, execute: () => { pushHistory('Distribute shapes'); const u = distribute(getSelectedShapes(), 'horizontal'); if (u.length) updateShapes(u); }, canExecute: distGuard },
+    { id: 'align.distributeV', icon: AlignVerticalSpaceAround, label: 'Distribute vertically', category: 'Editing', edits: true, execute: () => { pushHistory('Distribute shapes'); const u = distribute(getSelectedShapes(), 'vertical'); if (u.length) updateShapes(u); }, canExecute: distGuard },
   ];
 }
 

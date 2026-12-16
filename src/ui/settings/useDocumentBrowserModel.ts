@@ -13,7 +13,7 @@
 
 import { useState, useCallback, useMemo, useEffect } from 'react';
 import { transferErrorCode, transferErrorText, type TransferErrorCode } from '../../services/transferErrors';
-import { useDocumentRegistry } from '../../store/documentRegistry';
+import { activeDocReadOnlyReason, useDocumentRegistry, type ReadOnlyReason } from '../../store/documentRegistry';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
 import {
   usePersistenceStore,
@@ -761,19 +761,32 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   const handleRename = useCallback(
     (docId: string, newName: string) => {
       if (docId === currentDocumentId) {
-        renameDocument(newName);
+        // The live editor path refuses a read-only document (a rename can be
+        // under way when the switch comes): say why, as for any other document.
+        const readOnly = activeDocReadOnlyReason();
+        if (readOnly === null) {
+          renameDocument(newName);
+          return;
+        }
+        void (async () => {
+          const { useNotificationStore } = await import('../../store/notificationStore');
+          useNotificationStore.getState().error(`Couldn’t rename — ${readOnlyNote(readOnly)}.`);
+        })();
         return;
       }
       void (async () => {
         const res = await usePersistenceStore.getState().renameDocumentById(docId, newName);
         if (!res.ok) {
           const { useNotificationStore } = await import('../../store/notificationStore');
+          const note = cantChangeNote(res.reason);
           useNotificationStore
             .getState()
             .error(
-              res.reason === 'not-found'
-                ? 'Couldn’t rename — the document wasn’t found.'
-                : 'Couldn’t rename — check your connection and try again.',
+              note
+                ? `Couldn’t rename — ${note}.`
+                : res.reason === 'not-found'
+                  ? 'Couldn’t rename — the document wasn’t found.'
+                  : 'Couldn’t rename — check your connection and try again.',
             );
         }
       })();
@@ -786,14 +799,17 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     const res = await usePersistenceStore.getState().setDocumentTags(docId, tags);
     if (!res.ok) {
       const { useNotificationStore } = await import('../../store/notificationStore');
+      const note = cantChangeNote(res.reason);
       useNotificationStore
         .getState()
         .error(
-          res.reason === 'version-conflict'
-            ? 'The workspace copy changed since you opened the list — refresh and try tagging again.'
-            : res.reason === 'not-found'
-              ? 'Couldn’t update tags — the document wasn’t found.'
-              : 'Couldn’t update tags — check your connection and try again.',
+          note
+            ? `Couldn’t update tags — ${note}.`
+            : res.reason === 'version-conflict'
+              ? 'The workspace copy changed since you opened the list — refresh and try tagging again.'
+              : res.reason === 'not-found'
+                ? 'Couldn’t update tags — the document wasn’t found.'
+                : 'Couldn’t update tags — check your connection and try again.',
         );
     }
   }, []);
@@ -1589,6 +1605,18 @@ function stayingMessage(count: number, blocked: DeleteRefusal): string {
     default:
       return `${which}: the workspace isn’t connected yet.`;
   }
+}
+
+/** Why a document's name or tags can't change now, for a toast; null for any other refusal. */
+function cantChangeNote(reason: string): string | null {
+  if (reason === 'moving-to-trash') return readOnlyNote('moving-to-trash');
+  if (reason === 'read-only') return readOnlyNote('view-only');
+  return null;
+}
+
+/** Why the read-only gate holds a document, as these toasts put it. */
+function readOnlyNote(reason: ReadOnlyReason): string {
+  return reason === 'moving-to-trash' ? 'the document is moving to Trash' : 'the document is view only';
 }
 
 /** Check if user can delete a document */
