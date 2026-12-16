@@ -712,7 +712,8 @@ async fn handle_tools_call(
         workspace_id: workspace.clone(),
         // JP-370: per-document access gate. `user_id == None` (static loopback
         // token) bypasses, treated as workspace admin; a JWT caller is gated by
-        // the doc's owner/share set when enforcement is on.
+        // the permission resolver, which adds the doc's owner/share set when
+        // enforcement is on.
         user_id: auth.user_id.clone(),
         user_role: auth.role.clone(),
         enforce_private_docs: state.enforce_private_docs,

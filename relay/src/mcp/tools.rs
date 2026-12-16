@@ -154,8 +154,9 @@ pub struct ToolContext<'a> {
     /// full access). Paired with `user_id`.
     pub user_role: Option<crate::auth::WorkspaceRole>,
     /// JP-370: whether to enforce per-document access for JWT callers. Mirrors
-    /// `config.permissions.enforce_private_docs`; `false` (default) keeps the
-    /// legacy workspace-scoped behaviour.
+    /// `config.permissions.enforce_private_docs`. An input to the permission
+    /// resolver, not a switch around it: `false` grants every member Editor,
+    /// within the caps the resolver keeps either way.
     pub enforce_private_docs: bool,
     /// Authoritative Y.Doc registry (JP-34). When a shape write targets a
     /// doc that's resident here *and* the doc's hydrated active page, the
@@ -199,11 +200,17 @@ impl ToolContext<'_> {
 
     /// JP-370: enforce per-document access for a JWT caller. Returns the
     /// permission error string when the caller lacks `required` on a *relay*
-    /// document, else `Ok`. Bypassed entirely when enforcement is off or the
-    /// caller is the static loopback token (`user_id == None`, treated as
-    /// admin). A doc that isn't a relay document (unknown id, or a local-mirror
-    /// doc) is left to the tool's own not-found / `reject_if_local` handling —
-    /// we only gate documents the relay store actually owns.
+    /// document, else `Ok`. Bypassed for the static loopback token
+    /// (`user_id == None`, treated as admin). A doc that isn't a relay document
+    /// (unknown id, or a local-mirror doc) is left to the tool's own not-found /
+    /// `reject_if_local` handling — we only gate documents the relay store
+    /// actually owns.
+    ///
+    /// The resolver decides with enforcement off too, as on the REST and
+    /// WebSocket surfaces: `enforce_private_docs` is one of its inputs. Off, it
+    /// grants every member Editor, but the workspace Viewer role still caps that
+    /// at read, and deleting still takes the document's owner or a workspace
+    /// owner. Deciding here whether to ask it would let MCP answer differently.
     fn ensure_doc_permission(
         &self,
         doc_id: &DocId,
@@ -211,9 +218,6 @@ impl ToolContext<'_> {
     ) -> Result<(), String> {
         if self.user_id.is_none() {
             return Ok(()); // static loopback token → workspace admin
-        }
-        if !self.enforce_private_docs {
-            return Ok(());
         }
         // Only gate relay documents; absence here means "not a relay doc" and the
         // caller's normal path reports not-found / handles the local mirror.
@@ -1477,9 +1481,10 @@ pub fn dispatch(ctx: &ToolContext, name: &str, args: &Value) -> Result<ToolOutco
     // JP-370: per-document access gate. For tools that target a specific
     // document, enforce the caller's owner/share permission before dispatch —
     // the single chokepoint that also covers the resident-Y.Doc read paths that
-    // bypass `fetch_doc`. No-op for the static loopback token and when
-    // enforcement is off (see `ensure_doc_permission`). `list_documents`
-    // filters its own output below; creation/catalogue tools target no doc.
+    // bypass `fetch_doc`. No-op for the static loopback token; with enforcement
+    // off it still applies the resolver's caps (see `ensure_doc_permission`).
+    // `list_documents` filters its own output below; creation/catalogue tools
+    // target no doc.
     if let Some(required) = tool_required_permission(name) {
         if let Some(doc_id) = args
             .get("docId")
@@ -12261,6 +12266,88 @@ mod tests {
             dispatch(&ctx, "docushark_get_document", &json!({ "docId": "owned1" })).is_ok(),
             "static loopback token must bypass the per-doc gate"
         );
+    }
+
+    /// With enforcement off the gate still asks the resolver, as REST and the
+    /// WebSocket do. The off switch grants every member Editor; the workspace
+    /// Viewer role still caps that at read, and deleting still takes an owner.
+    /// Every gated tool is checked, so no single tool can skip the resolver.
+    #[tokio::test]
+    async fn enforcement_off_still_caps_viewers_and_keeps_delete_with_owners() {
+        use crate::auth::WorkspaceRole;
+        use crate::server::permissions::Permission;
+
+        let dir = tempfile::tempdir().unwrap().keep();
+        let f = seed(&dir);
+        let ws = WorkspaceId::single_tenant();
+        f.relay
+            .save_document(
+                &ws,
+                json!({
+                    "id": "owned1", "name": "Owner's doc", "ownerId": "owner-1",
+                    "version": 1, "createdAt": 1u64, "modifiedAt": 1u64,
+                    "activePageId": "p1", "pageOrder": ["p1"],
+                    "pages": { "p1": { "id": "p1", "name": "P", "shapes": {}, "shapeOrder": [] } },
+                }),
+            )
+            .unwrap();
+        let owned = DocId::from_http_path("owned1".into()).unwrap();
+        let target = json!({ "docId": "owned1" });
+        let viewer = f.ctx_as("viewer-1", WorkspaceRole::Viewer, false);
+        let member = f.ctx_as("member-2", WorkspaceRole::Member, false);
+        let owner = f.ctx_as("owner-1", WorkspaceRole::Member, false);
+
+        // The gate runs before a tool reads its other arguments, so the bare
+        // `docId` reaches it for every tool.
+        for d in descriptors() {
+            let Some(required) = tool_required_permission(d.name) else { continue };
+            let outcome = dispatch(&viewer, d.name, &target);
+            let refused_with = |code: &str| outcome.as_ref().is_err_and(|e| e.starts_with(code));
+            match required {
+                Permission::Viewer => assert!(
+                    !refused_with("ERR_VIEW_FORBIDDEN"),
+                    "{}: a Viewer may read with enforcement off: {:?}",
+                    d.name,
+                    outcome.err()
+                ),
+                Permission::Editor => assert!(
+                    refused_with("ERR_EDIT_FORBIDDEN"),
+                    "{}: a Viewer must not write with enforcement off, got {:?}",
+                    d.name,
+                    outcome.map(|o| o.result)
+                ),
+                Permission::Owner => assert!(
+                    refused_with("ERR_DELETE_FORBIDDEN"),
+                    "{}: a Viewer must not delete, got {:?}",
+                    d.name,
+                    outcome.map(|o| o.result)
+                ),
+                Permission::None => unreachable!("no tool requires None"),
+            }
+        }
+        // `add_file`'s upload preflight checks before it stores a byte.
+        let preflight = validate_add_file_target(&viewer, &owned, "p1");
+        assert!(
+            preflight.as_ref().is_err_and(|e| e.starts_with("ERR_EDIT_FORBIDDEN")),
+            "the add_file preflight must refuse a Viewer, got {preflight:?}"
+        );
+        assert!(validate_add_file_target(&member, &owned, "p1").is_ok());
+
+        // A member who doesn't own the document may write it, not delete it.
+        assert!(
+            dispatch(&member, "docushark_rename_document", &json!({ "docId": "owned1", "name": "x" }))
+                .is_ok(),
+            "enforcement off lets any member write"
+        );
+        let refused = dispatch(&member, "docushark_delete_document", &target);
+        assert!(
+            refused.as_ref().is_err_and(|e| e.starts_with("ERR_DELETE_FORBIDDEN")),
+            "a member must not delete another member's document, got {:?}",
+            refused.map(|o| o.result)
+        );
+        assert!(f.relay.get_metadata(&ws, &owned).is_some(), "the refused delete left it");
+        assert!(dispatch(&owner, "docushark_delete_document", &target).is_ok(), "its owner may");
+        assert!(f.relay.get_metadata(&ws, &owned).is_none());
     }
 
     // ---- JP-430: MCP-accessible files (read) ----

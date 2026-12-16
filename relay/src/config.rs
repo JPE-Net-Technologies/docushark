@@ -751,7 +751,9 @@ impl Default for SyncConfig {
 pub struct PermissionsConfig {
     /// When true, document access is gated by the document's owner/share set.
     /// When false, access is workspace-scoped: any member may read and edit any
-    /// document in their workspace.
+    /// document in their workspace. Either way the workspace Viewer role stays
+    /// read-only, and deleting or sharing a document takes its owner or a
+    /// workspace owner, on every surface (REST, WebSocket, MCP).
     pub enforce_private_docs: bool,
 }
 
