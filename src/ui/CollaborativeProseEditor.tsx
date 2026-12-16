@@ -123,7 +123,13 @@ export function CollaborativeProseEditor({
       // editor adopts the bound fragment. Passing content would inject a second
       // prose lineage that merges into the fragment and duplicates content.
       editorProps: sharedProseEditorProps,
-      onUpdate: ({ editor }) => {
+      onUpdate: ({ editor, transaction }) => {
+        // Nothing changed. `setEditable` emits `update` with an empty
+        // transaction when the document turns read-only or back (on its way to
+        // Trash, say), and mirroring that marked the prose changed: autosave
+        // then rewrote the stored copy in the middle of the move. The event
+        // itself stays: the editor chrome listens for it to follow the flip.
+        if (!transaction.docChanged) return;
         const json = editor.getJSON();
         const html = editor.getHTML();
         // Deferred so it doesn't run inside Tiptap's flushSync dispatch.
