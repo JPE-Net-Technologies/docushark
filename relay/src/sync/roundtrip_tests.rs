@@ -734,6 +734,43 @@ mod inline_image_lift {
     }
 
     #[test]
+    fn markdown_block_math_survives_lists_nested_past_the_stored_depth() {
+        // The relay keeps 31 levels of list items. A formula in a deeper item
+        // goes to the deepest item kept, rather than being dropped with its own.
+        // (Past 32 levels the relay's parser lifts what follows the dropped
+        // items, so only survival is checked there.)
+        let level_of_formula = |html: &str| {
+            let at = html.find(r#"data-latex="x""#)?;
+            Some(html[..at].matches("<li").count() - html[..at].matches("</li>").count())
+        };
+        for n in 1..=50usize {
+            let mut md = String::new();
+            for level in 1..=n {
+                md.push_str(&format!("{}- l{level}\n", "  ".repeat(level - 1)));
+            }
+            md.push_str(&format!("\n{}$$x$$\n", "  ".repeat(n)));
+            let out = seed_round_trip(&crate::mcp::tools::markdown_to_html_for_tests(&md));
+            let level = level_of_formula(&out);
+            assert!(level.is_some(), "the formula is kept at {n} levels: {out}");
+            if n <= 32 {
+                assert_eq!(level, Some(n.min(31)), "at {n} levels: {out}");
+            }
+        }
+    }
+
+    #[test]
+    fn markdown_block_math_in_a_raw_html_block_in_an_item_survives_the_seed_pipeline() {
+        // A `<pre>` block runs to `</pre>`, past blank lines, and the relay
+        // drops a `<div>` inside it. The formula goes back to column 0, which
+        // ends the item and the block, as it did before formulas followed items.
+        let html =
+            crate::mcp::tools::markdown_to_html_for_tests("- a\n\n  <pre>\n  b\n  $$x$$\n- c\n");
+        let out = seed_round_trip(&html);
+        assert!(out.contains(r#"data-latex="x""#), "the formula is kept: {out}");
+        assert!(out.contains(">c<"), "{out}");
+    }
+
+    #[test]
     fn marked_text_around_an_inline_image_keeps_its_marks() {
         let out = seed_round_trip(
             "<p><strong>bold before</strong><img src=\"blob://a\"><em>italic after</em></p>",

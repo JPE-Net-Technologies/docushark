@@ -3001,7 +3001,8 @@ fn markdown_to_html_with_fields(md: &str, fields: &FieldMap) -> String {
 /// A block formula whose line CommonMark reads inside a list item is written at
 /// that item's text column, so it stays in the item; at column 0, CommonMark
 /// would end the list there. The result is parsed once more. A formula that
-/// lands in code anyway goes back to column 0; if that isn't enough, every
+/// isn't read as an HTML block of its own (it landed in code, or in a raw HTML
+/// block such as a `<pre>`) goes back to column 0; if that isn't enough, every
 /// formula does, which is exactly what this function wrote before it read list
 /// items.
 fn protect_math(md: &str) -> String {
@@ -3012,24 +3013,31 @@ fn protect_math(md: &str) -> String {
     let items = list_item_columns(md);
     for _ in 0..2 {
         let (out, indented) = write_math(md, &items, &at_zero);
-        let in_code = formulas_in_code(&out, &indented);
-        if in_code.is_empty() {
+        let misplaced = formulas_not_read_as_blocks(&out, &indented);
+        if misplaced.is_empty() {
             return out;
         }
-        at_zero.extend(in_code);
+        at_zero.extend(misplaced);
     }
     write_math(md, &[], &at_zero).0
 }
 
+/// A block formula `write_math` wrote indented: its line number in the source,
+/// and where its line and its `<div` start in the output.
+struct IndentedFormula {
+    line: usize,
+    line_start: usize,
+    div: usize,
+}
+
 /// One pass of `protect_math`. A block formula is written at the text column of
 /// the innermost item in `items` that holds its line, unless its line number is
-/// in `at_zero`. Returns the text, and for each formula written indented, its
-/// line number in `md` and the offset of its `<div` in the text.
+/// in `at_zero`. Returns the text and the formulas written indented.
 fn write_math(
     md: &str,
     items: &[(std::ops::Range<usize>, usize)],
     at_zero: &std::collections::HashSet<usize>,
-) -> (String, Vec<(usize, usize)>) {
+) -> (String, Vec<IndentedFormula>) {
     let mut out = String::with_capacity(md.len());
     let mut indented = Vec::new();
     // Open fenced-code state: the fence marker byte (`` ` `` or `~`) + run length.
@@ -3084,9 +3092,10 @@ fn write_math(
                 // until a blank line, so without the trailing blank a following
                 // non-blank line would be absorbed into the raw `<div>`.
                 out.push('\n');
+                let formula_line = out.len();
                 out.push_str(&" ".repeat(column));
                 if column > 0 {
-                    indented.push((number, out.len()));
+                    indented.push(IndentedFormula { line: number, line_start: formula_line, div: out.len() });
                 }
                 out.push_str("<div data-math-block data-latex=\"");
                 out.push_str(&escape_field_attr(inner));
@@ -3111,20 +3120,45 @@ fn markdown_options() -> pulldown_cmark::Options {
     opts
 }
 
-/// Each list item of `md` as CommonMark reads it, with its byte range and the
-/// column its text starts at. Items inside a block quote are left out: a
-/// formula's line carries no `>`, so a quote could not hold the formula.
+/// Each list item of `md` that may hold a block formula, as CommonMark reads
+/// it: its byte range and the column its text starts at. Items in a block
+/// quote are left out: a formula's line carries no `>`, so a quote could not
+/// hold it. So are items nested deeper than the relay stores prose
+/// (`MAX_PROSE_DEPTH` counts a list and an item per level): a formula there
+/// would be dropped with them, so it goes to the deepest item that is kept.
 fn list_item_columns(md: &str) -> Vec<(std::ops::Range<usize>, usize)> {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    const MAX_LEVELS: usize = crate::sync::prose_schema::MAX_PROSE_DEPTH / 2 - 1;
     let mut items = Vec::new();
     let mut quotes = 0usize;
+    // For each open item, whether it counts as a level (it is outside quotes).
+    let mut open: Vec<bool> = Vec::new();
+    let mut levels = 0usize;
+    // An offset and the column there, carried from item to item, so a line
+    // that holds many markers is read once.
+    let mut cursor = (0usize, 0usize);
     for (event, range) in Parser::new_ext(md, markdown_options()).into_offset_iter() {
         match event {
             Event::Start(Tag::BlockQuote(_)) => quotes += 1,
             Event::End(TagEnd::BlockQuote(_)) => quotes = quotes.saturating_sub(1),
-            Event::Start(Tag::Item) if quotes == 0 => {
-                if let Some(column) = item_text_column(md, range.start) {
-                    items.push((range, column));
+            Event::Start(Tag::Item) => {
+                let counts = quotes == 0;
+                open.push(counts);
+                if !counts {
+                    continue;
+                }
+                levels += 1;
+                if levels > MAX_LEVELS {
+                    continue;
+                }
+                let column = column_at(md, &mut cursor, range.start);
+                if let Some(text) = item_text_column(&md[range.start..], column) {
+                    items.push((range, text));
+                }
+            }
+            Event::End(TagEnd::Item) => {
+                if open.pop() == Some(true) {
+                    levels -= 1;
                 }
             }
             _ => {}
@@ -3133,22 +3167,42 @@ fn list_item_columns(md: &str) -> Vec<(std::ops::Range<usize>, usize)> {
     items
 }
 
-/// The column a list item's text starts at, from the offset where pulldown
-/// starts the item: its marker, or the indentation before it. A tab advances to
-/// the next multiple of four columns, as in CommonMark.
-fn item_text_column(md: &str, start: usize) -> Option<usize> {
-    let advance = |column: usize, c: char| if c == '\t' { column / 4 * 4 + 4 } else { column + 1 };
-    let line_start = md[..start].rfind('\n').map_or(0, |i| i + 1);
-    let line = md[line_start..].split('\n').next().unwrap_or_default();
-    let (before, rest) = line.split_at(start - line_start);
+/// The column at offset `to` of `md`, counted on from `cursor` (an earlier
+/// offset and its column), which then moves to `to`.
+fn column_at(md: &str, cursor: &mut (usize, usize), to: usize) -> usize {
+    if to < cursor.0 {
+        // Out of document order (not expected): count from the line's start.
+        let line_start = md[..to].rfind(['\n', '\r']).map_or(0, |i| i + 1);
+        *cursor = (line_start, 0);
+    }
+    let column = md[cursor.0..to].chars().fold(cursor.1, next_column);
+    *cursor = (to, column);
+    column
+}
+
+/// The column after `c` when it is read at `column`: a line ending (`\n`, or
+/// a lone `\r`) starts column 0, and a tab advances to the next multiple of
+/// four, as in CommonMark.
+fn next_column(column: usize, c: char) -> usize {
+    match c {
+        '\n' | '\r' => 0,
+        '\t' => column / 4 * 4 + 4,
+        _ => column + 1,
+    }
+}
+
+/// The column a list item's text starts at. `rest` is the source from where
+/// pulldown starts the item (its marker, or the indentation before it), and
+/// `column` the column there. Only the indentation, the marker and the space
+/// after it are read.
+fn item_text_column(rest: &str, column: usize) -> Option<usize> {
     let marker_at = rest.trim_start_matches([' ', '\t']);
-    let indent = &rest[..rest.len() - marker_at.len()];
-    let mut column = before.chars().chain(indent.chars()).fold(0, advance);
+    let mut column = rest[..rest.len() - marker_at.len()].chars().fold(column, next_column);
     // The marker: a bullet, or up to nine digits and `.` or `)`.
     let width = match marker_at.as_bytes().first()? {
         b'-' | b'*' | b'+' => 1,
         b'0'..=b'9' => {
-            let digits = marker_at.bytes().take_while(u8::is_ascii_digit).count();
+            let digits = marker_at.bytes().take(10).take_while(u8::is_ascii_digit).count();
             if digits > 9 || !matches!(marker_at.as_bytes().get(digits), Some(b'.' | b')')) {
                 return None;
             }
@@ -3159,30 +3213,37 @@ fn item_text_column(md: &str, start: usize) -> Option<usize> {
     column += width;
     let after = &marker_at[width..];
     let text = after.trim_start_matches([' ', '\t']);
-    let gap = after[..after.len() - text.len()].chars().fold(column, advance) - column;
+    let gap = after[..after.len() - text.len()].chars().fold(column, next_column) - column;
     // The text starts one to four columns after the marker. An item blank on its
     // first line, or whose text starts further in (as code), starts one column
     // after it.
-    Some(if text.trim().is_empty() || gap > 4 { column + 1 } else { column + gap })
+    let blank = matches!(text.as_bytes().first(), None | Some(b'\n' | b'\r'));
+    Some(if blank || gap > 4 { column + 1 } else { column + gap })
 }
 
-/// The line numbers of the formulas in `indented`, from `write_math`, that
-/// pulldown reads as code in `out`.
-fn formulas_in_code(out: &str, indented: &[(usize, usize)]) -> Vec<usize> {
+/// The source line numbers of the formulas in `indented` that pulldown doesn't
+/// read, in `out`, as an HTML block starting on the formula's own line. In
+/// code, or in a raw HTML block begun on an earlier line (a `<pre>`, a
+/// comment), the formula would be shown as text or dropped.
+fn formulas_not_read_as_blocks(out: &str, indented: &[IndentedFormula]) -> Vec<usize> {
     use pulldown_cmark::{Event, Parser, Tag};
     if indented.is_empty() {
         return Vec::new();
     }
-    let code: Vec<std::ops::Range<usize>> = Parser::new_ext(out, markdown_options())
+    // Both are in document order, and HTML blocks hold no other blocks.
+    let mut starts = Parser::new_ext(out, markdown_options())
         .into_offset_iter()
-        .filter(|(event, _)| matches!(event, Event::Start(Tag::CodeBlock(_))))
-        .map(|(_, range)| range)
-        .collect();
-    indented
-        .iter()
-        .filter(|(_, at)| code.iter().any(|range| range.contains(at)))
-        .map(|&(line, _)| line)
-        .collect()
+        .filter(|(event, _)| matches!(event, Event::Start(Tag::HtmlBlock)))
+        .map(|(_, range)| range.start)
+        .peekable();
+    let mut lines = Vec::new();
+    for formula in indented {
+        while starts.next_if(|&start| start < formula.line_start).is_some() {}
+        if !starts.peek().is_some_and(|&start| start <= formula.div) {
+            lines.push(formula.line);
+        }
+    }
+    lines
 }
 
 /// `(marker, len)` if `trimmed` opens a fenced code block (3+ `` ` `` or `~`).
@@ -11900,12 +11961,40 @@ mod tests {
             "1.  Wide gap:\n\n    $$x$$\n2.  Next\n",
             "-\tTabbed marker:\n\n    $$x$$\n-\tNext\n",
             "  - Indented list:\n\n    $$x$$\n  - Next\n",
+            // An item blank on its marker line takes its text one column after
+            // the marker.
+            "-\n  Blank marker line:\n\n  $$x$$\n- Next\n",
         ] {
             let html = markdown_to_html(md);
             let lists = html.matches("</ol>").count() + html.matches("</ul>").count();
             assert_eq!(lists, 1, "one list: {md:?} gave {html}");
             assert!(first_item(&html).contains(r#"data-latex="x""#), "{md:?} gave {html}");
         }
+    }
+
+    #[test]
+    fn markdown_block_math_reads_a_lone_cr_as_a_line_ending() {
+        // CommonMark ends a line at a `\r` with no `\n` after it, so the item's
+        // text column counts from there.
+        for md in ["para\r- a\r\n\r\n  $$x$$\r\n", "-\r  foo\n\n  $$x$$\n"] {
+            let html = markdown_to_html(md);
+            assert_eq!(html.matches("<ul>").count(), 1, "one list: {md:?} gave {html}");
+            assert!(first_item(&html).contains(r#"data-latex="x""#), "{md:?} gave {html}");
+        }
+    }
+
+    #[test]
+    fn protect_math_stays_linear_on_a_page_of_list_formulas() {
+        // A write may carry 1 MiB. Here every item holds a formula and a code
+        // block, so a check that compared each formula with every block would
+        // grow with their product: seconds in a debug build, where these passes
+        // take well under one.
+        let md = "- a\n\n  $$x$$\n\n      code\n\n".repeat(40_000);
+        let started = std::time::Instant::now();
+        let out = protect_math(&md);
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+        assert_eq!(out.matches("\n  <div data-math-block").count(), 40_000);
     }
 
     #[test]
