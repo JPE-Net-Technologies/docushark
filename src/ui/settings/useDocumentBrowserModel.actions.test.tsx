@@ -9,7 +9,7 @@
  *   (previously a silent no-op) and surfaces failures as an error toast.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor, cleanup } from '@testing-library/react';
 import { useDocumentBrowserModel } from './useDocumentBrowserModel';
 import { useDocumentRegistry } from '../../store/documentRegistry';
@@ -19,6 +19,7 @@ import { useConnectionStore } from '../../store/connectionStore';
 import { useNotificationStore } from '../../store/notificationStore';
 import { useConfirmStore } from '../confirm/confirmStore';
 import { getDocumentMetadata, type DiagramDocument } from '../../types/Document';
+import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument } from '../../test/openDocument';
 
 // The delete path purges the doc's local CRDT room (y-indexeddb) — not
 // available under jsdom, so stub just that export.
@@ -196,5 +197,41 @@ describe('useDocumentBrowserModel — delete + rename policy (JP-385)', () => {
     });
 
     await waitFor(() => expect(result.current.selectedIds).toEqual(new Set(['a1', 'a2'])));
+  });
+});
+
+// The open document renames through the live editor path, which refuses on a
+// read-only document: the card's rename (a field open when the document turned
+// read-only) says why, as it does for any other document, instead of nothing.
+describe('renaming the open document from Documents', () => {
+  beforeEach(() => {
+    cleanup();
+    useNotificationStore.getState().dismissAll();
+    usePersistenceStore.setState({ currentDocumentId: OPEN_DOC_ID, currentDocumentName: 'Plan' });
+  });
+  afterEach(() => closeDocument());
+
+  it.each([
+    ['view-only', 'Couldn’t rename — the document is view only.'],
+    ['moving-to-trash', 'Couldn’t rename — the document is moving to Trash.'],
+  ] as const)('read-only (%s): leaves the name, and says why', async (why, message) => {
+    openReadOnlyDocument(why);
+    const { result } = renderHook(() => useDocumentBrowserModel());
+    act(() => {
+      result.current.handleRename(OPEN_DOC_ID, 'New Name');
+    });
+    await waitFor(() => expect(toastMessages().map((n) => n.message)).toEqual([message]));
+    expect(toastMessages()[0]!.severity).toBe('error');
+    expect(usePersistenceStore.getState().currentDocumentName).toBe('Plan');
+  });
+
+  it('editable (for contrast): renames', async () => {
+    openEditableDocument();
+    const { result } = renderHook(() => useDocumentBrowserModel());
+    act(() => {
+      result.current.handleRename(OPEN_DOC_ID, 'New Name');
+    });
+    expect(usePersistenceStore.getState().currentDocumentName).toBe('New Name');
+    expect(toastMessages().some((n) => n.severity === 'error')).toBe(false);
   });
 });

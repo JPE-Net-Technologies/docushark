@@ -13,7 +13,7 @@
 
 import { useState, useCallback, useMemo, useEffect } from 'react';
 import { transferErrorCode, transferErrorText, type TransferErrorCode } from '../../services/transferErrors';
-import { useDocumentRegistry } from '../../store/documentRegistry';
+import { activeDocReadOnlyReason, useDocumentRegistry, type ReadOnlyReason } from '../../store/documentRegistry';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
 import {
   usePersistenceStore,
@@ -761,7 +761,17 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   const handleRename = useCallback(
     (docId: string, newName: string) => {
       if (docId === currentDocumentId) {
-        renameDocument(newName);
+        // The live editor path refuses a read-only document (a rename can be
+        // under way when the switch comes): say why, as for any other document.
+        const readOnly = activeDocReadOnlyReason();
+        if (readOnly === null) {
+          renameDocument(newName);
+          return;
+        }
+        void (async () => {
+          const { useNotificationStore } = await import('../../store/notificationStore');
+          useNotificationStore.getState().error(`Couldn’t rename — ${readOnlyNote(readOnly)}.`);
+        })();
         return;
       }
       void (async () => {
@@ -1599,9 +1609,14 @@ function stayingMessage(count: number, blocked: DeleteRefusal): string {
 
 /** Why a document's name or tags can't change now, for a toast; null for any other refusal. */
 function cantChangeNote(reason: string): string | null {
-  if (reason === 'moving-to-trash') return 'the document is moving to Trash';
-  if (reason === 'read-only') return 'the document is view only';
+  if (reason === 'moving-to-trash') return readOnlyNote('moving-to-trash');
+  if (reason === 'read-only') return readOnlyNote('view-only');
   return null;
+}
+
+/** Why the read-only gate holds a document, as these toasts put it. */
+function readOnlyNote(reason: ReadOnlyReason): string {
+  return reason === 'moving-to-trash' ? 'the document is moving to Trash' : 'the document is view only';
 }
 
 /** Check if user can delete a document */
