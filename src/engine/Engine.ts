@@ -193,11 +193,12 @@ export class Engine {
   readonly hitTester: HitTester;
   readonly toolManager: ToolManager;
   /**
-   * JP-370: read-only mode (the active doc is view-only for this user). Forces
-   * the 'pan' tool and blocks switching to any mutating tool, so pointer input
-   * can pan/zoom but never create/move/delete. Pan-only also means nothing is
-   * selectable, so keyboard mutations (delete/paste) have no target. The relay
-   * is the real guard; this is the UX layer.
+   * JP-370: read-only mode, set from the read-only gate (`useActiveDocReadOnly`,
+   * by CanvasContainer). Forces the 'pan' tool and blocks switching to any
+   * other, so pointer input can pan/zoom but never create/move/delete. Select
+   * all still selects, so the keys can't lean on an empty selection: the arrow
+   * keys pan instead of nudging, paste is refused here, and the registry gates
+   * every command that edits. The relay is the real guard; this is the UX layer.
    */
   private isReadOnly = false;
   /** Tool to restore when leaving read-only. */
@@ -343,10 +344,9 @@ export class Engine {
       this.toolManager.setActiveTool('pan');
       const session = useSessionStore.getState();
       session.setActiveTool('pan');
-      // JP-370: drop the selection (pan-only can't re-select) so every
-      // selection-gated mutation command goes inert via its existing
-      // `canExecute: hasSelection()`, and end any in-flight text edit so a
-      // mid-edit demotion can't leave an editable box open.
+      // JP-370: drop the selection, and end any in-flight text edit so a
+      // mid-edit demotion can't leave an editable box open. (Select all can
+      // select again: the edits it could lead to are gated where they run.)
       session.clearSelection();
       session.stopTextEdit();
     } else {
@@ -505,12 +505,9 @@ export class Engine {
       },
       setIsInteracting: (isInteracting) =>
         sessionStore.getState().setIsInteracting(isInteracting),
-      setActiveTool: (tool) => {
-        // Handle dynamic custom shape tools
-        this.ensureCustomShapeToolRegistered(tool);
-        this.toolManager.setActiveTool(tool);
-        sessionStore.getState().setActiveTool(tool);
-      },
+      // Through the engine's own switch, so a read-only canvas stays on Pan
+      // here too: the tool keys switch tools through this context.
+      setActiveTool: (tool) => this.setActiveTool(tool),
       startTextEdit: (id) => {
         sessionStore.getState().startTextEdit(id);
       },
@@ -881,8 +878,10 @@ export class Engine {
     // Prevent page scrolling
     event.preventDefault();
 
-    // Arrow keys: nudge selected shapes if there's a selection, otherwise pan
-    if (isArrowKey) {
+    // Arrow keys: nudge selected shapes if there's a selection, otherwise pan.
+    // A read-only canvas can still have a selection (Select all), so there
+    // they always pan.
+    if (isArrowKey && !this.isReadOnly) {
       const selectedIds = useSessionStore.getState().getSelectedIds();
       if (selectedIds.length > 0) {
         this.nudgeSelectedShapes(event.key, event.shiftKey);
@@ -1156,8 +1155,8 @@ export class Engine {
    * Lines and connectors move whole: their second endpoint and waypoints too.
    */
   private pasteClipboard(at?: { x: number; y: number }): void {
-    // JP-370: paste needs no selection, so the clear-selection read-only trick
-    // doesn't cover it — guard explicitly (the registry command is also gated).
+    // JP-370: nothing pastes onto a read-only canvas (the registry command is
+    // also gated).
     if (this.isReadOnly) return;
     if (clipboard.length === 0) return;
     pushHistory('Paste shapes');
