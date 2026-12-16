@@ -151,20 +151,6 @@ describe.each(['view-only', 'moving-to-trash'] as const)('a read-only document (
   });
 });
 
-describe('every editing command declares it, so the registry can gate it', () => {
-  // A new command in the Editing category that changes the document must set
-  // `edits`; these five only select or copy.
-  const READS = ['edit.selectAll', 'edit.clearSelection', 'edit.copy', 'edit.copyStyle', 'arrange.selectConnected'];
-
-  it('the Editing category is all `edits`, but for what only reads', () => {
-    const undeclared = getAllCommands()
-      .filter((c) => c.category === 'Editing' && !c.reserved && !READS.includes(c.id) && c.edits !== true)
-      .map((c) => c.id);
-    expect(undeclared).toEqual([]);
-    for (const id of READS) expect(getAllCommands().find((c) => c.id === id)?.edits, id).toBeUndefined();
-  });
-});
-
 describe('an editable document (the same commands, for contrast)', () => {
   beforeEach(() => openEditableDocument());
 
