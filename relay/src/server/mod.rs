@@ -2632,21 +2632,6 @@ impl ServerState {
         }
     }
 
-    /// One pass of the sweeper: flatten dirty Y.Docs first (JP-36), when
-    /// `snapshots` are on, then reclaim cold, R2-confirmed docs from the volume
-    /// cache (JP-231), then reclaim deferred orphans whose grace has elapsed
-    /// (JP-127 follow-up; no-op when grace is 0 or nothing is pending).
-    pub(crate) fn sweep(&self, snapshots: bool, doc_cache_max_bytes: u64) {
-        if snapshots {
-            self.sweep_snapshots();
-        }
-        self.evict_cold_docs_if_over_budget(doc_cache_max_bytes);
-        let reclaimed = self.blob_store.reclaim_expired_orphans();
-        if reclaimed > 0 {
-            log::info!("sweeper reclaimed {} expired orphan blob(s)", reclaimed);
-        }
-    }
-
     /// Make a document's binary state current before a version is taken
     /// (DSK-311), and return its handle, whether it was open, and its state
     /// vector as the flush began. An open document's session is flushed. A
@@ -2916,25 +2901,6 @@ impl ServerState {
                 doc_id.as_str(),
                 e
             );
-        }
-    }
-}
-
-/// The snapshot sweeper's loop (JP-36): one `sweep` per tick, until the ticks
-/// end. Each runs on tokio's blocking pool, off the async workers: a sweep
-/// reads, flattens and fsyncs every dirty document. The loop waits for it
-/// before taking the next tick, so sweeps never overlap, as before. A sweep
-/// that panics is logged, and the next tick sweeps again.
-async fn run_sweeper<T>(
-    mut ticks: impl futures_util::Stream<Item = T> + Unpin,
-    sweep: impl Fn() + Clone + Send + 'static,
-) {
-    while ticks.next().await.is_some() {
-        if let Err(failed) = tokio::task::spawn_blocking(sweep.clone()).await {
-            match failed.is_panic() {
-                true => log::error!("snapshot sweep panicked: {}", panic_message(&failed.into_panic())),
-                false => log::warn!("snapshot sweep cancelled: {failed}"),
-            }
         }
     }
 }
@@ -3469,11 +3435,21 @@ impl WebSocketServer {
                     tokio::time::interval(std::time::Duration::from_secs(tick_secs));
                 // Skip the immediate first tick; nothing is dirty at startup.
                 ticker.tick().await;
-                let snapshots = snapshot_interval_secs > 0;
-                run_sweeper(tokio_stream::wrappers::IntervalStream::new(ticker), move || {
-                    sweeper_state.sweep(snapshots, doc_cache_max_bytes)
-                })
-                .await;
+                loop {
+                    ticker.tick().await;
+                    // Flatten dirty Y.Docs first (JP-36), then reclaim cold,
+                    // R2-confirmed docs from the volume cache (JP-231).
+                    if snapshot_interval_secs > 0 {
+                        sweeper_state.sweep_snapshots();
+                    }
+                    sweeper_state.evict_cold_docs_if_over_budget(doc_cache_max_bytes);
+                    // JP-127 follow-up: reclaim deferred orphans whose grace has
+                    // elapsed (no-op when grace is 0 or nothing is pending).
+                    let reclaimed = sweeper_state.blob_store.reclaim_expired_orphans();
+                    if reclaimed > 0 {
+                        log::info!("sweeper reclaimed {} expired orphan blob(s)", reclaimed);
+                    }
+                }
             });
             *self.snapshot_task.write().await = Some(handle);
         }
@@ -7462,122 +7438,6 @@ mod tests {
         sweeper.join().unwrap();
         assert!(handle.take_dirty(), "still dirty: the restore snapshots it");
         drop(slot);
-    }
-
-    // ---- The sweeper runs off the async workers, one sweep at a time ----
-
-    /// Long enough for anything that isn't stuck: only a failing test waits
-    /// it out.
-    const SWEEP_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
-
-    /// Set once, and waited on for up to [`SWEEP_BOUND`], from any thread.
-    #[derive(Default)]
-    struct SweepLatch {
-        set: std::sync::Mutex<bool>,
-        changed: std::sync::Condvar,
-    }
-
-    impl SweepLatch {
-        fn set(&self) {
-            *self.set.lock().unwrap() = true;
-            self.changed.notify_all();
-        }
-
-        /// Whether it was set within [`SWEEP_BOUND`].
-        fn wait(&self) -> bool {
-            let set = self.set.lock().unwrap();
-            *self.changed.wait_timeout_while(set, SWEEP_BOUND, |set| !*set).unwrap().0
-        }
-    }
-
-    /// Wait for `latch` without holding up the runtime.
-    async fn latched(latch: &Arc<SweepLatch>) -> bool {
-        let latch = Arc::clone(latch);
-        tokio::task::spawn_blocking(move || latch.wait()).await.unwrap()
-    }
-
-    /// A sweeper fed by the ticks sent on the returned sender.
-    fn sweeper_on_ticks(
-        sweep: impl Fn() + Clone + Send + 'static,
-    ) -> (mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
-        let (ticks, received) = mpsc::channel(1);
-        let sweeper = tokio::spawn(run_sweeper(tokio_stream::wrappers::ReceiverStream::new(received), sweep));
-        (ticks, sweeper)
-    }
-
-    /// A sweep that holds its thread leaves the runtime free: on a
-    /// single-threaded runtime, a timer finishes while it runs.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_running_sweep_leaves_the_runtime_free() {
-        let (in_sweep, release) = (Arc::new(SweepLatch::default()), Arc::new(SweepLatch::default()));
-        let by_test = Arc::new(AtomicBool::new(false));
-        let (i, r, b) = (Arc::clone(&in_sweep), Arc::clone(&release), Arc::clone(&by_test));
-        let (ticks, sweeper) = sweeper_on_ticks(move || {
-            i.set();
-            b.store(r.wait(), Ordering::SeqCst);
-        });
-        ticks.send(()).await.unwrap();
-        assert!(latched(&in_sweep).await, "the sweep is running");
-
-        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        release.set();
-        drop(ticks);
-        sweeper.await.unwrap();
-        assert!(by_test.load(Ordering::SeqCst), "the sweep was still running while the timer ran");
-    }
-
-    /// Sweeps never overlap: a tick that comes while a sweep runs waits for it.
-    #[tokio::test(flavor = "current_thread")]
-    async fn sweeps_take_turns() {
-        let (in_sweep, release) = (Arc::new(SweepLatch::default()), Arc::new(SweepLatch::default()));
-        let (sweeps, running, overlapped) =
-            (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
-        let (i, r) = (Arc::clone(&in_sweep), Arc::clone(&release));
-        let (s, n, o) = (Arc::clone(&sweeps), Arc::clone(&running), Arc::clone(&overlapped));
-        let (ticks, sweeper) = sweeper_on_ticks(move || {
-            if n.fetch_add(1, Ordering::SeqCst) > 0 {
-                o.store(true, Ordering::SeqCst);
-            }
-            // The first sweep is held until the test lets it go.
-            if s.fetch_add(1, Ordering::SeqCst) == 0 {
-                i.set();
-                r.wait();
-            }
-            n.fetch_sub(1, Ordering::SeqCst);
-        });
-        ticks.send(()).await.unwrap();
-        assert!(latched(&in_sweep).await, "the first sweep is running");
-
-        // The next tick comes; the sweeper has every chance to take it.
-        ticks.send(()).await.unwrap();
-        for _ in 0..16 {
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(ticks.capacity(), 0, "the tick waits for the sweep under way");
-        release.set();
-        drop(ticks);
-        sweeper.await.unwrap();
-        assert_eq!(sweeps.load(Ordering::SeqCst), 2, "the waiting tick was swept after");
-        assert!(!overlapped.load(Ordering::SeqCst), "never two at once");
-    }
-
-    /// A sweep that panics doesn't end the sweeper: the next tick sweeps again.
-    /// Before, the panic ended it for the life of the process, and dirty
-    /// documents were saved only as their last client left.
-    #[tokio::test]
-    async fn a_sweep_that_panics_does_not_end_the_sweeper() {
-        let sweeps = Arc::new(AtomicU64::new(0));
-        let s = Arc::clone(&sweeps);
-        let (ticks, sweeper) = sweeper_on_ticks(move || {
-            if s.fetch_add(1, Ordering::SeqCst) == 0 {
-                panic!("a sweep failed");
-            }
-        });
-        ticks.send(()).await.unwrap();
-        ticks.send(()).await.expect("the sweeper still takes ticks");
-        drop(ticks);
-        sweeper.await.expect("the sweeper ended with its ticks, not with the panic");
-        assert_eq!(sweeps.load(Ordering::SeqCst), 2);
     }
 
     /// DSK-307: a document only ever saved as JSON has no sidecar for the
