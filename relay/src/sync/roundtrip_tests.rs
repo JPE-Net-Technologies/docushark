@@ -771,6 +771,23 @@ mod inline_image_lift {
     }
 
     #[test]
+    fn markdown_block_math_in_a_comment_in_an_item_keeps_the_rest_of_the_page() {
+        // `y` sits in a comment inside the item. Moving it alone to column 0
+        // would end the item between `<!--` and `-->`, leaving the comment open
+        // over the rest of the page. Every formula goes to column 0 instead, as
+        // before formulas followed items; the comment stays whole.
+        for md in [
+            "- a\n  $$x$$\n\n  <!--\n  $$y$$\n  -->\n\n  $$z$$\n- b\n\nAfter.\n",
+            "- a\n  $$x$$\n\n      code\n\n  <!--\n  $$y$$\n  -->\n\n  $$z$$\n- b\n\nAfter.\n",
+        ] {
+            let out = seed_round_trip(&crate::mcp::tools::markdown_to_html_for_tests(md));
+            for kept in [r#"data-latex="x""#, r#"data-latex="z""#, ">b<", "After."] {
+                assert!(out.contains(kept), "{kept} is kept from {md:?}: {out}");
+            }
+        }
+    }
+
+    #[test]
     fn marked_text_around_an_inline_image_keeps_its_marks() {
         let out = seed_round_trip(
             "<p><strong>bold before</strong><img src=\"blob://a\"><em>italic after</em></p>",

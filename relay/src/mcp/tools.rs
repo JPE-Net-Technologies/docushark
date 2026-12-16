@@ -3000,11 +3000,13 @@ fn markdown_to_html_with_fields(md: &str, fields: &FieldMap) -> String {
 ///
 /// A block formula whose line CommonMark reads inside a list item is written at
 /// that item's text column, so it stays in the item; at column 0, CommonMark
-/// would end the list there. The result is parsed once more. A formula that
-/// isn't read as an HTML block of its own (it landed in code, or in a raw HTML
-/// block such as a `<pre>`) goes back to column 0; if that isn't enough, every
-/// formula does, which is exactly what this function wrote before it read list
-/// items.
+/// would end the list there. The result is parsed once more, and each indented
+/// formula must be read as an HTML block of its own. One that landed in code
+/// goes back to column 0, which ends its items before the code. If one landed
+/// in a raw HTML block begun earlier (a `<pre>`, a comment), or a second pass
+/// still fails, every formula goes to column 0, which is exactly what this
+/// function wrote before it read list items: moving that one alone could end
+/// its item inside the block and leave a comment open over the rest of the page.
 fn protect_math(md: &str) -> String {
     let mut at_zero = std::collections::HashSet::new();
     if !md.contains("$$") {
@@ -3013,11 +3015,11 @@ fn protect_math(md: &str) -> String {
     let items = list_item_columns(md);
     for _ in 0..2 {
         let (out, indented) = write_math(md, &items, &at_zero);
-        let misplaced = formulas_not_read_as_blocks(&out, &indented);
-        if misplaced.is_empty() {
-            return out;
+        match check_formulas(&out, &indented) {
+            FormulaCheck::Clean => return out,
+            FormulaCheck::InCode(lines) => at_zero.extend(lines),
+            FormulaCheck::InRawHtml => break,
         }
-        at_zero.extend(misplaced);
     }
     write_math(md, &[], &at_zero).0
 }
@@ -3221,29 +3223,58 @@ fn item_text_column(rest: &str, column: usize) -> Option<usize> {
     Some(if blank || gap > 4 { column + 1 } else { column + gap })
 }
 
-/// The source line numbers of the formulas in `indented` that pulldown doesn't
-/// read, in `out`, as an HTML block starting on the formula's own line. In
-/// code, or in a raw HTML block begun on an earlier line (a `<pre>`, a
-/// comment), the formula would be shown as text or dropped.
-fn formulas_not_read_as_blocks(out: &str, indented: &[IndentedFormula]) -> Vec<usize> {
+/// How the output reads the formulas `write_math` wrote indented.
+enum FormulaCheck {
+    /// Each is an HTML block that starts on the formula's own line.
+    Clean,
+    /// Some landed in code: their source line numbers.
+    InCode(Vec<usize>),
+    /// One landed in a raw HTML block begun on an earlier line, or elsewhere.
+    InRawHtml,
+}
+
+/// Reads `out`, from `write_math`, for the formulas in `indented`. A formula
+/// in code or in a raw HTML block begun earlier (a `<pre>`, a comment) would be
+/// shown as text or dropped.
+fn check_formulas(out: &str, indented: &[IndentedFormula]) -> FormulaCheck {
     use pulldown_cmark::{Event, Parser, Tag};
     if indented.is_empty() {
-        return Vec::new();
+        return FormulaCheck::Clean;
     }
-    // Both are in document order, and HTML blocks hold no other blocks.
-    let mut starts = Parser::new_ext(out, markdown_options())
-        .into_offset_iter()
-        .filter(|(event, _)| matches!(event, Event::Start(Tag::HtmlBlock)))
-        .map(|(_, range)| range.start)
-        .peekable();
-    let mut lines = Vec::new();
-    for formula in indented {
-        while starts.next_if(|&start| start < formula.line_start).is_some() {}
-        if !starts.peek().is_some_and(|&start| start <= formula.div) {
-            lines.push(formula.line);
+    let mut html_starts = Vec::new();
+    let mut code = Vec::new();
+    for (event, range) in Parser::new_ext(out, markdown_options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::HtmlBlock) => html_starts.push(range.start),
+            Event::Start(Tag::CodeBlock(_)) => code.push(range),
+            _ => {}
         }
     }
-    lines
+    // The formulas and both kinds of block are in document order, and blocks
+    // of each kind don't nest, so one walk over each list is enough.
+    let (mut html, mut next_code) = (0, 0);
+    let mut in_code = Vec::new();
+    for formula in indented {
+        while html_starts.get(html).is_some_and(|&start| start < formula.line_start) {
+            html += 1;
+        }
+        if html_starts.get(html).is_some_and(|&start| start <= formula.div) {
+            continue;
+        }
+        while code.get(next_code).is_some_and(|range| range.end <= formula.div) {
+            next_code += 1;
+        }
+        if code.get(next_code).is_some_and(|range| range.start <= formula.div) {
+            in_code.push(formula.line);
+        } else {
+            return FormulaCheck::InRawHtml;
+        }
+    }
+    if in_code.is_empty() {
+        FormulaCheck::Clean
+    } else {
+        FormulaCheck::InCode(in_code)
+    }
 }
 
 /// `(marker, len)` if `trimmed` opens a fenced code block (3+ `` ` `` or `~`).
@@ -11970,6 +12001,19 @@ mod tests {
             assert_eq!(lists, 1, "one list: {md:?} gave {html}");
             assert!(first_item(&html).contains(r#"data-latex="x""#), "{md:?} gave {html}");
         }
+    }
+
+    #[test]
+    fn markdown_block_math_in_code_moves_alone() {
+        // The blank lines around `x` end the lazy `text`, which closes both
+        // items, so `y` lands in code at its item's column. It goes back to
+        // column 0 on its own; `x` stays in its item.
+        let html = markdown_to_html("- a\n  - b:\n    $$x$$\ntext\n\n    $$y$$");
+        assert!(!html.contains("<pre>"), "{html}");
+        let x = html.find(r#"data-latex="x""#).expect("x");
+        let y = html.find(r#"data-latex="y""#).expect("y");
+        assert!(x < html.find("</ul>").expect("a list"), "x stays in its item: {html}");
+        assert!(y > html.rfind("</ul>").expect("a list"), "y follows the list: {html}");
     }
 
     #[test]
