@@ -1,5 +1,6 @@
 /**
- * The collab editor turning read-only, or back, changes nothing in the prose.
+ * The collab editor's mirror of its fragment into the page's copy: once when it
+ * opens, on every change after that, and never for a read-only flip.
  *
  * A document on its way to Trash turns read-only, and the editor follows with
  * `setEditable(false)`. Tiptap emits `update` for that with an empty
@@ -7,11 +8,17 @@
  * changed, and autosave rewrote the stored copy two seconds later, in the
  * middle of the move. On a slow delete, that copy then stayed behind.
  *
+ * Yet the same empty update, from the `setEditable` the editor runs as it
+ * opens, was the only one to report the fragment it opened on: y-prosemirror
+ * renders it before `onUpdate` is attached. A write that landed while the page
+ * was closed must still reach the page's copy, and be saved.
+ *
  * A real `YjsDocument`, session and Tiptap editor. Only the network is mocked.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, act, cleanup } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
+import * as Y from 'yjs';
 
 vi.mock('../collaboration/UnifiedSyncProvider', () => ({
   UnifiedSyncProvider: vi.fn(function () { return ({
@@ -86,25 +93,39 @@ let editor: Editor | null = null;
 const microtasks = () => act(async () => {});
 const isDirty = () => useRichTextStore.getState().isDirty;
 const mirrored = () => useRichTextPagesStore.getState().pages[PAGE]?.content;
+const session = () => useCollaborationStore.getState().getYjsDocument()!.getDoc();
 
-/** The workspace document, owned by this user, open with its prose page shown. */
-async function openDocumentInEditor() {
+/** The workspace document, owned by this user, its prose page's copy holding `pageCopy`. */
+function workspaceDocument(pageCopy: string) {
   act(() => {
     useDocumentRegistry
       .getState()
       .registerRemote({ id: DOC, name: 'Plan', pageCount: 1, createdAt: 1, modifiedAt: 1 } as never, 'relay-1', 'owner' as never);
     useDocumentRegistry.getState().setActiveDocument(DOC);
     useRichTextPagesStore.setState({
-      pages: { [PAGE]: { id: PAGE, name: 'Prose', content: '<p></p>', createdAt: 0, modifiedAt: 0 } },
+      pages: { [PAGE]: { id: PAGE, name: 'Prose', content: pageCopy, createdAt: 0, modifiedAt: 0 } },
       pageOrder: [PAGE],
       activePageId: PAGE,
     } as never);
   });
-  const ydoc = useCollaborationStore.getState().getYjsDocument()!.getDoc();
+}
+
+/** A paragraph in the page's fragment: a write that landed while the page was closed. */
+function writeToFragment(text: string) {
+  const ydoc = session();
+  ydoc.transact(() => {
+    const paragraph = new Y.XmlElement('paragraph');
+    paragraph.insert(0, [new Y.XmlText(text)]);
+    ydoc.getXmlFragment(`prose:${PAGE}`).insert(0, [paragraph]);
+  });
+}
+
+/** Open the page in the editor. */
+async function mountEditor() {
   await act(async () => {
     render(
       <CollaborativeProseEditor
-        ydoc={ydoc}
+        ydoc={session()}
         field={`prose:${PAGE}`}
         pageId={PAGE}
         onEditorReady={(ready) => {
@@ -113,7 +134,14 @@ async function openDocumentInEditor() {
       />,
     );
   });
+  await microtasks();
   expect(editor).not.toBeNull();
+}
+
+/** The workspace document open in the editor, with a change typed and saved. */
+async function openDocumentInEditor() {
+  workspaceDocument('<p></p>');
+  await mountEditor();
   act(() => {
     editor!.commands.insertContent('Written before the move');
   });
@@ -186,5 +214,40 @@ describe('the collab editor turning read-only and back', () => {
     await microtasks();
     expect(isDirty()).toBe(true);
     expect(mirrored()).toContain('and after');
+  });
+
+  it('never mirrors, even when the page’s copy is not the editor’s', async () => {
+    await openDocumentInEditor();
+    // A copy the editor didn't write: a flip leaves it as it is.
+    act(() => useRichTextPagesStore.getState().updatePageContent(PAGE, '<p>Written elsewhere</p>'));
+
+    act(() => setMovingToTrash(DOC, true));
+    await microtasks();
+    act(() => setMovingToTrash(DOC, false));
+    await microtasks();
+    expect(mirrored()).toBe('<p>Written elsewhere</p>');
+    expect(isDirty()).toBe(false);
+  });
+});
+
+describe('the collab editor opening on its fragment', () => {
+  it('mirrors prose the page’s copy lacks, and marks it to save', async () => {
+    workspaceDocument('<p>Stale copy</p>');
+    writeToFragment('From the workspace');
+    await mountEditor();
+
+    expect(mirrored()).toBe('<p>From the workspace</p>');
+    expect(isDirty()).toBe(true);
+    expect(JSON.stringify(useRichTextStore.getState().content)).toContain('From the workspace');
+  });
+
+  it('marks nothing when the page’s copy already has it', async () => {
+    workspaceDocument('<p>From the workspace</p>');
+    writeToFragment('From the workspace');
+    await mountEditor();
+
+    expect(mirrored()).toBe('<p>From the workspace</p>');
+    expect(useRichTextPagesStore.getState().pages[PAGE]?.modifiedAt).toBe(0);
+    expect(isDirty()).toBe(false);
   });
 });
