@@ -39,8 +39,8 @@ path. Extend at the edges; build on the public API.
 ![Architecture layers](/diagrams/architecture-layers.svg)
 
 - **React UI** renders only the chrome (toolbar, panels, modals) — never the
-  canvas. `App.tsx`, `Toolbar.tsx`, `PropertyPanel.tsx`, `LayerPanel.tsx`, and the
-  bridge `CanvasContainer.tsx`.
+  canvas. `App.tsx`, `UnifiedToolbar.tsx`, `CanvasToolbar.tsx`, `PropertyPanel.tsx`,
+  `LayerPanel.tsx`, and the bridge `CanvasContainer.tsx`.
 - **Engine core** is pure TypeScript with no React dependency: `Camera`,
   `Renderer`, `InputHandler`, `ToolManager`, `SpatialIndex`, `HitTester`, plus the
   `ShapeRegistry` (which lives under `src/shapes/`). The render loop is a

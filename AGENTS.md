@@ -128,7 +128,7 @@ Test files live alongside source code with `.test.ts` suffix:
 - `/src/shapes/` — Shape handlers and utilities (bounds, transforms)
 - `/src/collaboration/` — Protocol, UnifiedSyncProvider, OfflineQueue, SyncStateManager
 - `/src/storage/` — RelayDocumentCache, TrashStorage
-- `/src/types/` — VersionConflict utilities
+- `/src/types/` — Document model types (Document, DocumentRegistry, DocumentSettings, RichText, Field) and validation
 
 ## Architecture Layers
 
