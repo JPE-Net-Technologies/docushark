@@ -115,11 +115,17 @@ A failure at any step results in a `401` (or `403` if the workspace/region check
 
 ## JWKS caching + failure mode
 
-- **In-memory cache, 5-minute TTL.**
-- **Background refresh** before TTL expiry; never blocks a request.
-- **Fail-open with last known good key for a 1-hour grace window** if the JWKS endpoint is unreachable. This prevents an issuer outage from knocking the relay offline.
+- **In-memory cache, refreshed every 5 minutes** in the background. A refresh never blocks a request. Cached keys stay until a successful refresh replaces the key set.
+- **An unknown `kid`** triggers one debounced refresh, so a newly rotated key is picked up without waiting for the next tick.
+- **If the JWKS endpoint is unreachable,** the relay keeps validating with the keys it last fetched. An issuer outage therefore doesn't knock the relay offline, however long it lasts.
 
-After the 1-hour grace expires, all token verifications fail closed.
+During an outage:
+
+- A token signed with a cached key is accepted for as long as the outage lasts.
+- A token whose `kid` isn't cached is refused with `401` within one hour of the last successful fetch, and with `503` after that hour.
+- Until the relay has fetched the key set once (a cold start with the endpoint down), every token is refused with `503`.
+
+To stop accepting a key, remove it from the issuer's key set: the next successful refresh drops it. The new set must still hold at least one usable key, because a fetch with none keeps the previous cache; to withdraw the only key, publish its replacement in the same set. A key can't be withdrawn while the endpoint is unreachable, so revoke the tokens that matter (see `revocation.md`).
 
 ## Tenancy modes
 

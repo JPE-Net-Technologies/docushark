@@ -3,10 +3,12 @@
 //! Behaviour matches `relay/docs/api/token-format.md`:
 //! - In-memory cache, 5-minute refresh interval.
 //! - Background refresh task; misses do not block request validation.
-//! - Fail-open with the last-known-good keyset for a 1-hour grace
-//!   window if the JWKS endpoint is unreachable. Past the grace,
-//!   `get_for_validation` returns `JwksUnavailable` and validation
-//!   fails closed.
+//! - If the JWKS endpoint is unreachable, cached keys stay valid until a
+//!   successful refresh replaces the key set, however long the outage.
+//!   Only a `kid` that isn't cached is refused: [`JwksCache::get`] answers
+//!   `Ok(None)` within the 1-hour grace after the last success (the caller
+//!   then refreshes once), and `JwksUnavailable` after it or before the
+//!   first success.
 //! - Unknown-`kid` lookups trigger a debounced one-shot refresh so a
 //!   freshly-rotated key is picked up without waiting for the next
 //!   periodic tick.
@@ -161,8 +163,9 @@ impl JwksCache {
     /// when the cache holds the key, `Ok(None)` when the key is
     /// unknown but the cache is still within the fail-open grace
     /// (caller may attempt a one-shot refresh), or
-    /// `Err(JwksUnavailable)` when the cache is empty and the grace
-    /// has expired.
+    /// `Err(JwksUnavailable)` when the key is unknown and either the
+    /// grace has expired or no fetch has ever succeeded. A cached key is
+    /// returned whatever the time since the last success.
     pub async fn get(&self, kid: &str) -> Result<Option<DecodingKey>, AuthError> {
         let guard = self.inner.read().await;
         if let Some(key) = guard.keys.get(kid) {
