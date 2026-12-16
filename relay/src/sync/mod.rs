@@ -3922,8 +3922,9 @@ mod tests {
         let open = registry.ensure(&ws, &doc_named("open"), &json_body(1), None, false);
         let poisoner = Arc::clone(&registry);
         let _ = std::thread::spawn(move || {
-            let _docs = poisoner.docs.write().unwrap();
+            // In the registry's lock order.
             let _turns = poisoner.turns.lock().unwrap();
+            let _docs = poisoner.docs.write().unwrap();
             panic!("poison the registry's locks");
         })
         .join();
@@ -4047,6 +4048,40 @@ mod tests {
         assert!(keys.iter().any(|(_, doc)| doc.as_str() == "doc-1"), "the hydrated document is listed");
         opener.join().unwrap();
         lister.join().unwrap();
+        assert!(registry.turns.lock().unwrap().is_empty(), "no turn left");
+    }
+
+    /// A reader arriving while a hydration that panicked is still giving its
+    /// turn back finds the turn poisoned and free, and reads on: nothing is
+    /// in for the document, and no turn is left.
+    #[test]
+    fn a_reader_arriving_as_a_failed_hydration_gives_its_turn_back_reads_on() {
+        let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (giving_back, read) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let (fi, fa, g, r) = (Arc::clone(&first), Arc::clone(&failed), Arc::clone(&giving_back), Arc::clone(&read));
+        let registry = hooked_registry(move |point, _| match point {
+            "hydrate" if fi.swap(false, Ordering::SeqCst) => {
+                fa.store(true, Ordering::SeqCst);
+                panic!("the hydration fails");
+            }
+            // The failed hydration gives its turn back once the reader is done.
+            "give-back" if fa.swap(false, Ordering::SeqCst) => {
+                g.set();
+                r.wait();
+            }
+            _ => {}
+        });
+        let opener = open_elsewhere(&registry, "doc-1");
+        assert!(giving_back.wait(), "the failed hydration is giving its turn back");
+        let reader = {
+            let registry = Arc::clone(&registry);
+            std::thread::spawn(move || registry.get(&WorkspaceId::single_tenant(), &doc_named("doc-1")))
+        };
+        let answer = reader.join();
+        read.set();
+        assert!(opener.join().is_err(), "the hydration panicked");
+        assert!(answer.expect("the reader carried on past the poisoned turn").is_none(), "nothing is in");
         assert!(registry.turns.lock().unwrap().is_empty(), "no turn left");
     }
 
