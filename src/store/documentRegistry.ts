@@ -31,6 +31,7 @@ import {
 } from '../types/DocumentRegistry';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { activeWorkspaceId } from './activeWorkspace';
+import { isMovingToTrash, useMovingToTrash } from './movingToTrash';
 
 /**
  * JP-117: resolve the relay a doc belongs to, first-set and never clobbered.
@@ -77,12 +78,6 @@ interface DocumentRegistryState {
   isFetchingRemote: boolean;
   /** Error message if any */
   error: string | null;
-  /**
-   * Documents on their way to Trash: read-only until the move ends. Trash
-   * takes its copy at the start, and anything typed after that would miss it,
-   * kept only in a stored copy nothing lists. Never persisted.
-   */
-  movingToTrash: Record<string, true>;
 }
 
 /** Document registry actions */
@@ -179,9 +174,6 @@ interface DocumentRegistryActions {
   /** Set the active document */
   setActiveDocument: (id: string | null) => void;
 
-  /** Mark a document read-only while it moves to Trash, or clear the mark. */
-  setMovingToTrash: (id: string, moving: boolean) => void;
-
   /** Get the active document record */
   getActiveRecord: () => DocumentRecord | null;
 
@@ -247,7 +239,6 @@ const initialState: DocumentRegistryState = {
   lastSyncAt: null,
   isFetchingRemote: false,
   error: null,
-  movingToTrash: {},
 };
 
 // ============ Store ============
@@ -612,16 +603,6 @@ export const useDocumentRegistry = create<DocumentRegistryState & DocumentRegist
         set({ activeDocumentId: id });
       },
 
-      setMovingToTrash: (id, moving) => {
-        set((state) => {
-          if (Boolean(state.movingToTrash[id]) === moving) return {};
-          const movingToTrash = { ...state.movingToTrash };
-          if (moving) movingToTrash[id] = true;
-          else delete movingToTrash[id];
-          return { movingToTrash };
-        });
-      },
-
       getActiveRecord: () => {
         const state = get();
         if (!state.activeDocumentId) return null;
@@ -875,8 +856,14 @@ function recordIsReadOnly(rec: DocumentRecord | undefined): boolean {
 export function isActiveDocReadOnly(): boolean {
   const state = useDocumentRegistry.getState();
   if (state.activeDocumentId === null) return false;
-  if (state.movingToTrash[state.activeDocumentId]) return true;
+  if (isMovingToTrash(state.activeDocumentId)) return true;
   return recordIsReadOnly(state.entries[state.activeDocumentId]?.record);
+}
+
+/** Whether the active document is on its way to Trash, read-only until the move ends. */
+export function isActiveDocMovingToTrash(): boolean {
+  const id = useDocumentRegistry.getState().activeDocumentId;
+  return id !== null && isMovingToTrash(id);
 }
 
 /** Reactive hook form of {@link isActiveDocReadOnly} for React components. */
@@ -892,19 +879,18 @@ export function getActiveDocumentRecord() {
 }
 
 export function useActiveDocReadOnly(): boolean {
-  return useDocumentRegistry((state) =>
+  const movingToTrash = useActiveDocMovingToTrash();
+  const recordReadOnly = useDocumentRegistry((state) =>
     state.activeDocumentId === null
       ? false
-      : state.movingToTrash[state.activeDocumentId] === true ||
-        recordIsReadOnly(state.entries[state.activeDocumentId]?.record),
+      : recordIsReadOnly(state.entries[state.activeDocumentId]?.record),
   );
+  return movingToTrash || recordReadOnly;
 }
 
-/** Whether the active document is on its way to Trash, read-only until the move ends. */
+/** Reactive hook form of {@link isActiveDocMovingToTrash}. */
 export function useActiveDocMovingToTrash(): boolean {
-  return useDocumentRegistry((state) =>
-    state.activeDocumentId === null ? false : state.movingToTrash[state.activeDocumentId] === true,
-  );
+  return useMovingToTrash(useDocumentRegistry((state) => state.activeDocumentId));
 }
 
 /**

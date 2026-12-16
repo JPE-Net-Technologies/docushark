@@ -58,6 +58,7 @@ import type {
   RestoreRecoveryAck,
 } from '../api/relayClient';
 import { useUploadStatusStore } from './uploadStatusStore';
+import { setMovingToTrash } from './movingToTrash';
 import { forgetKeptFiles } from './keptFiles';
 import { forgetRefusedSaves, hasRefusedSaveMark, holdsRefusedSave } from './refusedSaves';
 
@@ -1405,7 +1406,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // typed after that would miss it, kept only in a stored copy nothing
       // lists. Leaving at once instead would close the document on a refused
       // delete, and lose an unsaved editor copy when Trash then let it go.
-      useDocumentRegistry.getState().setMovingToTrash(docId, true);
+      setMovingToTrash(docId, true);
       const move = (async () => {
         const registry = useDocumentRegistry.getState();
         const connection = useConnectionStore.getState();
@@ -1487,7 +1488,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       movesToTrash.set(docId, move);
       const done = () => {
         if (movesToTrash.get(docId) === move) movesToTrash.delete(docId);
-        useDocumentRegistry.getState().setMovingToTrash(docId, false);
+        setMovingToTrash(docId, false);
       };
       void move.then(done, done);
       return move;

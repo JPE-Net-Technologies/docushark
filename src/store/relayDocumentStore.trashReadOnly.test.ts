@@ -4,7 +4,7 @@
  * workspace deleted the document missed that copy, and stayed only in a
  * stored copy nothing lists.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 
 vi.mock('../collaboration/ensureCollabSession', () => ({
@@ -41,8 +41,10 @@ import {
   useActiveDocReadOnly,
   useDocumentRegistry,
 } from './documentRegistry';
+import { isMovingToTrash, setMovingToTrash, useMovingToTrashStore } from './movingToTrash';
 
 const ID = 'doc-x';
+const REGISTRY_KEY = 'docushark-document-registry';
 
 function doc(modifiedAt: number) {
   const shape = { id: 's1', type: 'rectangle', x: 0, y: 0, width: 10, height: 10, rotation: 0, text: 'plan' };
@@ -68,7 +70,10 @@ function openWorkspaceDocument(deleteDocument: () => Promise<void>): void {
 beforeEach(() => {
   localStorage.clear();
   usePersistenceStore.setState({ currentDocumentId: null, documents: {}, isDirty: false });
-  useDocumentRegistry.setState({ movingToTrash: {} });
+  useMovingToTrashStore.setState({ moving: {} });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('Move to Trash of the open workspace document', () => {
@@ -93,7 +98,7 @@ describe('Move to Trash of the open workspace document', () => {
 
     finish();
     await move;
-    expect(useDocumentRegistry.getState().movingToTrash[ID]).toBeUndefined();
+    expect(isMovingToTrash(ID)).toBe(false);
   });
 
   it('a refused delete ends the mark: the document stays open, editable, with its content', async () => {
@@ -105,7 +110,7 @@ describe('Move to Trash of the open workspace document', () => {
 
     expect(usePersistenceStore.getState().currentDocumentId).toBe(ID);
     expect(isActiveDocReadOnly()).toBe(false);
-    expect(useDocumentRegistry.getState().movingToTrash[ID]).toBeUndefined();
+    expect(isMovingToTrash(ID)).toBe(false);
   });
 
   it('marks only the document moving: another one opened meanwhile is editable', async () => {
@@ -136,18 +141,51 @@ describe('Move to Trash of the open workspace document', () => {
     const moving = renderHook(() => useActiveDocMovingToTrash());
     expect([readOnly.result.current, moving.result.current]).toEqual([false, false]);
 
-    act(() => useDocumentRegistry.getState().setMovingToTrash(ID, true));
+    act(() => setMovingToTrash(ID, true));
     expect([readOnly.result.current, moving.result.current]).toEqual([true, true]);
 
-    act(() => useDocumentRegistry.getState().setMovingToTrash(ID, false));
+    act(() => setMovingToTrash(ID, false));
     expect([readOnly.result.current, moving.result.current]).toEqual([false, false]);
   });
 
-  it('the mark is never stored', () => {
-    useDocumentRegistry.getState().setMovingToTrash(ID, true);
-    // Any change to the registry writes its stored state.
-    useDocumentRegistry.getState().setActiveDocument(null);
-    expect(localStorage.getItem('docushark-document-registry') ?? '').not.toContain('movingToTrash');
-    useDocumentRegistry.getState().setMovingToTrash(ID, false);
+  it('the mark is never stored: setting and clearing it write nothing', () => {
+    openWorkspaceDocument(async () => undefined);
+    const setItem = vi.spyOn(Storage.prototype, 'setItem');
+
+    setMovingToTrash(ID, true);
+    expect(isActiveDocReadOnly()).toBe(true);
+    setMovingToTrash(ID, false);
+    expect(isActiveDocReadOnly()).toBe(false);
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
+  it('on a full storage, the move still runs, and the mark ends with it', async () => {
+    const deleteDocument = vi.fn(async () => undefined);
+    openWorkspaceDocument(deleteDocument);
+    // Storage is full: a write that grows the registry's stored copy is refused,
+    // as a browser refuses it.
+    const realSetItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+      const before = this.getItem(key);
+      if (key === REGISTRY_KEY && before !== null && value.length > before.length) {
+        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      }
+      realSetItem.call(this, key, value);
+    });
+    // A list refresh registers one more document, and its write is refused: the
+    // stored registry is now behind the one in memory, so every registry write
+    // grows it and is refused too.
+    const other = { id: 'other', name: 'Other document', pageCount: 1, createdAt: 1, modifiedAt: 1 };
+    expect(() => useDocumentRegistry.getState().registerRemote(other as never, 'relay-1', 'owner' as never)).toThrow();
+
+    let move: Promise<void> | undefined;
+    expect(() => {
+      move = useRelayDocumentStore.getState().trashRelayDocument(ID);
+    }).not.toThrow();
+    expect(isActiveDocReadOnly()).toBe(true);
+    await move;
+
+    expect(deleteDocument).toHaveBeenCalledTimes(1);
+    expect(isMovingToTrash(ID)).toBe(false);
   });
 });
