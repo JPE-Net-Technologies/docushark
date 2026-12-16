@@ -63,7 +63,7 @@ const CREDENTIAL_MARKERS: [&str; 6] = [
     "set-cookie",
 ];
 
-fn looks_like_credential(text: &str) -> bool {
+pub(crate) fn looks_like_credential(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     CREDENTIAL_MARKERS.iter().any(|m| lower.contains(m))
 }
