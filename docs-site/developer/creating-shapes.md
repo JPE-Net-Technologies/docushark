@@ -17,7 +17,7 @@ There are two approaches to creating shapes:
 
 | Approach | When to Use | Effort |
 |----------|-------------|--------|
-| **Library Shape** (declarative) | Most shapes — define a `Path2D` and metadata | Low |
+| **Library Shape** (declarative) | Most shapes — define a `RecordedPath` and metadata | Low |
 | **Core Shape** (full handler) | Shapes needing completely custom rendering or hit testing | High |
 
 ::: tip Recommendation
@@ -33,8 +33,8 @@ The library shape system lets you declare a shape with a `PathBuilder` function 
 ### Key Types
 
 ```typescript
-// A function that returns a Path2D centered at the origin
-type PathBuilder = (width: number, height: number) => Path2D;
+// A function that returns a RecordedPath centered at the origin
+type PathBuilder = (width: number, height: number, shape?: LibraryShape) => RecordedPath;
 
 // Optional post-fill/stroke rendering hook
 type CustomRenderFunction = (
@@ -73,11 +73,13 @@ Let's create a diamond (decision) shape step by step.
 
 #### 1. Define the Path
 
-`pathBuilder` receives the shape's width and height and must return a `Path2D` **centered at the origin** `(0, 0)`. The library handler translates and rotates the canvas to the shape's position before drawing.
+`pathBuilder` receives the shape's width and height and must return a `RecordedPath` **centered at the origin** `(0, 0)`. The library handler translates and rotates the canvas to the shape's position before drawing.
+
+Build it with `new RecordedPath()` (`import { RecordedPath } from '@/shapes/path/RecordedPath'`), never `new Path2D()`. Exports replay its commands, and `noNativePath2D.test.ts` fails on a native path. It records `moveTo`, `lineTo`, the curves, `arc`, `arcTo`, `ellipse`, `rect` and `closePath`, but not `roundRect`: build rounded corners with `arcTo`.
 
 ```typescript
 pathBuilder: (width, height) => {
-  const path = new Path2D();
+  const path = new RecordedPath();
   const halfWidth = width / 2;
   const halfHeight = height / 2;
 
@@ -101,9 +103,9 @@ Anchors are the points where connectors attach. Each anchor provides a `position
 ```typescript
 anchors: [
   { position: 'center', x: () => 0, y: () => 0 },
-  { position: 'top',    x: () => 0, y: (w, h) => -h / 2 },
+  { position: 'top',    x: () => 0, y: (_, h) => -h / 2 },
   { position: 'right',  x: (w) => w / 2, y: () => 0 },
-  { position: 'bottom', x: () => 0, y: (w, h) => h / 2 },
+  { position: 'bottom', x: () => 0, y: (_, h) => h / 2 },
   { position: 'left',   x: (w) => -w / 2, y: () => 0 },
 ],
 ```
@@ -114,7 +116,7 @@ You can also use the built-in anchor factories:
 |---------|---------|
 | `createStandardAnchors()` | Center + 4 cardinal directions |
 | `createDiamondAnchors()` | Diamond vertex points |
-| `createHexagonAnchors()` | Hexagon vertex points |
+| `createHexagonAnchors()` | Center + 4 cardinal directions (the same five as `createStandardAnchors()`) |
 
 #### 3. Define Metadata
 
@@ -146,6 +148,7 @@ See [ShapeMetadata](#shapemetadata) for details on the property system.
 import type { LibraryShapeDefinition } from '@/shapes/library/ShapeLibraryTypes';
 import { createStandardProperties } from '@/shapes/ShapeMetadata';
 import { createDiamondAnchors } from '@/shapes/library/ShapeLibraryTypes';
+import { RecordedPath } from '@/shapes/path/RecordedPath';
 
 const diamondShape: LibraryShapeDefinition = {
   type: 'diamond',
@@ -165,7 +168,7 @@ const diamondShape: LibraryShapeDefinition = {
     description: 'Decision or conditional branch point',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     const halfWidth = width / 2;
     const halfHeight = height / 2;
     path.moveTo(0, -halfHeight);
@@ -381,7 +384,7 @@ getHandles(shape: MyShape): Handle[] {
   // Transform each handle to world space
   return localHandles.map(h => ({
     ...h,
-    ...localToWorld({ x: h.x, y: h.y }, shape),
+    ...localToWorld(new Vec2(h.x, h.y), shape),
   }));
 },
 ```
@@ -399,7 +402,6 @@ create(position: Vec2, id: string): MyShape {
     y: position.y,
     width: 120,
     height: 80,
-    rotation: 0,
     ...DEFAULT_SHAPE_STYLE,  // fill, stroke, strokeWidth, opacity, rotation, locked, visible
     label: '',
     locked: false,
@@ -423,7 +425,7 @@ getAnchors(shape: MyShape): Anchor[] {
 
   return localAnchors.map(a => ({
     position: a.position,
-    ...localToWorld({ x: a.x, y: a.y }, shape),
+    ...localToWorld(new Vec2(a.x, a.y), shape),
   }));
 },
 ```
@@ -491,9 +493,9 @@ Most shapes use the same appearance, dimension, and label properties. Use the bu
 | Helper | Properties Included |
 |--------|-------------------|
 | `STANDARD_APPEARANCE_PROPERTIES` | Fill color, stroke color, stroke width, opacity |
-| `STANDARD_DIMENSION_PROPERTIES` | Width, height |
-| `STANDARD_LABEL_PROPERTIES` | Label text, font size, font color, text alignment |
-| `STANDARD_ICON_PROPERTIES` | Icon, icon size, icon color, icon position |
+| `STANDARD_DIMENSION_PROPERTIES` | X, Y, width, height, rotation |
+| `STANDARD_LABEL_PROPERTIES` | Label text, font size, font color, overflow |
+| `STANDARD_ICON_PROPERTIES` | Icon, icon size, icon padding |
 | `createStandardProperties(options)` | Combines the above based on flags |
 
 ```typescript
@@ -532,6 +534,7 @@ Create a file in `/src/shapes/library/`:
 import type { LibraryShapeDefinition } from './ShapeLibraryTypes';
 import { createStandardProperties } from '../ShapeMetadata';
 import { createStandardAnchors } from './ShapeLibraryTypes';
+import { RecordedPath } from '../path/RecordedPath';
 
 export const myShapes: LibraryShapeDefinition[] = [
   {
@@ -549,11 +552,21 @@ export const myShapes: LibraryShapeDefinition[] = [
       description: 'Rectangle with rounded corners',
     },
     pathBuilder: (width, height) => {
-      const path = new Path2D();
+      const path = new RecordedPath();
       const r = Math.min(12, width / 4, height / 4);
       const halfW = width / 2;
       const halfH = height / 2;
-      path.roundRect(-halfW, -halfH, width, height, r);
+      // Rounded corners with arcTo: a RecordedPath doesn't record roundRect.
+      path.moveTo(-halfW + r, -halfH);
+      path.lineTo(halfW - r, -halfH);
+      path.arcTo(halfW, -halfH, halfW, -halfH + r, r);
+      path.lineTo(halfW, halfH - r);
+      path.arcTo(halfW, halfH, halfW - r, halfH, r);
+      path.lineTo(-halfW + r, halfH);
+      path.arcTo(-halfW, halfH, -halfW, halfH - r, r);
+      path.lineTo(-halfW, -halfH + r);
+      path.arcTo(-halfW, -halfH, -halfW + r, -halfH, r);
+      path.closePath();
       return path;
     },
     anchors: createStandardAnchors(),
@@ -634,13 +647,14 @@ Verify the factory returns valid defaults:
 ```typescript
 import { describe, it, expect } from 'vitest';
 import { createLibraryShapeHandler } from '@/shapes/library/LibraryShapeHandler';
-import { diamondShape } from './myShapes';
+import { diamondShape } from '@/shapes/library/flowchartShapes';
+import { Vec2 } from '@/math/Vec2';
 
 const handler = createLibraryShapeHandler(diamondShape);
 
 describe('diamond shape', () => {
   it('creates with correct defaults', () => {
-    const shape = handler.create({ x: 100, y: 200 }, 'test-id');
+    const shape = handler.create(new Vec2(100, 200), 'test-id');
 
     expect(shape.id).toBe('test-id');
     expect(shape.type).toBe('diamond');
@@ -659,19 +673,19 @@ Test points inside and outside the shape boundary:
 
 ```typescript
 describe('hitTest', () => {
-  const shape = handler.create({ x: 0, y: 0 }, 'hit-test');
+  const shape = handler.create(new Vec2(0, 0), 'hit-test');
 
   it('detects point at center', () => {
-    expect(handler.hitTest(shape, { x: 0, y: 0 })).toBe(true);
+    expect(handler.hitTest(shape, new Vec2(0, 0))).toBe(true);
   });
 
   it('rejects point outside bounds', () => {
-    expect(handler.hitTest(shape, { x: 500, y: 500 })).toBe(false);
+    expect(handler.hitTest(shape, new Vec2(500, 500))).toBe(false);
   });
 
   it('detects point near edge', () => {
     // Top vertex of diamond at (0, -height/2) = (0, -40)
-    expect(handler.hitTest(shape, { x: 0, y: -39 })).toBe(true);
+    expect(handler.hitTest(shape, new Vec2(0, -39))).toBe(true);
   });
 });
 ```
@@ -683,7 +697,7 @@ Verify the AABB is correct for both unrotated and rotated shapes:
 ```typescript
 describe('getBounds', () => {
   it('returns correct AABB for unrotated shape', () => {
-    const shape = handler.create({ x: 50, y: 50 }, 'bounds-test');
+    const shape = handler.create(new Vec2(50, 50), 'bounds-test');
     const bounds = handler.getBounds(shape);
 
     // Diamond with width=100, height=80 centered at (50, 50)
@@ -702,7 +716,7 @@ Verify anchor positions transform correctly:
 ```typescript
 describe('getAnchors', () => {
   it('returns expected anchor positions', () => {
-    const shape = handler.create({ x: 0, y: 0 }, 'anchor-test');
+    const shape = handler.create(new Vec2(0, 0), 'anchor-test');
     const anchors = handler.getAnchors!(shape);
 
     expect(anchors.length).toBeGreaterThanOrEqual(5);
@@ -729,6 +743,7 @@ describe('getAnchors', () => {
 import type { LibraryShapeDefinition } from '@/shapes/library/ShapeLibraryTypes';
 import { createStandardProperties } from '@/shapes/ShapeMetadata';
 import { createStandardAnchors } from '@/shapes/library/ShapeLibraryTypes';
+import { RecordedPath } from '@/shapes/path/RecordedPath';
 
 export const myShape: LibraryShapeDefinition = {
   type: 'my-shape',
@@ -745,7 +760,7 @@ export const myShape: LibraryShapeDefinition = {
     description: 'Description for the shape picker tooltip',
   },
   pathBuilder: (width, height) => {
-    const path = new Path2D();
+    const path = new RecordedPath();
     // Draw your geometry centered at (0, 0)
     path.rect(-width / 2, -height / 2, width, height);
     return path;

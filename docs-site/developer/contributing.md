@@ -19,7 +19,7 @@ We welcome contributions of all kinds — bug fixes, new shape libraries, docume
 
 ## Code Style
 
-DocuShark follows these conventions — CI will catch violations, but knowing them upfront saves time:
+DocuShark follows these conventions — CI checks types and tests, not style, so knowing them upfront saves time:
 
 ### TypeScript
 
@@ -53,7 +53,7 @@ Look for issues labeled [`good first issue`](https://github.com/JPE-Net-Technolo
 Adding new shape libraries is one of the easiest ways to contribute. Library shapes use a declarative approach — you define geometry with a `PathBuilder` function, and the framework generates all handler methods automatically:
 
 1. Create a new file under `/src/shapes/library/` (e.g., `myShapes.ts`)
-2. Define shapes using `LibraryShapeDefinition` with a `pathBuilder` function that returns a `Path2D`
+2. Define shapes using `LibraryShapeDefinition` with a `pathBuilder` function that returns a `RecordedPath`
 3. Add `ShapeMetadata` (name, category, icon, property definitions) for the PropertyPanel
 4. Define anchor points for connectors
 5. Export as an array and add a lazy loader in `shapeLibraryStore.ts`
@@ -73,11 +73,12 @@ bun run dev
 
 ## Testing Requirements
 
-All pull requests must pass:
+All pull requests must pass four CI checks:
 
-1. **TypeScript type checking** — `bun run typecheck`
-2. **All existing tests** — `bun run test --run`
-3. **Rust compilation** — `cargo check --manifest-path src-tauri/Cargo.toml`
+1. **TypeScript type checking and tests** — `bun run typecheck` and `bun run test --run`
+2. **Docs site build** — `bun run build:offline` in `docs-site/`
+3. **Relay tests** — `cargo test --manifest-path relay/Cargo.toml --locked`
+4. **Desktop tests** — `cargo test --manifest-path src-tauri/Cargo.toml`
 
 ### Writing Tests
 

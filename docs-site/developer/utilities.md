@@ -268,7 +268,7 @@ type FileCategory = 'pdf' | 'spreadsheet' | 'image' | 'audio' | 'video' | 'text'
 | `detectFileCategory(mimeType, fileName)` | `FileCategory` | Categorize for viewer selection |
 | `getMimeType(fileName)` | `string` | Guess MIME from extension |
 | `isPreviewableFile(mimeType)` | `boolean` | Has specialized viewer? |
-| `formatFileSize(bytes)` | `string` | `"1.5 MB"`, `"128 B"`, etc. |
+| `formatFileSize(bytes)` | `string` | `"1.5 MB"`, `"128 B"`, etc. (in `src/utils/byteSize.ts`) |
 | `validateFileForEmbed(file)` | `string \| null` | Error message or `null` if valid |
 | `sanitizeFileName(name)` | `string` | Remove invalid chars, limit 200 |
 
