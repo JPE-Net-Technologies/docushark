@@ -36,8 +36,6 @@ async function openDocumentInEditor() {
   await microtasks();
   expect(editor).not.toBeNull();
   expect(editor!.isEditable).toBe(true);
-  // As loaded: nothing to save.
-  act(() => useRichTextStore.getState().clearDirty());
 }
 
 beforeEach(() => {
@@ -53,6 +51,12 @@ afterEach(() => {
 });
 
 describe('the prose editor turning read-only and back', () => {
+  it('opening a document marks nothing to save', async () => {
+    // The editor sets its editability as it opens, with the same empty update.
+    await openDocumentInEditor();
+    expect(isDirty()).toBe(false);
+  });
+
   it('leaves the prose unchanged: nothing to save', async () => {
     await openDocumentInEditor();
     const content = JSON.stringify(useRichTextStore.getState().content);
