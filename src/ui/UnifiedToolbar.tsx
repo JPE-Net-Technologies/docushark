@@ -26,10 +26,9 @@ import { MobileSheet } from './mobile/MobileSheet';
 import { ToolbarGroup } from './ToolbarGroup';
 import { PDFExportDialog } from './PDFExportDialog';
 import { VersionHistoryPanel } from './VersionHistoryPanel';
-import { NoRoomToOpenError, usePersistenceStore, UNTITLED_DOCUMENT_NAME } from '../store/persistenceStore';
+import { usePersistenceStore, UNTITLED_DOCUMENT_NAME } from '../store/persistenceStore';
+import { openRestoredDocument } from '../services/openDocument';
 import { useDocumentNamingStore } from '../services/documentNaming';
-import { useRelayDocumentStore } from '../store/relayDocumentStore';
-import { useNotificationStore } from '../store/notificationStore';
 import { useRelaySessionUsable } from '../store/connectionStore';
 import {
   useActiveDocReadOnly,
@@ -295,25 +294,7 @@ export function UnifiedToolbar({
   // doc. In place (DSK-43): the panel calls this, with the same id, only when
   // this session isn't live and must reload the document to see the change.
   const handleRestored = useCallback(
-    async (docId: string, how: { inPlace: boolean }) => {
-      try {
-        const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId);
-        usePersistenceStore.getState().loadRemoteDocument(doc);
-      } catch (error) {
-        console.error('Failed to open restored document:', error);
-        useNotificationStore
-          .getState()
-          .error(
-            error instanceof NoRoomToOpenError
-              ? `Restored, but ${how.inPlace ? 'this document' : 'the new copy'} couldn’t be opened: this ` +
-                  'browser’s storage has no room for it. Settings → Storage shows what uses the space.'
-              : how.inPlace
-                ? 'Restored, but this document could not be reloaded. Reopen it from Documents.'
-                : 'Restored, but the new copy could not be opened — find it in Documents.',
-          );
-        onOpenDocuments?.();
-      }
-    },
+    (docId: string, how: { inPlace: boolean }) => openRestoredDocument(docId, how, onOpenDocuments),
     [onOpenDocuments],
   );
   // On mobile the bar goes icon-only and Tools opens as a sheet, which also holds

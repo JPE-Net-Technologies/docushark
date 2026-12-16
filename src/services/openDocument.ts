@@ -69,3 +69,49 @@ export async function openDocumentById(docId: string): Promise<void> {
       );
   }
 }
+
+/**
+ * After a version restore (DSK-43): reload the document in place, or open the
+ * restored copy (older relays). Like openDocumentById it never rejects: on a
+ * failure it says why, and opens Documents.
+ *
+ * In place, a failed reload leaves the editor showing the document as it was
+ * before the restore. Its next save would write that back over the restore, so
+ * the document closes unsaved, as a deleted document does (DSK-292). The
+ * workspace keeps the restored version.
+ */
+export async function openRestoredDocument(
+  docId: string,
+  how: { inPlace: boolean },
+  openDocuments?: () => void,
+): Promise<void> {
+  try {
+    const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId);
+    usePersistenceStore.getState().loadRemoteDocument(doc);
+  } catch (error) {
+    console.error('Failed to open restored document:', error);
+    const persistence = usePersistenceStore.getState();
+    const closed = how.inPlace && persistence.currentDocumentId === docId;
+    if (closed) persistence.newDocument(undefined, { discardOpen: true });
+    useNotificationStore.getState().error(restoredNotShown(error, how.inPlace, closed));
+    openDocuments?.();
+  }
+}
+
+/** Why a restored document isn't shown, in the restore's words. */
+function restoredNotShown(error: unknown, inPlace: boolean, closed: boolean): string {
+  const what = inPlace ? 'this document couldn’t be reloaded' : 'the new copy couldn’t be opened';
+  const andClosed = closed ? ', so it was closed' : '';
+  if (error instanceof NoRoomToOpenError) {
+    return (
+      `Restored, but ${what}: this browser’s storage has no room for it${andClosed}. ` +
+      'Settings → Storage shows what uses the space.'
+    );
+  }
+  if (error instanceof DocumentVersionError) {
+    return `Restored, but ${what}: a newer version of DocuShark saved it${andClosed}. Update DocuShark to open it.`;
+  }
+  return inPlace
+    ? `Restored, but this document couldn’t be reloaded${andClosed}. Reopen it from Documents.`
+    : 'Restored, but the new copy couldn’t be opened. Find it in Documents.';
+}

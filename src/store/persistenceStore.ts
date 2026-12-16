@@ -57,7 +57,13 @@ import { registerOpenDocumentIdSource } from '../collaboration/openDocumentSourc
 import { useWhiteboardStore } from './whiteboardStore';
 import { blobStorage } from '../storage/BlobStorage';
 import { collectBlobReferences, deriveBlobReferences } from '../storage/AssetBundler';
-import { withAutoSaveSuppressed, flushAutoSaveNow, runBeforeDocumentSwitch, cancelPendingAutoSave } from './autoSaveGuard';
+import {
+  withAutoSaveSuppressed,
+  flushAutoSaveNow,
+  runAfterDocumentReload,
+  runBeforeDocumentSwitch,
+  cancelPendingAutoSave,
+} from './autoSaveGuard';
 import { RelayError, VersionConflictError } from '../api/relayClient';
 import { resetFileThumbnailCaches } from '../shapes/FileShape';
 
@@ -1927,7 +1933,8 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // The waiting work stays, and finishes against the fresh pages. Done
         // here, it was saved over the fresh copy, or lost when the fresh copy
         // replaced it.
-        if (get().currentDocumentId !== doc.id) runBeforeDocumentSwitch();
+        const reloading = get().currentDocumentId === doc.id;
+        if (!reloading) runBeforeDocumentSwitch();
         flushAutoSaveNow();
 
         // Ensure relay document flag is set for documents loaded from host
@@ -1953,6 +1960,9 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         }
 
         loadMigratedDocumentToPageStore(migrated);
+        // The work a reload keeps sees the fresh pages: a page waiting to be
+        // deleted may be the one the fresh copy shows.
+        if (reloading) runAfterDocumentReload();
 
         // Update metadata index
         const metadata = getDocumentMetadata(docWithRelayFlag);
