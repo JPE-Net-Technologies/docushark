@@ -112,6 +112,9 @@ struct Inner {
     /// A test's look at what each write puts in the file.
     #[cfg(test)]
     on_each_write: Mutex<Option<Arc<dyn Fn(&Stored) + Send + Sync>>>,
+    /// A test's look at each cursor recorded, as it's recorded.
+    #[cfg(test)]
+    on_each_cursor: Mutex<Option<Arc<dyn Fn(DateTime<Utc>) + Send + Sync>>>,
 }
 
 struct KeptIn {
@@ -296,10 +299,19 @@ impl RevocationSet {
     /// Record the polling feed's cursor (its `next_since`), to be kept with
     /// the set.
     pub fn set_poll_since(&self, at: DateTime<Utc>) {
-        let mut held = self.inner.poll_since.lock().unwrap_or_else(PoisonError::into_inner);
-        if *held != Some(at) {
-            *held = Some(at);
-            self.inner.changed.swap(true, Ordering::SeqCst);
+        {
+            let mut held = self.inner.poll_since.lock().unwrap_or_else(PoisonError::into_inner);
+            if *held != Some(at) {
+                *held = Some(at);
+                self.inner.changed.swap(true, Ordering::SeqCst);
+            }
+        }
+        #[cfg(test)]
+        {
+            let look = self.inner.on_each_cursor.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(look) = look {
+                look(at);
+            }
         }
     }
 
@@ -396,8 +408,23 @@ impl Inner {
         // The cursor before the entries: the poller records the cursor after
         // the entries it came with, so the list below holds them all.
         let poll_since = *self.poll_since.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut revocations = self.list(now);
+        revocations.sort_by(|a, b| a.revoked_at.cmp(&b.revoked_at).then_with(|| a.jti.cmp(&b.jti)));
+        let stored = Stored { version: FILE_VERSION, poll_since, revocations };
+        #[cfg(test)]
+        {
+            let look = self.on_each_write.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(look) = look {
+                look(&stored);
+            }
+        }
+        write_durably(&kept_in.path, &serde_json::to_vec(&stored)?)
+    }
+
+    /// Every entry, the forgotten ones gone first.
+    fn list(&self, now: DateTime<Utc>) -> Vec<StoredEntry> {
         self.entries.retain(|_, entry| !entry.forgotten_at(now));
-        let mut revocations: Vec<StoredEntry> = self
+        let listed = self
             .entries
             .iter()
             .map(|e| StoredEntry {
@@ -414,16 +441,7 @@ impl Inner {
                 act();
             }
         }
-        revocations.sort_by(|a, b| a.revoked_at.cmp(&b.revoked_at).then_with(|| a.jti.cmp(&b.jti)));
-        let stored = Stored { version: FILE_VERSION, poll_since, revocations };
-        #[cfg(test)]
-        {
-            let look = self.on_each_write.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            if let Some(look) = look {
-                look(&stored);
-            }
-        }
-        write_durably(&kept_in.path, &serde_json::to_vec(&stored)?)
+        listed
     }
 }
 
@@ -1293,5 +1311,35 @@ mod tests {
         poller.abort();
         let wrong = wrong.lock().unwrap();
         assert!(wrong.is_empty(), "{} of {} files written: {:?}", wrong.len(), checked.load(Ordering::SeqCst), &wrong[..wrong.len().min(3)]);
+    }
+
+    #[tokio::test]
+    async fn the_poller_records_a_cursor_only_once_its_page_is_applied() {
+        let start = ms(Utc::now() - TimeDelta::hours(1));
+        let backlog: Vec<(String, DateTime<Utc>)> =
+            (0..6).map(|i| (format!("tok_{i}"), start + TimeDelta::milliseconds(i))).collect();
+        let (_feed, url) = TestFeed::serve_in_pages(backlog.clone(), 2).await;
+        let set = RevocationSet::new();
+        let recorded = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wrong = Arc::new(Mutex::new(Vec::<String>::new()));
+        *set.inner.on_each_cursor.lock().unwrap() = Some(Arc::new({
+            let (inner, recorded, wrong, backlog) =
+                (Arc::downgrade(&set.inner), recorded.clone(), wrong.clone(), backlog.clone());
+            move |cursor: DateTime<Utc>| {
+                let Some(inner) = inner.upgrade() else { return };
+                recorded.fetch_add(1, Ordering::SeqCst);
+                for (jti, at) in backlog.iter().filter(|(_, at)| *at <= cursor) {
+                    if !inner.entries.contains_key(jti) {
+                        wrong.lock().unwrap().push(format!("cursor {cursor} recorded before {jti}, at {at}, was applied"));
+                    }
+                }
+            }
+        }));
+        let poller = polling_once(url, &set);
+        let soon = std::time::Duration::from_secs(2);
+        wait_until("every page's cursor is recorded", soon, || recorded.load(Ordering::SeqCst) == 3).await;
+        poller.abort();
+        assert_eq!(*wrong.lock().unwrap(), Vec::<String>::new());
+        assert_eq!(set.len(), 6);
     }
 }
