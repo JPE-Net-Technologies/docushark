@@ -241,6 +241,18 @@ describe('the collab editor opening on its fragment', () => {
     expect(JSON.stringify(useRichTextStore.getState().content)).toContain('From the workspace');
   });
 
+  it('mirrors without marking when the page opens on its way to Trash', async () => {
+    workspaceDocument('<p>Stale copy</p>');
+    writeToFragment('From the workspace');
+    act(() => setMovingToTrash(DOC, true));
+    await mountEditor();
+
+    expect(editor!.isEditable).toBe(false);
+    expect(mirrored()).toBe('<p>From the workspace</p>');
+    expect(JSON.stringify(useRichTextStore.getState().content)).toContain('From the workspace');
+    expect(isDirty()).toBe(false);
+  });
+
   it('marks nothing when the page’s copy already has it', async () => {
     workspaceDocument('<p>From the workspace</p>');
     writeToFragment('From the workspace');

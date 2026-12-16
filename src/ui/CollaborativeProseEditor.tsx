@@ -24,7 +24,7 @@
 
 import { PaperModeExtension } from '../tiptap/PaperModeExtension';
 import { AgentProseHighlights } from '../tiptap/AgentProseHighlights';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useEditor } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
@@ -83,6 +83,9 @@ export function CollaborativeProseEditor({
   const docReadOnly = useActiveDocReadOnly();
   const mirror = usePageMirror(pageId);
   const readOnly = docReadOnly || mirror !== null;
+  // Read at mount by the one-time mirror below, without making a flip re-run it.
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
 
   // Remote-caret extension, added only when an awareness channel + identity are
   // available (i.e. an active collab session). y-prosemirror stores the caret in
@@ -172,14 +175,17 @@ export function CollaborativeProseEditor({
   // reports it: a write that landed while the page was closed (an agent's, a
   // member's) reaches richTextPages, the saves and the stored copy only through
   // this. Only when it differs from the page's copy, as a change to save; an
-  // unchanged page marks nothing. Never on a read-only flip.
+  // unchanged page marks nothing. Never on a read-only flip. A page opened
+  // read-only (on its way to Trash, say, or for a viewer) mirrors without
+  // marking: a save then would rewrite the stored copy in the middle of a move.
   useEffect(() => {
     if (!editor || editor.isDestroyed || !isOpenSessionDoc(ydoc)) return;
     const html = editor.getHTML();
     const page = useRichTextPagesStore.getState().pages[pageId];
     if (!page || page.content === html) return;
     useRichTextPagesStore.getState().updatePageContent(pageId, html);
-    useRichTextStore.getState().setContent(editor.getJSON());
+    if (readOnlyRef.current) useRichTextStore.getState().setContentSilently(editor.getJSON());
+    else useRichTextStore.getState().setContent(editor.getJSON());
   }, [editor, ydoc, pageId]);
 
   // JP-370: keep editability in sync if the doc's permission flips in place
