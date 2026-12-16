@@ -362,6 +362,21 @@ pub const CLOSE_WORKSPACE_CLOSED: u16 = 4410;
 /// The reason sent with [`CLOSE_WORKSPACE_CLOSED`].
 pub const CLOSE_REASON_WORKSPACE_CLOSED: &str = "workspace closed";
 
+/// WebSocket close code a connection is ended with when it fell behind the
+/// relay's broadcast stream and so missed messages that can't be sent again:
+/// 1013, "Try Again Later" in the WebSocket close-code registry. Not final: a
+/// client reconnects, and the reconnect's sync exchange carries what it missed.
+pub const CLOSE_FELL_BEHIND: u16 = 1013;
+
+/// The reason sent with [`CLOSE_FELL_BEHIND`].
+pub const CLOSE_REASON_FELL_BEHIND: &str = "fell behind";
+
+/// The `error` of the AUTH_RESPONSE that refuses an AUTH on a connection that
+/// has already signed in. A connection signs in once, and the session its first
+/// AUTH made stands; signing in as someone else, or to another workspace, takes
+/// a new connection.
+pub const ERR_ALREADY_AUTHENTICATED: &str = "ERR_ALREADY_AUTHENTICATED";
+
 /// Message types for the sync protocol. Must match the TypeScript
 /// MESSAGE_* constants in `protocol.ts`.
 ///

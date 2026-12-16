@@ -220,3 +220,45 @@ async fn ws_connections_classify_into_editor_and_viewer_buckets() {
 
     server.stop().await.expect("stop");
 }
+
+/// A connection signs in once. AUTH again on the same socket, whether with
+/// the same identity, another role or another workspace, is refused, and the
+/// connection keeps the session its first AUTH made: counted once while it is
+/// open, released once when it closes, so nothing stays counted against the
+/// workspace afterwards.
+#[tokio::test]
+async fn a_second_auth_on_one_socket_is_refused_and_counted_once() {
+    let (server, http, ws_base, issuer, _tmp) = start_relay().await;
+
+    let mut client = WsClient::connect(&ws_base).await;
+    let first = client
+        .auth(&issuer.mint("editor-1", "default", WorkspaceRole::Member))
+        .await;
+    assert_eq!(first["success"], json!(true), "first auth failed: {first}");
+
+    for (what, token) in [
+        ("the same identity", issuer.mint("editor-1", "default", WorkspaceRole::Member)),
+        ("another role", issuer.mint("editor-1", "default", WorkspaceRole::Viewer)),
+        ("another workspace", issuer.mint("editor-1", "other", WorkspaceRole::Member)),
+    ] {
+        let resp = client.auth(&token).await;
+        assert_eq!(resp["success"], json!(false), "AUTH again with {what} must be refused: {resp}");
+        assert_eq!(resp["error"], json!("ERR_ALREADY_AUTHENTICATED"), "{what}: {resp}");
+    }
+
+    assert_eq!(
+        wait_for_gauge(&http, EDITORS, 1, Duration::from_secs(1)).await,
+        1,
+        "the connection must be counted once"
+    );
+    assert_eq!(scrape_gauge(&http, VIEWERS).await, 0, "a refused AUTH must not count a viewer");
+
+    drop(client);
+    assert_eq!(
+        wait_for_gauge(&http, EDITORS, 0, Duration::from_secs(2)).await,
+        0,
+        "closing the connection must release everything it held"
+    );
+
+    server.stop().await.expect("stop");
+}

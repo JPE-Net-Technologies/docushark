@@ -1446,3 +1446,87 @@ async fn fuzz_ws_awareness_and_mcp_workspace_mismatch() {
 
     h.stop().await;
 }
+
+/// A connection stays in the workspace it signed in to. AUTH again on the same
+/// socket with a token for another workspace is refused, and the connection
+/// keeps its first session: it goes on hearing its own workspace's document,
+/// and never the other workspace's document of the same id.
+#[tokio::test]
+async fn a_connection_stays_in_the_workspace_it_signed_in_to() {
+    let h = Harness::start(TenancyConfig {
+        mode: TenancyMode::Shared,
+        workspace_id: None,
+        ..TenancyConfig::default()
+    })
+    .await;
+    h.seed_user("alice", Some("alpha"));
+    h.seed_user("bob", Some("beta"));
+    let alpha_token = h.login_token("alice").await;
+    let beta_token = h.login_token("bob").await;
+
+    // A document of the same id in each workspace.
+    let shared_id = "doc-same-id";
+    for (token, owner) in [(&alpha_token, "alice"), (&beta_token, "bob")] {
+        let resp = reqwest::Client::new()
+            .put(format!("{}/api/docs/{}", h.base, shared_id))
+            .bearer_auth(token)
+            .json(&json!({ "id": shared_id, "name": owner, "pageOrder": [] }))
+            .send()
+            .await
+            .expect("seed PUT");
+        assert!(resp.status().is_success(), "seed PUT for {owner}: {}", resp.status());
+    }
+
+    let mut alice = WsClient::connect(&h.ws_base).await;
+    assert_eq!(alice.auth(&alpha_token).await["success"], json!(true));
+    alice.join_doc(shared_id).await;
+    let mut alpha_peer = WsClient::connect(&h.ws_base).await;
+    assert_eq!(alpha_peer.auth(&alpha_token).await["success"], json!(true));
+    alpha_peer.join_doc(shared_id).await;
+    let mut beta_peer = WsClient::connect(&h.ws_base).await;
+    assert_eq!(beta_peer.auth(&beta_token).await["success"], json!(true));
+    beta_peer.join_doc(shared_id).await;
+    alice.drain_for(150).await;
+
+    // Alice holds a token for beta too, and presents it on the same socket.
+    let alice_in_beta = h.issuer.mint("alice", "beta", WorkspaceRole::Owner);
+    let again = alice.auth(&alice_in_beta).await;
+    assert_eq!(again["success"], json!(false), "AUTH again must be refused: {again}");
+    alice.drain_for(150).await;
+
+    // Still in alpha: she hears alpha's document...
+    alpha_peer.send_awareness(&[1, 2, 3]).await;
+    assert_eq!(
+        awareness_within(&mut alice, 1000).await,
+        Some(vec![MESSAGE_AWARENESS, 1, 2, 3]),
+        "the connection must stay in the workspace it signed in to"
+    );
+    // ...and nothing of beta's document of the same id.
+    beta_peer.send_awareness(&[4, 5, 6]).await;
+    let leaked = awareness_within(&mut alice, 500).await;
+    assert_eq!(leaked, None, "a frame of the other workspace reached the connection");
+
+    h.stop().await;
+}
+
+/// The next AWARENESS frame `client` receives within `ms`, skipping any other
+/// frame type.
+async fn awareness_within(client: &mut WsClient, ms: u64) -> Option<Vec<u8>> {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let Ok(next) = tokio::time::timeout(remaining, client.stream.next()).await else {
+            return None;
+        };
+        match next {
+            Some(Ok(WsMessage::Binary(bytes))) if bytes.first() == Some(&MESSAGE_AWARENESS) => {
+                return Some(bytes);
+            }
+            Some(Ok(_)) => continue,
+            _ => return None,
+        }
+    }
+}

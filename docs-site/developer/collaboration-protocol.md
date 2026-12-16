@@ -149,6 +149,15 @@ The relay keeps one connection from holding up the others:
   authenticated within 30 seconds is closed. Sending `JOIN_DOC` and the rest
   straight after `AUTH` is fine: the relay handles a connection's messages in
   order, so they arrive after authentication.
+- **Sign in once.** `AUTH` on a connection that has already signed in is
+  answered with an `AUTH_RESPONSE` whose `error` is `ERR_ALREADY_AUTHENTICATED`,
+  and changes nothing: the connection keeps the session its first `AUTH` made.
+  To sign in as someone else, or to another workspace, open a new connection.
+- **Keep up.** Peer updates, presence and document events reach every
+  connection through one bounded stream. A signed-in connection that falls too
+  far behind it has missed some of them, so the relay closes it with code
+  `1013` ("try again later"), reason `fell behind`. Reconnect with a backoff:
+  the new connection's sync exchange brings the document up to date.
 - **Keep reading.** A connection that stops taking delivery is dropped. A frame
   gets at least 30 seconds to reach the client, and a large one gets the time it
   would take at 32 KiB/s.

@@ -576,6 +576,12 @@ impl StorageSplit {
     }
 }
 
+/// How many messages the shared broadcast stream holds for a connection that
+/// hasn't read them yet. Every connection reads the one stream, whatever the
+/// workspace; one that falls further behind than this has missed messages and
+/// is closed so it reconnects (see [`BroadcastEnd`]).
+const BROADCAST_CAPACITY: usize = 100;
+
 /// Shared state for the WebSocket server
 pub struct ServerState {
     /// Broadcast channel for sending messages
@@ -643,6 +649,11 @@ pub struct ServerState {
     /// DSK-232: state requests refused by that bucket or by a connection's
     /// backlog. Read by `/metrics`.
     state_request_rejections: AtomicU64,
+    /// Connections closed because they fell behind the broadcast stream (see
+    /// [`BroadcastEnd`]). Each one reconnects, so a rising count is a pod
+    /// shedding and re-taking clients. Read by `/metrics` as
+    /// `relay_ws_fell_behind_closes_total`.
+    fell_behind_closes: AtomicU64,
     /// DSK-232: how long a connection may stay unauthenticated, and how long a
     /// frame may take to reach a client.
     client_deadlines: ClientDeadlines,
@@ -816,7 +827,7 @@ impl ServerState {
         enforce_private_docs: bool,
         #[cfg(debug_assertions)] panic_tenant_trigger: Option<WorkspaceId>,
     ) -> Self {
-        let (broadcast_tx, _) = broadcast::channel(100);
+        let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let state_request_limiter = (tenancy.limits.reads_per_sec > 0).then(|| {
             build_workspace_limiter(tenancy.limits.reads_per_sec, tenancy.limits.reads_burst)
         });
@@ -927,6 +938,7 @@ impl ServerState {
             rate_limit_rejections,
             state_request_limiter,
             state_request_rejections: AtomicU64::new(0),
+            fell_behind_closes: AtomicU64::new(0),
             client_deadlines: ClientDeadlines::default(),
             shutdown_timing: ShutdownTiming::default(),
             close_wait: CLOSE_WAIT,
@@ -3756,6 +3768,7 @@ async fn metrics_handler(State(state): State<Arc<ServerState>>, headers: HeaderM
     let active_viewers = state.active_viewer_count().await;
     let rate_limit_rejections = state.rate_limit_rejections();
     let state_request_rejections = state.state_request_rejections.load(Ordering::Relaxed);
+    let fell_behind_closes = state.fell_behind_closes.load(Ordering::Relaxed);
     let version_points = state.version_points.load(Ordering::Relaxed);
     let snapshot_zeroing_reports = state.snapshot_zeroing_reports.load(Ordering::Relaxed);
     let snapshot_quiet_wipes = state.snapshot_quiet_wipes.load(Ordering::Relaxed);
@@ -3835,6 +3848,9 @@ async fn metrics_handler(State(state): State<Arc<ServerState>>, headers: HeaderM
          # HELP relay_state_request_rejections_total Sync state requests refused by the per-workspace state-request bucket or a connection's backlog.\n\
          # TYPE relay_state_request_rejections_total counter\n\
          relay_state_request_rejections_total {state_request_rejections}\n\
+         # HELP relay_ws_fell_behind_closes_total WebSocket connections closed because they fell behind the broadcast stream (each reconnects and resyncs).\n\
+         # TYPE relay_ws_fell_behind_closes_total counter\n\
+         relay_ws_fell_behind_closes_total {fell_behind_closes}\n\
          # HELP relay_version_points_total Recovery points captured this process (periodic + session-end + poison guard).\n\
          # TYPE relay_version_points_total counter\n\
          relay_version_points_total {version_points}\n\
@@ -4421,6 +4437,24 @@ fn workspace_closed_frame() -> CloseFrame<'static> {
     CloseFrame { code: CLOSE_WORKSPACE_CLOSED, reason: CLOSE_REASON_WORKSPACE_CLOSED.into() }
 }
 
+/// The close a connection gets when it fell behind the broadcast stream (see
+/// [`BroadcastEnd`]): 1013, try again later. A client reconnects as after any
+/// drop, and the reconnect's sync exchange brings it up to date.
+fn fell_behind_frame() -> CloseFrame<'static> {
+    CloseFrame { code: CLOSE_FELL_BEHIND, reason: CLOSE_REASON_FELL_BEHIND.into() }
+}
+
+/// Why a connection stopped forwarding the shared broadcast stream.
+enum BroadcastEnd {
+    /// It fell this many messages behind, and they are gone: peer updates,
+    /// presence and document events it will never see. Left open, it would
+    /// look alive (heartbeats are answered directly) while nothing reached it,
+    /// so it is closed instead, to reconnect and resync.
+    FellBehind(u64),
+    /// The stream ended: the relay is going away.
+    StreamEnded,
+}
+
 /// What a connection does once a message has been handled.
 enum Flow {
     /// Carry on.
@@ -4564,9 +4598,31 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
     // Clone state for broadcast task
     let state_for_broadcast = state.clone();
 
-    // Task to forward broadcast messages to this client
-    let broadcast_task = tokio::spawn(async move {
-        while let Ok(msg) = broadcast_rx.recv().await {
+    // Task to forward broadcast messages to this client. It ends when the
+    // client falls behind the stream, and says so (see `BroadcastEnd`).
+    let mut broadcast_task = tokio::spawn(async move {
+        loop {
+            let msg = match broadcast_rx.recv().await {
+                Ok(msg) => msg,
+                Err(broadcast::error::RecvError::Lagged(missed)) => {
+                    // Not signed in yet, it has missed nothing: every target
+                    // below needs `authenticated`, which never goes back to
+                    // false. So it carries on (closing it would only add churn
+                    // while a busy pod takes connections back), and a signed-in
+                    // one is closed to reconnect.
+                    let signed_in = state_for_broadcast
+                        .clients
+                        .read()
+                        .await
+                        .get(&client_id)
+                        .is_some_and(|client| client.authenticated);
+                    if signed_in {
+                        return BroadcastEnd::FellBehind(missed);
+                    }
+                    continue;
+                }
+                Err(broadcast::error::RecvError::Closed) => return BroadcastEnd::StreamEnded,
+            };
             // Check if message should go to this client. Filter applies
             // the workspace boundary to every routing target — see
             // BroadcastTarget for rationale.
@@ -4693,11 +4749,13 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
     // gets the drain window to do it. Until then it is read as usual, so what it
     // sent before it saw the request is merged.
     let mut closing = false;
-    // Or told its workspace is closed, it's asked to close the same way. What
-    // it sends meanwhile is read as usual: nothing of a closed workspace is
-    // taken in or answered.
-    let mut told_closed = false;
+    // Or told to close for its own sake (its workspace is closed, or it fell
+    // behind the broadcast stream), it's asked the same way; `told` keeps the
+    // reason for the log. What it sends meanwhile is read as usual: nothing of
+    // a closed workspace is taken in or answered.
+    let mut told: Option<std::borrow::Cow<'static, str>> = None;
     let mut send_done = false;
+    let mut broadcast_done = false;
     let drain_deadline = tokio::time::sleep(state.shutdown_timing.drain);
     tokio::pin!(drain_deadline);
 
@@ -4795,6 +4853,22 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
                     break;
                 }
             }
+            // The client fell behind the broadcast stream: what it missed is
+            // gone, so it's closed to reconnect and resync rather than left open
+            // and hearing nothing. Logged and counted, so a pod shedding clients
+            // shows.
+            ended = &mut broadcast_task, if !broadcast_done => {
+                broadcast_done = true;
+                if let Ok(BroadcastEnd::FellBehind(missed)) = ended {
+                    state.fell_behind_closes.fetch_add(1, Ordering::Relaxed);
+                    log::warn!(
+                        "Client {} fell {} messages behind the broadcast stream; closing it to reconnect and resync",
+                        client_id,
+                        missed
+                    );
+                    tell = Some((fell_behind_frame(), false));
+                }
+            }
             _ = draining.changed(), if !closing => {
                 closing = true;
                 if let Some(tx) = close_tx.take() {
@@ -4805,10 +4879,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
                     .reset(tokio::time::Instant::now() + state.shutdown_timing.drain);
             }
             _ = &mut drain_deadline, if closing => {
-                if told_closed {
-                    log::info!("Client {} dropped: it did not close once told its workspace is closed", client_id);
-                } else {
-                    log::info!("Client {} dropped: it did not close within the shutdown drain", client_id);
+                match &told {
+                    Some(reason) => {
+                        log::info!("Client {} dropped: it did not close once told ({})", client_id, reason)
+                    }
+                    None => log::info!("Client {} dropped: it did not close within the shutdown drain", client_id),
                 }
                 break;
             }
@@ -4837,7 +4912,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
         }
         if let Some(close) = tell.filter(|_| !closing) {
             closing = true;
-            told_closed = true;
+            told = Some(close.0.reason.clone());
             if let Some(tx) = close_tx.take() {
                 let _ = tx.send(close);
             }
@@ -4991,6 +5066,28 @@ pub(crate) fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
 
 /// Handle authentication message (JWT token auth)
 async fn handle_auth(client_id: u64, data: &[u8], state: &Arc<ServerState>) -> Option<CloseFrame<'static>> {
+    // A connection signs in once. Its session came from that first AUTH: the
+    // workspace and role, the connection counted against the workspace (and
+    // released once, when it closes), the document it joined and was let read.
+    // Another AUTH would replace some of that and not the rest, so it is
+    // refused and changes nothing; signing in again takes a new connection.
+    if is_authenticated(client_id, state).await {
+        log::warn!("Client {} sent AUTH after signing in; refused", client_id);
+        send_auth_response(
+            client_id,
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(ERR_ALREADY_AUTHENTICATED),
+            state,
+        )
+        .await;
+        return None;
+    }
+
     let token: String = match decode_payload(data) {
         Ok(t) => t,
         Err(e) => {
@@ -8632,6 +8729,137 @@ mod tests {
         let eff = state2.resolve_limits(ClaimLimits::default());
         assert_eq!(eff.quota_bytes, None);
         assert_eq!(eff.editor_limit, None);
+    }
+
+    /// A running relay for the fell-behind tests (shared tenancy, a test OIDC
+    /// issuer): the server, its state once started, the issuer, and the WS URL.
+    async fn relay_for_fell_behind_tests() -> (
+        WebSocketServer,
+        Arc<ServerState>,
+        crate::test_support::OidcTestIssuer,
+        String,
+        tempfile::TempDir,
+    ) {
+        let issuer = crate::test_support::OidcTestIssuer::new().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let server = WebSocketServer::new();
+        server.set_app_data_dir(tmp.path().to_path_buf()).await;
+        server.set_auth(issuer.auth_state()).await;
+        server
+            .set_tenancy(TenancyConfig {
+                mode: TenancyMode::Shared,
+                workspace_id: None,
+                ..TenancyConfig::default()
+            })
+            .await;
+        let bound = server.start(0).await.expect("start");
+        let state = server.state.read().await.clone().expect("running");
+        let url = format!("{bound}/ws?protocolVersion={PROTOCOL_VERSION}");
+        (server, state, issuer, url, tmp)
+    }
+
+    type TestSocket =
+        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+    async fn sign_in(ws: &mut TestSocket, token: &str) {
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+        ws.send(WsMessage::Binary(encode_message(MESSAGE_AUTH, &token.to_string()).unwrap()))
+            .await
+            .unwrap();
+        loop {
+            if let WsMessage::Binary(d) = ws.next().await.expect("stream").expect("frame") {
+                if d.first() == Some(&MESSAGE_AUTH_RESPONSE) {
+                    let answer: serde_json::Value = serde_json::from_slice(&d[1..]).unwrap();
+                    assert_eq!(answer["success"], serde_json::json!(true), "sign-in: {answer}");
+                    return;
+                }
+            }
+        }
+    }
+
+    /// More messages than the shared stream holds, all for another workspace,
+    /// sent without yielding: on this single-threaded runtime no connection's
+    /// forwarder runs in between, so every connection falls behind. None of
+    /// them is a recipient, yet each reads the one stream.
+    fn flood_another_workspace(state: &ServerState) {
+        let busy = WorkspaceId::from_configured("ws-busy").unwrap();
+        for _ in 0..BROADCAST_CAPACITY + 50 {
+            let _ = state.broadcast_tx.send(BroadcastMessage {
+                target: BroadcastTarget::Workspace(busy.clone()),
+                exclude_client: None,
+                data: vec![MESSAGE_AWARENESS, 0],
+            });
+        }
+    }
+
+    /// A message for every signed-in connection of `ws`.
+    fn send_to_workspace(state: &ServerState, ws: &str, data: Vec<u8>) {
+        let _ = state.broadcast_tx.send(BroadcastMessage {
+            target: BroadcastTarget::Workspace(WorkspaceId::from_configured(ws).unwrap()),
+            exclude_client: None,
+            data,
+        });
+    }
+
+    /// What reaches `ws` first within five seconds: a binary frame, or the
+    /// close code it was sent.
+    async fn first_frame_or_close(ws: &mut TestSocket) -> Result<Vec<u8>, Option<u16>> {
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                match ws.next().await {
+                    Some(Ok(WsMessage::Binary(data))) => return Ok(data),
+                    Some(Ok(WsMessage::Close(frame))) => return Err(frame.map(|f| u16::from(f.code))),
+                    Some(Ok(_)) => continue,
+                    _ => return Err(None),
+                }
+            }
+        })
+        .await
+        .expect("nothing reached the connection within 5 s")
+    }
+
+    /// A signed-in connection whose share of the broadcast stream falls behind
+    /// has missed messages it can't get back: peer updates, presence, document
+    /// events. It must not stay open and silent: it is closed with 1013 (try
+    /// again later), so the client reconnects, and the reconnect's sync
+    /// exchange carries what it missed. Counted, for `/metrics`.
+    #[tokio::test]
+    async fn a_connection_that_falls_behind_is_closed_so_it_reconnects() {
+        let (_server, state, issuer, url, _tmp) = relay_for_fell_behind_tests().await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.expect("connect");
+        sign_in(&mut ws, &issuer.mint("u1", "ws-quiet", WorkspaceRole::Member)).await;
+
+        flood_another_workspace(&state);
+        send_to_workspace(&state, "ws-quiet", vec![MESSAGE_DOC_EVENT, b'{', b'}']);
+
+        assert_eq!(
+            first_frame_or_close(&mut ws).await,
+            Err(Some(CLOSE_FELL_BEHIND)),
+            "a connection that fell behind must be told to try again later"
+        );
+        assert_eq!(CLOSE_FELL_BEHIND, 1013);
+        assert_eq!(state.fell_behind_closes.load(Ordering::Relaxed), 1, "counted");
+    }
+
+    /// A connection that falls behind before it signs in has missed nothing
+    /// meant for it, so it carries on: once signed in, what is sent to it
+    /// arrives. Closing it would only add churn while a busy pod takes
+    /// reconnecting clients back.
+    #[tokio::test]
+    async fn a_connection_that_falls_behind_before_signing_in_carries_on() {
+        let (_server, state, issuer, url, _tmp) = relay_for_fell_behind_tests().await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.expect("connect");
+
+        flood_another_workspace(&state);
+        // Its forwarder meets the gap now, before the sign-in below.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        sign_in(&mut ws, &issuer.mint("u1", "ws-quiet", WorkspaceRole::Member)).await;
+        let probe = vec![MESSAGE_DOC_EVENT, b'{', b'}'];
+        send_to_workspace(&state, "ws-quiet", probe.clone());
+
+        assert_eq!(first_frame_or_close(&mut ws).await, Ok(probe), "it must carry on");
+        assert_eq!(state.fell_behind_closes.load(Ordering::Relaxed), 0);
     }
 
 }
