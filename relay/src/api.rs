@@ -1129,6 +1129,12 @@ async fn blob_upload_url_handler(
     // JP-474: normalize before signing — this value becomes the R2 object's
     // stored content-type, and the bytes never pass back through the relay.
     let mime = normalize_stored_mime(req.mime_type.as_deref().unwrap_or(""));
+    // Nothing is written to storage before the closed workspaces there are
+    // read (see `server::closure`): not by the relay, and not by a client
+    // through an upload URL it hands out.
+    if !state.doc_store().closures().writable(&ws) {
+        return unavailable(WorkspaceUnavailable::Unreadable);
+    }
     let mint = s3.presign_put(&ws, &hash, &mime);
     let headers_obj: serde_json::Map<String, Value> = mint
         .headers

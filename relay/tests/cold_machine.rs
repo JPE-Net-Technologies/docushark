@@ -359,26 +359,6 @@ impl Relay {
         (self.base, self.server) = boot_with(self.dir.path(), &self.issuer, &self.endpoint, Some(close_wait)).await;
     }
 
-    /// Wait until the relay has read which workspaces are closed, as it does
-    /// as soon as storage can be listed: until then, nothing is open.
-    async fn closures_read(&self) {
-        for _ in 0..400 {
-            if self.as_owner(Method::GET, "/api/docs", None).await.0 != StatusCode::SERVICE_UNAVAILABLE {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        panic!("the relay never read the closed workspaces");
-    }
-
-    /// Storage back for as long as the relay takes to read which workspaces
-    /// are closed, then down again.
-    async fn storage_back_for_a_moment(&self) {
-        self.fake.down.store(false, Ordering::SeqCst);
-        self.closures_read().await;
-        self.fake.down.store(true, Ordering::SeqCst);
-    }
-
     /// Where the relay keeps one of the workspace's files on its volume.
     fn on_volume(&self, name: &str) -> std::path::PathBuf {
         self.dir.path().join(format!("relay_documents/workspaces/{WS}/{name}"))
@@ -1119,11 +1099,8 @@ async fn a_delete_waits_to_know_whether_there_is_a_public_copy() {
     assert_eq!(relay.as_owner(Method::DELETE, "/api/docs/plan", None).await.0, StatusCode::OK);
 }
 
-/// The machine a workspace is on doesn't notice storage being down: its
-/// documents open and save, and new ones can be made. A restart is different:
-/// the machine reads which workspaces are closed first (see closing, below),
-/// so nothing is open until storage can be listed, and from then on it
-/// carries on as before.
+/// The machine a workspace is on doesn't notice storage being down, also after
+/// a restart: its documents open and save, and new ones can be made.
 #[tokio::test]
 async fn a_machine_with_the_workspace_carries_on_while_storage_is_down() {
     let mut relay = Relay::running().await;
@@ -1132,9 +1109,6 @@ async fn a_machine_with_the_workspace_carries_on_while_storage_is_down() {
         if restarted {
             relay.server.stop().await.expect("stop");
             (relay.base, relay.server) = boot(relay.dir.path(), &relay.issuer, &relay.endpoint).await;
-            let waiting = relay.as_owner(Method::GET, "/api/docs/plan", None).await.0;
-            assert_eq!(waiting, StatusCode::SERVICE_UNAVAILABLE, "open before the closed workspaces are read");
-            relay.storage_back_for_a_moment().await;
         }
         let listed = relay.listed().await;
         assert!(DOCS.iter().all(|id| listed.contains(&id.to_string())), "restarted {restarted}: {listed:?}");
@@ -1164,7 +1138,6 @@ async fn a_machine_with_an_empty_workspace_carries_on_too() {
     assert!(relay.listed().await.is_empty(), "a new workspace");
     relay.fake.down.store(true, Ordering::SeqCst);
     relay.restart().await;
-    relay.storage_back_for_a_moment().await;
     assert!(relay.listed().await.is_empty());
     assert_eq!(relay.as_owner(Method::PUT, "/api/docs/first", Some(body("first", "new"))).await.0, StatusCode::OK);
 
@@ -1176,13 +1149,10 @@ async fn a_machine_with_an_empty_workspace_carries_on_too() {
         assert_eq!(relay.as_owner(Method::DELETE, &format!("/api/docs/{id}"), None).await.0, StatusCode::OK);
     }
     relay.restart().await;
-    relay.storage_back_for_a_moment().await;
     assert!(relay.listed().await.is_empty(), "with storage down");
     relay.restart().await;
     relay.fake.down.store(false, Ordering::SeqCst);
-    relay.closures_read().await;
     assert_eq!(relay.as_owner(Method::GET, "/api/docs/plan", None).await.0, StatusCode::GONE, "still deleted");
-    assert!(relay.listed().await.is_empty(), "not replaced by the older list in storage");
 }
 
 // ─────────────────────────── closing a workspace ────────────────────────────
@@ -1714,16 +1684,15 @@ async fn a_workspace_never_seen_is_closed_for_good() {
     assert!(objects.keys().all(|key| !key.contains(&format!("/{NEVER}/"))), "nothing of it stored");
 }
 
-/// Until a machine has read which workspaces are closed, none is open: while
-/// storage can't be listed at its start, every workspace is refused as while
-/// storage is down, and nothing is restored, served or uploaded. Once it can be
-/// listed, a closure holds, and a tab let in meanwhile is told and let go. A
-/// record that makes no sense closes its workspace all the same in storage;
-/// on the volume, where it's the only word, it leaves the workspace unknown.
-/// Closing again repairs either.
+/// A closure that can't be read isn't taken for an open workspace. A machine
+/// without the workspace restores nothing of it while the closed workspaces in
+/// storage can't be listed, answering as while storage is down, and refuses it
+/// once they can be. A record that makes no sense closes its workspace all the
+/// same in storage; on the volume, where it's the only word, it leaves the
+/// workspace unknown. Closing again repairs either.
 #[tokio::test]
 async fn a_closure_that_cannot_be_read_is_not_an_open_workspace() {
-    // Storage that can't be listed when a machine starts.
+    // Storage that can't be listed when a machine without the workspace starts.
     let mut relay = Relay::running().await;
     assert_eq!(relay.close().await.0, StatusCode::OK);
     relay.fake.unlistable.store(true, Ordering::SeqCst);
@@ -1731,17 +1700,12 @@ async fn a_closure_that_cannot_be_read_is_not_an_open_workspace() {
     assert_eq!(relay.as_owner(Method::GET, "/api/docs", None).await.0, StatusCode::SERVICE_UNAVAILABLE);
     let reply = relay.tool_in(WS, "docushark_list_documents", json!({})).await;
     assert!(reply.starts_with("ERR_STORAGE_UNAVAILABLE"), "{reply}");
-    // A tab may sign in meanwhile, as it may while storage is down, but it is
-    // let into nothing: its join is put off.
-    let (mut tab, answer) = relay.sign_in(WS).await;
-    assert_eq!(answer["success"], json!(true), "{answer}");
-    let refused = join(&mut tab, "plan").await.expect_err("not let in");
-    assert!(refused.contains("ERR_RATE_LIMIT"), "{refused}");
     assert!(!relay.on_volume("index.json").exists(), "nothing restored");
     relay.fake.unlistable.store(false, Ordering::SeqCst);
-    // Listed now: the tab is told the workspace is closed.
-    assert_eq!(closed_with(&mut tab).await, (CLOSED.0, CLOSED.1.to_string()));
-    assert!(refused_as_closed(&relay.as_owner(Method::GET, "/api/docs", None).await));
+    assert!(refused_as_closed(&relay.as_owner(Method::GET, "/api/docs", None).await), "once listed");
+    let (_, answer) = relay.sign_in(WS).await;
+    assert_eq!(answer["error"], json!("ERR_WORKSPACE_CLOSED"), "{answer}");
+    assert!(!relay.on_volume("index.json").exists(), "nothing restored");
 
     // In storage, making no sense, found when the workspace would be restored.
     let mut relay = Relay::running().await;
@@ -1839,8 +1803,8 @@ async fn a_write_outlasting_the_wait_has_the_close_tried_again() {
 
 /// A machine that holds the workspace reads the closures in storage when it
 /// starts: one whose record its volume lost (a crash before the record's
-/// rename reached the disk) still holds, and nothing of the workspace is
-/// served or uploaded.
+/// rename reached the disk) still holds, nothing of the workspace is served or
+/// uploaded, and the record is kept on the volume again.
 #[tokio::test]
 async fn a_closure_the_volume_lost_holds_on_the_machine_with_the_workspace() {
     let mut relay = Relay::running().await;
@@ -1850,6 +1814,7 @@ async fn a_closure_the_volume_lost_holds_on_the_machine_with_the_workspace() {
     std::fs::remove_file(relay.closure_on_volume(WS)).unwrap();
     let since = relay.fake.writes_so_far();
     (relay.base, relay.server) = boot(relay.dir.path(), &relay.issuer, &relay.endpoint).await;
+    assert!(relay.closure_on_volume(WS).exists(), "kept on the volume again");
     assert!(refused_as_closed(&relay.as_owner(Method::GET, "/api/docs", None).await));
     assert!(refused_as_closed(&relay.as_owner(Method::PUT, "/api/docs/plan", Some(body("plan", "reopened"))).await));
     let (mut tab, answer) = relay.sign_in(WS).await;
@@ -1945,4 +1910,94 @@ async fn two_closes_at_once_answer_the_same_time() {
     assert_eq!(first["closed_at"], second["closed_at"], "one time for both");
     let stored: Value = serde_json::from_slice(&relay.fake.closure(WS).expect("in storage")).unwrap();
     assert_eq!(stored["closedAt"], first["closed_at"], "the one stored");
+}
+
+/// A machine restarted while storage is down serves the workspace from its
+/// volume (DSK-314), and writes nothing of it to storage until it has read
+/// which workspaces are closed there: queued writes wait, also once storage is
+/// back, and a request's own write is answered as while storage is down. Once
+/// the closures are read, the held writes land.
+#[tokio::test]
+async fn a_restart_while_storage_is_down_holds_writes_until_the_closures_are_read() {
+    let mut relay = Relay::running().await;
+    tokio::time::sleep(Duration::from_millis(200)).await; // what was sent lands
+    relay.fake.down.store(true, Ordering::SeqCst);
+    relay.restart().await;
+    let (status, plan) = relay.as_owner(Method::GET, "/api/docs/plan", None).await;
+    assert_eq!(status, StatusCode::OK, "served from the volume");
+    assert_eq!(plan["name"], json!("original"));
+    let saved = relay.as_owner(Method::PUT, "/api/docs/plan", Some(body("plan", "edited while storage is down"))).await;
+    assert_eq!(saved.0, StatusCode::OK);
+    assert_eq!(relay.as_owner(Method::DELETE, "/api/docs/notes", None).await.0, StatusCode::OK);
+    // Storage back, but the closed workspaces there can't be listed yet.
+    relay.fake.unlistable.store(true, Ordering::SeqCst);
+    relay.fake.down.store(false, Ordering::SeqCst);
+    let since = relay.fake.writes_so_far();
+    assert_eq!(relay.send_file_in(WS, b"a file").await.0, StatusCode::BAD_GATEWAY, "a request's own write");
+    let upload_url = format!("/api/v1/blobs/{}/upload-url", BlobStore::compute_hash(b"a file"));
+    let asked = || relay.as_owner(Method::POST, &upload_url, Some(json!({ "size": 6, "mimeType": "image/png" })));
+    let minted = asked().await;
+    assert_eq!(minted.0, StatusCode::SERVICE_UNAVAILABLE, "nor through an upload URL: {minted:?}");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(relay.fake.writes_to(WS, since), Vec::<String>::new(), "written before the closures were read");
+    relay.fake.unlistable.store(false, Ordering::SeqCst);
+    let landed = |fake: &FakeS3| {
+        fake.json("docs/plan.json").is_some_and(|d| d["name"] == json!("edited while storage is down"))
+            && fake.json("docs/notes.json").is_none()
+    };
+    let mut waited = 0;
+    while !landed(&relay.fake) {
+        assert!(waited < 600, "the held writes never landed");
+        waited += 1;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let minted = asked().await;
+    assert_eq!(minted.0, StatusCode::OK, "upload URLs once the closures are read: {minted:?}");
+}
+
+/// A closure only storage has (the volume's record lost), of a workspace a
+/// machine serves from its volume while the closed workspaces can't be listed,
+/// is applied once they can be, as a close is: its connections are told and
+/// let go, REST answers 410, its record is kept on the volume again, and what
+/// was written to the volume meanwhile never reaches storage.
+#[tokio::test]
+async fn a_closure_listed_late_is_applied_as_a_close_is() {
+    let mut relay = Relay::running().await;
+    tokio::time::sleep(Duration::from_millis(200)).await; // what was sent lands
+    assert_eq!(relay.close().await.0, StatusCode::OK);
+    relay.server.stop().await.expect("stop");
+    std::fs::remove_file(relay.closure_on_volume(WS)).unwrap();
+    relay.fake.unlistable.store(true, Ordering::SeqCst);
+    let since = relay.fake.writes_so_far();
+    (relay.base, relay.server) = boot(relay.dir.path(), &relay.issuer, &relay.endpoint).await;
+    let (mut tab, answer) = relay.sign_in(WS).await;
+    assert_eq!(answer["success"], json!(true), "served from the volume meanwhile: {answer}");
+    join(&mut tab, "plan").await.expect("let in");
+    let saved = relay.as_owner(Method::PUT, "/api/docs/plan", Some(body("plan", "edited after the closure"))).await;
+    assert_eq!(saved.0, StatusCode::OK);
+    relay.fake.unlistable.store(false, Ordering::SeqCst);
+    assert_eq!(closed_with(&mut tab).await, (CLOSED.0, CLOSED.1.to_string()));
+    assert!(refused_as_closed(&relay.as_owner(Method::GET, "/api/docs", None).await));
+    assert!(relay.closure_on_volume(WS).exists(), "kept on the volume again");
+    tokio::time::sleep(Duration::from_millis(500)).await; // anything held would land
+    assert_eq!(relay.fake.writes_to(WS, since), Vec::<String>::new(), "written to storage");
+    assert_eq!(relay.fake.json("docs/plan.json").map(|d| d["name"].clone()), Some(json!("original")));
+}
+
+/// A machine without a workspace restores it from storage only once it has
+/// read which workspaces are closed there: until then a restore answers "try
+/// again", having read nothing of the workspace, and it goes on as soon as
+/// they can be read.
+#[tokio::test]
+async fn a_cold_restore_waits_for_the_closures_to_be_read() {
+    let mut relay = Relay::running().await;
+    tokio::time::sleep(Duration::from_millis(200)).await; // what was sent lands
+    relay.fake.unlistable.store(true, Ordering::SeqCst);
+    relay.replace().await;
+    let reads = relay.fake.reads.lock().unwrap().len();
+    assert_eq!(relay.as_owner(Method::GET, "/api/docs", None).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(relay.fake.reads_of_workspace(WS, reads), Vec::<String>::new(), "read before the closures");
+    assert!(!relay.on_volume("index.json").exists(), "restored before the closures");
+    relay.fake.unlistable.store(false, Ordering::SeqCst);
+    assert_eq!(relay.listed().await, DOCS, "restored once they are read");
 }

@@ -790,6 +790,11 @@ impl DocumentStore {
         self.restored.read().map(|restored| restored.contains(ws)).unwrap_or(false)
     }
 
+    /// The workspaces that are all here; see [`Self::is_restored`].
+    pub fn restored_workspaces(&self) -> Vec<WorkspaceId> {
+        self.restored.read().map(|restored| restored.iter().cloned().collect()).unwrap_or_default()
+    }
+
     fn mark_restored(&self, ws: &WorkspaceId) {
         if let Ok(mut restored) = self.restored.write() {
             restored.insert(ws.clone());

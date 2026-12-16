@@ -23,15 +23,24 @@
 //! again", and nothing of it is written to storage. Closing the workspace again
 //! writes a good record.
 //!
-//! A relay with object storage lists the records there when it starts, before
-//! it serves, restores or uploads anything, so a closure the volume doesn't
-//! have (a record lost in a crash, or a volume older than the closure) still
-//! holds. Until that list has been read, every workspace not known to be
-//! closed is unknown. After it, the volume's record of a workspace is read the
-//! first time the workspace is asked about, and remembered. Storage is asked
-//! again only about a workspace this machine doesn't hold
-//! ([`super::cold_start`]), which also finds a closure made by another machine
-//! since this one started.
+//! A relay with object storage lists the records there when it starts, and
+//! until that list has been read it writes nothing of any workspace to storage
+//! and restores nothing from it: queued writes wait ([`Closures::until_listed`]),
+//! a write a request makes itself is refused as while storage is down, and a
+//! restore waits for the list ([`Closures::listing_read`]). A workspace the
+//! volume holds is served from it meanwhile (DSK-314), unless its record on the
+//! volume says it's closed. If the list can't be read at start-up, it's read
+//! again in the background, and at once when a restore asks. A closure the
+//! list finds is applied as a close is: its workspace's open documents are
+//! dropped unsaved, its connections are told, and, if the volume holds the
+//! workspace, its record is kept there. So a closure the volume doesn't have
+//! (a record lost in a crash, or a volume older than the closure) still holds,
+//! and nothing written to the volume meanwhile reaches storage.
+//!
+//! After the list, the volume's record of a workspace is read the first time
+//! the workspace is asked about, and remembered. Storage is asked again only
+//! about a workspace this machine doesn't hold ([`super::cold_start`]), which
+//! also finds a closure made by another machine since this one started.
 //!
 //! A write to a workspace's objects is counted while it's under way
 //! ([`Closures::begin_write`]). Closing waits for the writes already under way
@@ -48,6 +57,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGua
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use futures_util::future::BoxFuture;
 use tokio::sync::{watch, Notify, OwnedMutexGuard};
 
 use super::blob_backend::{S3Backend, WriteGate};
@@ -58,6 +68,10 @@ use super::protocol::WorkspaceId;
 /// storage for a closure record, in one attempt.
 const QUICK_READ: Duration = Duration::from_secs(2);
 
+/// The most one reading of the closed workspaces in storage may take, and so
+/// the most a restore waits for one.
+pub(super) const LIST_WAIT: Duration = Duration::from_secs(10);
+
 /// What the relay knows about whether a workspace is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Closure {
@@ -65,9 +79,8 @@ pub enum Closure {
     Open,
     /// Closed, for good.
     Closed,
-    /// A record is there but can't be read or parsed, or the closures in
-    /// object storage haven't been read yet: not open, and not known to be
-    /// closed either.
+    /// A record is there but can't be read or parsed: not open, and not known
+    /// to be closed either.
     Unknown,
 }
 
@@ -116,6 +129,12 @@ pub struct Closures {
     /// Moved on once a closure is recorded, so every connection rechecks its
     /// session.
     announced: watch::Sender<u64>,
+    /// Moved on after every reading of the closures in object storage, whether
+    /// it succeeded or not.
+    readings: watch::Sender<u64>,
+    /// Asks for a reading of the closures in object storage now, rather than
+    /// at the next retry.
+    read_now: Notify,
     /// One close of a workspace at a time, by its id in NFC.
     closing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// A test's chance to act between reading a volume record and noting what
@@ -136,7 +155,7 @@ struct State {
     /// that can't be read isn't remembered, so it is read again the next time.
     known: HashMap<String, bool>,
     /// Whether the closures in object storage have been read (or there are
-    /// none to read). Until then a workspace not known to be closed is unknown.
+    /// none to read). Until then nothing is written to storage.
     listed: bool,
     /// By NFC id: the writes to the workspace's objects under way.
     writing: HashMap<String, usize>,
@@ -152,13 +171,11 @@ impl Shared {
     }
 }
 
-impl State {
-    fn settle(&self, closed: bool) -> Closure {
-        match (closed, self.listed) {
-            (true, _) => Closure::Closed,
-            (false, true) => Closure::Open,
-            (false, false) => Closure::Unknown,
-        }
+fn settle(closed: bool) -> Closure {
+    if closed {
+        Closure::Closed
+    } else {
+        Closure::Open
     }
 }
 
@@ -195,6 +212,11 @@ fn nfc(id: &str) -> Cow<'_, str> {
     icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(id)
 }
 
+/// What names `ws`'s closure, whichever form its id is given in.
+pub(super) fn key(ws: &WorkspaceId) -> String {
+    nfc(ws.as_str()).into_owned()
+}
+
 impl Closures {
     /// The closures kept under `documents_dir`.
     pub fn new(documents_dir: &Path) -> Self {
@@ -205,40 +227,84 @@ impl Closures {
             dir,
             shared: Arc::new(Shared { state: RwLock::new(state), writes_ended: Notify::new() }),
             announced: watch::channel(0).0,
+            readings: watch::channel(0).0,
+            read_now: Notify::new(),
             closing: Mutex::new(HashMap::new()),
             #[cfg(test)]
             between_read_and_note: Mutex::new(None),
         }
     }
 
-    /// Until [`Self::listed`], a workspace not known to be closed is unknown:
-    /// for a relay whose object storage holds closures to read first.
+    /// Until [`Self::listed`], nothing is written to storage and nothing is
+    /// restored from it: for a relay whose object storage holds closures to
+    /// read first.
     pub fn await_listing(&self) {
         self.shared.write().listed = false;
     }
 
     /// The closures read from object storage, by workspace id in any form:
-    /// each is closed here from now on, and every other workspace is what its
-    /// volume record says. Connections recheck their sessions.
-    pub fn listed(&self, closed: impl IntoIterator<Item = String>) {
-        {
-            let mut state = self.shared.write();
-            for id in closed {
-                state.known.insert(nfc(&id).into_owned(), true);
+    /// each is closed here from now on, and writes to storage may begin.
+    /// Returns those that weren't known here to be closed, by their NFC id.
+    /// Their connections are the caller's to tell ([`Self::announce`]).
+    pub fn listed(&self, closed: impl IntoIterator<Item = String>) -> Vec<String> {
+        let mut state = self.shared.write();
+        let mut newly = Vec::new();
+        for id in closed {
+            let key = nfc(&id).into_owned();
+            if state.known.insert(key.clone(), true) != Some(true) {
+                newly.push(key);
             }
-            state.listed = true;
         }
-        self.announce();
+        state.listed = true;
+        newly
+    }
+
+    /// Whether the closures in object storage have been read.
+    pub fn is_listed(&self) -> bool {
+        self.shared.read().listed
+    }
+
+    /// A reading of the closures in object storage has ended, whether it
+    /// succeeded ([`Self::listed`] first) or not.
+    pub fn reading_ended(&self) {
+        self.readings.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Resolves when a reading is asked for ([`Self::listing_read`]).
+    pub async fn read_requested(&self) {
+        self.read_now.notified().await
+    }
+
+    /// Whether the closures in object storage have been read, asking for a
+    /// reading now if they haven't and waiting at most `within` for it: for a
+    /// restore, which mustn't begin before.
+    pub async fn listing_read(&self, within: Duration) -> bool {
+        let mut readings = self.readings.subscribe();
+        readings.borrow_and_update();
+        if self.is_listed() {
+            return true;
+        }
+        self.read_now.notify_one();
+        let _ = tokio::time::timeout(within, readings.changed()).await;
+        self.is_listed()
+    }
+
+    /// Resolves once the closures in object storage have been read: what
+    /// queued writes to storage wait for.
+    pub async fn until_listed(&self) {
+        let mut readings = self.readings.subscribe();
+        while !self.is_listed() {
+            if readings.changed().await.is_err() {
+                return;
+            }
+        }
     }
 
     /// Whether `ws` is closed, as far as this machine knows.
     pub fn status(&self, ws: &WorkspaceId) -> Closure {
         let key = nfc(ws.as_str());
-        {
-            let state = self.shared.read();
-            if let Some(&closed) = state.known.get(key.as_ref()) {
-                return state.settle(closed);
-            }
+        if let Some(&closed) = self.shared.read().known.get(key.as_ref()) {
+            return settle(closed);
         }
         let read = match self.on_volume(ws) {
             Ok(record) => record.is_some(),
@@ -248,13 +314,13 @@ impl Closures {
         let mut state = self.shared.write();
         // A closure noted since the read above stands.
         let closed = *state.known.entry(key.into_owned()).or_insert(read);
-        state.settle(closed)
+        settle(closed)
     }
 
-    /// Whether anything of `ws` may be written to storage: only while it is
-    /// known to be open.
+    /// Whether anything of `ws` may be written to storage: only once the
+    /// closures in storage have been read, and while it is known to be open.
     pub fn writable(&self, ws: &WorkspaceId) -> bool {
-        self.status(ws) == Closure::Open
+        self.status(ws) == Closure::Open && self.is_listed()
     }
 
     /// [`Self::status`] as a gate: `Ok` only while `ws` is open.
@@ -275,8 +341,9 @@ impl Closures {
         self.shared.write().known.insert(nfc(ws.as_str()).into_owned(), true);
     }
 
-    /// Begin a write to `ws`'s objects: `None`, refused, unless the workspace
-    /// is open. The write is under way until the returned value is dropped.
+    /// Begin a write to `ws`'s objects: `None`, refused, unless the closures in
+    /// storage have been read and the workspace is open. The write is under
+    /// way until the returned value is dropped.
     pub fn begin_write(&self, ws: &WorkspaceId) -> Option<WriteUnderWay> {
         // Reads the volume's record first if it hasn't been read yet.
         if self.status(ws) != Closure::Open {
@@ -287,7 +354,7 @@ impl Closures {
         // Closed since the line above: a closure is noted under this lock, so
         // a write is either counted before it, and waited for, or refused.
         let closed = state.known.get(&key).copied().unwrap_or(true);
-        if state.settle(closed) != Closure::Open {
+        if closed || !state.listed {
             return None;
         }
         *state.writing.entry(key.clone()).or_insert(0) += 1;
@@ -402,11 +469,16 @@ impl Closures {
     fn between_read_and_note(&self) {}
 }
 
-/// Storage takes writes for a workspace only while it is open, and counts
-/// them while they're under way.
+/// Storage takes writes for a workspace only once the closures in storage
+/// have been read and while it is open, and counts them while they're under
+/// way. Queued writes wait for the closures to be read.
 impl WriteGate for Closures {
     fn begin(&self, ws: &WorkspaceId) -> Option<Box<dyn Send>> {
         self.begin_write(ws).map(|under_way| Box::new(under_way) as Box<dyn Send>)
+    }
+
+    fn opened(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.until_listed())
     }
 
     fn writable(&self, ws: &WorkspaceId) -> bool {
@@ -543,25 +615,63 @@ mod tests {
         assert_eq!(closures.on_volume(&ws("w2")), Ok(None), "nothing to keep");
     }
 
-    /// Until the closures in storage are read, no workspace is open, and none
-    /// is written: one closed there may have lost its record here.
+    /// Until the closures in storage are read, a workspace is served as its
+    /// volume record says, and nothing of any workspace is written. The list
+    /// then closes those it names, and says which weren't known to be closed.
     #[test]
-    fn until_the_closures_in_storage_are_read_no_workspace_is_open() {
+    fn until_the_closures_in_storage_are_read_nothing_is_written() {
         let dir = tempfile::tempdir().unwrap();
         let closures = Closures::new(dir.path());
         closures.keep_on_volume(&ws("here"), &ClosureRecord::now(&ws("here"))).unwrap();
         closures.await_listing();
-        assert_eq!(closures.status(&ws("w1")), Closure::Unknown);
-        assert_eq!(closures.check(&ws("w1")), Err(WorkspaceUnavailable::Unreadable));
-        assert!(closures.begin_write(&ws("w1")).is_none());
-        assert_eq!(closures.status(&ws("here")), Closure::Closed, "a closure on the volume holds meanwhile");
+        assert!(!closures.is_listed());
+        assert_eq!(closures.status(&ws("w1")), Closure::Open, "served from the volume meanwhile");
+        assert_eq!(closures.check(&ws("w1")), Ok(()));
+        assert!(closures.begin_write(&ws("w1")).is_none(), "but nothing is written");
+        assert!(!closures.writable(&ws("w1")));
+        assert_eq!(closures.status(&ws("here")), Closure::Closed, "a closure on the volume holds");
 
-        let announced = closures.subscribe();
-        closures.listed(["w2".to_string()]);
-        assert!(announced.has_changed().unwrap(), "connections recheck");
-        assert_eq!(closures.status(&ws("w1")), Closure::Open);
-        assert_eq!(closures.status(&ws("w2")), Closure::Closed, "closed in storage, not on this volume");
-        assert_eq!(closures.status(&ws("here")), Closure::Closed);
+        let mut newly = closures.listed(["w1".to_string(), "w2".to_string(), "here".to_string()]);
+        newly.sort();
+        assert_eq!(newly, ["w1", "w2"], "the ones not known to be closed");
+        assert!(closures.is_listed());
+        assert_eq!(closures.status(&ws("w1")), Closure::Closed, "closed in storage, open on this volume");
+        assert_eq!(closures.status(&ws("w2")), Closure::Closed);
+        assert_eq!(closures.status(&ws("w3")), Closure::Open);
+        assert!(closures.begin_write(&ws("w3")).is_some(), "writes begin");
+        assert!(closures.begin_write(&ws("w1")).is_none());
+    }
+
+    /// A restore asks for a reading of the closures in storage, and waits for
+    /// it: one that fails ends the wait unread, one that succeeds lets the
+    /// restore go on, and so does every wait after it. Queued writes wait
+    /// until then.
+    #[tokio::test]
+    async fn a_restore_asks_for_a_reading_and_waits_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let closures = Arc::new(Closures::new(dir.path()));
+        closures.await_listing();
+        assert!(!closures.listing_read(Duration::from_millis(20)).await, "nobody reads");
+
+        let dir = tempfile::tempdir().unwrap();
+        let closures = Arc::new(Closures::new(dir.path()));
+        closures.await_listing();
+        let reader = Arc::clone(&closures);
+        let reader = tokio::spawn(async move {
+            reader.read_requested().await;
+            reader.reading_ended(); // a reading that failed
+            reader.read_requested().await;
+            reader.listed(Vec::new());
+            reader.reading_ended();
+        });
+        let writer = Arc::clone(&closures);
+        let writer = tokio::spawn(async move { writer.until_listed().await });
+        assert!(!closures.listing_read(Duration::from_secs(5)).await, "a failed reading ends the wait");
+        assert!(!writer.is_finished(), "queued writes still wait");
+        assert!(closures.listing_read(Duration::from_secs(5)).await, "a reading that succeeds");
+        reader.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), writer).await.expect("queued writes go on").unwrap();
+        assert!(closures.listing_read(Duration::ZERO).await, "and from then on at once");
     }
 
     /// A write that began before the closure is waited for; none begins

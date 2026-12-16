@@ -132,11 +132,14 @@ pub trait WriteGate: Send + Sync {
     fn begin(&self, ws: &WorkspaceId) -> Option<Box<dyn Send>>;
     /// Whether a write under way may send another attempt.
     fn writable(&self, ws: &WorkspaceId) -> bool;
+    /// Resolves once writes may begin at all: what queued writes wait for
+    /// ([`S3Backend::writes_may_begin`]).
+    fn opened(&self) -> futures_util::future::BoxFuture<'_, ()>;
 }
 
 /// Why a write to `key`, an object of `ws`, isn't sent.
 fn refused(key: &str, ws: &WorkspaceId) -> String {
-    format!("R2 write to {key} refused: workspace {} isn't open", ws.as_str())
+    format!("R2 write to {key} refused: workspace {} isn't open to writes", ws.as_str())
 }
 
 /// S3/R2-backed blob bytes. Holds the credentials + a `reqwest` client and
@@ -195,6 +198,14 @@ impl S3Backend {
         let rest = key.strip_prefix(self.config.key_prefix.as_str())?;
         let rest = rest.strip_prefix("docs/").or_else(|| rest.strip_prefix("ws/"))?;
         rest.split_once('/').map(|(ws, _)| ws)
+    }
+
+    /// Resolves once writes may begin at all, as the gate says: for a queue
+    /// of writes to wait on, where a request's own write is refused instead.
+    pub async fn writes_may_begin(&self) {
+        if let Some(gate) = self.gate.get() {
+            gate.opened().await;
+        }
     }
 
     /// Begin a write to `key`: refused (`Err`) when it's an object of a
@@ -1774,6 +1785,10 @@ mod tests {
         fn writable(&self, ws: &WorkspaceId) -> bool {
             ws.as_str() != self.0
         }
+
+        fn opened(&self) -> futures_util::future::BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
     }
 
     /// Lets a write begin, and its first attempt be sent, then calls every
@@ -1787,6 +1802,10 @@ mod tests {
 
         fn writable(&self, _: &WorkspaceId) -> bool {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+        }
+
+        fn opened(&self) -> futures_util::future::BoxFuture<'_, ()> {
+            Box::pin(async {})
         }
     }
 
@@ -1834,6 +1853,10 @@ mod tests {
         fn writable(&self, _: &WorkspaceId) -> bool {
             self.at_attempts.lock().unwrap().push(self.under_way.load(std::sync::atomic::Ordering::SeqCst));
             true
+        }
+
+        fn opened(&self) -> futures_util::future::BoxFuture<'_, ()> {
+            Box::pin(async {})
         }
     }
 

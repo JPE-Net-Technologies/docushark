@@ -23,8 +23,10 @@ info:
     `errorCode: WORKSPACE_CLOSED` (the `410` for a deleted document carries no
     `errorCode`), MCP tool calls fail with `ERR_WORKSPACE_CLOSED`, and
     WebSocket connections are refused as `/ws` describes. A relay with object
-    storage reads which workspaces are closed when it starts; until it has, it
-    answers about every workspace as while storage can't be read.
+    storage reads which workspaces are closed when it starts. Until it has, it
+    writes nothing to object storage, and a workspace it would bring back from
+    storage is answered as while storage can't be read; a workspace on its
+    volume is served from there.
 
 servers:
   - url: http://localhost:9876
@@ -1051,9 +1053,15 @@ paths:
         workspace to storage. An upload URL handed out before the close
         (`POST /api/v1/blobs/{hash}/upload-url`) stays usable until it
         expires; a file uploaded through it can't be finalized, so no document
-        refers to it. What is stored stays as it is. A relay with object storage lists the
-        closure records there when it starts, before it serves anything, so a
-        relay starting later over the same storage refuses the workspace too.
+        refers to it. What is stored stays as it is.
+
+        A relay with object storage lists the closure records there when it
+        starts, so a relay starting later over the same storage refuses the
+        workspace too. Until the list has been read, it writes nothing to
+        object storage and restores no workspace from it, while a workspace
+        on its volume is served from there. A closure the list then finds is
+        applied as a close is: open connections are closed with code `4410`,
+        and nothing written to the volume meanwhile reaches storage.
 
         Idempotent: closing a closed workspace succeeds again and keeps the
         first closure's time. A workspace this relay has never seen is closed

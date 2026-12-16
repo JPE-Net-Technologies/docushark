@@ -161,6 +161,9 @@ async fn run_blob_delete_worker(
     s3: Arc<S3Backend>,
 ) {
     while let Some((ws, hash)) = rx.recv().await {
+        // Nothing is written to storage before the closed workspaces there are
+        // read (see `closure`): queued work waits for that.
+        s3.writes_may_begin().await;
         if let Err(e) = s3.delete_object(&ws, &hash).await {
             log::warn!("R2 blob delete failed for {}/{}: {}", ws.as_str(), hash, e);
         }
@@ -181,6 +184,9 @@ async fn run_blob_ledger_worker(
     s3: Arc<S3Backend>,
 ) {
     while let Some(ws) = rx.recv().await {
+        // Nothing is written to storage before the closed workspaces there are
+        // read (see `closure`): queued work waits for that.
+        s3.writes_may_begin().await;
         let mut dirty: HashSet<WorkspaceId> = HashSet::new();
         dirty.insert(ws);
         while let Ok(more) = rx.try_recv() {
@@ -218,6 +224,12 @@ async fn run_doc_mirror_worker(
     s3: Arc<S3Backend>,
 ) {
     while let Some(op) = rx.recv().await {
+        // Nothing is written to storage before the closed workspaces there are
+        // read (see `closure`): queued work waits for that. A flush isn't
+        // held itself.
+        if !matches!(op, MirrorOp::Flush(_)) {
+            s3.writes_may_begin().await;
+        }
         if let Some(ws) = op.workspace().filter(|ws| !doc_store.closures().writable(ws)) {
             log::debug!("mirror op dropped: workspace {} isn't open", ws.as_str());
             continue;
@@ -1069,12 +1081,15 @@ impl ServerState {
 
     /// Read which workspaces are closed from object storage, then push the
     /// volume's documents to storage (the JP-200 start-up backfill). Until the
-    /// closures are read no workspace is open (see `closure`): on a relay whose
-    /// storage can't be listed now, they're read in the background, trying
-    /// again until they can be.
+    /// closures are read, nothing is written to storage and nothing is
+    /// restored from it, while a workspace the volume holds is served from it
+    /// (see `closure`). On a relay whose storage can't be listed now, they're
+    /// read in the background, trying again until they can be, and at once
+    /// when a restore asks.
     async fn read_closures(self: &Arc<Self>) {
         let Some(s3) = self.s3.clone() else { return };
-        self.doc_store.closures().await_listing();
+        let closures = self.doc_store.closures().clone();
+        closures.await_listing();
         if self.list_closures(&s3).await {
             return;
         }
@@ -1082,7 +1097,10 @@ impl ServerState {
         tokio::spawn(async move {
             let mut wait = CLOSURES_RETRY_FIRST;
             loop {
-                tokio::time::sleep(wait).await;
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    () = closures.read_requested() => {}
+                }
                 let Some(state) = state.upgrade() else { return };
                 if *state.draining.borrow() || state.list_closures(&s3).await {
                     return;
@@ -1092,27 +1110,67 @@ impl ServerState {
         });
     }
 
-    /// One reading of the closed workspaces in object storage, and the
-    /// start-up backfill after it. Whether they could be read.
+    /// One reading of the closed workspaces in object storage. Whether they
+    /// could be read: if so, they're applied ([`Self::apply_listed`]), and the
+    /// start-up backfill follows.
     async fn list_closures(&self, s3: &S3Backend) -> bool {
-        match tokio::time::timeout(CLOSURES_LIST_WAIT, closure::listed_in_storage(s3)).await {
+        let read = match tokio::time::timeout(closure::LIST_WAIT, closure::listed_in_storage(s3)).await {
             Ok(Ok(closed)) => {
                 log::info!("{} closed workspace(s) recorded in storage", closed.len());
-                self.doc_store.closures().listed(closed);
+                self.apply_listed(s3, closed).await;
                 // Now that a closed workspace can be told apart, the volume's
                 // documents go to storage; a closed workspace's don't.
                 self.doc_store.backfill_mirror();
                 true
             }
             Ok(Err(e)) => {
-                log::warn!("the closed workspaces in storage can't be listed ({e}); no workspace is open until they are");
+                log::warn!("the closed workspaces in storage can't be listed ({e}); nothing is written to storage until they are");
                 false
             }
             Err(_) => {
-                log::warn!("listing the closed workspaces in storage took over {CLOSURES_LIST_WAIT:?}; no workspace is open until they are listed");
+                log::warn!(
+                    "listing the closed workspaces in storage took over {:?}; nothing is written to storage until they are listed",
+                    closure::LIST_WAIT
+                );
                 false
             }
+        };
+        self.doc_store.closures().reading_ended();
+        read
+    }
+
+    /// Apply the closures listed in object storage as a close does. Each is
+    /// closed here from now on. One the volume holds without its record has
+    /// the record kept there again, so it stays closed after a restart while
+    /// storage is down. The open documents of each are dropped unsaved, and
+    /// their connections are told. What was written of them to the volume
+    /// meanwhile never reaches storage: storage writes haven't begun.
+    async fn apply_listed(&self, s3: &S3Backend, listed: Vec<String>) {
+        let closures = self.doc_store.closures();
+        let newly: HashSet<String> = closures.listed(listed).into_iter().collect();
+        if newly.is_empty() {
+            return;
         }
+        for ws in self.doc_store.restored_workspaces() {
+            if !newly.contains(&closure::key(&ws)) || !matches!(closures.on_volume(&ws), Ok(None)) {
+                continue;
+            }
+            log::info!("workspace {} was closed: its record is in storage, and kept on the volume again", ws.as_str());
+            match closure::in_storage(s3, &ws).await {
+                Ok(closure::InStorage::Record(record)) => {
+                    if let Err(e) = closures.keep_on_volume(&ws, &record) {
+                        log::warn!("keeping the closure of {} on the volume failed: {}", ws.as_str(), e);
+                    }
+                }
+                _ => log::warn!("the closure record of {} can't be read, so it isn't kept on the volume", ws.as_str()),
+            }
+        }
+        for ((open_ws, doc_id), _) in self.sync_registry.entries() {
+            if closures.status(&open_ws) == closure::Closure::Closed {
+                self.sync_registry.evict(&open_ws, &doc_id);
+            }
+        }
+        closures.announce();
     }
 
     /// Close `ws`, for good (see [`closure`]); returns when it was first
@@ -4291,9 +4349,6 @@ async fn ws_handler(
 /// How long closing a workspace waits for the writes to its objects already
 /// under way before it answers "try again" (see `closure`).
 const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// The most one reading of the closed workspaces in storage may take.
-const CLOSURES_LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// While storage can't be listed at start-up, the first wait before reading
 /// the closed workspaces again, doubled each time up to the second.
@@ -7718,6 +7773,34 @@ mod tests {
         state.snapshot_doc(&ws, &doc_id, &handle);
         assert_eq!(state.doc_store().get_document(&ws, &doc_id).unwrap(), saved, "the body as it was");
         assert!(state.doc_store().load_ydoc_binary(&ws, &doc_id).is_none(), "no sidecar written");
+    }
+
+    /// A closure the list of closed workspaces finds, of a workspace with a
+    /// resident document, is applied as a close is: the document is dropped
+    /// unsaved, and connections are told.
+    #[tokio::test]
+    async fn a_closure_listed_late_drops_resident_documents_unsaved() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "listed-doc", &["s1"]).await;
+        let saved = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+        handle.mark_dirty();
+        let announced = state.doc_store().closures().subscribe();
+        let s3 = S3Backend::new(crate::server::blob_backend::S3Config {
+            endpoint: "http://127.0.0.1:9".to_string(),
+            bucket: "b".to_string(),
+            region: "auto".to_string(),
+            access_key_id: "k".to_string(),
+            secret_access_key: "s".to_string(),
+            key_prefix: String::new(),
+            put_ttl_secs: 60,
+            get_ttl_secs: 60,
+        });
+        state.apply_listed(&s3, vec![ws.as_str().to_string()]).await;
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "dropped");
+        assert!(announced.has_changed().unwrap(), "connections told");
+        assert_eq!(state.doc_store().get_document(&ws, &doc_id).unwrap(), saved, "unsaved");
+        assert_eq!(state.doc_store().closures().status(&ws), closure::Closure::Closed);
     }
 
     /// A SYNC frame adding shape `id` to page `p1`, as an editor sends one.

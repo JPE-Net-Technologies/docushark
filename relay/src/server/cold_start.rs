@@ -120,6 +120,11 @@ impl Stores {
             return Ok(());
         }
         docs.closures().check(ws)?;
+        // Nothing is restored before the closed workspaces in storage are read
+        // (see `closure`): wait for a reading, asking for one now.
+        if !docs.closures().listing_read(closure::LIST_WAIT).await {
+            return Err(WorkspaceUnavailable::Unreadable);
+        }
         if self.closure(ws).await? {
             return Err(WorkspaceUnavailable::Closed);
         }
