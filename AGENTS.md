@@ -211,6 +211,16 @@ the flatten writes **every** page's shape surface back to its `pages[id]` object
 (not just the active page's), so a live page-switch mid-session no
 longer risks dropping the other pages' edits.
 
+**Blocking work stays off the async workers:** on a one-CPU machine tokio has
+one async worker, which serves every socket and request. MCP tool calls, the
+snapshot sweeper's passes and the proxy upload's content hash run on tokio's
+blocking pool (`spawn_blocking`). A tool's change is announced from there too,
+so a call dropped part-way still announces it. A document hydrates outside the
+registry's lock (`DocRegistry`): callers of one document take turns (the first
+hydrates, the rest share its handle, and a read or an eviction of it waits for
+that hydration), and other documents aren't held up. Store reads and writes on
+the WebSocket and REST paths still run on the workers.
+
 **One connection can't hold up the others (DSK-232):** the relay never waits on
 a client while holding the shared client map, and drops a connection that stops
 reading. Until it authenticates, a connection may send only `AUTH` and
