@@ -16,9 +16,7 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 
-use docushark_relay::auth::{
-    JwksCache, OidcAuthState, OidcValidationConfig, RevocationSet,
-};
+use docushark_relay::auth::{JwksCache, OidcAuthState, OidcValidationConfig};
 use docushark_relay::config::{McpExpose, NetworkMode, RelayConfig};
 use docushark_relay::mcp::{McpConfig as InternalMcpConfig, McpServer, PublicMount};
 use docushark_relay::server::protocol::{DocEventType, DocId, WorkspaceId};
@@ -267,12 +265,14 @@ async fn run_serve(
 
     std::fs::create_dir_all(&config.storage.path)?;
 
-    // Build the OIDC validator + JWKS cache + revocation set. The
-    // background refresh task and the polling task are spawned below. The
-    // revocations kept on the volume are read here, before the listener binds,
-    // so the first request after a restart is checked against them.
+    // Build the OIDC validator + JWKS cache + revocation set. The JWKS
+    // background refresh task is spawned below. The revocations kept on the
+    // volume are read here, before the listener binds, so the first request
+    // after a restart is checked against them; with a polling feed, polling
+    // starts from them now. Push lives on `POST /api/v1/internal/revoke`.
     let jwks_cache = JwksCache::new(config.auth.jwks_url.clone());
-    let revocations = RevocationSet::load(&config.storage.path);
+    let (revocations, _revocation_poller) =
+        docushark_relay::auth::start_revocations(&config.storage.path, &config.auth);
     let auth = OidcAuthState::new(
         OidcValidationConfig {
             issuer: config.auth.issuer.clone(),
@@ -310,19 +310,6 @@ async fn run_serve(
     // Spawn the periodic JWKS refresh (5-min steady cadence, short cold-retry
     // until the first success, + 1-h fail-open grace; see `token-format.md`).
     let _jwks_refresh_handle = jwks_cache.start_background_refresh();
-
-    // Optional polling fallback for revocations. Push transport lives
-    // on `POST /api/v1/internal/revoke`.
-    if let (Some(url), Some(bearer)) = (
-        config.auth.revocation_polling_url.clone(),
-        config.auth.revocation_polling_bearer.clone(),
-    ) {
-        let interval = config.auth.revocation_polling_interval();
-        let revocations_for_poll = revocations.clone();
-        tokio::spawn(async move {
-            docushark_relay::auth::poll_revocations(url, bearer, interval, revocations_for_poll).await;
-        });
-    }
 
     let server = Arc::new(WebSocketServer::new());
     server.set_app_data_dir(config.storage.path.clone()).await;

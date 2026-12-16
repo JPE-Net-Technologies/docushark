@@ -13,7 +13,8 @@ use std::time::Duration;
 use axum::extract::{Query, State};
 use axum::Json;
 use chrono::{DateTime, Utc};
-use docushark_relay::auth::{poll_revocations, RevocationSet, WorkspaceRole};
+use docushark_relay::auth::{poll_revocations, start_revocations, Revocation, RevocationSet, WorkspaceRole};
+use docushark_relay::config::AuthConfig;
 use docushark_relay::server::{NetworkMode, ServerConfig, WebSocketServer};
 use docushark_relay::test_support::OidcTestIssuer;
 use serde_json::{json, Value};
@@ -165,19 +166,17 @@ impl Feed {
     fn asked(&self) -> Vec<DateTime<Utc>> {
         self.asked.lock().unwrap().clone()
     }
+}
 
-    /// Wait until the feed has been asked `n` times. The poller saves a page
-    /// before it asks for the next, so a second request means the first page
-    /// is saved.
-    async fn wait_until_asked(&self, n: usize) {
-        for _ in 0..500 {
-            if self.asked().len() >= n {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+/// Wait (five seconds at most) until `holds` is true.
+async fn wait_until(what: &str, holds: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if holds() {
+            return;
         }
-        panic!("the feed was asked {} times, not {}", self.asked().len(), n);
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    panic!("waited five seconds for: {what}");
 }
 
 fn poll(url: &str, revocations: RevocationSet) -> tokio::task::JoinHandle<()> {
@@ -188,15 +187,16 @@ fn poll(url: &str, revocations: RevocationSet) -> tokio::task::JoinHandle<()> {
 async fn a_polled_revocation_holds_after_a_restart() {
     let data = tempfile::tempdir().expect("tempdir");
     let stamped = ms(Utc::now() - chrono::Duration::hours(1));
-    let (feed, url) = Feed::serve(&[("tok_polled", stamped)]).await;
+    let (_feed, url) = Feed::serve(&[("tok_polled", stamped)]).await;
 
     let poller = poll(&url, RevocationSet::load(data.path()));
-    feed.wait_until_asked(2).await;
+    // Saving follows polling in its own time.
+    wait_until("the revocation and the feed's cursor are kept", || {
+        let kept = RevocationSet::load(data.path());
+        kept.is_revoked("tok_polled") && kept.poll_since() == Some(stamped)
+    })
+    .await;
     poller.abort();
-
-    let after = RevocationSet::load(data.path());
-    assert!(after.is_revoked("tok_polled"));
-    assert_eq!(after.poll_since(), Some(stamped), "the feed's cursor is kept with it");
 }
 
 #[tokio::test]
@@ -213,9 +213,87 @@ async fn polling_after_a_restart_catches_up_on_the_whole_time_the_relay_was_down
     before.save().await.expect("save");
 
     let poller = poll(&url, RevocationSet::load(data.path()));
-    feed.wait_until_asked(2).await;
+    wait_until("the revocation is kept", || RevocationSet::load(data.path()).is_revoked("tok_while_down")).await;
     poller.abort();
 
     assert_eq!(feed.asked()[0], stopped_at, "polling picks up where it stopped, not a day back");
-    assert!(RevocationSet::load(data.path()).is_revoked("tok_while_down"));
+}
+
+#[tokio::test]
+async fn a_relay_starts_from_the_revocations_it_kept_and_polls_on_from_them() {
+    let data = tempfile::tempdir().expect("tempdir");
+    let now = Utc::now();
+    let stopped_at = ms(now - chrono::Duration::days(3));
+    let (feed, url) = Feed::serve(&[("tok_while_down", ms(now - chrono::Duration::days(2)))]).await;
+    // What the relay kept before it stopped.
+    let before = RevocationSet::load(data.path());
+    before.revoke_many(&[Revocation { jti: "tok_kept".into(), revoked_at: now }]);
+    before.set_poll_since(stopped_at);
+    before.save().await.expect("save");
+
+    let auth = AuthConfig {
+        revocation_polling_url: Some(url),
+        revocation_polling_bearer: Some("feed-bearer".into()),
+        revocation_polling_interval_seconds: Some(1),
+        ..AuthConfig::default()
+    };
+    let (revocations, poller) = start_revocations(data.path(), &auth);
+    assert!(revocations.is_revoked("tok_kept"), "read as the relay starts, before it serves anything");
+    let poller = poller.expect("a feed is named, so it's polled");
+    wait_until("the feed's revocation is applied", || revocations.is_revoked("tok_while_down")).await;
+    poller.abort();
+    assert_eq!(feed.asked()[0], stopped_at, "polled from the cursor kept");
+
+    let (_, no_poller) = start_revocations(data.path(), &AuthConfig::default());
+    assert!(no_poller.is_none(), "no feed, no polling");
+}
+
+#[tokio::test]
+async fn a_damaged_file_s_revocations_come_back_from_the_feed() {
+    let data = tempfile::tempdir().expect("tempdir");
+    let two_days_ago = ms(Utc::now() - chrono::Duration::days(2));
+    let (feed, url) = Feed::serve(&[("tok_two_days", two_days_ago)]).await;
+    let before = RevocationSet::load(data.path());
+    before.revoke_many(&[Revocation { jti: "tok_two_days".into(), revoked_at: two_days_ago }]);
+    before.save().await.expect("save");
+    // The file is damaged: its first byte overwritten.
+    let path = data.path().join("revocations.json");
+    let mut bytes = std::fs::read(&path).expect("the file");
+    bytes[0] = b'#';
+    std::fs::write(&path, bytes).expect("damage it");
+
+    let after = RevocationSet::load(data.path());
+    assert!(!after.is_revoked("tok_two_days"), "lost with the file");
+    let poller = poll(&url, after.clone());
+    wait_until("the revocation comes back", || after.is_revoked("tok_two_days")).await;
+    poller.abort();
+    assert!(
+        feed.asked()[0] < Utc::now() - chrono::Duration::days(89),
+        "polled from as far back as revocations are kept, not {}",
+        feed.asked()[0]
+    );
+}
+
+#[tokio::test]
+async fn a_polled_revocation_that_could_not_be_saved_is_saved_once_the_volume_is_back() {
+    let parent = tempfile::tempdir().expect("tempdir");
+    let folder = parent.path().join("data");
+    std::fs::create_dir(&folder).expect("the folder");
+    let revocations = RevocationSet::load(&folder);
+    // A file where the folder was: nothing can be written there.
+    std::fs::remove_dir(&folder).expect("remove the folder");
+    std::fs::write(&folder, b"not a folder").expect("a file in its place");
+
+    let stamped = ms(Utc::now() - chrono::Duration::hours(1));
+    let (feed, url) = Feed::serve(&[("tok_polled", stamped)]).await;
+    let poller = poll(&url, revocations.clone());
+    wait_until("the revocation is applied", || revocations.is_revoked("tok_polled")).await;
+    wait_until("a few more polls, each bringing nothing new", || feed.asked().len() >= 4).await;
+
+    // The volume is back: the next poll's save writes what the failed ones
+    // couldn't, though that poll brings nothing new.
+    std::fs::remove_file(&folder).expect("remove the file");
+    std::fs::create_dir(&folder).expect("the folder again");
+    wait_until("the revocation is kept", || RevocationSet::load(&folder).is_revoked("tok_polled")).await;
+    poller.abort();
 }

@@ -7,16 +7,18 @@
 //!
 //! A relay with a data directory also keeps the set there, in [`FILE_NAME`],
 //! so a revocation holds after a restart. `relay serve` reads the file
-//! ([`RevocationSet::load`]) before it accepts connections. The file is written
-//! after each change ([`RevocationSet::save`]), whole or not at all: a
+//! ([`super::start_revocations`]) before it accepts connections. The file is
+//! written after each change ([`RevocationSet::save`]), whole or not at all: a
 //! temporary file, synced, renamed over the old one, then the folder synced.
 //! A crash mid-write leaves the file as it was. The polling feed's cursor is
 //! kept with the set, so polling after a restart picks up where it stopped
-//! ([`RevocationSet::poll_start`]).
+//! ([`RevocationSet::poll_start`]). The file says which version of its format
+//! it is ([`FILE_VERSION`]).
 //!
 //! A file that can't be read or doesn't parse doesn't stop the relay: it
-//! starts without those revocations, as on a new volume, keeps the file under
-//! another name and logs an error.
+//! starts without those revocations, keeps the file under another name, logs
+//! an error, and polls from as far back as an entry is kept, so every
+//! revocation the feed still serves comes back.
 //!
 //! An entry is forgotten [`KEEP_FOR_SECONDS`] after the later of its
 //! `revoked_at` and the time this relay received it: the longest token
@@ -26,10 +28,11 @@
 //! a `revoked_at` in the past (a slow clock where it was revoked, a mistyped
 //! push) never has the relay forget a revocation sooner than that after it
 //! learned of it. Entries are forgotten when the set is loaded and at each
-//! write.
+//! write, by this relay's clock: a clock that jumps forward by that long
+//! forgets the whole set at the next write.
 //!
-//! The set holds at most 1M entries; past that, the oldest by `revoked_at` are
-//! dropped.
+//! The set holds at most 1M entries; past that, the entries due to be
+//! forgotten soonest are dropped.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -74,9 +77,15 @@ struct Entry {
 }
 
 impl Entry {
+    /// When the entry is kept from: the later of its `revoked_at` and when it
+    /// was received.
+    fn kept_from(&self) -> DateTime<Utc> {
+        self.revoked_at.max(self.received_at)
+    }
+
     /// Whether every token the entry could refuse has expired at `now`.
     fn forgotten_at(&self, now: DateTime<Utc>) -> bool {
-        self.revoked_at.max(self.received_at) < now - KEEP_FOR
+        self.kept_from() < now - KEEP_FOR
     }
 }
 
@@ -102,17 +111,30 @@ struct Inner {
 
 struct KeptIn {
     path: PathBuf,
-    /// One write at a time, held from the check for changes to the rename.
-    writing: Mutex<()>,
+    /// One write at a time, held from the check for changes to the rename. A
+    /// save waits for it without holding a thread.
+    writing: Arc<tokio::sync::Mutex<()>>,
 }
 
-/// The file: the set, and the polling feed's cursor. Its `revocations` carry
-/// the push body's fields, so a kept file can be pushed again as it is.
+/// The version of the file's format this relay writes. A change that only
+/// adds fields keeps it; one that changes what a field means raises it.
+pub const FILE_VERSION: u32 = 1;
+
+/// The file: its format's version, the set, and the polling feed's cursor.
+/// Its `revocations` carry the push body's fields, so a kept file can be
+/// pushed again as it is.
 #[derive(Serialize, Deserialize)]
 struct Stored {
+    /// A file from before files said is version 1.
+    #[serde(default = "version_one")]
+    version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     poll_since: Option<DateTime<Utc>>,
     revocations: Vec<StoredEntry>,
+}
+
+fn version_one() -> u32 {
+    1
 }
 
 #[derive(Serialize, Deserialize)]
@@ -130,9 +152,9 @@ impl RevocationSet {
 
     /// The set kept in `dir`, read now from its file there. Never fails: with
     /// no file, or one that can't be read or parsed, the set starts empty (an
-    /// unreadable file is kept as `revocations.json.unreadable-<ms>`, and an
-    /// error logged). Every change is written back to the file by
-    /// [`Self::save`].
+    /// unreadable file is kept as `revocations.json.unreadable-<ms>`, an error
+    /// logged, and polling starts as far back as an entry is kept). Every
+    /// change is written back to the file by [`Self::save`].
     pub fn load(dir: &Path) -> Self {
         Self::load_at(dir, Utc::now())
     }
@@ -141,24 +163,27 @@ impl RevocationSet {
         let path = dir.join(FILE_NAME);
         let set = Self {
             inner: Arc::new(Inner {
-                file: Some(KeptIn { path: path.clone(), writing: Mutex::new(()) }),
+                file: Some(KeptIn { path: path.clone(), writing: Arc::default() }),
                 ..Inner::default()
             }),
         };
         let stored = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Stored>(&bytes) {
                 Ok(stored) => stored,
-                Err(e) => {
-                    set_aside(&path, &format!("don't parse ({e})"), now);
-                    return set;
-                }
+                Err(e) => return set.lost_its_file(&format!("don't parse ({e})"), now),
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => return set,
-            Err(e) => {
-                set_aside(&path, &format!("can't be read ({e})"), now);
-                return set;
-            }
+            Err(e) => return set.lost_its_file(&format!("can't be read ({e})"), now),
         };
+        if stored.version > FILE_VERSION {
+            log::warn!(
+                "the revocations kept at {} are in a later version of the file's format ({}) than this \
+                 relay's ({}): read for the fields this relay knows, and written in its own at the next change",
+                path.display(),
+                stored.version,
+                FILE_VERSION,
+            );
+        }
         let listed = stored.revocations.len();
         for kept in stored.revocations {
             let entry = Entry { revoked_at: kept.revoked_at, received_at: kept.received_at };
@@ -181,6 +206,22 @@ impl RevocationSet {
             KEEP_FOR.num_days(),
         );
         set
+    }
+
+    /// After a file that can't be used is set aside, none of it is known: so
+    /// polling starts as far back as an entry is kept, failing closed. That's
+    /// written at once, so a restart before any change does the same.
+    fn lost_its_file(self, problem: &str, now: DateTime<Utc>) -> Self {
+        let Some(kept_in) = &self.inner.file else {
+            return self;
+        };
+        set_aside(&kept_in.path, problem, now);
+        *self.inner.poll_since.lock().unwrap_or_else(PoisonError::into_inner) = Some(now - KEEP_FOR);
+        if let Err(e) = self.inner.write(kept_in, now) {
+            log::error!("the revocations couldn't be written to {}: {}", kept_in.path.display(), e);
+            self.inner.changed.swap(true, Ordering::SeqCst);
+        }
+        self
     }
 
     /// Apply a batch by `jti`, in effect at once; kept on the volume once
@@ -259,7 +300,8 @@ impl RevocationSet {
 
     /// Where polling starts when the relay starts: the cursor kept on the
     /// volume, or a day back if that's further back, but never further back
-    /// than an entry is kept.
+    /// than an entry is kept. After a file that couldn't be used, that far
+    /// back.
     pub fn poll_start(&self, now: DateTime<Utc>) -> DateTime<Utc> {
         let a_day_back = now - POLL_LOOKBACK;
         let start = self.poll_since().map_or(a_day_back, |kept| kept.min(a_day_back));
@@ -276,49 +318,60 @@ impl RevocationSet {
     }
 
     async fn save_at(&self, now: DateTime<Utc>) -> io::Result<()> {
-        if self.inner.file.is_none() {
+        let Some(kept_in) = &self.inner.file else {
             return Ok(());
-        }
-        // Off the async runtime: the write is synced twice.
+        };
+        // A save waits its turn without holding a thread. The write that has
+        // it runs on the blocking pool (it syncs twice) and keeps the turn to
+        // its end, even if its caller stops waiting, so writes land in the
+        // order their lists were made.
+        let turn = kept_in.writing.clone().lock_owned().await;
         let inner = self.inner.clone();
-        tokio::task::spawn_blocking(move || inner.write_if_changed(now))
-            .await
-            .unwrap_or_else(|e| Err(io::Error::other(e)))
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            inner.write_if_changed(now)
+        })
+        .await
+        .unwrap_or_else(|e| Err(io::Error::other(e)))
     }
 
     fn enforce_cap(&self) {
-        let overflow = self.inner.entries.len().saturating_sub(MAX_ENTRIES);
+        self.keep_at_most(MAX_ENTRIES);
+    }
+
+    /// Drop the entries due to be forgotten soonest, until at most `max` are
+    /// left.
+    fn keep_at_most(&self, max: usize) {
+        let overflow = self.inner.entries.len().saturating_sub(max);
         if overflow == 0 {
             return;
         }
-        let mut by_age: Vec<(String, DateTime<Utc>)> = self
+        let mut by_age: Vec<(DateTime<Utc>, String)> = self
             .inner
             .entries
             .iter()
-            .map(|e| (e.key().clone(), e.value().revoked_at))
+            .map(|e| (e.value().kept_from(), e.key().clone()))
             .collect();
-        by_age.sort_by_key(|(_, ts)| *ts);
-        for (jti, _) in by_age.into_iter().take(overflow) {
+        by_age.sort_unstable();
+        for (_, jti) in by_age.into_iter().take(overflow) {
             self.inner.entries.remove(&jti);
         }
         log::warn!(
-            "revocation set hit {} cap; evicted {} oldest entries",
-            MAX_ENTRIES,
+            "revocation set hit {} cap; evicted the {} entries due to be forgotten soonest",
+            max,
             overflow
         );
     }
 }
 
 impl Inner {
-    /// Write the file if the set changed since the last write. The turn is
-    /// held to the end, even if the caller stops waiting, so writes land in
-    /// the order their lists were made. A failed write leaves the set marked
-    /// changed, for the next save to try again.
+    /// Write the file if the set changed since the last write; the caller has
+    /// the turn. A failed write leaves the set marked changed, for the next
+    /// save to try again.
     fn write_if_changed(&self, now: DateTime<Utc>) -> io::Result<()> {
         let Some(kept_in) = &self.file else {
             return Ok(());
         };
-        let _turn = kept_in.writing.lock().unwrap_or_else(PoisonError::into_inner);
         if !self.changed.swap(false, Ordering::SeqCst) {
             return Ok(());
         }
@@ -345,7 +398,6 @@ impl Inner {
                 received_at: e.value().received_at,
             })
             .collect();
-        revocations.sort_by(|a, b| a.revoked_at.cmp(&b.revoked_at).then_with(|| a.jti.cmp(&b.jti)));
         #[cfg(test)]
         {
             // Taken out first, so the hook doesn't run under its own lock.
@@ -354,7 +406,8 @@ impl Inner {
                 act();
             }
         }
-        let bytes = serde_json::to_vec(&Stored { poll_since, revocations })?;
+        revocations.sort_by(|a, b| a.revoked_at.cmp(&b.revoked_at).then_with(|| a.jti.cmp(&b.jti)));
+        let bytes = serde_json::to_vec(&Stored { version: FILE_VERSION, poll_since, revocations })?;
         crate::server::documents::write_atomic(&kept_in.path, &bytes)?;
         let dir = match kept_in.path.parent() {
             Some(dir) if !dir.as_os_str().is_empty() => dir,
@@ -376,7 +429,7 @@ fn set_aside(path: &Path, problem: &str, now: DateTime<Utc>) {
         ),
         Err(e) => log::error!(
             "the revocations kept at {} {}: starting without them; the file couldn't be kept \
-             aside ({}), so the next change replaces it",
+             aside ({}), so it's replaced",
             path.display(),
             problem,
             e,
@@ -436,6 +489,101 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    /// The next write of a set, held once its list is made until told to go
+    /// on (or ten seconds pass).
+    struct PausedWrite {
+        listed: tokio::sync::oneshot::Receiver<()>,
+        go_on: std::sync::mpsc::Sender<()>,
+    }
+
+    impl PausedWrite {
+        fn next_of(set: &RevocationSet) -> Self {
+            let (has_listed, listed) = tokio::sync::oneshot::channel();
+            let (go_on, until_told) = std::sync::mpsc::channel::<()>();
+            *set.inner.after_listing.lock().unwrap() = Some(Box::new(move || {
+                let _ = has_listed.send(());
+                let _ = until_told.recv_timeout(std::time::Duration::from_secs(10));
+            }));
+            Self { listed, go_on }
+        }
+
+        /// Wait until the write has made its list, and is held.
+        async fn listed(&mut self) {
+            tokio::time::timeout(std::time::Duration::from_secs(10), &mut self.listed)
+                .await
+                .expect("the write made its list")
+                .unwrap();
+        }
+
+        fn go_on(&self) {
+            let _ = self.go_on.send(());
+        }
+    }
+
+    fn saving(set: &RevocationSet) -> tokio::task::JoinHandle<io::Result<()>> {
+        let set = set.clone();
+        tokio::spawn(async move { set.save().await })
+    }
+
+    /// Wait (ten seconds at most) until `holds` is true.
+    async fn wait_until(what: &str, holds: impl Fn() -> bool) {
+        for _ in 0..1000 {
+            if holds() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("waited ten seconds for: {what}");
+    }
+
+    /// A revocation feed, as the control plane serves one: the entries newer
+    /// than the `since` it's asked for. A test may add entries as it goes.
+    struct TestFeed {
+        entries: Mutex<Vec<(String, DateTime<Utc>)>>,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl TestFeed {
+        async fn serve(entries: &[(&str, DateTime<Utc>)]) -> (Arc<Self>, String) {
+            let feed = Arc::new(Self {
+                entries: Mutex::new(entries.iter().map(|(jti, at)| (jti.to_string(), *at)).collect()),
+                asked: Default::default(),
+            });
+            let app = axum::Router::new().route("/revocations", axum::routing::get(Self::page)).with_state(feed.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/revocations", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.ok() });
+            (feed, url)
+        }
+
+        async fn page(
+            axum::extract::State(feed): axum::extract::State<Arc<Self>>,
+            axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+        ) -> axum::Json<serde_json::Value> {
+            feed.asked.fetch_add(1, Ordering::SeqCst);
+            let since = DateTime::parse_from_rfc3339(&query["since"]).unwrap().with_timezone(&Utc);
+            let newer: Vec<(String, DateTime<Utc>)> =
+                feed.entries.lock().unwrap().iter().filter(|(_, at)| *at > since).cloned().collect();
+            axum::Json(json!({
+                "revocations": newer.iter().map(|(jti, at)| json!({ "jti": jti, "revoked_at": at })).collect::<Vec<_>>(),
+                "next_since": newer.iter().map(|(_, at)| *at).max(),
+            }))
+        }
+
+        fn add(&self, jti: &str, at: DateTime<Utc>) {
+            self.entries.lock().unwrap().push((jti.to_string(), at));
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.load(Ordering::SeqCst)
+        }
+    }
+
+    /// `at` to the millisecond, as a feed stamps revocations.
+    fn ms(at: DateTime<Utc>) -> DateTime<Utc> {
+        DateTime::from_timestamp_millis(at.timestamp_millis()).unwrap()
     }
 
     #[test]
@@ -632,37 +780,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let set = RevocationSet::load(dir.path());
         set.revoke_many(&[revoked_at("first", Utc::now())]);
-        let (entered, has_entered) = std::sync::mpsc::channel::<()>();
-        let (go_on, until_told) = std::sync::mpsc::channel::<()>();
-        let patience = std::time::Duration::from_secs(10);
-        *set.inner.after_listing.lock().unwrap() = Some(Box::new(move || {
-            entered.send(()).unwrap();
-            let _ = until_told.recv_timeout(patience);
-        }));
+        let mut paused = PausedWrite::next_of(&set);
 
         // A push whose client hangs up mid-write: its write goes on, its
         // caller doesn't wait.
-        let first = tokio::spawn({
-            let set = set.clone();
-            async move { set.save().await }
-        });
-        tokio::task::spawn_blocking(move || {
-            has_entered.recv_timeout(patience).expect("the first write made its list")
-        })
-        .await
-        .unwrap();
+        let first = saving(&set);
+        paused.listed().await;
         first.abort();
 
         set.revoke_many(&[revoked_at("second", Utc::now())]);
-        let mut second = tokio::spawn({
-            let set = set.clone();
-            async move { set.save().await }
-        });
+        let mut second = saving(&set);
         // The second write waits its turn: if it could finish now, the first
         // would land after it, with the older list.
         let waited = tokio::time::timeout(std::time::Duration::from_millis(300), &mut second).await;
         assert!(waited.is_err(), "a save finished while an earlier write was still under way");
-        go_on.send(()).unwrap();
+        paused.go_on();
         second.await.unwrap().unwrap();
 
         let kept = RevocationSet::load(dir.path());
@@ -697,9 +829,10 @@ mod tests {
         let set = RevocationSet::load(dir.path());
         assert!(set.is_empty());
         let names = files_in(dir.path());
-        assert_eq!(names.len(), 1);
-        assert!(names[0].starts_with(&format!("{FILE_NAME}.unreadable-")), "set aside as {}", names[0]);
-        assert_eq!(std::fs::read(dir.path().join(&names[0])).unwrap(), b"{ not json");
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(names[0], FILE_NAME, "a new file, written at once");
+        assert!(names[1].starts_with(&format!("{FILE_NAME}.unreadable-")), "set aside as {}", names[1]);
+        assert_eq!(std::fs::read(dir.path().join(&names[1])).unwrap(), b"{ not json");
 
         set.revoke_many(&[revoked_at("tok_a", Utc::now())]);
         set.save().await.unwrap();
@@ -715,8 +848,8 @@ mod tests {
         let set = RevocationSet::load(dir.path());
         assert!(set.is_empty());
         let names = files_in(dir.path());
-        assert_eq!(names.len(), 1);
-        assert!(names[0].starts_with(&format!("{FILE_NAME}.unreadable-")), "set aside as {}", names[0]);
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names[1].starts_with(&format!("{FILE_NAME}.unreadable-")), "set aside as {}", names[1]);
     }
 
     #[test]
@@ -770,5 +903,172 @@ mod tests {
             .map(|e| e["jti"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(jtis, ["earlier", "later"]);
+    }
+
+    #[tokio::test]
+    async fn a_save_returns_once_the_write_that_took_its_change_has_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = RevocationSet::load(dir.path());
+        set.revoke_many(&[revoked_at("pushed", Utc::now())]);
+        let mut paused = PausedWrite::next_of(&set);
+        // Another save (the poller's) takes up the push's change, and its
+        // write is under way.
+        let other = saving(&set);
+        paused.listed().await;
+        // The push's own save has nothing left to write, but its change isn't
+        // on the volume until that write ends, so it waits for it: a 204 means
+        // saved.
+        let mut push = saving(&set);
+        let early = tokio::time::timeout(std::time::Duration::from_millis(300), &mut push).await;
+        paused.go_on();
+        assert!(early.is_err(), "the save returned while the write holding its change was under way");
+        other.await.unwrap().unwrap();
+        push.await.unwrap().unwrap();
+        assert!(RevocationSet::load(dir.path()).is_revoked("pushed"));
+    }
+
+    #[tokio::test]
+    async fn the_cursor_kept_never_runs_ahead_of_the_revocations_kept() {
+        // Catching up from five days back, a page from four days back arrives
+        // while a write is under way. Kept without its revocations, its cursor
+        // would have a restart poll from after them, and they're older than
+        // the day polling always looks back.
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        let set = RevocationSet::load(dir.path());
+        set.set_poll_since(now - days(5));
+        let mut paused = PausedWrite::next_of(&set);
+        let write = saving(&set);
+        paused.listed().await;
+        let paged = now - days(4);
+        set.revoke_many(&[revoked_at("paged", paged)]);
+        set.set_poll_since(paged);
+        paused.go_on();
+        write.await.unwrap().unwrap();
+
+        // A restart before the next write.
+        let after = RevocationSet::load(dir.path());
+        assert!(
+            after.is_revoked("paged") || after.poll_start(now) < paged,
+            "neither kept nor polled for again: the cursor kept is {:?}",
+            after.poll_since()
+        );
+    }
+
+    #[tokio::test]
+    async fn after_a_file_is_set_aside_polling_starts_as_far_back_as_an_entry_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(FILE_NAME), b"{ not json").unwrap();
+        let now = Utc::now();
+        let set = RevocationSet::load_at(dir.path(), now);
+        assert_eq!(set.poll_start(now), now - KEEP_FOR, "so every revocation the feed still serves comes back");
+        // Written at once: a restart before any change polls as far back.
+        let again = RevocationSet::load_at(dir.path(), now);
+        assert_eq!(again.poll_start(now), now - KEEP_FOR);
+        assert_eq!(files_in(dir.path()).len(), 2, "the file set aside is set aside once");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn polling_goes_on_while_a_write_is_stuck() {
+        let now = Utc::now();
+        let (feed, url) = TestFeed::serve(&[("first", ms(now - TimeDelta::hours(1)))]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let set = RevocationSet::load(dir.path());
+        let mut paused = PausedWrite::next_of(&set);
+        let poller = tokio::spawn(crate::auth::poll_revocations(
+            url,
+            "feed-bearer".into(),
+            std::time::Duration::from_millis(20),
+            set.clone(),
+        ));
+        // The first page's write is stuck (a hung volume).
+        paused.listed().await;
+        let asked = feed.asked();
+        feed.add("second", ms(now));
+        // Polling goes on, and what it brings is in effect at once.
+        wait_until("the second revocation is applied", || set.is_revoked("second")).await;
+        assert!(feed.asked() > asked);
+        assert!(!RevocationSet::load(dir.path()).is_revoked("second"), "the write is still stuck");
+        // Once the volume answers, the file catches up.
+        paused.go_on();
+        wait_until("the second revocation is kept", || RevocationSet::load(dir.path()).is_revoked("second")).await;
+        poller.abort();
+    }
+
+    #[test]
+    fn saves_waiting_their_turn_hold_no_thread() {
+        // Two blocking threads: the stuck write has one. If each save waiting
+        // its turn held one too, nothing else would get the other.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let set = RevocationSet::load(dir.path());
+            set.revoke_many(&[revoked_at("tok_0", Utc::now())]);
+            let mut paused = PausedWrite::next_of(&set);
+            let stuck = saving(&set);
+            paused.listed().await;
+            let waiting: Vec<_> = (1..=10)
+                .map(|i| {
+                    set.revoke_many(&[revoked_at(&format!("tok_{i}"), Utc::now())]);
+                    saving(&set)
+                })
+                .collect();
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let other_work =
+                tokio::time::timeout(std::time::Duration::from_secs(2), tokio::task::spawn_blocking(|| ())).await;
+            paused.go_on();
+            assert!(other_work.is_ok(), "the saves waiting their turn held every blocking thread");
+            stuck.await.unwrap().unwrap();
+            for save in waiting {
+                save.await.unwrap().unwrap();
+            }
+            assert!(RevocationSet::load(dir.path()).is_revoked("tok_10"));
+        });
+    }
+
+    #[tokio::test]
+    async fn the_file_says_which_version_of_its_format_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = RevocationSet::load(dir.path());
+        set.revoke_many(&[revoked_at("tok_a", Utc::now())]);
+        set.save().await.unwrap();
+        assert_eq!(stored(dir.path())["version"], 1);
+        // Files without one, from before, are version 1: the other tests keep
+        // them so.
+    }
+
+    #[test]
+    fn a_file_in_a_later_version_is_read_for_what_this_relay_knows_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc::now();
+        keep(
+            dir.path(),
+            json!({ "version": 2, "added": true, "revocations": [
+                { "jti": "tok_a", "revoked_at": now, "received_at": now, "expires_at": now + days(1) },
+            ]}),
+        );
+        let set = RevocationSet::load(dir.path());
+        assert!(set.is_revoked("tok_a"));
+        assert_eq!(files_in(dir.path()), [FILE_NAME], "not set aside");
+    }
+
+    #[test]
+    fn past_the_cap_the_entries_due_to_be_forgotten_soonest_go() {
+        let now = Utc::now();
+        let set = RevocationSet::new();
+        let entries = &set.inner.entries;
+        // Dated long ago, received yesterday: kept from yesterday.
+        entries.insert("backdated".into(), Entry { revoked_at: now - days(200), received_at: now - days(1) });
+        entries.insert("older".into(), Entry { revoked_at: now - days(10), received_at: now - days(10) });
+        entries.insert("newest".into(), Entry { revoked_at: now, received_at: now });
+        set.keep_at_most(2);
+        assert!(!set.is_revoked("older"));
+        assert!(set.is_revoked("backdated"), "kept from when it was received");
+        assert!(set.is_revoked("newest"));
     }
 }
