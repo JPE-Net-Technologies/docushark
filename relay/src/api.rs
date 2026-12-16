@@ -968,8 +968,9 @@ async fn retain_members_handler(
 /// have ended, so the relay writes nothing more of it to storage (an upload
 /// URL handed out before stays usable until it expires; see `server::closure`).
 /// 503 with `Retry-After` when that isn't so yet: a record couldn't be
-/// written, or a write is still under way after the wait. The workspace is
-/// closed on this machine all the same, and the call should be repeated.
+/// written, storage can't be read for an earlier closure's time, or a write is
+/// still under way after the wait. The workspace is closed on this machine all
+/// the same, and the call should be repeated.
 async fn close_workspace_handler(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,

@@ -1884,6 +1884,25 @@ async fn closing_one_spelling_of_a_workspace_closes_every_spelling() {
     assert_eq!(relay.fake.writes_to(composed, since), Vec::<String>::new(), "the closed objects written through a twin");
 }
 
+/// Closing again on a machine without the volume's record, while the stored
+/// record can't be read for a moment, has the close tried again rather than a
+/// new time put over the first.
+#[tokio::test]
+async fn closing_again_while_the_record_cannot_be_read_keeps_the_first_time() {
+    let mut relay = Relay::running().await;
+    let (_, first) = relay.close().await;
+    relay.replace().await;
+    tokio::time::sleep(Duration::from_millis(5)).await; // a later time
+    *relay.fake.unreadable.lock().unwrap() = Some("closed/ws_cold_machine.json");
+    assert_eq!(relay.close().await.0, StatusCode::SERVICE_UNAVAILABLE);
+    *relay.fake.unreadable.lock().unwrap() = None;
+    let (status, again) = relay.close().await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again["closed_at"], first["closed_at"], "the first closure's time");
+    let stored: Value = serde_json::from_slice(&relay.fake.closure(WS).expect("in storage")).unwrap();
+    assert_eq!(stored["closedAt"], first["closed_at"]);
+}
+
 /// A sign-in on a machine that doesn't hold the workspace waits on storage for
 /// the closure record a couple of seconds at most, and its heartbeat with it:
 /// then it goes on as while storage can't be read.
@@ -1901,4 +1920,29 @@ async fn a_sign_in_waits_on_storage_for_a_couple_of_seconds_at_most() {
     assert_eq!(frame[0], MESSAGE_AUTH_RESPONSE);
     let answer: Value = serde_json::from_slice(&frame[1..]).unwrap();
     assert_eq!(answer["success"], json!(true), "{answer}");
+}
+
+/// Closes of a workspace take turns: two at once, on a machine whose volume
+/// has no record, answer the same time, the one stored.
+#[tokio::test]
+async fn two_closes_at_once_answer_the_same_time() {
+    let relay = Relay::just_replaced().await;
+    let release = relay.fake.hold("closed/ws_cold_machine.json");
+    let second = async {
+        relay.fake.asked().await; // the first close is reading the stored record
+        let second = relay.close();
+        tokio::pin!(second);
+        let early = tokio::time::timeout(Duration::from_millis(300), &mut second).await;
+        tokio::time::sleep(Duration::from_millis(5)).await; // a later time
+        release.notify_one();
+        match early {
+            Ok(answer) => answer,
+            Err(_) => second.await,
+        }
+    };
+    let ((first_status, first), (second_status, second)) = tokio::join!(relay.close(), second);
+    assert_eq!((first_status, second_status), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(first["closed_at"], second["closed_at"], "one time for both");
+    let stored: Value = serde_json::from_slice(&relay.fake.closure(WS).expect("in storage")).unwrap();
+    assert_eq!(stored["closedAt"], first["closed_at"], "the one stored");
 }

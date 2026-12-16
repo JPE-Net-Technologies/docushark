@@ -44,11 +44,11 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{watch, Notify};
+use tokio::sync::{watch, Notify, OwnedMutexGuard};
 
 use super::blob_backend::{S3Backend, WriteGate};
 use super::documents::{StorageUnreadable, WorkspaceUnavailable};
@@ -116,10 +116,12 @@ pub struct Closures {
     /// Moved on once a closure is recorded, so every connection rechecks its
     /// session.
     announced: watch::Sender<u64>,
+    /// One close of a workspace at a time, by its id in NFC.
+    closing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// A test's chance to act between reading a volume record and noting what
     /// it said: where a closure can land.
     #[cfg(test)]
-    between_read_and_note: std::sync::Mutex<Option<Box<dyn FnOnce(&Closures) + Send>>>,
+    between_read_and_note: Mutex<Option<Box<dyn FnOnce(&Closures) + Send>>>,
 }
 
 /// What the closures and the writes under way share.
@@ -203,8 +205,9 @@ impl Closures {
             dir,
             shared: Arc::new(Shared { state: RwLock::new(state), writes_ended: Notify::new() }),
             announced: watch::channel(0).0,
+            closing: Mutex::new(HashMap::new()),
             #[cfg(test)]
-            between_read_and_note: std::sync::Mutex::new(None),
+            between_read_and_note: Mutex::new(None),
         }
     }
 
@@ -307,6 +310,16 @@ impl Closures {
                 return false;
             }
         }
+    }
+
+    /// Wait for the closes of `ws` under way, then hold off others until the
+    /// returned guard drops: closes of a workspace take turns.
+    pub async fn one_close_at_a_time(&self, ws: &WorkspaceId) -> OwnedMutexGuard<()> {
+        let turn = {
+            let mut closing = self.closing.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(closing.entry(nfc(ws.as_str()).into_owned()).or_default())
+        };
+        turn.lock_owned().await
     }
 
     /// What storage holds of `ws`'s closure, noted here: a closure found there
@@ -599,5 +612,19 @@ mod tests {
         let fresh = Closures::new(elsewhere.path());
         fresh.listed(["we\u{301}".to_string()]);
         assert_eq!(fresh.status(&composed), Closure::Closed, "listed in either form");
+    }
+
+    /// Closes of one workspace take turns, in either spelling; another
+    /// workspace's don't wait.
+    #[tokio::test]
+    async fn closes_of_a_workspace_take_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let closures = Closures::new(dir.path());
+        let first = closures.one_close_at_a_time(&ws("w\u{e9}")).await;
+        let waited = tokio::time::timeout(Duration::from_millis(20), closures.one_close_at_a_time(&ws("we\u{301}"))).await;
+        assert!(waited.is_err(), "the second waits its turn");
+        assert!(tokio::time::timeout(Duration::from_millis(20), closures.one_close_at_a_time(&ws("w2"))).await.is_ok());
+        drop(first);
+        assert!(tokio::time::timeout(Duration::from_secs(5), closures.one_close_at_a_time(&ws("we\u{301}"))).await.is_ok());
     }
 }

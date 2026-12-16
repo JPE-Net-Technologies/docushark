@@ -1101,10 +1101,11 @@ paths:
           description: |
             The control-plane transport isn't configured on this relay (no
             `revocation_push_bearer`), or the close isn't done yet (with
-            `Retry-After`): a record couldn't be written, or writes to the
-            workspace's objects were still under way after the relay's wait. In
-            the second case the workspace is already closed on this relay: call
-            again to finish.
+            `Retry-After`): a record couldn't be written, object storage can't
+            be read for an earlier closure's time, or writes to the workspace's
+            objects were still under way after the relay's wait. In the second
+            case the workspace is already closed on this relay: call again to
+            finish.
 
   /api/v1/docs/{id}/preview.png:
     parameters:

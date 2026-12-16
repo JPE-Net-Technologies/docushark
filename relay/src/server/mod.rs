@@ -1116,7 +1116,8 @@ impl ServerState {
     }
 
     /// Close `ws`, for good (see [`closure`]); returns when it was first
-    /// closed, in Unix milliseconds. In order:
+    /// closed, in Unix milliseconds. Closes of one workspace take turns. In
+    /// order:
     ///
     /// 1. the closure, in memory: from here on nothing of the workspace is
     ///    served, and no write to its objects in storage begins, queued work
@@ -1132,11 +1133,12 @@ impl ServerState {
     /// It doesn't need the workspace restored: it reads and changes nothing of
     /// it, and a workspace this machine never had is closed all the same, so
     /// that it can't be made or served later. An `Err` says why the close
-    /// can't be answered yet (a record unwritten, a write still under way):
-    /// the workspace is closed here all the same, and closing it again
-    /// finishes the job.
+    /// can't be answered yet (a record unwritten, an earlier closure's time
+    /// unreadable, a write still under way): the workspace is closed here all
+    /// the same, and closing it again finishes the job.
     pub(crate) async fn close_workspace(&self, ws: &WorkspaceId) -> Result<u64, String> {
         let closures = self.doc_store.closures();
+        let _turn = closures.one_close_at_a_time(ws).await;
         closures.mark_closed(ws);
         let recorded = self.record_closure(ws).await;
 
@@ -1165,10 +1167,13 @@ impl ServerState {
         let record = match closures.on_volume(ws) {
             Ok(Some(record)) => record,
             // None here, or one that can't be read: the one in storage, else a
-            // new one.
+            // new one. Storage that can't say keeps the first time unknown, so
+            // nothing is written over it.
             _ => {
                 let earlier = match &self.s3 {
-                    Some(s3) => closure::in_storage(s3, ws).await.unwrap_or(closure::InStorage::Nothing),
+                    Some(s3) => closure::in_storage(s3, ws)
+                        .await
+                        .map_err(|_| "storage can't be read for an earlier closure's record".to_string())?,
                     None => closure::InStorage::Nothing,
                 };
                 let record = match earlier {
