@@ -650,12 +650,14 @@ mod tests {
         first.abort();
 
         set.revoke_many(&[revoked_at("second", Utc::now())]);
-        let second = tokio::spawn({
+        let mut second = tokio::spawn({
             let set = set.clone();
             async move { set.save().await }
         });
-        // Time for the second write to land first, if it could.
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // The second write waits its turn: if it could finish now, the first
+        // would land after it, with the older list.
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(300), &mut second).await;
+        assert!(waited.is_err(), "a save finished while an earlier write was still under way");
         go_on.send(()).unwrap();
         second.await.unwrap().unwrap();
 
