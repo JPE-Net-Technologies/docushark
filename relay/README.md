@@ -25,16 +25,18 @@ docker run --rm \
   docushark/relay
 ```
 
-The container runs `relay serve` (see the `CMD` in the Dockerfile). If
-`/data/relay.toml` doesn't exist the relay starts on built-in defaults and
-logs a warning; create one with `relay init` (below) and fill in the `[auth]`
-OIDC fields. The relay validates external OIDC tokens against the issuer's
+The container runs `relay serve` (see the `CMD` in the Dockerfile). Without
+`/data/relay.toml` the relay logs a warning and uses built-in defaults plus
+`RELAY_*` variables. It will not start until `issuer` and `jwks_url` are set,
+in the file or via `RELAY_JWT_ISSUER` and `RELAY_JWT_JWKS_URL`: create the
+file with `relay init` (below) and fill in the `[auth]` OIDC fields, or set
+the variables. The relay validates external OIDC tokens against the issuer's
 JWKS — it never mints or signs tokens, so there is no signing key.
 **Do not commit `/data/relay.toml` to any repo: it may hold operational
 secrets (`revocation_push_bearer` / `revocation_polling_bearer`).**
 
-> Note: the bundled CMD assumes `/data/relay.toml` already exists.
-> Run `relay init` once on a fresh volume:
+> Note: the bundled CMD reads `/data/relay.toml`. To create it, run
+> `relay init` once on a fresh volume:
 >
 > ```bash
 > docker run --rm -v "$PWD/data:/data" docushark/relay init --config /data/relay.toml
@@ -130,7 +132,7 @@ backend = "filesystem"   # blobs + docs under ./data
 network_mode = "localhost"
 ```
 
-`http` JWKS is accepted only for **loopback** issuers; any remote issuer
+`http` JWKS is accepted only for **loopback** JWKS URLs; any remote JWKS URL
 must be `https`. Keep `relay.toml` out of version control — it is
 git-ignored and created per-machine by `relay init`.
 
@@ -169,7 +171,7 @@ port = 9876
 network_mode = "lan"
 
 [storage]
-backend = "filesystem"   # only backend in Phase 20.
+backend = "filesystem"   # or "s3": see [storage.s3] and RELAY_R2_*
 path = "data"            # relative to working directory.
 
 [auth]
@@ -233,7 +235,7 @@ This table is the canonical inventory — a drift test
 | `RELAY_STORAGE_QUOTA_BYTES` | `[tenancy.limits].storage_quota_bytes` (fallback cap when a token omits the limit claim; `0` = unlimited) |
 | `RELAY_MAX_EDITORS_PER_WORKSPACE` | `[tenancy.limits].max_editors_per_workspace` (fallback cap; `0` = unlimited) |
 | `RELAY_MAX_BLOB_BYTES` | `[tenancy.limits].max_blob_bytes` (per-blob size ceiling) |
-| `RELAY_MAX_DOC_BYTES` | `[tenancy.limits].max_doc_bytes` (fallback per-document serialized-JSON size ceiling when a token omits the `max_doc_bytes` claim; enforced on REST/MCP document writes — 413 / `ERR_DOC_TOO_LARGE`; collab flushes are never refused, only counted; `0` = no ceiling; also raises the doc-route HTTP body limit above its 128 MiB floor) |
+| `RELAY_MAX_DOC_BYTES` | `[tenancy.limits].max_doc_bytes` (fallback per-document serialized-JSON size ceiling when a token omits the `max_doc_bytes` claim; enforced on REST/MCP document writes — 413 with `DOC_TOO_LARGE` on REST, `ERR_DOC_TOO_LARGE` on MCP; collab flushes are never refused, only counted; `0` = no ceiling; also raises the doc-route HTTP body limit above its 128 MiB floor) |
 | `RELAY_PUBLISH_MAX_BYTES` | `[tenancy.limits].publish_max_bytes` (ceiling on a document's public projection artifact, `POST /api/docs/:id/publish` — 413 / `PUBLISH_TOO_LARGE` with the cap echoed in the body; a refused republish never invalidates the previously published snapshot; `0` = no ceiling; default 10 MiB) |
 | `RELAY_MAX_CONFIG_BYTES` | `[tenancy.limits].max_config_bytes` (ceiling on a workspace's style-profile registry, `PUT /api/v1/style-profiles` — 507; the registry also counts toward `storage_quota_bytes`, so this is only the structural guard against the sidecar being used as unaccounted storage; `0` = no ceiling; default 2 MiB) |
 | `RELAY_MAX_CONCURRENT_BLOB_UPLOADS` | `[tenancy.limits].max_concurrent_blob_uploads` (bounds worst-case upload RAM: permits × max blob bytes) |
@@ -258,7 +260,7 @@ This table is the canonical inventory — a drift test
 Phase 20 keeps the self-hosted relay deliberately small. Out of
 scope:
 
-- Postgres / S3 / any non-filesystem storage backend
+- Postgres or other database storage
 - TLS termination (run behind nginx / Caddy / Traefik)
 - SSO / SAML / SCIM
 - Horizontal scaling, sharding, replication
@@ -273,9 +275,10 @@ binary, single config file, one volume."
   relay trusts the issuer's JWKS; rotate signing keys at the issuer and
   the relay picks them up within the JWKS cache TTL (5 min) without a
   restart. Revoke a leaked token by `jti` via the revocation transports.
-- The MCP endpoint binds to 127.0.0.1 by design — it carries write
+- The MCP endpoint binds to 127.0.0.1 by default — it carries write
   capability against relay-stored documents and has its own bearer
-  token. If you need it remotely, SSH-forward port 9877 rather than
-  binding it publicly.
+  token. If you need it remotely, SSH-forward port 9877, or set
+  `[mcp] expose = "public"` to serve `/mcp` on the main listener, which
+  refuses the static token and accepts only JWTs.
 - The relay holds no password material. User lifecycle, MFA, and session
   management are the issuer's responsibility.

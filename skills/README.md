@@ -17,6 +17,9 @@ load the recipe* and *how you connect* differ between Claude and OpenAI. See
 | [document-codebase-module](./document-codebase-module/SKILL.md) | Document a code module: prose walkthrough + a component diagram. |
 | [diagram-from-description](./diagram-from-description/SKILL.md) | Turn a described system/sequence into a clean, auto-laid-out diagram. |
 | [meeting-notes-to-doc](./meeting-notes-to-doc/SKILL.md) | Turn raw notes into a structured, outlined document. |
+| [research-writeup](./research-writeup/SKILL.md) | Write a researched document that cites real sources: prose with inline citations, tables, math and an optional diagram. |
+| [attach-files](./attach-files/SKILL.md) | Attach a file as a canvas file card, read an attachment's bytes, or check storage headroom. |
+| [edit-tables](./edit-tables/SKILL.md) | Restructure a prose table: rows, columns, merges, header rows and columns, cell styling and column widths. |
 
 ## Two ways to use a recipe
 
