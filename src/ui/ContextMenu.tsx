@@ -557,6 +557,31 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
     </button>
   );
 
+  // What a selection's menu offers that only reads: in the full menu, and in
+  // the read-only one.
+  const selectConnectedItem = (
+    <button className="context-menu-item" onClick={handleSelectConnected}>
+      <span className="context-menu-label">Select connected</span>
+      <span className="context-menu-shortcut">{commandShortcut('arrange.selectConnected')}</span>
+    </button>
+  );
+  const copyStyleItem = (
+    <button className="context-menu-item" onClick={() => { copyStyle(); onClose(); }}>
+      <span className="context-menu-label">Copy style</span>
+      <span className="context-menu-shortcut">{commandShortcut('edit.copyStyle')}</span>
+    </button>
+  );
+  const saveToLibraryItem = onSaveToLibrary && (
+    <button className="context-menu-item" onClick={handleSaveToLibrary}>
+      <span className="context-menu-label">Save to Library...</span>
+    </button>
+  );
+  const exportItem = onExport && (
+    <button className="context-menu-item" onClick={handleExport}>
+      <span className="context-menu-label">{singleFrameSelected ? 'Export Frame...' : 'Export Selection...'}</span>
+    </button>
+  );
+
   return (
     <div
       ref={menuRef}
@@ -564,42 +589,57 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
       style={{ left: adjustedPosition.x - submenuShift, top: adjustedPosition.y }}
       onClick={(e) => e.stopPropagation()}
     >
-      {canGroup && (
-        <button className="context-menu-item" onClick={handleGroup}>
-          <span className="context-menu-label">Group</span>
-          <span className="context-menu-shortcut">{commandShortcut('edit.group')}</span>
-        </button>
-      )}
-
-      {singleGroupSelected && (
-        <button className="context-menu-item" onClick={handleUngroup}>
-          <span className="context-menu-label">Ungroup</span>
-          <span className="context-menu-shortcut">{commandShortcut('edit.ungroup')}</span>
-        </button>
-      )}
-
-      {/* Add to Group submenu - show when groups exist and shapes are selected */}
-      {hasSelection && availableGroups.length > 0 && (
-        <Submenu label="Add to Group" items={addToGroupItems} onClose={onClose} parentMenuRef={menuRef} onShiftChange={handleShiftChange} />
-      )}
-
-      {/* Remove from Group - show when selected shapes are in a group */}
-      {hasSelection && selectedInGroup && (
-        <button className="context-menu-item" onClick={handleRemoveFromGroup}>
-          <span className="context-menu-label">Remove from Group</span>
-        </button>
-      )}
-
-      {(canGroup || singleGroupSelected || (hasSelection && availableGroups.length > 0) || selectedInGroup) && hasSelection && (
-        <div className="context-menu-separator" />
-      )}
-
-      {hasSelection && (
+      {/* Grouping changes the document: an editable one only. */}
+      {!readOnly && (
         <>
-          <button className="context-menu-item" onClick={handleSelectConnected}>
-            <span className="context-menu-label">Select connected</span>
-            <span className="context-menu-shortcut">{commandShortcut('arrange.selectConnected')}</span>
-          </button>
+          {canGroup && (
+            <button className="context-menu-item" onClick={handleGroup}>
+              <span className="context-menu-label">Group</span>
+              <span className="context-menu-shortcut">{commandShortcut('edit.group')}</span>
+            </button>
+          )}
+
+          {singleGroupSelected && (
+            <button className="context-menu-item" onClick={handleUngroup}>
+              <span className="context-menu-label">Ungroup</span>
+              <span className="context-menu-shortcut">{commandShortcut('edit.ungroup')}</span>
+            </button>
+          )}
+
+          {/* Add to Group submenu - show when groups exist and shapes are selected */}
+          {hasSelection && availableGroups.length > 0 && (
+            <Submenu label="Add to Group" items={addToGroupItems} onClose={onClose} parentMenuRef={menuRef} onShiftChange={handleShiftChange} />
+          )}
+
+          {/* Remove from Group - show when selected shapes are in a group */}
+          {hasSelection && selectedInGroup && (
+            <button className="context-menu-item" onClick={handleRemoveFromGroup}>
+              <span className="context-menu-label">Remove from Group</span>
+            </button>
+          )}
+
+          {(canGroup || singleGroupSelected || (hasSelection && availableGroups.length > 0) || selectedInGroup) && hasSelection && (
+            <div className="context-menu-separator" />
+          )}
+        </>
+      )}
+
+      {/* A read-only document (the read-only gate): a selection can be read,
+          copied and exported, and nothing else (Select all reaches here). */}
+      {hasSelection && readOnly && (
+        <>
+          {selectConnectedItem}
+          <div className="context-menu-separator" />
+          {copyStyleItem}
+          {(saveToLibraryItem || exportItem) && <div className="context-menu-separator" />}
+          {saveToLibraryItem}
+          {exportItem}
+        </>
+      )}
+
+      {hasSelection && !readOnly && (
+        <>
+          {selectConnectedItem}
           {(canGroup || canRadial) && <Submenu label="Auto-layout" items={autoLayoutItems} onClose={onClose} parentMenuRef={menuRef} onShiftChange={handleShiftChange} />}
           {canFitToContent() && (
             <button className="context-menu-item" onClick={() => { fitSelectionToContent(); onClose(); }}>
@@ -620,10 +660,7 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
 
           {/* Also here: a swimlane or a boundary takes every right-click inside it. */}
           {pasteHere}
-          <button className="context-menu-item" onClick={() => { copyStyle(); onClose(); }}>
-            <span className="context-menu-label">Copy style</span>
-            <span className="context-menu-shortcut">{commandShortcut('edit.copyStyle')}</span>
-          </button>
+          {copyStyleItem}
           <button className="context-menu-item" disabled={!canPasteStyle()} onClick={() => { pasteStyle(); onClose(); }}>
             <span className="context-menu-label">Paste style</span>
             <span className="context-menu-shortcut">{commandShortcut('edit.pasteStyle')}</span>
@@ -641,16 +678,8 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
 
           <div className="context-menu-separator" />
 
-          {onSaveToLibrary && (
-            <button className="context-menu-item" onClick={handleSaveToLibrary}>
-              <span className="context-menu-label">Save to Library...</span>
-            </button>
-          )}
-          {onExport && (
-            <button className="context-menu-item" onClick={handleExport}>
-              <span className="context-menu-label">{singleFrameSelected ? 'Export Frame...' : 'Export Selection...'}</span>
-            </button>
-          )}
+          {saveToLibraryItem}
+          {exportItem}
           {singleFileSelected && (
             <button
               className="context-menu-item"
