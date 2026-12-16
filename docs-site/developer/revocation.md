@@ -45,11 +45,12 @@ Operators with stricter requirements should shorten the polling interval.
 }
 ```
 
-The relay applies each revocation to its in-memory revocation set. Returns `204 No Content` on success.
+The relay applies each revocation at once, and answers `204 No Content` once the set is saved to its volume (see [Revocation set semantics](#revocation-set-semantics)).
 
 ### Failure behaviour
 
 - `401` — bad bearer. The control plane should rotate and retry.
+- `500` with `revocations applied but not saved; retry` — the revocations are in effect, but the relay couldn't save them to its volume, so a restart would lose them. Retry: a revocation applied twice changes nothing, and the retry saves the set again.
 - `5xx` — relay-side problem. The control plane should retry with backoff. The polling fallback covers persistent failures.
 
 ### Outbound confirmation
@@ -95,16 +96,21 @@ Expected response:
 
 The relay applies each revocation and advances `since` to `next_since`. On error, `since` is not advanced; the relay retries on the next interval.
 
-The control plane is expected to serve revocations in stable timestamp order and to honour `since` as an exclusive lower bound.
+The relay keeps `since` with its revocations on its volume. When it starts, it polls from there, or from a day back if that's further back, but never further back than revocations are kept (90 days). So a relay that was down for three days catches up on all three.
+
+The control plane is expected to serve revocations in stable timestamp order and to honour `since` as an exclusive lower bound. It may serve them a page at a time: the relay asks again from `next_since` at the next interval.
 
 ## Revocation set semantics
 
 - **JTI-keyed.** Revocations identify tokens by `jti` claim, not by `sub`. Revoking all of a user's tokens means listing every active JTI.
-- **No expiry.** Revocations stay in the set forever (memory-bounded by the token TTL — once `exp` passes, the JTI is naturally moot). Operators with very long-lived tokens may want to GC the set externally and re-push.
+- **Kept across restarts.** The relay keeps its revocations on its volume, in `revocations.json` in its data directory (`[storage] path` or `RELAY_DATA_DIR`; `/data` in the container image), and reads them before it accepts connections. A change is written to the file whole or not at all, before the push that made it is answered, or before the next poll. After a restart there is nothing to do. Push revocations again only if the volume itself is lost, such as on a new machine.
+- **Forgotten after 90 days.** An entry is dropped 90 days (plus two minutes, twice the clock-skew allowance) after its `revoked_at`, or after the relay received it if that's later. The relay refuses any token whose lifetime (`exp` − `iat`) exceeds 90 days, and a token is revoked after it's issued, so by then every token the entry could refuse has expired.
 - **Bounded memory.** The relay caps the in-memory revocation set at 1M entries. Beyond this it starts evicting the oldest entries — choose token TTLs and revocation patterns accordingly.
 
 ## Revocation failure modes
 
 By default the relay **does not enforce revocation** — if both push and polling transports are unconfigured, the revocation set is empty, so every otherwise-valid token is accepted (there is nothing to check against). This is fail-open on revocation. To make revocation enforceable, configure at least one transport.
+
+If `revocations.json` can't be read or parsed when the relay starts, the relay starts anyway, without those revocations, as on a new volume: refusing to start would take every document on the relay offline. It renames the file to `revocations.json.unreadable-<ms>` (the time, in Unix milliseconds) and logs an error. If a polling feed is configured, revocations from the last day come back from it; push the others again. The file's `revocations` array has the push body's shape.
 
 If you configure both transports and both fail simultaneously, the relay continues serving with the last-known revocation set. This is intentional — a control-plane outage should not knock all relays offline. If your threat model requires fail-closed-on-staleness, decommission stale relays externally. The relay has no revocation-staleness metric; `/metrics` reports `relay_revocation_set_size`. Watch the log for `revocation poll:` warnings.
