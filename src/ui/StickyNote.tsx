@@ -16,6 +16,7 @@
 import React, { useRef, useState, useCallback, useEffect } from 'react';
 import { formatCombo } from '../engine/keybindings';
 import { useWhiteboardStore } from '../store/whiteboardStore';
+import { isActiveDocReadOnly } from '../store/documentRegistry';
 import { useColorPaletteStore } from '../store/colorPaletteStore';
 import { NOTE_PRESET_COLORS } from '../types/Whiteboard';
 import { getContrastColor, darken } from '../utils/color';
@@ -141,6 +142,9 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id, readOnly = false }) 
     if (!note || (!isDragging && !isResizing)) return;
 
     const handleMouseMove = (e: PointerEvent) => {
+      // A drag or resize under way when the document turns read-only stops
+      // writing there.
+      if (isActiveDocReadOnly()) return;
       if (isDragging) {
         const newX = e.clientX - dragStart.x;
         const newY = e.clientY - dragStart.y;

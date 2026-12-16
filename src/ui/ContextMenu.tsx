@@ -5,7 +5,7 @@ import { hasCanvasClipboard, requestPasteAt } from '../engine/Engine';
 import { Vec2 } from '../math/Vec2';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { applyDefaultStyleProfile } from '../store/defaultStyleProfile';
-import { isActiveDocReadOnly } from '../store/documentRegistry';
+import { useActiveDocReadOnly } from '../store/documentRegistry';
 import { clampToViewport, placeFlyout } from './contextMenuUtils';
 import { useSessionStore } from '../store/sessionStore';
 import { useDocumentStore } from '../store/documentStore';
@@ -362,7 +362,9 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
     [addHere],
   );
   const canvasCommands = useMemo(() => getCanvasMenuCommands(), []);
-  const readOnly = isActiveDocReadOnly();
+  // Followed while the menu is open, not read once as it opens: if the document
+  // turns read-only meanwhile, the editing items go at once.
+  const readOnly = useActiveDocReadOnly();
 
   // JP-305 Slice D: expand to the connected chain, and auto-layout the
   // selection. Both delegate to the shared selectionLayout actions so the

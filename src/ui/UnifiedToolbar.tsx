@@ -31,12 +31,14 @@ import { openRestoredDocument } from '../services/openDocument';
 import { useDocumentNamingStore } from '../services/documentNaming';
 import { useRelaySessionUsable } from '../store/connectionStore';
 import {
+  activeDocReadOnlyReason,
   readOnlyNotice,
   useActiveDocReadOnly,
   useActiveDocReadOnlyReason,
   useActiveDocumentId,
   useActiveDocumentRecord,
 } from '../store/documentRegistry';
+import { useNotificationStore } from '../store/notificationStore';
 import { useAutoSave } from '../hooks/useAutoSave';
 import { opener } from '../platform/opener';
 import { LayoutSelector } from './layout/LayoutSelector';
@@ -91,7 +93,14 @@ export function DocumentInfo() {
   const handleSubmit = useCallback(() => {
     const trimmed = editValue.trim();
     if (trimmed && trimmed !== currentDocumentName) {
-      renameDocument(trimmed);
+      // The field can be open when the document turns read-only: the rename is
+      // refused then, and says why rather than putting the old name back.
+      const reason = activeDocReadOnlyReason();
+      if (reason !== null) {
+        useNotificationStore.getState().info(`${readOnlyNotice(reason)}, so it can’t be renamed.`);
+      } else {
+        renameDocument(trimmed);
+      }
     }
     setIsEditing(false);
   }, [editValue, currentDocumentName, renameDocument]);

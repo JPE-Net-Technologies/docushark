@@ -6,7 +6,7 @@
  * menu keeps what reads: Select connected, Copy style, Export, Save to Library.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 
 const engine = vi.hoisted(() => ({ hasCanvasClipboard: vi.fn(() => true), requestPasteAt: vi.fn() }));
 vi.mock('../engine/Engine', () => engine);
@@ -16,7 +16,8 @@ import { ContextMenu } from './ContextMenu';
 import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
 import { DEFAULT_CONNECTOR, DEFAULT_FILE_SHAPE, type ConnectorShape, type FileShape, type GroupShape, type RectangleShape, type Shape } from '../shapes/Shape';
-import { closeDocument, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
+import { setMovingToTrash } from '../store/movingToTrash';
+import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
 
 const box = (id: string, x: number): RectangleShape => ({
   id, type: 'rectangle', x, y: 0, width: 40, height: 30, rotation: 0, opacity: 1, locked: false, visible: true,
@@ -74,6 +75,23 @@ describe.each(['view-only', 'moving-to-trash'] as const)('the menu on a selectio
     cleanup();
     openMenu(['f']);
     expect(label('Replace File...')).toBeNull();
+  });
+});
+
+// The menu follows the gate while it is open, not only when it opens: a menu
+// opened on an editable document, which then turns read-only (a demotion, or a
+// move to Trash starting), drops its editing items at once.
+describe('a menu open when the document turns read-only', () => {
+  beforeEach(() => openEditableDocument());
+
+  it('keeps what reads, and drops what edits', () => {
+    openMenu(['a', 'b', 'ab', 'g', 'f', 'd']);
+    expect(label('Delete')).not.toBeNull();
+    act(() => setMovingToTrash(OPEN_DOC_ID, true));
+    for (const text of EDITING) expect(label(text), text).toBeNull();
+    for (const text of ['Select connected', 'Copy style', 'Save to Library...', 'Export Selection...']) {
+      expect(label(text), text).not.toBeNull();
+    }
   });
 });
 

@@ -9,6 +9,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { DocumentInfo } from './UnifiedToolbar';
 import { MobileDocumentInfo } from './mobile/MobileDocumentInfo';
 import { usePersistenceStore } from '../store/persistenceStore';
+import { useNotificationStore } from '../store/notificationStore';
+import { setMovingToTrash } from '../store/movingToTrash';
 import { useDocumentNamingStore } from '../services/documentNaming';
 import { OPEN_DOC_ID, closeDocument, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
 
@@ -54,6 +56,28 @@ describe.each(['view-only', 'moving-to-trash'] as const)('the title of a read-on
     expect(nameField()).toBeNull();
     expect(screen.queryByRole('button', { name: 'Rename' })).toBeNull();
     expect(screen.getByText(notice)).toBeTruthy();
+  });
+});
+
+// The toolbar's name field can be open when the document turns read-only (a
+// demotion, or a move to Trash starting): the rename is refused, and says why
+// rather than putting the old name back without a word.
+describe('a rename under way when the document turns read-only', () => {
+  beforeEach(() => openEditableDocument());
+
+  it('in the toolbar: Enter leaves the name, and says why', () => {
+    useNotificationStore.setState({ notifications: [] });
+    render(<DocumentInfo />);
+    fireEvent.click(screen.getByTitle('Click to rename'));
+    const field = nameField() as HTMLInputElement;
+    fireEvent.change(field, { target: { value: 'Renamed' } });
+    act(() => setMovingToTrash(OPEN_DOC_ID, true));
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(usePersistenceStore.getState().currentDocumentName).toBe('Plan');
+    expect(useNotificationStore.getState().notifications.map((n) => n.message)).toEqual([
+      'This document is moving to Trash, so it can’t be renamed.',
+    ]);
+    expect(nameField()).toBeNull();
   });
 });
 

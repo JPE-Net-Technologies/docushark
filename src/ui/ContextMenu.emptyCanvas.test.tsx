@@ -12,6 +12,7 @@ const doc = vi.hoisted(() => ({ readOnly: false }));
 vi.mock('../store/documentRegistry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../store/documentRegistry')>()),
   isActiveDocReadOnly: () => doc.readOnly,
+  useActiveDocReadOnly: () => doc.readOnly,
 }));
 
 import { ContextMenu } from './ContextMenu';

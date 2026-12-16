@@ -5,10 +5,11 @@
  * with the next load. Switching boards and closing stay: they change nothing.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Whiteboard } from './Whiteboard';
 import { useWhiteboardStore } from '../store/whiteboardStore';
-import { closeDocument, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
+import { setMovingToTrash } from '../store/movingToTrash';
+import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
 
 let first = '';
 let second = '';
@@ -74,6 +75,48 @@ describe.each(['view-only', 'moving-to-trash'] as const)('a read-only Whiteboard
   });
 });
 
+// A board menu, a tab rename or a note drag can be under way when the document
+// turns read-only (a demotion, or a move to Trash starting): each is gated where
+// it writes, so finishing it changes nothing.
+describe('a Whiteboard whose document turns read-only with a gesture under way', () => {
+  beforeEach(() => openEditableDocument());
+  const turnReadOnly = () => act(() => setMovingToTrash(OPEN_DOC_ID, true));
+  const noteNow = () => useWhiteboardStore.getState().boards[first]!.notes[note]!;
+
+  it.each(['Duplicate', 'Delete', 'Rename'])('%s, from a board menu opened before the switch, changes nothing', (item) => {
+    render(<Whiteboard />);
+    fireEvent.contextMenu(tab('Ideas'));
+    turnReadOnly();
+    expect(screen.getByText('Moving to Trash')).toBeTruthy();
+    const before = boardsNow();
+    fireEvent.click(screen.getByText(item));
+    expect(boardsNow()).toBe(before);
+    expect(document.querySelector('.whiteboard-board-tab-input')).toBeNull();
+  });
+
+  it('a tab rename begun before the switch leaves the name', () => {
+    render(<Whiteboard />);
+    fireEvent.doubleClick(tab('Ideas'));
+    const input = document.querySelector('.whiteboard-board-tab-input') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Renamed' } });
+    turnReadOnly();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(useWhiteboardStore.getState().boards[first]!.name).toBe('Ideas');
+  });
+
+  it('a note drag under way stops moving the note at the switch', () => {
+    render(<Whiteboard />);
+    fireEvent.pointerDown(noteEl(), { button: 0, isPrimary: true, pointerType: 'mouse', clientX: 50, clientY: 50 });
+    fireEvent.pointerMove(document, { clientX: 60, clientY: 60 });
+    const moved = noteNow().x;
+    expect(moved).toBe(50);
+    turnReadOnly();
+    fireEvent.pointerMove(document, { clientX: 150, clientY: 150 });
+    fireEvent.pointerUp(document, {});
+    expect(noteNow().x).toBe(moved);
+  });
+});
+
 describe('an editable Whiteboard (the same controls, for contrast)', () => {
   beforeEach(() => openEditableDocument());
 
@@ -96,6 +139,24 @@ describe('an editable Whiteboard (the same controls, for contrast)', () => {
     fireEvent.pointerUp(document, {});
     expect(useWhiteboardStore.getState().boards[first]!.notes[note]!.x).toBe(140);
     fireEvent.doubleClick(tab('Ideas'));
+    const input = document.querySelector('.whiteboard-board-tab-input') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Renamed' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(useWhiteboardStore.getState().boards[first]!.name).toBe('Renamed');
+  });
+
+  it('the board menu duplicates, deletes and renames', () => {
+    render(<Whiteboard />);
+    const count = () => useWhiteboardStore.getState().boardOrder.length;
+    const start = count();
+    fireEvent.contextMenu(tab('Ideas'));
+    fireEvent.click(screen.getByText('Duplicate'));
+    expect(count()).toBe(start + 1);
+    fireEvent.contextMenu(tab('Later'));
+    fireEvent.click(screen.getByText('Delete'));
+    expect(count()).toBe(start);
+    fireEvent.contextMenu(tab('Ideas'));
+    fireEvent.click(screen.getByText('Rename'));
     expect(document.querySelector('.whiteboard-board-tab-input')).toBeTruthy();
   });
 });

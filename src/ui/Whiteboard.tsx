@@ -12,7 +12,7 @@
 import React, { useCallback, useEffect, useState, useRef, useLayoutEffect } from 'react';
 import { NotebookPen } from 'lucide-react';
 import { useWhiteboardStore } from '../store/whiteboardStore';
-import { useActiveDocReadOnlyReason } from '../store/documentRegistry';
+import { isActiveDocReadOnly, useActiveDocReadOnlyReason } from '../store/documentRegistry';
 import { StickyNote } from './StickyNote';
 import { device } from '../platform/device';
 import { clampToViewport } from './contextMenuUtils';
@@ -121,8 +121,10 @@ export const Whiteboard: React.FC = () => {
     setEditValue(currentName);
   }, []);
 
+  // A rename, or a board menu, can be open when the document turns read-only:
+  // each action is gated where it runs, so it changes nothing then.
   const handleEditSubmit = useCallback(() => {
-    if (editingBoardId && editValue.trim()) {
+    if (editingBoardId && editValue.trim() && !isActiveDocReadOnly()) {
       renameBoard(editingBoardId, editValue.trim());
     }
     setEditingBoardId(null);
@@ -180,7 +182,7 @@ export const Whiteboard: React.FC = () => {
 
   const handleContextRename = useCallback(() => {
     const board = boards[contextMenu.boardId];
-    if (board) {
+    if (board && !isActiveDocReadOnly()) {
       setEditingBoardId(contextMenu.boardId);
       setEditValue(board.name);
     }
@@ -188,12 +190,12 @@ export const Whiteboard: React.FC = () => {
   }, [contextMenu.boardId, boards, closeContextMenu]);
 
   const handleContextDuplicate = useCallback(() => {
-    duplicateBoard(contextMenu.boardId);
+    if (!isActiveDocReadOnly()) duplicateBoard(contextMenu.boardId);
     closeContextMenu();
   }, [contextMenu.boardId, duplicateBoard, closeContextMenu]);
 
   const handleContextDelete = useCallback(() => {
-    if (boardOrder.length > 1) {
+    if (boardOrder.length > 1 && !isActiveDocReadOnly()) {
       deleteBoard(contextMenu.boardId);
     }
     closeContextMenu();
