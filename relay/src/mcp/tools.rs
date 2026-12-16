@@ -11985,16 +11985,19 @@ mod tests {
 
     #[test]
     fn protect_math_stays_linear_on_a_page_of_list_formulas() {
-        // A write may carry 1 MiB. Here every item holds a formula and a code
-        // block, so a check that compared each formula with every block would
-        // grow with their product: seconds in a debug build, where these passes
-        // take well under one.
-        let md = "- a\n\n  $$x$$\n\n      code\n\n".repeat(40_000);
+        // A write may carry 1 MiB. The page opens with one line of 50,000
+        // nested markers (reading each item's whole line once cost minutes),
+        // then items that each hold a formula and a code block. These passes
+        // take well under a second in a debug build; the bound only catches a
+        // blowup.
+        let mut md = "- ".repeat(50_000);
+        md.push_str("a\n\n  $$x$$\n\n");
+        md.push_str(&"- a\n\n  $$x$$\n\n      code\n\n".repeat(35_000));
         let started = std::time::Instant::now();
         let out = protect_math(&md);
         let took = started.elapsed();
         assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
-        assert_eq!(out.matches("\n  <div data-math-block").count(), 40_000);
+        assert_eq!(out.matches("\n  <div data-math-block").count(), 35_001);
     }
 
     #[test]
