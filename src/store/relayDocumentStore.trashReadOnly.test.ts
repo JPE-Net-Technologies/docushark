@@ -79,18 +79,24 @@ function openWorkspaceDocument(deleteDocument: () => Promise<void>): void {
   openIt();
 }
 
+/** Deletes not answered yet: a test that fails half-way leaves its move waiting. */
+const unanswered = new Set<() => void>();
+
 /** A delete the workspace answers only when the test says so. */
 function slowDelete() {
   let started = false;
-  let answer = () => {};
   const deleteDocument = vi.fn(
     () =>
       new Promise<void>((resolve) => {
         started = true;
-        answer = resolve;
+        unanswered.add(resolve);
       }),
   );
-  return { deleteDocument, started: () => started, finish: () => answer() };
+  const finish = () => {
+    for (const answer of unanswered) answer();
+    unanswered.clear();
+  };
+  return { deleteDocument, started: () => started, finish };
 }
 
 beforeEach(() => {
@@ -99,31 +105,29 @@ beforeEach(() => {
   useDocumentRegistry.setState({ activeDocumentId: null });
   useMovingToTrashStore.setState({ moving: {} });
 });
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
+  // Answer a delete a failed test left waiting, and let its move end: the next
+  // test's Move to Trash would otherwise join that move.
+  for (const answer of unanswered) answer();
+  unanswered.clear();
+  await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
 describe('Move to Trash of the open workspace document', () => {
   it('is read-only from the start of the move until the workspace has deleted it', async () => {
-    let deleting = false;
-    let finish = () => {};
-    openWorkspaceDocument(
-      () =>
-        new Promise<void>((resolve) => {
-          deleting = true;
-          finish = resolve;
-        }),
-    );
+    const workspace = slowDelete();
+    openWorkspaceDocument(workspace.deleteDocument);
     expect(isActiveDocReadOnly()).toBe(false);
 
     const move = useRelayDocumentStore.getState().trashRelayDocument(ID);
     // At once, before Trash takes its copy.
     expect(isActiveDocReadOnly()).toBe(true);
-    await vi.waitFor(() => expect(deleting).toBe(true));
+    await vi.waitFor(() => expect(workspace.started()).toBe(true));
     // Still, while the workspace deletes it.
     expect(isActiveDocReadOnly()).toBe(true);
 
-    finish();
+    workspace.finish();
     await move;
     expect(isMovingToTrash(ID)).toBe(false);
   });
@@ -143,15 +147,8 @@ describe('Move to Trash of the open workspace document', () => {
   });
 
   it('marks only the document moving: another one opened meanwhile is editable', async () => {
-    let deleting = false;
-    let finish = () => {};
-    openWorkspaceDocument(
-      () =>
-        new Promise<void>((resolve) => {
-          deleting = true;
-          finish = resolve;
-        }),
-    );
+    const workspace = slowDelete();
+    openWorkspaceDocument(workspace.deleteDocument);
     const move = useRelayDocumentStore.getState().trashRelayDocument(ID);
     const readOnly = renderHook(() => useActiveDocReadOnly());
     const moving = renderHook(() => useActiveDocMovingToTrash());
@@ -165,8 +162,8 @@ describe('Move to Trash of the open workspace document', () => {
     expect(isActiveDocReadOnly()).toBe(false);
     expect([readOnly.result.current, moving.result.current, isActiveDocMovingToTrash()]).toEqual([false, false, false]);
 
-    await vi.waitFor(() => expect(deleting).toBe(true));
-    finish();
+    await vi.waitFor(() => expect(workspace.started()).toBe(true));
+    workspace.finish();
     await move.catch(() => {});
   });
 
