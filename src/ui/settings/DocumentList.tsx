@@ -35,6 +35,7 @@ import { isWorkspaceCollection, type Collection } from '../../store/collectionSt
 import { useBreakpoint } from '../layout/useBreakpoint';
 import type { DocumentBrowserView } from '../../store/uiPreferencesStore';
 import type { DocumentRecord } from '../../types/DocumentRegistry';
+import { useMovingToTrashStore } from '../../store/movingToTrash';
 import {
   canDelete,
   canEdit,
@@ -95,6 +96,9 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
     handleSetTags,
     setSearchQuery,
   } = model;
+  // Documents on their way to Trash: Trash keeps the copy taken when the move
+  // began, so a new name or tags now would be lost.
+  const movingToTrash = useMovingToTrashStore((state) => state.moving);
 
   // Chip click IS the tag filter: fill `#tag` into the search box (JP-388).
   const handleTagClick = useCallback(
@@ -121,12 +125,13 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
 
   const renderCard = (record: DocumentRecord) => {
     const accent = accentByDoc.get(record.id);
+    // Its name and tags change only while it can be edited, and isn't moving
+    // to Trash.
+    const editable = canEdit(record, currentUser?.id, currentUser?.role) && movingToTrash[record.id] !== true;
     // Tag edits (JP-388): local docs always; workspace docs only with a usable
     // relay session; cached (offline-only) docs are read-only for tags —
     // offline tag-queueing is deliberately out of scope for this slice.
-    const canTag =
-      canEdit(record, currentUser?.id, currentUser?.role) &&
-      (record.type === 'local' || (record.type === 'remote' && relaySessionUsable));
+    const canTag = editable && (record.type === 'local' || (record.type === 'remote' && relaySessionUsable));
     return (
       <DocumentCard
         key={record.id}
@@ -141,7 +146,7 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
         onPermanentDelete={
           canDelete(record, currentUser?.id, currentUser?.role) ? handlePermanentDelete : undefined
         }
-        onRename={canEdit(record, currentUser?.id, currentUser?.role) ? handleRename : undefined}
+        onRename={editable ? handleRename : undefined}
         onEditPermissions={
           canManagePermissions(record, cloudSignedIn, currentUser?.id, currentUser?.role)
             ? (id: string) => openAccessPanel({ scope: 'document', documentId: id })

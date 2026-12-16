@@ -337,6 +337,18 @@
 }
 
 /* Not named yet (DSK-209): muted, with a pencil that says it can be. */
+/* A document that can't be edited here: its name, not a rename button. */
+.document-name-button.is-readonly {
+  display: inline-block;
+  cursor: default;
+}
+
+/* Above the dark theme's hover, which is as specific as the plain rule. */
+.document-info .document-name-button.is-readonly:hover {
+  background: transparent;
+  border-color: transparent;
+}
+
 .document-name-button.is-untitled {
   display: inline-flex;
   align-items: center;

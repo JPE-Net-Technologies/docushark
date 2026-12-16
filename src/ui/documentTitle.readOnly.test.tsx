@@ -1,0 +1,79 @@
+/**
+ * The title of a read-only document (a viewer's, or one moving to Trash) is
+ * shown, not offered for renaming: in the toolbar, in the phone's title
+ * popover, and when the "Give this document a name?" prompt asks for it.
+ * Before, all three opened a name field, and the rename was then lost.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { DocumentInfo } from './UnifiedToolbar';
+import { MobileDocumentInfo } from './mobile/MobileDocumentInfo';
+import { usePersistenceStore } from '../store/persistenceStore';
+import { useDocumentNamingStore } from '../services/documentNaming';
+import { OPEN_DOC_ID, closeDocument, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
+
+beforeEach(() => {
+  usePersistenceStore.setState({
+    currentDocumentId: OPEN_DOC_ID,
+    currentDocumentName: 'Plan',
+    documents: { [OPEN_DOC_ID]: { id: OPEN_DOC_ID, name: 'Plan', pageCount: 1, createdAt: 1, modifiedAt: 1 } },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  closeDocument();
+});
+
+const nameField = () => document.querySelector('input.document-name-input, input.mobile-doc-info-input');
+
+describe.each(['view-only', 'moving-to-trash'] as const)('the title of a read-only document (%s)', (why) => {
+  beforeEach(() => openReadOnlyDocument(why));
+  const notice = why === 'view-only' ? 'This document is view only' : 'This document is moving to Trash';
+
+  it('in the toolbar: the name, with no way to rename it', () => {
+    render(<DocumentInfo />);
+    const name = screen.getByText('Plan');
+    expect(name.closest('button')).toBeNull();
+    expect(name.getAttribute('title')).toBe(notice);
+    fireEvent.click(name);
+    fireEvent.doubleClick(name);
+    expect(nameField()).toBeNull();
+  });
+
+  it('the naming prompt opens no name field', () => {
+    render(<DocumentInfo />);
+    act(() => useDocumentNamingStore.getState().requestTitleEdit());
+    expect(nameField()).toBeNull();
+  });
+
+  it("in the phone's title popover: the name, and no Rename", () => {
+    render(<MobileDocumentInfo />);
+    fireEvent.click(screen.getByRole('button', { name: /^Document: Plan/ }));
+    expect(screen.getByRole('dialog', { name: 'Document info' })).toBeTruthy();
+    expect(nameField()).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Rename' })).toBeNull();
+    expect(screen.getByText(notice)).toBeTruthy();
+  });
+});
+
+describe('the title of an editable document (for contrast)', () => {
+  beforeEach(() => openEditableDocument());
+
+  it('renames from the toolbar', () => {
+    render(<DocumentInfo />);
+    fireEvent.click(screen.getByTitle('Click to rename'));
+    const field = nameField() as HTMLInputElement;
+    fireEvent.change(field, { target: { value: 'Renamed' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(usePersistenceStore.getState().currentDocumentName).toBe('Renamed');
+  });
+
+  it('renames from the phone popover', () => {
+    render(<MobileDocumentInfo />);
+    fireEvent.click(screen.getByRole('button', { name: /^Document: Plan/ }));
+    fireEvent.change(nameField()!, { target: { value: 'Renamed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    expect(usePersistenceStore.getState().currentDocumentName).toBe('Renamed');
+  });
+});

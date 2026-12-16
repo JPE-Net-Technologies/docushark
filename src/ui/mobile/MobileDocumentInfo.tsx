@@ -6,7 +6,8 @@
  * focus tabs on the right. Here the name moves behind an ⓘ button next to
  * Documents; tapping it opens a small popover to read the status and rename the
  * doc. The button keeps a dirty dot so unsaved state is still glanceable without
- * opening it.
+ * opening it. A document that can't be edited here (the read-only gate) shows
+ * its name and why, with no rename.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -15,11 +16,13 @@ import { Icon } from '../icons';
 import { usePersistenceStore, UNTITLED_DOCUMENT_NAME } from '../../store/persistenceStore';
 import { useDocumentNamingStore } from '../../services/documentNaming';
 import { useAutoSave } from '../../hooks/useAutoSave';
+import { readOnlyNotice, useActiveDocReadOnlyReason } from '../../store/documentRegistry';
 import './MobileDocumentInfo.css';
 
 export function MobileDocumentInfo() {
   const currentDocumentName = usePersistenceStore((s) => s.currentDocumentName);
   const renameDocument = usePersistenceStore((s) => s.renameDocument);
+  const readOnlyReason = useActiveDocReadOnlyReason();
   const { isDirty, status, saveNow } = useAutoSave();
 
   const [open, setOpen] = useState(false);
@@ -124,37 +127,46 @@ export function MobileDocumentInfo() {
         <div className="mobile-doc-info-pop" role="dialog" aria-label="Document info">
           {/* A form with a Rename button (DSK-290): on a phone there was no way
               to confirm. The keyboard's Done only closes the keyboard, so an
-              edited name is also kept when the field loses focus. */}
-          <form
-            className="mobile-doc-info-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              submit();
-            }}
-          >
-            <label className="mobile-doc-info-field">
+              edited name is also kept when the field loses focus. A read-only
+              document shows its name and why instead. */}
+          {readOnlyReason !== null ? (
+            <div className="mobile-doc-info-field">
               <span className="mobile-doc-info-label">Name</span>
-              <input
-                type="text"
-                className="mobile-doc-info-input"
-                value={name}
-                enterKeyHint="done"
-                onChange={(e) => setName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    submit();
-                  }
-                }}
-                onBlur={() => {
-                  if (!settledRef.current) commit();
-                }}
-              />
-            </label>
-            <button type="submit" className="mobile-doc-info-rename">
-              Rename
-            </button>
-          </form>
+              <span className="mobile-doc-info-readonly-name">{currentDocumentName}</span>
+              <span className="mobile-doc-info-label">{readOnlyNotice(readOnlyReason)}</span>
+            </div>
+          ) : (
+            <form
+              className="mobile-doc-info-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                submit();
+              }}
+            >
+              <label className="mobile-doc-info-field">
+                <span className="mobile-doc-info-label">Name</span>
+                <input
+                  type="text"
+                  className="mobile-doc-info-input"
+                  value={name}
+                  enterKeyHint="done"
+                  onChange={(e) => setName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      submit();
+                    }
+                  }}
+                  onBlur={() => {
+                    if (!settledRef.current) commit();
+                  }}
+                />
+              </label>
+              <button type="submit" className="mobile-doc-info-rename">
+                Rename
+              </button>
+            </form>
+          )}
           <div className="mobile-doc-info-status">
             <span className={`mobile-doc-info-dot ${statusState}`} aria-hidden="true" />
             <span>{statusLabel}</span>

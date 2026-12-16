@@ -5,8 +5,9 @@
  * DocumentsHome; here we feed `groupedSections` directly.)
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { setMovingToTrash, useMovingToTrashStore } from '../../store/movingToTrash';
 import { DocumentList, SelectionBar } from './DocumentList';
 
 // The cards' props, to read what each was offered. No other test here renders one.
@@ -182,5 +183,62 @@ describe('DocumentList — Edit permissions', () => {
     render(<DocumentList model={listModel(false)} />);
     expect(cards[cards.length - 1]).toBeDefined();
     expect(cards[cards.length - 1]?.['onEditPermissions']).toBeUndefined();
+  });
+});
+
+/* ── A document on its way to Trash ─────────────────────────────────────────── */
+
+describe('DocumentList — a document moving to Trash', () => {
+  beforeEach(() => {
+    cleanup();
+    cards.length = 0;
+  });
+  afterEach(() => useMovingToTrashStore.setState({ moving: {} }));
+
+  const owned = {
+    type: 'remote',
+    id: 'r1',
+    name: 'Plan',
+    pageCount: 1,
+    createdAt: 0,
+    modifiedAt: 0,
+    permission: 'owner',
+  } as DocumentBrowserModel['documentList'][number];
+  const listModel = () =>
+    stubModel({
+      documentList: [owned],
+      groupedSections: undefined,
+      accentByDoc: new Map(),
+      selectedIds: new Set(),
+      hasSelection: false,
+      isAvailableOffline: () => false,
+      offlineStatuses: new Map(),
+      offlineProgress: new Map(),
+      currentUser: { id: 'me', role: 'member' },
+      assignments: {},
+      collections: [],
+      allTags: [],
+      relaySessionUsable: true,
+      cloudSignedIn: true,
+      handleRename: vi.fn(),
+      handleSetTags: vi.fn(),
+    } as unknown as Partial<DocumentBrowserModel>);
+  const card = () => cards[cards.length - 1]!;
+
+  it('offers no Rename and no tags while it moves (Trash keeps the copy taken first)', () => {
+    setMovingToTrash('r1', true);
+    render(<DocumentList model={listModel()} />);
+    expect(card()['onRename']).toBeUndefined();
+    expect(card()['onSetTags']).toBeUndefined();
+  });
+
+  it('offers them again once the move ends, and while none is under way', () => {
+    render(<DocumentList model={listModel()} />);
+    expect(typeof card()['onRename']).toBe('function');
+    expect(typeof card()['onSetTags']).toBe('function');
+    act(() => setMovingToTrash('r1', true));
+    expect(card()['onRename']).toBeUndefined();
+    act(() => setMovingToTrash('r1', false));
+    expect(typeof card()['onRename']).toBe('function');
   });
 });

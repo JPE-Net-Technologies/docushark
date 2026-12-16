@@ -768,12 +768,15 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         const res = await usePersistenceStore.getState().renameDocumentById(docId, newName);
         if (!res.ok) {
           const { useNotificationStore } = await import('../../store/notificationStore');
+          const note = cantChangeNote(res.reason);
           useNotificationStore
             .getState()
             .error(
-              res.reason === 'not-found'
-                ? 'Couldn’t rename — the document wasn’t found.'
-                : 'Couldn’t rename — check your connection and try again.',
+              note
+                ? `Couldn’t rename — ${note}.`
+                : res.reason === 'not-found'
+                  ? 'Couldn’t rename — the document wasn’t found.'
+                  : 'Couldn’t rename — check your connection and try again.',
             );
         }
       })();
@@ -786,14 +789,17 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     const res = await usePersistenceStore.getState().setDocumentTags(docId, tags);
     if (!res.ok) {
       const { useNotificationStore } = await import('../../store/notificationStore');
+      const note = cantChangeNote(res.reason);
       useNotificationStore
         .getState()
         .error(
-          res.reason === 'version-conflict'
-            ? 'The workspace copy changed since you opened the list — refresh and try tagging again.'
-            : res.reason === 'not-found'
-              ? 'Couldn’t update tags — the document wasn’t found.'
-              : 'Couldn’t update tags — check your connection and try again.',
+          note
+            ? `Couldn’t update tags — ${note}.`
+            : res.reason === 'version-conflict'
+              ? 'The workspace copy changed since you opened the list — refresh and try tagging again.'
+              : res.reason === 'not-found'
+                ? 'Couldn’t update tags — the document wasn’t found.'
+                : 'Couldn’t update tags — check your connection and try again.',
         );
     }
   }, []);
@@ -1589,6 +1595,13 @@ function stayingMessage(count: number, blocked: DeleteRefusal): string {
     default:
       return `${which}: the workspace isn’t connected yet.`;
   }
+}
+
+/** Why a document's name or tags can't change now, for a toast; null for any other refusal. */
+function cantChangeNote(reason: string): string | null {
+  if (reason === 'moving-to-trash') return 'the document is moving to Trash';
+  if (reason === 'read-only') return 'the document is view only';
+  return null;
 }
 
 /** Check if user can delete a document */
