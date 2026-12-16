@@ -11,11 +11,13 @@ pub mod error;
 pub mod jwks;
 pub mod jwt;
 pub mod revocation;
+pub mod revocation_poll;
 
 pub use error::AuthError;
 pub use jwks::{JwksCache, JwksMetrics};
 pub use jwt::{validate_token, OidcClaims, OidcValidationConfig, WorkspaceClaim, WorkspaceRole};
 pub use revocation::{Revocation, RevocationBatch, RevocationSet};
+pub use revocation_poll::poll_revocations;
 
 /// Auth state bundle held on `ServerState` + `McpAppState`. Cheap to
 /// clone (everything inside is `Arc`-shared).
