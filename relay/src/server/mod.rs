@@ -1165,11 +1165,7 @@ impl ServerState {
                 _ => log::warn!("the closure record of {} can't be read, so it isn't kept on the volume", ws.as_str()),
             }
         }
-        for ((open_ws, doc_id), _) in self.sync_registry.entries() {
-            if closures.status(&open_ws) == closure::Closure::Closed {
-                self.sync_registry.evict(&open_ws, &doc_id);
-            }
-        }
+        self.drop_documents_of(|open_ws| closures.status(open_ws) == closure::Closure::Closed);
         closures.announce();
     }
 
@@ -1200,11 +1196,7 @@ impl ServerState {
         closures.mark_closed(ws);
         let recorded = self.record_closure(ws).await;
 
-        for ((open_ws, doc_id), _) in self.sync_registry.entries() {
-            if &open_ws == ws {
-                self.sync_registry.evict(&open_ws, &doc_id);
-            }
-        }
+        self.drop_documents_of(|open_ws| open_ws == ws);
         closures.announce();
         let closed_at = recorded.inspect_err(|e| {
             log::warn!("workspace {} closed, but its record isn't all written: {}", ws.as_str(), e);
@@ -1215,6 +1207,18 @@ impl ServerState {
         }
         log::info!("workspace {} closed", ws.as_str());
         Ok(closed_at)
+    }
+
+    /// Drop, unsaved, the documents of the workspaces `closed` picks: those
+    /// open, and those being opened, whose hydration is waited for (see
+    /// [`crate::sync::DocRegistry::evict`]), so that none is left open behind
+    /// a close.
+    fn drop_documents_of(&self, closed: impl Fn(&WorkspaceId) -> bool) {
+        for (ws, doc_id) in self.sync_registry.open_or_opening() {
+            if closed(&ws) {
+                self.sync_registry.evict(&ws, &doc_id);
+            }
+        }
     }
 
     /// Write the record of `ws`'s closure to the volume and to object storage:
@@ -2627,8 +2631,37 @@ impl ServerState {
                 continue;
             }
             // Checked again under the document's snapshot lock, which a
-            // restore that took the document meanwhile may hold.
-            self.snapshot_doc_inner(&ws, &doc_id, &handle, ProseBaseline::Sidecar, true);
+            // restore that took the document meanwhile may hold. A snapshot
+            // that panics may have taken the dirty flag without saving: the
+            // document is marked dirty again for the next sweep, and this one
+            // carries on with the others, then the sweeper's other passes.
+            let snapshot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.snapshot_doc_inner(&ws, &doc_id, &handle, ProseBaseline::Sidecar, true)
+            }));
+            if let Err(panic) = snapshot {
+                handle.mark_dirty();
+                log::error!(
+                    "snapshot of {}/{} panicked, and it stays dirty: {}",
+                    ws.as_str(),
+                    doc_id.as_str(),
+                    panic_message(&panic)
+                );
+            }
+        }
+    }
+
+    /// One pass of the sweeper: flatten dirty Y.Docs first (JP-36), when
+    /// `snapshots` are on, then reclaim cold, R2-confirmed docs from the volume
+    /// cache (JP-231), then reclaim deferred orphans whose grace has elapsed
+    /// (JP-127 follow-up; no-op when grace is 0 or nothing is pending).
+    pub(crate) fn sweep(&self, snapshots: bool, doc_cache_max_bytes: u64) {
+        if snapshots {
+            self.sweep_snapshots();
+        }
+        self.evict_cold_docs_if_over_budget(doc_cache_max_bytes);
+        let reclaimed = self.blob_store.reclaim_expired_orphans();
+        if reclaimed > 0 {
+            log::info!("sweeper reclaimed {} expired orphan blob(s)", reclaimed);
         }
     }
 
@@ -2693,12 +2726,8 @@ impl ServerState {
         }
         let low_water = max_bytes / 100 * 85;
         let snapshot = self.doc_store.cache_snapshot();
-        let resident: HashSet<(WorkspaceId, DocId)> = self
-            .sync_registry
-            .entries()
-            .into_iter()
-            .map(|((ws, doc_id), _)| (ws, doc_id))
-            .collect();
+        // A document being opened counts: its files are being read.
+        let resident: HashSet<(WorkspaceId, DocId)> = self.sync_registry.open_or_opening().into_iter().collect();
         let victims = documents::select_victims(&snapshot, &resident, max_bytes, low_water);
         if victims.is_empty() {
             log::info!(
@@ -2901,6 +2930,20 @@ impl ServerState {
                 doc_id.as_str(),
                 e
             );
+        }
+    }
+}
+
+/// The snapshot sweeper's loop (JP-36): one `sweep` per tick, until the ticks
+/// end. A sweep that panics is logged, and the next tick sweeps again: the
+/// panic used to end the sweeper for the life of the process, and dirty
+/// documents were then saved only as their last client left. The sweep runs
+/// on the async worker, as one sequence: its passes check, then act, and on a
+/// one-worker runtime nothing else of the relay lands in between.
+async fn run_sweeper<T>(mut ticks: impl futures_util::Stream<Item = T> + Unpin, sweep: impl Fn()) {
+    while ticks.next().await.is_some() {
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&sweep)) {
+            log::error!("snapshot sweep panicked: {}", panic_message(&panic));
         }
     }
 }
@@ -3435,21 +3478,11 @@ impl WebSocketServer {
                     tokio::time::interval(std::time::Duration::from_secs(tick_secs));
                 // Skip the immediate first tick; nothing is dirty at startup.
                 ticker.tick().await;
-                loop {
-                    ticker.tick().await;
-                    // Flatten dirty Y.Docs first (JP-36), then reclaim cold,
-                    // R2-confirmed docs from the volume cache (JP-231).
-                    if snapshot_interval_secs > 0 {
-                        sweeper_state.sweep_snapshots();
-                    }
-                    sweeper_state.evict_cold_docs_if_over_budget(doc_cache_max_bytes);
-                    // JP-127 follow-up: reclaim deferred orphans whose grace has
-                    // elapsed (no-op when grace is 0 or nothing is pending).
-                    let reclaimed = sweeper_state.blob_store.reclaim_expired_orphans();
-                    if reclaimed > 0 {
-                        log::info!("sweeper reclaimed {} expired orphan blob(s)", reclaimed);
-                    }
-                }
+                let snapshots = snapshot_interval_secs > 0;
+                run_sweeper(tokio_stream::wrappers::IntervalStream::new(ticker), move || {
+                    sweeper_state.sweep(snapshots, doc_cache_max_bytes)
+                })
+                .await;
             });
             *self.snapshot_task.write().await = Some(handle);
         }
@@ -4117,8 +4150,21 @@ async fn blob_upload_handler(
     // a client that can't do the presigned direct PUT still works end-to-end.
     if let Some(s3) = state.s3_backend() {
         // We hold the bytes here, so verify the content hash — the integrity
-        // check the presigned path can't perform.
-        let actual = BlobStore::compute_hash(&body);
+        // check the presigned path can't perform. On the blocking pool, as it
+        // reads up to `max_blob_bytes`. Once checked, the hash is the one the
+        // PUT below signs: the bytes are hashed once, and sent uncopied.
+        let actual = match tokio::task::spawn_blocking({
+            let body = body.clone();
+            move || BlobStore::compute_hash(&body)
+        })
+        .await
+        {
+            Ok(actual) => actual,
+            Err(e) => {
+                log::error!("hashing a proxy upload for {} failed: {}", ws.as_str(), e);
+                return (StatusCode::INTERNAL_SERVER_ERROR, "blob hash failed".to_string()).into_response();
+            }
+        };
         if actual != hash {
             return (
                 StatusCode::BAD_REQUEST,
@@ -4151,7 +4197,7 @@ async fn blob_upload_handler(
                     .into_response();
             }
         }
-        if let Err(e) = s3.put_object(&ws, &hash, body.to_vec(), &mime_type).await {
+        if let Err(e) = s3.put_object(&ws, &hash, body.clone(), &mime_type).await {
             log::warn!("proxy upload to object storage failed for {}/{}: {}", ws.as_str(), hash, e);
             return (StatusCode::BAD_GATEWAY, "blob store unavailable".to_string()).into_response();
         }
@@ -7427,6 +7473,73 @@ mod tests {
         drop(slot);
     }
 
+    /// A snapshot that panics in a sweep, after taking the dirty flag, leaves
+    /// its document dirty for the next sweep, and the sweep carries on: the
+    /// other documents are saved, and the volume-cache pass runs.
+    #[tokio::test]
+    async fn a_snapshot_that_panics_keeps_its_document_dirty_and_the_sweep_carries_on() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, first_id, first) = resident_doc_with(&state, "first-doc", &["s1"]).await;
+        let (_, second_id, second) = resident_doc_with(&state, "second-doc", &["s1"]).await;
+        for handle in [&first, &second] {
+            handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+            handle.mark_dirty();
+        }
+        // Uploaded and cold: the volume-cache pass deletes its files, if it runs.
+        let cold_id = DocId::from_http_path("cold-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, body_with_shapes("cold-doc", &["s1"])).unwrap();
+        let uploaded = state.doc_store().current_local_gen(&ws, &cold_id);
+        state.doc_store().set_mirrored_gen(&ws, &cold_id, uploaded);
+        // The sweep's first snapshot fails, whichever document it takes first.
+        let failed = Arc::new(std::sync::Mutex::new(None::<usize>));
+        let f = Arc::clone(&failed);
+        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, handle: &DocHandle| {
+            let mut first_failure = f.lock().unwrap();
+            if at == "after-take-dirty" && first_failure.is_none() {
+                *first_failure = Some(handle as *const DocHandle as usize);
+                drop(first_failure);
+                panic!("a snapshot fails after taking the dirty flag");
+            }
+        }));
+        state.sweep(true, 1);
+        *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let failed = failed.lock().unwrap().expect("a snapshot failed");
+        let (failing, other_id) = match failed == Arc::as_ptr(&first) as usize {
+            true => (&first, &second_id),
+            false => (&second, &first_id),
+        };
+        assert!(failing.take_dirty(), "the failing document stays dirty");
+        let stored = state.doc_store().get_document(&ws, other_id).unwrap();
+        assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "the other document was saved");
+        assert!(state.doc_store().get_document(&ws, &cold_id).is_err(), "the volume-cache pass ran");
+    }
+
+    /// A sweeper fed by the ticks sent on the returned sender.
+    fn sweeper_on_ticks(sweep: impl Fn() + Send + 'static) -> (mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+        let (ticks, received) = mpsc::channel(1);
+        let sweeper = tokio::spawn(run_sweeper(tokio_stream::wrappers::ReceiverStream::new(received), sweep));
+        (ticks, sweeper)
+    }
+
+    /// A sweep that panics doesn't end the sweeper: the next tick sweeps
+    /// again. Before, the panic ended it for the life of the process, and
+    /// dirty documents were saved only as their last client left.
+    #[tokio::test]
+    async fn a_sweep_that_panics_does_not_end_the_sweeper() {
+        let sweeps = Arc::new(AtomicU64::new(0));
+        let s = Arc::clone(&sweeps);
+        let (ticks, sweeper) = sweeper_on_ticks(move || {
+            if s.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("a sweep failed");
+            }
+        });
+        ticks.send(()).await.unwrap();
+        ticks.send(()).await.expect("the sweeper still takes ticks");
+        drop(ticks);
+        sweeper.await.expect("the sweeper ended with its ticks, not with the panic");
+        assert_eq!(sweeps.load(Ordering::SeqCst), 2);
+    }
+
     /// DSK-307: a document only ever saved as JSON has no sidecar for the
     /// guard to copy. Its wipe is reported, and its stored body is kept as the
     /// version instead, and counted. Before, nothing was kept, and the flatten
@@ -7801,6 +7914,113 @@ mod tests {
         assert!(announced.has_changed().unwrap(), "connections told");
         assert_eq!(state.doc_store().get_document(&ws, &doc_id).unwrap(), saved, "unsaved");
         assert_eq!(state.doc_store().closures().status(&ws), closure::Closure::Closed);
+    }
+
+    /// Long enough for anything that isn't stuck: only a failing test waits
+    /// it out.
+    const HOLD_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Set once, and waited on for up to [`HOLD_BOUND`].
+    #[derive(Default)]
+    struct Latch {
+        set: std::sync::Mutex<bool>,
+        changed: std::sync::Condvar,
+    }
+
+    impl Latch {
+        fn set(&self) {
+            *self.set.lock().unwrap() = true;
+            self.changed.notify_all();
+        }
+
+        /// Whether it was set within [`HOLD_BOUND`].
+        fn wait(&self) -> bool {
+            let set = self.set.lock().unwrap();
+            *self.changed.wait_timeout_while(set, HOLD_BOUND, |set| !*set).unwrap().0
+        }
+    }
+
+    /// `doc_id`, saved in `ws`, being opened on another thread: its hydration
+    /// is held until something waits for its turn (an eviction does), or the
+    /// returned latch is set. The opener's thread returns the handle.
+    fn opening_held(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId) -> (std::thread::JoinHandle<Arc<DocHandle>>, Arc<Latch>) {
+        state.doc_store().save_document(ws, body_with_shapes(doc_id.as_str(), &["s1"])).unwrap();
+        let (hydrating, release) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let (h, r) = (Arc::clone(&hydrating), Arc::clone(&release));
+        state.sync_registry().set_hook(move |point, _| match point {
+            "hydrate" => {
+                h.set();
+                r.wait();
+            }
+            "wait" => r.set(),
+            _ => {}
+        });
+        let opener = {
+            let (state, ws, doc_id) = (Arc::clone(state), ws.clone(), doc_id.clone());
+            let body = state.doc_store().get_document(&ws, &doc_id).unwrap();
+            std::thread::spawn(move || state.sync_registry().ensure(&ws, &doc_id, &body, None, false))
+        };
+        assert!(hydrating.wait(), "the hydration began");
+        (opener, release)
+    }
+
+    /// A workspace closed while one of its documents is being opened: the
+    /// close waits for that hydration and drops the document, rather than
+    /// leaving it open behind the close.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_a_workspace_drops_a_document_being_opened() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::from_configured("closing-ws").unwrap();
+        let doc_id = DocId::from_http_path("opening-doc".to_string()).unwrap();
+        let (opener, release) = opening_held(&state, &ws, &doc_id);
+        let closed = state.close_workspace(&ws).await;
+        // Nothing to let go if the close waited for it.
+        release.set();
+        opener.join().unwrap();
+        assert!(closed.is_ok(), "closed: {closed:?}");
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "the document being opened was dropped");
+    }
+
+    /// The same, for a closure the list of closed workspaces finds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_closure_listed_late_drops_a_document_being_opened() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("opening-doc".to_string()).unwrap();
+        let (opener, release) = opening_held(&state, &ws, &doc_id);
+        let s3 = S3Backend::new(crate::server::blob_backend::S3Config {
+            endpoint: "http://127.0.0.1:9".to_string(),
+            bucket: "b".to_string(),
+            region: "auto".to_string(),
+            access_key_id: "k".to_string(),
+            secret_access_key: "s".to_string(),
+            key_prefix: String::new(),
+            put_ttl_secs: 60,
+            get_ttl_secs: 60,
+        });
+        state.apply_listed(&s3, vec![ws.as_str().to_string()]).await;
+        release.set();
+        opener.join().unwrap();
+        assert_eq!(state.doc_store().closures().status(&ws), closure::Closure::Closed);
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "the document being opened was dropped");
+    }
+
+    /// The volume-cache pass leaves alone a document being opened: it isn't
+    /// listed as open until its hydration is done, but its files are in use.
+    #[tokio::test]
+    async fn the_cache_pass_leaves_a_document_being_opened_alone() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("opening-doc".to_string()).unwrap();
+        let (opener, release) = opening_held(&state, &ws, &doc_id);
+        // Uploaded and cold: a victim, unless it's in use.
+        let uploaded = state.doc_store().current_local_gen(&ws, &doc_id);
+        state.doc_store().set_mirrored_gen(&ws, &doc_id, uploaded);
+        state.evict_cold_docs_if_over_budget(1);
+        let kept = state.doc_store().get_document(&ws, &doc_id).is_ok();
+        release.set();
+        opener.join().unwrap();
+        assert!(kept, "the files of a document being opened were deleted");
     }
 
     /// A SYNC frame adding shape `id` to page `p1`, as an editor sends one.

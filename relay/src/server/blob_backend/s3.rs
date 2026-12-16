@@ -184,7 +184,7 @@ impl S3Backend {
     /// Refuse every write (PUT or DELETE) to the objects of a workspace `gate`
     /// doesn't call writable, before each attempt is sent, and have `gate`
     /// count the writes under way. Every write funnels through
-    /// [`Self::put_object_at`] and [`Self::delete_object_at`], so no writer
+    /// [`Self::put_payload_at`] and [`Self::delete_object_at`], so no writer
     /// can miss it: a queue's, a request's still under way when the workspace
     /// closed, or a future one. Objects outside a workspace's folders, such as
     /// a closure record, aren't gated. Set once.
@@ -515,14 +515,26 @@ impl S3Backend {
         data: Vec<u8>,
         content_type: &str,
     ) -> Result<(), String> {
-        let _under_way = self.begin_write(key)?;
         let payload_hash = hex::encode(Sha256::digest(&data));
+        self.put_payload_at(key, Bytes::from(data), &payload_hash, content_type).await
+    }
+
+    /// [`Self::put_object_at`] for bytes whose SHA-256 the caller already
+    /// has, as lowercase hex: `payload_hash`.
+    async fn put_payload_at(
+        &self,
+        key: &str,
+        data: Bytes,
+        payload_hash: &str,
+        content_type: &str,
+    ) -> Result<(), String> {
+        let _under_way = self.begin_write(key)?;
         let resp = self
             .send_signed(
                 "PUT",
                 key,
-                Bytes::from(data),
-                &payload_hash,
+                data,
+                payload_hash,
                 &[("content-type".to_string(), content_type.to_string())],
             )
             .await?;
@@ -594,14 +606,19 @@ impl S3Backend {
     /// Proxy upload: PUT bytes through the relay to R2 (the fallback path for
     /// clients that can't reach R2 directly). The hot path is the presigned
     /// direct PUT; this exists so a CORS/egress issue degrades instead of fails.
+    ///
+    /// `hash` is the blob's address, the SHA-256 of `data` as lowercase hex,
+    /// which every caller has computed or checked from these bytes. It's
+    /// signed as the payload's hash rather than hashing up to `max_blob_bytes`
+    /// again, and `data` goes out without a copy.
     pub async fn put_object(
         &self,
         ws: &WorkspaceId,
         hash: &str,
-        data: Vec<u8>,
+        data: Bytes,
         content_type: &str,
     ) -> Result<(), String> {
-        self.put_object_at(&self.object_key(ws, hash), data, content_type)
+        self.put_payload_at(&self.object_key(ws, hash), data, hash, content_type)
             .await
     }
 
@@ -1463,8 +1480,9 @@ mod tests {
             return;
         };
         let ws = WorkspaceId::single_tenant();
-        let hash = "a".repeat(64);
         let body = b"hello R2 presigned world".to_vec();
+        // A blob's key is its hash, which the proxy PUT signs as the payload's.
+        let hash = hex::encode(Sha256::digest(&body));
         let http = reqwest::Client::new();
 
         // 1. Mint a presigned PUT and upload directly, echoing the signed headers.
@@ -1491,7 +1509,7 @@ mod tests {
         // 4. Proxy PUT/GET fallback also works against the same key.
         backend.delete_object(&ws, &hash).await.unwrap();
         backend
-            .put_object(&ws, &hash, body.clone(), "text/plain")
+            .put_object(&ws, &hash, Bytes::from(body.clone()), "text/plain")
             .await
             .unwrap();
         assert_eq!(
@@ -1572,11 +1590,11 @@ mod tests {
             return;
         };
         let ws = WorkspaceId::single_tenant();
-        let hash = "c".repeat(64);
         let body = b"typed-head blob bytes".to_vec();
+        let hash = hex::encode(Sha256::digest(&body));
 
         // Proxy PUT pins a content-type; the typed HEAD must read it back.
-        backend.put_object(&ws, &hash, body.clone(), "image/png").await.unwrap();
+        backend.put_object(&ws, &hash, Bytes::from(body.clone()), "image/png").await.unwrap();
         let (size, ct) = backend.head_object_typed(&ws, &hash).await.unwrap().unwrap();
         assert_eq!(size, body.len() as u64);
         assert_eq!(ct.as_deref(), Some("image/png"));
@@ -1662,6 +1680,77 @@ mod tests {
         assert_eq!(
             mint.headers,
             vec![("content-type".to_string(), "image/png".to_string())]
+        );
+    }
+
+    /// A PUT as the object store receives it: path, signed payload hash,
+    /// content type, bytes.
+    type ReceivedPut = (String, Option<String>, Option<String>, Vec<u8>);
+
+    /// An S3 endpoint that records each PUT and answers 200; its URL.
+    async fn recording_endpoint() -> (String, std::sync::Arc<std::sync::Mutex<Vec<ReceivedPut>>>) {
+        use axum::extract::State;
+        type Received = std::sync::Arc<std::sync::Mutex<Vec<ReceivedPut>>>;
+        async fn put(
+            State(received): State<Received>,
+            uri: axum::http::Uri,
+            headers: axum::http::HeaderMap,
+            body: axum::body::Bytes,
+        ) -> axum::http::StatusCode {
+            let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+            let put = (uri.path().to_string(), header("x-amz-content-sha256"), header("content-type"), body.to_vec());
+            received.lock().unwrap().push(put);
+            axum::http::StatusCode::OK
+        }
+        let received = Received::default();
+        let app = axum::Router::new().route("/*key", axum::routing::put(put)).with_state(received.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.ok() });
+        (endpoint, received)
+    }
+
+    /// A proxy upload goes out as it came: the bytes, signed with the blob's
+    /// own hash as the payload's. That hash is the blob's address, which every
+    /// caller computed or checked from these bytes, so they aren't hashed
+    /// again. Any other PUT is signed with its bytes' hash, worked out here.
+    #[tokio::test]
+    async fn a_put_is_signed_with_its_bytes_hash() {
+        let (endpoint, received) = recording_endpoint().await;
+        let backend = S3Backend::new(S3Config {
+            endpoint,
+            bucket: "blobs".to_string(),
+            region: "auto".to_string(),
+            access_key_id: "k".to_string(),
+            secret_access_key: "s".to_string(),
+            key_prefix: String::new(),
+            put_ttl_secs: 900,
+            get_ttl_secs: 900,
+        });
+        let ws = WorkspaceId::single_tenant();
+        let blob = b"proxy-uploaded bytes".to_vec();
+        let hash = hex::encode(Sha256::digest(&blob));
+        backend.put_object(&ws, &hash, Bytes::from(blob.clone()), "image/png").await.unwrap();
+        let doc = br#"{"id":"d1"}"#.to_vec();
+        backend.put_object_at("docs/w1/d1.json", doc.clone(), "application/json").await.unwrap();
+
+        let received = received.lock().unwrap().clone();
+        assert_eq!(
+            received,
+            vec![
+                (
+                    format!("/blobs/{}", backend.object_key(&ws, &hash)),
+                    Some(hash.clone()),
+                    Some("image/png".to_string()),
+                    blob,
+                ),
+                (
+                    "/blobs/docs/w1/d1.json".to_string(),
+                    Some(hex::encode(Sha256::digest(&doc))),
+                    Some("application/json".to_string()),
+                    doc,
+                ),
+            ]
         );
     }
 
@@ -1905,7 +1994,7 @@ mod tests {
             let delete = backend.delete_object_at(&key).await.unwrap_err();
             assert!(refused(&delete), "DELETE {key}: {delete}");
         }
-        assert!(refused(&backend.put_object(&closed, &hash, b"x".to_vec(), "image/png").await.unwrap_err()));
+        assert!(refused(&backend.put_object(&closed, &hash, Bytes::from_static(b"x"), "image/png").await.unwrap_err()));
         assert!(refused(&backend.delete_object(&closed, &hash).await.unwrap_err()));
         for key in [backend.doc_object_key(&open, &doc, "json"), backend.closure_key(&closed)] {
             let sent = backend.put_object_at(&key, b"x".to_vec(), "application/json").await.unwrap_err();
