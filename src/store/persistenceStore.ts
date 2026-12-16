@@ -836,8 +836,15 @@ function loadDocumentToPageStore(input: DiagramDocument): void {
   // stores is brought up to the current DOCUMENT_VERSION here, so no load path
   // can operate on an unmigrated document. Throws DocumentVersionError if the
   // document is newer than this build supports — callers surface a notice.
-  const doc = migrateDocument(input);
+  loadMigratedDocumentToPageStore(migrateDocument(input));
+}
 
+/**
+ * The rest of {@link loadDocumentToPageStore}, for a document `migrateDocument`
+ * has already brought up to date. A caller that must check the version before
+ * anything else happens migrates first, then loads with this.
+ */
+function loadMigratedDocumentToPageStore(doc: DiagramDocument): void {
   // Switching documents: drop the previous doc's FileShape thumbnail caches
   // (revoking minted object URLs) so this doc re-resolves its blob:// thumbnails
   // and never shows a stale image or a stale missing-blob overlay.
@@ -1894,9 +1901,11 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           isRelayDocument: true,
         };
 
-        // Load into page store (migration-gated)
+        // Version gate first (JP-347): a document newer than this build is
+        // refused before anything is stored, or makes room to be stored.
+        let migrated: DiagramDocument;
         try {
-          loadDocumentToPageStore(docWithRelayFlag);
+          migrated = migrateDocument(docWithRelayFlag);
         } catch (e) {
           if (e instanceof DocumentVersionError) {
             useNotificationStore.getState().error(e.message);
@@ -1905,8 +1914,26 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           throw e;
         }
 
-        // Also save to localStorage so it's cached locally
-        saveDocumentToStorage(docWithRelayFlag);
+        // Then its stored copy, before anything moves (DSK-315). Other paths
+        // read that copy as the document's current content, so it can't open
+        // without one. When it doesn't fit, nothing changes: the open document
+        // keeps its pages, its id and its session. Storing after loading the
+        // pages left them under the previous document's id when the write
+        // threw, and the next save wrote them into that document.
+        try {
+          saveDocumentToStorage(docWithRelayFlag);
+        } catch (e) {
+          console.error(`[persistence] No room to store ${docWithRelayFlag.id}; it stays closed:`, e);
+          useNotificationStore
+            .getState()
+            .error(
+              `Couldn’t open “${docWithRelayFlag.name}”: this browser’s storage has no room for its copy. ` +
+                'Settings → Storage shows what uses the space.',
+            );
+          return;
+        }
+
+        loadMigratedDocumentToPageStore(migrated);
 
         // Update metadata index
         const metadata = getDocumentMetadata(docWithRelayFlag);

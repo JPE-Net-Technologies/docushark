@@ -34,6 +34,9 @@ import { saveDocumentToStorage, usePersistenceStore } from './persistenceStore';
 import { useDocumentStore } from './documentStore';
 import { useRelayDocumentStore } from './relayDocumentStore';
 import { resetHeadroomPause } from './storageRoom';
+import { usePageStore } from './pageStore';
+import { useDocumentRegistry } from './documentRegistry';
+import { openDocumentById } from '../services/openDocument';
 
 const key = (id: string) => `docushark-doc-${id}`;
 
@@ -142,6 +145,79 @@ describe('a personal document, with storage full of workspace copies (DSK-315)',
   it("isn't saved when even that doesn't make room: it says so, and the copies stay", () => {
     fillWithCopies();
     expect(() => saveDocumentToStorage(doc('mine', 5_100_000))).toThrow('Storage may be full');
+    expect(['a', 'b', 'c', 'd', 'e'].every((id) => localStorage.getItem(key(id)) !== null)).toBe(true);
+  });
+});
+
+describe('a workspace document too big to store, opened over another (DSK-315)', () => {
+  const messages = () => useNotificationStore.getState().notifications.map((n) => n.message);
+  const openText = () => usePageStore.getState().pages['p1']?.shapes['s1'] as unknown as { text: string } | undefined;
+
+  it("leaves the open document as it was: its own pages, under its own id", () => {
+    localStorage.setItem(key('mine'), JSON.stringify(doc('mine', 10)));
+    expect(usePersistenceStore.getState().loadDocument('mine')).toBe(true);
+
+    // Its copy can't fit, even after every copy that may go has gone.
+    const w = doc('w', 5_100_000, { isRelayDocument: true });
+    expect(() => usePersistenceStore.getState().loadRemoteDocument(w)).not.toThrow();
+
+    expect(usePersistenceStore.getState().currentDocumentId).toBe('mine');
+    expect(openText()?.text).toBe('x'.repeat(10));
+    expect(useDocumentRegistry.getState().activeDocumentId).toBe('mine');
+    expect(localStorage.getItem('docushark-current-doc')).toBe('mine');
+    expect(localStorage.getItem(key('w'))).toBeNull();
+    expect(ensureCollabSessionForDoc).not.toHaveBeenCalledWith('w');
+    expect(messages().some((m) => m.includes('“w”') && m.includes('Settings → Storage'))).toBe(true);
+  });
+
+  it("so the next save writes the open document's own pages under its id", () => {
+    localStorage.setItem(key('mine'), JSON.stringify(doc('mine', 10)));
+    usePersistenceStore.getState().loadDocument('mine');
+    usePersistenceStore.getState().loadRemoteDocument(doc('w', 5_100_000, { isRelayDocument: true }));
+
+    usePersistenceStore.getState().markDirty();
+    usePersistenceStore.getState().saveDocument();
+    expect(JSON.parse(localStorage.getItem(key('mine'))!).pages.p1.shapes.s1.text).toBe('x'.repeat(10));
+  });
+
+  it('keeps an open workspace document and its session when the next one does not fit', () => {
+    usePersistenceStore.getState().loadRemoteDocument(doc('a', 20, { isRelayDocument: true }));
+    expect(usePersistenceStore.getState().currentDocumentId).toBe('a');
+
+    usePersistenceStore.getState().loadRemoteDocument(doc('w', 5_100_000, { isRelayDocument: true }));
+
+    expect(usePersistenceStore.getState().currentDocumentId).toBe('a');
+    expect(openText()?.text).toBe('x'.repeat(20));
+    expect(ensureCollabSessionForDoc).toHaveBeenCalledWith('a');
+    expect(ensureCollabSessionForDoc).not.toHaveBeenCalledWith('w');
+  });
+
+  it('opening it from the document list says storage is full, not that the connection failed', async () => {
+    localStorage.setItem(key('mine'), JSON.stringify(doc('mine', 10)));
+    usePersistenceStore.getState().loadDocument('mine');
+    const w = doc('w', 5_100_000, { isRelayDocument: true });
+    const original = useRelayDocumentStore.getState().loadRelayDocument;
+    useRelayDocumentStore.setState({ loadRelayDocument: vi.fn(async () => w) } as never);
+    useDocumentRegistry.setState({
+      entries: { ...useDocumentRegistry.getState().entries, w: { record: { id: 'w', name: 'w', type: 'remote' }, isLoading: false } },
+    } as never);
+    try {
+      await openDocumentById('w');
+    } finally {
+      useRelayDocumentStore.setState({ loadRelayDocument: original } as never);
+    }
+
+    expect(usePersistenceStore.getState().currentDocumentId).toBe('mine');
+    expect(messages().some((m) => m.includes('Settings → Storage'))).toBe(true);
+    expect(messages().some((m) => m.includes('Check your connection'))).toBe(false);
+  });
+
+  it('refuses a document newer than this build before anything makes room for it', () => {
+    fillWithCopies();
+    usePersistenceStore.getState().loadRemoteDocument(doc('w', 900_000, { isRelayDocument: true, version: 999 }));
+
+    expect(usePersistenceStore.getState().currentDocumentId).toBeNull();
+    expect(localStorage.getItem(key('w'))).toBeNull();
     expect(['a', 'b', 'c', 'd', 'e'].every((id) => localStorage.getItem(key(id)) !== null)).toBe(true);
   });
 });
