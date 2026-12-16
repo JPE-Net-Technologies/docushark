@@ -297,3 +297,27 @@ async fn a_polled_revocation_that_could_not_be_saved_is_saved_once_the_volume_is
     wait_until("the revocation is kept", || RevocationSet::load(&folder).is_revoked("tok_polled")).await;
     poller.abort();
 }
+
+#[tokio::test]
+async fn a_first_start_learns_every_revocation_the_feed_still_serves() {
+    // A new relay, on an empty volume: a token revoked a month ago may still
+    // be valid for two more.
+    let data = tempfile::tempdir().expect("tempdir");
+    let a_month_ago = ms(Utc::now() - chrono::Duration::days(30));
+    let (feed, url) = Feed::serve(&[("tok_a_month_old", a_month_ago)]).await;
+    let auth = AuthConfig {
+        revocation_polling_url: Some(url),
+        revocation_polling_bearer: Some("feed-bearer".into()),
+        revocation_polling_interval_seconds: Some(1),
+        ..AuthConfig::default()
+    };
+    let (revocations, poller) = start_revocations(data.path(), &auth);
+    let poller = poller.expect("a feed is named, so it's polled");
+    wait_until("the month-old revocation is applied", || revocations.is_revoked("tok_a_month_old")).await;
+    poller.abort();
+    assert!(
+        feed.asked()[0] < Utc::now() - chrono::Duration::days(89),
+        "polled from as far back as revocations are kept, not {}",
+        feed.asked()[0]
+    );
+}

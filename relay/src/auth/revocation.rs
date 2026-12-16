@@ -12,13 +12,15 @@
 //! temporary file, synced, renamed over the old one, then the folder synced.
 //! A crash mid-write leaves the file as it was. The polling feed's cursor is
 //! kept with the set, so polling after a restart picks up where it stopped
-//! ([`RevocationSet::poll_start`]). The file says which version of its format
-//! it is ([`FILE_VERSION`]).
+//! ([`RevocationSet::poll_start`]). Without a cursor it can trust, polling
+//! starts as far back as an entry is kept, failing closed: on a first start,
+//! with no file, with a damaged one, or with one in a later version of the
+//! format ([`FILE_VERSION`]), whose revocations this relay may not all read.
 //!
 //! A file that can't be read or doesn't parse doesn't stop the relay: it
-//! starts without those revocations, keeps the file under another name, logs
-//! an error, and polls from as far back as an entry is kept, so every
-//! revocation the feed still serves comes back.
+//! starts without those revocations, keeps the file under another name and
+//! logs an error. A file in a later version is read for the fields this relay
+//! knows, and kept as `revocations.json.v<N>` before this relay rewrites it.
 //!
 //! An entry is forgotten [`KEEP_FOR_SECONDS`] after the later of its
 //! `revoked_at` and the time this relay received it: the longest token
@@ -107,6 +109,9 @@ struct Inner {
     /// A test's chance to act inside a write, once its list is made.
     #[cfg(test)]
     after_listing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// A test's look at what each write puts in the file.
+    #[cfg(test)]
+    on_each_write: Mutex<Option<Arc<dyn Fn(&Stored) + Send + Sync>>>,
 }
 
 struct KeptIn {
@@ -116,8 +121,11 @@ struct KeptIn {
     writing: Arc<tokio::sync::Mutex<()>>,
 }
 
-/// The version of the file's format this relay writes. A change that only
-/// adds fields keeps it; one that changes what a field means raises it.
+/// The version of the file's format this relay writes. Any new field that
+/// holds revocations raises it, as does a change to what a field means: a
+/// relay that reads only an earlier version must not trust the file's cursor,
+/// as revocations it can't read may lie behind it. Any other added field
+/// keeps it.
 pub const FILE_VERSION: u32 = 1;
 
 /// The file: its format's version, the set, and the polling feed's cursor.
@@ -152,9 +160,9 @@ impl RevocationSet {
 
     /// The set kept in `dir`, read now from its file there. Never fails: with
     /// no file, or one that can't be read or parsed, the set starts empty (an
-    /// unreadable file is kept as `revocations.json.unreadable-<ms>`, an error
-    /// logged, and polling starts as far back as an entry is kept). Every
-    /// change is written back to the file by [`Self::save`].
+    /// unreadable file is kept as `revocations.json.unreadable-<ms>`, and an
+    /// error logged), and with no cursor. Every change is written back to the
+    /// file by [`Self::save`].
     pub fn load(dir: &Path) -> Self {
         Self::load_at(dir, Utc::now())
     }
@@ -167,23 +175,36 @@ impl RevocationSet {
                 ..Inner::default()
             }),
         };
-        let stored = match std::fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<Stored>(&bytes) {
-                Ok(stored) => stored,
-                Err(e) => return set.lost_its_file(&format!("don't parse ({e})"), now),
-            },
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return set,
-            Err(e) => return set.lost_its_file(&format!("can't be read ({e})"), now),
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                log::info!(
+                    "revocations: none kept at {} yet; a polling feed is read from {} days back",
+                    path.display(),
+                    KEEP_FOR.num_days(),
+                );
+                return set;
+            }
+            Err(e) => {
+                set_aside(&path, &format!("can't be read ({e})"), now);
+                return set;
+            }
         };
-        if stored.version > FILE_VERSION {
-            log::warn!(
-                "the revocations kept at {} are in a later version of the file's format ({}) than this \
-                 relay's ({}): read for the fields this relay knows, and written in its own at the next change",
-                path.display(),
-                stored.version,
-                FILE_VERSION,
-            );
-        }
+        let stored = match serde_json::from_slice::<Stored>(&bytes) {
+            Ok(stored) => stored,
+            Err(e) => {
+                set_aside(&path, &format!("don't parse ({e})"), now);
+                return set;
+            }
+        };
+        // A cursor kept with revocations this relay may not all read can't be
+        // trusted.
+        let poll_since = if stored.version > FILE_VERSION {
+            keep_later_version(&path, &bytes, stored.version);
+            None
+        } else {
+            stored.poll_since
+        };
         let listed = stored.revocations.len();
         for kept in stored.revocations {
             let entry = Entry { revoked_at: kept.revoked_at, received_at: kept.received_at };
@@ -191,7 +212,7 @@ impl RevocationSet {
                 set.inner.entries.insert(kept.jti, entry);
             }
         }
-        *set.inner.poll_since.lock().unwrap_or_else(PoisonError::into_inner) = stored.poll_since;
+        *set.inner.poll_since.lock().unwrap_or_else(PoisonError::into_inner) = poll_since;
         set.enforce_cap();
         let forgotten = listed - set.len();
         if forgotten > 0 {
@@ -206,22 +227,6 @@ impl RevocationSet {
             KEEP_FOR.num_days(),
         );
         set
-    }
-
-    /// After a file that can't be used is set aside, none of it is known: so
-    /// polling starts as far back as an entry is kept, failing closed. That's
-    /// written at once, so a restart before any change does the same.
-    fn lost_its_file(self, problem: &str, now: DateTime<Utc>) -> Self {
-        let Some(kept_in) = &self.inner.file else {
-            return self;
-        };
-        set_aside(&kept_in.path, problem, now);
-        *self.inner.poll_since.lock().unwrap_or_else(PoisonError::into_inner) = Some(now - KEEP_FOR);
-        if let Err(e) = self.inner.write(kept_in, now) {
-            log::error!("the revocations couldn't be written to {}: {}", kept_in.path.display(), e);
-            self.inner.changed.swap(true, Ordering::SeqCst);
-        }
-        self
     }
 
     /// Apply a batch by `jti`, in effect at once; kept on the volume once
@@ -300,11 +305,14 @@ impl RevocationSet {
 
     /// Where polling starts when the relay starts: the cursor kept on the
     /// volume, or a day back if that's further back, but never further back
-    /// than an entry is kept. After a file that couldn't be used, that far
-    /// back.
+    /// than an entry is kept. With no cursor it can trust (a first start, no
+    /// file, a damaged one, one in a later version), that far back, failing
+    /// closed: so the relay learns every revocation of a token still valid.
     pub fn poll_start(&self, now: DateTime<Utc>) -> DateTime<Utc> {
-        let a_day_back = now - POLL_LOOKBACK;
-        let start = self.poll_since().map_or(a_day_back, |kept| kept.min(a_day_back));
+        let start = match self.poll_since() {
+            Some(kept) => kept.min(now - POLL_LOOKBACK),
+            None => now - KEEP_FOR,
+        };
         start.max(now - KEEP_FOR)
     }
 
@@ -407,13 +415,54 @@ impl Inner {
             }
         }
         revocations.sort_by(|a, b| a.revoked_at.cmp(&b.revoked_at).then_with(|| a.jti.cmp(&b.jti)));
-        let bytes = serde_json::to_vec(&Stored { version: FILE_VERSION, poll_since, revocations })?;
-        crate::server::documents::write_atomic(&kept_in.path, &bytes)?;
-        let dir = match kept_in.path.parent() {
-            Some(dir) if !dir.as_os_str().is_empty() => dir,
-            _ => Path::new("."),
-        };
-        std::fs::File::open(dir)?.sync_all()
+        let stored = Stored { version: FILE_VERSION, poll_since, revocations };
+        #[cfg(test)]
+        {
+            let look = self.on_each_write.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(look) = look {
+                look(&stored);
+            }
+        }
+        write_durably(&kept_in.path, &serde_json::to_vec(&stored)?)
+    }
+}
+
+/// Write `bytes` to `path` whole or not at all, then sync its folder.
+fn write_durably(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    crate::server::documents::write_atomic(path, bytes)?;
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    std::fs::File::open(dir)?.sync_all()
+}
+
+/// Keep a file in a later version of the format as `revocations.json.v<N>`,
+/// before this relay rewrites it in its own, so that a relay that reads that
+/// version still has the fields this one can't.
+fn keep_later_version(path: &Path, bytes: &[u8], version: u32) {
+    let copy = path.with_file_name(format!("{FILE_NAME}.v{version}"));
+    match write_durably(&copy, bytes) {
+        Ok(()) => log::warn!(
+            "the revocations kept at {} are in a later version of the file's format ({}) than this relay's \
+             ({}): read for the fields this relay knows, with a polling feed read from {} days back; the \
+             file is kept as {} before this relay rewrites it",
+            path.display(),
+            version,
+            FILE_VERSION,
+            KEEP_FOR.num_days(),
+            copy.display(),
+        ),
+        Err(e) => log::error!(
+            "the revocations kept at {} are in a later version of the file's format ({}) than this relay's \
+             ({}), and couldn't be kept as {} ({}): the fields this relay can't read are lost at its next \
+             change",
+            path.display(),
+            version,
+            FILE_VERSION,
+            copy.display(),
+            e,
+        ),
     }
 }
 
@@ -429,7 +478,7 @@ fn set_aside(path: &Path, problem: &str, now: DateTime<Utc>) {
         ),
         Err(e) => log::error!(
             "the revocations kept at {} {}: starting without them; the file couldn't be kept \
-             aside ({}), so it's replaced",
+             aside ({}), so the next change replaces it",
             path.display(),
             problem,
             e,
@@ -543,15 +592,20 @@ mod tests {
     /// than the `since` it's asked for. A test may add entries as it goes.
     struct TestFeed {
         entries: Mutex<Vec<(String, DateTime<Utc>)>>,
+        /// The most revocations a page holds.
+        page: usize,
         asked: std::sync::atomic::AtomicUsize,
     }
 
     impl TestFeed {
         async fn serve(entries: &[(&str, DateTime<Utc>)]) -> (Arc<Self>, String) {
-            let feed = Arc::new(Self {
-                entries: Mutex::new(entries.iter().map(|(jti, at)| (jti.to_string(), *at)).collect()),
-                asked: Default::default(),
-            });
+            let entries: Vec<(String, DateTime<Utc>)> = entries.iter().map(|(jti, at)| (jti.to_string(), *at)).collect();
+            Self::serve_in_pages(entries, usize::MAX).await
+        }
+
+        /// A feed that serves `entries` (in ascending order) `page` at a time.
+        async fn serve_in_pages(entries: Vec<(String, DateTime<Utc>)>, page: usize) -> (Arc<Self>, String) {
+            let feed = Arc::new(Self { entries: Mutex::new(entries), page, asked: Default::default() });
             let app = axum::Router::new().route("/revocations", axum::routing::get(Self::page)).with_state(feed.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/revocations", listener.local_addr().unwrap());
@@ -565,8 +619,15 @@ mod tests {
         ) -> axum::Json<serde_json::Value> {
             feed.asked.fetch_add(1, Ordering::SeqCst);
             let since = DateTime::parse_from_rfc3339(&query["since"]).unwrap().with_timezone(&Utc);
-            let newer: Vec<(String, DateTime<Utc>)> =
-                feed.entries.lock().unwrap().iter().filter(|(_, at)| *at > since).cloned().collect();
+            let newer: Vec<(String, DateTime<Utc>)> = feed
+                .entries
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, at)| *at > since)
+                .take(feed.page)
+                .cloned()
+                .collect();
             axum::Json(json!({
                 "revocations": newer.iter().map(|(jti, at)| json!({ "jti": jti, "revoked_at": at })).collect::<Vec<_>>(),
                 "next_since": newer.iter().map(|(_, at)| *at).max(),
@@ -585,6 +646,36 @@ mod tests {
     /// `at` to the millisecond, as a feed stamps revocations.
     fn ms(at: DateTime<Utc>) -> DateTime<Utc> {
         DateTime::from_timestamp_millis(at.timestamp_millis()).unwrap()
+    }
+
+    /// A feed whose answer to `since` is `answer(since)`; returns how many
+    /// times it has been asked, and its URL.
+    async fn feed_answering(
+        answer: impl Fn(DateTime<Utc>) -> serde_json::Value + Send + Sync + 'static,
+    ) -> (Arc<std::sync::atomic::AtomicUsize>, String) {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let answer = Arc::new(answer);
+        let app = axum::Router::new().route(
+            "/revocations",
+            axum::routing::get({
+                let asked = asked.clone();
+                move |axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>| {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    let since = DateTime::parse_from_rfc3339(&query["since"]).unwrap().with_timezone(&Utc);
+                    let body = answer(since);
+                    async move { axum::Json(body) }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/revocations", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.ok() });
+        (asked, url)
+    }
+
+    /// Poll `url` into `set` once an hour: in a test, a single poll.
+    fn polling_once(url: String, set: &RevocationSet) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(crate::auth::poll_revocations(url, "feed-bearer".into(), std::time::Duration::from_secs(3600), set.clone()))
     }
 
     #[test]
@@ -830,10 +921,9 @@ mod tests {
         let set = RevocationSet::load(dir.path());
         assert!(set.is_empty());
         let names = files_in(dir.path());
-        assert_eq!(names.len(), 2, "{names:?}");
-        assert_eq!(names[0], FILE_NAME, "a new file, written at once");
-        assert!(names[1].starts_with(&format!("{FILE_NAME}.unreadable-")), "set aside as {}", names[1]);
-        assert_eq!(std::fs::read(dir.path().join(&names[1])).unwrap(), b"{ not json");
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert!(names[0].starts_with(&format!("{FILE_NAME}.unreadable-")), "set aside as {}", names[0]);
+        assert_eq!(std::fs::read(dir.path().join(&names[0])).unwrap(), b"{ not json");
 
         set.revoke_many(&[revoked_at("tok_a", Utc::now())]);
         set.save().await.unwrap();
@@ -849,8 +939,8 @@ mod tests {
         let set = RevocationSet::load(dir.path());
         assert!(set.is_empty());
         let names = files_in(dir.path());
-        assert_eq!(names.len(), 2, "{names:?}");
-        assert!(names[1].starts_with(&format!("{FILE_NAME}.unreadable-")), "set aside as {}", names[1]);
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert!(names[0].starts_with(&format!("{FILE_NAME}.unreadable-")), "set aside as {}", names[0]);
     }
 
     #[test]
@@ -870,7 +960,7 @@ mod tests {
     fn polling_starts_from_the_kept_cursor_or_a_day_back_whichever_is_further() {
         let now = Utc::now();
         let set = RevocationSet::new();
-        assert_eq!(set.poll_start(now), now - days(1), "no cursor: a day back");
+        assert_eq!(set.poll_start(now), now - KEEP_FOR, "no cursor to trust: as far back as an entry is kept");
 
         set.set_poll_since(now - days(3));
         assert_eq!(set.poll_start(now), now - days(3), "down three days: all three");
@@ -956,17 +1046,19 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn after_a_file_is_set_aside_polling_starts_as_far_back_as_an_entry_is_kept() {
+    #[test]
+    fn with_no_file_or_a_damaged_one_polling_starts_as_far_back_as_an_entry_is_kept() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(FILE_NAME), b"{ not json").unwrap();
         let now = Utc::now();
+        // A first start: no file.
+        assert_eq!(RevocationSet::load_at(dir.path(), now).poll_start(now), now - KEEP_FOR);
+        // A damaged file is set aside.
+        std::fs::write(dir.path().join(FILE_NAME), b"{ not json").unwrap();
         let set = RevocationSet::load_at(dir.path(), now);
         assert_eq!(set.poll_start(now), now - KEEP_FOR, "so every revocation the feed still serves comes back");
-        // Written at once: a restart before any change polls as far back.
-        let again = RevocationSet::load_at(dir.path(), now);
-        assert_eq!(again.poll_start(now), now - KEEP_FOR);
-        assert_eq!(files_in(dir.path()).len(), 2, "the file set aside is set aside once");
+        // A restart before any save finds no file at all, and does the same.
+        assert!(!dir.path().join(FILE_NAME).exists());
+        assert_eq!(RevocationSet::load_at(dir.path(), now).poll_start(now), now - KEEP_FOR);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1043,22 +1135,39 @@ mod tests {
         set.save().await.unwrap();
         assert_eq!(stored(dir.path())["version"], 1);
         // Files without one, from before, are version 1: the other tests keep
-        // them so.
+        // them so. A file in this relay's version is read as it is.
+        let again = RevocationSet::load(dir.path());
+        assert!(again.is_revoked("tok_a"));
+        assert_eq!(files_in(dir.path()), [FILE_NAME], "no copy of a file in this relay's version");
     }
 
-    #[test]
-    fn a_file_in_a_later_version_is_read_for_what_this_relay_knows_of_it() {
+    #[tokio::test]
+    async fn a_file_in_a_later_version_is_read_for_what_this_relay_knows_and_kept_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
         let now = Utc::now();
+        // Version 2 keeps some revocations in a field this relay doesn't know,
+        // older than the cursor it kept.
         keep(
             dir.path(),
-            json!({ "version": 2, "added": true, "revocations": [
-                { "jti": "tok_a", "revoked_at": now, "received_at": now, "expires_at": now + days(1) },
-            ]}),
+            json!({
+                "version": 2,
+                "poll_since": now - TimeDelta::hours(1),
+                "revocations": [{ "jti": "tok_known", "revoked_at": now, "received_at": now }],
+                "revocations_elsewhere": [{ "jti": "tok_v2_only", "revoked_at": now - days(10), "received_at": now - days(10) }],
+            }),
         );
-        let set = RevocationSet::load(dir.path());
-        assert!(set.is_revoked("tok_a"));
-        assert_eq!(files_in(dir.path()), [FILE_NAME], "not set aside");
+        let as_it_was = std::fs::read(dir.path().join(FILE_NAME)).unwrap();
+        let set = RevocationSet::load_at(dir.path(), now);
+        assert!(set.is_revoked("tok_known"));
+        assert_eq!(set.poll_start(now), now - KEEP_FOR, "its cursor isn't trusted: polled from as far back as kept");
+        let copy = format!("{FILE_NAME}.v2");
+        assert_eq!(files_in(dir.path()), [FILE_NAME.to_string(), copy.clone()]);
+        assert_eq!(std::fs::read(dir.path().join(&copy)).unwrap(), as_it_was, "kept before any rewrite");
+
+        set.revoke_many(&[revoked_at("tok_new", now)]);
+        set.save().await.unwrap();
+        assert_eq!(stored(dir.path())["version"], 1, "rewritten in this relay's own");
+        assert_eq!(std::fs::read(dir.path().join(&copy)).unwrap(), as_it_was, "the copy is left as it was");
     }
 
     #[test]
@@ -1074,5 +1183,115 @@ mod tests {
         assert!(!set.is_revoked("older"));
         assert!(set.is_revoked("backdated"), "kept from when it was received");
         assert!(set.is_revoked("newest"));
+    }
+
+    #[tokio::test]
+    async fn a_backlog_of_full_pages_is_applied_in_one_poll() {
+        let start = ms(Utc::now() - TimeDelta::hours(1));
+        let backlog: Vec<(String, DateTime<Utc>)> =
+            (0..7).map(|i| (format!("tok_{i}"), start + TimeDelta::milliseconds(i))).collect();
+        let (feed, url) = TestFeed::serve_in_pages(backlog, 2).await;
+        let set = RevocationSet::new();
+        let poller = polling_once(url, &set);
+        let soon = std::time::Duration::from_secs(2);
+        wait_until("the whole backlog is applied", soon, || set.len() == 7).await;
+        // Four pages, then one that brings nothing, all in the first poll: the
+        // next is an hour away.
+        wait_until("the empty page is asked for", soon, || feed.asked() == 5).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(feed.asked(), 5);
+        poller.abort();
+    }
+
+    #[tokio::test]
+    async fn a_poll_stops_when_the_cursor_stays_put() {
+        // A feed that answers every request with the same page and cursor.
+        let at = ms(Utc::now() - TimeDelta::hours(1));
+        let (asked, url) = feed_answering(move |_| {
+            json!({ "revocations": [{ "jti": "tok_same", "revoked_at": at }], "next_since": at })
+        })
+        .await;
+        let set = RevocationSet::new();
+        let poller = polling_once(url, &set);
+        let soon = std::time::Duration::from_secs(2);
+        wait_until("asked again from the cursor", soon, || asked.load(Ordering::SeqCst) >= 2).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "the second page left the cursor where it was");
+        poller.abort();
+    }
+
+    #[tokio::test]
+    async fn a_poll_fetches_at_most_its_page_limit() {
+        // A feed whose every page brings one more and moves the cursor on.
+        let (asked, url) = feed_answering(|since| {
+            let next = since + TimeDelta::milliseconds(1);
+            json!({ "revocations": [{ "jti": format!("tok_{}", next.timestamp_millis()), "revoked_at": next }], "next_since": next })
+        })
+        .await;
+        let set = RevocationSet::new();
+        let poller = polling_once(url, &set);
+        let limit = crate::auth::revocation_poll::PAGES_PER_POLL;
+        wait_until("a poll's worth of pages", std::time::Duration::from_secs(10), || {
+            asked.load(Ordering::SeqCst) >= limit
+        })
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(asked.load(Ordering::SeqCst), limit);
+        assert_eq!(set.len(), limit);
+        poller.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_cursor_written_is_never_past_a_revocation_it_left_out_while_polling_and_saving() {
+        // Pages arrive back to back while saves run at any moment, as pushes
+        // would make them. Every file written must hold every revocation at or
+        // before its cursor: otherwise a restart would poll from after one it
+        // never kept.
+        let start = ms(Utc::now() - TimeDelta::hours(1));
+        let backlog: Vec<(String, DateTime<Utc>)> =
+            (0..20_000).map(|i| (format!("tok_{i}"), start + TimeDelta::milliseconds(i))).collect();
+        let (_feed, url) = TestFeed::serve_in_pages(backlog.clone(), 500).await;
+        let dir = tempfile::tempdir().unwrap();
+        let set = RevocationSet::load(dir.path());
+        let checked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wrong = Arc::new(Mutex::new(Vec::<String>::new()));
+        *set.inner.on_each_write.lock().unwrap() = Some(Arc::new({
+            let (checked, wrong) = (checked.clone(), wrong.clone());
+            move |file: &Stored| {
+                let Some(cursor) = file.poll_since else { return };
+                checked.fetch_add(1, Ordering::SeqCst);
+                // The backlog's entries are a millisecond apart from `start`.
+                let through = (cursor - start).num_milliseconds();
+                let kept = file
+                    .revocations
+                    .iter()
+                    .filter(|e| e.jti.strip_prefix("tok_").and_then(|n| n.parse::<i64>().ok()).is_some_and(|n| n <= through))
+                    .count() as i64;
+                if kept != through + 1 {
+                    wrong.lock().unwrap().push(format!("cursor at tok_{through}, but only {kept} of the {} up to it kept", through + 1));
+                }
+            }
+        }));
+        let saving = Arc::new(AtomicBool::new(true));
+        let pushes = tokio::spawn({
+            let (set, saving) = (set.clone(), saving.clone());
+            async move {
+                while saving.load(Ordering::SeqCst) {
+                    let _ = set.save().await;
+                    tokio::task::yield_now().await;
+                }
+            }
+        });
+        let poller = polling_once(url, &set);
+        wait_until("the whole backlog is applied", std::time::Duration::from_secs(60), || set.len() == backlog.len()).await;
+        wait_until("the whole backlog is written", std::time::Duration::from_secs(10), || {
+            checked.load(Ordering::SeqCst) > 0 && RevocationSet::load_at(dir.path(), Utc::now()).len() == backlog.len()
+        })
+        .await;
+        saving.store(false, Ordering::SeqCst);
+        pushes.await.unwrap();
+        poller.abort();
+        let wrong = wrong.lock().unwrap();
+        assert!(wrong.is_empty(), "{} of {} files written: {:?}", wrong.len(), checked.load(Ordering::SeqCst), &wrong[..wrong.len().min(3)]);
     }
 }
