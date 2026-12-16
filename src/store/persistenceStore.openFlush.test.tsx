@@ -460,11 +460,16 @@ describe('a restore whose document can\'t be shown (DSK-315)', () => {
     render(<Harness />);
     localStorage.setItem(key('other'), JSON.stringify(twoPages('other', 10, 10, { isRelayDocument: true, modifiedAt: 1 })));
     expect(usePersistenceStore.getState().loadDocument('other')).toBe(true);
+    // Its own edit, still waiting to be saved, is its own: it isn't dropped.
+    useDocumentStore.getState().updateShape('s1', { text: 'edited' } as never);
     restoredAs(new Error('offline'));
 
     await openRestoredDocument('w', { inPlace: true });
+    flushAutoSaveNow();
+    await Promise.resolve();
 
     expect(usePersistenceStore.getState().currentDocumentId).toBe('other');
+    expect(sent).toContain('other');
     expect(lastMessage()).toBe('Restored, but this document couldn’t be reloaded. Reopen it from Documents.');
   });
 });
