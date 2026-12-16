@@ -347,8 +347,12 @@ impl Inner {
             .collect();
         revocations.sort_by(|a, b| a.revoked_at.cmp(&b.revoked_at).then_with(|| a.jti.cmp(&b.jti)));
         #[cfg(test)]
-        if let Some(act) = self.after_listing.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            act();
+        {
+            // Taken out first, so the hook doesn't run under its own lock.
+            let act = self.after_listing.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(act) = act {
+                act();
+            }
         }
         let bytes = serde_json::to_vec(&Stored { poll_since, revocations })?;
         crate::server::documents::write_atomic(&kept_in.path, &bytes)?;
