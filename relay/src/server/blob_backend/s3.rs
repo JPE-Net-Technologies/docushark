@@ -484,7 +484,7 @@ impl S3Backend {
             return Ok(None);
         }
         if !resp.status().is_success() {
-            return Err(format!("R2 HEAD {} -> {}", key, resp.status()));
+            return Err(format!("R2 HEAD {} -> {}", key, failure(resp).await));
         }
         let content_type = resp
             .headers()
@@ -541,7 +541,7 @@ impl S3Backend {
             // The monitor decides how loudly: an outage is announced on its
             // first failure and then at intervals, never once per failed write.
             // Call sites keep their own `warn!` with the per-op detail.
-            let err = format!("R2 PUT {} -> {}", key, resp.status());
+            let err = format!("R2 PUT {} -> {}", key, failure(resp).await);
             crate::observability::durability().on_failure(key, &err);
             Err(err)
         }
@@ -569,7 +569,7 @@ impl S3Backend {
             return Ok(None);
         }
         if !resp.status().is_success() {
-            return Err(format!("R2 GET {} -> {}", key, resp.status()));
+            return Err(format!("R2 GET {} -> {}", key, failure(resp).await));
         }
         resp.bytes()
             .await
@@ -587,7 +587,7 @@ impl S3Backend {
         if resp.status().is_success() || code == 404 {
             Ok(())
         } else {
-            Err(format!("R2 DELETE {} -> {}", key, resp.status()))
+            Err(format!("R2 DELETE {} -> {}", key, failure(resp).await))
         }
     }
 
@@ -634,7 +634,7 @@ impl S3Backend {
                 .send_signed_to("GET", prefix, &bucket_uri, &query, Bytes::new(), EMPTY_SHA256, &[])
                 .await?;
             if !resp.status().is_success() {
-                return Err(format!("R2 LIST {} -> {}", prefix, resp.status()));
+                return Err(format!("R2 LIST {} -> {}", prefix, failure(resp).await));
             }
             let body = resp
                 .text()
@@ -971,6 +971,92 @@ fn parse_list_objects_v2(xml: &str) -> Result<ListPage, String> {
         None
     };
     Ok(ListPage { objects, next_token })
+}
+
+/// The most of a failed answer's body read for R2's error code. An S3
+/// `<Error>` document is a few hundred bytes, and its code comes first.
+const ERROR_BODY_MAX_BYTES: usize = 8 * 1024;
+
+/// The longest a failed answer's body is waited for. The status alone used to
+/// be reported at once, and a failed write mustn't wait on a body that stalls:
+/// past this the error says what had arrived.
+const ERROR_BODY_WAIT: Duration = Duration::from_secs(2);
+
+/// The most characters of R2's error code, and of its message, an error keeps.
+const ERROR_CODE_MAX_CHARS: usize = 64;
+const ERROR_MESSAGE_MAX_CHARS: usize = 200;
+
+/// A failed answer from R2, for the end of an error: its status, then the
+/// `<Code>` and `<Message>` of its error document when it has one, as in
+/// `409 Conflict (OperationAborted: A conflicting conditional operation is
+/// currently in progress against this resource. Please try again.)`. The status
+/// alone says little: an expired credential, a bad signature, a skewed clock
+/// and a missing permission are all a 403.
+async fn failure(resp: reqwest::Response) -> String {
+    let status = resp.status();
+    let body = read_capped(resp, ERROR_BODY_MAX_BYTES, ERROR_BODY_WAIT).await;
+    match error_detail(&body) {
+        Some(detail) => format!("{status} ({detail})"),
+        None => status.to_string(),
+    }
+}
+
+/// At most `max` bytes of `resp`'s body, as much as arrives within `within`.
+async fn read_capped(mut resp: reqwest::Response, max: usize, within: Duration) -> Vec<u8> {
+    let mut body = Vec::new();
+    let reading = async {
+        while body.len() < max {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => body.extend_from_slice(&chunk[..chunk.len().min(max - body.len())]),
+                Ok(None) | Err(_) => break,
+            }
+        }
+    };
+    // Cut short, the read leaves what had arrived.
+    let _ = tokio::time::timeout(within, reading).await;
+    body
+}
+
+/// `Code: Message` from an S3 `<Error>` document, or the code alone, each made
+/// one line of plain text and cut to length. Nothing else of the document:
+/// an S3 `SignatureDoesNotMatch` one also carries the access key id, the
+/// string to sign and the canonical request. `None` when the body isn't an
+/// error document or names no code. A code or message the error reporter
+/// would take for a credential is left out, since the reporter drops the whole
+/// event that carries one (`crate::observability`), and with it the failure.
+fn error_detail(body: &[u8]) -> Option<String> {
+    use crate::observability::looks_like_credential;
+    let text = String::from_utf8_lossy(body);
+    let error = &text[text.find("<Error>")? + "<Error>".len()..];
+    let code = plain_text(tag_text(error, "Code")?, ERROR_CODE_MAX_CHARS);
+    if code.is_empty() || looks_like_credential(&code) {
+        return None;
+    }
+    let message = tag_text(error, "Message")
+        .map(|message| plain_text(message, ERROR_MESSAGE_MAX_CHARS))
+        .filter(|message| !message.is_empty() && !looks_like_credential(message));
+    Some(match message {
+        Some(message) => format!("{code}: {message}"),
+        None => code,
+    })
+}
+
+/// An XML element's text as one line of plain text: its entities undone, its
+/// control characters dropped, each run of white space one space, and at most
+/// `max` characters, the last an ellipsis if it was cut.
+fn plain_text(text: &str, max: usize) -> String {
+    let spaced: String = xml_unescape(text)
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect();
+    let line = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max {
+        return line;
+    }
+    let mut cut: String = line.chars().take(max.saturating_sub(1)).collect();
+    cut.push('\u{2026}');
+    cut
 }
 
 /// The text of the first `<tag>…</tag>` in `xml`.
@@ -1911,5 +1997,218 @@ mod tests {
             let sent = backend.put_object_at(&key, b"x".to_vec(), "application/json").await.unwrap_err();
             assert!(!refused(&sent), "{key} goes out: {sent}");
         }
+    }
+
+    // --- What an R2 failure says. R2 answers a failed request with an S3
+    // `<Error>` document. Its code tells an expired credential from a bad
+    // signature, a skewed clock or a conflicting write, where the status alone
+    // can't; nothing else of the document is kept.
+
+    /// An S3-style signature error: past its code and message it carries the
+    /// access key id, the string to sign and the canonical request.
+    const SIGNATURE_DOES_NOT_MATCH: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error>\
+        <Code>SignatureDoesNotMatch</Code>\
+        <Message>The request signature we calculated does not match the signature you provided. Check your key and signing method.</Message>\
+        <AWSAccessKeyId>AKIDEXAMPLE7QUSE4WZ</AWSAccessKeyId>\
+        <StringToSign>AWS4-HMAC-SHA256\n20261216T120000Z\n20261216/auto/s3/aws4_request\n9e0e90d9c76de8fa5b200d8c849cd5b8</StringToSign>\
+        <SignatureProvided>5d672d79c15b13162d9279b0855cfba6</SignatureProvided>\
+        <StringToSignBytes>41 57 53 34 2d 48 4d 41 43</StringToSignBytes>\
+        <CanonicalRequest>PUT\n/blobs/docs/ws/doc.json\n\nhost:acct.r2.cloudflarestorage.com\nx-amz-date:20261216T120000Z\n\nhost;x-amz-date\nUNSIGNED-PAYLOAD</CanonicalRequest>\
+        <CanonicalRequestBytes>50 55 54 0a 2f 62</CanonicalRequestBytes>\
+        <RequestId>4442587FB7D0A2F9</RequestId><HostId>host-id-example</HostId></Error>";
+
+    /// What else a signature error carries, none of which may be repeated.
+    const NOT_FROM_A_SIGNATURE_ERROR: [&str; 10] = [
+        "AKIDEXAMPLE7QUSE4WZ",
+        "AWS4-HMAC-SHA256",
+        "aws4_request",
+        "5d672d79c15b",
+        "41 57 53 34",
+        "50 55 54",
+        "x-amz-date",
+        "UNSIGNED-PAYLOAD",
+        "4442587FB7D0A2F9",
+        "host-id-example",
+    ];
+
+    const OPERATION_ABORTED: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+        <Error><Code>OperationAborted</Code><Message>A conflicting conditional operation is currently in progress against this resource. Please try again.</Message></Error>";
+
+    #[test]
+    fn an_error_body_gives_its_code_and_message() {
+        assert_eq!(
+            error_detail(OPERATION_ABORTED.as_bytes()).as_deref(),
+            Some("OperationAborted: A conflicting conditional operation is currently in progress against this resource. Please try again.")
+        );
+        assert_eq!(error_detail(b"<Error><Code>AccessDenied</Code></Error>").as_deref(), Some("AccessDenied"));
+    }
+
+    #[test]
+    fn a_signature_error_gives_its_code_and_message_and_nothing_else() {
+        let detail = error_detail(SIGNATURE_DOES_NOT_MATCH.as_bytes()).unwrap();
+        assert_eq!(
+            detail,
+            "SignatureDoesNotMatch: The request signature we calculated does not match the signature you provided. Check your key and signing method."
+        );
+        for field in NOT_FROM_A_SIGNATURE_ERROR {
+            assert!(!detail.contains(field), "{field} repeated: {detail}");
+        }
+    }
+
+    #[test]
+    fn a_body_that_is_not_an_error_document_gives_nothing() {
+        assert_eq!(error_detail(b""), None);
+        assert_eq!(error_detail(b"<html><body>502 Bad Gateway</body></html>"), None);
+        assert_eq!(error_detail(b"{\"error\":\"rate limited\"}"), None);
+        assert_eq!(error_detail(b"<html><Code>NotR2s</Code></html>"), None, "a code outside an <Error>");
+        assert_eq!(error_detail(b"<Error><Message>no code</Message></Error>"), None, "no code, nothing said");
+    }
+
+    #[test]
+    fn the_code_and_message_are_one_line_of_plain_text_cut_to_length() {
+        let body = format!(
+            "<Error><Code>Slow\u{1b}[31mDown</Code><Message>one\r\ntwo\tthree &quot;four&quot; &amp; {}</Message></Error>",
+            "x".repeat(1000)
+        );
+        let detail = error_detail(body.as_bytes()).unwrap();
+        assert!(!detail.chars().any(char::is_control), "{detail:?}");
+        let (code, message) = detail.split_once(": ").unwrap();
+        assert_eq!(code, "Slow[31mDown");
+        assert!(message.starts_with("one two three \"four\" & xxx"), "{message}");
+        assert_eq!(message.chars().count(), ERROR_MESSAGE_MAX_CHARS, "{message}");
+        assert!(message.ends_with('\u{2026}'), "a cut message says so: {message}");
+
+        let long_code = format!("<Error><Code>{}</Code></Error>", "C".repeat(500));
+        assert_eq!(error_detail(long_code.as_bytes()).unwrap().chars().count(), ERROR_CODE_MAX_CHARS);
+    }
+
+    #[test]
+    fn what_the_error_reporter_would_drop_is_left_out() {
+        // The reporter drops a whole event that looks like it carries a
+        // credential, so a message naming a "secret" would lose the report.
+        let body = b"<Error><Code>SignatureDoesNotMatch</Code><Message>Check your secret access key and signing method.</Message></Error>";
+        assert_eq!(error_detail(body).as_deref(), Some("SignatureDoesNotMatch"));
+        assert_eq!(error_detail(b"<Error><Code>BadPassword</Code><Message>x</Message></Error>"), None);
+    }
+
+    #[tokio::test]
+    async fn an_error_body_is_read_no_further_than_its_cap() {
+        let big = vec![b'x'; ERROR_BODY_MAX_BYTES * 4];
+        let resp = reqwest::Response::from(axum::http::Response::builder().status(400).body(big).unwrap());
+        assert_eq!(read_capped(resp, ERROR_BODY_MAX_BYTES, ERROR_BODY_WAIT).await.len(), ERROR_BODY_MAX_BYTES);
+    }
+
+    /// How a fake object store answers every request.
+    #[derive(Clone)]
+    enum Answer {
+        Body(Vec<u8>),
+        /// Sends these bytes of the body, then nothing more.
+        Stalls(Vec<u8>),
+    }
+
+    /// A backend over an object store that answers every request `status`.
+    async fn store_answering(status: u16, answer: Answer) -> S3Backend {
+        use axum::response::IntoResponse;
+        use futures_util::StreamExt;
+        let app = axum::Router::new().route(
+            "/*path",
+            axum::routing::any(move || {
+                let answer = answer.clone();
+                async move {
+                    let status = axum::http::StatusCode::from_u16(status).unwrap();
+                    match answer {
+                        Answer::Body(bytes) => (status, bytes).into_response(),
+                        Answer::Stalls(start) => {
+                            let body = futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from(start))])
+                                .chain(futures_util::stream::pending());
+                            (status, axum::body::Body::from_stream(body)).into_response()
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.ok() });
+        S3Backend::new(S3Config {
+            endpoint: format!("http://{addr}"),
+            bucket: "blobs".to_string(),
+            region: "auto".to_string(),
+            access_key_id: "k".to_string(),
+            secret_access_key: "s".to_string(),
+            key_prefix: String::new(),
+            put_ttl_secs: 3600,
+            get_ttl_secs: 3600,
+        })
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_names_r2_s_error_code() {
+        let store = store_answering(409, Answer::Body(OPERATION_ABORTED.into())).await;
+        let err = store.put_object_at("docs/ws/doc.json", b"{}".to_vec(), "application/json").await.unwrap_err();
+        assert_eq!(
+            err,
+            "R2 PUT docs/ws/doc.json -> 409 Conflict (OperationAborted: A conflicting conditional operation is \
+             currently in progress against this resource. Please try again.)"
+        );
+        // The durability report and the call sites' warnings log this string
+        // as it is: the error reporter must not drop it.
+        assert!(!crate::observability::looks_like_credential(&err), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_signature_error_names_its_code_and_repeats_nothing_else() {
+        let store = store_answering(403, Answer::Body(SIGNATURE_DOES_NOT_MATCH.into())).await;
+        let err = store.get_object_at("docs/ws/doc.json").await.unwrap_err();
+        assert!(
+            err.starts_with("R2 GET docs/ws/doc.json -> 403 Forbidden (SignatureDoesNotMatch: The request signature"),
+            "{err}"
+        );
+        for field in NOT_FROM_A_SIGNATURE_ERROR {
+            assert!(!err.contains(field), "{field} repeated: {err}");
+        }
+        assert!(!crate::observability::looks_like_credential(&err), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_retried_failure_names_the_code_of_its_last_answer() {
+        let slow_down = "<Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message></Error>";
+        let store = store_answering(503, Answer::Body(slow_down.into())).await;
+        let err = store.delete_object_at("docs/ws/doc.json").await.unwrap_err();
+        assert_eq!(
+            err,
+            "R2 DELETE docs/ws/doc.json -> 503 Service Unavailable (SlowDown: Please reduce your request rate.)"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failure_without_an_error_document_reads_as_before() {
+        let html = store_answering(400, Answer::Body(b"<html>Bad Request</html>".to_vec())).await;
+        assert_eq!(html.delete_object_at("k").await.unwrap_err(), "R2 DELETE k -> 400 Bad Request");
+        let empty = store_answering(403, Answer::Body(Vec::new())).await;
+        assert_eq!(empty.list_objects("p/").await.unwrap_err(), "R2 LIST p/ -> 403 Forbidden");
+        // A HEAD's answer has no body.
+        let head = store_answering(403, Answer::Body(OPERATION_ABORTED.into())).await;
+        let hash = "a".repeat(64);
+        let err = head.head_object_typed(&WorkspaceId::single_tenant(), &hash).await.unwrap_err();
+        assert!(err.starts_with("R2 HEAD ") && err.ends_with(" -> 403 Forbidden"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_very_large_error_body_is_read_only_so_far() {
+        let body = format!("<Error><Code>InvalidArgument</Code><Message>{}</Message></Error>", "x".repeat(1 << 20));
+        let store = store_answering(400, Answer::Body(body.into())).await;
+        let err = store.get_object_at("k").await.unwrap_err();
+        // The message runs past what's read, so only the code is given.
+        assert_eq!(err, "R2 GET k -> 400 Bad Request (InvalidArgument)");
+    }
+
+    #[tokio::test]
+    async fn an_error_body_that_stalls_does_not_hold_up_the_report() {
+        let store = store_answering(400, Answer::Stalls(b"<Error><Code>SlowDown</Code><Message>Please".to_vec())).await;
+        let started = std::time::Instant::now();
+        let err = store.get_object_at("k").await.unwrap_err();
+        assert_eq!(err, "R2 GET k -> 400 Bad Request (SlowDown)");
+        assert!(started.elapsed() < ERROR_BODY_WAIT + Duration::from_secs(3), "took {:?}", started.elapsed());
     }
 }
