@@ -268,9 +268,11 @@ async fn run_serve(
     std::fs::create_dir_all(&config.storage.path)?;
 
     // Build the OIDC validator + JWKS cache + revocation set. The
-    // background refresh task and the polling task are spawned below.
+    // background refresh task and the polling task are spawned below. The
+    // revocations kept on the volume are read here, before the listener binds,
+    // so the first request after a restart is checked against them.
     let jwks_cache = JwksCache::new(config.auth.jwks_url.clone());
-    let revocations = RevocationSet::new();
+    let revocations = RevocationSet::load(&config.storage.path);
     let auth = OidcAuthState::new(
         OidcValidationConfig {
             issuer: config.auth.issuer.clone(),

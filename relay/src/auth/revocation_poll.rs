@@ -3,9 +3,11 @@
 use super::{RevocationBatch, RevocationSet};
 
 /// Polling fallback for the revocation transport. Loops at the configured
-/// cadence, fetches new revocations since the last successful poll, and
-/// applies them to the in-memory set. On any error, `since` is *not*
-/// advanced; the next loop iteration retries.
+/// cadence, fetches new revocations since the last successful poll, applies
+/// them to the set, and saves the set with the feed's cursor (`next_since`).
+/// It starts from [`RevocationSet::poll_start`]: where the last run stopped,
+/// or a day back if that's further. On any error, `since` is *not* advanced;
+/// the next loop iteration retries.
 pub async fn poll_revocations(
     url: String,
     bearer: String,
@@ -16,7 +18,7 @@ pub async fn poll_revocations(
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .expect("reqwest client");
-    let mut since = chrono::Utc::now() - chrono::Duration::days(1);
+    let mut since = revocations.poll_start(chrono::Utc::now());
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -51,6 +53,10 @@ pub async fn poll_revocations(
                 }
                 if let Some(next) = batch.next_since {
                     since = next;
+                    revocations.set_poll_since(next);
+                }
+                if let Err(e) = revocations.save().await {
+                    log::error!("revocation poll: the revocations couldn't be saved: {}", e);
                 }
             }
             Err(e) => log::warn!("revocation poll: decode {}", e),
