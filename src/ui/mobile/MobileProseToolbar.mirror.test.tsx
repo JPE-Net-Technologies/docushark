@@ -9,10 +9,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
 
-const h = vi.hoisted(() => ({ readOnly: false }));
+const h = vi.hoisted(() => ({ readOnly: false, moving: false }));
 
 vi.mock('../../store/documentRegistry', () => ({
   useActiveDocReadOnly: () => h.readOnly,
+  useActiveDocMovingToTrash: () => h.moving,
 }));
 vi.mock('../TiptapEditorContext', () => ({
   useTiptapEditor: () => ({
@@ -46,6 +47,7 @@ function openPage(mirror?: PageMirrorMeta) {
 
 beforeEach(() => {
   h.readOnly = false;
+  h.moving = false;
   useRichTextPagesStore.setState({ pages: {}, pageOrder: [], activePageId: null });
 });
 afterEach(cleanup);
@@ -85,5 +87,15 @@ describe('MobileProseToolbar on a mirror page (DSK-197)', () => {
 
     expect(screen.getByText('View only')).toBeTruthy();
     expect(screen.queryByText(/mirror · read-only/)).toBeNull();
+  });
+
+  it('says Moving to Trash…, not View only, while the document moves to Trash', () => {
+    h.readOnly = true;
+    h.moving = true;
+    openPage();
+    render(<MobileProseToolbar />);
+
+    expect(screen.queryByRole('button', { name: 'Bold' })).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('Moving to Trash…');
   });
 });

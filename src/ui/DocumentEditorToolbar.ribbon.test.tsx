@@ -19,7 +19,7 @@ const h = vi.hoisted(() => ({
   listeners: new Map<string, () => void>(),
 }));
 
-vi.mock('../store/documentRegistry', () => ({ useActiveDocReadOnly: () => false }));
+vi.mock('../store/documentRegistry', () => ({ useActiveDocReadOnly: () => false, useActiveDocMovingToTrash: () => false }));
 vi.mock('./TiptapEditorContext', () => ({
   useTiptapEditor: () => ({
     isActive: (name: unknown, attrs?: { level?: number }) =>

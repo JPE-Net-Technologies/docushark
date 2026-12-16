@@ -16,10 +16,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
 
-const h = vi.hoisted(() => ({ readOnly: false }));
+const h = vi.hoisted(() => ({ readOnly: false, moving: false }));
 
 vi.mock('../store/documentRegistry', () => ({
   useActiveDocReadOnly: () => h.readOnly,
+  useActiveDocMovingToTrash: () => h.moving,
 }));
 vi.mock('./TiptapEditorContext', () => ({
   useTiptapEditor: () => ({
@@ -36,9 +37,12 @@ vi.mock('./TiptapEditorContext', () => ({
 }));
 
 import { DocumentEditorToolbar } from './DocumentEditorToolbar';
+import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 
 beforeEach(() => {
   h.readOnly = false;
+  h.moving = false;
+  useUIPreferencesStore.setState({ viewOnlyNoticeDismissed: false });
 });
 afterEach(cleanup);
 
@@ -66,5 +70,26 @@ describe('DocumentEditorToolbar', () => {
     h.readOnly = true;
     render(<DocumentEditorToolbar />);
     expect(screen.getByText(/permission to edit/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Dismiss view-only notice' })).toBeTruthy();
+  });
+
+  it('on a document moving to Trash, says so: no word of permission, and no × to dismiss it', () => {
+    h.readOnly = true;
+    h.moving = true;
+    render(<DocumentEditorToolbar />);
+
+    expect(screen.queryByRole('button', { name: 'Bold' })).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('Moving to Trash…');
+    expect(screen.queryByText(/permission|View only/)).toBeNull();
+    // Its "Don't show this again" would hide the view-only notice for good.
+    expect(screen.queryByRole('button', { name: 'Dismiss view-only notice' })).toBeNull();
+  });
+
+  it('says so even where the view-only notice was dismissed for good', () => {
+    useUIPreferencesStore.setState({ viewOnlyNoticeDismissed: true });
+    h.readOnly = true;
+    h.moving = true;
+    render(<DocumentEditorToolbar />);
+    expect(screen.getByRole('status').textContent).toBe('Moving to Trash…');
   });
 });
