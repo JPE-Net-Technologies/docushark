@@ -3345,7 +3345,7 @@ pub(crate) async fn store_blob_bytes(
                     return Err(BlobWriteError::Quota("storage quota exceeded".to_string()));
                 }
             }
-            if let Err(e) = s3.put_object(ws, &hash, body.to_vec(), mime).await {
+            if let Err(e) = s3.put_object(ws, &hash, bytes::Bytes::copy_from_slice(body), mime).await {
                 log::warn!("blob s3 put failed {}/{}: {e}", ws.as_str(), hash);
                 return Err(BlobWriteError::StoreUnavailable);
             }

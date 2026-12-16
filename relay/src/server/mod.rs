@@ -4141,8 +4141,21 @@ async fn blob_upload_handler(
     // a client that can't do the presigned direct PUT still works end-to-end.
     if let Some(s3) = state.s3_backend() {
         // We hold the bytes here, so verify the content hash — the integrity
-        // check the presigned path can't perform.
-        let actual = BlobStore::compute_hash(&body);
+        // check the presigned path can't perform. On the blocking pool, as it
+        // reads up to `max_blob_bytes`. Once checked, the hash is the one the
+        // PUT below signs: the bytes are hashed once, and sent uncopied.
+        let actual = match tokio::task::spawn_blocking({
+            let body = body.clone();
+            move || BlobStore::compute_hash(&body)
+        })
+        .await
+        {
+            Ok(actual) => actual,
+            Err(e) => {
+                log::error!("hashing a proxy upload for {} failed: {}", ws.as_str(), e);
+                return (StatusCode::INTERNAL_SERVER_ERROR, "blob hash failed".to_string()).into_response();
+            }
+        };
         if actual != hash {
             return (
                 StatusCode::BAD_REQUEST,
@@ -4175,7 +4188,7 @@ async fn blob_upload_handler(
                     .into_response();
             }
         }
-        if let Err(e) = s3.put_object(&ws, &hash, body.to_vec(), &mime_type).await {
+        if let Err(e) = s3.put_object(&ws, &hash, body.clone(), &mime_type).await {
             log::warn!("proxy upload to object storage failed for {}/{}: {}", ws.as_str(), hash, e);
             return (StatusCode::BAD_GATEWAY, "blob store unavailable".to_string()).into_response();
         }
