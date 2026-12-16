@@ -2778,7 +2778,8 @@ impl ServerState {
         }
         let low_water = max_bytes / 100 * 85;
         let snapshot = self.doc_store.cache_snapshot();
-        // A document being opened counts: its files are being read.
+        // A document being opened counts too: it's about to be resident, and
+        // its snapshots will read and write its body on the volume.
         let resident: HashSet<(WorkspaceId, DocId)> = self.sync_registry.open_or_opening().into_iter().collect();
         let victims = documents::select_victims(&snapshot, &resident, max_bytes, low_water);
         if victims.is_empty() {
@@ -8177,7 +8178,8 @@ mod tests {
     }
 
     /// The volume-cache pass leaves alone a document being opened: it isn't
-    /// listed as open until its hydration is done, but its files are in use.
+    /// listed as open until its hydration is done, but it's about to be
+    /// resident, and its snapshots need its body on the volume.
     #[tokio::test]
     async fn the_cache_pass_leaves_a_document_being_opened_alone() {
         let state = test_server_state_with(TenancyConfig::default(), false).await;
