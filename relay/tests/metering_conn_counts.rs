@@ -262,3 +262,39 @@ async fn a_second_auth_on_one_socket_is_refused_and_counted_once() {
 
     server.stop().await.expect("stop");
 }
+
+/// The rule above applies once a connection has signed in. A refused AUTH
+/// leaves the connection signed out, so it may AUTH again on the same socket,
+/// and that AUTH is handled as a first one: it signs in and is counted.
+#[tokio::test]
+async fn an_auth_after_a_refused_one_signs_in() {
+    let (server, http, ws_base, issuer, _tmp) = start_relay().await;
+
+    let mut client = WsClient::connect(&ws_base).await;
+    let refused = client.auth("not-a-token").await;
+    assert_eq!(refused["success"], json!(false), "a bad token must be refused: {refused}");
+    assert_ne!(
+        refused["error"],
+        json!("ERR_ALREADY_AUTHENTICATED"),
+        "a connection that has not signed in is not signed in: {refused}"
+    );
+
+    let signed_in = client
+        .auth(&issuer.mint("editor-1", "default", WorkspaceRole::Member))
+        .await;
+    assert_eq!(signed_in["success"], json!(true), "AUTH after a refused one must sign in: {signed_in}");
+    assert_eq!(
+        wait_for_gauge(&http, EDITORS, 1, Duration::from_secs(1)).await,
+        1,
+        "the connection must be counted once it signs in"
+    );
+
+    drop(client);
+    assert_eq!(
+        wait_for_gauge(&http, EDITORS, 0, Duration::from_secs(2)).await,
+        0,
+        "closing the connection must release what it held"
+    );
+
+    server.stop().await.expect("stop");
+}
