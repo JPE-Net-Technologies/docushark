@@ -2182,6 +2182,13 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_listing_names_r2_s_error_code() {
+        let denied = "<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>";
+        let store = store_answering(403, Answer::Body(denied.into())).await;
+        assert_eq!(store.list_objects("p/").await.unwrap_err(), "R2 LIST p/ -> 403 Forbidden (AccessDenied: Access Denied)");
+    }
+
+    #[tokio::test]
     async fn a_failure_without_an_error_document_reads_as_before() {
         let html = store_answering(400, Answer::Body(b"<html>Bad Request</html>".to_vec())).await;
         assert_eq!(html.delete_object_at("k").await.unwrap_err(), "R2 DELETE k -> 400 Bad Request");
