@@ -216,7 +216,8 @@ a client while holding the shared client map, and drops a connection that stops
 reading. Until it authenticates, a connection may send only `AUTH` and
 `HEARTBEAT`, for at most 30 seconds. State requests (`SyncStep1`) draw from a
 per-workspace bucket of their own, sized by the read quota, and stop while a
-connection has a backlog.
+connection has a backlog. A connection signs in once: `AUTH` on a signed-in
+connection is answered `ERR_ALREADY_AUTHENTICATED` and changes nothing.
 
 **Offline-first architecture**:
 - **OfflineQueue**: Queues save/delete operations when disconnected, processes on reconnect

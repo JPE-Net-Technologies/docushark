@@ -4991,6 +4991,28 @@ pub(crate) fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
 
 /// Handle authentication message (JWT token auth)
 async fn handle_auth(client_id: u64, data: &[u8], state: &Arc<ServerState>) -> Option<CloseFrame<'static>> {
+    // A connection signs in once. Its session came from that first AUTH: the
+    // workspace and role, the connection counted against the workspace (and
+    // released once, when it closes), the document it joined and was let read.
+    // Another AUTH would replace some of that and not the rest, so it is
+    // refused and changes nothing; signing in again takes a new connection.
+    if is_authenticated(client_id, state).await {
+        log::warn!("Client {} sent AUTH after signing in; refused", client_id);
+        send_auth_response(
+            client_id,
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(ERR_ALREADY_AUTHENTICATED),
+            state,
+        )
+        .await;
+        return None;
+    }
+
     let token: String = match decode_payload(data) {
         Ok(t) => t,
         Err(e) => {

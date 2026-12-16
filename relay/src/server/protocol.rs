@@ -362,6 +362,12 @@ pub const CLOSE_WORKSPACE_CLOSED: u16 = 4410;
 /// The reason sent with [`CLOSE_WORKSPACE_CLOSED`].
 pub const CLOSE_REASON_WORKSPACE_CLOSED: &str = "workspace closed";
 
+/// The `error` of the AUTH_RESPONSE that refuses an AUTH on a connection that
+/// has already signed in. A connection signs in once, and the session its first
+/// AUTH made stands; signing in as someone else, or to another workspace, takes
+/// a new connection.
+pub const ERR_ALREADY_AUTHENTICATED: &str = "ERR_ALREADY_AUTHENTICATED";
+
 /// Message types for the sync protocol. Must match the TypeScript
 /// MESSAGE_* constants in `protocol.ts`.
 ///
