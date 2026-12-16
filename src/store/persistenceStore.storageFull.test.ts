@@ -199,7 +199,7 @@ describe('a workspace document too big to store, opened over another (DSK-315)',
 
   it("keeps a page deletion's Undo open when the next document is refused", () => {
     const two = doc('mine', 10);
-    (two as unknown as { pages: Record<string, unknown>; pageOrder: string[] }).pages.p2 = {
+    (two as unknown as { pages: Record<string, unknown> }).pages['p2'] = {
       id: 'p2', name: 'Q', shapes: {}, shapeOrder: [], createdAt: 1, modifiedAt: 1,
     };
     (two as unknown as { pageOrder: string[] }).pageOrder = ['p1', 'p2'];
