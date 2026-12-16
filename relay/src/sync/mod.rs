@@ -2455,6 +2455,14 @@ type DocKey = (WorkspaceId, DocId);
 /// hydration of it under way. A write that asked whether the document is
 /// open during its hydration then reaches the live document, rather than
 /// the stored body the hydration had already read.
+///
+/// Lock order: a document's turn, then `turns`, then `docs`. None of them is
+/// taken while one later in that order is held. Giving a turn back takes
+/// `turns`, so no guard on `docs` may be alive when a [`Turn`] drops: a
+/// function holding a turn reads and changes the map in calls and statements
+/// of their own ([`Self::resident`], [`Self::put_in`]), never in its last
+/// expression, whose temporaries Rust 2021 drops after the function's
+/// locals.
 #[derive(Default)]
 pub struct DocRegistry {
     docs: RwLock<HashMap<DocKey, Arc<DocHandle>>>,
@@ -2463,9 +2471,11 @@ pub struct DocRegistry {
     /// caller holds a copy of it ([`Turn`]); copies are taken and given back
     /// only under this lock, so the last caller out removes it.
     turns: Mutex<HashMap<DocKey, Arc<Mutex<()>>>>,
-    /// Tests only: told of each hydration (`"hydrate"`) and of each caller
-    /// about to wait for another's turn on a document (`"wait"`), so a test
-    /// can hold a hydration while it does other things ([`Self::at`]).
+    /// Tests only: told of each hydration (`"hydrate"`), of each caller
+    /// about to wait for another's turn on a document (`"wait"`), of each
+    /// turn given back (`"give-back"`) and of each listing holding the turns
+    /// (`"listing"`), so a test can hold one while it does other things
+    /// ([`Self::at`]).
     #[cfg(test)]
     hook: Mutex<Option<RegistryHook>>,
 }
@@ -2558,6 +2568,7 @@ impl DocRegistry {
 
     /// Give back a copy of a turn, and remove the turn if it was the last.
     fn give_back(&self, key: &DocKey, turn: Arc<Mutex<()>>) {
+        self.at("give-back", &key.1);
         let mut turns = self.turns();
         // Exact: copies are only made and dropped under this lock. Two are
         // the map's and this one.
@@ -2571,15 +2582,28 @@ impl DocRegistry {
     /// hydration of it under way is waited for, and its handle returned.
     pub fn get(&self, ws: &WorkspaceId, doc_id: &DocId) -> Option<Arc<DocHandle>> {
         let key = (ws.clone(), doc_id.clone());
-        if let Some(handle) = self.docs().get(&key) {
-            return Some(Arc::clone(handle));
+        if let Some(handle) = self.resident(&key) {
+            return Some(handle);
         }
         if let Some(under_way) = self.turn_under_way(&key) {
             drop(under_way.take());
         }
         // Read again, also with no turn: a hydration that has just ended put
         // its handle in before giving its turn back.
-        self.docs().get(&key).cloned()
+        self.resident(&key)
+    }
+
+    /// The handle of `key`, if one is in. The map's lock is taken and let go
+    /// within this call (see the lock order on [`DocRegistry`]).
+    fn resident(&self, key: &DocKey) -> Option<Arc<DocHandle>> {
+        self.docs().get(key).cloned()
+    }
+
+    /// Put `hydrated` in for `key`, unless a handle is in already, and return
+    /// the one in. The map's lock is taken and let go within this call, so a
+    /// caller's turn is given back after it with no lock on the map.
+    fn put_in(&self, key: &DocKey, hydrated: Arc<DocHandle>) -> Arc<DocHandle> {
+        Arc::clone(self.docs_mut().entry(key.clone()).or_insert(hydrated))
     }
 
     /// Return the resident handle, or hydrate one from `doc_json` (preferring
@@ -2595,18 +2619,20 @@ impl DocRegistry {
         poison_guard: bool,
     ) -> Arc<DocHandle> {
         let key = (ws.clone(), doc_id.clone());
-        if let Some(handle) = self.docs().get(&key) {
-            return Arc::clone(handle);
+        if let Some(handle) = self.resident(&key) {
+            return handle;
         }
         let turn = self.turn(&key);
         let _turn = turn.take();
         // A caller before us in the turn hydrated it.
-        if let Some(handle) = self.docs().get(&key) {
-            return Arc::clone(handle);
+        if let Some(handle) = self.resident(&key) {
+            return handle;
         }
         self.at("hydrate", doc_id);
         let hydrated = Arc::new(DocHandle::hydrate(doc_json, ydoc_bin, poison_guard));
-        Arc::clone(self.docs_mut().entry(key.clone()).or_insert(hydrated))
+        // Not the map's guard itself as the last expression: it would outlive
+        // `turn`, whose drop takes `turns` (see the lock order).
+        self.put_in(&key, hydrated)
     }
 
     /// Tell `hook` of the points of [`Self::at`], from a test of another
@@ -2643,11 +2669,14 @@ impl DocRegistry {
     /// document only once its hydration is done, though its turn is taken
     /// from the start. A pass that must reach every document of a workspace
     /// (closing it), or leave alone those in use (the volume cache), lists
-    /// these instead. Both maps are read under their locks at once, the turns
-    /// first, as nothing else holds the two together: a hydration ending
+    /// these instead. Both maps are read under their locks at once, in the
+    /// registry's lock order (the turns, then the map), so a hydration ending
     /// meanwhile is in one or the other.
     pub fn open_or_opening(&self) -> Vec<(WorkspaceId, DocId)> {
         let turns = self.turns();
+        // Where a test can hold the listing, between the two locks.
+        #[cfg(test)]
+        self.at("listing", &DocId::from_http_path("listing".to_string()).expect("a valid id"));
         let docs = self.docs();
         let mut keys: Vec<DocKey> = docs.keys().cloned().collect();
         keys.extend(turns.keys().filter(|key| !docs.contains_key(*key)).cloned());
@@ -3932,6 +3961,42 @@ mod tests {
         reader.join().expect("the waiting reader carried on");
         let resident = registry.get(&WorkspaceId::single_tenant(), &doc_named("doc-1")).expect("opened");
         assert!(Arc::ptr_eq(&resident, &opened), "the opener's hydration is the one in");
+        assert!(registry.turns.lock().unwrap().is_empty(), "no turn left");
+    }
+
+    /// A hydration gives its turn back holding no lock on the map, so a
+    /// listing of the documents open or being opened, which takes the turns
+    /// and then the map, can run at that moment. When the map's write guard
+    /// of `ensure`'s last expression was still held there (a function's last
+    /// expression keeps its temporaries past its locals in Rust 2021), each
+    /// waited for the other for good.
+    #[test]
+    fn a_turn_is_given_back_holding_no_lock_on_the_map() {
+        let (giving_back, listing) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let (g, l) = (Arc::clone(&giving_back), Arc::clone(&listing));
+        let registry = hooked_registry(move |point, _| match point {
+            // The hydration is giving its turn back: it carries on once the
+            // listing holds the turns.
+            "give-back" => {
+                g.set();
+                l.wait();
+            }
+            "listing" => l.set(),
+            _ => {}
+        });
+        let opener = open_elsewhere(&registry, "doc-1");
+        assert!(giving_back.wait(), "the hydration is giving its turn back");
+        let (listed, received) = std::sync::mpsc::channel();
+        let lister = {
+            let registry = Arc::clone(&registry);
+            std::thread::spawn(move || listed.send(registry.open_or_opening()).unwrap())
+        };
+        let keys = received
+            .recv_timeout(BOUND)
+            .expect("the listing finished: the hydration held no lock on the map as it gave its turn back");
+        assert!(keys.iter().any(|(_, doc)| doc.as_str() == "doc-1"), "the hydrated document is listed");
+        opener.join().unwrap();
+        lister.join().unwrap();
         assert!(registry.turns.lock().unwrap().is_empty(), "no turn left");
     }
 
