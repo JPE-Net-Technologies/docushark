@@ -164,7 +164,9 @@ pub use protocol::{SyncError, SyncOutcome};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
+};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -2433,6 +2435,9 @@ fn marks_to_attrs(marks: &[prose_parse::PmMark]) -> Attrs {
     attrs
 }
 
+/// A resident document's key: its workspace and its id.
+type DocKey = (WorkspaceId, DocId);
+
 /// In-memory registry of active-document Y.Docs, keyed by `(workspace, doc)`.
 ///
 /// Entries are pure caches: created on demand (hydrated from the snapshot)
@@ -2440,9 +2445,65 @@ fn marks_to_attrs(marks: &[prose_parse::PmMark]) -> Attrs {
 /// Liveness is owned by the server's client table — this type holds no
 /// refcount of its own, which keeps eviction race-free against the
 /// connect/disconnect path.
+///
+/// Hydrating a document can take a while (decoding its sidecar, building
+/// every page), so it runs outside the map's lock: one document's hydration
+/// holds up no read, hydration or eviction of another. The callers of one
+/// document take turns instead, on a turn of its own, as every caller did on
+/// the map's lock before: the first hydrates and the others wait for it and
+/// share its handle, and a read or an eviction of a document waits for a
+/// hydration of it under way. A write that asked whether the document is
+/// open during its hydration then reaches the live document, rather than
+/// the stored body the hydration had already read.
 #[derive(Default)]
 pub struct DocRegistry {
-    docs: RwLock<HashMap<(WorkspaceId, DocId), Arc<DocHandle>>>,
+    docs: RwLock<HashMap<DocKey, Arc<DocHandle>>>,
+    /// The turn of each document a caller holds: one hydrating it, or one
+    /// waiting for that hydration. A turn is in the map exactly while a
+    /// caller holds a copy of it ([`Turn`]); copies are taken and given back
+    /// only under this lock, so the last caller out removes it.
+    turns: Mutex<HashMap<DocKey, Arc<Mutex<()>>>>,
+    /// Tests only: told of each hydration (`"hydrate"`) and of each caller
+    /// about to wait for another's turn on a document (`"wait"`), so a test
+    /// can hold a hydration while it does other things ([`Self::at`]).
+    #[cfg(test)]
+    hook: Mutex<Option<RegistryHook>>,
+}
+
+/// A test's hook at the points of [`DocRegistry::at`].
+#[cfg(test)]
+type RegistryHook = Arc<dyn Fn(&str, &DocId) + Send + Sync>;
+
+/// A caller's copy of a document's turn ([`DocRegistry::turns`]), given back
+/// when it's dropped, by a panic too.
+struct Turn<'r> {
+    registry: &'r DocRegistry,
+    key: &'r DocKey,
+    turn: Option<Arc<Mutex<()>>>,
+}
+
+impl Turn<'_> {
+    /// Wait for the turn, and take it. The poison of a caller that panicked
+    /// holding it is ignored: a hydration that panicked had put nothing in.
+    fn take(&self) -> MutexGuard<'_, ()> {
+        let turn = self.turn.as_ref().expect("a turn is held until it's dropped");
+        match turn.try_lock() {
+            Ok(taken) => taken,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                self.registry.at("wait", &self.key.1);
+                turn.lock().unwrap_or_else(PoisonError::into_inner)
+            }
+        }
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        if let Some(turn) = self.turn.take() {
+            self.registry.give_back(self.key, turn);
+        }
+    }
 }
 
 impl DocRegistry {
@@ -2450,15 +2511,81 @@ impl DocRegistry {
         Self::default()
     }
 
-    /// Return the handle for `(ws, doc_id)` if one is already resident.
+    /// A named point in a hydration, where a test can hold or fail it. Does
+    /// nothing outside tests.
+    #[cfg(test)]
+    fn at(&self, point: &str, doc_id: &DocId) {
+        let hook = self.hook.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(hook) = hook {
+            hook(point, doc_id);
+        }
+    }
+
+    /// See the test build's [`Self::at`].
+    #[cfg(not(test))]
+    #[inline(always)]
+    fn at(&self, _point: &str, _doc_id: &DocId) {}
+
+    /// The map, to read. A poisoned lock is recovered: each change to the map
+    /// is one call, so a panic can't leave it half-changed, and passing the
+    /// poison on would only fail every later caller, the sweeper included.
+    fn docs(&self) -> RwLockReadGuard<'_, HashMap<DocKey, Arc<DocHandle>>> {
+        self.docs.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The map, to change. See [`Self::docs`] for a poisoned lock.
+    fn docs_mut(&self) -> RwLockWriteGuard<'_, HashMap<DocKey, Arc<DocHandle>>> {
+        self.docs.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The turns. See [`Self::docs`] for a poisoned lock.
+    fn turns(&self) -> MutexGuard<'_, HashMap<DocKey, Arc<Mutex<()>>>> {
+        self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A copy of the document's turn, made if no caller holds one.
+    fn turn<'r>(&'r self, key: &'r DocKey) -> Turn<'r> {
+        let turn = Arc::clone(self.turns().entry(key.clone()).or_default());
+        Turn { registry: self, key, turn: Some(turn) }
+    }
+
+    /// A copy of the document's turn if a caller holds one: a hydration of it
+    /// is under way.
+    fn turn_under_way<'r>(&'r self, key: &'r DocKey) -> Option<Turn<'r>> {
+        let turn = self.turns().get(key).map(Arc::clone)?;
+        Some(Turn { registry: self, key, turn: Some(turn) })
+    }
+
+    /// Give back a copy of a turn, and remove the turn if it was the last.
+    fn give_back(&self, key: &DocKey, turn: Arc<Mutex<()>>) {
+        let mut turns = self.turns();
+        // Exact: copies are only made and dropped under this lock. Two are
+        // the map's and this one.
+        if Arc::strong_count(&turn) == 2 && turns.get(key).is_some_and(|held| Arc::ptr_eq(held, &turn)) {
+            turns.remove(key);
+        }
+        drop(turn);
+    }
+
+    /// Return the handle for `(ws, doc_id)` if one is already resident. A
+    /// hydration of it under way is waited for, and its handle returned.
     pub fn get(&self, ws: &WorkspaceId, doc_id: &DocId) -> Option<Arc<DocHandle>> {
         let key = (ws.clone(), doc_id.clone());
-        self.docs.read().unwrap().get(&key).cloned()
+        if let Some(handle) = self.docs().get(&key) {
+            return Some(Arc::clone(handle));
+        }
+        if let Some(under_way) = self.turn_under_way(&key) {
+            drop(under_way.take());
+        }
+        // Read again, also with no turn: a hydration that has just ended put
+        // its handle in before giving its turn back.
+        self.docs().get(&key).cloned()
     }
 
     /// Return the resident handle, or hydrate one from `doc_json` (preferring
     /// the binary sidecar `ydoc_bin` when current, JP-108) and insert it.
-    /// Idempotent: concurrent callers share the first hydration.
+    /// Idempotent: concurrent callers share the first hydration. Only the
+    /// document's turn is held while it runs, not the registry's lock.
     pub fn ensure(
         &self,
         ws: &WorkspaceId,
@@ -2467,30 +2594,39 @@ impl DocRegistry {
         ydoc_bin: Option<&[u8]>,
         poison_guard: bool,
     ) -> Arc<DocHandle> {
-        if let Some(handle) = self.get(ws, doc_id) {
-            return handle;
-        }
         let key = (ws.clone(), doc_id.clone());
-        let mut docs = self.docs.write().unwrap();
-        docs.entry(key)
-            .or_insert_with(|| Arc::new(DocHandle::hydrate(doc_json, ydoc_bin, poison_guard)))
-            .clone()
+        if let Some(handle) = self.docs().get(&key) {
+            return Arc::clone(handle);
+        }
+        let turn = self.turn(&key);
+        let _turn = turn.take();
+        // A caller before us in the turn hydrated it.
+        if let Some(handle) = self.docs().get(&key) {
+            return Arc::clone(handle);
+        }
+        self.at("hydrate", doc_id);
+        let hydrated = Arc::new(DocHandle::hydrate(doc_json, ydoc_bin, poison_guard));
+        Arc::clone(self.docs_mut().entry(key.clone()).or_insert(hydrated))
     }
 
     /// Drop the handle for `(ws, doc_id)`. Called by the server once the last
     /// client on the doc disconnects (the server snapshots it first, JP-36).
+    /// A hydration of it under way is waited for, and its handle dropped as
+    /// well: a document evicted to be opened afresh (its open page deleted,
+    /// say) mustn't keep a handle hydrated from the body before the change.
     pub fn evict(&self, ws: &WorkspaceId, doc_id: &DocId) {
         let key = (ws.clone(), doc_id.clone());
-        self.docs.write().unwrap().remove(&key);
+        let under_way = self.turn_under_way(&key);
+        let _turn = under_way.as_ref().map(Turn::take);
+        self.docs_mut().remove(&key);
     }
 
     /// Snapshot of all resident `(key, handle)` pairs, cloned under the read
     /// lock so the caller can iterate (and do I/O) without holding it. Used by
-    /// the JP-36 snapshot sweeper.
+    /// the JP-36 snapshot sweeper. A document being hydrated is listed once
+    /// it's in.
     pub fn entries(&self) -> Vec<((WorkspaceId, DocId), Arc<DocHandle>)> {
-        self.docs
-            .read()
-            .unwrap()
+        self.docs()
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
@@ -2500,12 +2636,12 @@ impl DocRegistry {
     /// `/metrics` (JP-404) — resident Y.Docs are the pod's main memory
     /// driver, so surge visibility keys off this count.
     pub fn len(&self) -> usize {
-        self.docs.read().unwrap().len()
+        self.docs().len()
     }
 
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
-        self.docs.read().unwrap().is_empty()
+        self.docs().is_empty()
     }
 }
 
@@ -3469,6 +3605,275 @@ mod tests {
         reg.evict(&ws, &doc);
         assert!(reg.is_empty());
         assert!(reg.get(&ws, &doc).is_none());
+    }
+
+    // ---- The registry while a document hydrates ----
+
+    /// Long enough for anything that isn't stuck: only a failing test waits
+    /// it out.
+    const BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Set once, and waited on for up to [`BOUND`].
+    #[derive(Default)]
+    struct Latch {
+        set: std::sync::Mutex<bool>,
+        changed: std::sync::Condvar,
+    }
+
+    impl Latch {
+        fn set(&self) {
+            *self.set.lock().unwrap() = true;
+            self.changed.notify_all();
+        }
+
+        /// Whether it was set within [`BOUND`].
+        fn wait(&self) -> bool {
+            let set = self.set.lock().unwrap();
+            *self.changed.wait_timeout_while(set, BOUND, |set| !*set).unwrap().0
+        }
+    }
+
+    /// A registry that tells `hook` of each hydration and each wait for a turn.
+    fn hooked_registry(hook: impl Fn(&str, &DocId) + Send + Sync + 'static) -> Arc<DocRegistry> {
+        let registry = Arc::new(DocRegistry::new());
+        *registry.hook.lock().unwrap() = Some(Arc::new(hook));
+        registry
+    }
+
+    fn doc_named(id: &str) -> DocId {
+        DocId::from_http_path(id.to_string()).unwrap()
+    }
+
+    /// Open `id` in `registry` on another thread.
+    fn open_elsewhere(registry: &Arc<DocRegistry>, id: &str) -> std::thread::JoinHandle<Arc<DocHandle>> {
+        let (registry, id) = (Arc::clone(registry), doc_named(id));
+        std::thread::spawn(move || registry.ensure(&WorkspaceId::single_tenant(), &id, &json_body(1), None, false))
+    }
+
+    /// Hydrating one document doesn't hold up reads, hydrations or evictions
+    /// of others: it runs outside the registry's lock.
+    #[test]
+    fn one_documents_hydration_does_not_hold_up_another() {
+        let (started, finish) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let (s, f) = (Arc::clone(&started), Arc::clone(&finish));
+        let registry = hooked_registry(move |point, doc| {
+            if point == "hydrate" && doc.as_str() == "slow" {
+                s.set();
+                f.wait();
+            }
+        });
+        let ws = WorkspaceId::single_tenant();
+        let open = registry.ensure(&ws, &doc_named("open"), &json_body(1), None, false);
+        let slow = open_elsewhere(&registry, "slow");
+        assert!(started.wait(), "the slow hydration began");
+
+        let (answered, answers) = std::sync::mpsc::channel();
+        let elsewhere = {
+            let registry = Arc::clone(&registry);
+            std::thread::spawn(move || {
+                let ws = WorkspaceId::single_tenant();
+                let read = registry.get(&ws, &doc_named("open"));
+                registry.ensure(&ws, &doc_named("other"), &json_body(1), None, false);
+                let listed = registry.entries().len();
+                registry.evict(&ws, &doc_named("other"));
+                answered.send((read, listed, registry.len())).unwrap();
+            })
+        };
+        let answer = answers.recv_timeout(BOUND);
+        finish.set();
+        let slow = slow.join().unwrap();
+        elsewhere.join().unwrap();
+
+        let (read, listed, left) = answer.expect("the registry answered while another document hydrated");
+        assert!(Arc::ptr_eq(&read.expect("still open"), &open));
+        assert_eq!(listed, 2, "open and other; slow wasn't in yet");
+        assert_eq!(left, 1, "other evicted");
+        assert!(Arc::ptr_eq(&registry.get(&ws, &doc_named("slow")).unwrap(), &slow));
+    }
+
+    /// A reader of a document being hydrated waits for that hydration and gets
+    /// its handle, as when the hydration held the registry's lock. An agent's
+    /// write made meanwhile then reaches the live document, not the stored
+    /// body the hydration has already read.
+    #[test]
+    fn a_reader_of_a_document_being_hydrated_gets_its_handle() {
+        let (started, waiting) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let (s, w) = (Arc::clone(&started), Arc::clone(&waiting));
+        let registry = hooked_registry(move |point, _| match point {
+            // Held until someone waits for it.
+            "hydrate" => {
+                s.set();
+                w.wait();
+            }
+            "wait" => w.set(),
+            _ => {}
+        });
+        let hydrating = open_elsewhere(&registry, "doc-1");
+        assert!(started.wait(), "the hydration began");
+
+        let read = registry.get(&WorkspaceId::single_tenant(), &doc_named("doc-1"));
+        let hydrated = hydrating.join().unwrap();
+        assert!(Arc::ptr_eq(&read.expect("the reader got the handle being hydrated"), &hydrated));
+    }
+
+    /// An eviction of a document being hydrated waits for that hydration, then
+    /// evicts what it made, as when the hydration held the registry's lock.
+    /// Deleting a document's open page evicts it so that it's opened afresh: a
+    /// handle hydrated from the body before the change must not stay.
+    #[test]
+    fn an_eviction_waits_for_the_hydration_under_way() {
+        let (started, waiting) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let (s, w) = (Arc::clone(&started), Arc::clone(&waiting));
+        let registry = hooked_registry(move |point, _| match point {
+            "hydrate" => {
+                s.set();
+                w.wait();
+            }
+            "wait" => w.set(),
+            _ => {}
+        });
+        let hydrating = open_elsewhere(&registry, "doc-1");
+        assert!(started.wait(), "the hydration began");
+
+        registry.evict(&WorkspaceId::single_tenant(), &doc_named("doc-1"));
+        hydrating.join().unwrap();
+        assert!(
+            registry.get(&WorkspaceId::single_tenant(), &doc_named("doc-1")).is_none(),
+            "evicted after the hydration, not before it"
+        );
+    }
+
+    /// Callers opening one document at once share one hydration and get one
+    /// handle.
+    #[test]
+    fn callers_opening_one_document_share_one_hydration() {
+        const CALLERS: usize = 8;
+        let hydrations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let waits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let all_waiting = Arc::new(Latch::default());
+        let (h, w, all) = (Arc::clone(&hydrations), Arc::clone(&waits), Arc::clone(&all_waiting));
+        let registry = hooked_registry(move |point, _| match point {
+            // Held until every other caller waits for it.
+            "hydrate" => {
+                h.fetch_add(1, Ordering::SeqCst);
+                all.wait();
+            }
+            "wait" => {
+                if w.fetch_add(1, Ordering::SeqCst) + 1 == CALLERS - 1 {
+                    all.set();
+                }
+            }
+            _ => {}
+        });
+        let start = Arc::new(std::sync::Barrier::new(CALLERS));
+        let callers: Vec<_> = (0..CALLERS)
+            .map(|_| {
+                let (registry, start) = (Arc::clone(&registry), Arc::clone(&start));
+                std::thread::spawn(move || {
+                    start.wait();
+                    registry.ensure(&WorkspaceId::single_tenant(), &doc_named("doc-1"), &json_body(1), None, false)
+                })
+            })
+            .collect();
+        let handles: Vec<Arc<DocHandle>> = callers.into_iter().map(|c| c.join().unwrap()).collect();
+
+        assert!(handles.iter().all(|h| Arc::ptr_eq(h, &handles[0])), "one handle");
+        assert_eq!(hydrations.load(Ordering::SeqCst), 1, "one hydration");
+        assert!(registry.turns.lock().unwrap().is_empty(), "the last caller out removed the turn");
+    }
+
+    /// A hydration that panics leaves the registry working, the snapshot
+    /// sweeper's listing included, and the document can be opened again.
+    #[test]
+    fn a_hydration_that_panics_leaves_the_registry_working() {
+        let failing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let f = Arc::clone(&failing);
+        let registry = hooked_registry(move |point, doc| {
+            if point == "hydrate" && doc.as_str() == "broken" && f.load(Ordering::SeqCst) {
+                panic!("hydration failed");
+            }
+        });
+        let ws = WorkspaceId::single_tenant();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            registry.ensure(&ws, &doc_named("broken"), &json_body(1), None, false)
+        }));
+        assert!(failed.is_err(), "the hydration failed");
+        assert!(registry.turns.lock().unwrap().is_empty(), "its turn was given back");
+
+        assert!(registry.get(&ws, &doc_named("broken")).is_none());
+        registry.ensure(&ws, &doc_named("other"), &json_body(1), None, false);
+        assert_eq!(registry.entries().len(), 1);
+        assert_eq!(registry.len(), 1);
+        failing.store(false, Ordering::SeqCst);
+        let mended = registry.ensure(&ws, &doc_named("broken"), &json_body(1), None, false);
+        assert!(Arc::ptr_eq(&registry.get(&ws, &doc_named("broken")).unwrap(), &mended));
+        registry.evict(&ws, &doc_named("other"));
+        assert!(registry.get(&ws, &doc_named("other")).is_none());
+    }
+
+    /// A poisoned lock is recovered. Each change to the map is one call, so a
+    /// panic can't leave it half-changed, and passing the poison on would only
+    /// fail every later caller, the sweeper included.
+    #[test]
+    fn a_poisoned_registry_lock_is_recovered() {
+        let registry = Arc::new(DocRegistry::new());
+        let ws = WorkspaceId::single_tenant();
+        let open = registry.ensure(&ws, &doc_named("open"), &json_body(1), None, false);
+        let poisoner = Arc::clone(&registry);
+        let _ = std::thread::spawn(move || {
+            let _docs = poisoner.docs.write().unwrap();
+            let _turns = poisoner.turns.lock().unwrap();
+            panic!("poison the registry's locks");
+        })
+        .join();
+        assert!(registry.docs.is_poisoned() && registry.turns.is_poisoned());
+
+        assert!(Arc::ptr_eq(&registry.get(&ws, &doc_named("open")).unwrap(), &open));
+        registry.ensure(&ws, &doc_named("other"), &json_body(1), None, false);
+        assert_eq!(registry.len(), 2);
+        assert_eq!(registry.entries().len(), 2);
+        assert!(!registry.is_empty());
+        registry.evict(&ws, &doc_named("other"));
+        assert!(registry.get(&ws, &doc_named("other")).is_none());
+    }
+
+    /// A turn stays while a caller still holds it: here a reader, holding its
+    /// copy, about to wait. Given back by the hydration while the reader was
+    /// still to wait, it would be gone for anyone arriving meanwhile, who
+    /// would then not wait for a later hydration of the document. The last
+    /// caller out removes it.
+    #[test]
+    fn a_turn_stays_until_its_last_caller_is_out() {
+        let (started, reader_waiting, hydrated) =
+            (Arc::new(Latch::default()), Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let (s, w, h) = (Arc::clone(&started), Arc::clone(&reader_waiting), Arc::clone(&hydrated));
+        let registry = hooked_registry(move |point, _| match point {
+            // The hydration waits for the reader to hold its copy...
+            "hydrate" => {
+                s.set();
+                w.wait();
+            }
+            // ...and the reader, its copy held, waits for the hydration to end.
+            "wait" => {
+                w.set();
+                h.wait();
+            }
+            _ => {}
+        });
+        let key = (WorkspaceId::single_tenant(), doc_named("doc-1"));
+        let hydrating = open_elsewhere(&registry, "doc-1");
+        assert!(started.wait(), "the hydration began");
+        let reader = {
+            let registry = Arc::clone(&registry);
+            std::thread::spawn(move || registry.get(&WorkspaceId::single_tenant(), &doc_named("doc-1")))
+        };
+        let opened = hydrating.join().unwrap();
+
+        assert!(registry.turns.lock().unwrap().contains_key(&key), "the reader still holds the turn");
+        hydrated.set();
+        let read = reader.join().unwrap();
+        assert!(Arc::ptr_eq(&read.expect("the reader got the handle"), &opened));
+        assert!(registry.turns.lock().unwrap().is_empty(), "the last caller out removed it");
     }
 
     // ---- JP-339: prose page-LIST as a shared type ----
