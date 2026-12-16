@@ -527,15 +527,16 @@ mod tests {
         tokio::spawn(async move { set.save().await })
     }
 
-    /// Wait (ten seconds at most) until `holds` is true.
-    async fn wait_until(what: &str, holds: impl Fn() -> bool) {
-        for _ in 0..1000 {
+    /// Wait, `within` at most, until `holds` is true.
+    async fn wait_until(what: &str, within: std::time::Duration, holds: impl Fn() -> bool) {
+        let until = tokio::time::Instant::now() + within;
+        while tokio::time::Instant::now() < until {
             if holds() {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        panic!("waited ten seconds for: {what}");
+        panic!("waited {within:?} for: {what}");
     }
 
     /// A revocation feed, as the control plane serves one: the entries newer
@@ -985,13 +986,16 @@ mod tests {
         paused.listed().await;
         let asked = feed.asked();
         feed.add("second", ms(now));
-        // Polling goes on, and what it brings is in effect at once.
-        wait_until("the second revocation is applied", || set.is_revoked("second")).await;
+        // Polling goes on, and what it brings is in effect at once: well
+        // within the time the write is held, which is ten seconds.
+        let soon = std::time::Duration::from_secs(2);
+        wait_until("the second revocation is applied", soon, || set.is_revoked("second")).await;
         assert!(feed.asked() > asked);
         assert!(!RevocationSet::load(dir.path()).is_revoked("second"), "the write is still stuck");
         // Once the volume answers, the file catches up.
         paused.go_on();
-        wait_until("the second revocation is kept", || RevocationSet::load(dir.path()).is_revoked("second")).await;
+        let kept = || RevocationSet::load(dir.path()).is_revoked("second");
+        wait_until("the second revocation is kept", std::time::Duration::from_secs(10), kept).await;
         poller.abort();
     }
 
