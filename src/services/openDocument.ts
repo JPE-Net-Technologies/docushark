@@ -16,7 +16,8 @@
  */
 
 import { useDocumentRegistry } from '../store/documentRegistry';
-import { usePersistenceStore } from '../store/persistenceStore';
+import { NoRoomToOpenError, usePersistenceStore } from '../store/persistenceStore';
+import { DocumentVersionError } from '../migrations/documentMigrations';
 import {
   useRelayDocumentStore,
   RelayDocumentUnavailableOfflineError,
@@ -47,6 +48,12 @@ export async function openDocumentById(docId: string): Promise<void> {
     const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId);
     usePersistenceStore.getState().loadRemoteDocument(doc);
   } catch (error) {
+    // Refused before anything moved (no room for its copy, or newer than this
+    // build): the refusal says why in its own words.
+    if (error instanceof NoRoomToOpenError || error instanceof DocumentVersionError) {
+      useNotificationStore.getState().error(error.message);
+      return;
+    }
     console.error('Failed to load relay document:', error);
     // Being offline is a different problem with a different fix, and the user
     // can only act on the right one.
