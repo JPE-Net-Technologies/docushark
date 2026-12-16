@@ -11894,10 +11894,12 @@ mod tests {
     #[test]
     fn markdown_block_math_follows_the_items_own_text_column() {
         // The column comes from the item's marker and the space after it: two
-        // spaces after `1.` put the text at column 4, and so does a tab after `-`.
+        // spaces after `1.` put the text at column 4, and so does a tab after `-`,
+        // or a list indented two columns.
         for md in [
             "1.  Wide gap:\n\n    $$x$$\n2.  Next\n",
             "-\tTabbed marker:\n\n    $$x$$\n-\tNext\n",
+            "  - Indented list:\n\n    $$x$$\n  - Next\n",
         ] {
             let html = markdown_to_html(md);
             let lists = html.matches("</ol>").count() + html.matches("</ul>").count();
