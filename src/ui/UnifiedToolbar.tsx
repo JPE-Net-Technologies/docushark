@@ -26,7 +26,7 @@ import { MobileSheet } from './mobile/MobileSheet';
 import { ToolbarGroup } from './ToolbarGroup';
 import { PDFExportDialog } from './PDFExportDialog';
 import { VersionHistoryPanel } from './VersionHistoryPanel';
-import { usePersistenceStore, UNTITLED_DOCUMENT_NAME } from '../store/persistenceStore';
+import { NoRoomToOpenError, usePersistenceStore, UNTITLED_DOCUMENT_NAME } from '../store/persistenceStore';
 import { useDocumentNamingStore } from '../services/documentNaming';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useNotificationStore } from '../store/notificationStore';
@@ -304,9 +304,12 @@ export function UnifiedToolbar({
         useNotificationStore
           .getState()
           .error(
-            how.inPlace
-              ? 'Restored, but this document could not be reloaded. Reopen it from Documents.'
-              : 'Restored, but the new copy could not be opened — find it in Documents.',
+            error instanceof NoRoomToOpenError
+              ? `Restored, but ${how.inPlace ? 'this document' : 'the new copy'} couldn’t be opened: this ` +
+                  'browser’s storage has no room for it. Settings → Storage shows what uses the space.'
+              : how.inPlace
+                ? 'Restored, but this document could not be reloaded. Reopen it from Documents.'
+                : 'Restored, but the new copy could not be opened — find it in Documents.',
           );
         onOpenDocuments?.();
       }

@@ -77,6 +77,10 @@ describe('Move to Personal when the latest copy does not fit (DSK-315)', () => {
     expect(transferToPersonal).not.toHaveBeenCalled();
     expect(JSON.parse(localStorage.getItem(key('w'))!).pages.p1.shapes.s1.text).toBe('x'.repeat(10));
     const messages = useNotificationStore.getState().notifications.map((n) => n.message);
-    expect(messages.some((m) => m.startsWith('Move to Personal failed') && m.includes('Settings → Storage'))).toBe(true);
+    expect(
+      messages.some(
+        (m) => m.startsWith('Move to Personal failed') && m.includes('latest copy of “W”') && m.includes('Settings → Storage'),
+      ),
+    ).toBe(true);
   });
 });

@@ -19,6 +19,7 @@ import {
   usePersistenceStore,
   loadDocumentFromStorage,
   saveDocumentToStorage,
+  NoRoomToOpenError,
 } from '../../store/persistenceStore';
 import {
   useConnectionStore,
@@ -985,11 +986,17 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         const doc = await loadRelayDocument(docId);
         usePersistenceStore.getState().loadRemoteDocument(doc);
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'Failed to fetch relay document';
         const { useNotificationStore } = await import('../../store/notificationStore');
-        useNotificationStore
-          .getState()
-          .error(`Move to Personal failed: ${friendlyTransferError(message, transferErrorCode(error))}`);
+        // No room for the latest copy: the transfer would read an older one, so the move stops (DSK-315).
+        const detail =
+          error instanceof NoRoomToOpenError
+            ? `this browser’s storage has no room for the latest copy of “${error.documentName}”. ` +
+              'Settings → Storage shows what uses the space.'
+            : friendlyTransferError(
+                error instanceof Error ? error.message : 'Failed to fetch relay document',
+                transferErrorCode(error),
+              );
+        useNotificationStore.getState().error(`Move to Personal failed: ${detail}`);
         return;
       }
 

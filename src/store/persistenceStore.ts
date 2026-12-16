@@ -425,7 +425,12 @@ export interface PersistenceActions {
   renameDocumentById: (docId: string, newName: string) => Promise<DetailsResult>;
   /** Set a document's tags by id (handles active/non-active, local/relay; JP-388) */
   setDocumentTags: (docId: string, tags: string[]) => Promise<DetailsResult>;
-  /** Load a remote document (from host) directly into the editor */
+  /**
+   * Load a remote document (from host) directly into the editor. Throws, before
+   * anything moves: `DocumentVersionError` for a document newer than this
+   * build, `NoRoomToOpenError` when this browser's storage has no room for its
+   * copy (DSK-315).
+   */
   loadRemoteDocument: (doc: DiagramDocument) => void;
   /**
    * Load an EXTERNAL document (JP-464 guest view) into the editor: hydrate
@@ -1909,8 +1914,20 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
       // Load a remote document (from host) directly into the editor
       loadRemoteDocument: (doc: DiagramDocument) => {
-        // Same rationale as loadDocument: the current document's pending edit
-        // is saved before anything else.
+        // A switch to another document: work waiting on the open one (a page
+        // deletion's Undo window, DSK-260) finishes, and the open document is
+        // saved, once, before anything else, as loadDocument does. Before the
+        // refusals below: the outgoing document's save takes its room before
+        // the incoming copy does, and nothing writes to storage between that
+        // copy's store and the load. A refused switch so leaves the outgoing
+        // document open with that work done and saved.
+        //
+        // The same document again (a reattach, a reload after an in-place
+        // restore, Move to Personal of the open document): nothing switches.
+        // The waiting work stays, and finishes against the fresh pages. Done
+        // here, it was saved over the fresh copy, or lost when the fresh copy
+        // replaced it.
+        if (get().currentDocumentId !== doc.id) runBeforeDocumentSwitch();
         flushAutoSaveNow();
 
         // Ensure relay document flag is set for documents loaded from host
@@ -1934,11 +1951,6 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           console.error(`[persistence] No room to store ${docWithRelayFlag.id}; it stays closed:`, e);
           throw new NoRoomToOpenError(docWithRelayFlag.name);
         }
-
-        // The switch is certain now. Work waiting on the open document (a page
-        // deletion's Undo window, DSK-260) finishes, and its save follows.
-        runBeforeDocumentSwitch();
-        flushAutoSaveNow();
 
         loadMigratedDocumentToPageStore(migrated);
 
@@ -2328,10 +2340,13 @@ export async function reattachAwaitingRelayDocument(): Promise<void> {
         useNotificationStore
           .getState()
           .error(
-            error instanceof NoRoomToOpenError && hydrated
-              ? `No room in this browser’s storage for the latest copy of “${error.documentName}”, so this ` +
+            !hydrated
+              ? error.message
+              : error instanceof NoRoomToOpenError
+                ? `No room in this browser’s storage for the latest copy of “${error.documentName}”, so this ` +
                   'device shows the copy it had. Settings → Storage shows what uses the space.'
-              : error.message,
+                : `A newer version of DocuShark saved “${usePersistenceStore.getState().currentDocumentName}”, so ` +
+                  'this device shows the copy it had. Update DocuShark to see the latest.',
           );
       }
       return;

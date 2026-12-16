@@ -197,7 +197,7 @@ describe('a workspace document too big to store, opened over another (DSK-315)',
     expect(ensureCollabSessionForDoc).not.toHaveBeenCalledWith('w');
   });
 
-  it("keeps a page deletion's Undo open when the next document is refused", () => {
+  it("a refused reload of the open document keeps a page deletion's Undo open", () => {
     const two = doc('mine', 10);
     (two as unknown as { pages: Record<string, unknown> }).pages['p2'] = {
       id: 'p2', name: 'Q', shapes: {}, shapeOrder: [], createdAt: 1, modifiedAt: 1,
@@ -207,8 +207,9 @@ describe('a workspace document too big to store, opened over another (DSK-315)',
     usePersistenceStore.getState().loadDocument('mine');
     expect(requestPageDelete('canvas', 'p2', 'Q')).toBe(true);
 
+    // The same document again (a reattach, say), too big to store: nothing switches, so the Undo stays.
     expect(() =>
-      usePersistenceStore.getState().loadRemoteDocument(doc('w', 5_100_000, { isRelayDocument: true })),
+      usePersistenceStore.getState().loadRemoteDocument(doc('mine', 5_100_000, { isRelayDocument: true })),
     ).toThrow(NoRoomToOpenError);
 
     expect(isPageDeletePending('p2')).toBe(true);
@@ -255,6 +256,27 @@ describe('a workspace document too big to store, opened over another (DSK-315)',
     expect(openText()).toBe('x'.repeat(10));
     expect(usePersistenceStore.getState().isAwaitingRelayLoad).toBe(true);
     expect(messages()).toHaveLength(1);
+    expect(messages()[0]).toContain('shows the copy it had');
+  });
+
+  it('a reattach refused as newer than this build says the device shows its own copy, once', async () => {
+    // Its own document: the reattach tells once per document, for the whole session.
+    localStorage.setItem(key('v'), JSON.stringify(doc('v', 10, { isRelayDocument: true, modifiedAt: 1 })));
+    expect(usePersistenceStore.getState().loadDocument('v')).toBe(true);
+    usePersistenceStore.setState({ isAwaitingRelayLoad: true, relayDocContentPending: false } as never);
+    const original = useRelayDocumentStore.getState().loadRelayDocument;
+    useRelayDocumentStore.setState({
+      loadRelayDocument: vi.fn(async () => doc('v', 10, { isRelayDocument: true, modifiedAt: 5, version: 999 })),
+    } as never);
+    try {
+      await reattachAwaitingRelayDocument();
+      await reattachAwaitingRelayDocument();
+    } finally {
+      useRelayDocumentStore.setState({ loadRelayDocument: original } as never);
+    }
+
+    expect(messages()).toHaveLength(1);
+    expect(messages()[0]).toContain('newer version of DocuShark');
     expect(messages()[0]).toContain('shows the copy it had');
   });
 
