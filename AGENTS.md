@@ -217,10 +217,7 @@ reading. Until it authenticates, a connection may send only `AUTH` and
 `HEARTBEAT`, for at most 30 seconds. State requests (`SyncStep1`) draw from a
 per-workspace bucket of their own, sized by the read quota, and stop while a
 connection has a backlog. A connection signs in once: `AUTH` on a signed-in
-connection is answered `ERR_ALREADY_AUTHENTICATED` and changes nothing. A
-signed-in connection that falls further behind the shared broadcast stream than
-it holds (`BROADCAST_CAPACITY`) has missed messages, so it is closed with 1013
-to reconnect and resync; `relay_ws_fell_behind_closes_total` counts them.
+connection is answered `ERR_ALREADY_AUTHENTICATED` and changes nothing.
 
 **Offline-first architecture**:
 - **OfflineQueue**: Queues save/delete operations when disconnected, processes on reconnect
