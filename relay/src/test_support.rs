@@ -87,6 +87,12 @@ impl OidcTestIssuer {
         )
     }
 
+    /// The same bundle checking tokens against `revocations` instead of this
+    /// issuer's own set: for a relay whose revocations are kept on its volume.
+    pub fn auth_state_with(&self, revocations: RevocationSet) -> OidcAuthState {
+        OidcAuthState { revocations, ..self.auth_state() }
+    }
+
     /// AU-2 (JP-300): mint a token with an arbitrary `aud` value — a string or
     /// an array (e.g. `json!([resource, audience])`, the production shape) — to
     /// exercise resource-bound audience validation. Other claims are a minimal
