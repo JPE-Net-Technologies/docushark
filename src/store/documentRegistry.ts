@@ -31,6 +31,7 @@ import {
 } from '../types/DocumentRegistry';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { activeWorkspaceId } from './activeWorkspace';
+import { isMovingToTrash, useMovingToTrash } from './movingToTrash';
 
 /**
  * JP-117: resolve the relay a doc belongs to, first-set and never clobbered.
@@ -855,7 +856,14 @@ function recordIsReadOnly(rec: DocumentRecord | undefined): boolean {
 export function isActiveDocReadOnly(): boolean {
   const state = useDocumentRegistry.getState();
   if (state.activeDocumentId === null) return false;
+  if (isMovingToTrash(state.activeDocumentId)) return true;
   return recordIsReadOnly(state.entries[state.activeDocumentId]?.record);
+}
+
+/** Whether the active document is on its way to Trash, read-only until the move ends. */
+export function isActiveDocMovingToTrash(): boolean {
+  const id = useDocumentRegistry.getState().activeDocumentId;
+  return id !== null && isMovingToTrash(id);
 }
 
 /** Reactive hook form of {@link isActiveDocReadOnly} for React components. */
@@ -871,11 +879,18 @@ export function getActiveDocumentRecord() {
 }
 
 export function useActiveDocReadOnly(): boolean {
-  return useDocumentRegistry((state) =>
+  const movingToTrash = useActiveDocMovingToTrash();
+  const recordReadOnly = useDocumentRegistry((state) =>
     state.activeDocumentId === null
       ? false
       : recordIsReadOnly(state.entries[state.activeDocumentId]?.record),
   );
+  return movingToTrash || recordReadOnly;
+}
+
+/** Reactive hook form of {@link isActiveDocMovingToTrash}. */
+export function useActiveDocMovingToTrash(): boolean {
+  return useMovingToTrash(useDocumentRegistry((state) => state.activeDocumentId));
 }
 
 /**

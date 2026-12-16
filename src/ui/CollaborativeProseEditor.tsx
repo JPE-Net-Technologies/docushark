@@ -24,7 +24,7 @@
 
 import { PaperModeExtension } from '../tiptap/PaperModeExtension';
 import { AgentProseHighlights } from '../tiptap/AgentProseHighlights';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useEditor } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
@@ -83,6 +83,9 @@ export function CollaborativeProseEditor({
   const docReadOnly = useActiveDocReadOnly();
   const mirror = usePageMirror(pageId);
   const readOnly = docReadOnly || mirror !== null;
+  // Read at mount by the one-time mirror below, without making a flip re-run it.
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
 
   // Remote-caret extension, added only when an awareness channel + identity are
   // available (i.e. an active collab session). y-prosemirror stores the caret in
@@ -123,7 +126,14 @@ export function CollaborativeProseEditor({
       // editor adopts the bound fragment. Passing content would inject a second
       // prose lineage that merges into the fragment and duplicates content.
       editorProps: sharedProseEditorProps,
-      onUpdate: ({ editor }) => {
+      onUpdate: ({ editor, transaction }) => {
+        // Nothing changed. `setEditable` emits `update` with an empty
+        // transaction when the document turns read-only or back (on its way to
+        // Trash, say), and mirroring that marked the prose changed: autosave
+        // then rewrote the stored copy in the middle of the move. The event
+        // itself stays: the editor chrome listens for it to follow the flip.
+        // The fragment the editor opens on is mirrored once, by an effect below.
+        if (!transaction.docChanged) return;
         const json = editor.getJSON();
         const html = editor.getHTML();
         // Deferred so it doesn't run inside Tiptap's flushSync dispatch.
@@ -159,6 +169,24 @@ export function CollaborativeProseEditor({
     onEditorReady?.(editor, pageId);
     return () => onEditorReady?.(null, pageId);
   }, [editor, onEditorReady, pageId]);
+
+  // The fragment the editor opened on, mirrored once. y-prosemirror renders it
+  // while Tiptap builds the editor, before `onUpdate` is attached, so no update
+  // reports it: a write that landed while the page was closed (an agent's, a
+  // member's) reaches richTextPages, the saves and the stored copy only through
+  // this. Only when it differs from the page's copy, as a change to save; an
+  // unchanged page marks nothing. Never on a read-only flip. A page opened
+  // read-only (on its way to Trash, say, or for a viewer) mirrors without
+  // marking: a save then would rewrite the stored copy in the middle of a move.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || !isOpenSessionDoc(ydoc)) return;
+    const html = editor.getHTML();
+    const page = useRichTextPagesStore.getState().pages[pageId];
+    if (!page || page.content === html) return;
+    useRichTextPagesStore.getState().updatePageContent(pageId, html);
+    if (readOnlyRef.current) useRichTextStore.getState().setContentSilently(editor.getJSON());
+    else useRichTextStore.getState().setContent(editor.getJSON());
+  }, [editor, ydoc, pageId]);
 
   // JP-370: keep editability in sync if the doc's permission flips in place
   // (e.g. demoted to viewer mid-session) without remounting the editor.

@@ -49,7 +49,11 @@ The relay applies each revocation to its in-memory revocation set. Returns `204 
 
 ### Outbound confirmation
 
-After successful application, the relay emits a `revocation.applied` webhook (see `webhooks.md`) so the control plane can confirm propagation per-relay.
+> **Not yet implemented.** The `revocation.applied` webhook below is part of the
+> `webhooks.md` forward spec — the relay does **not** emit it today. Confirm
+> propagation via the push endpoint's own `2xx`/polling for now.
+
+After successful application, the relay is specified to emit a `revocation.applied` webhook (see `webhooks.md`) so the control plane can confirm propagation per-relay.
 
 ## Polling fallback
 
@@ -96,4 +100,4 @@ The control plane is expected to serve revocations in stable timestamp order and
 
 By default the relay **does not enforce revocation** — if both push and polling transports are unconfigured, the revocation set is empty, so every otherwise-valid token is accepted (there is nothing to check against). This is fail-open on revocation. To make revocation enforceable, configure at least one transport.
 
-If you configure both transports and both fail simultaneously, the relay continues serving with the last-known revocation set. This is intentional — a control-plane outage should not knock all relays offline. If your threat model requires fail-closed-on-staleness, monitor the `revocation_set_age_seconds` metric and decommission stale relays externally.
+If you configure both transports and both fail simultaneously, the relay continues serving with the last-known revocation set. This is intentional — a control-plane outage should not knock all relays offline. If your threat model requires fail-closed-on-staleness, decommission stale relays externally. The relay has no revocation-staleness metric; `/metrics` reports `relay_revocation_set_size`. Watch the log for `revocation poll:` warnings.

@@ -126,7 +126,7 @@ PDFs, spreadsheets, images, audio, video and any other file can live in a docume
 
 **In your writing**, choose **Insert → Attach file** (or type `/file`). The file appears as a small chip that can sit mid-sentence or in a table cell; click it to open the file.
 
-**On the canvas**, drag files from your computer onto it, click **Embed files** (the paperclip) in the canvas's tool row, or right-click an empty spot and choose **Embed file…**. Each file becomes a card with a preview, which you can move and resize like any shape. Several files dropped at once arrange themselves in a grid.
+**On the canvas**, drag files from your computer onto it, or click **Embed files** (the paperclip) in the canvas's tool row. Each file becomes a card with a preview, which you can move and resize like any shape. Several files dropped at once arrange themselves in a grid.
 
 **Open a file** by clicking its chip or double-clicking its card. The viewer shows the file with its size and type, and a **Download** button. Close it with **×** at its top right, or with `Escape`. In a PDF's immersive reading, the last button in the strip at the top brings the viewer's controls back. On a large screen, the pop-out button detaches the viewer into a floating panel you can move and resize, so you can read while you write.
 
@@ -141,7 +141,7 @@ PDFs, spreadsheets, images, audio, video and any other file can live in a docume
 
 The PDF viewer reopens on the page you left. It can **dim pages** in the dark theme, **Cite** the paper ([Citations](#citations)), and **send a page to the canvas** as an image you can draw on.
 
-**Replace a file** while keeping its place: right-click its card and choose **Replace File**, or use **Replace** in Properties or the viewer. **Settings → Storage** lists every file with its size and the documents that use it, and clears files nothing uses any more.
+**Replace a file** while keeping its place: right-click its card and choose **Replace File**, or use **Replace** in Properties or the viewer. The **Storage** page, opened from the storage card at the bottom of the **Documents** sidebar, lists every file with its size and the documents that use it, and clears files nothing uses any more.
 
 Each file can be up to 50 MB. In a shared document, files sync to everyone, with a progress notice while they transfer.
 
@@ -176,7 +176,7 @@ A few things differ from the PDF:
 - Diagrams that the PDF embeds aren't shown, so when an export adds them, the PDF's page numbers differ. A note above the pages says so.
 - A table's header row isn't drawn again at the top of each new page, as it is in the PDF.
 - A table row taller than a page isn't split between pages.
-- The pages are shown at their real size, with no zoom. In a narrow window, such as Split, scroll sideways to see a whole page.
+- Where a page is wider than the writing column, as in Split, the pages shrink to fit, down to half size. Past that, and in Safari before 26.4 and other apps built on its older WebKit, scroll sideways to see a whole page.
 
 ## More than one page {#pages}
 

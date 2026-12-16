@@ -26,8 +26,9 @@ page is the deeper reference.
    guide. In short:
    - **Claude Code / Claude Desktop** and the **OpenAI API / ChatGPT Developer Mode**
      accept a bearer token.
-   - **claude.ai (web)** currently uses OAuth-only connectors (no bearer field), so
-     use Claude Desktop/Code there for now.
+   - **claude.ai (web)** connects through OAuth: add the `/mcp` URL as a custom
+     connector and sign in. This needs a network-reachable relay with
+     `[mcp] expose = "public"`.
 2. **Load a recipe.** The [skills library](https://github.com/JPE-Net-Technologies/docushark/tree/master/skills)
    has ready-made workflows. On Claude they're auto-loading `SKILL.md` skills; on
    OpenAI you paste a recipe's body into a Custom GPT / system prompt.

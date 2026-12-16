@@ -30,10 +30,15 @@ vi.mock('../collaboration/SyncStateManager', () => ({ getSyncStateManager: () =>
 
 import type { DiagramDocument } from '../types/Document';
 import { useNotificationStore } from './notificationStore';
-import { saveDocumentToStorage, usePersistenceStore } from './persistenceStore';
+import { NoRoomToOpenError, reattachAwaitingRelayDocument, saveDocumentToStorage, usePersistenceStore } from './persistenceStore';
+import { DocumentVersionError } from '../migrations/documentMigrations';
+import { isPageDeletePending, requestPageDelete, undoPageDelete } from './pendingPageDeleteStore';
 import { useDocumentStore } from './documentStore';
 import { useRelayDocumentStore } from './relayDocumentStore';
 import { resetHeadroomPause } from './storageRoom';
+import { usePageStore } from './pageStore';
+import { useDocumentRegistry } from './documentRegistry';
+import { openDocumentById } from '../services/openDocument';
 
 const key = (id: string) => `docushark-doc-${id}`;
 
@@ -142,6 +147,147 @@ describe('a personal document, with storage full of workspace copies (DSK-315)',
   it("isn't saved when even that doesn't make room: it says so, and the copies stay", () => {
     fillWithCopies();
     expect(() => saveDocumentToStorage(doc('mine', 5_100_000))).toThrow('Storage may be full');
+    expect(['a', 'b', 'c', 'd', 'e'].every((id) => localStorage.getItem(key(id)) !== null)).toBe(true);
+  });
+});
+
+describe('a workspace document too big to store, opened over another (DSK-315)', () => {
+  const messages = () => useNotificationStore.getState().notifications.map((n) => n.message);
+  const openText = () => (usePageStore.getState().pages['p1']?.shapes['s1'] as unknown as { text: string } | undefined)?.text;
+
+  it('is refused before anything moves: the open document keeps its own pages, under its own id', () => {
+    localStorage.setItem(key('mine'), JSON.stringify(doc('mine', 10)));
+    expect(usePersistenceStore.getState().loadDocument('mine')).toBe(true);
+
+    // Its copy can't fit, even after every copy that may go has gone.
+    const w = doc('w', 5_100_000, { isRelayDocument: true });
+    expect(() => usePersistenceStore.getState().loadRemoteDocument(w)).toThrow(NoRoomToOpenError);
+
+    expect(usePersistenceStore.getState().currentDocumentId).toBe('mine');
+    expect(openText()).toBe('x'.repeat(10));
+    expect(useDocumentRegistry.getState().activeDocumentId).toBe('mine');
+    expect(localStorage.getItem('docushark-current-doc')).toBe('mine');
+    expect(localStorage.getItem(key('w'))).toBeNull();
+    expect(ensureCollabSessionForDoc).not.toHaveBeenCalledWith('w');
+  });
+
+  it("so the next save writes the open document's own pages under its id", () => {
+    localStorage.setItem(key('mine'), JSON.stringify(doc('mine', 10)));
+    usePersistenceStore.getState().loadDocument('mine');
+    expect(() =>
+      usePersistenceStore.getState().loadRemoteDocument(doc('w', 5_100_000, { isRelayDocument: true })),
+    ).toThrow(NoRoomToOpenError);
+
+    usePersistenceStore.getState().markDirty();
+    usePersistenceStore.getState().saveDocument();
+    expect(JSON.parse(localStorage.getItem(key('mine'))!).pages.p1.shapes.s1.text).toBe('x'.repeat(10));
+  });
+
+  it('keeps an open workspace document and its session when the next one does not fit', () => {
+    usePersistenceStore.getState().loadRemoteDocument(doc('a', 20, { isRelayDocument: true }));
+    expect(usePersistenceStore.getState().currentDocumentId).toBe('a');
+
+    expect(() =>
+      usePersistenceStore.getState().loadRemoteDocument(doc('w', 5_100_000, { isRelayDocument: true })),
+    ).toThrow(NoRoomToOpenError);
+
+    expect(usePersistenceStore.getState().currentDocumentId).toBe('a');
+    expect(openText()).toBe('x'.repeat(20));
+    expect(ensureCollabSessionForDoc).toHaveBeenCalledWith('a');
+    expect(ensureCollabSessionForDoc).not.toHaveBeenCalledWith('w');
+  });
+
+  it("a refused reload of the open document keeps a page deletion's Undo open", () => {
+    const two = doc('mine', 10);
+    (two as unknown as { pages: Record<string, unknown> }).pages['p2'] = {
+      id: 'p2', name: 'Q', shapes: {}, shapeOrder: [], createdAt: 1, modifiedAt: 1,
+    };
+    (two as unknown as { pageOrder: string[] }).pageOrder = ['p1', 'p2'];
+    localStorage.setItem(key('mine'), JSON.stringify(two));
+    usePersistenceStore.getState().loadDocument('mine');
+    expect(requestPageDelete('canvas', 'p2', 'Q')).toBe(true);
+
+    // The same document again (a reattach, say), too big to store: nothing switches, so the Undo stays.
+    expect(() =>
+      usePersistenceStore.getState().loadRemoteDocument(doc('mine', 5_100_000, { isRelayDocument: true })),
+    ).toThrow(NoRoomToOpenError);
+
+    expect(isPageDeletePending('p2')).toBe(true);
+    undoPageDelete('p2');
+  });
+
+  it('opening it from the document list says storage has no room, not that the connection failed', async () => {
+    localStorage.setItem(key('mine'), JSON.stringify(doc('mine', 10)));
+    usePersistenceStore.getState().loadDocument('mine');
+    const w = doc('w', 5_100_000, { isRelayDocument: true });
+    const original = useRelayDocumentStore.getState().loadRelayDocument;
+    useRelayDocumentStore.setState({ loadRelayDocument: vi.fn(async () => w) } as never);
+    useDocumentRegistry.setState({
+      entries: { ...useDocumentRegistry.getState().entries, w: { record: { id: 'w', name: 'w', type: 'remote' }, isLoading: false } },
+    } as never);
+    try {
+      await openDocumentById('w');
+    } finally {
+      useRelayDocumentStore.setState({ loadRelayDocument: original } as never);
+    }
+
+    expect(usePersistenceStore.getState().currentDocumentId).toBe('mine');
+    expect(messages()).toHaveLength(1);
+    expect(messages()[0]).toContain('“w”');
+    expect(messages()[0]).toContain('Settings → Storage');
+    expect(messages().some((m) => m.includes('Check your connection'))).toBe(false);
+  });
+
+  it('a reattach that is refused says so once, however often the connection comes back', async () => {
+    // Open from the older copy this device had; the workspace's copy no longer fits.
+    localStorage.setItem(key('w'), JSON.stringify(doc('w', 10, { isRelayDocument: true, modifiedAt: 1 })));
+    expect(usePersistenceStore.getState().loadDocument('w')).toBe(true);
+    usePersistenceStore.setState({ isAwaitingRelayLoad: true, relayDocContentPending: false } as never);
+    const original = useRelayDocumentStore.getState().loadRelayDocument;
+    useRelayDocumentStore.setState({
+      loadRelayDocument: vi.fn(async () => doc('w', 5_100_000, { isRelayDocument: true, modifiedAt: 5 })),
+    } as never);
+    try {
+      for (let i = 0; i < 3; i++) await reattachAwaitingRelayDocument();
+    } finally {
+      useRelayDocumentStore.setState({ loadRelayDocument: original } as never);
+    }
+
+    expect(openText()).toBe('x'.repeat(10));
+    expect(usePersistenceStore.getState().isAwaitingRelayLoad).toBe(true);
+    expect(messages()).toHaveLength(1);
+    expect(messages()[0]).toContain('shows the copy it had');
+  });
+
+  it('a reattach refused as newer than this build says the device shows its own copy, once', async () => {
+    // Its own document: the reattach tells once per document, for the whole session.
+    localStorage.setItem(key('v'), JSON.stringify(doc('v', 10, { isRelayDocument: true, modifiedAt: 1 })));
+    expect(usePersistenceStore.getState().loadDocument('v')).toBe(true);
+    usePersistenceStore.setState({ isAwaitingRelayLoad: true, relayDocContentPending: false } as never);
+    const original = useRelayDocumentStore.getState().loadRelayDocument;
+    useRelayDocumentStore.setState({
+      loadRelayDocument: vi.fn(async () => doc('v', 10, { isRelayDocument: true, modifiedAt: 5, version: 999 })),
+    } as never);
+    try {
+      await reattachAwaitingRelayDocument();
+      await reattachAwaitingRelayDocument();
+    } finally {
+      useRelayDocumentStore.setState({ loadRelayDocument: original } as never);
+    }
+
+    expect(messages()).toHaveLength(1);
+    expect(messages()[0]).toContain('newer version of DocuShark');
+    expect(messages()[0]).toContain('shows the copy it had');
+  });
+
+  it('refuses a document newer than this build before anything makes room for it', () => {
+    fillWithCopies();
+    expect(() =>
+      usePersistenceStore.getState().loadRemoteDocument(doc('w', 900_000, { isRelayDocument: true, version: 999 })),
+    ).toThrow(DocumentVersionError);
+
+    expect(usePersistenceStore.getState().currentDocumentId).toBeNull();
+    expect(localStorage.getItem(key('w'))).toBeNull();
     expect(['a', 'b', 'c', 'd', 'e'].every((id) => localStorage.getItem(key(id)) !== null)).toBe(true);
   });
 });

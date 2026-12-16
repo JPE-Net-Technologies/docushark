@@ -27,7 +27,7 @@ DocuShark is feature-rich and nearly stable with the following key features comp
 - ✅ Four editor layout modes (Relaxed, Designer, Technician, Power)
 - ✅ MCP authoring surface for AI agents (create documents, write prose, build diagrams, manage references)
 - ✅ Desktop app (Tauri v2) and web version (PWA)
-- ✅ Export to PDF, PNG, SVG, JSON, `.docushark` archives
+- ✅ Export to PDF, PNG, SVG and `.docushark` archives (shape libraries as JSON)
 - ✅ Offline-first with sync queue and document caching
 - ✅ Command palette, shape search, keyboard shortcut reference
 - ✅ Large tech icon libraries (AWS, Azure, GCP, Kubernetes, Docker, databases)
@@ -281,7 +281,7 @@ Completed items:
 ### Phase 16.6: Icon System Improvements [v1.1.0-beta.2]
 *Icon styles, placement modes, and large tech icon libraries*
 
-- Icon style saving to style profiles fix (⚠️ known regression: applying profiles may clear icons — see [#5](https://github.com/JPE-Net-Technologies/docushark/issues/5))
+- Icon style saving to style profiles fix
 - Icon placement modes (badge overlay, centered, icon-only, configurable background shape/color/padding)
 - Icon badge backgrounds (solid color, border/outline, opacity control)
 - Large tech icon library with lazy loading (AWS, Azure, GCP, Kubernetes, Docker, programming languages, databases)
@@ -345,8 +345,7 @@ summary, not a phase-by-phase log):
 - **Auto-layout** — automatic arrangement of connected shapes.
 - **Layout modes** — four task-oriented editor layouts (Relaxed, Designer,
   Technician, Power).
-- **Richer prose blocks** — callouts, figures, galleries, footnotes, and a slash
-  menu.
+- **Richer prose blocks** — callouts, figures, galleries, and a slash menu.
 
 ## Planned Features
 
@@ -392,9 +391,7 @@ These features are under consideration for future versions:
 
 ## Known Issues
 
-- **Icon style profile regression**: Applying a style profile may clear/remove icons from shapes. See [GitHub Issue #5](https://github.com/JPE-Net-Technologies/docushark/issues/5).
-- **PDF Export encoding artifacts**: `þÿ` (UTF-16 BOM) appears in exports with Unicode characters outside WinAnsiEncoding. Fix requires embedding a Unicode-capable TrueType font. See [GitHub Issue #4](https://github.com/JPE-Net-Technologies/docushark/issues/4).
-- **Minimap**: Experimental feature with known navigation and rendering bugs. Marked as experimental in settings.
+- **PDF export and some scripts**: A PDF leaves out Arabic, Hebrew, Indic-script and Thai text, and the export says what it left out.
 - **Sync operation rollback**: SelectTool has unimplemented rollback for failed multi-step operations.
 
 ## Contributing

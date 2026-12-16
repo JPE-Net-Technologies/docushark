@@ -10,6 +10,9 @@
 //!
 //! Storage is only asked about a workspace that wasn't on the volume at
 //! start-up, so the ones that were don't notice it being down.
+//!
+//! A closed workspace is never restored: its closure record in storage is read
+//! first ([`super::closure`]), and while it can't be read, nothing is.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,14 +22,15 @@ use futures_util::{FutureExt, StreamExt, TryStreamExt};
 
 use super::blob_backend::S3Backend;
 use super::blobs::{BlobStore, WorkspaceBlobLedger};
-use super::documents::{DocumentMetadata, DocumentStore, StorageUnreadable};
+use super::closure;
+use super::documents::{DocumentMetadata, DocumentStore, StorageUnreadable, WorkspaceUnavailable};
 use super::protocol::{DocId, WorkspaceId};
 
 /// How many documents are read at a time when a workspace's files are found
 /// again from them.
 const BODIES_AT_ONCE: usize = 16;
 
-type Restore = Shared<BoxFuture<'static, Result<(), StorageUnreadable>>>;
+type Restore = Shared<BoxFuture<'static, Result<(), WorkspaceUnavailable>>>;
 type Running = Arc<Mutex<HashMap<WorkspaceId, Restore>>>;
 
 pub(super) struct ColdStart {
@@ -47,13 +51,23 @@ impl ColdStart {
         Self { stores: Arc::new(Stores { docs, blobs, s3 }), running: Running::default() }
     }
 
-    /// Restore `ws` unless it's here. An error means storage couldn't say what
-    /// the workspace holds, and the caller must answer "try again".
-    pub async fn ensure(&self, ws: &WorkspaceId) -> Result<(), StorageUnreadable> {
+    /// Restore `ws` unless it's here. `Unreadable` means storage couldn't say
+    /// what the workspace holds, and the caller must answer "try again";
+    /// `Closed`, that it was closed, and is never restored.
+    pub async fn ensure(&self, ws: &WorkspaceId) -> Result<(), WorkspaceUnavailable> {
         if self.stores.docs.is_restored(ws) {
             return Ok(());
         }
         self.join(ws).await
+    }
+
+    /// Whether storage holds a record of `ws`'s closure, which is then kept
+    /// here too, asked in one quick attempt: for a sign-in to a workspace this
+    /// machine doesn't hold, which a closure made by another machine since this
+    /// one started would close. An error when storage didn't answer in time.
+    pub async fn closed_in_storage_quickly(&self, ws: &WorkspaceId) -> Result<bool, StorageUnreadable> {
+        let stored = closure::in_storage_quickly(&self.stores.s3, ws).await?;
+        Ok(self.stores.docs.closures().noted(ws, stored))
     }
 
     /// The restore of `ws` under way, or a new one. It's a task of its own, so
@@ -69,7 +83,7 @@ impl ColdStart {
         let stores = self.stores.clone();
         let done = Done { running: self.running.clone(), ws: ws.clone() };
         let restore = async move { tokio::spawn(async move { stores.restore(&done.ws).await }).await }
-            .map(|ended| ended.unwrap_or(Err(StorageUnreadable)))
+            .map(|ended| ended.unwrap_or(Err(WorkspaceUnavailable::Unreadable)))
             .boxed()
             .shared();
         running.insert(ws.clone(), restore.clone());
@@ -96,10 +110,23 @@ impl Stores {
     /// again, since a relay killed while writing it leaves only part of it on the
     /// volume. The index is installed last, since a workspace with an index on
     /// the volume is taken to be all there.
-    async fn restore(&self, ws: &WorkspaceId) -> Result<(), StorageUnreadable> {
+    ///
+    /// Before any of it, the closure: a workspace closed here, or whose closure
+    /// record is in storage, is never restored, and while that record can't be
+    /// read, nothing of the workspace is.
+    async fn restore(&self, ws: &WorkspaceId) -> Result<(), WorkspaceUnavailable> {
         let (docs, s3) = (&self.docs, self.s3.as_ref());
         if docs.is_restored(ws) {
             return Ok(());
+        }
+        docs.closures().check(ws)?;
+        // Nothing is restored before the closed workspaces in storage are read
+        // (see `closure`): wait for a reading, asking for one now.
+        if !docs.closures().listing_read(closure::LIST_WAIT).await {
+            return Err(WorkspaceUnavailable::Unreadable);
+        }
+        if self.closure(ws).await? {
+            return Err(WorkspaceUnavailable::Closed);
         }
         // The tombstones first (JP-375): what follows leaves deleted documents
         // out.
@@ -111,7 +138,14 @@ impl Stores {
             docs.restore_workspace_style_profiles_from(s3, ws),
         )?;
         self.restore_bookkeeping(ws, &listed).await?;
-        docs.install_restored_index(ws, listed)
+        Ok(docs.install_restored_index(ws, listed)?)
+    }
+
+    /// Whether storage holds a record of `ws`'s closure. One found is kept here
+    /// as well, on the volume and in memory, and announced to the connections.
+    async fn closure(&self, ws: &WorkspaceId) -> Result<bool, StorageUnreadable> {
+        let stored = closure::in_storage(&self.s3, ws).await?;
+        Ok(self.docs.closures().noted(ws, stored))
     }
 
     /// The workspace's file bookkeeping (JP-232): who may read each file, and

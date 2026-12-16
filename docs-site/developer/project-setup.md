@@ -31,7 +31,7 @@ xcode-select --install
 :::
 
 ::: details Windows
-Install the **Desktop development with C++** workload from [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/).
+Install the **Desktop development with C++** workload from the Microsoft C++ Build Tools, as the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/) describe.
 :::
 
 ## Getting the Code
@@ -40,6 +40,9 @@ Install the **Desktop development with C++** workload from [Visual Studio Build 
 git clone https://github.com/JPE-Net-Technologies/docushark.git
 cd docushark
 bun install
+
+# The desktop crate bundles the offline docs. Build them once.
+cd docs-site && bun install && bun run build:offline && cd ..
 ```
 
 ## Development Commands
@@ -53,7 +56,7 @@ bun install
 | `bun run test --run` | Run all tests once |
 | `bun run build` | Production web build |
 | `bun run tauri:build` | Build desktop installer |
-| `task check` | Run typecheck + all tests (requires Task) |
+| `task check` | Run the typecheck and the frontend and desktop tests (requires Task) |
 
 ### Rust: desktop backend & relay
 
@@ -98,12 +101,12 @@ docushark/
 │   ├── collaboration/      # Protocol, sync providers, offline queue
 │   ├── storage/            # BlobStorage, RelayDocumentCache, TrashStorage
 │   ├── ui/                 # React components (Toolbar, PropertyPanel…)
-│   ├── tauri/              # Tauri command bindings
+│   ├── platform/           # Desktop/web capability layer; the only importer of @tauri-apps/*
 │   └── plugins/            # Panel extension registry
 ├── src-tauri/              # Rust backend
 │   ├── src/
 │   │   ├── lib.rs          # Tauri commands, docs server, window setup
-│   │   └── server/         # WebSocket server, protocol, auth
+│   │   └── main.rs         # Entry point
 │   ├── Cargo.toml
 │   └── tauri.conf.json     # Tauri build and window config
 ├── relay/                  # Standalone Rust relay (Axum + Tokio): WebSocket
@@ -148,11 +151,11 @@ bun run test:ui
 | `/src/shapes/` | Shape handlers, bounds, transforms, library shapes |
 | `/src/collaboration/` | Protocol, sync providers, offline queue, SyncStateManager |
 | `/src/storage/` | RelayDocumentCache, TrashStorage |
-| `/src/types/` | VersionConflict utilities |
+| `/src/types/` | Document model types and validation |
 
 The suite spans well over a thousand tests; run `task check` for the current
 count. (`bun run test --run` reports the exact totals locally.)
 
 ::: tip
-Run `task check` to typecheck and test in one command — this is what CI runs.
+Run `task check` to typecheck and test in one command. It skips the docs build and the relay tests, which CI also runs.
 :::

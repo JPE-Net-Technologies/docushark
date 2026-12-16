@@ -96,3 +96,28 @@ export function runBeforeDocumentSwitch(): void {
     }
   }
 }
+
+// Work that follows a reload of the open document in place (a reattach, Move
+// to Personal of it, an in-place restore): its pages were replaced, while work
+// waiting on them carries on, such as a page deletion's Undo. Its owners
+// register here too.
+const afterDocumentReload = new Set<() => void>();
+
+/** Register work to run after the open document's pages are replaced in place. Returns an unregister. */
+export function onAfterDocumentReload(fn: () => void): () => void {
+  afterDocumentReload.add(fn);
+  return () => {
+    afterDocumentReload.delete(fn);
+  };
+}
+
+/** Run the registered work. loadRemoteDocument calls this after reloading the open document. */
+export function runAfterDocumentReload(): void {
+  for (const fn of afterDocumentReload) {
+    try {
+      fn();
+    } catch (error) {
+      console.error('[autosave] work after a document reload failed:', error);
+    }
+  }
+}

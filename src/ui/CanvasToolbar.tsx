@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { useSessionStore, type ToolType } from '../store/sessionStore';
 import { useHistoryStore } from '../store/historyStore';
-import { useActiveDocReadOnly } from '../store/documentRegistry';
+import { useActiveDocMovingToTrash, useActiveDocReadOnly } from '../store/documentRegistry';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { createIconShapeAtCenter } from '../engine/CommandRegistry';
 import { ShapePicker } from './ShapePicker';
@@ -113,6 +113,7 @@ export function CanvasToolbar({ onRebuildConnectors, getImportContext }: CanvasT
   // (drawing, shapes, insert, history) entirely and show a "View only" marker.
   // The relay drops a viewer's writes regardless; this removes the dead UI.
   const isReadOnly = useActiveDocReadOnly();
+  const movingToTrash = useActiveDocMovingToTrash();
 
   // Subscribe to history state for undo/redo button updates
   const pageHistory = useHistoryStore((state) => state.pageHistory);
@@ -148,9 +149,15 @@ export function CanvasToolbar({ onRebuildConnectors, getImportContext }: CanvasT
     return (
       <div className="canvas-toolbar" onClick={returnFocusToCanvas}>
         <ToolbarGroup label="Access">
-          <span className="canvas-toolbar-viewonly" {...tip('View only', undefined, 'You have view-only access to this document.')}>
-            View only
-          </span>
+          {movingToTrash ? (
+            <span className="canvas-toolbar-viewonly" {...tip('Moving to Trash', undefined, 'This document is moving to Trash.')}>
+              Moving to Trash…
+            </span>
+          ) : (
+            <span className="canvas-toolbar-viewonly" {...tip('View only', undefined, 'You have view-only access to this document.')}>
+              View only
+            </span>
+          )}
         </ToolbarGroup>
       </div>
     );

@@ -418,6 +418,10 @@ export function TiptapEditor({ className, onEditorReady }: TiptapEditorProps) {
     content: content.content,
     editable: !readOnly,
     onUpdate: ({ editor, transaction }) => {
+      // Nothing changed: `setEditable` emits `update` with an empty transaction
+      // when the document turns read-only or back. Mirroring it would mark the
+      // prose changed, and autosave would save a document nobody edited.
+      if (!transaction.docChanged) return;
       // Defer the Zustand write so it doesn't run inside Tiptap's
       // transaction dispatch (which itself is wrapped in flushSync under
       // @tiptap/react), avoiding "flushSync was called from inside a

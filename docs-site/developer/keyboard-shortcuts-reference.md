@@ -40,7 +40,7 @@ The complete list. For the shortcuts most people actually use day to day — and
 
 | Action | Method |
 |--------|--------|
-| Next region (top bar → text → canvas) | `F6` |
+| Next region (top bar → page strip → text → canvas) | `F6` |
 | Previous region | `Shift+F6` |
 | Focus the canvas / the text | Command palette: **Move focus to the canvas**, **Move focus to the text** |
 
@@ -49,6 +49,24 @@ for itself; the desktop app and an installed app pass it through. Picking a
 canvas tool with the mouse gives focus back to the canvas, so its shortcuts keep
 working.
 
+## Everywhere
+
+| Action | Shortcut |
+|--------|----------|
+| Keyboard shortcuts (when you aren't typing) | `?` |
+| Open the documentation | `F1` |
+| Go to Documents | `Ctrl+Shift+O` / `Cmd+Shift+O` |
+| Next page / previous page, writing pages then diagrams | `Alt+PgDn` / `Alt+PgUp` |
+| Rename the current page | `F2` |
+| Whiteboard (when you aren't typing) | `Ctrl+I` / `Cmd+I` |
+| Search shapes (in your writing, Find and replace) | `Ctrl+F` / `Cmd+F` |
+| Relaxed, Designer, Technician or Power layout | `Ctrl+Shift+1` to `4` / `Cmd+Shift+1` to `4` |
+| Write, Split or Canvas, in turn (Relaxed layout) | `Ctrl+Shift+\` / `Cmd+Shift+\` |
+
+The desktop app also takes `Ctrl+PgDn` and `Ctrl+Tab` for the next page, and
+`Ctrl+PgUp` and `Ctrl+Shift+Tab` for the previous one; a browser keeps those for
+its own tabs.
+
 ## Selection
 
 | Action | Shortcut |
@@ -56,6 +74,7 @@ working.
 | Select all | `Ctrl+A` / `Cmd+A` |
 | Deselect all | `Escape` |
 | Add to selection | `Shift+Click` |
+| Select connected shapes | `Ctrl+Shift+A` / `Cmd+Shift+A` |
 
 ## Editing
 
@@ -69,6 +88,7 @@ working.
 | Undo | `Ctrl+Z` / `Cmd+Z` |
 | Redo | `Ctrl+Shift+Z` or `Ctrl+Y` / `Cmd+Shift+Z` |
 | Save now | `Ctrl+S` / `Cmd+S` |
+| Auto-layout the selection, top to bottom | `Ctrl+Shift+L` / `Cmd+Shift+L` |
 
 ## Movement (with shapes selected)
 
@@ -105,4 +125,4 @@ When editing text in the Document Editor:
 | Underline | `Ctrl+U` / `Cmd+U` |
 | Inline code | `Ctrl+E` / `Cmd+E` |
 | Paste without formatting | `Ctrl+Shift+V` / `Cmd+Shift+V` |
-| Finish editing | `Escape` |
+| Leave full screen | `Escape` |

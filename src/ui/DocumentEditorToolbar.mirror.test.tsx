@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({ readOnly: false, dom: null as HTMLElement | null }
 
 vi.mock('../store/documentRegistry', () => ({
   useActiveDocReadOnly: () => h.readOnly,
+  useActiveDocMovingToTrash: () => false,
 }));
 vi.mock('./TiptapEditorContext', () => ({
   useTiptapEditor: () => ({

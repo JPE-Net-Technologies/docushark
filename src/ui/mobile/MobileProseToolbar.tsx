@@ -60,7 +60,7 @@ import { addToDictionary, misspellingAtSelection, replaceMisspelling, type Missp
 import { replaceSelectedImageWithFile, selectedImage, type SelectedImage } from '../proseImageActions';
 import { IMAGE_FILE_ACCEPT } from '../proseImageUpload';
 import { SpellcheckService } from '../../services/SpellcheckService';
-import { useActiveDocReadOnly } from '../../store/documentRegistry';
+import { useActiveDocMovingToTrash, useActiveDocReadOnly } from '../../store/documentRegistry';
 import { useActivePageMirror, useRichTextPagesStore } from '../../store/richTextPagesStore';
 import { useKeyboardInset } from './useKeyboardInset';
 import { PHONE_SECTIONS, labelOn, phoneEntries, type FormatUi, type PhoneSection } from '../formatCatalogue';
@@ -229,6 +229,7 @@ function ImageActions({ editor, image }: ImageActionsProps) {
 export function MobileProseToolbar() {
   const editor = useTiptapEditor();
   const docReadOnly = useActiveDocReadOnly();
+  const movingToTrash = useActiveDocMovingToTrash();
   const activeMirror = useActivePageMirror();
   const activePageId = useRichTextPagesStore((s) => s.activePageId);
   const [, force] = useState({});
@@ -256,12 +257,13 @@ export function MobileProseToolbar() {
   // JP-462: same rule as the desktop ribbon — a viewer gets a statement, not a
   // set of controls that do nothing. Kept as a strip rather than removed
   // entirely so the answer to "why can't I type?" is on screen; screen space is
-  // tighter here, so it is one line.
+  // tighter here, so it is one line. A document on its way to Trash is
+  // read-only until the move ends, which is no question of access.
   if (docReadOnly) {
     if (!editor) return null;
     return (
       <div className="mobile-prose-toolbar mobile-prose-toolbar--readonly" role="status">
-        View only
+        {movingToTrash ? 'Moving to Trash…' : 'View only'}
       </div>
     );
   }

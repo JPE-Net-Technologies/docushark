@@ -36,14 +36,16 @@ Across the top of the window, from left to right:
 | **Documents** | Your library: every document, your collections and the Trash. |
 | The document's name | Click it to rename the document. The mark beside it shows whether everything is saved. |
 | **Write · Split · Canvas** | What fills the window: your writing, both side by side, or the canvas. `Ctrl+Shift+\` cycles them. |
+| **Paper** | Your writing as the pages of its PDF. See [Paper Mode](./write#paper-mode). |
 | The layout button | How much tooling is on screen and which panels show. It reads **Relaxed** at first. |
+| **Share** | Share the document with people, publish a link, export a PDF or download a copy. |
 | **Tools** | Import a diagram, export a PDF, open the whiteboard, or open the command palette. |
 | **?** | These docs. |
 | **Settings** | Everything you can adjust. See [Make it yours](./make-it-yours). |
 
 In a narrower window, a tablet held upright for instance, the buttons show only their icons as room runs out: **Share**, **Tools** and **Settings** first, then **Documents**, **Paper** and the layout button, and **Write · Split · Canvas** last. The document's name shortens rather than hiding behind them. Rest the pointer on a button to see its name.
 
-Under the top bar, the **page strip** has a tab for every page: your writing pages, then your diagrams. Above your writing is the **ribbon**: **Home** for formatting and **Insert** for tables, images and other blocks. Above the canvas is its tool row: Select, Pan, Rectangle, Ellipse, Line, Connector, Text, shape libraries, icons and files. Zoom controls and a minimap sit at the canvas's bottom right.
+Under the top bar, the **page strip** has a tab for every page: your writing pages, then your diagrams. Above your writing is the **ribbon**: **Home** for formatting and **Insert** for tables, images and other blocks. Above the canvas is its tool row: Select, Pan, Rectangle, Ellipse, Line, Pen, Connector, Text, shape libraries, icons and files. Zoom controls and a minimap sit at the canvas's bottom right.
 
 Three panels open from the layout button: **Properties** shows everything about what you've selected, **Layers** lists the shapes in stacking order, and **Pages** lists every page down the side. Where Properties and Layers dock on the same side, as they do in Designer, Technician and Power, they share one panel as two tabs. At the bottom of the window, the status bar counts words while you write (click the count for document statistics) and shapes while you draw.
 

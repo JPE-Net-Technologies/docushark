@@ -16,6 +16,7 @@
 mod blob_backend;
 pub mod blobs;
 pub(crate) mod chunk;
+pub mod closure;
 mod cold_start;
 pub mod documents;
 pub mod permissions;
@@ -44,7 +45,7 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 use tower_http::cors::{Any, CorsLayer};
 
 use blobs::{BlobStore, SaveBlobError};
-use documents::{CaptureOutcome, DocumentMetadata, DocumentStore, MirrorOp, Restorer, StorageUnreadable};
+use documents::{CaptureOutcome, DocumentMetadata, DocumentStore, MirrorOp, Restorer, StorageUnreadable, WorkspaceUnavailable};
 use governor::{
     clock::MonotonicClock, middleware::NoOpMiddleware, state::keyed::DefaultKeyedStateStore,
     Quota, RateLimiter,
@@ -160,6 +161,9 @@ async fn run_blob_delete_worker(
     s3: Arc<S3Backend>,
 ) {
     while let Some((ws, hash)) = rx.recv().await {
+        // Nothing is written to storage before the closed workspaces there are
+        // read (see `closure`): queued work waits for that.
+        s3.writes_may_begin().await;
         if let Err(e) = s3.delete_object(&ws, &hash).await {
             log::warn!("R2 blob delete failed for {}/{}: {}", ws.as_str(), hash, e);
         }
@@ -180,6 +184,9 @@ async fn run_blob_ledger_worker(
     s3: Arc<S3Backend>,
 ) {
     while let Some(ws) = rx.recv().await {
+        // Nothing is written to storage before the closed workspaces there are
+        // read (see `closure`): queued work waits for that.
+        s3.writes_may_begin().await;
         let mut dirty: HashSet<WorkspaceId> = HashSet::new();
         dirty.insert(ws);
         while let Ok(more) = rx.try_recv() {
@@ -209,13 +216,24 @@ async fn run_blob_ledger_worker(
 /// carrying bytes through the channel). Best-effort: a failed transfer is logged
 /// and dropped — the next write re-enqueues, and the startup backfill + bucket
 /// lifecycle are backstops, so one bad object can't wedge the queue. Exits when
-/// the sink is dropped (server shutdown).
+/// the sink is dropped (server shutdown). Work for a workspace closed since it
+/// was queued is dropped, not uploaded.
 async fn run_doc_mirror_worker(
     mut rx: mpsc::UnboundedReceiver<MirrorOp>,
     doc_store: Arc<DocumentStore>,
     s3: Arc<S3Backend>,
 ) {
     while let Some(op) = rx.recv().await {
+        // Nothing is written to storage before the closed workspaces there are
+        // read (see `closure`): queued work waits for that. A flush isn't
+        // held itself.
+        if !matches!(op, MirrorOp::Flush(_)) {
+            s3.writes_may_begin().await;
+        }
+        if let Some(ws) = op.workspace().filter(|ws| !doc_store.closures().writable(ws)) {
+            log::debug!("mirror op dropped: workspace {} isn't open", ws.as_str());
+            continue;
+        }
         match op {
             MirrorOp::Put { ws, doc_id, ext } => {
                 // JP-231: capture the local generation **before** reading the file
@@ -630,6 +648,9 @@ pub struct ServerState {
     client_deadlines: ClientDeadlines,
     /// DSK-73: how long a stopping relay gives its connections and its flush.
     shutdown_timing: ShutdownTiming,
+    /// How long a close waits for the writes to the workspace's objects that
+    /// were already under way before it answers "try again" (see `closure`).
+    close_wait: std::time::Duration,
     /// DSK-73: set once the relay starts stopping. Every connection watches it,
     /// asks its client to close, and new ones are turned away.
     draining: tokio::sync::watch::Sender<bool>,
@@ -761,13 +782,17 @@ impl Restorer for ServerState {
         &'a self,
         ws: &'a WorkspaceId,
         doc_id: Option<&'a DocId>,
-    ) -> futures_util::future::BoxFuture<'a, Result<(), StorageUnreadable>> {
+    ) -> futures_util::future::BoxFuture<'a, Result<(), WorkspaceUnavailable>> {
         Box::pin(async move {
             match doc_id {
                 Some(doc_id) => self.ensure_doc_local(ws, doc_id).await.map(|_| ()),
                 None => self.ensure_workspace_restored(ws).await,
             }
         })
+    }
+
+    fn closed<'a>(&'a self, ws: &'a WorkspaceId) -> futures_util::future::BoxFuture<'a, bool> {
+        Box::pin(self.known_closed(ws))
     }
 }
 
@@ -838,6 +863,9 @@ impl ServerState {
             ds.set_version_observer(blob_store.clone());
             match &s3 {
                 Some(s3) => {
+                    // Nothing more of a closed workspace is written to storage,
+                    // whichever path asks (see `closure`).
+                    s3.gate_writes(ds.closures().clone());
                     let (tx, rx) = mpsc::unbounded_channel::<MirrorOp>();
                     ds.set_mirror_sink(tx.clone());
                     let ds = Arc::new(ds);
@@ -846,8 +874,8 @@ impl ServerState {
                     tokio::spawn(async move {
                         run_doc_mirror_worker(rx, worker_store, worker_s3).await
                     });
-                    // Worker is up: push any pre-existing on-volume corpus to R2.
-                    ds.backfill_mirror();
+                    // The pre-existing on-volume corpus is pushed to R2 once the
+                    // closures in storage have been read (`read_closures`).
                     (ds, Some(tx))
                 }
                 None => (Arc::new(ds), None),
@@ -901,6 +929,7 @@ impl ServerState {
             state_request_rejections: AtomicU64::new(0),
             client_deadlines: ClientDeadlines::default(),
             shutdown_timing: ShutdownTiming::default(),
+            close_wait: CLOSE_WAIT,
             draining: tokio::sync::watch::channel(false).0,
             metering_debug_log,
             binary_persistence,
@@ -980,14 +1009,15 @@ impl ServerState {
 
     /// JP-200: ensure a document's body is present locally, restoring it from R2
     /// **by id** on a miss (recycled machine / cold volume). Returns whether the
-    /// doc is now available locally, or an error when R2 couldn't say. Fast-returns
-    /// when already indexed; a no-op returning `false` on the filesystem backend
-    /// (caller falls through to its normal not-found handling).
+    /// doc is now available locally, or an error when R2 couldn't say, or the
+    /// workspace is closed. Fast-returns when already indexed; a no-op returning
+    /// `false` on the filesystem backend (caller falls through to its normal
+    /// not-found handling).
     pub(crate) async fn ensure_doc_local(
         &self,
         ws: &WorkspaceId,
         doc_id: &DocId,
-    ) -> Result<bool, StorageUnreadable> {
+    ) -> Result<bool, WorkspaceUnavailable> {
         // The whole workspace first (DSK-314): a document restored by id is
         // listed here, and a list with one document in it would be taken for
         // the workspace's own. Also restores the JP-375 tombstones, so the gate
@@ -1037,12 +1067,204 @@ impl ServerState {
 
     /// Bring `ws` back from R2 if this machine doesn't have it (DSK-314).
     /// Nothing may act on a workspace before this has succeeded; see
-    /// [`cold_start`]. An error means R2 couldn't say what the workspace holds,
-    /// and the caller must answer "try again".
-    pub(crate) async fn ensure_workspace_restored(&self, ws: &WorkspaceId) -> Result<(), StorageUnreadable> {
-        match &self.cold_start {
-            Some(cold_start) => cold_start.ensure(ws).await,
-            None => Ok(()),
+    /// [`cold_start`]. `Unreadable` means R2 couldn't say what the workspace
+    /// holds, and the caller must answer "try again". `Closed` means the
+    /// workspace was closed, for good (see [`closure`]): it is refused here
+    /// whichever way it's asked for, and never restored ([`cold_start`]
+    /// refuses to).
+    pub(crate) async fn ensure_workspace_restored(&self, ws: &WorkspaceId) -> Result<(), WorkspaceUnavailable> {
+        if let Some(cold_start) = &self.cold_start {
+            cold_start.ensure(ws).await?;
+        }
+        self.doc_store.closures().check(ws)
+    }
+
+    /// Read which workspaces are closed from object storage, then push the
+    /// volume's documents to storage (the JP-200 start-up backfill). Until the
+    /// closures are read, nothing is written to storage and nothing is
+    /// restored from it, while a workspace the volume holds is served from it
+    /// (see `closure`). On a relay whose storage can't be listed now, they're
+    /// read in the background, trying again until they can be, and at once
+    /// when a restore asks.
+    async fn read_closures(self: &Arc<Self>) {
+        let Some(s3) = self.s3.clone() else { return };
+        let closures = self.doc_store.closures().clone();
+        closures.await_listing();
+        if self.list_closures(&s3).await {
+            return;
+        }
+        let state = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut wait = CLOSURES_RETRY_FIRST;
+            loop {
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    () = closures.read_requested() => {}
+                }
+                let Some(state) = state.upgrade() else { return };
+                if *state.draining.borrow() || state.list_closures(&s3).await {
+                    return;
+                }
+                wait = (wait * 2).min(CLOSURES_RETRY_MOST);
+            }
+        });
+    }
+
+    /// One reading of the closed workspaces in object storage. Whether they
+    /// could be read: if so, they're applied ([`Self::apply_listed`]), and the
+    /// start-up backfill follows.
+    async fn list_closures(&self, s3: &S3Backend) -> bool {
+        let read = match tokio::time::timeout(closure::LIST_WAIT, closure::listed_in_storage(s3)).await {
+            Ok(Ok(closed)) => {
+                log::info!("{} closed workspace(s) recorded in storage", closed.len());
+                self.apply_listed(s3, closed).await;
+                // Now that a closed workspace can be told apart, the volume's
+                // documents go to storage; a closed workspace's don't.
+                self.doc_store.backfill_mirror();
+                true
+            }
+            Ok(Err(e)) => {
+                log::warn!("the closed workspaces in storage can't be listed ({e}); nothing is written to storage until they are");
+                false
+            }
+            Err(_) => {
+                log::warn!(
+                    "listing the closed workspaces in storage took over {:?}; nothing is written to storage until they are listed",
+                    closure::LIST_WAIT
+                );
+                false
+            }
+        };
+        self.doc_store.closures().reading_ended();
+        read
+    }
+
+    /// Apply the closures listed in object storage as a close does. Each is
+    /// closed here from now on. One the volume holds without its record has
+    /// the record kept there again, so it stays closed after a restart while
+    /// storage is down. The open documents of each are dropped unsaved, and
+    /// their connections are told. What was written of them to the volume
+    /// meanwhile never reaches storage: storage writes haven't begun.
+    async fn apply_listed(&self, s3: &S3Backend, listed: Vec<String>) {
+        let closures = self.doc_store.closures();
+        let newly: HashSet<String> = closures.listed(listed).into_iter().collect();
+        if newly.is_empty() {
+            return;
+        }
+        for ws in self.doc_store.restored_workspaces() {
+            if !newly.contains(&closure::key(&ws)) || !matches!(closures.on_volume(&ws), Ok(None)) {
+                continue;
+            }
+            log::info!("workspace {} was closed: its record is in storage, and kept on the volume again", ws.as_str());
+            match closure::in_storage(s3, &ws).await {
+                Ok(closure::InStorage::Record(record)) => {
+                    if let Err(e) = closures.keep_on_volume(&ws, &record) {
+                        log::warn!("keeping the closure of {} on the volume failed: {}", ws.as_str(), e);
+                    }
+                }
+                _ => log::warn!("the closure record of {} can't be read, so it isn't kept on the volume", ws.as_str()),
+            }
+        }
+        for ((open_ws, doc_id), _) in self.sync_registry.entries() {
+            if closures.status(&open_ws) == closure::Closure::Closed {
+                self.sync_registry.evict(&open_ws, &doc_id);
+            }
+        }
+        closures.announce();
+    }
+
+    /// Close `ws`, for good (see [`closure`]); returns when it was first
+    /// closed, in Unix milliseconds. Closes of one workspace take turns. In
+    /// order:
+    ///
+    /// 1. the closure, in memory: from here on nothing of the workspace is
+    ///    served, and no write to its objects in storage begins, queued work
+    ///    included;
+    /// 2. its record, on the volume and in object storage, keeping an earlier
+    ///    closure's time;
+    /// 3. its open documents are dropped unsaved, and its connections are
+    ///    told and let go;
+    /// 4. a wait, bounded by `close_wait`, for the writes to its objects that
+    ///    were already under way: once the close is answered, the relay writes
+    ///    nothing more of the workspace to storage.
+    ///
+    /// It doesn't need the workspace restored: it reads and changes nothing of
+    /// it, and a workspace this machine never had is closed all the same, so
+    /// that it can't be made or served later. An `Err` says why the close
+    /// can't be answered yet (a record unwritten, an earlier closure's time
+    /// unreadable, a write still under way): the workspace is closed here all
+    /// the same, and closing it again finishes the job.
+    pub(crate) async fn close_workspace(&self, ws: &WorkspaceId) -> Result<u64, String> {
+        let closures = self.doc_store.closures();
+        let _turn = closures.one_close_at_a_time(ws).await;
+        closures.mark_closed(ws);
+        let recorded = self.record_closure(ws).await;
+
+        for ((open_ws, doc_id), _) in self.sync_registry.entries() {
+            if &open_ws == ws {
+                self.sync_registry.evict(&open_ws, &doc_id);
+            }
+        }
+        closures.announce();
+        let closed_at = recorded.inspect_err(|e| {
+            log::warn!("workspace {} closed, but its record isn't all written: {}", ws.as_str(), e);
+        })?;
+        if !closures.writes_done(ws, self.close_wait).await {
+            log::warn!("workspace {} closed, but writes to its objects are still under way", ws.as_str());
+            return Err(format!("writes to its objects are still under way after {:?}", self.close_wait));
+        }
+        log::info!("workspace {} closed", ws.as_str());
+        Ok(closed_at)
+    }
+
+    /// Write the record of `ws`'s closure to the volume and to object storage:
+    /// the volume's own record if it has one, else an earlier closure's from
+    /// storage, else a new one. Returns when the workspace was first closed.
+    async fn record_closure(&self, ws: &WorkspaceId) -> Result<u64, String> {
+        let closures = self.doc_store.closures();
+        let record = match closures.on_volume(ws) {
+            Ok(Some(record)) => record,
+            // None here, or one that can't be read: the one in storage, else a
+            // new one. Storage that can't say keeps the first time unknown, so
+            // nothing is written over it.
+            _ => {
+                let earlier = match &self.s3 {
+                    Some(s3) => closure::in_storage(s3, ws)
+                        .await
+                        .map_err(|_| "storage can't be read for an earlier closure's record".to_string())?,
+                    None => closure::InStorage::Nothing,
+                };
+                let record = match earlier {
+                    closure::InStorage::Record(record) => record,
+                    closure::InStorage::Nothing | closure::InStorage::Unparsed => closure::ClosureRecord::now(ws),
+                };
+                closures.keep_on_volume(ws, &record)?;
+                record
+            }
+        };
+        if let Some(s3) = &self.s3 {
+            s3.put_object_at(&s3.closure_key(ws), record.to_bytes(), "application/json").await?;
+        }
+        Ok(record.closed_at)
+    }
+
+    /// Whether `ws` is known to be closed, for a caller that reads nothing of
+    /// it: a sign-in, or an agent's tool that needs no workspace. A machine
+    /// that doesn't hold the workspace asks storage, in one attempt of a
+    /// couple of seconds at most, so the client isn't kept waiting. A closure
+    /// that can't be read doesn't count: such a caller is given nothing of the
+    /// workspace, and everything that would read it is refused until the
+    /// closure can be read.
+    async fn known_closed(&self, ws: &WorkspaceId) -> bool {
+        match self.doc_store.closures().status(ws) {
+            closure::Closure::Closed => true,
+            closure::Closure::Unknown => false,
+            closure::Closure::Open => match &self.cold_start {
+                Some(cold_start) if !self.doc_store.is_restored(ws) => {
+                    cold_start.closed_in_storage_quickly(ws).await.unwrap_or(false)
+                }
+                _ => false,
+            },
         }
     }
 
@@ -1242,6 +1464,12 @@ impl ServerState {
     /// DSK-73: replace the shutdown timing (tests shorten it).
     fn with_shutdown_timing(mut self, timing: ShutdownTiming) -> Self {
         self.shutdown_timing = timing;
+        self
+    }
+
+    /// Replace how long a close waits for writes under way (tests shorten it).
+    fn with_close_wait(mut self, wait: std::time::Duration) -> Self {
+        self.close_wait = wait;
         self
     }
 
@@ -2061,6 +2289,11 @@ impl ServerState {
         if self.doc_store.is_deleted(ws, doc_id) {
             return;
         }
+        // Nor does a closed workspace's: what wasn't saved when it closed stays
+        // unsaved.
+        if self.doc_store.closures().check(ws).is_err() {
+            return;
+        }
 
         // What is stored now: what the guard measures from, and what the writes
         // below are compared with. The index's version first: a save landing
@@ -2580,7 +2813,7 @@ impl ServerState {
         // bring back the hold of the copy this ends.
         let mut registry = self.ensure_workspace_restored(ws).await;
         if registry.is_ok() {
-            registry = self.ensure_workspace_published_local(ws).await;
+            registry = self.ensure_workspace_published_local(ws).await.map_err(WorkspaceUnavailable::from);
         }
         let removed = match registry {
             Ok(()) => self.doc_store.remove_published(ws, doc_id),
@@ -2715,6 +2948,9 @@ pub struct WebSocketServer {
     client_deadlines: RwLock<ClientDeadlines>,
     /// DSK-73: shutdown timing handed to `ServerState` in `start()`.
     shutdown_timing: RwLock<ShutdownTiming>,
+    /// How long a close waits for writes under way, handed to `ServerState`
+    /// in `start()`.
+    close_wait: RwLock<std::time::Duration>,
     /// Shared panic counter handed out to subsystems (MCP) and read
     /// by `/metrics`. Constructed once per `WebSocketServer` instance
     /// so the relay binary's `WebSocketServer` and `McpServer` see
@@ -2772,6 +3008,7 @@ impl WebSocketServer {
             write_limiter: RwLock::new(None),
             client_deadlines: RwLock::new(ClientDeadlines::default()),
             shutdown_timing: RwLock::new(ShutdownTiming::default()),
+            close_wait: RwLock::new(CLOSE_WAIT),
             panic_count: Arc::new(AtomicU64::new(0)),
             rate_limit_rejections: Arc::new(AtomicU64::new(0)),
             metering_debug_log: AtomicBool::new(false),
@@ -2821,6 +3058,14 @@ impl WebSocketServer {
     #[doc(hidden)]
     pub async fn set_shutdown_timing(&self, timing: ShutdownTiming) {
         *self.shutdown_timing.write().await = timing;
+    }
+
+    /// Replace how long closing a workspace waits for the writes to its
+    /// objects already under way before it answers "try again". Must precede
+    /// `start()`. The default suits production; tests shorten it.
+    #[doc(hidden)]
+    pub async fn set_close_wait(&self, wait: std::time::Duration) {
+        *self.close_wait.write().await = wait;
     }
 
     /// Replace the persistence config (JP-36). Must precede `start()`.
@@ -3114,6 +3359,7 @@ impl WebSocketServer {
 
         let client_deadlines = *self.client_deadlines.read().await;
         let shutdown_timing = *self.shutdown_timing.read().await;
+        let close_wait = *self.close_wait.read().await;
 
         // Create server state with document store
         let server_state = Arc::new(ServerState::new(
@@ -3134,13 +3380,17 @@ impl WebSocketServer {
             enforce_private_docs,
             #[cfg(debug_assertions)]
             panic_tenant_trigger,
-        ).with_client_deadlines(client_deadlines).with_shutdown_timing(shutdown_timing));
+        ).with_client_deadlines(client_deadlines).with_shutdown_timing(shutdown_timing).with_close_wait(close_wait));
 
         // DSK-314: MCP restores workspaces through the document store it shares.
         if server_state.s3.is_some() {
             let restorer: Arc<dyn Restorer> = server_state.clone();
             server_state.doc_store.set_restorer(Arc::downgrade(&restorer));
         }
+
+        // Which workspaces are closed, before anything is swept, restored,
+        // served or uploaded (see `closure`).
+        server_state.read_closures().await;
 
         // JP-120: seed the blob refcount from the documents already on disk,
         // then sweep orphaned blobs. Done once at startup before serving.
@@ -3788,7 +4038,7 @@ pub(crate) fn auth_error_to_http(e: &AuthError) -> (StatusCode, String) {
 ///
 /// The workspace is restored first if this machine doesn't have it (DSK-314):
 /// a file recorded in empty bookkeeping would pass for all of it, here and in
-/// storage. A 503 while storage can't be read.
+/// storage. A 503 while storage can't be read, a 410 once it is closed.
 async fn resolve_blob_workspace(
     state: &Arc<ServerState>,
     claims: &OidcClaims,
@@ -3804,7 +4054,7 @@ async fn resolve_blob_workspace(
     if state.check_tenancy(&ws).is_err() {
         return Err((StatusCode::FORBIDDEN, "forbidden".to_string()).into_response());
     }
-    state.ensure_workspace_restored(&ws).await.map_err(crate::api::storage_unreadable)?;
+    state.ensure_workspace_restored(&ws).await.map_err(crate::api::unavailable)?;
     Ok((ws, limits))
 }
 
@@ -4096,6 +4346,15 @@ async fn ws_handler(
         .on_upgrade(move |socket| handle_socket(socket, state))
 }
 
+/// How long closing a workspace waits for the writes to its objects already
+/// under way before it answers "try again" (see `closure`).
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// While storage can't be listed at start-up, the first wait before reading
+/// the closed workspaces again, doubled each time up to the second.
+const CLOSURES_RETRY_FIRST: std::time::Duration = std::time::Duration::from_millis(250);
+const CLOSURES_RETRY_MOST: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Handle an individual WebSocket connection
 /// AU-3 (JP-300): cadence of the live-session token recheck. Matches the
 /// revocation polling cadence so a revoked token is torn off an open socket
@@ -4153,6 +4412,24 @@ const DRAIN_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
 /// WebSocket close-code registry. A client reconnects as after any drop.
 fn restart_close_frame() -> CloseFrame<'static> {
     CloseFrame { code: 1012, reason: "relay restarting".into() }
+}
+
+/// The close a connection to a closed workspace gets (see [`closure`]): at
+/// sign-in, or once the workspace closes while it's connected. Final: a
+/// client stops reconnecting to that workspace.
+fn workspace_closed_frame() -> CloseFrame<'static> {
+    CloseFrame { code: CLOSE_WORKSPACE_CLOSED, reason: CLOSE_REASON_WORKSPACE_CLOSED.into() }
+}
+
+/// What a connection does once a message has been handled.
+enum Flow {
+    /// Carry on.
+    Continue,
+    /// Drop the connection: a handler panicked.
+    Drop,
+    /// Send the client this close frame, read nothing more from it, and end
+    /// the connection.
+    Close(CloseFrame<'static>),
 }
 
 /// DSK-232: the timers that stop one connection holding resources for good.
@@ -4225,6 +4502,21 @@ async fn session_revoked_or_expired(client_id: u64, state: &Arc<ServerState>) ->
     matches!(jti, Some(ref j) if state.auth().revocations.is_revoked(j))
 }
 
+/// The session recheck's other question: whether `client_id` is signed in to
+/// a workspace that has been closed. One whose closure can't be read isn't
+/// ended, as it isn't refused at sign-in: it's let into nothing meanwhile.
+/// Unauthenticated connections have no workspace yet (`false`).
+async fn session_workspace_closed(client_id: u64, state: &Arc<ServerState>) -> bool {
+    let ws = {
+        let clients = state.clients.read().await;
+        match clients.get(&client_id) {
+            Some(c) if c.authenticated => c.current_workspace_id.clone(),
+            _ => return false,
+        }
+    };
+    state.doc_store().closures().status(&ws) == closure::Closure::Closed
+}
+
 async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
     let (mut ws_sender, mut ws_receiver) = socket.split();
 
@@ -4235,6 +4527,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
         let _ = ws_sender.send(Message::Close(Some(restart_close_frame()))).await;
         return;
     }
+    // Before sign-in, so no closure from here on goes unnoticed: one before it
+    // is refused at sign-in.
+    let mut closures = state.doc_store().closures().subscribe();
 
     // Create channel for sending messages to this client
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(100);
@@ -4331,18 +4626,26 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
     // can't be written in time means the client stopped reading, so the task
     // ends and the loop below drops the connection.
     let deadlines = state.client_deadlines;
-    // DSK-73: told to close, the task sends the restart close frame and ends.
-    let (close_tx, mut close_rx) = tokio::sync::oneshot::channel::<()>();
+    // DSK-73: told to close, the task sends the close frame it's given (the
+    // restart's, or a closed workspace's) and ends. With `queued_first`, the
+    // frames already queued go out before it: a refused sign-in's answer.
+    let (close_tx, mut close_rx) = tokio::sync::oneshot::channel::<(CloseFrame<'static>, bool)>();
     let mut close_tx = Some(close_tx);
     let mut send_task = tokio::spawn(async move {
         loop {
             tokio::select! {
                 biased;
                 asked = &mut close_rx => {
-                    if asked.is_ok() {
+                    if let Ok((frame, queued_first)) = asked {
+                        while let Some(data) = queued_first.then(|| rx.try_recv().ok()).flatten() {
+                            let deadline = deadlines.write_deadline(data.len());
+                            if !matches!(tokio::time::timeout(deadline, ws_sender.send(Message::Binary(data))).await, Ok(Ok(()))) {
+                                break;
+                            }
+                        }
                         let _ = tokio::time::timeout(
                             deadlines.write_floor,
-                            ws_sender.send(Message::Close(Some(restart_close_frame()))),
+                            ws_sender.send(Message::Close(Some(frame))),
                         )
                         .await;
                     }
@@ -4390,12 +4693,19 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
     // gets the drain window to do it. Until then it is read as usual, so what it
     // sent before it saw the request is merged.
     let mut closing = false;
+    // Or told its workspace is closed, it's asked to close the same way. What
+    // it sends meanwhile is read as usual: nothing of a closed workspace is
+    // taken in or answered.
+    let mut told_closed = false;
     let mut send_done = false;
     let drain_deadline = tokio::time::sleep(state.shutdown_timing.drain);
     tokio::pin!(drain_deadline);
 
     // Handle incoming messages from this client
     loop {
+        // A close for the client, a handler's or the session recheck's, and
+        // whether what's queued for it goes first (a refused sign-in's answer).
+        let mut tell: Option<(CloseFrame<'static>, bool)> = None;
         tokio::select! {
             incoming = ws_receiver.next() => {
                 let Some(Ok(msg)) = incoming else { break };
@@ -4438,12 +4748,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
                                 );
                                 continue;
                             }
-                            if !handle_message(client_id, msg_type, &data, &state).await {
-                                // A handler panicked, or a join couldn't be
-                                // answered. Drop just this connection; the
-                                // cleanup block below removes the client and
-                                // aborts its tasks. Other tenants are unaffected.
-                                break;
+                            match handle_message(client_id, msg_type, &data, &state).await {
+                                Flow::Continue => {}
+                                // A handler panicked. Drop just this
+                                // connection; the cleanup block below removes
+                                // the client and aborts its tasks. Other
+                                // tenants are unaffected.
+                                Flow::Drop => break,
+                                Flow::Close(frame) => tell = Some((frame, msg_type == MESSAGE_AUTH)),
                             }
                             if msg_type == MESSAGE_AUTH {
                                 authenticated = is_authenticated(client_id, &state).await;
@@ -4486,15 +4798,24 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
             _ = draining.changed(), if !closing => {
                 closing = true;
                 if let Some(tx) = close_tx.take() {
-                    let _ = tx.send(());
+                    let _ = tx.send((restart_close_frame(), false));
                 }
                 drain_deadline
                     .as_mut()
                     .reset(tokio::time::Instant::now() + state.shutdown_timing.drain);
             }
             _ = &mut drain_deadline, if closing => {
-                log::info!("Client {} dropped: it did not close within the shutdown drain", client_id);
+                if told_closed {
+                    log::info!("Client {} dropped: it did not close once told its workspace is closed", client_id);
+                } else {
+                    log::info!("Client {} dropped: it did not close within the shutdown drain", client_id);
+                }
                 break;
+            }
+            // A workspace was closed: every connection rechecks its session
+            // now, not at its next tick.
+            Ok(()) = closures.changed(), if !closing => {
+                recheck.reset_immediately();
             }
             _ = recheck.tick() => {
                 if session_revoked_or_expired(client_id, &state).await {
@@ -4507,7 +4828,22 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
                     );
                     break;
                 }
+                // Its workspace was closed: told, and let go.
+                if session_workspace_closed(client_id, &state).await {
+                    log::info!("Client {} let go: its workspace was closed (live recheck)", client_id);
+                    tell = Some((workspace_closed_frame(), false));
+                }
             }
+        }
+        if let Some(close) = tell.filter(|_| !closing) {
+            closing = true;
+            told_closed = true;
+            if let Some(tx) = close_tx.take() {
+                let _ = tx.send(close);
+            }
+            drain_deadline
+                .as_mut()
+                .reset(tokio::time::Instant::now() + state.shutdown_timing.drain);
         }
     }
 
@@ -4551,16 +4887,17 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
 ///
 /// Phase 21.2: every handler dispatch is wrapped in a `catch_unwind`
 /// future-combinator so a panic in tenant A's request path drops only
-/// that connection — the pod stays up. Returns `false` if a panic was
+/// that connection — the pod stays up. Returns `Flow::Drop` if a panic was
 /// caught (caller should break the receive loop and clean up the
-/// connection), or when a join can't be answered yet (DSK-314); `true` for
-/// normal completion or warn-and-ignore.
+/// connection); `Flow::Close` for a sign-in to a closed workspace, which the
+/// client is told of and let go; `Flow::Continue` for normal completion or
+/// warn-and-ignore.
 async fn handle_message(
     client_id: u64,
     msg_type: u8,
     data: &[u8],
     state: &Arc<ServerState>,
-) -> bool {
+) -> Flow {
     use futures_util::FutureExt;
     use std::panic::AssertUnwindSafe;
 
@@ -4592,7 +4929,11 @@ async fn handle_message(
         }
 
         match msg_type {
-            MESSAGE_AUTH => handle_auth(client_id, data, state).await,
+            MESSAGE_AUTH => {
+                if let Some(frame) = handle_auth(client_id, data, state).await {
+                    return Flow::Close(frame);
+                }
+            }
             MESSAGE_SYNC => handle_sync(client_id, data, state).await,
             MESSAGE_SYNC_CHUNK => handle_sync_chunk(client_id, data, state).await,
             MESSAGE_AWARENESS => handle_awareness(client_id, data, state).await,
@@ -4604,11 +4945,11 @@ async fn handle_message(
                 log::warn!("Unknown message type {} from client {}", msg_type, client_id);
             }
         }
-        true
+        Flow::Continue
     };
 
     match AssertUnwindSafe(fut).catch_unwind().await {
-        Ok(keep) => keep,
+        Ok(flow) => flow,
         Err(panic) => {
             let (ws_id, user_id) = {
                 let clients = state.clients.read().await;
@@ -4630,7 +4971,7 @@ async fn handle_message(
                 correlation_id,
                 panic_message(&panic),
             );
-            false
+            Flow::Drop
         }
     }
 }
@@ -4649,13 +4990,13 @@ pub(crate) fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
 }
 
 /// Handle authentication message (JWT token auth)
-async fn handle_auth(client_id: u64, data: &[u8], state: &Arc<ServerState>) {
+async fn handle_auth(client_id: u64, data: &[u8], state: &Arc<ServerState>) -> Option<CloseFrame<'static>> {
     let token: String = match decode_payload(data) {
         Ok(t) => t,
         Err(e) => {
             log::warn!("Failed to decode auth token from client {}: {}", client_id, e);
             send_auth_response(client_id, false, None, None, None, None, None, Some("Invalid token format"), state).await;
-            return;
+            return None;
         }
     };
 
@@ -4675,7 +5016,7 @@ async fn handle_auth(client_id: u64, data: &[u8], state: &Arc<ServerState>) {
                 state,
             )
             .await;
-            return;
+            return None;
         }
     };
 
@@ -4685,7 +5026,7 @@ async fn handle_auth(client_id: u64, data: &[u8], state: &Arc<ServerState>) {
             Err(e) => {
                 log::warn!("ws auth rejected: {} client_id={}", e, client_id);
                 send_auth_response(client_id, false, None, None, None, None, None, Some("forbidden"), state).await;
-                return;
+                return None;
             }
         };
 
@@ -4696,7 +5037,19 @@ async fn handle_auth(client_id: u64, data: &[u8], state: &Arc<ServerState>) {
             claim_ws.as_str()
         );
         send_auth_response(client_id, false, None, None, None, None, None, Some("forbidden"), state).await;
-        return;
+        return None;
+    }
+
+    // A closed workspace is refused, for good: the client is told, by its
+    // answer and the close that follows, and let go (see `closure`).
+    if state.known_closed(&claim_ws).await {
+        log::info!(
+            "ws auth refused: workspace closed client_id={} workspace_id={}",
+            client_id,
+            claim_ws.as_str()
+        );
+        send_auth_response(client_id, false, None, None, None, None, None, Some(ERR_WORKSPACE_CLOSED), state).await;
+        return Some(workspace_closed_frame());
     }
 
     // Editors (owner/member) can write and drive CRDT cost; viewers are
@@ -4722,7 +5075,7 @@ async fn handle_auth(client_id: u64, data: &[u8], state: &Arc<ServerState>) {
             );
             send_auth_response(client_id, false, None, None, None, None, None, Some(code), state)
                 .await;
-            return;
+            return None;
         }
     }
 
@@ -4760,6 +5113,7 @@ async fn handle_auth(client_id: u64, data: &[u8], state: &Arc<ServerState>) {
         state,
     )
     .await;
+    None
 }
 
 /// Send authentication response
@@ -4904,6 +5258,12 @@ async fn handle_sync(client_id: u64, data: &[u8], state: &Arc<ServerState>) {
     }
 
     let Some(doc_id) = doc_id else { return };
+
+    // Nothing more is taken into a closed workspace's documents, even from a
+    // client not yet let go.
+    if state.doc_store().closures().check(&workspace_id).is_err() {
+        return;
+    }
 
     // JP-375: drop SYNC frames for a tombstoned id — this is the anti-corruption
     // gate. A returning offline editor still holding a session for a since-deleted
@@ -5162,18 +5522,32 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
     // JP-200: on a local miss (recycled machine / cold volume) try to restore the
     // doc from R2 by id before the existence gate, so durability survives volume
     // loss. No-op when already local or on the filesystem backend.
-    let Ok(here) = state.ensure_doc_local(&workspace_id, &request.doc_id).await else {
-        // R2 couldn't say whether the doc exists (DSK-314). ERR_RATE_LIMIT has
-        // the client join again after a backoff, keeping its edits; any other
-        // refusal is final for this connection.
-        log::warn!(
-            "JOIN_DOC put off, storage can't be read client_id={} workspace_id={} doc_id={}",
-            client_id,
-            workspace_id.as_str(),
-            request.doc_id.as_str(),
-        );
-        send_rate_limit_error(client_id, state).await;
-        return;
+    let here = match state.ensure_doc_local(&workspace_id, &request.doc_id).await {
+        Ok(here) => here,
+        Err(WorkspaceUnavailable::Unreadable) => {
+            // R2 couldn't say whether the doc exists (DSK-314). ERR_RATE_LIMIT has
+            // the client join again after a backoff, keeping its edits; any other
+            // refusal is final for this connection.
+            log::warn!(
+                "JOIN_DOC put off, storage can't be read client_id={} workspace_id={} doc_id={}",
+                client_id,
+                workspace_id.as_str(),
+                request.doc_id.as_str(),
+            );
+            send_rate_limit_error(client_id, state).await;
+            return;
+        }
+        // Closed: nothing is joined. The closure was announced, so the session
+        // recheck tells the client and lets it go next.
+        Err(WorkspaceUnavailable::Closed) => {
+            log::info!(
+                "JOIN_DOC refused, workspace closed client_id={} workspace_id={} doc_id={}",
+                client_id,
+                workspace_id.as_str(),
+                request.doc_id.as_str(),
+            );
+            return;
+        }
     };
 
     // JP-375: a tombstoned id is dead. Tell the client explicitly (ERR_DELETED)
@@ -5486,8 +5860,8 @@ mod tests {
 
         // The trigger fires inside handle_message before the dispatch,
         // and the surrounding catch_unwind converts it into `false`.
-        let keep_alive = handle_message(client_id, MESSAGE_SYNC, b"\x00ignored", &state).await;
-        assert!(!keep_alive, "panic must drop the connection");
+        let flow = handle_message(client_id, MESSAGE_SYNC, b"\x00ignored", &state).await;
+        assert!(matches!(flow, Flow::Drop), "panic must drop the connection");
         assert_eq!(state.panic_count(), 1, "panic must increment the counter");
     }
 
@@ -5524,9 +5898,9 @@ mod tests {
             );
         }
 
-        let keep_alive =
+        let flow =
             handle_message(client_id, MESSAGE_HEARTBEAT, &[MESSAGE_HEARTBEAT], &state).await;
-        assert!(keep_alive, "heartbeat must keep the connection alive");
+        assert!(matches!(flow, Flow::Continue), "heartbeat must keep the connection alive");
 
         let echoed = rx.recv().await.expect("heartbeat echo");
         assert_eq!(echoed, vec![MESSAGE_HEARTBEAT]);
@@ -7345,6 +7719,136 @@ mod tests {
         assert!(session_revoked_or_expired(2, &state).await, "revoked token is torn down");
         assert!(session_revoked_or_expired(3, &state).await, "expired token is torn down");
         assert!(!session_revoked_or_expired(4, &state).await, "unauthed has nothing to recheck");
+    }
+
+    /// The live-session recheck lets go of a session whose workspace was
+    /// closed, and only of those: not another workspace's, not one whose
+    /// closure can't be read (refused nothing at sign-in either), and not a
+    /// connection that hasn't signed in.
+    #[tokio::test]
+    async fn session_recheck_lets_go_of_a_closed_workspace() {
+        let state = test_server_state(TenancyConfig::default()).await;
+        let ws = |id: &str| WorkspaceId::from_configured(id).unwrap();
+        let client = |id: u64, workspace: WorkspaceId, authenticated: bool| ClientState {
+            id,
+            user_id: Some("u".to_string()),
+            username: None,
+            role: Some(WorkspaceRole::Member),
+            current_doc_id: None,
+            current_workspace_id: workspace,
+            authenticated,
+            jti: None,
+            token_exp: None,
+            tx: mpsc::channel(4).0,
+            reassembly: chunk::ChunkReassembler::default(),
+        };
+        {
+            let mut clients = state.clients.write().await;
+            clients.insert(1, client(1, ws("closed"), true));
+            clients.insert(2, client(2, ws("open"), true));
+            clients.insert(3, client(3, ws("closed"), false));
+            clients.insert(4, client(4, ws("unreadable"), true));
+        }
+        let closures = state.doc_store().closures();
+        closures.mark_closed(&ws("closed"));
+        std::fs::write(state.doc_store().documents_dir().join("closed/unreadable.json"), b"not a closure").unwrap();
+
+        assert!(session_workspace_closed(1, &state).await, "its workspace closed: let go");
+        assert!(!session_workspace_closed(2, &state).await, "another workspace's stays");
+        assert!(!session_workspace_closed(3, &state).await, "not signed in: nothing to recheck");
+        assert!(!session_workspace_closed(4, &state).await, "a closure that can't be read lets nothing go");
+    }
+
+    /// A document of a closed workspace is never snapshotted: what wasn't
+    /// saved when it closed stays unsaved, neither its body nor its sidecar
+    /// written.
+    #[tokio::test]
+    async fn a_closed_workspaces_document_is_not_snapshotted() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "closing-doc", &["s1"]).await;
+        let saved = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+        handle.mark_dirty();
+        state.doc_store().closures().mark_closed(&ws);
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert_eq!(state.doc_store().get_document(&ws, &doc_id).unwrap(), saved, "the body as it was");
+        assert!(state.doc_store().load_ydoc_binary(&ws, &doc_id).is_none(), "no sidecar written");
+    }
+
+    /// A closure the list of closed workspaces finds, of a workspace with a
+    /// resident document, is applied as a close is: the document is dropped
+    /// unsaved, and connections are told.
+    #[tokio::test]
+    async fn a_closure_listed_late_drops_resident_documents_unsaved() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "listed-doc", &["s1"]).await;
+        let saved = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+        handle.mark_dirty();
+        let announced = state.doc_store().closures().subscribe();
+        let s3 = S3Backend::new(crate::server::blob_backend::S3Config {
+            endpoint: "http://127.0.0.1:9".to_string(),
+            bucket: "b".to_string(),
+            region: "auto".to_string(),
+            access_key_id: "k".to_string(),
+            secret_access_key: "s".to_string(),
+            key_prefix: String::new(),
+            put_ttl_secs: 60,
+            get_ttl_secs: 60,
+        });
+        state.apply_listed(&s3, vec![ws.as_str().to_string()]).await;
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "dropped");
+        assert!(announced.has_changed().unwrap(), "connections told");
+        assert_eq!(state.doc_store().get_document(&ws, &doc_id).unwrap(), saved, "unsaved");
+        assert_eq!(state.doc_store().closures().status(&ws), closure::Closure::Closed);
+    }
+
+    /// A SYNC frame adding shape `id` to page `p1`, as an editor sends one.
+    fn a_shape_edit(id: &str) -> Vec<u8> {
+        use yrs::updates::encoder::Encode;
+        use yrs::{Any, Map, ReadTxn, Transact};
+        let doc = yrs::Doc::new();
+        let shapes = doc.get_or_insert_map("shapes:p1");
+        let shape = Any::Map(Arc::new(HashMap::from([
+            ("id".to_string(), Any::String(id.into())),
+            ("type".to_string(), Any::String("rectangle".into())),
+        ])));
+        shapes.insert(&mut doc.transact_mut(), id, shape);
+        let update = doc.transact().encode_state_as_update_v1(&yrs::StateVector::default());
+        let mut frame = vec![MESSAGE_SYNC];
+        frame.extend(yrs::sync::SyncMessage::Update(update).encode_v1());
+        frame
+    }
+
+    /// What a tab of a closed workspace sends before it's let go isn't taken
+    /// into the document. The same kind of edit is, while it's open.
+    #[tokio::test]
+    async fn a_closed_workspaces_edits_are_not_taken_in() {
+        let state = test_server_state(TenancyConfig::default()).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "closing-doc", &["s1"]).await;
+        let (tx, _rx) = mpsc::channel(16);
+        let client_id = state.next_client_id();
+        state.clients.write().await.insert(
+            client_id,
+            ClientState {
+                id: client_id,
+                user_id: Some("user-1".to_string()),
+                username: None,
+                role: Some(WorkspaceRole::Member),
+                current_doc_id: Some(doc_id.clone()),
+                current_workspace_id: ws.clone(),
+                authenticated: true,
+                jti: None,
+                token_exp: None,
+                tx,
+                reassembly: chunk::ChunkReassembler::default(),
+            },
+        );
+        handle_message(client_id, MESSAGE_SYNC, &a_shape_edit("s2"), &state).await;
+        assert!(handle.has_shape("p1", "s2"), "taken in while open");
+        state.doc_store().closures().mark_closed(&ws);
+        handle_message(client_id, MESSAGE_SYNC, &a_shape_edit("s3"), &state).await;
+        assert!(!handle.has_shape("p1", "s3"), "not taken in once closed");
     }
 
     /// Phase 21.5: a dedicated-mode relay with a blank `workspace_id`
