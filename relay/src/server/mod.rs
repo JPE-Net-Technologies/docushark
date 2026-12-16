@@ -2653,9 +2653,17 @@ impl ServerState {
     /// tag while the stored body moved on, and the next hydrate could drop a
     /// peer's edit made after the restore. It could also compare the
     /// half-restored document with the stored body and report a wipe.
-    pub(crate) fn sweep_snapshots(&self) {
+    pub(crate) fn sweep_snapshots(&self, tick: std::time::Duration) {
+        let cap = snapshot_backoff_cap(tick);
         for ((ws, doc_id), handle) in self.sync_registry.entries() {
             if self.restore_in_flight(&ws, &doc_id) {
+                continue;
+            }
+            // A document whose snapshot keeps panicking is left alone for a
+            // while: every try was reported, and could rewrite and upload its
+            // sidecar.
+            let backoff = handle.snapshot_backoff();
+            if backoff.skip() {
                 continue;
             }
             // Checked again under the document's snapshot lock, which a
@@ -2665,24 +2673,35 @@ impl ServerState {
             let snapshot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.snapshot_doc_inner(&ws, &doc_id, &handle, ProseBaseline::Sidecar, true)
             }));
-            if let Err(panic) = snapshot {
-                log::error!(
-                    "snapshot of {}/{} panicked, and it stays dirty: {}",
-                    ws.as_str(),
-                    doc_id.as_str(),
-                    panic_message(&panic)
-                );
+            let (ws, doc) = (ws.as_str(), doc_id.as_str());
+            match snapshot {
+                Ok(()) => {
+                    let failed = backoff.succeeded();
+                    if failed > 0 {
+                        log::info!("snapshot of {ws}/{doc} went through after {failed} that panicked");
+                    }
+                }
+                Err(panic) => {
+                    let (failures, left_for) = backoff.failed(cap);
+                    let panic = panic_message(&panic);
+                    if failures == 1 {
+                        log::error!("snapshot of {ws}/{doc} panicked; it stays dirty, left for {left_for} sweep(s): {panic}");
+                    } else {
+                        log::warn!("snapshot of {ws}/{doc} panicked again, {failures} in a row; left for {left_for} sweeps: {panic}");
+                    }
+                }
             }
         }
     }
 
     /// One pass of the sweeper: flatten dirty Y.Docs first (JP-36), when
-    /// `snapshots` are on, then reclaim cold, R2-confirmed docs from the volume
-    /// cache (JP-231), then reclaim deferred orphans whose grace has elapsed
-    /// (JP-127 follow-up; no-op when grace is 0 or nothing is pending).
-    pub(crate) fn sweep(&self, snapshots: bool, doc_cache_max_bytes: u64) {
-        if snapshots {
-            self.sweep_snapshots();
+    /// snapshots are on (`snapshots`, the sweeper's tick), then reclaim cold,
+    /// R2-confirmed docs from the volume cache (JP-231), then reclaim deferred
+    /// orphans whose grace has elapsed (JP-127 follow-up; no-op when grace is
+    /// 0 or nothing is pending).
+    pub(crate) fn sweep(&self, snapshots: Option<std::time::Duration>, doc_cache_max_bytes: u64) {
+        if let Some(tick) = snapshots {
+            self.sweep_snapshots(tick);
         }
         self.evict_cold_docs_if_over_budget(doc_cache_max_bytes);
         let reclaimed = self.blob_store.reclaim_expired_orphans();
@@ -2972,6 +2991,12 @@ async fn run_sweeper<T>(mut ticks: impl futures_util::Stream<Item = T> + Unpin, 
             log::error!("snapshot sweep panicked: {}", panic_message(&panic));
         }
     }
+}
+
+/// The most sweeps the sweeper leaves a document whose snapshot keeps
+/// panicking, at a sweep every `tick`: about an hour of them.
+fn snapshot_backoff_cap(tick: std::time::Duration) -> u32 {
+    u32::try_from(3600 / tick.as_secs().max(1)).unwrap_or(u32::MAX).max(1)
 }
 
 /// WebSocket server manager
@@ -3504,7 +3529,7 @@ impl WebSocketServer {
                     tokio::time::interval(std::time::Duration::from_secs(tick_secs));
                 // Skip the immediate first tick; nothing is dirty at startup.
                 ticker.tick().await;
-                let snapshots = snapshot_interval_secs > 0;
+                let snapshots = (snapshot_interval_secs > 0).then(|| std::time::Duration::from_secs(tick_secs));
                 run_sweeper(tokio_stream::wrappers::IntervalStream::new(ticker), move || {
                     sweeper_state.sweep(snapshots, doc_cache_max_bytes)
                 })
@@ -6837,12 +6862,12 @@ mod tests {
         let (ws, doc_id, handle) = resident_doc_with(&state, "sweep-doc", &["s1"]).await;
         handle.mark_dirty();
         let slot = state.begin_restore(&ws, &doc_id).expect("the restore slot");
-        state.sweep_snapshots();
+        state.sweep_snapshots(SWEEP_TICK);
         assert!(handle.take_dirty(), "still dirty: the restore snapshots it");
 
         handle.mark_dirty();
         drop(slot);
-        state.sweep_snapshots();
+        state.sweep_snapshots(SWEEP_TICK);
         assert!(!handle.take_dirty(), "swept once the restore is done");
     }
 
@@ -7466,7 +7491,7 @@ mod tests {
         }));
         let sweeper = {
             let state = Arc::clone(&state);
-            std::thread::spawn(move || state.sweep_snapshots())
+            std::thread::spawn(move || state.sweep_snapshots(SWEEP_TICK))
         };
         sweep_paused.recv().unwrap();
 
@@ -7487,7 +7512,7 @@ mod tests {
         let under_way = handle.snapshot_guard();
         let sweeper = {
             let state = Arc::clone(&state);
-            std::thread::spawn(move || state.sweep_snapshots())
+            std::thread::spawn(move || state.sweep_snapshots(SWEEP_TICK))
         };
         // The sweep passes its first check and waits on the lock; meanwhile
         // the restore takes the document.
@@ -7527,7 +7552,7 @@ mod tests {
                 panic!("a snapshot fails after taking the dirty flag");
             }
         }));
-        state.sweep(true, 1);
+        state.sweep(Some(SWEEP_TICK), 1);
         *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let failed = failed.lock().unwrap().expect("a snapshot failed");
         let (failing, other_id) = match failed == Arc::as_ptr(&first) as usize {
@@ -7565,7 +7590,7 @@ mod tests {
         }));
         let sweeper = {
             let state = Arc::clone(&state);
-            std::thread::spawn(move || state.sweep_snapshots())
+            std::thread::spawn(move || state.sweep_snapshots(SWEEP_TICK))
         };
         assert!(has_flag.wait(), "the sweep holds the flag");
         // The last client leaving: a snapshot, waiting for the sweep's, then
@@ -7584,6 +7609,46 @@ mod tests {
         assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "the leave evicted it");
         let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
         assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "the leave saved the edit");
+    }
+
+    /// The sweeper's tick in tests: the default snapshot interval.
+    const SWEEP_TICK: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// A document whose snapshot keeps panicking is left for twice as many
+    /// sweeps after each failure, up to about an hour of them, and a snapshot
+    /// that goes through clears that: its next failure is left for one sweep
+    /// again. Before, it was tried at every sweep: each panic reported twice
+    /// and, once past its sidecar's write, the sidecar rewritten and uploaded.
+    #[tokio::test]
+    async fn a_snapshot_that_keeps_panicking_is_tried_less_and_less_often() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (_, _, handle) = resident_doc_with(&state, "failing-doc", &["s1"]).await;
+        handle.mark_dirty();
+        let (failing, sweep) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
+        let tried = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (f, s, t) = (Arc::clone(&failing), Arc::clone(&sweep), Arc::clone(&tried));
+        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, _: &DocHandle| {
+            if at == "after-take-dirty" {
+                t.lock().unwrap().push(s.load(Ordering::SeqCst));
+                if f.load(Ordering::SeqCst) {
+                    panic!("this document's snapshot fails");
+                }
+            }
+        }));
+        // At 15 minutes a sweep, an hour is four sweeps: the most it's left for.
+        let tick = std::time::Duration::from_secs(900);
+        for n in 1..=24 {
+            sweep.store(n, Ordering::SeqCst);
+            // The 21st sweep's try goes through; the tries after it fail again.
+            failing.store(n != 21, Ordering::SeqCst);
+            if n == 22 {
+                assert!(!handle.take_dirty(), "saved, so clean");
+                handle.mark_dirty();
+            }
+            state.sweep_snapshots(tick);
+        }
+        *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        assert_eq!(*tried.lock().unwrap(), [1, 3, 6, 11, 16, 21, 22, 24]);
     }
 
     /// A sweeper fed by the ticks sent on the returned sender.

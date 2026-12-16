@@ -163,7 +163,7 @@ pub use hydration::{shape_ids_in_json, total_shape_count};
 pub use protocol::{SyncError, SyncOutcome};
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{
     Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
 };
@@ -422,6 +422,49 @@ pub struct DocHandle {
     /// restore's flush with nothing to write, and the restore kept an older
     /// sidecar as its "before-restore" version, losing an edit.
     snapshotting: Mutex<()>,
+    /// The sweeper's backoff while this document's snapshot keeps panicking.
+    /// Kept here, it goes with the handle when the document is evicted.
+    snapshot_backoff: SnapshotBackoff,
+}
+
+/// How the snapshot sweeper backs off a document whose snapshot keeps
+/// panicking: after each failure in a row it skips the document for twice as
+/// many sweeps, up to a cap, and a snapshot that goes through clears it. Only
+/// the sweeper uses it, one sweep at a time.
+#[derive(Default)]
+pub struct SnapshotBackoff {
+    failures: AtomicU32,
+    skips_left: AtomicU32,
+}
+
+impl SnapshotBackoff {
+    /// Whether this sweep is to leave the document alone. Each sweep that
+    /// does counts down.
+    pub fn skip(&self) -> bool {
+        let left = self.skips_left.load(Ordering::Relaxed);
+        if left == 0 {
+            return false;
+        }
+        self.skips_left.store(left - 1, Ordering::Relaxed);
+        true
+    }
+
+    /// A snapshot that panicked. Returns the failures in a row, and the
+    /// sweeps the document is now skipped for: one after the first, twice as
+    /// many after each next one, up to `cap`.
+    pub fn failed(&self, cap: u32) -> (u32, u32) {
+        let failures = self.failures.load(Ordering::Relaxed).saturating_add(1);
+        self.failures.store(failures, Ordering::Relaxed);
+        let skips = 1u32.checked_shl(failures - 1).unwrap_or(u32::MAX).min(cap.max(1));
+        self.skips_left.store(skips, Ordering::Relaxed);
+        (failures, skips)
+    }
+
+    /// A snapshot that went through. Returns the failures in a row it ends.
+    pub fn succeeded(&self) -> u32 {
+        self.skips_left.store(0, Ordering::Relaxed);
+        self.failures.swap(0, Ordering::Relaxed)
+    }
 }
 
 impl DocHandle {
@@ -464,6 +507,7 @@ impl DocHandle {
             dirty: AtomicBool::new(poison_healed || stale_overlay),
             shapes_first_seen: Mutex::new(HashMap::new()),
             snapshotting: Mutex::new(()),
+            snapshot_backoff: SnapshotBackoff::default(),
         };
         if stale_overlay {
             handle.overlay_json(doc_json);
@@ -747,6 +791,7 @@ impl DocHandle {
             dirty: AtomicBool::new(false),
             shapes_first_seen: Mutex::new(HashMap::new()),
             snapshotting: Mutex::new(()),
+            snapshot_backoff: SnapshotBackoff::default(),
         };
         handle.note_live_shapes_older();
         handle
@@ -795,6 +840,11 @@ impl DocHandle {
     /// snapshot of it waits until this one has written everything.
     pub fn snapshot_guard(&self) -> std::sync::MutexGuard<'_, ()> {
         self.snapshotting.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The sweeper's backoff for this document's snapshot.
+    pub fn snapshot_backoff(&self) -> &SnapshotBackoff {
+        &self.snapshot_backoff
     }
 
     /// Re-mark dirty (used to retry after a failed snapshot write).
