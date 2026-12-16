@@ -14,6 +14,7 @@ import { useDocumentStore } from '../store/documentStore';
 import { useHistoryStore } from '../store/historyStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { useSessionStore } from '../store/sessionStore';
+import { activeDocReadOnlyReason, readOnlyNotice } from '../store/documentRegistry';
 import {
   detectFileCategory,
   getMimeType,
@@ -47,6 +48,18 @@ export interface ImportContext {
   };
 }
 
+/**
+ * Whether an import may add to the open document: the read-only gate, asked
+ * by every import that writes (pasted or dropped onto the canvas, picked in
+ * Import, sent from the PDF reader). When it can't, says why, once.
+ */
+export function canImportIntoDocument(): boolean {
+  const reason = activeDocReadOnlyReason();
+  if (reason === null) return true;
+  useNotificationStore.getState().info(`${readOnlyNotice(reason)}, so nothing can be added to it.`);
+  return false;
+}
+
 const GRID_COLUMNS = 3;
 const GAP_X = DEFAULT_FILE_SHAPE.width + 20;
 const GAP_Y = DEFAULT_FILE_SHAPE.height + 20;
@@ -59,6 +72,7 @@ export async function importFiles(
   const shapeIds: string[] = [];
   const errors: FileImportError[] = [];
   let totalSize = 0;
+  if (!canImportIntoDocument()) return { shapeIds, errors, totalSize };
 
   try {
     const fileArray = Array.from(files);
