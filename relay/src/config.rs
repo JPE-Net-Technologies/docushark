@@ -306,8 +306,8 @@ impl S3StorageConfig {
 pub struct AuthConfig {
     /// Token `iss` claim value. Verified verbatim.
     pub issuer: String,
-    /// HTTPS URL the relay GETs to populate the JWKS cache. 5-minute
-    /// TTL + 1-hour fail-open grace per `token-format.md`.
+    /// HTTPS URL the relay GETs to populate the JWKS cache, refreshed every
+    /// 5 minutes; cached keys outlive an outage (see `token-format.md`).
     pub jwks_url: String,
     /// Token `aud` claim value. Defaults to `"docushark-relay"`.
     pub audience: String,

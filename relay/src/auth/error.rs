@@ -1,8 +1,10 @@
 //! Auth error taxonomy used by the OIDC validation path.
 //!
-//! Variants map deterministically to HTTP responses at the API
-//! boundary: `MalformedToken` → 400, everything signature/claim related
-//! → 401, workspace/region/tenancy → 403.
+//! Variants map deterministically to HTTP responses at the REST
+//! boundary (`auth_error_to_http`): `JwksUnavailable` → 503, a workspace
+//! or region mismatch → 403, everything else (malformed tokens included)
+//! → 401. MCP answers 401 for every failure; the WebSocket reports it in
+//! its `AUTH_RESPONSE`.
 
 use thiserror::Error;
 
