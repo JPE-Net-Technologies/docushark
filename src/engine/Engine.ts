@@ -337,6 +337,9 @@ export class Engine {
    */
   setReadOnly(readOnly: boolean): void {
     if (readOnly === this.isReadOnly) return;
+    // A read-only selection is drawn without resize and rotation handles.
+    this.renderer.setHandlesVisible(!readOnly);
+    this.renderer.requestRender();
     if (readOnly) {
       this.toolBeforeReadOnly = this.toolManager.getActiveToolType() ?? 'select';
       this.isReadOnly = true;

@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../shapes/registerBuiltInShapes';
 import { Engine } from './Engine';
+import { Renderer } from './Renderer';
 import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
 import type { RectangleShape } from '../shapes/Shape';
@@ -112,5 +113,17 @@ describe('an editable canvas and the keyboard (the same keys, for contrast)', ()
     expect(engine.getActiveTool()).toBe('pan');
     engine.setReadOnly(false);
     expect(engine.getActiveTool()).toBe('rectangle');
+  });
+});
+
+// Select all still selects on a read-only canvas (to copy), but nothing there
+// resizes or rotates: the renderer draws its selection without the handles.
+describe('the selection of a read-only canvas', () => {
+  it('is drawn without resize or rotation handles, and gets them back after', () => {
+    const handles = vi.spyOn(Renderer.prototype, 'setHandlesVisible');
+    engine.setReadOnly(true);
+    expect(handles).toHaveBeenLastCalledWith(false);
+    engine.setReadOnly(false);
+    expect(handles).toHaveBeenLastCalledWith(true);
   });
 });
