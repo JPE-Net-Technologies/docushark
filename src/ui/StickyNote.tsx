@@ -9,6 +9,8 @@
  * - Keyboard shortcuts: Ctrl+B, Ctrl+I, Ctrl+U
  * - Markdown-style list shortcut: "* " creates a bullet item
  * - Delete button
+ * - Read-only (the document can't be edited here): shown as it is, with no
+ *   toolbar, no resize handle, no dragging and no typing
  */
 
 import React, { useRef, useState, useCallback, useEffect } from 'react';
@@ -22,6 +24,8 @@ import { beginPointerDrag, followPointerDrag } from './pointerDrag';
 
 interface StickyNoteProps {
   id: string;
+  /** The document can't be edited here (the read-only gate). */
+  readOnly?: boolean;
 }
 
 /**
@@ -40,7 +44,7 @@ function isFormatActive(command: string): boolean {
   return document.queryCommandState(command);
 }
 
-export const StickyNote: React.FC<StickyNoteProps> = ({ id }) => {
+export const StickyNote: React.FC<StickyNoteProps> = ({ id, readOnly = false }) => {
   const note = useWhiteboardStore((state) => {
     const board = state.activeBoardId ? state.boards[state.activeBoardId] : undefined;
     return board?.notes[id];
@@ -104,7 +108,7 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id }) => {
 
   const handleMouseDown = useCallback(
     (e: React.PointerEvent) => {
-      if (e.button !== 0) return;
+      if (readOnly || e.button !== 0) return;
 
       const target = e.target as HTMLElement;
       if (target.closest('.note-controls')) return;
@@ -120,7 +124,7 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id }) => {
       setDragStart({ x: e.clientX - note.x, y: e.clientY - note.y });
       bringToFront(id);
     },
-    [id, note, bringToFront]
+    [id, note, bringToFront, readOnly]
   );
 
   const handleResizeMouseDown = useCallback(
@@ -266,97 +270,99 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id }) => {
       onPointerDown={handleMouseDown}
     >
       {/* Unified toolbar: drag handle + formatting + color + delete */}
-      <div className={`note-toolbar ${isToolbarActive ? 'is-active' : ''}`}>
-        <div className="note-toolbar-left">
-          <button
-            className={`note-format-btn note-format-btn-bold ${formatState.bold ? 'active' : ''}`}
-            onMouseDown={(e) => handleFormat('bold', e)}
-            title={`Bold (${formatCombo('Mod+B')})`}
-          >
-            B
-          </button>
-          <button
-            className={`note-format-btn note-format-btn-italic ${formatState.italic ? 'active' : ''}`}
-            onMouseDown={(e) => handleFormat('italic', e)}
-            title={`Italic (${formatCombo('Mod+I')})`}
-          >
-            I
-          </button>
-          <button
-            className={`note-format-btn note-format-btn-underline ${formatState.underline ? 'active' : ''}`}
-            onMouseDown={(e) => handleFormat('underline', e)}
-            title={`Underline (${formatCombo('Mod+U')})`}
-          >
-            U
-          </button>
-        </div>
-        <div className="note-controls">
-          {/* Color picker */}
-          <div className="note-color-picker">
+      {!readOnly && (
+        <div className={`note-toolbar ${isToolbarActive ? 'is-active' : ''}`}>
+          <div className="note-toolbar-left">
             <button
-              className="note-color-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                setShowColorPicker(!showColorPicker);
-              }}
-              style={{ backgroundColor: note.color }}
-              title="Change color"
-            />
-            {showColorPicker && (
-              <div className="note-color-dropdown">
-                <div className="note-color-grid">
-                  {NOTE_PRESET_COLORS.map((c) => (
-                    <button
-                      key={c}
-                      className={`note-color-swatch ${c === note.color ? 'selected' : ''}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleColorChange(c);
-                      }}
-                      style={{ backgroundColor: c }}
-                      title={c}
-                    />
-                  ))}
-                </div>
-                {recentColors.length > 0 && (
-                  <>
-                    <div className="note-color-section-label">Recent</div>
-                    <div className="note-color-grid">
-                      {recentColors.map((c) => (
-                        <button
-                          key={c}
-                          className={`note-color-swatch ${c === note.color ? 'selected' : ''}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleColorChange(c);
-                          }}
-                          style={{ backgroundColor: c }}
-                          title={c}
-                        />
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
+              className={`note-format-btn note-format-btn-bold ${formatState.bold ? 'active' : ''}`}
+              onMouseDown={(e) => handleFormat('bold', e)}
+              title={`Bold (${formatCombo('Mod+B')})`}
+            >
+              B
+            </button>
+            <button
+              className={`note-format-btn note-format-btn-italic ${formatState.italic ? 'active' : ''}`}
+              onMouseDown={(e) => handleFormat('italic', e)}
+              title={`Italic (${formatCombo('Mod+I')})`}
+            >
+              I
+            </button>
+            <button
+              className={`note-format-btn note-format-btn-underline ${formatState.underline ? 'active' : ''}`}
+              onMouseDown={(e) => handleFormat('underline', e)}
+              title={`Underline (${formatCombo('Mod+U')})`}
+            >
+              U
+            </button>
           </div>
-          {/* Delete button */}
-          <button
-            className={`note-delete-btn ${isDeleteArmed ? 'confirming' : ''}`}
-            onClick={handleDelete}
-            title={isDeleteArmed ? 'Click again to confirm delete' : 'Delete note (click twice)'}
-            aria-label={isDeleteArmed ? 'Confirm delete note' : 'Delete note'}
-          >
-            {isDeleteArmed ? '✓' : '×'}
-          </button>
+          <div className="note-controls">
+            {/* Color picker */}
+            <div className="note-color-picker">
+              <button
+                className="note-color-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowColorPicker(!showColorPicker);
+                }}
+                style={{ backgroundColor: note.color }}
+                title="Change color"
+              />
+              {showColorPicker && (
+                <div className="note-color-dropdown">
+                  <div className="note-color-grid">
+                    {NOTE_PRESET_COLORS.map((c) => (
+                      <button
+                        key={c}
+                        className={`note-color-swatch ${c === note.color ? 'selected' : ''}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleColorChange(c);
+                        }}
+                        style={{ backgroundColor: c }}
+                        title={c}
+                      />
+                    ))}
+                  </div>
+                  {recentColors.length > 0 && (
+                    <>
+                      <div className="note-color-section-label">Recent</div>
+                      <div className="note-color-grid">
+                        {recentColors.map((c) => (
+                          <button
+                            key={c}
+                            className={`note-color-swatch ${c === note.color ? 'selected' : ''}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleColorChange(c);
+                            }}
+                            style={{ backgroundColor: c }}
+                            title={c}
+                          />
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+            {/* Delete button */}
+            <button
+              className={`note-delete-btn ${isDeleteArmed ? 'confirming' : ''}`}
+              onClick={handleDelete}
+              title={isDeleteArmed ? 'Click again to confirm delete' : 'Delete note (click twice)'}
+              aria-label={isDeleteArmed ? 'Confirm delete note' : 'Delete note'}
+            >
+              {isDeleteArmed ? '✓' : '×'}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Content area */}
       <div
         ref={contentRef}
         className="note-content"
-        contentEditable
+        contentEditable={!readOnly}
         suppressContentEditableWarning
         onKeyDown={handleKeyDown}
         onKeyUp={updateFormatState}
@@ -368,10 +374,12 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id }) => {
       />
 
       {/* Resize handle */}
-      <div
-        className="note-resize-handle"
-        onPointerDown={handleResizeMouseDown}
-      />
+      {!readOnly && (
+        <div
+          className="note-resize-handle"
+          onPointerDown={handleResizeMouseDown}
+        />
+      )}
     </div>
   );
 };
