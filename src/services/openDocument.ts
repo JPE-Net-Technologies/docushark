@@ -23,6 +23,7 @@ import {
   RelayDocumentUnavailableOfflineError,
 } from '../store/relayDocumentStore';
 import { useNotificationStore } from '../store/notificationStore';
+import { cancelPendingAutoSave } from '../store/autoSaveGuard';
 
 /**
  * Load `docId` into the editor. Resolves once the document is open, or after
@@ -79,14 +80,22 @@ export async function openDocumentById(docId: string): Promise<void> {
  * before the restore. Its next save would write that back over the restore, so
  * the document closes unsaved, as a deleted document does (DSK-292). The
  * workspace keeps the restored version.
+ *
+ * For the same reason, an edit to the open view still waiting to be saved is
+ * dropped, before the restored version is fetched and again before it loads:
+ * saved, it would go to the workspace over the restore. (The panel reloads in
+ * place only without a live session, so those saves go over REST.)
  */
 export async function openRestoredDocument(
   docId: string,
   how: { inPlace: boolean },
   openDocuments?: () => void,
 ): Promise<void> {
+  const supersededView = () => how.inPlace && usePersistenceStore.getState().currentDocumentId === docId;
   try {
+    if (supersededView()) cancelPendingAutoSave();
     const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId);
+    if (supersededView()) cancelPendingAutoSave();
     usePersistenceStore.getState().loadRemoteDocument(doc);
   } catch (error) {
     console.error('Failed to open restored document:', error);

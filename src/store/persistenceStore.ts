@@ -1961,8 +1961,9 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
         loadMigratedDocumentToPageStore(migrated);
         // The work a reload keeps sees the fresh pages: a page waiting to be
-        // deleted may be the one the fresh copy shows.
-        if (reloading) runAfterDocumentReload();
+        // deleted may be the one the fresh copy shows. Showing another page is
+        // no edit: unsuppressed, it scheduled a save of the copy just loaded.
+        if (reloading) withAutoSaveSuppressed(runAfterDocumentReload);
 
         // Update metadata index
         const metadata = getDocumentMetadata(docWithRelayFlag);

@@ -284,6 +284,39 @@ describe('a reload of the open document (DSK-315)', () => {
     expect(isPageDeletePending('rt-1')).toBe(true);
   });
 
+  it('moving off a page waiting to be deleted schedules no save', () => {
+    render(<Harness />);
+    localStorage.setItem(key('w'), JSON.stringify(twoPages('w', 10, 10, { isRelayDocument: true, modifiedAt: 1 })));
+    expect(usePersistenceStore.getState().loadDocument('w')).toBe(true);
+    const sent: string[] = [];
+    const originalSave = useRelayDocumentStore.getState().saveToHost;
+    useRelayDocumentStore.setState({
+      saveToHost: vi.fn(async (d: DiagramDocument) => {
+        sent.push(d.id);
+        return {};
+      }),
+    } as never);
+    useConnectionStore.setState({ status: 'authenticated' } as never);
+    try {
+      expect(requestPageDelete('canvas', 'p1', 'P1')).toBe(true);
+      flushAutoSaveNow(); // the save the deletion's own page switch scheduled
+      sent.length = 0;
+      usePersistenceStore.getState().loadRemoteDocument(twoPages('w', 20, 10, { isRelayDocument: true, modifiedAt: 5 }));
+      expect(usePageStore.getState().activePageId).toBe('p2');
+      const { writes, restore } = recordWrites('w');
+      try {
+        flushAutoSaveNow(); // stands for the autosave timer firing later
+      } finally {
+        restore();
+      }
+      expect(writes).toEqual([]);
+      expect(sent).toEqual([]);
+    } finally {
+      useRelayDocumentStore.setState({ saveToHost: originalSave } as never);
+      useConnectionStore.setState({ status: 'disconnected' } as never);
+    }
+  });
+
   it('with no page waiting, shows the page the fresh copy shows', () => {
     render(<Harness />);
     localStorage.setItem(key('w'), JSON.stringify(twoPages('w', 10, 10, { isRelayDocument: true, modifiedAt: 1 })));
@@ -368,6 +401,35 @@ describe('a restore whose document can\'t be shown (DSK-315)', () => {
     expect(sent).not.toContain('w');
     expect(stored('w').pageOrder).toEqual(['p1', 'p2']);
   });
+
+  for (const outcome of ['refused', 'reloaded'] as const) {
+    it(`in place (${outcome}): an edit waiting to be saved, or typed while the restored version loads, never reaches the workspace`, async () => {
+      render(<Harness />);
+      localStorage.setItem(key('w'), JSON.stringify(twoPages('w', 10, 10, { isRelayDocument: true, modifiedAt: 1 })));
+      expect(usePersistenceStore.getState().loadDocument('w')).toBe(true);
+      useDocumentStore.getState().updateShape('s1', { text: 'edited before' } as never);
+      const restored = twoPages('w', 30, outcome === 'refused' ? 5_100_000 : 10, { isRelayDocument: true, modifiedAt: 9 });
+      useRelayDocumentStore.setState({
+        loadRelayDocument: vi.fn(async () => {
+          flushAutoSaveNow(); // the autosave timer fires while the restored version loads
+          useDocumentStore.getState().updateShape('s1', { text: 'typed meanwhile' } as never);
+          return restored;
+        }),
+      } as never);
+
+      await openRestoredDocument('w', { inPlace: true });
+      flushAutoSaveNow();
+      await Promise.resolve();
+
+      expect(sent).not.toContain('w');
+      if (outcome === 'reloaded') {
+        expect(usePersistenceStore.getState().currentDocumentId).toBe('w');
+        expect(textOf(usePageStore.getState() as never, 'p1', 's1')).toHaveLength(30);
+      } else {
+        expect(usePersistenceStore.getState().currentDocumentId).not.toBe('w');
+      }
+    });
+  }
 
   it('in place, refused as newer than this build: it closes too, and says why', async () => {
     render(<Harness />);
