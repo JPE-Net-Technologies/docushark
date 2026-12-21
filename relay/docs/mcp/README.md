@@ -136,7 +136,7 @@ All tools are namespaced `docushark_*`.
 | `add_shapes` | Add many shapes in one all-or-nothing call. A connector may join, and route around, shapes added in the same call. |
 | `connect` | Connect two existing shapes with a connector, its ends on their anchors. `routing: "orthogonal"` routes it around the shapes in between and stores the route; `"straight"`, the default, draws a line between the anchors. |
 | `update_shape` | Patch an existing shape (`x`, `y`, `w`, `h`, `text`, `style`, and icon fields `iconId`/`iconDisplayMode`/`iconSize` — an empty `iconId` clears it). |
-| `add_file` | Upload a file and attach it as a canvas file card. Exactly one source: `base64` (small files — the request body caps at 8 MiB), `url` (fetched server-side; https-only, host must be on the relay's ingest allowlist), or `blobRef` (attach an already-stored blob without re-uploading). Enforces the workspace storage quota; returns `{ shapeId, blobRef, mimeType, sizeBytes, fileCategory }`. File shapes stay un-authorable via `add_shape`. |
+| `add_file` | Upload a file and attach it as a canvas file card. Exactly one source: `base64` (small files — the request body caps at 8 MiB), `url` (fetched server-side; https-only, host must be on the relay's ingest allowlist), or `blobRef` (attach a stored file you can already read, without re-uploading; any other file needs its bytes). Enforces the workspace storage quota; returns `{ shapeId, blobRef, mimeType, sizeBytes, fileCategory }`. File shapes stay un-authorable via `add_shape`. |
 | `generate_diagram` | Build a whole diagram from a `nodes` + `edges` graph; the relay auto-positions (`layered` with crossing minimization, or `grid`) and wires connectors to typed anchors with orthogonal obstacle-avoiding routing (`routing: "straight"` opts out). Writes the live Y.Doc on a resident doc (a connected editor sees the shapes immediately) — like the other shape tools. Pass `key` to make a retry safe: shape ids become `<key>:<node id>` (connectors `<key>:<from>-><to>`), so a repeated call is refused with `ERR_DIAGRAM_EXISTS` and nothing is written. Without a key, a repeat draws a second copy. |
 
 **Icons on shapes.** Call `list_icons` (filter by `query`/`category`) to find an
@@ -422,6 +422,15 @@ storage quota gets `ERR_STORAGE_QUOTA`; an `add_file` upload over it gets
   document over the per-document size ceiling fails with `ERR_DOC_TOO_LARGE`
   (split content across documents, or attach big data as files via
   `add_file`).
+- **A document refers only to files you can read.** A write may add a
+  reference to a stored file (a file card's `blobRef`, or `blob://<hash>`
+  anywhere in prose, a label, a field, a reference or a name) only when you can
+  already read that file: a document you can open refers to it, or the same
+  `add_file` call sent its bytes. Otherwise nothing is written and the call is
+  refused with `ERR_FILE_NOT_FOUND`, worded as for a file that isn't stored:
+  send the bytes instead. Prose is checked as the document will hold it, with
+  character references decoded. With `[permissions].enforce_private_docs` off,
+  every member reads every file in the workspace, and this check refuses nothing.
 - **No open-in-editor link yet.** `create_document` returns the document `id`;
   a deep link back into the editor is not yet wired.
 

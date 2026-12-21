@@ -296,6 +296,9 @@ and prose (`richTextPages`, HTML).
 **When adding MCP tools that write,** call `ctx.relay` (never `ctx.local`),
 guard with `reject_if_local`, and persist through `mutate_with_retry` so the
 optimistic-concurrency (`serverVersion`) check protects live collaborators.
+A write that puts content into a live document passes that content to
+`refuse_unreadable_blobs` first (`mutate_with_retry` does it for cold writes),
+so a document never comes to refer to a file its caller can't read.
 The existing write tools are the reference pattern.
 
 **When extending the DSL adapter** (`relay/src/mcp/adapter.rs`), keep field
