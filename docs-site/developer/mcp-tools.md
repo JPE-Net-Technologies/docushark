@@ -414,15 +414,15 @@ storage quota gets `ERR_STORAGE_QUOTA`; an `add_file` upload over it gets
   sent its bytes in the last 24 hours: with `add_file`, an upload through the
   relay, or a URL the relay fetched for you. Bytes put on an upload URL go
   straight to object storage and don't count. The relay keeps this in memory,
-  so a restart forgets it. Otherwise nothing is written and the call is refused with
-  `ERR_FILE_NOT_FOUND`, worded as for a file that isn't stored: send the bytes
-  instead. Prose is checked as the document will hold it, with character
-  references decoded. A file someone else added to an open document in the
+  so a restart forgets it. Otherwise nothing is written and the call is
+  refused with `ERR_FILE_NOT_FOUND`, worded as for a file that isn't stored:
+  send the bytes instead. Prose is checked as the document will hold it, with
+  character references decoded. A file added to an open document in the
   editor counts once the relay's next snapshot of that document records it,
   within seconds; until then only a write to the shape, reference, field or
-  page that holds it may name it again. With `[permissions].enforce_private_docs`
-  off, every member reads every file in the workspace, and this check refuses
-  nothing.
+  page that holds it may name it again, unless you sent its bytes as above.
+  With `[permissions].enforce_private_docs` off, every member reads every file
+  in the workspace, and this check refuses nothing.
 - **No open-in-editor link yet.** `create_document` returns the document `id`;
   a deep link back into the editor is not yet wired.
 
