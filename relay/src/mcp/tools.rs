@@ -14748,7 +14748,7 @@ mod tests {
         fn a_file_its_caller_sent_may_be_named_for_a_day() {
             const SENT: &[u8] = b"a picture an import sent";
             let now = now_ms();
-            let day = crate::server::blobs::POSSESSION_TTL_MS;
+            let day = 24 * 60 * 60 * 1000;
             for (caller, bob_sent_at, allowed) in [
                 ("bob", Some(now), true),
                 ("bob", Some(now - day + 60_000), true),

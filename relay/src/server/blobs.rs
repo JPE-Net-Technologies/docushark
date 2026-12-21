@@ -3872,15 +3872,19 @@ mod tests {
         assert!(sends.holds(&ws, "bob", &format!("{:064}", RECENT_SENDS_CAP - 1), newest));
         assert!(!sends.holds(&ws, "bob", &format!("{:064}", 0), newest), "the oldest went");
 
-        // Lapsed entries go before any that still hold.
+        // Lapsed entries go first, and when that is room enough, every entry
+        // that still holds stays, however many share a time.
         let sends = RecentSends::default();
-        for i in 0..RECENT_SENDS_CAP as u64 - 1 {
-            sends.record(&ws, "bob", &format!("{i:064}"), start);
-        }
         let later = start + POSSESSION_TTL_MS;
-        sends.record(&ws, "bob", "recent", later - 1);
+        for i in 0..10 {
+            sends.record(&ws, "bob", &format!("lapsed {i}"), start);
+        }
+        for i in 0..RECENT_SENDS_CAP - 10 {
+            sends.record(&ws, "bob", &format!("{i:064}"), later - 1);
+        }
         sends.record(&ws, "bob", "newest", later);
-        assert_eq!(sends.len(), 2, "only the two that still hold are left");
-        assert!(sends.holds(&ws, "bob", "recent", later));
+        assert_eq!(sends.len(), RECENT_SENDS_CAP - 9);
+        assert!(sends.holds(&ws, "bob", &format!("{:064}", 0), later));
+        assert!(sends.holds(&ws, "bob", "newest", later));
     }
 }
