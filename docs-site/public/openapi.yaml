@@ -123,10 +123,11 @@ paths:
       tags: [docs]
       summary: Save (create or replace) a document
       description: |
-        A save doesn't change who can read the document: the body's `ownerId`,
-        `ownerName` and `sharedWith` aren't taken. A new document's owner is
-        the caller, and it starts unshared. An existing one keeps its stored
-        owner, owner name and shares, which change through
+        A save doesn't change who can read the document. A new document's
+        owner is the caller, and it starts unshared: the body's `ownerId` and
+        `sharedWith` aren't taken, nor an `ownerName` sent with another user's
+        `ownerId`. An existing one keeps its stored owner, owner name and
+        shares, whatever the body says; they change through
         `POST /api/docs/{id}/share` and `POST /api/docs/{id}/transfer`.
       security:
         - bearerAuth: []
@@ -212,7 +213,8 @@ paths:
       description: |
         Replaces the document's `sharedWith` list with the entries given: a
         user left out, or sent with permission `none`, loses access. Issues no
-        link. Owner-only: the document's owner or a workspace owner.
+        link. Owner-only: the document's owner or a workspace owner, checked
+        as the change is made, so a transfer that lands first counts.
       security:
         - bearerAuth: []
       requestBody:
@@ -235,6 +237,10 @@ paths:
     post:
       tags: [docs]
       summary: Transfer ownership of a document
+      description: |
+        Owner-only: the document's owner or a workspace owner, checked as the
+        transfer is made. Of two transfers sent together by the owner, the
+        second is refused: its caller is no longer the owner.
       security:
         - bearerAuth: []
       requestBody:
@@ -247,7 +253,9 @@ paths:
         '200':
           description: Ownership transferred.
         '403':
-          description: Caller is not the current owner.
+          description: The caller is neither the document's owner nor a workspace owner.
+        '404':
+          description: Document not found in the caller's workspace.
 
   /api/docs/{id}/collection:
     parameters:
