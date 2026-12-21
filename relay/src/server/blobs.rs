@@ -409,8 +409,9 @@ pub struct BlobStore {
     /// can be released (no remaining doc in the workspace references it)
     /// and when the underlying bytes can be reclaimed (no workspace holds
     /// an ACL). Persisted to `blob_refs.json`. Keyed by doc-id `String` to
-    /// avoid a `DocId: Hash` dependency.
-    doc_refs: RwLock<HashMap<(WorkspaceId, String), HashSet<String>>>,
+    /// avoid a `DocId: Hash` dependency. Kept with its reverse, hash →
+    /// documents, for the read rule ([`Self::docs_referencing`]).
+    doc_refs: RwLock<DocRefs>,
     /// The blob hashes each document's kept versions refer to (DSK-271):
     /// `(workspace, doc_id)` → version id → hashes. A blob stays while a kept
     /// version refers to it, so restoring the version brings its images and
@@ -464,6 +465,88 @@ pub struct BlobStore {
     possession: RecentSends,
 }
 
+/// The blobs each document refers to, and the reverse: the documents that
+/// refer to each blob. Both maps change together, under the one lock, so a
+/// lookup by hash reads one entry instead of every document's set. Reads go
+/// to the by-document map through `Deref`; every change goes through the
+/// methods here, which keep the two maps the same.
+#[derive(Default)]
+struct DocRefs {
+    /// `(workspace, doc_id)` → the hashes that document refers to.
+    by_doc: HashMap<(WorkspaceId, String), HashSet<String>>,
+    /// `(workspace, hash)` → the documents that refer to it.
+    by_hash: HashMap<(WorkspaceId, String), HashSet<String>>,
+}
+
+impl std::ops::Deref for DocRefs {
+    type Target = HashMap<(WorkspaceId, String), HashSet<String>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.by_doc
+    }
+}
+
+impl DocRefs {
+    /// Set what `key`'s document refers to; returns what it referred to before.
+    fn insert(&mut self, key: (WorkspaceId, String), hashes: HashSet<String>) -> Option<HashSet<String>> {
+        let (ws, doc) = (&key.0, &key.1);
+        match self.by_doc.get(&key) {
+            Some(old) => {
+                for hash in old.difference(&hashes) {
+                    Self::unlink(&mut self.by_hash, ws, hash, doc);
+                }
+                for hash in hashes.difference(old) {
+                    self.by_hash.entry((ws.clone(), hash.clone())).or_default().insert(doc.clone());
+                }
+            }
+            None => {
+                for hash in &hashes {
+                    self.by_hash.entry((ws.clone(), hash.clone())).or_default().insert(doc.clone());
+                }
+            }
+        }
+        self.by_doc.insert(key, hashes)
+    }
+
+    /// Add one reference; whether it is new.
+    fn add(&mut self, ws: &WorkspaceId, doc: &str, hash: &str) -> bool {
+        let added = self.by_doc.entry((ws.clone(), doc.to_string())).or_default().insert(hash.to_string());
+        if added {
+            self.by_hash.entry((ws.clone(), hash.to_string())).or_default().insert(doc.to_string());
+        }
+        added
+    }
+
+    /// Drop a document's references; returns them.
+    fn remove(&mut self, key: &(WorkspaceId, String)) -> Option<HashSet<String>> {
+        let old = self.by_doc.remove(key)?;
+        for hash in &old {
+            Self::unlink(&mut self.by_hash, &key.0, hash, &key.1);
+        }
+        Some(old)
+    }
+
+    fn clear(&mut self) {
+        self.by_doc.clear();
+        self.by_hash.clear();
+    }
+
+    /// The documents in `ws` that refer to `hash`.
+    fn referencing(&self, ws: &WorkspaceId, hash: &str) -> Option<&HashSet<String>> {
+        self.by_hash.get(&(ws.clone(), hash.to_string()))
+    }
+
+    fn unlink(by_hash: &mut HashMap<(WorkspaceId, String), HashSet<String>>, ws: &WorkspaceId, hash: &str, doc: &str) {
+        let key = (ws.clone(), hash.to_string());
+        if let Some(docs) = by_hash.get_mut(&key) {
+            docs.remove(doc);
+            if docs.is_empty() {
+                by_hash.remove(&key);
+            }
+        }
+    }
+}
+
 impl BlobStore {
     /// Create a filesystem-backed blob store rooted at `app_data_dir`,
     /// backfilling ACLs for any pre-existing content-addressed blobs (every
@@ -488,7 +571,7 @@ impl BlobStore {
             meta_dir,
             index: RwLock::new(HashMap::new()),
             acls: RwLock::new(HashSet::new()),
-            doc_refs: RwLock::new(HashMap::new()),
+            doc_refs: RwLock::new(DocRefs::default()),
             version_refs: RwLock::new(HashMap::new()),
             published_refs: RwLock::new(HashMap::new()),
             orphaned_at: RwLock::new(HashMap::new()),
@@ -732,25 +815,22 @@ impl BlobStore {
             .unwrap_or_default()
     }
 
-    /// The ids of documents in `ws` that reference `hash` (JP-370). Reverse of
-    /// the `doc_refs` map; used by the blob read gate to decide whether a caller
-    /// who may read at least one referencing document may fetch the bytes. An
-    /// empty result means no document references it (an orphan, or unknown hash).
+    /// The ids of documents in `ws` that reference `hash` (JP-370), from the
+    /// reverse index: one lookup, whatever the number of documents. Used by
+    /// the read rule to decide whether a caller who may read at least one of
+    /// them may read the file. The ids are copied out, so the permission
+    /// checks run after the lock is released. An empty result means no
+    /// document references it (an orphan, or unknown hash).
     pub fn docs_referencing(&self, ws: &WorkspaceId, hash: &str) -> Vec<String> {
         self.doc_refs
             .read()
             .ok()
-            .map(|refs| {
-                refs.iter()
-                    .filter(|((w, _doc), hashes)| w == ws && hashes.contains(hash))
-                    .map(|((_w, doc), _hashes)| doc.clone())
-                    .collect()
-            })
+            .and_then(|refs| refs.referencing(ws, hash).map(|docs| docs.iter().cloned().collect()))
             .unwrap_or_default()
     }
 
     /// Whether the references recorded for `(ws, doc_id)` include `hash`: one
-    /// lookup, where [`Self::docs_referencing`] walks every document's set.
+    /// lookup.
     pub fn doc_refers_to(&self, ws: &WorkspaceId, doc_id: &str, hash: &str) -> bool {
         self.doc_refs
             .read()
@@ -1748,9 +1828,7 @@ impl BlobStore {
     pub fn add_doc_ref(&self, ws: &WorkspaceId, doc_id: &str, hash: &str) -> Result<(), String> {
         let changed = {
             let mut refs = self.doc_refs.write().map_err(|e| e.to_string())?;
-            refs.entry((ws.clone(), doc_id.to_string()))
-                .or_default()
-                .insert(hash.to_string())
+            refs.add(ws, doc_id, hash)
         };
         if changed {
             self.save_doc_refs()?;
@@ -2416,6 +2494,69 @@ mod tests {
 
     // JP-370 (C1): the reverse lookup powering the blob read gate — which docs
     // in a workspace reference a given hash, scoped to that workspace.
+    /// The documents referring to a file come from the reverse index. Every
+    /// change to the references keeps it the same as a scan of them: saves
+    /// that add and drop files, an added reference, a deletion, seeds, a
+    /// restore from the ledger, and a reload from the volume.
+    #[test]
+    fn the_documents_referring_to_a_file_match_a_scan_through_every_change() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        let alpha = WorkspaceId::from_configured("alpha").unwrap();
+        let beta = WorkspaceId::from_configured("beta").unwrap();
+        let h = |c: char| c.to_string().repeat(64);
+        let sorted = |mut docs: Vec<String>| {
+            docs.sort();
+            docs
+        };
+        let check = |store: &BlobStore, step: &str| {
+            let refs = store.doc_refs.read().unwrap();
+            for ws in [&alpha, &beta] {
+                for c in ['a', 'b', 'c', 'd'] {
+                    let scanned: Vec<String> = refs
+                        .iter()
+                        .filter(|((w, _), hashes)| w == ws && hashes.contains(&h(c)))
+                        .map(|((_, doc), _)| doc.clone())
+                        .collect();
+                    let indexed: Vec<String> =
+                        refs.referencing(ws, &h(c)).map(|docs| docs.iter().cloned().collect()).unwrap_or_default();
+                    assert_eq!(sorted(indexed), sorted(scanned), "{step}: {} {c}", ws.as_str());
+                }
+            }
+            assert!(refs.by_hash.values().all(|docs| !docs.is_empty()), "{step}: an empty entry is kept");
+        };
+        store.sync_doc_refs(&alpha, "d1", HashSet::from([h('a'), h('b')])).unwrap();
+        check(&store, "a first save");
+        store.sync_doc_refs(&alpha, "d2", HashSet::from([h('b'), h('c')])).unwrap();
+        check(&store, "a second document");
+        store.sync_doc_refs(&alpha, "d1", HashSet::from([h('c')])).unwrap();
+        check(&store, "a save that drops two files");
+        store.add_doc_ref(&alpha, "d3", &h('a')).unwrap();
+        check(&store, "an added reference");
+        store.sync_doc_refs(&beta, "d1", HashSet::from([h('a')])).unwrap();
+        check(&store, "the same ids in another workspace");
+        store.release_doc_refs(&alpha, "d2").unwrap();
+        check(&store, "a deleted document");
+        store.seed_doc_refs(&alpha, "d4", HashSet::from([h('d'), h('a')])).unwrap();
+        check(&store, "a seed");
+        store.seed_doc_refs(&alpha, "d4", HashSet::new()).unwrap();
+        check(&store, "a seed to nothing");
+        assert_eq!(sorted(store.docs_referencing(&alpha, &h('a'))), vec!["d3"]);
+        assert_eq!(sorted(store.docs_referencing(&alpha, &h('c'))), vec!["d1"]);
+        assert!(store.docs_referencing(&alpha, &h('b')).is_empty());
+        assert_eq!(store.docs_referencing(&beta, &h('a')), vec!["d1"]);
+
+        let elsewhere = tempdir().unwrap();
+        let restored = BlobStore::new(elsewhere.path().to_path_buf());
+        restored.install_ledger(&alpha, store.ledger_for_workspace(&alpha)).unwrap();
+        check(&restored, "a restore from the ledger");
+        assert_eq!(sorted(restored.docs_referencing(&alpha, &h('a'))), vec!["d3"]);
+        let reloaded = BlobStore::new(dir.path().to_path_buf());
+        check(&reloaded, "a reload from the volume");
+        assert_eq!(sorted(reloaded.docs_referencing(&alpha, &h('c'))), vec!["d1"]);
+        assert_eq!(reloaded.docs_referencing(&beta, &h('a')), vec!["d1"]);
+    }
+
     #[test]
     fn docs_referencing_is_workspace_scoped_reverse_of_doc_refs() {
         let dir = tempdir().unwrap();
