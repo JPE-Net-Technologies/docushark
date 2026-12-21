@@ -3191,6 +3191,7 @@ impl DocumentStore {
                 }
             }
         };
+        self.at_window("after-existence-read");
 
         // DSK-324: nor a recently deleted one's (checked here, outside the
         // index lock).
@@ -3342,6 +3343,7 @@ impl DocumentStore {
                 None => return Err("Document not found".to_string()),
             }
         };
+        self.at_window("after-existence-read");
 
         // Keep the body's serverVersion in lockstep with the preserved index
         // version so a subsequent read doesn't see a stale number.
@@ -6426,12 +6428,22 @@ mod tests {
         meanwhile: impl FnOnce(&DocumentStore) + Send + 'static,
         write: impl FnOnce(&DocumentStore),
     ) {
+        while_at(store, "access-read", meanwhile, write);
+    }
+
+    /// [`while_it_writes`], with `meanwhile` started at `point`.
+    fn while_at(
+        store: &Arc<DocumentStore>,
+        at: &'static str,
+        meanwhile: impl FnOnce(&DocumentStore) + Send + 'static,
+        write: impl FnOnce(&DocumentStore),
+    ) {
         let meanwhile = std::sync::Mutex::new(Some(meanwhile));
         let started = Arc::new(std::sync::Mutex::new(None));
         let slot = started.clone();
         let other = Arc::downgrade(store);
         *store.window_hook.lock().unwrap() = Some(Arc::new(move |_: &DocumentStore, point: &str| {
-            if point != "access-read" {
+            if point != at {
                 return;
             }
             let Some(meanwhile) = meanwhile.lock().unwrap().take() else {
@@ -6521,6 +6533,43 @@ mod tests {
         let body = store.get_document(&ws, &doc_id).unwrap();
         assert_eq!(body["name"], "Renamed", "the save made meanwhile is kept");
         assert_eq!(grantees(&body["sharedWith"]), ["carol"], "and so is the change of shares");
+    }
+
+    /// A delete landing while a write is under way is ordered with it: the
+    /// write ends, then the document is deleted. One landing between the
+    /// write's reading of the index and its reading of the stored owner and
+    /// shares had the write put the document back, with neither.
+    #[test]
+    fn a_delete_during_a_write_deletes_what_it_wrote() {
+        type Write = Box<dyn FnOnce(&DocumentStore, &WorkspaceId)>;
+        let cases: Vec<(&str, Write)> = vec![
+            ("a save", Box::new(|store, ws| {
+                let mut body = shared_doc("d", &["reader"]);
+                body["name"] = serde_json::json!("Renamed");
+                let _ = store.save_document(ws, body);
+            })),
+            ("a snapshot", Box::new(|store, ws| {
+                let _ = store.persist_snapshot(ws, shared_doc("d", &["reader"]));
+            })),
+        ];
+        for (case, write) in cases {
+            let dir = tempdir().unwrap();
+            let store = Arc::new(DocumentStore::new(dir.path().to_path_buf()));
+            let ws = WorkspaceId::single_tenant();
+            let doc_id = DocId::from_http_path("d".to_string()).unwrap();
+            store.save_document(&ws, shared_doc("d", &["reader"])).unwrap();
+            let (delete_ws, delete_id) = (ws.clone(), doc_id.clone());
+            while_at(
+                &store,
+                "after-existence-read",
+                move |store| assert!(store.delete_document(&delete_ws, &delete_id).unwrap(), "deleted"),
+                |store| write(store, &ws),
+            );
+            let listed = store.get_metadata(&ws, &doc_id);
+            assert!(listed.is_none(), "{case}: the deleted document came back: {listed:?}");
+            assert!(store.is_deleted(&ws, &doc_id), "{case}: its tombstone stays");
+            assert!(!store.doc_path(&ws, &doc_id).exists(), "{case}: and its body is gone");
+        }
     }
 
     /// The collection route writes the body it read, and any editor may use
