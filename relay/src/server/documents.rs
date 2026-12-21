@@ -699,11 +699,69 @@ enum Writer<'a> {
     /// The store or an internal caller: a document that exists keeps the
     /// stored owner and shares, and a new one takes the body's.
     Store,
-    /// A client's save, as `caller`: a document that exists keeps the stored
-    /// owner and shares, and a new one is the caller's and unshared.
-    Client(&'a str),
+    /// A client's save (see [`ClientSave`]): a document that exists keeps
+    /// the stored owner and shares, and needs the caller's write access; a
+    /// new one is the caller's and unshared.
+    Client(ClientSave<'a>),
     /// A change of access ([`HeldForAccess`]): the body's are written.
     AccessChange,
+}
+
+/// Who a client's save is from (see [`DocumentStore::save_client_document`]).
+#[derive(Debug, Clone, Copy)]
+pub struct ClientSave<'a> {
+    /// The caller's user id. A document the save creates is theirs.
+    pub caller: &'a str,
+    /// The caller's role in the workspace.
+    pub role: crate::auth::WorkspaceRole,
+    /// Whether private documents are enforced, as for the route's checks.
+    pub enforce: bool,
+    /// `overrideTombstone`: re-create a deleted document. Its recorded owner
+    /// or a workspace owner may.
+    pub restore: bool,
+}
+
+impl ClientSave<'_> {
+    fn principal(&self) -> super::permissions::Principal<'_> {
+        super::permissions::Principal::User { user_id: self.caller, workspace_role: self.role }
+    }
+}
+
+/// Why a client's save wasn't made.
+#[derive(Debug)]
+pub enum ClientSaveError {
+    /// The caller can't write the document, which exists: the route's write
+    /// check, made holding the document.
+    Refused(super::permissions::PermissionError),
+    /// A restore of a deleted document by someone who is neither its recorded
+    /// owner nor a workspace owner.
+    RestoreRefused,
+    /// The save failed.
+    Failed(String),
+}
+
+impl From<String> for ClientSaveError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<&str> for ClientSaveError {
+    fn from(error: &str) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+impl ClientSaveError {
+    /// As a message, for the writers no refusal comes from: the store's own,
+    /// and a change of access.
+    fn into_message(self) -> String {
+        match self {
+            Self::Failed(error) => error,
+            Self::Refused(error) => error.to_string(),
+            Self::RestoreRefused => "restore refused".to_string(),
+        }
+    }
 }
 
 /// Why a change of access wasn't made.
@@ -745,7 +803,7 @@ impl HeldForAccess<'_> {
 
     /// Write it back with the owner and shares it has now.
     fn write(self, doc: serde_json::Value) -> Result<(), String> {
-        match self.store.save_locked(self.ws, doc, self.doc_id.clone(), None, None, Writer::AccessChange)? {
+        match self.store.save_locked(self.ws, doc, self.doc_id.clone(), None, None, Writer::AccessChange).map_err(ClientSaveError::into_message)? {
             SaveOutcome::Created { .. } | SaveOutcome::Updated { .. } => Ok(()),
             SaveOutcome::Tombstoned => Err("document is tombstoned (deleted)".to_string()),
             other => Err(format!("unexpected outcome of a change of access: {other:?}")),
@@ -3131,22 +3189,29 @@ impl DocumentStore {
         expected: Option<u64>,
         gate: Option<&DocSaveGate>,
     ) -> Result<SaveOutcome, String> {
-        self.save_as(ws, doc, expected, gate, Writer::Store)
+        self.save_as(ws, doc, expected, gate, Writer::Store).map_err(ClientSaveError::into_message)
     }
 
-    /// [`Self::save_document_with_expected_version`] for a client's save, as
-    /// `caller`. A document it creates is the caller's and unshared, whatever
-    /// the body says: whether the document exists is settled here, holding
-    /// its lock, and a route's earlier look may be out of date.
+    /// [`Self::save_document_with_expected_version`] for a client's save.
+    /// What the route looked at before the store held the document may be out
+    /// of date, so it's settled here, holding the document's lock:
+    ///
+    /// - A deleted document is refused, unless `client.restore` and the caller
+    ///   may restore it; its tombstone is then cleared, and the save made, in
+    ///   the same hold, so no other save lands in between.
+    /// - A document that exists needs the caller's write access, as on the
+    ///   route, and keeps its stored owner and shares.
+    /// - A document the save creates is the caller's, and unshared, whatever
+    ///   the body says.
     pub fn save_client_document(
         &self,
         ws: &WorkspaceId,
         doc: serde_json::Value,
         expected: Option<u64>,
         gate: Option<&DocSaveGate>,
-        caller: &str,
-    ) -> Result<SaveOutcome, String> {
-        self.save_as(ws, doc, expected, gate, Writer::Client(caller))
+        client: ClientSave<'_>,
+    ) -> Result<SaveOutcome, ClientSaveError> {
+        self.save_as(ws, doc, expected, gate, Writer::Client(client))
     }
 
     fn save_as(
@@ -3156,7 +3221,7 @@ impl DocumentStore {
         expected: Option<u64>,
         gate: Option<&DocSaveGate>,
         writer: Writer<'_>,
-    ) -> Result<SaveOutcome, String> {
+    ) -> Result<SaveOutcome, ClientSaveError> {
         let id_str = doc.get("id")
             .and_then(|v| v.as_str())
             .ok_or("Document missing 'id' field")?
@@ -3197,6 +3262,15 @@ impl DocumentStore {
             .unwrap_or_else(|| StoredAccess::listed(listed))
     }
 
+    /// Whether `client` may restore the deleted document: its recorded owner,
+    /// or a workspace owner, who manages every document. (The route once read
+    /// `role_str(role) == "admin"`, a value nothing ever produced, so only the
+    /// document's own owner could restore.)
+    fn may_restore(&self, ws: &WorkspaceId, doc_id: &DocId, client: &ClientSave<'_>) -> bool {
+        client.role == crate::auth::WorkspaceRole::Owner
+            || self.tombstone_owner(ws, doc_id).is_some_and(|owner| owner == client.caller)
+    }
+
     /// A client's new document: the caller's, and unshared. The owner's name
     /// stays only if the body named no other owner.
     fn make_callers(doc: &mut serde_json::Value, caller: &str) {
@@ -3219,15 +3293,29 @@ impl DocumentStore {
         expected: Option<u64>,
         gate: Option<&DocSaveGate>,
         writer: Writer<'_>,
-    ) -> Result<SaveOutcome, String> {
+    ) -> Result<SaveOutcome, ClientSaveError> {
         let id = doc_id.as_str().to_string();
 
         // JP-375: refuse to resurrect a tombstoned id. A blind re-create (a
         // returning offline editor's transfer, a stale PUT) would undo a delete
-        // or a restore and re-introduce the old state. The deliberate override
-        // path (`clear_tombstone`, Owner-gated) lifts the tombstone first.
+        // or a restore and re-introduce the old state. A client's deliberate
+        // override restores it, as its recorded owner or a workspace owner:
+        // the tombstone is cleared here, holding the document, so no other
+        // save lands between the clear and this one.
         if self.is_deleted(ws, &doc_id) {
-            return Ok(SaveOutcome::Tombstoned);
+            let Writer::Client(client) = writer else { return Ok(SaveOutcome::Tombstoned) };
+            if !client.restore {
+                return Ok(SaveOutcome::Tombstoned);
+            }
+            if !self.may_restore(ws, &doc_id, &client) {
+                return Err(ClientSaveError::RestoreRefused);
+            }
+            // DSK-324: refused before the tombstone is cleared, so it stays.
+            if !self.id_is_storable(ws, &doc_id) {
+                return Ok(SaveOutcome::IdNotCreatable);
+            }
+            self.clear_tombstone(ws, &doc_id);
+            self.at_window("after-tombstone-clear");
         }
 
         // Read current stored version (if any) for the concurrency check, plus
@@ -3262,6 +3350,21 @@ impl DocumentStore {
         };
         self.at_window("after-existence-read");
 
+        // A client's save of a document that exists needs write access to it,
+        // checked here, holding the document, against the entry this save
+        // updates: the route looked before, and a document it found missing
+        // may exist by now, created or restored meanwhile. Before the version
+        // check, so a caller without access learns nothing from that.
+        if let (Some(listed), Writer::Client(client)) = (&listed, writer) {
+            super::permissions::check_permission_on(
+                listed,
+                &client.principal(),
+                client.enforce,
+                super::permissions::Permission::Editor,
+            )
+            .map_err(ClientSaveError::Refused)?;
+        }
+
         // DSK-324: nor a recently deleted one's (checked here, outside the
         // index lock).
         if !doc_existed {
@@ -3290,7 +3393,7 @@ impl DocumentStore {
                 self.at_window("access-read");
                 stored.put_into(&mut doc);
             }
-            (None, Writer::Client(caller)) => Self::make_callers(&mut doc, caller),
+            (None, Writer::Client(client)) => Self::make_callers(&mut doc, client.caller),
             _ => {}
         }
 
@@ -6721,6 +6824,44 @@ mod tests {
         }
     }
 
+    /// A client's save by `caller`, a workspace member.
+    fn member(caller: &str) -> ClientSave<'_> {
+        ClientSave { caller, role: crate::auth::WorkspaceRole::Member, enforce: true, restore: false }
+    }
+
+    /// A deleted document is restored by its recorded owner or a workspace
+    /// owner, and by no one else: the store checks, holding the document,
+    /// before it clears the tombstone, which another's attempt leaves.
+    #[test]
+    fn a_restore_is_its_owners_or_a_workspace_owners() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        for id in ["mine", "managed"] {
+            let mut body = shared_doc(id, &[]);
+            body["ownerId"] = serde_json::json!("alice");
+            store.save_document(&ws, body).unwrap();
+            assert!(store.delete_document(&ws, &DocId::from_http_path(id.to_string()).unwrap()).unwrap());
+        }
+        let restore = |caller, role, id: &str| {
+            let client = ClientSave { caller, role, enforce: true, restore: true };
+            store.save_client_document(&ws, shared_doc(id, &[]), None, None, client)
+        };
+        let deleted = |id: &str| store.is_deleted(&ws, &DocId::from_http_path(id.to_string()).unwrap());
+
+        let refused = restore("mallory", crate::auth::WorkspaceRole::Member, "mine");
+        assert!(matches!(refused, Err(ClientSaveError::RestoreRefused)), "{refused:?}");
+        assert!(deleted("mine"), "the tombstone stays");
+        let without = store.save_client_document(&ws, shared_doc("mine", &[]), None, None, member("alice"));
+        assert!(matches!(without, Ok(SaveOutcome::Tombstoned)), "no override: {without:?}");
+
+        let restored = restore("alice", crate::auth::WorkspaceRole::Member, "mine");
+        assert!(matches!(restored, Ok(SaveOutcome::Created { .. })), "{restored:?}");
+        assert!(!deleted("mine"));
+        let managed = restore("admin", crate::auth::WorkspaceRole::Owner, "managed");
+        assert!(matches!(managed, Ok(SaveOutcome::Created { .. })), "{managed:?}");
+    }
+
     /// A client's save that creates a document makes it the caller's, and
     /// unshared, whatever its body says. The route looks for the document
     /// before the store holds it, so a save it took for an update can create.
@@ -6732,7 +6873,7 @@ mod tests {
         let mut copy = shared_doc("d", &["mallory"]);
         copy["ownerId"] = serde_json::json!("mallory");
         copy["ownerName"] = serde_json::json!("Mallory");
-        let outcome = store.save_client_document(&ws, copy, None, None, "bob").unwrap();
+        let outcome = store.save_client_document(&ws, copy, None, None, member("bob")).unwrap();
         assert!(matches!(outcome, SaveOutcome::Created { .. }), "{outcome:?}");
         let created = store.get_document(&ws, &DocId::from_http_path("d".to_string()).unwrap()).unwrap();
         assert_eq!(created["ownerId"], "bob");
@@ -6744,7 +6885,7 @@ mod tests {
         let mut own = shared_doc("e", &["mallory"]);
         own["ownerId"] = serde_json::json!("bob");
         own["ownerName"] = serde_json::json!("Bob");
-        store.save_client_document(&ws, own, None, None, "bob").unwrap();
+        store.save_client_document(&ws, own, None, None, member("bob")).unwrap();
         let created = store.get_document(&ws, &DocId::from_http_path("e".to_string()).unwrap()).unwrap();
         assert_eq!(created["ownerName"], "Bob");
         assert!(created.get("sharedWith").is_none(), "unshared: {}", created["sharedWith"]);

@@ -25,7 +25,8 @@ use serde_json::{json, Value};
 
 use crate::auth::{OidcClaims, WorkspaceRole};
 use crate::server::documents::{
-    sanitize_collection_defs, AccessError, CollectionDef, DocSaveGate, SaveOutcome, SetCollectionsOutcome,
+    sanitize_collection_defs, AccessError, ClientSave, ClientSaveError, CollectionDef, DocSaveGate, SaveOutcome,
+    SetCollectionsOutcome,
 };
 use crate::server::style_profiles::{
     sanitize_style_profiles, SetStyleProfilesOutcome, StyleProfileDef,
@@ -2087,54 +2088,16 @@ async fn save_doc_handler(
     // (`SaveOutcome::IdNotCreatable`, answered 400 below, before anything is
     // written). A tombstoned id is the tombstone's to answer first (410, or
     // 403); its override is checked before the tombstone is cleared.
-
+    //
     // JP-375: a tombstoned id is normally refused with 410 (resurrection guard).
     // A returning offline editor's transfer / a stale PUT must not silently
     // re-create a deleted doc. The deliberate `overrideTombstone=true` lifts it —
     // but only for the original owner or a workspace admin, since the doc's live
     // metadata (and ACL) is gone, leaving the recorded tombstone owner as the
-    // only thing to authorize against.
-    if state.doc_store().is_deleted(&ws, &doc_id) {
-        if !query.override_tombstone {
-            return (
-                StatusCode::GONE,
-                ApiError::body(
-                    "document was deleted; pass overrideTombstone=true to restore it",
-                ),
-            )
-                .into_response();
-        }
-        // A workspace owner manages every document, including restoring a
-        // deleted one. This previously read `role_str(role) == "admin"`, a
-        // value nothing ever produced — so the branch was dead and only the
-        // document's own owner could restore.
-        let manages_workspace = role == WorkspaceRole::Owner;
-        let is_owner = state
-            .doc_store()
-            .tombstone_owner(&ws, &doc_id)
-            .map(|owner| owner == claims.sub)
-            .unwrap_or(false);
-        if !manages_workspace && !is_owner {
-            return (
-                StatusCode::FORBIDDEN,
-                ApiError::body(
-                    "only the document owner or a workspace admin can restore a deleted document",
-                ),
-            )
-                .into_response();
-        }
-        // DSK-324: refused before the tombstone is cleared, so it stays.
-        if !state.doc_store().id_is_storable(&ws, &doc_id) {
-            return (
-                StatusCode::BAD_REQUEST,
-                ApiError::body("invalid document id: no new document may have this id"),
-            )
-                .into_response();
-        }
-        state.doc_store().clear_tombstone(&ws, &doc_id);
-        // A test point: the tombstone is gone, and the save not yet made.
-        state.doc_store().at_window("after-tombstone-clear");
-    }
+    // only thing to authorize against. The store answers both, and clears the
+    // tombstone, holding the document (`DocumentStore::save_client_document`).
+    // Cleared here, before the store held it, a save by anyone else could land
+    // first, create the document as theirs, and keep it.
 
     // Storage gate (JP-81 / JP-443): document bytes count toward the single
     // storage meter, enforced delta-aware inside the save — a growing save
@@ -2161,12 +2124,32 @@ async fn save_doc_handler(
     // derived from live content so a save can't release in-use blobs.
     let blob_refs = save_blob_refs(&document);
 
+    let client = ClientSave {
+        caller: &claims.sub,
+        role,
+        enforce: state.enforce_private_docs(),
+        restore: query.override_tombstone,
+    };
     let outcome = match state
         .doc_store()
-        .save_client_document(&ws, document, query.expected_version, Some(&gate), &claims.sub)
+        .save_client_document(&ws, document, query.expected_version, Some(&gate), client)
     {
         Ok(o) => o,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response(),
+        // The write check above, made again by the store holding the
+        // document: one this route found missing may exist by now.
+        Err(ClientSaveError::Refused(e)) => return permission_error_response(&e),
+        Err(ClientSaveError::RestoreRefused) => {
+            return (
+                StatusCode::FORBIDDEN,
+                ApiError::body(
+                    "only the document owner or a workspace admin can restore a deleted document",
+                ),
+            )
+                .into_response()
+        }
+        Err(ClientSaveError::Failed(e)) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response()
+        }
     };
 
     match outcome {
@@ -2196,9 +2179,7 @@ async fn save_doc_handler(
             }),
         )
             .into_response(),
-        // JP-375: the store also guards resurrection; the handler clears the
-        // tombstone above when overriding, so this is a safety net (e.g. a race
-        // re-tombstoned between the check and the save).
+        // JP-375: a deleted document's save, without the override.
         SaveOutcome::Tombstoned => (
             StatusCode::GONE,
             ApiError::body("document was deleted; pass overrideTombstone=true to restore it"),
