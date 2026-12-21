@@ -253,6 +253,18 @@ impl Harness {
             .status()
     }
 
+    /// POST `body` to `path` as `sub`; the status.
+    async fn post_as(&self, sub: &str, role: WorkspaceRole, path: &str, body: Value) -> StatusCode {
+        reqwest::Client::new()
+            .post(format!("{}{}", self.base, path))
+            .bearer_auth(self.token(sub, role))
+            .json(&body)
+            .send()
+            .await
+            .expect("post")
+            .status()
+    }
+
     /// The stored body, as a workspace owner reads it.
     async fn stored(&self, doc_id: &str) -> Value {
         let resp = reqwest::Client::new()
@@ -1167,6 +1179,53 @@ async fn a_new_document_starts_unshared() {
     let stored = h.stored("doc-new").await;
     assert_eq!(stored["ownerId"], "bob", "its creator owns it");
     assert!(stored.get("sharedWith").is_none_or(Value::is_null), "{}", stored["sharedWith"]);
+
+    // A copy naming another owner is its creator's too, without that owner's
+    // name.
+    let copy = json!({
+        "id": "doc-copy",
+        "name": "Copy",
+        "pageOrder": [],
+        "ownerId": "mallory",
+        "ownerName": "Mallory",
+        "sharedWith": [{ "userId": "mallory", "userName": "mallory", "permission": "edit", "sharedAt": 1 }],
+    });
+    assert!(h.put_body("bob", WorkspaceRole::Member, "doc-copy", copy).await.is_success());
+    assert!(!h.get_doc("mallory", WorkspaceRole::Member, "doc-copy").await.is_success(), "mallory isn't let in");
+    let stored = h.stored("doc-copy").await;
+    assert_eq!(stored["ownerId"], "bob", "its creator owns it");
+    assert!(stored.get("ownerName").is_none_or(Value::is_null), "{}", stored["ownerName"]);
+    assert!(stored.get("sharedWith").is_none_or(Value::is_null), "{}", stored["sharedWith"]);
+}
+
+/// Only a document's owner shares it or transfers it, checked as the change
+/// is made: a member it's shared with is refused both, and once it's
+/// transferred, its former owner is refused a second transfer and a share.
+#[tokio::test]
+async fn only_the_owner_shares_or_transfers_a_document() {
+    let h = Harness::start(true).await;
+    let doc = h.create_doc("alice", WorkspaceRole::Member, "doc-owned").await;
+    let share = |user: &str| json!({ "shares": [{ "userId": user, "userName": user, "permission": "edit" }] });
+    let transfer = |to: &str| json!({ "newOwnerId": to, "newOwnerName": to });
+    let (share_path, transfer_path) = (format!("/api/docs/{doc}/share"), format!("/api/docs/{doc}/transfer"));
+    let member = WorkspaceRole::Member;
+    assert_eq!(h.post_as("alice", member, &share_path, share("bob")).await, StatusCode::OK);
+
+    assert_eq!(h.post_as("bob", member, &share_path, share("mallory")).await, StatusCode::FORBIDDEN, "an editor doesn't share");
+    assert_eq!(h.post_as("bob", member, &transfer_path, transfer("bob")).await, StatusCode::FORBIDDEN, "nor take it");
+
+    assert_eq!(h.post_as("alice", member, &transfer_path, transfer("bob")).await, StatusCode::OK);
+    assert_eq!(
+        h.post_as("alice", member, &transfer_path, transfer("carol")).await,
+        StatusCode::FORBIDDEN,
+        "its former owner doesn't transfer it again"
+    );
+    assert_eq!(h.post_as("alice", member, &share_path, share("mallory")).await, StatusCode::FORBIDDEN, "nor share it");
+    let stored = h.stored(&doc).await;
+    assert_eq!(stored["ownerId"], "bob");
+    let grantees: Vec<&str> =
+        stored["sharedWith"].as_array().into_iter().flatten().filter_map(|share| share["userId"].as_str()).collect();
+    assert!(!grantees.contains(&"mallory"), "{grantees:?}");
 }
 
 /// A private document's DOC_EVENT must not reach members who cannot read it.
