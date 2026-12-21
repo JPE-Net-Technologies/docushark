@@ -14600,17 +14600,22 @@ mod tests {
                 dispatch(&f.ctx(false), "docushark_add_shape", &json!({"docId": "bdoc", "pageId": "p1",
                     "shape": {"kind": "rectangle", "text": format!("blob://{}", files.secret)}}))
                 .unwrap();
-                // With private documents enforced too, the service caller names
-                // a stored file no document refers to.
-                let orphan = sha256_hex(b"a file no document refers to");
+                // With private documents enforced too, the service caller reads a
+                // stored file that no document records: a live edit not yet
+                // recorded names it in Bob's open document.
+                let orphan = sha256_hex(b"a file no document records");
                 f.blob_store
-                    .save_blob(&WorkspaceId::single_tenant(), &orphan, b"a file no document refers to", "text/plain", "alice")
+                    .save_blob(&WorkspaceId::single_tenant(), &orphan, b"a file no document records", "text/plain", "alice")
+                    .unwrap();
+                f.make_resident("bown")
+                    .insert_shapes("p1", &[("o1".to_string(), json!({
+                        "id": "o1", "type": "file", "x": 0.0, "y": 0.0, "width": 200.0, "height": 160.0,
+                        "blobRef": orphan, "fileName": "o.txt"
+                    }))])
                     .unwrap();
                 let mut service = f.ctx(false);
                 service.enforce_private_docs = true;
-                dispatch(&service, "docushark_add_shape", &json!({"docId": "bdoc", "pageId": "p1",
-                    "shape": {"kind": "rectangle", "text": format!("blob://{orphan}")}}))
-                .unwrap();
+                dispatch(&service, "docushark_get_file", &json!({"docId": "bown", "blobRef": orphan})).unwrap();
             }
         }
 
