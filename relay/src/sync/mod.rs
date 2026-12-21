@@ -446,11 +446,7 @@ impl SweepBackoff {
     /// Whether this sweep is to leave the work alone. Each sweep that does
     /// counts down.
     pub fn skip(&self) -> bool {
-        self.state
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
-                ((state as u32) > 0).then(|| state - 1)
-            })
-            .is_ok()
+        self.change(|state| ((state as u32) > 0).then(|| state - 1))
     }
 
     /// A try that panicked. Returns the failures in a row, and the sweeps the
@@ -458,7 +454,7 @@ impl SweepBackoff {
     /// next one, up to `cap`.
     pub fn failed(&self, cap: u32) -> (u32, u32) {
         let mut now = (0, 0);
-        let _ = self.state.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
+        self.change(|state| {
             let failures = ((state >> 32) as u32).saturating_add(1);
             let skips = 1u32.checked_shl(failures - 1).unwrap_or(u32::MAX).min(cap.max(1));
             now = (failures, skips);
@@ -472,6 +468,21 @@ impl SweepBackoff {
     /// ends.
     pub fn succeeded(&self) -> u32 {
         (self.state.swap(0, Ordering::Relaxed) >> 32) as u32
+    }
+
+    /// Change the state in one atomic step: `step` gives the new state, or
+    /// `None` to leave it as it is. Whether it changed it. This is what
+    /// `fetch_update` does, which newer toolchains deprecate for `try_update`
+    /// (Rust 1.95), newer than the crate's minimum.
+    fn change(&self, mut step: impl FnMut(u64) -> Option<u64>) -> bool {
+        let mut state = self.state.load(Ordering::Relaxed);
+        while let Some(next) = step(state) {
+            match self.state.compare_exchange_weak(state, next, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return true,
+                Err(now) => state = now,
+            }
+        }
+        false
     }
 }
 
