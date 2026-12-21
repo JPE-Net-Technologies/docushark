@@ -2886,7 +2886,18 @@ fn delete_document(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Strin
     // DSK-269: who may read the document decides who hears of its deletion,
     // and the delete removes that metadata, so it is read first.
     let former = ctx.relay.get_metadata(&ctx.workspace_id, &parsed.doc_id);
-    let existed = ctx.relay.delete_document(&ctx.workspace_id, &parsed.doc_id)?;
+    let existed = match ctx.relay.delete_document(&ctx.workspace_id, &parsed.doc_id) {
+        Ok(existed) => existed,
+        Err(e) => {
+            // One that fails once it has removed the body still deletes the
+            // document, so its follow-up runs, and the failure is reported.
+            let (ws, doc_id) = (&ctx.workspace_id, &parsed.doc_id);
+            if ctx.relay.is_deleted(ws, doc_id) && ctx.relay.get_metadata(ws, doc_id).is_none() {
+                (ctx.on_doc_deleted)(ws, doc_id, former);
+            }
+            return Err(e);
+        }
+    };
     if !existed {
         return Err(format!("ERR_DOC_NOT_FOUND: Document '{}' not found", parsed.doc_id.as_str()));
     }
@@ -9586,6 +9597,26 @@ mod tests {
         assert!(f.registry.get(&ws, &doc_id).is_none(), "resident handle evicted");
         assert!(f.relay.get_document(&ws, &doc_id).is_err(), "doc stays deleted");
         assert!(f.deletions().iter().any(|(_, d, _)| *d == doc_id), "delete sink fired");
+    }
+
+    /// A delete that fails once it has removed the document's body (here the
+    /// index can't be written) is reported as failed, and the document is
+    /// deleted all the same: its deletion is announced, as a delete's is.
+    #[test]
+    fn a_delete_that_fails_part_way_still_announces_the_deletion() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc1".into()).unwrap();
+        let index = f.relay.documents_dir().join("workspaces").join(ws.as_str()).join("index.json");
+        std::fs::remove_file(&index).unwrap();
+        std::fs::create_dir_all(index.join("blocker")).unwrap();
+        let failed = dispatch(&f.ctx(true), "docushark_delete_document", &json!({"docId": "doc1"}));
+        std::fs::remove_dir_all(&index).unwrap();
+
+        assert!(failed.is_err(), "the failure is reported");
+        assert!(f.relay.is_deleted(&ws, &doc_id), "the document is deleted");
+        assert!(f.deletions().iter().any(|(_, d, _)| *d == doc_id), "and its deletion announced");
     }
 
     // ---- JP-349: canvas + prose page-count split in list_documents ----

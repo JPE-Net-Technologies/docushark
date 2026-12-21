@@ -21,8 +21,8 @@ use docushark_relay::auth::WorkspaceRole;
 use docushark_relay::config::{TenancyConfig, TenancyMode};
 use docushark_relay::mcp::{McpConfig as InternalMcpConfig, McpServer};
 use docushark_relay::server::protocol::{
-    encode_message, DocId, MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE, MESSAGE_ERROR, MESSAGE_JOIN_DOC,
-    MESSAGE_SYNC, PROTOCOL_VERSION,
+    encode_message, DocId, MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE, MESSAGE_DOC_EVENT, MESSAGE_ERROR,
+    MESSAGE_JOIN_DOC, MESSAGE_SYNC, PROTOCOL_VERSION,
 };
 use docushark_relay::server::{NetworkMode, ServerConfig, WebSocketServer};
 use docushark_relay::sync::DocHandle;
@@ -1990,6 +1990,57 @@ async fn a_document_restored_over_a_deleted_one_opens_from_its_own_body() {
     join_and_sync(&mut later, &fresh, "doc-reused").await;
     assert_eq!(fresh.setting("alices"), None, "nothing of the deleted document's");
     assert_eq!(fresh.setting("olives").as_deref(), Some("hers"), "it opens from its own body");
+
+    relay.server.stop().await.expect("stop");
+}
+
+/// A delete that fails once it has removed the document's body (here its
+/// workspace's index can't be written) answers an error, and the document is
+/// deleted all the same: a client still joined hears of it, no one else's
+/// save takes the id, and its live state goes with it, so its owner's
+/// restore opens from the restored body.
+#[tokio::test]
+async fn a_delete_that_fails_part_way_leaves_the_document_deleted() {
+    let relay = start_relay().await;
+    let alice = relay.issuer.mint("alice", "default", WorkspaceRole::Member);
+    let bob = relay.issuer.mint("bob", "default", WorkspaceRole::Member);
+    put_doc(&relay.http, &alice, json!({ "id": "doc-failed", "name": "Alice's", "pageOrder": [] })).await;
+    let mut owner = WsClient::connect(&relay.ws_base).await;
+    owner.auth(&alice).await;
+    let local = LocalDoc::new();
+    join_and_sync(&mut owner, &local, "doc-failed").await;
+    owner.send_sync(&local.set_setting_update("alices", "hers")).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let index = relay._tmp.path().join("relay_documents").join("workspaces").join("default").join("index.json");
+    std::fs::remove_file(&index).expect("the workspace's index");
+    std::fs::create_dir_all(index.join("blocker")).unwrap();
+    let deleted = delete_doc(&relay.http, &alice, "doc-failed").await;
+    std::fs::remove_dir_all(&index).unwrap();
+    assert_eq!(deleted, reqwest::StatusCode::INTERNAL_SERVER_ERROR, "the failure is reported");
+
+    let mut heard = false;
+    while let Some((ty, bytes)) = owner.recv_within(300).await {
+        if ty == MESSAGE_DOC_EVENT {
+            let event: Value = serde_json::from_slice(&bytes[1..]).unwrap_or_default();
+            heard |= event["eventType"] == "deleted" && event["docId"] == "doc-failed";
+        }
+    }
+    assert!(heard, "the client still joined hears of the deletion");
+
+    let bobs = json!({ "id": "doc-failed", "name": "Bob's", "pageOrder": [] });
+    let taken = put_doc_status(&relay.http, &bob, bobs, "").await;
+    assert_eq!(taken, reqwest::StatusCode::GONE, "no one else's save takes the id");
+
+    let back = json!({ "id": "doc-failed", "name": "Back", "pageOrder": [], "settings": {"restored": "yes"} });
+    let restored = put_doc_status(&relay.http, &alice, back, "?overrideTombstone=true").await;
+    assert!(restored.is_success(), "its owner's restore: {restored}");
+    let mut later = WsClient::connect(&relay.ws_base).await;
+    later.auth(&alice).await;
+    let fresh = LocalDoc::new();
+    join_and_sync(&mut later, &fresh, "doc-failed").await;
+    assert_eq!(fresh.setting("alices"), None, "nothing of the deleted document's live state");
+    assert_eq!(fresh.setting("restored").as_deref(), Some("yes"), "it opens from its own body");
 
     relay.server.stop().await.expect("stop");
 }

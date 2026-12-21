@@ -2674,7 +2674,9 @@ type DocKey = (WorkspaceId, DocId);
 /// function holding a turn reads and changes the map in calls and statements
 /// of their own ([`Self::resident`], [`Self::put_in`]), never in its last
 /// expression, whose temporaries Rust 2021 drops after the function's
-/// locals.
+/// locals. The document store calls in holding a document's save lock (a
+/// delete's [`Self::evict`], a snapshot's [`Self::is_current`]), so that lock
+/// comes before all of these, and no hydration takes it.
 #[derive(Default)]
 pub struct DocRegistry {
     docs: RwLock<HashMap<DocKey, Arc<DocHandle>>>,
@@ -2845,6 +2847,8 @@ impl DocRegistry {
     /// made after a document's body is removed leaves no handle of it: a
     /// hydration ends before it and is dropped, or starts after it and finds
     /// no body. Read before the turn, a body could go in after the eviction.
+    /// A delete evicts holding the document's save lock, so `load` must not
+    /// take it.
     pub fn ensure_loaded<E>(
         &self,
         ws: &WorkspaceId,
@@ -2903,6 +2907,15 @@ impl DocRegistry {
         self.docs_mut().remove(&key);
     }
 
+    /// Whether `handle` is the resident handle of `(ws, doc_id)`, the
+    /// document's live state: not one evicted that a caller still holds (one a
+    /// sweep listed before its document was deleted, and maybe restored over
+    /// its id since), which a snapshot mustn't write as the document's.
+    pub fn is_current(&self, ws: &WorkspaceId, doc_id: &DocId, handle: &Arc<DocHandle>) -> bool {
+        let key = (ws.clone(), doc_id.clone());
+        self.docs().get(&key).is_some_and(|resident| Arc::ptr_eq(resident, handle))
+    }
+
     /// Snapshot of all resident `(key, handle)` pairs, cloned under the read
     /// lock so the caller can iterate (and do I/O) without holding it. Used by
     /// the JP-36 snapshot sweeper. A document being hydrated is listed once
@@ -2942,6 +2955,14 @@ impl DocRegistry {
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.docs().is_empty()
+    }
+}
+
+/// The live documents a store's delete closes: the handle goes, unsaved, once
+/// a hydration of it under way has ended.
+impl crate::server::documents::LiveDocuments for DocRegistry {
+    fn close(&self, ws: &WorkspaceId, doc_id: &DocId) {
+        self.evict(ws, doc_id);
     }
 }
 
