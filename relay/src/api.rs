@@ -2132,6 +2132,8 @@ async fn save_doc_handler(
                 .into_response();
         }
         state.doc_store().clear_tombstone(&ws, &doc_id);
+        // A test point: the tombstone is gone, and the save not yet made.
+        state.doc_store().at_window("after-tombstone-clear");
     }
 
     // Storage gate (JP-81 / JP-443): document bytes count toward the single

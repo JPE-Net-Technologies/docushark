@@ -643,14 +643,14 @@ pub struct DocumentStore {
     /// [`super::closure`].
     closures: Arc<super::closure::Closures>,
     /// See [`Self::at_window`].
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-helpers"))]
     window_hook: std::sync::Mutex<Option<StoreWindowHook>>,
 }
 
 /// Called at a named point inside a write, where a test lands another write
-/// (see [`DocumentStore::at_window`]).
-#[cfg(test)]
-type StoreWindowHook = Arc<dyn Fn(&DocumentStore, &str) + Send + Sync>;
+/// (see `DocumentStore::at_window`). Test builds only.
+#[cfg(any(test, feature = "test-helpers"))]
+pub type StoreWindowHook = Arc<dyn Fn(&DocumentStore, &str) + Send + Sync>;
 
 /// A stored document's owner, the owner's name and its shares, as its body
 /// has them: what every write but a change of access keeps. Absent and null
@@ -846,7 +846,7 @@ impl DocumentStore {
             restored: RwLock::new(HashSet::new()),
             restorer: std::sync::OnceLock::new(),
             closures: Arc::new(super::closure::Closures::new(&documents_dir)),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-helpers"))]
             window_hook: std::sync::Mutex::new(None),
         };
 
@@ -3666,9 +3666,9 @@ impl DocumentStore {
 
     /// A named point inside a write, where a test lands another write. The
     /// hook is called without holding its own lock, so it may write too.
-    /// Does nothing outside tests.
-    #[cfg(test)]
-    fn at_window(&self, point: &str) {
+    /// Does nothing outside test builds.
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub(crate) fn at_window(&self, point: &str) {
         let hook = self.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         if let Some(hook) = hook {
             hook(self, point);
@@ -3676,9 +3676,16 @@ impl DocumentStore {
     }
 
     /// See the test build's [`Self::at_window`].
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-helpers")))]
     #[inline(always)]
-    fn at_window(&self, _point: &str) {}
+    pub(crate) fn at_window(&self, _point: &str) {}
+
+    /// Set the hook `at_window` calls, or clear it with `None`: for
+    /// integration tests, which land a write at a named point inside another.
+    #[cfg(feature = "test-helpers")]
+    pub fn set_window_hook(&self, hook: Option<StoreWindowHook>) {
+        *self.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
+    }
 
     /// Get document metadata (alias for get_metadata)
     pub fn get_document_metadata(

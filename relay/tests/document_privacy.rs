@@ -1198,6 +1198,100 @@ async fn a_new_document_starts_unshared() {
     assert!(stored.get("sharedWith").is_none_or(Value::is_null), "{}", stored["sharedWith"]);
 }
 
+/// `first`, with a save of `body` by `sub` sent from another thread when
+/// `first` reaches the store's test point `at`. The point waits up to half a
+/// second for that save's answer. Returns both statuses.
+async fn save_meanwhile(
+    h: &Harness,
+    at: &'static str,
+    (sub, role): (&str, WorkspaceRole),
+    body: Value,
+    first: impl std::future::Future<Output = StatusCode>,
+) -> (StatusCode, StatusCode) {
+    use std::sync::Mutex;
+    let store = h.server.get_doc_store().await.expect("doc store");
+    let doc_id = body["id"].as_str().expect("an id").to_string();
+    let second = Mutex::new(Some((format!("{}/api/docs/{doc_id}", h.base), h.token(sub, role), body)));
+    let sent: Arc<Mutex<Option<std::thread::JoinHandle<StatusCode>>>> = Arc::default();
+    let slot = sent.clone();
+    store.set_window_hook(Some(Arc::new(move |_: &docushark_relay::server::documents::DocumentStore, point: &str| {
+        if point != at {
+            return;
+        }
+        let Some((url, token, body)) = second.lock().unwrap().take() else { return };
+        let (done, answered) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+            let status = runtime.block_on(async {
+                reqwest::Client::new().put(url).bearer_auth(token).json(&body).send().await.expect("the second save").status()
+            });
+            let _ = done.send(());
+            status
+        });
+        // The hook blocks a runtime worker, which may hold the task the
+        // second save needs: its work goes to another thread meanwhile.
+        let _ = tokio::task::block_in_place(|| answered.recv_timeout(Duration::from_millis(500)));
+        *slot.lock().unwrap() = Some(thread);
+    })));
+    let first = first.await;
+    store.set_window_hook(None);
+    let second = sent.lock().unwrap().take().expect("the first save reached the test point").join().expect("the second save");
+    (first, second)
+}
+
+/// A deleted document's restore by its owner can't be taken over. A save by
+/// a member with no access, landing once the tombstone was cleared and
+/// before the restore's save, created the document as theirs; the owner's
+/// save then updated it, keeping them as its owner, with the restored
+/// content.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owners_restore_cant_be_taken_over() {
+    let h = Harness::start(true).await;
+    let doc = h.create_doc("alice", WorkspaceRole::Member, "doc-restored").await;
+    assert!(h.delete_doc("alice", WorkspaceRole::Member, &doc).await.is_success());
+
+    let restore = reqwest::Client::new()
+        .put(format!("{}/api/docs/{}?overrideTombstone=true", h.base, doc))
+        .bearer_auth(h.token("alice", WorkspaceRole::Member))
+        .json(&json!({ "id": doc, "name": "Restored", "pageOrder": [], "notes": "the owner's" }))
+        .send();
+    let squat = json!({ "id": doc, "name": "Mallory's", "pageOrder": [] });
+    let (restored, squatted) =
+        save_meanwhile(&h, "after-tombstone-clear", ("mallory", WorkspaceRole::Member), squat, async {
+            restore.await.expect("restore").status()
+        })
+        .await;
+
+    assert!(restored.is_success(), "the owner's restore: {restored}");
+    assert!(!squatted.is_success(), "mallory's save is refused: {squatted}");
+    let stored = h.stored(&doc).await;
+    assert_eq!(stored["ownerId"], "alice", "{stored}");
+    assert_eq!(stored["name"], "Restored");
+    assert!(h.get_doc("alice", WorkspaceRole::Member, &doc).await.is_success(), "alice reads it");
+    let mallory = h.get_doc("mallory", WorkspaceRole::Member, &doc).await;
+    assert!(matches!(mallory, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND), "mallory doesn't: {mallory}");
+}
+
+/// Of two members creating the same new id at once, the second finds the
+/// first's document, and saving it needs write access, as any update does: a
+/// member without it is refused, and a workspace owner's save is made. The
+/// route had found no document, so the update went through unchecked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_create_of_an_id_needs_write_access() {
+    let h = Harness::start(true).await;
+    for (sub, role, allowed) in [("carol", WorkspaceRole::Member, false), ("admin", WorkspaceRole::Owner, true)] {
+        let doc = format!("doc-twice-{sub}");
+        let first = h.put_body("bob", WorkspaceRole::Member, &doc, json!({ "id": doc, "name": "Bob's", "pageOrder": [] }));
+        let second = json!({ "id": doc, "name": "Second", "pageOrder": [] });
+        let (created, saved) = save_meanwhile(&h, "after-existence-read", (sub, role), second, first).await;
+        assert!(created.is_success(), "{sub}: bob creates it: {created}");
+        assert_eq!(saved.is_success(), allowed, "{sub}: the second save: {saved}");
+        let stored = h.stored(&doc).await;
+        assert_eq!(stored["ownerId"], "bob", "{sub}: {stored}");
+        assert_eq!(stored["name"], if allowed { "Second" } else { "Bob's" }, "{sub}");
+    }
+}
+
 /// Only a document's owner shares it or transfers it, checked as the change
 /// is made: a member it's shared with is refused both, and once it's
 /// transferred, its former owner is refused a second transfer and a share.
