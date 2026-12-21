@@ -8031,6 +8031,42 @@ mod tests {
         assert_eq!(tries.load(Ordering::SeqCst), before + 1, "the next sweep tries the document");
     }
 
+    /// A snapshot that finds its document stored as it is (nothing to add
+    /// since its last save, as when a client connects) clears the sweeper's
+    /// backoff too, with sidecars or without: nothing needed writing, and the
+    /// next edit is saved at the next sweep.
+    #[tokio::test]
+    async fn a_snapshot_that_finds_its_document_stored_clears_the_backoff() {
+        for sidecars in [true, false] {
+            let state = test_server_state_sidecars(sidecars);
+            let (ws, doc_id, handle) = resident_doc_with(&state, "unchanged-doc", &["s1"]).await;
+            // Saved once, so its body and any sidecar hold it as it is.
+            handle.mark_dirty();
+            state.snapshot_doc(&ws, &doc_id, &handle);
+            let failing = Arc::new(AtomicBool::new(true));
+            let f = Arc::clone(&failing);
+            *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+                if at == "after-take-dirty" && f.load(Ordering::SeqCst) {
+                    panic!("this document's snapshot fails");
+                }
+            }));
+            // Marked dirty with nothing to add, and three failures in a row,
+            // at sweeps 1, 3 and 6: left for the next four.
+            handle.mark_dirty();
+            for _ in 0..6 {
+                state.sweep_snapshots(SWEEP_TICK);
+            }
+            // Mended: a flush finds the document stored as it is.
+            failing.store(false, Ordering::SeqCst);
+            state.snapshot_doc(&ws, &doc_id, &handle);
+            handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+            handle.mark_dirty();
+            state.sweep_snapshots(SWEEP_TICK);
+            let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+            assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "sidecars {sidecars}: the next edit is saved at the next sweep");
+        }
+    }
+
     /// A snapshot that writes nothing (here, its document deleted meanwhile)
     /// leaves the sweeper's backoff as it was: a document whose snapshot
     /// panicked is left for twice as long after its next failure. Before, any
