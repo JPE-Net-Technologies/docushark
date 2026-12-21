@@ -2639,10 +2639,24 @@ impl ServerState {
     /// Snapshot every resident dirty doc (JP-36). Driven by the graceful
     /// shutdown flush, which first waits a while for restores running to end
     /// ([`Self::wait_for_restores`]); the interval sweeper uses
-    /// [`Self::sweep_snapshots`].
+    /// [`Self::sweep_snapshots`]. A snapshot that panics is logged, and the
+    /// flush carries on with the others. Stopped there, it left the documents
+    /// after it unsaved, and the shutdown skipped draining the upload queue;
+    /// and a document whose snapshot keeps panicking stays dirty
+    /// ([`SnapshotHold`]), so every shutdown reached it.
     pub(crate) fn snapshot_all(&self) {
         for ((ws, doc_id), handle) in self.sync_registry.entries() {
-            self.snapshot_doc(&ws, &doc_id, &handle);
+            let snapshot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.snapshot_doc(&ws, &doc_id, &handle)
+            }));
+            if let Err(panic) = snapshot {
+                log::error!(
+                    "shutdown snapshot of {}/{} panicked; its edits since the last save aren't saved: {}",
+                    ws.as_str(),
+                    doc_id.as_str(),
+                    panic_message(&panic)
+                );
+            }
         }
     }
 
@@ -7583,6 +7597,77 @@ mod tests {
         let stored = state.doc_store().get_document(&ws, other_id).unwrap();
         assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "the other document was saved");
         assert!(state.doc_store().get_document(&ws, &cold_id).is_err(), "the volume-cache pass ran");
+    }
+
+    /// The shutdown flush carries on past a snapshot that panics: the other
+    /// documents are saved. Before, the panic ended the flush there: the
+    /// documents after it kept their edits unsaved, and the shutdown skipped
+    /// draining the upload queue. A document whose snapshot keeps panicking
+    /// stays dirty ([`SnapshotHold`]), so every shutdown reached it.
+    #[tokio::test]
+    async fn the_shutdown_flush_carries_on_past_a_snapshot_that_panics() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let mut docs = Vec::new();
+        for n in 0..8 {
+            let (ws, doc_id, handle) = resident_doc_with(&state, &format!("stopping-doc-{n}"), &["s1"]).await;
+            handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+            handle.mark_dirty();
+            docs.push((ws, doc_id, handle));
+        }
+        // The flush's first snapshot fails, whichever document it takes first.
+        let failed = Arc::new(std::sync::Mutex::new(None::<usize>));
+        let f = Arc::clone(&failed);
+        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, handle: &DocHandle| {
+            let mut first_failure = f.lock().unwrap();
+            if at == "after-take-dirty" && first_failure.is_none() {
+                *first_failure = Some(handle as *const DocHandle as usize);
+                drop(first_failure);
+                panic!("a snapshot fails after taking the dirty flag");
+            }
+        }));
+        state.snapshot_all();
+        *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let failed = failed.lock().unwrap().expect("a snapshot failed");
+        for (ws, doc_id, handle) in &docs {
+            if Arc::as_ptr(handle) as usize == failed {
+                assert!(handle.take_dirty(), "the failing document stays dirty");
+            } else {
+                let stored = state.doc_store().get_document(ws, doc_id).unwrap();
+                assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "{} was saved", doc_id.as_str());
+            }
+        }
+    }
+
+    /// Stopping carries on past a snapshot that panics: the stop returns, its
+    /// flush having saved the other document. Before, the panic went up
+    /// through the stop to its caller, past the upload queue's drain and the
+    /// rest of the shutdown.
+    #[tokio::test]
+    async fn stopping_carries_on_past_a_snapshot_that_panics() {
+        let server = WebSocketServer::new();
+        let temp_dir = tempfile::tempdir().unwrap();
+        server.set_app_data_dir(temp_dir.path().to_path_buf()).await;
+        server.set_auth(test_auth_state()).await;
+        server.start(0).await.unwrap();
+        let state = server.state.read().await.clone().expect("running");
+        let (ws, _, failing) = resident_doc_with(&state, "failing-doc", &["s1"]).await;
+        let (_, saved_id, saved) = resident_doc_with(&state, "saved-doc", &["s1"]).await;
+        for handle in [&failing, &saved] {
+            handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+            handle.mark_dirty();
+        }
+        let bad = Arc::as_ptr(&failing) as usize;
+        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, handle: &DocHandle| {
+            if at == "after-take-dirty" && handle as *const DocHandle as usize == bad {
+                panic!("this document's snapshot fails");
+            }
+        }));
+        assert!(server.stop().await.is_ok(), "stopped");
+        *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        assert!(!server.is_running());
+        let stored = state.doc_store().get_document(&ws, &saved_id).unwrap();
+        assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "the other document was saved");
+        assert!(failing.take_dirty(), "the failing document stays dirty");
     }
 
     /// A flush waiting behind a snapshot that panics saves the edit: the
