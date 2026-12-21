@@ -211,14 +211,16 @@ pub const POSSESSION_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The most sends [`RecentSends`] keeps for one caller in one workspace. An
 /// import sends one page's files and then writes that page, so the sends it
-/// still needs are its newest, at most one page's files; its older ones are
-/// already named. A page would need more than this many images, some 800 KB of
-/// image references alone, for one of them to go before its write. Past it,
-/// the caller's own oldest send goes, and no one else's.
-const SENDS_PER_HOLDER: usize = 10_000;
+/// still needs are its newest: the files that one write names. A prose write
+/// holds at most 1 MiB, and each `blob://<hash>` in it at least 71 bytes, so
+/// it names at most 14,768 files, and this bound keeps them all. Past it, the
+/// caller's own oldest send goes, and no one else's.
+const SENDS_PER_HOLDER: usize = 16_384;
 
-/// The most sends [`RecentSends`] keeps in all, about 12 MB. Past it, lapsed
-/// sends go first, then the oldest send of whoever holds the most.
+/// The most sends [`RecentSends`] keeps in all: 10 to 15 MB, or some 47 MB
+/// when every send is a different caller's. Past it, lapsed sends go first,
+/// looked for at most once a minute, then the oldest send of whoever holds
+/// the most.
 const SENDS_IN_ALL: usize = 100_000;
 
 /// How often, at most, a full [`RecentSends`] looks for lapsed sends.
@@ -3913,7 +3915,8 @@ mod tests {
     }
 
     /// A caller who sends more than the bound loses only their own oldest
-    /// sends: another caller's stay, in the same workspace and in another.
+    /// sends in that workspace: another caller's stay there, and every send in
+    /// another workspace stays, theirs included.
     #[test]
     fn a_flood_of_sends_evicts_only_the_senders_own_oldest() {
         let sends = RecentSends::default();
@@ -3922,22 +3925,30 @@ mod tests {
         let start = 1_000_000_000_000;
         sends.record(&alpha, "bob", "bob's picture", start);
         sends.record(&beta, "carol", "carol's picture", start);
+        sends.record(&beta, "mallory", "mallory's picture", start);
         let flood = SENDS_PER_HOLDER as u64 + 100;
-        for ws in [&alpha, &beta] {
-            for i in 0..flood {
-                sends.record(ws, "mallory", &format!("{i:064}"), start + 1 + i);
-            }
+        for i in 0..flood {
+            sends.record(&alpha, "mallory", &format!("{i:064}"), start + 1 + i);
         }
         let now = start + flood + 1;
-        assert!(sends.holds(&alpha, "bob", "bob's picture", now), "a send in the flooded workspace stays");
-        assert!(sends.holds(&beta, "carol", "carol's picture", now), "and in the other one");
-        for ws in [&alpha, &beta] {
-            assert_eq!(sends.held_by(ws, "mallory"), SENDS_PER_HOLDER);
-            assert!(!sends.holds(ws, "mallory", &format!("{:064}", 99), now), "her oldest went");
-            assert!(sends.holds(ws, "mallory", &format!("{:064}", 100), now));
-            assert!(sends.holds(ws, "mallory", &format!("{:064}", flood - 1), now), "her newest stays");
-        }
-        assert_eq!(sends.len(), 2 + 2 * SENDS_PER_HOLDER);
+        assert!(sends.holds(&alpha, "bob", "bob's picture", now), "another caller's send in the flooded workspace stays");
+        assert!(sends.holds(&beta, "carol", "carol's picture", now), "a send in another workspace stays");
+        assert!(sends.holds(&beta, "mallory", "mallory's picture", now), "and so does her own there");
+        assert_eq!(sends.held_by(&alpha, "mallory"), SENDS_PER_HOLDER);
+        assert!(!sends.holds(&alpha, "mallory", &format!("{:064}", 99), now), "her oldest went");
+        assert!(sends.holds(&alpha, "mallory", &format!("{:064}", 100), now));
+        assert!(sends.holds(&alpha, "mallory", &format!("{:064}", flood - 1), now), "her newest stays");
+        assert_eq!(sends.len(), 3 + SENDS_PER_HOLDER);
+    }
+
+    /// An import writes a page after sending its files, so a caller's bound
+    /// must keep every file one prose write can name: the write holds at most
+    /// `MAX_PROSE_CONTENT_BYTES`, and a reference takes at least `blob://` and
+    /// 64 hex digits.
+    #[test]
+    fn a_callers_bound_keeps_every_file_one_prose_write_names() {
+        let reference = "blob://".len() + 64;
+        assert!(SENDS_PER_HOLDER >= crate::mcp::tools::MAX_PROSE_CONTENT_BYTES / reference);
     }
 
     /// Past the ceiling, the oldest send of whoever holds the most goes.

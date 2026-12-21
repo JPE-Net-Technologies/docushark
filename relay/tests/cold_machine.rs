@@ -2127,12 +2127,13 @@ async fn a_file_sent_through_the_relay_may_be_named_by_whoever_sent_it() {
 /// neither to them nor to whoever asked for it. Bob asks for an upload URL for
 /// a file and sends nothing; Alice then stores the file, through the relay or
 /// on an upload URL of her own, and Bob finalizes. Bob may still not name the
-/// file, and still can't read it.
+/// file, so no document of his gives him a download URL for it.
 #[tokio::test]
 async fn a_finalize_lets_no_one_name_a_file_they_did_not_send() {
     let relay = Relay::running().await;
     let through_the_relay = b"alice's photo, sent through the relay".as_slice();
     let on_her_own_url = b"alice's photo, put on her own upload URL".as_slice();
+    let refused = |r: &Result<(), String>| r.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND"));
     for bytes in [through_the_relay, on_her_own_url] {
         let hash = BlobStore::compute_hash(bytes);
         relay.ask_for_upload_url("bob", &hash, bytes.len()).await;
@@ -2141,12 +2142,19 @@ async fn a_finalize_lets_no_one_name_a_file_they_did_not_send() {
         } else {
             relay.upload_directly("alice", "alice", bytes).await;
         }
+        let before = relay.names_in_a_new_document("bob", &hash).await;
+        assert!(refused(&before), "{before:?}");
         relay.finalize("bob", &hash).await;
 
-        let refused = relay.names_in_a_new_document("bob", &hash).await;
-        assert!(refused.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND")), "{refused:?}");
-        assert_eq!(relay.download_url_status("bob", &hash).await, StatusCode::NOT_FOUND);
+        let named = relay.names_in_a_new_document("bob", &hash).await;
+        let download = relay.download_url_status("bob", &hash).await;
+        assert!(refused(&named) && download == StatusCode::NOT_FOUND, "bob: {named:?}, then download-url {download}");
         let control = relay.names_in_a_new_document("carol", &hash).await;
-        assert!(control.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND")), "{control:?}");
+        assert!(refused(&control), "{control:?}");
     }
+    // Those 404s are refusals: once a document of hers names the file she
+    // sent, Alice gets a download URL for it.
+    let hash = BlobStore::compute_hash(through_the_relay);
+    assert_eq!(relay.names_in_a_new_document("alice", &hash).await, Ok(()));
+    assert_eq!(relay.download_url_status("alice", &hash).await, StatusCode::OK);
 }

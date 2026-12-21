@@ -3516,7 +3516,7 @@ fn try_parse_inline_math(s: &str) -> Option<(&str, usize)> {
 /// `maxLength` on the prose-write tools so agents self-limit. A const (not a
 /// config knob) to stay lean — no `ToolContext` threading; promote to config if
 /// per-deployment tuning is ever needed.
-const MAX_PROSE_CONTENT_BYTES: usize = 1_048_576; // 1 MiB
+pub(crate) const MAX_PROSE_CONTENT_BYTES: usize = 1_048_576; // 1 MiB
 
 /// Reject prose content over [`MAX_PROSE_CONTENT_BYTES`] with `ERR_PROSE_TOO_LARGE`.
 fn check_prose_size(content: &str) -> Result<(), String> {
