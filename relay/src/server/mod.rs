@@ -711,6 +711,11 @@ pub struct ServerState {
     /// the window a point names.
     #[cfg(test)]
     window_hook: std::sync::Mutex<Option<WindowHook>>,
+    /// Tests only: told when a join is about to take the client map to join,
+    /// where it checks read access, so a test can change access while the
+    /// join waits for the map.
+    #[cfg(test)]
+    join_takes_clients: tokio::sync::Notify,
     /// Brings workspaces back from object storage (DSK-314). `None` on the
     /// filesystem backend, where the volume is all there is.
     cold_start: Option<cold_start::ColdStart>,
@@ -947,6 +952,8 @@ impl ServerState {
             panic_tenant_trigger,
             #[cfg(test)]
             window_hook: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            join_takes_clients: tokio::sync::Notify::new(),
             cold_start,
             blob_upload_gate: Arc::new(tokio::sync::Semaphore::new(blob_upload_permits)),
             ingest_http_client,
@@ -2107,12 +2114,16 @@ impl ServerState {
     ///
     /// Every path that changes who may read a document calls this once the
     /// change is stored: a share revoked or set to none, a member's grants
-    /// dropped by the control plane, ownership moved, a save with its own
-    /// share list. A connection that leaves is told as a refused join is
-    /// (`ERR_VIEW_FORBIDDEN`), and the Y.Doc goes once nobody is left on it.
-    /// One that may still read the document stays as it is: an editor lowered
-    /// to viewer still reads, and the write gate in `handle_sync` refuses its
-    /// writes.
+    /// dropped by the control plane, ownership moved. A connection that
+    /// leaves is told as a refused join is (`ERR_VIEW_FORBIDDEN`), and the
+    /// Y.Doc goes once nobody is left on it. One that may still read the
+    /// document stays as it is: an editor lowered to viewer still reads, and
+    /// the write gate in `handle_sync` refuses its writes.
+    ///
+    /// Two limits. A connection's role is the one it signed in with: one whose
+    /// role is lowered keeps what the old one let it read until its token
+    /// expires or is revoked (the session recheck). And frames already queued
+    /// for a connection, up to its queue's 100, still reach it.
     pub(crate) async fn recheck_readers(&self, ws: &WorkspaceId, doc_id: &DocId) {
         // Why a joined connection may no longer read the document, if so. Only
         // a refusal counts: a document that isn't listed (one being deleted,
@@ -5718,6 +5729,8 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
     // access stored meanwhile is seen here, or its re-check of the document's
     // readers (`recheck_readers`) finds this connection joined. Checked before
     // the lock, a join waiting for it went ahead on the access it had.
+    #[cfg(test)]
+    state.join_takes_clients.notify_one();
     let joined = {
         let mut clients = state.clients.write().await;
         // Client record vanished mid-join (disconnect race) — nothing to do.
@@ -8705,14 +8718,16 @@ mod tests {
         let (state, doc_id, client_id, mut rx) = shared_with_a_reader().await;
         let ws = WorkspaceId::single_tenant();
 
-        // Held, the client map keeps the join waiting where it joins.
+        // Held, the client map keeps the join waiting where it joins. The
+        // test runs on one thread, so the join goes from the point it tells
+        // of to waiting for the map before this test goes on.
         let held = state.clients.read().await;
         let join = tokio::spawn({
             let state = state.clone();
             let frame = encode_message(MESSAGE_JOIN_DOC, &JoinDocRequest { doc_id: doc_id.clone() }).unwrap();
             async move { handle_join_doc(client_id, &frame, &state).await }
         });
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        state.join_takes_clients.notified().await;
         state.doc_store.update_document_shares(&ws, &doc_id, &[]).expect("unshare");
         drop(held);
         join.await.expect("join");

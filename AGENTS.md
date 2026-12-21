@@ -221,12 +221,17 @@ connection is answered `ERR_ALREADY_AUTHENTICATED` and changes nothing.
 
 **Read access holds on an open connection:** `JOIN_DOC` checks read access, and
 every path that changes who may read a document calls
-`ServerState::recheck_readers` once the change is stored (the share, transfer
-and save routes, and the control plane's `purge-member` and `retain-members`).
-The connections that may no longer read it leave it and are told
+`ServerState::recheck_readers` once the change is stored: the share and
+transfer routes, and the control plane's `purge-member` and `retain-members`,
+for every document they rewrote, even when another's write failed. The
+connections that may no longer read it leave it and are told
 `ERR_VIEW_FORBIDDEN`, as a refused join is; a state request (`SyncStep1`) checks
 read access too. Anything new that changes a document's owner or shares must
 call it, or a connection joined before the change keeps receiving the document.
+Two limits: a connection keeps the workspace role it signed in with, so one
+whose role is lowered keeps what the old role let it read until its token
+expires or is revoked; and frames already queued for it (up to 100) still
+reach it.
 
 **Offline-first architecture**:
 - **OfflineQueue**: Queues save/delete operations when disconnected, processes on reconnect

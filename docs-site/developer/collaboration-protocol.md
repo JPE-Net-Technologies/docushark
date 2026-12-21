@@ -181,6 +181,11 @@ A connection that can still read the document keeps it. One lowered from edit to
 view goes on receiving updates, and each write it sends is answered with
 `ERR_EDIT_FORBIDDEN` and isn't applied.
 
+Two limits apply. A connection keeps the workspace role its token gave it at
+`AUTH`: a workspace owner made a member goes on reading what an owner may until
+the token expires or is revoked. And frames queued for a connection before its
+access went, up to 100, still reach it.
+
 ### Closed workspaces
 
 The relay's operator can close a workspace for good. From then on the relay
