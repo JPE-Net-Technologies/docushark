@@ -305,19 +305,16 @@ impl RecentSends {
             by_holder.retain(|_, held| !held.is_empty());
             shrink_if_sparse(by_holder);
         }
-        // The send just recorded is never the one to go.
+        // The send just recorded is never the one to go: a holder whose only
+        // send it is has none to give up.
         let recording = |key: &(WorkspaceId, String)| key.0 == *ws && key.1 == user;
-        let spare = |key: &(WorkspaceId, String), held: &HashMap<String, u64>| {
-            held.len() > usize::from(recording(key))
-        };
         while *total > self.in_all {
-            let Some(most) = by_holder.iter().filter(|(key, held)| spare(key, held)).map(|(_, held)| held.len()).max()
-            else {
+            let Some(most) = by_holder.values().map(HashMap::len).max() else {
                 break;
             };
             let victim = by_holder
                 .iter()
-                .filter(|(key, held)| held.len() == most && spare(key, held))
+                .filter(|(_, held)| held.len() == most)
                 .filter_map(|(key, held)| {
                     held.iter()
                         .filter(|(sent, _)| !(recording(key) && sent.as_str() == hash))
