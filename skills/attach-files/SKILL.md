@@ -38,7 +38,8 @@ the bytes). Work in one **relay** document.
   big for base64.
 - `blobRef` — attach a file already in the workspace store that you can read
   (from `list_files` on a document you can open) without moving bytes. A file
-  you can't read is refused as not found: send its bytes instead.
+  you can't read is refused as not found: send its bytes instead. A file only
+  just added in the editor can take a few seconds to become attachable.
 
 It returns `{shapeId, blobRef, mimeType, sizeBytes, fileCategory}`. Pass
 `mimeType` explicitly when you know it; otherwise the relay infers from the

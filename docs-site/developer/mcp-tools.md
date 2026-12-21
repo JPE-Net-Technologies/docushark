@@ -414,7 +414,10 @@ storage quota gets `ERR_STORAGE_QUOTA`; an `add_file` upload over it gets
   `add_file` call sent its bytes. Otherwise nothing is written and the call is
   refused with `ERR_FILE_NOT_FOUND`, worded as for a file that isn't stored:
   send the bytes instead. Prose is checked as the document will hold it, with
-  character references decoded. With `[permissions].enforce_private_docs` off,
+  character references decoded. A file added to an open document in the editor
+  counts once the relay's next snapshot of that document records it, within
+  seconds; until then only a write to the shape, reference, field or page that
+  holds it may name it again. With `[permissions].enforce_private_docs` off,
   every member reads every file in the workspace, and this check refuses nothing.
 - **No open-in-editor link yet.** `create_document` returns the document `id`;
   a deep link back into the editor is not yet wired.
