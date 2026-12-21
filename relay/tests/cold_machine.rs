@@ -2191,3 +2191,160 @@ async fn a_refused_upload_lets_no_one_name_the_file() {
     let named = relay.names_in_a_new_document("bob", &hash).await;
     assert!(refused(&named), "record failed: {named:?}");
 }
+
+// ─────────────────────────────── reading files by hash ───────────────
+
+/// What reading a file by its hash answers a caller: GET (a redirect is not
+/// followed), HEAD, download-url, and the upload shortcut's status and
+/// whether it says the file is stored.
+#[derive(Debug, PartialEq)]
+struct Reads {
+    get: StatusCode,
+    head: StatusCode,
+    download_url: StatusCode,
+    upload_url: (StatusCode, bool),
+}
+
+/// A caller who may read the file.
+const READS: Reads = Reads {
+    get: StatusCode::FOUND,
+    head: StatusCode::NO_CONTENT,
+    download_url: StatusCode::OK,
+    upload_url: (StatusCode::OK, true),
+};
+
+/// Anyone else, as for a file that isn't stored; the upload shortcut asks for
+/// the bytes.
+const REFUSED: Reads = Reads {
+    get: StatusCode::NOT_FOUND,
+    head: StatusCode::NOT_FOUND,
+    download_url: StatusCode::NOT_FOUND,
+    upload_url: (StatusCode::CONFLICT, false),
+};
+
+impl Relay {
+    fn member(&self, sub: &str) -> String {
+        self.issuer.mint(sub, WS, WorkspaceRole::Member)
+    }
+
+    /// A private document of `sub`'s, a member, holding a file card for
+    /// `hash`, saved as the editor saves it.
+    async fn doc_with_file(&self, sub: &str, id: &str, hash: &str) {
+        let file = json!({ "id": "f1", "type": "file", "x": 0, "y": 0, "width": 200, "height": 160,
+            "blobRef": hash, "fileName": "photo.png" });
+        let doc = json!({ "id": id, "name": "Photos", "pageOrder": ["p1"], "activePageId": "p1",
+            "pages": { "p1": { "id": "p1", "name": "Page 1", "shapes": { "f1": file }, "shapeOrder": ["f1"] } } });
+        let (status, answer) = self.request(self.member(sub), Method::PUT, &format!("/api/docs/{id}"), Some(doc)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    /// Share `id` with `with` at `permission`, as its owner; "none" removes it.
+    async fn share(&self, owner: &str, id: &str, with: &str, permission: &str) {
+        let shares = json!({ "shares": [{ "userId": with, "userName": with, "permission": permission, "sharedAt": 0 }] });
+        let (status, answer) = self.request(self.member(owner), Method::POST, &format!("/api/docs/{id}/share"), Some(shares)).await;
+        assert!(status.is_success(), "share: {status} {answer}");
+    }
+
+    /// What reading `hash` by its hash answers `token`.
+    async fn reads(&self, token: &str, hash: &str) -> Reads {
+        let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("a client");
+        let url = |path: &str| format!("{}{path}", self.base);
+        let get = client.get(url(&format!("/api/blobs/{hash}"))).bearer_auth(token).send().await.expect("GET").status();
+        let head = client.head(url(&format!("/api/blobs/{hash}"))).bearer_auth(token).send().await.expect("HEAD").status();
+        let download_url = client
+            .post(url(&format!("/api/v1/blobs/{hash}/download-url")))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("download-url")
+            .status();
+        let minted = client
+            .post(url(&format!("/api/v1/blobs/{hash}/upload-url")))
+            .bearer_auth(token)
+            .json(&json!({ "size": 16, "mimeType": "image/png" }))
+            .send()
+            .await
+            .expect("upload-url");
+        let status = minted.status();
+        let answer: Value = minted.json().await.unwrap_or_default();
+        Reads { get, head, download_url, upload_url: (status, answer["exists"] == json!(true)) }
+    }
+}
+
+/// Over object storage, reading a file by its hash requires access to it. A
+/// reader of a document that refers to the file is redirected to the bytes,
+/// finds it with HEAD, gets a download URL and is told it is stored; so is
+/// whoever just sent its bytes. Anyone else, including a reader whose share
+/// was removed and an MCP client's bearer, gets what an unstored hash gets,
+/// and no redirect. The rule holds after a restart and on a machine that
+/// restored the workspace from storage, where the record of who sent what
+/// is gone. While storage can't be read, a machine without the workspace
+/// answers 503.
+#[tokio::test]
+async fn reading_a_file_by_its_hash_requires_access_to_it_over_storage() {
+    let mut relay = Relay::running().await;
+    let (status, hash) = relay.send_file_as("dana", b"dana's private photo").await;
+    assert_eq!(status, StatusCode::OK);
+    relay.doc_with_file("dana", "photos", &hash).await;
+    relay.share("dana", "photos", "erin", "view").await;
+    let (status, sent) = relay.send_file_as("carol", b"carol's photo, in no document yet").await;
+    assert_eq!(status, StatusCode::OK);
+    relay
+        .fake
+        .wait_for("the photo's reference in the ledger", |s| {
+            s.json("blob_ledger.json").is_some_and(|ledger| {
+                ledger["docRefs"].as_array().into_iter().flatten().any(|row| {
+                    row["docId"] == json!("photos") && row["hashes"].as_array().is_some_and(|h| h.contains(&json!(hash)))
+                })
+            })
+        })
+        .await;
+    relay
+        .fake
+        .wait_for("erin's share in the stored index", |s| {
+            let index = s.json("index.json").unwrap_or_default();
+            let entry = match &index {
+                Value::Object(map) => map.get("photos").cloned(),
+                Value::Array(list) => list.iter().find(|m| m["id"] == json!("photos")).cloned(),
+                _ => None,
+            };
+            entry.is_some_and(|m| m["sharedWith"].as_array().is_some_and(|shares| shares.iter().any(|x| x["userId"] == json!("erin"))))
+        })
+        .await;
+    let unstored = BlobStore::compute_hash(b"a photo nobody sent");
+
+    for phase in ["running", "restarted", "restored"] {
+        match phase {
+            "restarted" => relay.restart().await,
+            "restored" => relay.replace().await,
+            _ => {}
+        }
+        // On the restored machine this is the first request: it waits for the restore.
+        assert_eq!(relay.reads(&relay.member("dana"), &hash).await, READS, "{phase}: its owner");
+        assert_eq!(relay.reads(&relay.member("erin"), &hash).await, READS, "{phase}: a reader");
+        assert_eq!(relay.reads(&relay.member("bob"), &hash).await, REFUSED, "{phase}: a member who can't read it");
+        let bearer = relay.issuer.mint_mcp_bearer("bob", WS, WorkspaceRole::Member, &format!("{}/mcp", relay.base));
+        assert_eq!(relay.reads(&bearer, &hash).await, REFUSED, "{phase}: an MCP client's bearer");
+        assert_eq!(relay.reads(&relay.member("bob"), &unstored).await.get, StatusCode::NOT_FOUND, "{phase}");
+        let sender = if phase == "running" { READS } else { REFUSED };
+        assert_eq!(relay.reads(&relay.member("carol"), &sent).await, sender, "{phase}: whoever sent it");
+        assert_eq!(relay.reads(&relay.member("bob"), &sent).await, REFUSED, "{phase}: not anyone else");
+    }
+
+    relay.share("dana", "photos", "erin", "none").await;
+    assert_eq!(relay.reads(&relay.member("erin"), &hash).await, REFUSED, "once her share is removed");
+
+    relay.replace().await;
+    relay.fake.down.store(true, Ordering::SeqCst);
+    let unavailable = Reads {
+        get: StatusCode::SERVICE_UNAVAILABLE,
+        head: StatusCode::SERVICE_UNAVAILABLE,
+        download_url: StatusCode::SERVICE_UNAVAILABLE,
+        upload_url: (StatusCode::SERVICE_UNAVAILABLE, false),
+    };
+    assert_eq!(relay.reads(&relay.member("dana"), &hash).await, unavailable, "storage down, its owner");
+    assert_eq!(relay.reads(&relay.member("bob"), &hash).await, unavailable, "storage down, anyone");
+    relay.fake.down.store(false, Ordering::SeqCst);
+    assert_eq!(relay.reads(&relay.member("dana"), &hash).await, READS);
+    assert_eq!(relay.reads(&relay.member("bob"), &hash).await, REFUSED);
+}

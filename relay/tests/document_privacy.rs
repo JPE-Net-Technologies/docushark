@@ -1801,3 +1801,91 @@ async fn flag_off_a_stored_file_attaches_by_hash() {
         .await;
     assert!(attached.is_ok(), "{attached:?}");
 }
+
+/// A client that follows no redirect, so a test sees a 302 as a 302.
+fn no_redirects() -> reqwest::Client {
+    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("a client")
+}
+
+impl Harness {
+    /// What `GET /api/blobs/:hash` answers `token`: the status, and the body
+    /// with the hash written as `<hash>`.
+    async fn get_blob_with(&self, token: &str, hash: &str) -> (StatusCode, Vec<u8>) {
+        let resp = no_redirects()
+            .get(format!("{}/api/blobs/{hash}", self.base))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("read a file");
+        (resp.status(), resp.bytes().await.expect("the body").to_vec())
+    }
+
+    /// [`Self::get_blob_with`] as `sub`, a member.
+    async fn get_blob(&self, sub: &str, hash: &str) -> (StatusCode, Vec<u8>) {
+        self.get_blob_with(&self.token(sub, WorkspaceRole::Member), hash).await
+    }
+
+    /// What `HEAD /api/blobs/:hash` answers `sub`, a member.
+    async fn head_blob(&self, sub: &str, hash: &str) -> StatusCode {
+        no_redirects()
+            .head(format!("{}/api/blobs/{hash}", self.base))
+            .bearer_auth(self.token(sub, WorkspaceRole::Member))
+            .send()
+            .await
+            .expect("look for a file")
+            .status()
+    }
+}
+
+/// An answer with `hash` written as `<hash>`, to compare it with another's.
+fn with_hash_hidden((status, body): (StatusCode, Vec<u8>), hash: &str) -> (StatusCode, String) {
+    (status, String::from_utf8_lossy(&body).replace(hash, "<hash>"))
+}
+
+/// Reading a file by its hash requires access to it: a document the caller
+/// can read that refers to it, or having sent its bytes. A member with
+/// neither gets the answer a hash that isn't stored gets, word for word, and
+/// so do a reader whose share was removed and an MCP client's bearer.
+#[tokio::test]
+async fn reading_a_file_by_its_hash_requires_access_to_it() {
+    let h = Harness::start(true).await;
+    let secret = b"alice's private notes, read by hash".as_slice();
+    let hash = h.upload("alice", secret).await;
+    h.doc_with_file("alice", "files", Some(&hash)).await;
+    let unstored = blob_hash(b"a file nobody sent");
+    let not_stored = with_hash_hidden(h.get_blob("bob", &unstored).await, &unstored);
+    assert_eq!(not_stored.0, StatusCode::NOT_FOUND);
+
+    assert_eq!(h.get_blob("alice", &hash).await, (StatusCode::OK, secret.to_vec()), "its owner");
+    assert_eq!(with_hash_hidden(h.get_blob("bob", &hash).await, &hash), not_stored, "a member who can't read it");
+
+    h.share("alice", "files", "carol", "view").await;
+    assert_eq!(h.get_blob("carol", &hash).await, (StatusCode::OK, secret.to_vec()), "a reader");
+    h.share("alice", "files", "carol", "none").await;
+    assert_eq!(with_hash_hidden(h.get_blob("carol", &hash).await, &hash), not_stored, "once her share is removed");
+
+    let bearer = h.issuer.mint_mcp_bearer("bob", WS, WorkspaceRole::Member, &format!("{}/mcp", h.base));
+    assert_eq!(with_hash_hidden(h.get_blob_with(&bearer, &hash).await, &hash), not_stored, "an MCP client's bearer");
+
+    let sent = b"bob's own photo, read back".as_slice();
+    let mine = h.upload("bob", sent).await;
+    assert_eq!(h.get_blob("bob", &mine).await, (StatusCode::OK, sent.to_vec()), "what he just sent");
+}
+
+/// HEAD finds a file only for whoever may read it: 204 for a reader, and for
+/// whoever sent its bytes, right after; 404 for anyone else, as for a hash
+/// that isn't stored.
+#[tokio::test]
+async fn a_head_finds_a_file_only_for_whoever_may_read_it() {
+    let h = Harness::start(true).await;
+    let hash = h.upload("alice", b"alice's notes, looked for with HEAD").await;
+    h.doc_with_file("alice", "files", Some(&hash)).await;
+    assert_eq!(h.head_blob("bob", &blob_hash(b"stored nowhere")).await, StatusCode::NOT_FOUND);
+    assert_eq!(h.head_blob("bob", &hash).await, StatusCode::NOT_FOUND, "a member who can't read it");
+    h.share("alice", "files", "bob", "view").await;
+    assert_eq!(h.head_blob("bob", &hash).await, StatusCode::NO_CONTENT, "a reader");
+
+    let fresh = h.upload("carol", b"carol's photo, just sent").await;
+    assert_eq!(h.head_blob("carol", &fresh).await, StatusCode::NO_CONTENT, "its sender, right after");
+    assert_eq!(h.head_blob("dave", &fresh).await, StatusCode::NOT_FOUND, "nobody else");
+}

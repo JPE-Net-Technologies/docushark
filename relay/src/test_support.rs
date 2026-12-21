@@ -120,6 +120,32 @@ impl OidcTestIssuer {
         jsonwebtoken::encode(&header, &claims, &self.encoding_key).expect("encode test token")
     }
 
+    /// A member's bearer as an MCP client holds it: `aud = [resource,
+    /// audience]`, where the resource is the pod's `{origin}/mcp` (AU-2's
+    /// production shape), for `sub` in `workspace` with `role`.
+    pub fn mint_mcp_bearer(&self, sub: &str, workspace: &str, role: WorkspaceRole, resource: &str) -> String {
+        let now = Utc::now().timestamp() as u64;
+        let claims = OidcClaims {
+            iss: TEST_ISSUER.to_string(),
+            sub: sub.to_string(),
+            aud: serde_json::json!([resource, TEST_AUDIENCE]),
+            iat: now,
+            exp: now + 3600,
+            jti: format!("tok_test_{}", nanoid::nanoid!(12)),
+            wsp: vec![WorkspaceClaim {
+                id: workspace.to_string(),
+                role,
+                region: "default".to_string(),
+                quota_bytes: None,
+                editor_limit: None,
+                max_doc_bytes: None,
+            }],
+        };
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some(self.kid.clone());
+        jsonwebtoken::encode(&header, &claims, &self.encoding_key).expect("encode test token")
+    }
+
     /// AU-2: validate `token` against this issuer with an optional per-pod
     /// `resource` accepted alongside the standard audience.
     pub async fn validate(

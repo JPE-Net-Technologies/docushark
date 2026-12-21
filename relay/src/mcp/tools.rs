@@ -5949,12 +5949,12 @@ fn refuse_unreadable_blobs(
 /// - this call sent the blob's bytes ([`ToolContext::uploaded_blob`]);
 /// - the document's recorded references include it: the dispatch gate has
 ///   already required Editor on `doc_id`, so its readers include the caller,
-///   and this one lookup spares the workspace-wide check below;
-/// - the caller sent its bytes within the last day, in an earlier call or
-///   another way ([`crate::server::blobs::BlobStore::holds_possession`]): an
-///   import uploads its files first and writes the documents after; or
+///   and this one lookup spares the read rule's; or
 /// - the caller can read it ([`crate::api::blob_read_allowed`], the rule the
-///   reads apply).
+///   reads apply): they sent its bytes within the last day, in an earlier call
+///   or another way ([`crate::server::blobs::BlobStore::holds_possession`]),
+///   as an import uploads its files first and writes the documents after; or
+///   a document they can read refers to it.
 ///
 /// The same lookups for any hash, stored or not, with no parse and no read of
 /// the document: a refusal costs about as much as the answer for a blob that
@@ -5964,10 +5964,6 @@ fn refuse_unreadable_blobs(
 fn may_name_blob(ctx: &ToolContext, doc_id: &DocId, hash: &str) -> bool {
     ctx.uploaded_blob.as_deref() == Some(hash)
         || ctx.blob_store.doc_refers_to(&ctx.workspace_id, doc_id.as_str(), hash)
-        || ctx
-            .user_id
-            .as_deref()
-            .is_some_and(|user| ctx.blob_store.holds_possession(&ctx.workspace_id, user, hash))
         || crate::api::blob_read_allowed(
             ctx.blob_store,
             ctx.relay,
@@ -14814,6 +14810,29 @@ mod tests {
             snapshot_refs(f, "bown", &bown);
             dispatch(&bob(f), "docushark_add_file", &attach).unwrap();
             assert!(bdoc_refers_to(f, &fresh));
+        }
+
+        /// `get_file` reads a file named in a document the caller can read only
+        /// if they may read the file. A reference a live edit put in Bob's open
+        /// document, not yet recorded, doesn't pass for a file only Alice's
+        /// document records; once Bob has sent its bytes, he may read it.
+        #[test]
+        fn get_file_reads_a_file_only_for_whoever_may_read_it() {
+            let dir = TempDir::new().unwrap();
+            let files = seed_files(&dir.path().to_path_buf());
+            let f = &files.f;
+            let ws = WorkspaceId::single_tenant();
+            let bown = f.make_resident("bown");
+            bown.insert_shapes("p1", &[("copied".to_string(), json!({
+                "id": "copied", "type": "file", "x": 0.0, "y": 0.0, "width": 200.0, "height": 160.0,
+                "blobRef": files.secret, "fileName": "secret.txt"
+            }))])
+            .unwrap();
+            let read = json!({"docId": "bown", "blobRef": files.secret});
+            let err = dispatch(&bob(f), "docushark_get_file", &read).expect_err("only Alice's document records it");
+            assert!(err.starts_with("ERR_FILE_NOT_FOUND"), "{err}");
+            f.blob_store.record_possession(&ws, "bob", &files.secret);
+            dispatch(&bob(f), "docushark_get_file", &read).expect("he sent its bytes");
         }
 
         /// A closed document's page is stored as written when every block has
