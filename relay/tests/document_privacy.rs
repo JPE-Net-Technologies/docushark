@@ -1370,6 +1370,23 @@ async fn attaching_a_file_by_hash_needs_read_access_to_it() {
         refused.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND") && e.contains("send its bytes")),
         "{refused:?}"
     );
+    // Word for word the answer for a hash that isn't stored, and on a page
+    // that doesn't exist both get the page's answer.
+    let unstored = blob_hash(b"stored nowhere");
+    let not_stored = bob(
+        "docushark_add_file",
+        json!({ "docId": "bob-files", "pageId": "p1", "fileName": "notes.txt", "blobRef": unstored }),
+    )
+    .await;
+    assert_eq!(not_stored.map_err(|e| e.replace(&unstored, &hash)), refused.clone());
+    for blob in [&hash, &unstored] {
+        let on_no_page = bob(
+            "docushark_add_file",
+            json!({ "docId": "bob-files", "pageId": "nope", "fileName": "notes.txt", "blobRef": blob }),
+        )
+        .await;
+        assert!(on_no_page.as_ref().is_err_and(|e| e.starts_with("ERR_PAGE_NOT_FOUND")), "{on_no_page:?}");
+    }
     let named = bob(
         "docushark_add_shape",
         json!({ "docId": "bob-files", "pageId": "p1",

@@ -320,8 +320,8 @@ pub(crate) fn normalize_stored_mime(mime: &str) -> String {
 /// caller must be able to read at least one document in the workspace that
 /// references the blob — otherwise a member denied a private doc could still
 /// fetch its images/attachments by content hash (blob hashes are derivable and
-/// shared workspace-wide). An orphan blob (no referencing doc) is readable only
-/// by a workspace owner/admin, mirroring the unowned-doc rule.
+/// shared workspace-wide). With enforcement on, an orphan blob (no referencing
+/// doc) is readable by no caller here, workspace owners and admins included.
 fn caller_can_read_blob(
     state: &Arc<ServerState>,
     ws: &WorkspaceId,
