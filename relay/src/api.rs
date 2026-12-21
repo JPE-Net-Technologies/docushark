@@ -866,9 +866,11 @@ async fn purge_member_handler(
 
     // Notify connected clients (e.g. a workspace owner with the doc or list
     // open) so the dropped grant disappears without a manual refresh. No JWT
-    // subject on an internal call → actor `None`.
+    // subject on an internal call → actor `None`. The user's own connections
+    // to those documents stop receiving them.
     for doc_id in &purged {
         state.emit_doc_event(&ws, doc_id, DocEventType::Updated, None);
+        state.recheck_readers(&ws, doc_id).await;
     }
 
     log::info!(
@@ -934,9 +936,11 @@ async fn retain_members_handler(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response(),
     };
     if !body.dry_run {
-        // Connected clients see the change without a refresh.
+        // Connected clients see the change without a refresh, and those whose
+        // grant went stop receiving the document.
         for doc_id in &report.documents {
             state.emit_doc_event(&ws, doc_id, DocEventType::Updated, None);
+            state.recheck_readers(&ws, doc_id).await;
         }
     }
     log::info!(
@@ -2229,6 +2233,9 @@ async fn save_doc_handler(
                 DocEventType::Updated
             };
             state.emit_doc_event(&ws, &doc_id, event_type, Some(claims.sub.clone()));
+            // The body carries the share list: whoever this one leaves out
+            // stops receiving the document now.
+            state.recheck_readers(&ws, &doc_id).await;
             // Refresh the blob refcount; release+GC anything this doc dropped.
             if let Err(e) = state.blob_store().sync_doc_refs(&ws, doc_id.as_str(), blob_refs) {
                 log::warn!(
@@ -2352,6 +2359,8 @@ async fn share_doc_handler(
     }
 
     state.emit_doc_event(&ws, &doc_id, DocEventType::Updated, Some(claims.sub.clone()));
+    // Whoever the new shares leave out stops receiving the document now.
+    state.recheck_readers(&ws, &doc_id).await;
 
     (StatusCode::OK, Json(WriteAck { success: true })).into_response()
 }
@@ -2828,6 +2837,9 @@ async fn transfer_doc_handler(
     }
 
     state.emit_doc_event(&ws, &doc_id, DocEventType::Updated, Some(claims.sub.clone()));
+    // A document that had no owner was open to every member: those its new
+    // owner hasn't shared it with stop receiving it now.
+    state.recheck_readers(&ws, &doc_id).await;
 
     (StatusCode::OK, Json(WriteAck { success: true })).into_response()
 }
