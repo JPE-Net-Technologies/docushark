@@ -166,6 +166,27 @@ The relay keeps one connection from holding up the others:
   object storage, and can't read it, answers `JOIN_DOC` with `ERR_RATE_LIMIT`
   too: back off and join again. Any other refusal is final for the connection.
 
+### Access to a document
+
+`JOIN_DOC` is refused with `ERR_VIEW_FORBIDDEN` when the connection may not read
+the document. A connection already joined is held to the same rule: when its
+read access is taken away (its share is revoked or set to none, a document that
+had no owner is given one, or a deleted document it stayed joined to is
+restored, which brings it back unshared), the relay sends it an `ERROR` frame
+with `ERR_VIEW_FORBIDDEN` and takes it off the document. From then on it gets none of
+the document's updates or presence, and its `SyncStep1` isn't answered. The
+connection stays open and signed in. Treat the frame as a refused join: stop
+syncing the document.
+
+A connection that can still read the document keeps it. One lowered from edit to
+view goes on receiving updates, and each write it sends is answered with
+`ERR_EDIT_FORBIDDEN` and isn't applied.
+
+Two limits apply. A connection keeps the workspace role its token gave it at
+`AUTH`: a workspace owner made a member goes on reading what an owner may until
+the token expires or is revoked. And frames queued for a connection before its
+access went, up to 100, still reach it.
+
 ### Closed workspaces
 
 The relay's operator can close a workspace for good. From then on the relay

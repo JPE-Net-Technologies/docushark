@@ -251,6 +251,22 @@ per-workspace bucket of their own, sized by the read quota, and stop while a
 connection has a backlog. A connection signs in once: `AUTH` on a signed-in
 connection is answered `ERR_ALREADY_AUTHENTICATED` and changes nothing.
 
+**Read access holds on an open connection:** `JOIN_DOC` checks read access, and
+every path that changes who may read a document calls
+`ServerState::recheck_readers` once the change is stored: the share and
+transfer routes, a save that creates the document (a deleted one restored
+comes back its restorer's and unshared, and its delete left its connections
+joined), and the control plane's `purge-member` and `retain-members`, for every
+document they rewrote, even when another's write failed. The
+connections that may no longer read it leave it and are told
+`ERR_VIEW_FORBIDDEN`, as a refused join is; a state request (`SyncStep1`) checks
+read access too. Anything new that changes a document's owner or shares must
+call it, or a connection joined before the change keeps receiving the document.
+Two limits: a connection keeps the workspace role it signed in with, so one
+whose role is lowered keeps what the old role let it read until its token
+expires or is revoked; and frames already queued for it (up to 100) still
+reach it.
+
 **Offline-first architecture**:
 - **OfflineQueue**: Queues save/delete operations when disconnected, processes on reconnect
 - **SyncStateManager**: Coordinates queue, storage, and connection state with auto-retry
