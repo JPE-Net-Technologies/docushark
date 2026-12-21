@@ -7,8 +7,8 @@
 //! of the document's updates or presence, and gets no answer to a state request
 //! (`SyncStep1`). Connections that keep their access stay as they were: a
 //! reader still reads, an editor lowered to viewer still reads and can't write,
-//! and a connection to another workspace's document of the same id is left
-//! alone.
+//! and the readers of other documents, in the same workspace or another
+//! workspace's document of the same id, are left alone.
 //!
 //! The paths: a share revoked, or lowered to none; a member's grants dropped by
 //! the control plane (`purge-member`, `retain-members`); ownership moved off a
@@ -482,13 +482,18 @@ async fn a_save_whose_share_list_leaves_a_reader_out_stops_reaching_them() {
     reaches_only_the_kept(&mut alice, &mut carol, &mut bob, "after").await;
 }
 
-/// Connections are matched by workspace as well as document id: revoking a
-/// share in one workspace leaves a reader of another workspace's document of
-/// the same id where it was.
+/// Connections are matched by workspace and document: revoking a share leaves
+/// the readers of other documents where they were, though they may not read
+/// this one. Here another document in the same workspace, and another
+/// workspace's document of the same id.
 #[tokio::test]
-async fn a_revoke_leaves_another_workspaces_document_of_the_same_id_alone() {
+async fn a_revoke_leaves_the_readers_of_other_documents_alone() {
     let relay = Relay::start().await;
     let (mut alice, mut bob, mut carol) = three_joined(&relay, "d-same", "view").await;
+    // Dave's own document, open in two of his tabs.
+    relay.create("dave", "d-dave", &[]).await;
+    let mut dave = Conn::joined(&relay, WS, "dave", WorkspaceRole::Member, "d-dave").await;
+    let mut dave_tab = Conn::joined(&relay, WS, "dave", WorkspaceRole::Member, "d-dave").await;
     // The same id in the other workspace: Erin's, shared with Frank.
     let erin = relay.issuer.mint("erin", OTHER_WS, WorkspaceRole::Member);
     let status = reqwest::Client::new()
@@ -515,7 +520,10 @@ async fn a_revoke_leaves_another_workspaces_document_of_the_same_id_alone() {
     relay.share("alice", "d-same", &[("carol", "view")]).await;
 
     bob.expect_told_access_removed().await;
+    assert_eq!(dave.error_within(QUIET_MS).await, None, "the reader of another document is told nothing");
     assert_eq!(frank.error_within(QUIET_MS).await, None, "the other workspace's reader is told nothing");
+    dave_tab.write("dave").await;
+    dave.expect_update("dave").await;
     erin.write("beta").await;
     frank.expect_update("beta").await;
     reaches_only_the_kept(&mut alice, &mut carol, &mut bob, "after").await;
