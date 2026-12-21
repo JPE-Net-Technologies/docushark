@@ -37,9 +37,10 @@ the bytes). Work in one **relay** document.
   `ERR_INGEST_NOT_CONFIGURED` when no allowlist is set. Use for anything too
   big for base64.
 - `blobRef` — attach a file already in the workspace store that you can read
-  (from `list_files` on a document you can open) without moving bytes. A file
-  you can't read is refused as not found: send its bytes instead. A file only
-  just added in the editor can take a few seconds to become attachable.
+  (from `list_files` on a document you can open), or one whose bytes you sent
+  in the last 24 hours, without moving bytes. Any other file is refused as not
+  found: send its bytes instead. A file someone else only just added in the
+  editor can take a few seconds to become attachable.
 
 It returns `{shapeId, blobRef, mimeType, sizeBytes, fileCategory}`. Pass
 `mimeType` explicitly when you know it; otherwise the relay infers from the
@@ -65,8 +66,8 @@ upload with `ERR_QUOTA_EXCEEDED` and nothing is attached.
   `<img src="blob://<hash>">` via `set_prose` with `format:"html"`. Upload
   new bytes with `add_file` first (the card can live on any canvas page),
   then reuse its `blobRef` in the prose image.
-- A document can refer only to files you can read. A `blob://<hash>` in prose,
-  a label or any other text that names a file you can't read is refused as not
-  found, like a `blobRef` would be.
+- A document can refer only to files you can read, or whose bytes you sent in
+  the last 24 hours. A `blob://<hash>` in prose, a label or any other text that
+  names any other file is refused as not found, like a `blobRef` would be.
 - Don't base64 multi-megabyte files into a tool call reflexively — prefer the
   `url` source, or ask the user to drag the file into the app.
