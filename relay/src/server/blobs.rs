@@ -209,42 +209,113 @@ impl std::fmt::Display for SaveBlobError {
 /// uploads its files first and writes the documents that show them after.
 pub const POSSESSION_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// The most entries a [`RecentSends`] keeps. Past it, entries older than
-/// [`POSSESSION_TTL_MS`] go first, then the older half of the rest: the newest,
-/// the ones a write is about to name, stay.
-const RECENT_SENDS_CAP: usize = 50_000;
+/// The most sends [`RecentSends`] keeps for one caller in one workspace. An
+/// import sends one page's files and then writes that page, so the sends it
+/// still needs are its newest, at most one page's files; its older ones are
+/// already named. A page would need more than this many images, some 800 KB of
+/// image references alone, for one of them to go before its write. Past it,
+/// the caller's own oldest send goes, and no one else's.
+const SENDS_PER_HOLDER: usize = 10_000;
 
-/// `(workspace, user, hash)` → when it was last recorded, in milliseconds
-/// since the epoch, for [`POSSESSION_TTL_MS`]. In memory only: a restart
-/// forgets it.
+/// The most sends [`RecentSends`] keeps in all, about 12 MB. Past it, lapsed
+/// sends go first, then the oldest send of whoever holds the most.
+const SENDS_IN_ALL: usize = 100_000;
+
+/// How often, at most, a full [`RecentSends`] looks for lapsed sends.
+const SENDS_PRUNE_EVERY_MS: u64 = 60 * 1000;
+
+/// The sends of each `(workspace, user)`: hash → when it was last sent, in
+/// milliseconds since the epoch.
 #[derive(Default)]
-struct RecentSends(RwLock<HashMap<(WorkspaceId, String, String), u64>>);
+struct Sends {
+    by_holder: HashMap<(WorkspaceId, String), HashMap<String, u64>>,
+    /// How many sends `by_holder` holds, over every holder.
+    total: usize,
+    /// When lapsed sends were last looked for.
+    pruned_at: u64,
+}
+
+/// Who sent which blob's bytes, and when, for [`POSSESSION_TTL_MS`]. In memory
+/// only: a restart forgets it.
+struct RecentSends {
+    sends: RwLock<Sends>,
+    per_holder: usize,
+    in_all: usize,
+}
+
+impl Default for RecentSends {
+    fn default() -> Self {
+        Self::with_limits(SENDS_PER_HOLDER, SENDS_IN_ALL)
+    }
+}
+
+/// The hash of the oldest send in `held`.
+fn oldest_send(held: &HashMap<String, u64>) -> Option<String> {
+    held.iter().min_by_key(|(_, at)| **at).map(|(hash, _)| hash.clone())
+}
 
 impl RecentSends {
+    fn with_limits(per_holder: usize, in_all: usize) -> Self {
+        Self { sends: RwLock::new(Sends::default()), per_holder, in_all }
+    }
+
     fn record(&self, ws: &WorkspaceId, user: &str, hash: &str, at_ms: u64) {
-        let Ok(mut sends) = self.0.write() else {
+        let Ok(mut sends) = self.sends.write() else {
             return;
         };
-        let key = (ws.clone(), user.to_string(), hash.to_string());
-        if sends.len() >= RECENT_SENDS_CAP && !sends.contains_key(&key) {
-            sends.retain(|_, at| at_ms.saturating_sub(*at) < POSSESSION_TTL_MS);
-            if sends.len() >= RECENT_SENDS_CAP {
-                let mut times: Vec<u64> = sends.values().copied().collect();
-                let middle = times.len() / 2;
-                let median = *times.select_nth_unstable(middle).1;
-                sends.retain(|_, at| *at > median);
+        let Sends { by_holder, total, pruned_at } = &mut *sends;
+        {
+            let held = by_holder.entry((ws.clone(), user.to_string())).or_default();
+            if let Some(at) = held.get_mut(hash) {
+                *at = (*at).max(at_ms);
+                return;
+            }
+            if held.len() >= self.per_holder {
+                if let Some(oldest) = oldest_send(held) {
+                    held.remove(&oldest);
+                    *total -= 1;
+                }
+            }
+            held.insert(hash.to_string(), at_ms);
+            *total += 1;
+        }
+        if *total <= self.in_all {
+            return;
+        }
+        if at_ms.saturating_sub(*pruned_at) >= SENDS_PRUNE_EVERY_MS {
+            *pruned_at = at_ms;
+            for held in by_holder.values_mut() {
+                let before = held.len();
+                held.retain(|_, at| at_ms.saturating_sub(*at) < POSSESSION_TTL_MS);
+                *total -= before - held.len();
+            }
+            by_holder.retain(|_, held| !held.is_empty());
+        }
+        while *total > self.in_all {
+            let Some(largest) = by_holder.iter().max_by_key(|(_, held)| held.len()).map(|(key, _)| key.clone()) else {
+                break;
+            };
+            let Some(held) = by_holder.get_mut(&largest) else {
+                break;
+            };
+            if let Some(oldest) = oldest_send(held) {
+                held.remove(&oldest);
+                *total -= 1;
+            }
+            if held.is_empty() {
+                by_holder.remove(&largest);
             }
         }
-        let at = sends.entry(key).or_insert(at_ms);
-        *at = (*at).max(at_ms);
     }
 
     fn holds(&self, ws: &WorkspaceId, user: &str, hash: &str, now_ms: u64) -> bool {
-        self.0
+        self.sends
             .read()
             .map(|sends| {
                 sends
-                    .get(&(ws.clone(), user.to_string(), hash.to_string()))
+                    .by_holder
+                    .get(&(ws.clone(), user.to_string()))
+                    .and_then(|held| held.get(hash))
                     .is_some_and(|at| now_ms.saturating_sub(*at) < POSSESSION_TTL_MS)
             })
             .unwrap_or(false)
@@ -252,7 +323,15 @@ impl RecentSends {
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.0.read().map(|sends| sends.len()).unwrap_or(0)
+        self.sends.read().map(|sends| sends.total).unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    fn held_by(&self, ws: &WorkspaceId, user: &str) -> usize {
+        self.sends
+            .read()
+            .map(|sends| sends.by_holder.get(&(ws.clone(), user.to_string())).map_or(0, HashMap::len))
+            .unwrap_or(0)
     }
 }
 
@@ -336,8 +415,6 @@ pub struct BlobStore {
     ledger_mirror_tx: Option<UnboundedSender<WorkspaceId>>,
     /// Who sent which blob's bytes, and when ([`Self::record_possession`]).
     possession: RecentSends,
-    /// Who asked for which upload URL, and when ([`Self::record_upload_url`]).
-    upload_urls: RecentSends,
 }
 
 impl BlobStore {
@@ -374,7 +451,6 @@ impl BlobStore {
             provenance: RwLock::new(HashMap::new()),
             ledger_mirror_tx: None,
             possession: RecentSends::default(),
-            upload_urls: RecentSends::default(),
         };
 
         // Load existing index + ACLs + per-doc references + provenance.
@@ -638,11 +714,13 @@ impl BlobStore {
             .unwrap_or(false)
     }
 
-    /// Record that `user` sent `hash`'s bytes to `ws` just now: an upload, a
-    /// file the relay fetched for them, or a finalize of an upload URL they
-    /// asked for. For [`POSSESSION_TTL_MS`] they may then name the blob in a
-    /// document, as a write that sends the bytes in the same call may: they
-    /// have the file, so the document reveals nothing to them.
+    /// Record that `user` sent `hash`'s bytes to `ws` just now: an upload
+    /// through the relay, or a file it fetched for them. For
+    /// [`POSSESSION_TTL_MS`] they may then name the blob in a document, as a
+    /// write that sends the bytes in the same call may: they have the file, so
+    /// the document reveals nothing to them. Bytes put on an upload URL go
+    /// straight to object storage, so the relay never sees who sent them, and
+    /// a finalize records nothing here.
     pub fn record_possession(&self, ws: &WorkspaceId, user: &str, hash: &str) {
         self.record_possession_at(ws, user, hash, epoch_ms());
     }
@@ -656,20 +734,6 @@ impl BlobStore {
     /// [`POSSESSION_TTL_MS`] ([`Self::record_possession`]).
     pub fn holds_possession(&self, ws: &WorkspaceId, user: &str, hash: &str) -> bool {
         self.possession.holds(ws, user, hash, epoch_ms())
-    }
-
-    /// Record that `user` asked for an upload URL for `hash` in `ws`. The
-    /// bytes go straight to object storage, so the relay never sees who sent
-    /// them: a finalize counts as sending them only from the caller who asked
-    /// for the URL ([`Self::asked_for_upload_url`]).
-    pub fn record_upload_url(&self, ws: &WorkspaceId, user: &str, hash: &str) {
-        self.upload_urls.record(ws, user, hash, epoch_ms());
-    }
-
-    /// Whether `user` asked for an upload URL for `hash` in `ws` within
-    /// [`POSSESSION_TTL_MS`].
-    pub fn asked_for_upload_url(&self, ws: &WorkspaceId, user: &str, hash: &str) -> bool {
-        self.upload_urls.holds(ws, user, hash, epoch_ms())
     }
 
     /// Load the per-document blob-reference map from disk (JP-120). Absent
@@ -3846,45 +3910,79 @@ mod tests {
         assert!(store.holds_possession(&alpha, "dave", &hash));
         store.record_possession_at(&alpha, "erin", &hash, epoch_ms() - POSSESSION_TTL_MS - 1);
         assert!(!store.holds_possession(&alpha, "erin", &hash));
-
-        // Asking for an upload URL is a record of its own.
-        assert!(!store.asked_for_upload_url(&alpha, "bob", &hash));
-        store.record_upload_url(&alpha, "bob", &hash);
-        assert!(store.asked_for_upload_url(&alpha, "bob", &hash));
-        assert!(!store.asked_for_upload_url(&alpha, "carol", &hash));
     }
 
-    /// Full, the record forgets lapsed entries first, then the older half,
-    /// and keeps the newest.
+    /// A caller who sends more than the bound loses only their own oldest
+    /// sends: another caller's stay, in the same workspace and in another.
     #[test]
-    fn possession_stays_bounded_and_keeps_the_newest() {
+    fn a_flood_of_sends_evicts_only_the_senders_own_oldest() {
         let sends = RecentSends::default();
+        let alpha = WorkspaceId::from_configured("alpha").unwrap();
+        let beta = WorkspaceId::from_configured("beta").unwrap();
+        let start = 1_000_000_000_000;
+        sends.record(&alpha, "bob", "bob's picture", start);
+        sends.record(&beta, "carol", "carol's picture", start);
+        let flood = SENDS_PER_HOLDER as u64 + 100;
+        for ws in [&alpha, &beta] {
+            for i in 0..flood {
+                sends.record(ws, "mallory", &format!("{i:064}"), start + 1 + i);
+            }
+        }
+        let now = start + flood + 1;
+        assert!(sends.holds(&alpha, "bob", "bob's picture", now), "a send in the flooded workspace stays");
+        assert!(sends.holds(&beta, "carol", "carol's picture", now), "and in the other one");
+        for ws in [&alpha, &beta] {
+            assert_eq!(sends.held_by(ws, "mallory"), SENDS_PER_HOLDER);
+            assert!(!sends.holds(ws, "mallory", &format!("{:064}", 99), now), "her oldest went");
+            assert!(sends.holds(ws, "mallory", &format!("{:064}", 100), now));
+            assert!(sends.holds(ws, "mallory", &format!("{:064}", flood - 1), now), "her newest stays");
+        }
+        assert_eq!(sends.len(), 2 + 2 * SENDS_PER_HOLDER);
+    }
+
+    /// Past the ceiling, the oldest send of whoever holds the most goes.
+    #[test]
+    fn the_ceiling_evicts_whoever_holds_the_most_first() {
+        let sends = RecentSends::with_limits(5, 12);
+        let alpha = WorkspaceId::from_configured("alpha").unwrap();
+        let beta = WorkspaceId::from_configured("beta").unwrap();
+        let at = |n: u64| 1_000_000_000_000 + n;
+        sends.record(&alpha, "bob", "b0", at(0));
+        sends.record(&alpha, "bob", "b1", at(1));
+        for i in 0..5 {
+            sends.record(&alpha, "mallory", &format!("ma{i}"), at(10 + i));
+        }
+        for i in 0..4 {
+            sends.record(&beta, "mallory", &format!("mb{i}"), at(20 + i));
+        }
+        sends.record(&alpha, "carol", "c0", at(30));
+        assert_eq!(sends.len(), 12, "at the ceiling, nothing has gone");
+        sends.record(&beta, "dave", "d0", at(31));
+        assert_eq!(sends.len(), 12);
+        assert_eq!(sends.held_by(&alpha, "mallory"), 4, "the largest holder gave one up");
+        assert!(!sends.holds(&alpha, "mallory", "ma0", at(32)), "her oldest");
+        assert!(sends.holds(&alpha, "mallory", "ma4", at(32)));
+        assert_eq!(sends.held_by(&beta, "mallory"), 4);
+        for (ws, user, hash) in [(&alpha, "bob", "b0"), (&alpha, "bob", "b1"), (&alpha, "carol", "c0"), (&beta, "dave", "d0")] {
+            assert!(sends.holds(ws, user, hash, at(32)), "{user} keeps {hash}");
+        }
+    }
+
+    /// Past the ceiling, lapsed sends go before anyone's live ones.
+    #[test]
+    fn the_ceiling_drops_lapsed_sends_first() {
+        let sends = RecentSends::with_limits(5, 6);
         let ws = WorkspaceId::single_tenant();
         let start = 1_000_000_000_000;
-        for i in 0..RECENT_SENDS_CAP as u64 {
-            sends.record(&ws, "bob", &format!("{i:064}"), start + i);
+        sends.record(&ws, "bob", "lapsing", start);
+        for i in 0..5 {
+            sends.record(&ws, "mallory", &format!("m{i}"), start + POSSESSION_TTL_MS - 10 + i);
         }
-        assert_eq!(sends.len(), RECENT_SENDS_CAP);
-        let newest = start + RECENT_SENDS_CAP as u64;
-        sends.record(&ws, "bob", "newest", newest);
-        assert!(sends.len() <= RECENT_SENDS_CAP / 2 + 1, "{}", sends.len());
-        assert!(sends.holds(&ws, "bob", "newest", newest));
-        assert!(sends.holds(&ws, "bob", &format!("{:064}", RECENT_SENDS_CAP - 1), newest));
-        assert!(!sends.holds(&ws, "bob", &format!("{:064}", 0), newest), "the oldest went");
-
-        // Lapsed entries go first, and when that is room enough, every entry
-        // that still holds stays, however many share a time.
-        let sends = RecentSends::default();
-        let later = start + POSSESSION_TTL_MS;
-        for i in 0..10 {
-            sends.record(&ws, "bob", &format!("lapsed {i}"), start);
-        }
-        for i in 0..RECENT_SENDS_CAP - 10 {
-            sends.record(&ws, "bob", &format!("{i:064}"), later - 1);
-        }
-        sends.record(&ws, "bob", "newest", later);
-        assert_eq!(sends.len(), RECENT_SENDS_CAP - 9);
-        assert!(sends.holds(&ws, "bob", &format!("{:064}", 0), later));
-        assert!(sends.holds(&ws, "bob", "newest", later));
+        let now = start + POSSESSION_TTL_MS;
+        sends.record(&ws, "carol", "c0", now);
+        assert_eq!(sends.len(), 6);
+        assert_eq!(sends.held_by(&ws, "bob"), 0, "the lapsed send went");
+        assert_eq!(sends.held_by(&ws, "mallory"), 5, "and nobody's live one");
+        assert!(sends.holds(&ws, "carol", "c0", now));
     }
 }

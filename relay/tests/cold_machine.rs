@@ -383,18 +383,8 @@ impl Relay {
     /// upload. Returns the file's hash.
     async fn upload_directly(&self, asker: &str, finalizer: &str, bytes: &[u8]) -> String {
         let hash = BlobStore::compute_hash(bytes);
-        let client = reqwest::Client::new();
-        let minted: Value = client
-            .post(format!("{}/api/v1/blobs/{hash}/upload-url", self.base))
-            .bearer_auth(self.issuer.mint(asker, WS, WorkspaceRole::Member))
-            .json(&json!({ "size": bytes.len(), "mimeType": "image/png" }))
-            .send()
-            .await
-            .expect("ask for an upload URL")
-            .json()
-            .await
-            .expect("an upload URL");
-        let mut put = client.put(minted["url"].as_str().unwrap_or_else(|| panic!("no upload URL: {minted}")));
+        let minted = self.ask_for_upload_url(asker, &hash, bytes.len()).await;
+        let mut put = reqwest::Client::new().put(minted["url"].as_str().expect("an upload URL"));
         for (name, value) in minted["headers"].as_object().into_iter().flatten() {
             put = put.header(name.as_str(), value.as_str().unwrap_or_default());
         }
@@ -402,6 +392,33 @@ impl Relay {
         assert!(put.status().is_success(), "put: {}", put.status());
         self.finalize(finalizer, &hash).await;
         hash
+    }
+
+    /// As `sub`, a member, ask for an upload URL for `hash`, and send nothing.
+    async fn ask_for_upload_url(&self, sub: &str, hash: &str, size: usize) -> Value {
+        let minted: Value = reqwest::Client::new()
+            .post(format!("{}/api/v1/blobs/{hash}/upload-url", self.base))
+            .bearer_auth(self.issuer.mint(sub, WS, WorkspaceRole::Member))
+            .json(&json!({ "size": size, "mimeType": "image/png" }))
+            .send()
+            .await
+            .expect("ask for an upload URL")
+            .json()
+            .await
+            .expect("an upload URL");
+        assert!(minted["url"].is_string(), "no upload URL: {minted}");
+        minted
+    }
+
+    /// What `download-url` answers `sub`, a member, for `hash`.
+    async fn download_url_status(&self, sub: &str, hash: &str) -> StatusCode {
+        reqwest::Client::new()
+            .post(format!("{}/api/v1/blobs/{hash}/download-url", self.base))
+            .bearer_auth(self.issuer.mint(sub, WS, WorkspaceRole::Member))
+            .send()
+            .await
+            .expect("download-url")
+            .status()
     }
 
     async fn finalize(&self, sub: &str, hash: &str) {
@@ -2075,31 +2092,61 @@ async fn a_cold_restore_waits_for_the_closures_to_be_read() {
 
 // ─────────────────────── files sent to object storage ───────────────────────
 
-/// Sending a file's bytes lets the sender name the file in a document of their
-/// own in a later call, with private documents enforced: through the relay,
-/// also when storage holds the file already, or to storage on an upload URL
-/// they asked for and then finalized. A finalize from someone who didn't ask
-/// for the URL counts for nobody, and a file someone else sent stays refused.
+/// Bytes sent through the relay let their sender name the file in a document
+/// of their own in a later call, with private documents enforced, also when
+/// storage holds the file already. Bytes the store didn't take let no one name
+/// it, nor do bytes put on an upload URL, which the relay never sees.
 #[tokio::test]
-async fn a_file_sent_to_storage_may_be_named_by_whoever_sent_it() {
+async fn a_file_sent_through_the_relay_may_be_named_by_whoever_sent_it() {
     let relay = Relay::running().await;
     let photo = b"a photo sent through the relay".as_slice();
     let (status, through) = relay.send_file_as("bob", photo).await;
     assert_eq!(status, StatusCode::OK);
     let (status, again) = relay.send_file_as("carol", photo).await;
     assert_eq!((status, &again), (StatusCode::OK, &through), "storage holds it already");
-    let direct = relay.upload_directly("bob", "bob", b"a photo sent to storage").await;
-    let finalized_by_carol = relay.upload_directly("bob", "carol", b"a photo carol finalized").await;
 
-    for (sub, hash) in [("bob", &through), ("carol", &through), ("bob", &direct)] {
-        let named = relay.names_in_a_new_document(sub, hash).await;
-        assert_eq!(named, Ok(()), "{sub} sent {hash}");
+    let lost = b"a photo the store didn't take".as_slice();
+    let lost_hash = BlobStore::compute_hash(lost);
+    *relay.fake.failing.lock().unwrap() = Some((Box::leak(lost_hash.clone().into_boxed_str()), 100));
+    let (status, _) = relay.send_file_as("bob", lost).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    *relay.fake.failing.lock().unwrap() = None;
+
+    let direct = relay.upload_directly("bob", "bob", b"a photo put on an upload URL").await;
+
+    for sub in ["bob", "carol"] {
+        assert_eq!(relay.names_in_a_new_document(sub, &through).await, Ok(()), "{sub} sent it");
     }
-    for (sub, hash) in [("carol", &direct), ("carol", &finalized_by_carol), ("bob", &finalized_by_carol)] {
+    for (sub, hash) in [("dave", &through), ("bob", &lost_hash), ("bob", &direct)] {
         let refused = relay.names_in_a_new_document(sub, hash).await;
         assert!(refused.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND")), "{sub}, {hash}: {refused:?}");
     }
-    // Bob asked for that upload URL, so his own finalize counts.
-    relay.finalize("bob", &finalized_by_carol).await;
-    assert_eq!(relay.names_in_a_new_document("bob", &finalized_by_carol).await, Ok(()));
+}
+
+/// A finalize proves nothing about who sent the bytes: an upload URL is tied
+/// neither to them nor to whoever asked for it. Bob asks for an upload URL for
+/// a file and sends nothing; Alice then stores the file, through the relay or
+/// on an upload URL of her own, and Bob finalizes. Bob may still not name the
+/// file, and still can't read it.
+#[tokio::test]
+async fn a_finalize_lets_no_one_name_a_file_they_did_not_send() {
+    let relay = Relay::running().await;
+    let through_the_relay = b"alice's photo, sent through the relay".as_slice();
+    let on_her_own_url = b"alice's photo, put on her own upload URL".as_slice();
+    for bytes in [through_the_relay, on_her_own_url] {
+        let hash = BlobStore::compute_hash(bytes);
+        relay.ask_for_upload_url("bob", &hash, bytes.len()).await;
+        if bytes == through_the_relay {
+            assert_eq!(relay.send_file_as("alice", bytes).await.0, StatusCode::OK);
+        } else {
+            relay.upload_directly("alice", "alice", bytes).await;
+        }
+        relay.finalize("bob", &hash).await;
+
+        let refused = relay.names_in_a_new_document("bob", &hash).await;
+        assert!(refused.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND")), "{refused:?}");
+        assert_eq!(relay.download_url_status("bob", &hash).await, StatusCode::NOT_FOUND);
+        let control = relay.names_in_a_new_document("carol", &hash).await;
+        assert!(control.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND")), "{control:?}");
+    }
 }

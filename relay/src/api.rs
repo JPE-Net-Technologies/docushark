@@ -1145,8 +1145,6 @@ async fn blob_upload_url_handler(
         return unavailable(WorkspaceUnavailable::Unreadable);
     }
     let mint = s3.presign_put(&ws, &hash, &mime);
-    // Its finalize then counts as this caller sending the bytes.
-    state.blob_store().record_upload_url(&ws, &claims.sub, &hash);
     let headers_obj: serde_json::Map<String, Value> = mint
         .headers
         .iter()
@@ -1243,15 +1241,14 @@ async fn blob_finalize_handler(
         .blob_store()
         .record_finalized_blob(&ws, &hash, size, &mime, &claims.sub)
     {
-        Ok(meta) => {
-            // The bytes went straight to storage, so the relay can't see who
-            // sent them: only the caller who asked for the upload URL counts.
-            if state.blob_store().asked_for_upload_url(&ws, &claims.sub, &hash) {
-                state.blob_store().record_possession(&ws, &claims.sub, &hash);
-            }
-            (StatusCode::OK, Json(json!({ "success": true, "hash": meta.hash, "size": meta.size })))
-                .into_response()
-        }
+        // The bytes went straight to storage, so the relay never saw who sent
+        // them: a finalize records no one as having the file
+        // (`BlobStore::record_possession`).
+        Ok(meta) => (
+            StatusCode::OK,
+            Json(json!({ "success": true, "hash": meta.hash, "size": meta.size })),
+        )
+            .into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response(),
     }
 }
