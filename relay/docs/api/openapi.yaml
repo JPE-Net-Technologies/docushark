@@ -147,7 +147,8 @@ paths:
           description: |
             Deliberately re-create a tombstoned (deleted) id (JP-375). Without it,
             saving a tombstoned id is refused with 410. Gated to the document's
-            original owner or a workspace admin.
+            original owner or a workspace admin. The tombstone is cleared and
+            the document saved in one step: no other save lands in between.
       requestBody:
         required: true
         content:
@@ -169,6 +170,12 @@ paths:
                     type: integer
                     format: int64
                     description: The document's `serverVersion` after this save.
+        '403':
+          description: |
+            The caller can't write the document, checked as the save is made,
+            so one created or restored meanwhile counts. Also a restore
+            (`overrideTombstone=true`) by someone who is neither the deleted
+            document's owner nor a workspace admin.
         '409':
           description: Version conflict.
         '410':

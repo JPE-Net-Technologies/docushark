@@ -237,9 +237,11 @@ the document's save lock (`DocumentStore::hold_for_access`), and the two routes
 check the caller's right holding it. Every other write keeps the ones stored
 when it writes, under the same lock: a save, a snapshot, a restore, the
 collection route, an MCP edit. A delete takes the lock too, so no write under
-way puts a deleted document back. A client's new document is its creator's,
-and it starts unshared: the store settles create or update holding the lock
-(`DocumentStore::save_client_document`).
+way puts a deleted document back. A client's save is settled by the store
+holding the lock (`DocumentStore::save_client_document`): a new document is its
+creator's and starts unshared, one that exists needs the caller's write access,
+and a restore clears the tombstone in the same hold, so no other save lands
+before it.
 
 **One connection can't hold up the others (DSK-232):** the relay never waits on
 a client while holding the shared client map, and drops a connection that stops
