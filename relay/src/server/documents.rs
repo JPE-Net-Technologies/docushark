@@ -3320,10 +3320,13 @@ impl DocumentStore {
         // JP-375: refuse to resurrect a tombstoned id. A blind re-create (a
         // returning offline editor's transfer, a stale PUT) would undo a delete
         // or a restore and re-introduce the old state. A client's deliberate
-        // override restores it, as its recorded owner or a workspace owner:
-        // the tombstone is cleared here, holding the document, so no other
-        // save lands between the clear and this one.
-        if self.is_deleted(ws, &doc_id) {
+        // override restores it, as its recorded owner or a workspace owner.
+        // The tombstone stays until the restore is stored (below), holding
+        // the document all along: a restore refused on the way, or whose
+        // write fails, leaves the document deleted, and no save can take its
+        // id.
+        let restoring = self.is_deleted(ws, &doc_id);
+        if restoring {
             let Writer::Client(client) = writer else { return Ok(SaveOutcome::Tombstoned) };
             if !client.restore {
                 return Ok(SaveOutcome::Tombstoned);
@@ -3331,12 +3334,10 @@ impl DocumentStore {
             if !self.may_restore(ws, &doc_id, &client) {
                 return Err(ClientSaveError::RestoreRefused);
             }
-            // DSK-324: refused before the tombstone is cleared, so it stays.
+            // DSK-324: an id no new document may take.
             if !self.id_is_storable(ws, &doc_id) {
                 return Ok(SaveOutcome::IdNotCreatable);
             }
-            self.clear_tombstone(ws, &doc_id);
-            self.at_window("after-tombstone-clear");
         }
 
         // Read current stored version (if any) for the concurrency check, plus
@@ -3490,6 +3491,10 @@ impl DocumentStore {
             doc_id: doc_id.clone(),
             ext: "json",
         });
+        // A restore is stored: only now is its tombstone cleared.
+        if restoring {
+            self.clear_tombstone(ws, &doc_id);
+        }
 
         log::info!("Saved relay document: {}/{} (v{})", ws.as_str(), id, new_version);
 
@@ -6932,6 +6937,64 @@ mod tests {
         let outcome = store.save_client_document(&ws, serde_json::json!({ "id": legacy, "name": "Back" }), None, None, client);
         assert!(matches!(outcome, Ok(SaveOutcome::IdNotCreatable)), "{outcome:?}");
         assert!(store.is_deleted(&ws, &doc_id), "the tombstone stays");
+    }
+
+    /// A restore refused on the way leaves the document deleted, and its id
+    /// with it: for its version, its size, the quota, or a write that fails.
+    /// The tombstone is cleared only once the restore is stored, so a save
+    /// without the override is still refused after each, and the restore goes
+    /// through once nothing refuses it.
+    #[test]
+    fn a_refused_restore_leaves_the_document_deleted() {
+        fn restore(
+            store: &DocumentStore,
+            ws: &WorkspaceId,
+            expected: Option<u64>,
+            gate: Option<&DocSaveGate>,
+        ) -> Result<SaveOutcome, ClientSaveError> {
+            let client = ClientSave { caller: "alice", role: crate::auth::WorkspaceRole::Member, enforce: true, restore: true };
+            store.save_client_document(ws, shared_doc("doc-back", &[]), expected, gate, client)
+        }
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc-back".to_string()).unwrap();
+        let mut body = shared_doc("doc-back", &[]);
+        body["ownerId"] = serde_json::json!("alice");
+        store.save_document(&ws, body).unwrap();
+        assert!(store.delete_document(&ws, &doc_id).unwrap());
+        let still_deleted = |after: &str| {
+            assert!(store.is_deleted(&ws, &doc_id), "after {after}: the tombstone stays");
+            assert_eq!(store.tombstone_owner(&ws, &doc_id).as_deref(), Some("alice"), "after {after}");
+            let taken = store.save_client_document(&ws, shared_doc("doc-back", &[]), None, None, member("bob"));
+            assert!(matches!(taken, Ok(SaveOutcome::Tombstoned)), "after {after}: {taken:?}");
+        };
+
+        let stale = restore(&store, &ws, Some(7), None);
+        assert!(matches!(stale, Ok(SaveOutcome::VersionConflict { .. })), "{stale:?}");
+        still_deleted("a version conflict");
+
+        let small = DocSaveGate { quota_bytes: None, blob_bytes: 0, max_doc_bytes: Some(8) };
+        let large = restore(&store, &ws, None, Some(&small));
+        assert!(matches!(large, Ok(SaveOutcome::DocTooLarge { .. })), "{large:?}");
+        still_deleted("a body too large");
+
+        let full = DocSaveGate { quota_bytes: Some(8), blob_bytes: 0, max_doc_bytes: None };
+        let over = restore(&store, &ws, None, Some(&full));
+        assert!(matches!(over, Ok(SaveOutcome::QuotaExceeded { .. })), "{over:?}");
+        still_deleted("the quota");
+
+        // A directory where the body goes, so its write fails.
+        let in_the_way = store.doc_path(&ws, &doc_id);
+        std::fs::create_dir_all(in_the_way.join("blocker")).unwrap();
+        let failed = restore(&store, &ws, None, None);
+        assert!(matches!(failed, Err(ClientSaveError::Failed(_))), "{failed:?}");
+        still_deleted("a failed write");
+        std::fs::remove_dir_all(&in_the_way).unwrap();
+
+        let restored = restore(&store, &ws, None, None);
+        assert!(matches!(restored, Ok(SaveOutcome::Created { .. })), "{restored:?}");
+        assert!(!store.is_deleted(&ws, &doc_id), "cleared once it's stored");
     }
 
     /// A client's save that creates a document makes it the caller's, and

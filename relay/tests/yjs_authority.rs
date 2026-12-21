@@ -1962,6 +1962,86 @@ async fn tombstoned_recreate_is_410_until_owner_override() {
     relay.server.stop().await.expect("stop");
 }
 
+/// A deleted document's live state goes with it. Here its owner is still
+/// joined when it's deleted, and a workspace owner then restores the id with a
+/// body of her own: the document opens from that body, with nothing of the
+/// deleted one's.
+#[tokio::test]
+async fn a_document_restored_over_a_deleted_one_opens_from_its_own_body() {
+    let relay = start_relay().await;
+    let alice = relay.issuer.mint("alice", "default", WorkspaceRole::Member);
+    let olive = relay.issuer.mint("olive", "default", WorkspaceRole::Owner);
+    put_doc(&relay.http, &alice, json!({ "id": "doc-reused", "name": "Alice's", "pageOrder": [] })).await;
+    let mut owner = WsClient::connect(&relay.ws_base).await;
+    owner.auth(&alice).await;
+    let local = LocalDoc::new();
+    join_and_sync(&mut owner, &local, "doc-reused").await;
+    owner.send_sync(&local.set_setting_update("alices", "hers")).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(delete_doc(&relay.http, &alice, "doc-reused").await.is_success());
+
+    let olives = json!({ "id": "doc-reused", "name": "Olive's", "pageOrder": [], "settings": {"olives": "hers"} });
+    let restored = put_doc_status(&relay.http, &olive, olives, "?overrideTombstone=true").await;
+    assert!(restored.is_success(), "the workspace owner's restore: {restored}");
+
+    let mut later = WsClient::connect(&relay.ws_base).await;
+    later.auth(&olive).await;
+    let fresh = LocalDoc::new();
+    join_and_sync(&mut later, &fresh, "doc-reused").await;
+    assert_eq!(fresh.setting("alices"), None, "nothing of the deleted document's");
+    assert_eq!(fresh.setting("olives").as_deref(), Some("hers"), "it opens from its own body");
+
+    relay.server.stop().await.expect("stop");
+}
+
+/// A restore starts from the restored body. Its owner, still joined when it
+/// was deleted, gets that state when it asks, as a client joining does, and
+/// nothing older is flushed over it once they leave.
+#[tokio::test]
+async fn a_restore_starts_from_the_restored_body_for_a_client_still_joined() {
+    let relay = start_relay().await;
+    let alice = relay.issuer.mint("alice", "default", WorkspaceRole::Member);
+    put_doc(&relay.http, &alice, json!({ "id": "doc-back", "name": "Doc", "pageOrder": [] })).await;
+    let mut owner = WsClient::connect(&relay.ws_base).await;
+    owner.auth(&alice).await;
+    let local = LocalDoc::new();
+    join_and_sync(&mut owner, &local, "doc-back").await;
+    owner.send_sync(&local.set_setting_update("before", "deleted")).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(delete_doc(&relay.http, &alice, "doc-back").await.is_success());
+
+    let body = json!({ "id": "doc-back", "name": "Doc", "pageOrder": [], "settings": {"restored": "yes"} });
+    let restored = put_doc_status(&relay.http, &alice, body, "?overrideTombstone=true").await;
+    assert!(restored.is_success(), "the owner's restore: {restored}");
+
+    // Still joined, the owner asks for the document's state.
+    let asked = LocalDoc::new();
+    owner.send_sync(&SyncMessage::SyncStep1(StateVector::default()).encode_v1()).await;
+    for _ in 0..6 {
+        if let Some((MESSAGE_SYNC, bytes)) = owner.recv_within(150).await {
+            asked.apply_frame(&bytes);
+        }
+    }
+    assert_eq!(asked.setting("restored").as_deref(), Some("yes"), "the restored state");
+    assert_eq!(asked.setting("before"), None, "nothing from before the delete");
+
+    let mut later = WsClient::connect(&relay.ws_base).await;
+    later.auth(&alice).await;
+    let fresh = LocalDoc::new();
+    join_and_sync(&mut later, &fresh, "doc-back").await;
+    assert_eq!(fresh.setting("restored").as_deref(), Some("yes"), "a client joining gets it too");
+    assert_eq!(fresh.setting("before"), None);
+
+    // The last to leave makes the relay flush what it holds.
+    drop(owner);
+    drop(later);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let doc = get_doc(&relay.http, &alice, "doc-back").await;
+    assert_eq!(doc["settings"], json!({"restored": "yes"}), "the restored body stays: {doc}");
+
+    relay.server.stop().await.expect("stop");
+}
+
 /// DSK-43: restoring a recovery point puts its content back into the SAME
 /// document, which stays live: nothing is deleted or tombstoned. Exercises the
 /// full HTTP restore over a real relay, with a deterministically-seeded

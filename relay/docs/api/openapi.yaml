@@ -147,8 +147,9 @@ paths:
           description: |
             Deliberately re-create a tombstoned (deleted) id (JP-375). Without it,
             saving a tombstoned id is refused with 410. Gated to the document's
-            original owner or a workspace admin. The tombstone is cleared and
-            the document saved in one step: no other save lands in between.
+            original owner or a workspace admin. The document is saved and its
+            tombstone cleared in one step: no other save lands in between, and
+            a restore refused (409, 413, 507) leaves the document deleted.
       requestBody:
         required: true
         content:
