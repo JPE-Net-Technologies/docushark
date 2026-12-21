@@ -321,8 +321,8 @@ pub(crate) fn normalize_stored_mime(mime: &str) -> String {
 /// caller must be able to read at least one document in the workspace that
 /// references the blob — otherwise a member denied a private doc could still
 /// fetch its images/attachments by content hash (blob hashes are derivable and
-/// shared workspace-wide). An orphan blob (no referencing doc) is readable only
-/// by a workspace owner/admin, mirroring the unowned-doc rule.
+/// shared workspace-wide). With enforcement on, an orphan blob (no referencing
+/// doc) is readable by no caller here, workspace owners and admins included.
 fn caller_can_read_blob(
     state: &Arc<ServerState>,
     ws: &WorkspaceId,
@@ -357,21 +357,12 @@ pub(crate) fn blob_read_allowed(
     if matches!(principal, Principal::Service) {
         return true;
     }
+    // Every referencing document is read under one hold of the index's lock,
+    // with nothing cloned: a refusal checks them all.
     let referencing = blob_store.docs_referencing(ws, hash);
-    referencing.iter().any(|doc_id| {
-        match DocId::from_http_path(doc_id.clone()) {
-            Ok(doc_id) => doc_store
-                .get_metadata(ws, &doc_id)
-                .map(|m| {
-                    crate::server::permissions::get_user_permission(
-                        &m,
-                        principal,
-                        enforce_private_docs,
-                    ) != crate::server::permissions::Permission::None
-                })
-                .unwrap_or(false),
-            Err(_) => false,
-        }
+    doc_store.any_metadata(ws, referencing.iter().map(String::as_str), |m| {
+        crate::server::permissions::get_user_permission(m, principal, enforce_private_docs)
+            != crate::server::permissions::Permission::None
     })
 }
 
@@ -1264,6 +1255,9 @@ async fn blob_finalize_handler(
         .blob_store()
         .record_finalized_blob(&ws, &hash, size, &mime, &claims.sub)
     {
+        // The bytes went straight to storage, so the relay never saw who sent
+        // them: a finalize records no one as having the file
+        // (`BlobStore::record_possession`).
         Ok(meta) => (
             StatusCode::OK,
             Json(json!({ "success": true, "hash": meta.hash, "size": meta.size })),
@@ -3577,6 +3571,10 @@ async fn blob_ingest_from_url_handler(
         Ok(s) => s,
         Err(e) => return blob_write_error_response(e),
     };
+
+    // The relay fetched these bytes for the caller: for a day they may name
+    // the file in a document they write, as an import does next.
+    state.blob_store().record_possession(&ws, &claims.sub, &stored.hash);
 
     // Record opaque provenance (source + tags), additive; advisory only.
     let mut tags = req.tags.clone();

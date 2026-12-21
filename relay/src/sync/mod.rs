@@ -73,6 +73,139 @@ pub fn validate_prose_html(html: &str) -> Vec<ProseFix> {
     validate_prose_write(html, html)
 }
 
+/// Prose HTML as a document holds it once the editor's rules have read it:
+/// parsed, sanitized and written out again, as every live write and every
+/// hydration of a stored page does. The parse decodes character references
+/// (`&#58;` reads as `:`), so a string can say more here than it did as given.
+pub fn stored_html(html: &str) -> String {
+    let (blocks, _fixes) = prose_validate::sanitize_blocks(prose_parse::html_to_blocks(html));
+    prose_ids::blocks_to_html(&blocks)
+}
+
+/// The `blob://` that starts a blob reference (`crate::api::collect_blob_uris_in_str`
+/// reads one as this and 64 lowercase hex digits).
+const BLOB_URI_PREFIX: &[u8; 7] = b"blob://";
+
+/// For each byte, the places of a blob reference it can stand in, as bits:
+/// bit k for the reference's k-th character (`blob://`, then 64 hex digits).
+const BLOB_URI_NEXT: [u128; 256] = {
+    let mut table = [0u128; 256];
+    let mut c = 0;
+    while c < 256 {
+        let mut k = 0;
+        while k < BLOB_URI_PREFIX.len() {
+            if BLOB_URI_PREFIX[k] as usize == c {
+                table[c] |= 1 << k;
+            }
+            k += 1;
+        }
+        let b = c as u8;
+        if b.is_ascii_digit() || (b >= b'a' && b <= b'f') {
+            table[c] |= ((1u128 << 64) - 1) << BLOB_URI_PREFIX.len();
+        }
+        c += 1;
+    }
+    table
+};
+
+/// Whether [`stored_html`] could find a blob reference in `html` that the
+/// string, read as written, doesn't show. A `false` is certain; a `true` only
+/// means a parse is needed to know.
+///
+/// The parse changes characters in two ways. It decodes character references,
+/// and it leaves out markup, so text on both sides of it can meet: a tag, a
+/// comment, the content of a `<script>`, a block it moves aside. Text keeps its
+/// order, and every stretch it leaves out starts at a `<` and ends at a `>`.
+/// So a reference the string doesn't show either has a character written as a
+/// character reference ([`blob_uri_reference_chars`]), or breaks at a `<` and
+/// goes on right after a later `>`. One pass looks for both, taking any stretch
+/// from a `<` to a later `>` as one the parse may leave out.
+pub fn may_hide_blob_uri(html: &str) -> bool {
+    let done = 1u128 << (BLOB_URI_PREFIX.len() + 64);
+    let bytes = html.as_bytes();
+    // Bit k: the reference's first k characters are read and the next byte
+    // may be its k-th. `shown`: read as written; `hidden`: read through a
+    // character reference or a stretch the parse may leave out; `broken`: read
+    // up to a `<`, to go on after any later `>`. Bit 0 of `shown` is always
+    // set: a reference may start at any byte.
+    let (mut shown, mut hidden, mut broken) = (1u128, 0u128, 0u128);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if let Some((chars, len, end)) = blob_uri_reference_chars(bytes, i) {
+                for &c in &chars[..len] {
+                    hidden = ((shown | hidden) & BLOB_URI_NEXT[c as usize]) << 1;
+                    shown = 1;
+                    if hidden & done != 0 {
+                        return true;
+                    }
+                }
+                i = end;
+                continue;
+            }
+        }
+        let c = bytes[i];
+        // A reference read in full before the `<` is one the string shows.
+        if c == b'<' {
+            broken |= (shown | hidden) & !1 & !done;
+        }
+        let resumed = if c == b'>' { broken } else { 0 };
+        hidden = ((hidden & BLOB_URI_NEXT[c as usize]) << 1) | resumed;
+        shown = ((shown & BLOB_URI_NEXT[c as usize]) << 1) | 1;
+        if hidden & done != 0 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// The characters a character reference at `bytes[at]` (an `&`) reads as,
+/// their count and where the reference ends, for the references that can
+/// read as part of a blob reference; `None` for anything else, which reads as
+/// characters that aren't (`&amp;`, `&nbsp;`, …) or as itself.
+///
+/// A numeric reference reads as one character, as the parse reads it, `;` or
+/// not. Of the named references, three read as a character a blob reference is
+/// made of: `&colon;` (`:`), `&sol;` (`/`) and `&fjlig;` (`fj`, whose `f` is a
+/// hex digit). They are matched without their `;` too.
+fn blob_uri_reference_chars(bytes: &[u8], at: usize) -> Option<([u8; 2], usize, usize)> {
+    let rest = &bytes[at + 1..];
+    if let Some(after_hash) = rest.strip_prefix(b"#") {
+        let (radix, digits) = match after_hash.first() {
+            Some(b'x' | b'X') => (16, &after_hash[1..]),
+            _ => (10, after_hash),
+        };
+        let n = digits.iter().take_while(|d| char::from(**d).is_digit(radix)).count();
+        if n == 0 {
+            return None;
+        }
+        let value = digits[..n].iter().fold(0u32, |v, d| {
+            let digit = char::from(*d).to_digit(radix).unwrap_or(0);
+            v.saturating_mul(radix).saturating_add(digit).min(0x11_0000)
+        });
+        let mut end = at + 1 + (rest.len() - digits.len()) + n;
+        if bytes.get(end) == Some(&b';') {
+            end += 1;
+        }
+        // NUL and anything past ASCII read as characters no reference holds.
+        let c = if (1..0x80).contains(&value) { value as u8 } else { 0xFF };
+        return Some(([c, 0], 1, end));
+    }
+    for (name, chars) in [(&b"colon"[..], &b":"[..]), (b"sol", b"/"), (b"fjlig", b"fj")] {
+        if rest.starts_with(name) {
+            let mut end = at + 1 + name.len();
+            if bytes.get(end) == Some(&b';') {
+                end += 1;
+            }
+            let mut out = [0u8; 2];
+            out[..chars.len()].copy_from_slice(chars);
+            return Some((out, chars.len(), end));
+        }
+    }
+    None
+}
+
 /// [`validate_prose_html`] for a write that stores `written`: the HTML as given
 /// with block ids filled (DSK-67). The fixes come from `html`, since the fill
 /// parses and re-serializes, and what the parse dropped is gone from `written`;
@@ -4488,5 +4621,111 @@ mod tests {
         let expected = ids(&["s5", "s1", "s3", "s4", "s2"]);
         assert_eq!(handle.shape_order("p1"), expected);
         assert_eq!(editor_order(&editor), expected);
+    }
+}
+
+#[cfg(test)]
+mod blob_uri_hiding_tests {
+    use super::{may_hide_blob_uri, stored_html};
+    use std::collections::BTreeSet;
+
+    /// A hash whose last digit is `f`, so `&fjlig;` (`fj`) can spell it.
+    const H: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn refs(s: &str) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        crate::api::collect_blob_uris_in_str(s, &mut out);
+        out
+    }
+
+    /// `blob://H` written every way the parse can turn into it: broken at each
+    /// character by markup the parse may leave out, each character written as a
+    /// character reference, in text and in attributes, and as stray text the
+    /// parse gathers around a block it moves aside.
+    fn encodings() -> Vec<String> {
+        let uri: Vec<char> = format!("blob://{H}").chars().collect();
+        let part = |a: usize, b: usize| uri[a..b].iter().collect::<String>();
+        let n = uri.len();
+        let markup = [
+            "<!-- c -->", "<!---->", "<b></b>", "<i></i>", "<span></span>", "<span>", "</span>",
+            "<strong>", "</strong>", "<kbd></kbd>", "<script>x</script>", "<script>blob:/</script>",
+            "<style>p{}</style>", "<title>t</title>", "<head>h</head>", "<noscript>n</noscript>",
+            "<object>o</object>", "<wbr>", "<input type=\"checkbox\">", "<img>", "<br>", "</p><p>",
+            "<a href=\"https://x.y\">", "</a>", "<span data-x=\"a>b\">", "<![CDATA[x]]>", "<?x ?>",
+            "<span data-file-ref data-file-name=\"x\">x</span>",
+        ];
+        let mut out = Vec::new();
+        for at in 1..n {
+            for m in markup {
+                out.push(format!("<p>{}{m}{}</p>", part(0, at), part(at, n)));
+                out.push(format!("<ul><li>{}{m}{}</li></ul>", part(0, at), part(at, n)));
+            }
+        }
+        for (at, c) in uri.iter().enumerate() {
+            let code = *c as u32;
+            let mut forms = vec![
+                format!("&#{code};"),
+                format!("&#x{code:x};"),
+                format!("&#X{code:X};"),
+                format!("&#00{code};"),
+                format!("&#{code}"),
+            ];
+            match c {
+                ':' => forms.push("&colon;".into()),
+                '/' => forms.push("&sol;".into()),
+                _ => {}
+            }
+            for form in forms {
+                let spelled = format!("{}{form}{}", part(0, at), part(at + 1, n));
+                out.push(format!("<p>{spelled}</p>"));
+                out.push(format!("<p><img src=\"{spelled}\"></p>"));
+                out.push(format!("<p><a href=\"{spelled}\">x</a></p>"));
+                out.push(format!("<p><span data-file-ref data-blob-ref=\"{spelled}\" data-file-name=\"x\">x</span></p>"));
+            }
+        }
+        out.push(format!("<p>{}&fjlig;</p>", part(0, n - 1)));
+        out.push(format!("<p><img src=\"{}&fjlig;\"></p>", part(0, n - 1)));
+        out.push(format!("<table><tr>blob:/<td>x</td>/{H}</tr></table>"));
+        out.push(format!("<ul>blob:/<li><p>x</p></li>/{H}</ul>"));
+        out.push(format!("<div data-gallery>blob:/<img src=\"x\"> <img src=\"y\">/{H}</div>"));
+        out.push(format!("<figure>blob:/<img src=\"x\">/{H}</figure>"));
+        out.push(format!("<p>blob:/<!--</p><h2>x</h2><p>-->/{H}</p>"));
+        out.push(format!("<p>b<!-- -->lo&#98;:<span>/</span>&sol;{H}</p>"));
+        out
+    }
+
+    /// Wherever the parse finds a reference the string doesn't show,
+    /// `may_hide_blob_uri` has said so.
+    #[test]
+    fn may_hide_blob_uri_sees_every_reference_the_parse_reveals() {
+        let mut revealed = 0;
+        for html in encodings() {
+            let shown = refs(&html);
+            let stored = refs(&stored_html(&html));
+            if !stored.is_subset(&shown) {
+                revealed += 1;
+                assert!(may_hide_blob_uri(&html), "the parse finds a reference in {html}");
+            }
+        }
+        // The encodings reach the parse's ways of revealing one.
+        assert!(revealed > 2000, "only {revealed} encodings revealed a reference");
+    }
+
+    /// Prose that hides no reference reads as such, references shown in it
+    /// included, so most writes are scanned and never parsed.
+    #[test]
+    fn may_hide_blob_uri_passes_prose_that_hides_nothing() {
+        let uri = format!("blob://{H}");
+        for html in [
+            "<p>lorem ipsum dolor sit amet</p>".repeat(3000),
+            format!("<p>see</p><img src=\"{uri}\"><p>more</p>"),
+            format!("<p>{uri}</p><p>next</p>"),
+            format!("<p>a link to <a href=\"{uri}\">it</a> on GitHub</p><p>the web</p>"),
+            "<p>Tom &amp; Jerry&nbsp;&mdash; it&#39;s &lt;fine&gt; &#8212; &#x2014;</p>".to_string(),
+            format!("<p><span data-file-ref data-blob-ref=\"{uri}\" data-file-name=\"a.zip\">a.zip</span></p>"),
+            format!("<p>blob:/<b>x</b></p><p>no reference</p>"),
+        ] {
+            assert!(!may_hide_blob_uri(&html), "{html}");
+        }
     }
 }

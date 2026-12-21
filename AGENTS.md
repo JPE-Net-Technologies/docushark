@@ -344,6 +344,14 @@ and prose (`richTextPages`, HTML).
 **When adding MCP tools that write,** call `ctx.relay` (never `ctx.local`),
 guard with `reject_if_local`, and persist through `mutate_with_retry` so the
 optimistic-concurrency (`serverVersion`) check protects live collaborators.
+A write that puts content into a live document passes the blobs it adds (what
+it writes, less what the shape, item or page it replaces held) to
+`refuse_unreadable_blobs` first (`mutate_with_retry` does it for cold writes),
+so a document never comes to refer to a file its caller can't read, unless
+the caller sent its bytes within the last day (`BlobStore::record_possession`,
+recorded wherever the relay takes a file's bytes from a caller). Prose is read
+with `blobs_in_prose`, which parses only when `may_hide_blob_uri` says the
+string could hide a reference.
 The existing write tools are the reference pattern.
 
 **When extending the DSL adapter** (`relay/src/mcp/adapter.rs`), keep field

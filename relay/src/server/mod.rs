@@ -4467,6 +4467,9 @@ async fn blob_upload_handler(
                 .into_response();
         }
         if state.blob_store.exists(&ws, &hash) {
+            // The bytes hash to `hash`, so the caller has the file the store
+            // holds: for a day they may name it in a document they write.
+            state.blob_store.record_possession(&ws, &claims.sub, &hash);
             let size = state
                 .blob_store
                 .get_metadata(&ws, &hash)
@@ -4499,13 +4502,18 @@ async fn blob_upload_handler(
             .blob_store
             .record_finalized_blob(&ws, &hash, body.len() as u64, &mime_type, &claims.sub)
         {
-            Ok(meta) => (
-                StatusCode::OK,
-                axum::Json(serde_json::json!({
-                    "success": true, "hash": meta.hash, "size": meta.size, "mimeType": meta.mime_type,
-                })),
-            )
-                .into_response(),
+            Ok(meta) => {
+                // Stored, from bytes that hash to `hash`: for a day the caller
+                // may name the file in a document they write.
+                state.blob_store.record_possession(&ws, &claims.sub, &hash);
+                (
+                    StatusCode::OK,
+                    axum::Json(serde_json::json!({
+                        "success": true, "hash": meta.hash, "size": meta.size, "mimeType": meta.mime_type,
+                    })),
+                )
+                    .into_response()
+            }
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
         };
     }
@@ -4518,6 +4526,9 @@ async fn blob_upload_handler(
         .save_blob_with_quota(&ws, &hash, &body, &mime_type, &claims.sub, quota)
     {
         Ok(metadata) => {
+            // The store checked that the bytes hash to `hash`: for a day the
+            // caller may name the file in a document they write.
+            state.blob_store.record_possession(&ws, &claims.sub, &metadata.hash);
             let json = serde_json::json!({
                 "success": true,
                 "hash": metadata.hash,
