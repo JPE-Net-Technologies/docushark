@@ -842,6 +842,16 @@ impl DocHandle {
         self.snapshotting.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// [`Self::snapshot_guard`], unless another snapshot of this document
+    /// holds it.
+    pub fn try_snapshot_guard(&self) -> Option<MutexGuard<'_, ()>> {
+        match self.snapshotting.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
     /// The sweeper's backoff for this document's snapshot.
     pub fn snapshot_backoff(&self) -> &SnapshotBackoff {
         &self.snapshot_backoff

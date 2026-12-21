@@ -750,8 +750,9 @@ struct RecentRestore {
 }
 
 /// A test's hook at the named points of [`ServerState::at_window`] (DSK-311).
+/// Shared, as threads at two points can be in it at once.
 #[cfg(test)]
-type WindowHook = Box<dyn FnMut(&str, &DocHandle) + Send>;
+type WindowHook = Arc<dyn Fn(&str, &DocHandle) + Send + Sync>;
 
 /// A snapshot's hold on its document: one snapshot of a document at a time,
 /// from taking its dirty flag to the last write (DSK-311). A snapshot that
@@ -770,8 +771,13 @@ struct SnapshotHold<'a> {
 }
 
 impl<'a> SnapshotHold<'a> {
-    fn take(handle: &'a DocHandle) -> Self {
-        Self { handle, took_flag: false, _lock: handle.snapshot_guard() }
+    /// Hold the document for a snapshot, waiting for one under way.
+    fn take(state: &ServerState, handle: &'a DocHandle) -> Self {
+        let lock = handle.try_snapshot_guard().unwrap_or_else(|| {
+            state.at_window("snapshot-wait", handle);
+            handle.snapshot_guard()
+        });
+        Self { handle, took_flag: false, _lock: lock }
     }
 
     /// Take the document's dirty flag ([`DocHandle::take_dirty`]): whether
@@ -2029,8 +2035,10 @@ impl ServerState {
     /// client's edit (DSK-311). Does nothing outside tests.
     #[cfg(test)]
     pub(crate) fn at_window(&self, point: &str, handle: &DocHandle) {
-        let mut hook = self.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(hook) = hook.as_mut() {
+        // Called with the hook's lock let go: at one point, a hook can wait
+        // for another thread to reach another.
+        let hook = self.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if let Some(hook) = hook {
             hook(point, handle);
         }
     }
@@ -2319,7 +2327,7 @@ impl ServerState {
         // under way, rather than finding the flag taken and its sidecar not
         // yet written. A panic once the flag is taken leaves the document
         // dirty.
-        let mut snapshotting = SnapshotHold::take(handle);
+        let mut snapshotting = SnapshotHold::take(self, handle);
         if leave_restores && self.restore_in_flight(ws, doc_id) {
             return;
         }
@@ -7308,10 +7316,9 @@ mod tests {
             }
             // The edit lands once, as the restore's flush has written its
             // sidecar (a client joining the document opened for it, if closed).
-            let mut landed = false;
-            *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, h: &DocHandle| {
-                if at == "after-sidecar-write" && !landed {
-                    landed = true;
+            let landed = AtomicBool::new(false);
+            *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, h: &DocHandle| {
+                if at == "after-sidecar-write" && !landed.swap(true, Ordering::SeqCst) {
                     h.insert_shapes("p1", &[("s-late".to_string(), shape_json("s-late"))]).unwrap();
                 }
             }));
@@ -7341,7 +7348,7 @@ mod tests {
         let handle = state.sync_registry().ensure(&ws, &doc_id, &now, None, false);
         handle.mark_dirty();
         state.snapshot_doc(&ws, &doc_id, &handle);
-        *state.window_hook.lock().unwrap() = Some(Box::new(|at: &str, h: &DocHandle| {
+        *state.window_hook.lock().unwrap() = Some(Arc::new(|at: &str, h: &DocHandle| {
             if at == "after-overlay" {
                 let _ = h.clear_prose("pb");
                 let _ = h.clear_prose("pc");
@@ -7441,7 +7448,7 @@ mod tests {
             if renamed == "in an editor" {
                 let _ = handle.set_metadata_title("New", documents::now_ms());
             } else if renamed == "meanwhile" {
-                *state.window_hook.lock().unwrap() = Some(Box::new(|at: &str, h: &DocHandle| {
+                *state.window_hook.lock().unwrap() = Some(Arc::new(|at: &str, h: &DocHandle| {
                     if at == "after-details-read" {
                         let _ = h.set_metadata_title("New", documents::now_ms());
                     }
@@ -7495,7 +7502,7 @@ mod tests {
         let (ws, doc_id, handle) = resident_doc_with(&state, "turns", &["s1"]).await;
         let reached = Arc::new(AtomicBool::new(false));
         let seen = reached.clone();
-        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, _: &DocHandle| {
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
             if at == "after-details-read" {
                 let (handle, got_a_turn) = (handle.clone(), Arc::new(AtomicBool::new(false)));
                 let snapshot = got_a_turn.clone();
@@ -7527,10 +7534,9 @@ mod tests {
         handle.insert_shapes("p1", &[("s-edit".to_string(), shape_json("s-edit"))]).unwrap();
         // The sweep stops for a while once it has taken the dirty flag.
         let (paused, sweep_paused) = std::sync::mpsc::channel();
-        let mut once = false;
-        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, _: &DocHandle| {
-            if at == "after-take-dirty" && !once {
-                once = true;
+        let once = AtomicBool::new(false);
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            if at == "after-take-dirty" && !once.swap(true, Ordering::SeqCst) {
                 paused.send(()).unwrap();
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
@@ -7590,7 +7596,7 @@ mod tests {
         // The sweep's first snapshot fails, whichever document it takes first.
         let failed = Arc::new(std::sync::Mutex::new(None::<usize>));
         let f = Arc::clone(&failed);
-        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, handle: &DocHandle| {
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, handle: &DocHandle| {
             let mut first_failure = f.lock().unwrap();
             if at == "after-take-dirty" && first_failure.is_none() {
                 *first_failure = Some(handle as *const DocHandle as usize);
@@ -7629,7 +7635,7 @@ mod tests {
         // The flush's first snapshot fails, whichever document it takes first.
         let failed = Arc::new(std::sync::Mutex::new(None::<usize>));
         let f = Arc::clone(&failed);
-        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, handle: &DocHandle| {
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, handle: &DocHandle| {
             let mut first_failure = f.lock().unwrap();
             if at == "after-take-dirty" && first_failure.is_none() {
                 *first_failure = Some(handle as *const DocHandle as usize);
@@ -7669,7 +7675,7 @@ mod tests {
             handle.mark_dirty();
         }
         let bad = Arc::as_ptr(&failing) as usize;
-        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, handle: &DocHandle| {
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, handle: &DocHandle| {
             if at == "after-take-dirty" && handle as *const DocHandle as usize == bad {
                 panic!("this document's snapshot fails");
             }
@@ -7685,9 +7691,10 @@ mod tests {
     /// A flush waiting behind a snapshot that panics saves the edit: the
     /// snapshot puts its document's dirty flag back before it lets go of the
     /// document ([`SnapshotHold`]). Here the flush is a leave's, which then
-    /// evicts the document. When the sweep put the flag back only after the
-    /// snapshot had let go, the leave could find it taken, save nothing and
-    /// evict the document, and the edit was lost.
+    /// evicts the document, and the sweep's snapshot fails once the leave
+    /// waits for it. When the sweep put the flag back only after the snapshot
+    /// had let go, the leave could find it taken, save nothing and evict the
+    /// document, and the edit was lost.
     #[test]
     fn a_flush_behind_a_snapshot_that_panics_saves_the_edit() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -7695,15 +7702,21 @@ mod tests {
         let (ws, doc_id, handle) = rt.block_on(resident_doc_with(&state, "flushed-doc", &["s1"]));
         handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
         handle.mark_dirty();
-        let (has_flag, leaving) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
-        let (h, l) = (Arc::clone(&has_flag), Arc::clone(&leaving));
+        let (has_flag, leave_waits) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let waited = Arc::new(AtomicBool::new(false));
+        let (h, l, w) = (Arc::clone(&has_flag), Arc::clone(&leave_waits), Arc::clone(&waited));
         let first = AtomicBool::new(true);
-        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, _: &DocHandle| {
-            if at == "after-take-dirty" && first.swap(false, Ordering::SeqCst) {
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| match at {
+            // The sweep's snapshot, holding the flag: it fails once the leave
+            // waits for it.
+            "after-take-dirty" if first.swap(false, Ordering::SeqCst) => {
                 h.set();
-                l.wait();
+                w.store(l.wait(), Ordering::SeqCst);
                 panic!("the sweep's snapshot fails after taking the dirty flag");
             }
+            // The leave's, finding the sweep's under way.
+            "snapshot-wait" => l.set(),
+            _ => {}
         }));
         let sweeper = {
             let state = Arc::clone(&state);
@@ -7715,7 +7728,6 @@ mod tests {
         let leaver = {
             let (state, ws, doc_id, handle) = (Arc::clone(&state), ws.clone(), doc_id.clone(), Arc::clone(&handle));
             std::thread::spawn(move || {
-                leaving.set();
                 state.snapshot_doc(&ws, &doc_id, &handle);
                 state.sync_registry().evict(&ws, &doc_id);
             })
@@ -7723,6 +7735,7 @@ mod tests {
         leaver.join().unwrap();
         sweeper.join().unwrap();
         *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        assert!(waited.load(Ordering::SeqCst), "the leave was waiting as the sweep's snapshot failed");
         assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "the leave evicted it");
         let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
         assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "the leave saved the edit");
@@ -7737,9 +7750,9 @@ mod tests {
         let (_, _, handle) = resident_doc_with(&state, "held-doc", &["s1"]).await;
         handle.take_dirty();
         let panics_holding = |take_flag: bool| {
-            let handle = Arc::clone(&handle);
+            let (state, handle) = (Arc::clone(&state), Arc::clone(&handle));
             std::thread::spawn(move || {
-                let mut hold = SnapshotHold::take(&handle);
+                let mut hold = SnapshotHold::take(&state, &handle);
                 if take_flag {
                     assert!(hold.take_dirty(), "the flag was set");
                 }
@@ -7771,7 +7784,7 @@ mod tests {
         let (failing, sweep) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
         let tried = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (f, s, t) = (Arc::clone(&failing), Arc::clone(&sweep), Arc::clone(&tried));
-        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, _: &DocHandle| {
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
             if at == "after-take-dirty" {
                 t.lock().unwrap().push(s.load(Ordering::SeqCst));
                 if f.load(Ordering::SeqCst) {
