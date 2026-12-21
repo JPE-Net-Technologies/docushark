@@ -3388,6 +3388,25 @@ impl DocumentStore {
         self.index.read().ok()?.get(ws)?.get(doc_id.as_str()).cloned()
     }
 
+    /// Whether `pred` holds for the metadata of any of `doc_ids` in `ws`, read
+    /// under one hold of the index's lock with nothing cloned: for a check over
+    /// many documents, such as a blob's read rule over every document that
+    /// records it. An id the index doesn't hold matches nothing.
+    pub fn any_metadata<'a>(
+        &self,
+        ws: &WorkspaceId,
+        doc_ids: impl IntoIterator<Item = &'a str>,
+        mut pred: impl FnMut(&DocumentMetadata) -> bool,
+    ) -> bool {
+        let Ok(index) = self.index.read() else {
+            return false;
+        };
+        let Some(docs) = index.get(ws) else {
+            return false;
+        };
+        doc_ids.into_iter().any(|id| docs.get(id).is_some_and(&mut pred))
+    }
+
     /// Whether the document's JSON **body** is present on the local volume
     /// (JP-279). The index can list a doc whose body isn't local — after a
     /// JP-200 R2 `index.json` restore (index eager, bodies lazy-by-id) or a

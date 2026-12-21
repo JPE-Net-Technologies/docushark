@@ -356,21 +356,12 @@ pub(crate) fn blob_read_allowed(
     if matches!(principal, Principal::Service) {
         return true;
     }
+    // Every referencing document is read under one hold of the index's lock,
+    // with nothing cloned: a refusal checks them all.
     let referencing = blob_store.docs_referencing(ws, hash);
-    referencing.iter().any(|doc_id| {
-        match DocId::from_http_path(doc_id.clone()) {
-            Ok(doc_id) => doc_store
-                .get_metadata(ws, &doc_id)
-                .map(|m| {
-                    crate::server::permissions::get_user_permission(
-                        &m,
-                        principal,
-                        enforce_private_docs,
-                    ) != crate::server::permissions::Permission::None
-                })
-                .unwrap_or(false),
-            Err(_) => false,
-        }
+    doc_store.any_metadata(ws, referencing.iter().map(String::as_str), |m| {
+        crate::server::permissions::get_user_permission(m, principal, enforce_private_docs)
+            != crate::server::permissions::Permission::None
     })
 }
 
