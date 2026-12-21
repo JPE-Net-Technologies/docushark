@@ -848,19 +848,24 @@ async fn purge_member_handler(
     }
     let bodies = restore_all(&state, &ws, state.doc_store().documents_shared_with(&ws, &body.user_id)).await;
 
-    let purged = match state
+    // A write that fails doesn't stop the purge: the documents it rewrote are
+    // announced and re-checked below either way, and the failure is answered
+    // after, for the control plane to try again.
+    let (purged, failed) = match state
         .doc_store()
         .purge_user_from_workspace_shares(&ws, &body.user_id)
     {
-        Ok(ids) => ids,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response(),
+        Ok(ids) => (ids, None),
+        Err(partly) => (partly.done, Some(partly.error)),
     };
 
     // Notify connected clients (e.g. a workspace owner with the doc or list
     // open) so the dropped grant disappears without a manual refresh. No JWT
-    // subject on an internal call → actor `None`.
+    // subject on an internal call → actor `None`. The user's own connections
+    // to those documents stop receiving them.
     for doc_id in &purged {
         state.emit_doc_event(&ws, doc_id, DocEventType::Updated, None);
+        state.recheck_readers(&ws, doc_id).await;
     }
 
     log::info!(
@@ -868,6 +873,9 @@ async fn purge_member_handler(
         ws.as_str(),
         purged.len()
     );
+    if let Some(e) = failed {
+        return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response();
+    }
     if let Err(e) = bodies {
         return unavailable(e);
     }
@@ -921,14 +929,17 @@ async fn retain_members_handler(
     }
     let bodies = restore_all(&state, &ws, state.doc_store().documents_to_review(&ws, &members)).await;
 
-    let report = match state.doc_store().retain_workspace_shares(&ws, &members, body.dry_run) {
-        Ok(r) => r,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response(),
+    // As for purge-member: what was rewritten is re-checked whatever failed.
+    let (report, failed) = match state.doc_store().retain_workspace_shares(&ws, &members, body.dry_run) {
+        Ok(r) => (r, None),
+        Err(partly) => (partly.done, Some(partly.error)),
     };
     if !body.dry_run {
-        // Connected clients see the change without a refresh.
+        // Connected clients see the change without a refresh, and those whose
+        // grant went stop receiving the document.
         for doc_id in &report.documents {
             state.emit_doc_event(&ws, doc_id, DocEventType::Updated, None);
+            state.recheck_readers(&ws, doc_id).await;
         }
     }
     log::info!(
@@ -939,6 +950,9 @@ async fn retain_members_handler(
         report.grants_dropped,
         report.names_cleared
     );
+    if let Some(e) = failed {
+        return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response();
+    }
     if let Err(e) = bodies {
         return unavailable(e);
     }
@@ -2200,6 +2214,13 @@ async fn save_doc_handler(
                 DocEventType::Updated
             };
             state.emit_doc_event(&ws, &doc_id, event_type, Some(claims.sub.clone()));
+            // A save keeps the owner and shares of a document that exists. One
+            // it creates is the caller's and unshared, and may be a deleted one
+            // restored, whose delete left its connections joined: those that
+            // may not read it now stop receiving it.
+            if matches!(outcome, SaveOutcome::Created { .. }) {
+                state.recheck_readers(&ws, &doc_id).await;
+            }
             // Refresh the blob refcount; release+GC anything this doc dropped.
             if let Err(e) = state.blob_store().sync_doc_refs(&ws, doc_id.as_str(), blob_refs) {
                 log::warn!(
@@ -2325,6 +2346,8 @@ async fn share_doc_handler(
     }
 
     state.emit_doc_event(&ws, &doc_id, DocEventType::Updated, Some(claims.sub.clone()));
+    // Whoever the new shares leave out stops receiving the document now.
+    state.recheck_readers(&ws, &doc_id).await;
 
     (StatusCode::OK, Json(WriteAck { success: true })).into_response()
 }
@@ -2801,6 +2824,10 @@ async fn transfer_doc_handler(
     }
 
     state.emit_doc_event(&ws, &doc_id, DocEventType::Updated, Some(claims.sub.clone()));
+    // Whoever the transfer leaves without read access stops receiving the
+    // document now: the members of one that had no owner, who could all read
+    // it, or its former owner, when a workspace owner transfers it.
+    state.recheck_readers(&ws, &doc_id).await;
 
     (StatusCode::OK, Json(WriteAck { success: true })).into_response()
 }
