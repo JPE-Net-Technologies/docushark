@@ -856,12 +856,15 @@ async fn purge_member_handler(
     }
     let bodies = restore_all(&state, &ws, state.doc_store().documents_shared_with(&ws, &body.user_id)).await;
 
-    let purged = match state
+    // A write that fails doesn't stop the purge: the documents it rewrote are
+    // announced and re-checked below either way, and the failure is answered
+    // after, for the control plane to try again.
+    let (purged, failed) = match state
         .doc_store()
         .purge_user_from_workspace_shares(&ws, &body.user_id)
     {
-        Ok(ids) => ids,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response(),
+        Ok(ids) => (ids, None),
+        Err(partly) => (partly.done, Some(partly.error)),
     };
 
     // Notify connected clients (e.g. a workspace owner with the doc or list
@@ -878,6 +881,9 @@ async fn purge_member_handler(
         ws.as_str(),
         purged.len()
     );
+    if let Some(e) = failed {
+        return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response();
+    }
     if let Err(e) = bodies {
         return unavailable(e);
     }
@@ -931,9 +937,10 @@ async fn retain_members_handler(
     }
     let bodies = restore_all(&state, &ws, state.doc_store().documents_to_review(&ws, &members)).await;
 
-    let report = match state.doc_store().retain_workspace_shares(&ws, &members, body.dry_run) {
-        Ok(r) => r,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response(),
+    // As for purge-member: what was rewritten is re-checked whatever failed.
+    let (report, failed) = match state.doc_store().retain_workspace_shares(&ws, &members, body.dry_run) {
+        Ok(r) => (r, None),
+        Err(partly) => (partly.done, Some(partly.error)),
     };
     if !body.dry_run {
         // Connected clients see the change without a refresh, and those whose
@@ -951,6 +958,9 @@ async fn retain_members_handler(
         report.grants_dropped,
         report.names_cleared
     );
+    if let Some(e) = failed {
+        return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response();
+    }
     if let Err(e) = bodies {
         return unavailable(e);
     }
@@ -2343,7 +2353,7 @@ async fn share_doc_handler(
         return resp;
     }
 
-    // Owner-only — matches WS handler at server::mod::handle_doc_share.
+    // Owner-only: the document's owner, or a workspace owner.
     if let Err(e) = check_delete_permission(
         state.doc_store(),
         &ws,

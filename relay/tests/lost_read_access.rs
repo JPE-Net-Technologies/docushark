@@ -21,8 +21,8 @@ use std::time::Duration;
 use docushark_relay::auth::WorkspaceRole;
 use docushark_relay::config::{TenancyConfig, TenancyMode};
 use docushark_relay::server::protocol::{
-    encode_message, MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE, MESSAGE_AWARENESS, MESSAGE_ERROR,
-    MESSAGE_HEARTBEAT, MESSAGE_JOIN_DOC, MESSAGE_SYNC, PROTOCOL_VERSION,
+    encode_message, DocId, WorkspaceId, MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE, MESSAGE_AWARENESS,
+    MESSAGE_ERROR, MESSAGE_HEARTBEAT, MESSAGE_JOIN_DOC, MESSAGE_SYNC, PROTOCOL_VERSION,
 };
 use docushark_relay::server::{NetworkMode, ServerConfig, WebSocketServer};
 use docushark_relay::test_support::OidcTestIssuer;
@@ -61,7 +61,7 @@ struct Relay {
     http: String,
     ws: String,
     issuer: OidcTestIssuer,
-    _server: Arc<WebSocketServer>,
+    server: Arc<WebSocketServer>,
     _tmp: TempDir,
 }
 
@@ -113,7 +113,7 @@ impl Relay {
             .expect("set_config");
         let ws = server.start(0).await.expect("start");
         let http = ws.strip_prefix("ws://").map(|rest| format!("http://{rest}")).expect("ws:// address");
-        Self { http, ws, issuer, _server: server, _tmp: tmp }
+        Self { http, ws, issuer, server, _tmp: tmp }
     }
 
     fn token(&self, sub: &str, role: WorkspaceRole) -> String {
@@ -152,8 +152,8 @@ impl Relay {
         assert_eq!(status, StatusCode::OK, "share {doc_id}");
     }
 
-    /// A control-plane hook on the workspace.
-    async fn control_plane(&self, hook: &str, body: Value) {
+    /// A control-plane hook on the workspace: its status and answer.
+    async fn call_control_plane(&self, hook: &str, body: Value) -> (StatusCode, Value) {
         let resp = reqwest::Client::new()
             .post(format!("{}/api/v1/internal/workspace/{WS}/{hook}", self.http))
             .bearer_auth(BEARER)
@@ -162,8 +162,24 @@ impl Relay {
             .await
             .expect("control-plane call");
         let status = resp.status();
-        let answer: Value = resp.json().await.unwrap_or(Value::Null);
+        (status, resp.json().await.unwrap_or(Value::Null))
+    }
+
+    /// A control-plane hook on the workspace, which succeeds.
+    async fn control_plane(&self, hook: &str, body: Value) {
+        let (status, answer) = self.call_control_plane(hook, body).await;
         assert_eq!(status, StatusCode::OK, "{hook}: {answer}");
+    }
+
+    /// Make every write of `doc_id` fail while it can still be read: deleted,
+    /// which leaves its tombstone, then listed again as it was stored.
+    async fn fail_writes_of(&self, doc_id: &str) {
+        let store = self.server.get_doc_store().await.expect("doc store");
+        let ws = WorkspaceId::from_configured(WS).expect("workspace id");
+        let id = DocId::from_http_path(doc_id.to_string()).expect("doc id");
+        let body = serde_json::to_vec(&store.get_document(&ws, &id).expect("stored")).expect("body");
+        assert!(store.delete_document(&ws, &id).expect("delete"), "deleted");
+        store.install_restored_doc(&ws, &body, None).expect("listed again");
     }
 }
 
@@ -374,6 +390,38 @@ async fn a_member_whose_grants_are_purged_stops_receiving_the_document() {
     let (mut alice, mut bob, mut carol) = three_joined(&relay, "d-purge", "view").await;
 
     relay.control_plane("purge-member", json!({ "user_id": "bob" })).await;
+
+    bob.expect_told_access_removed().await;
+    reaches_only_the_kept(&mut alice, &mut carol, &mut bob, "after").await;
+}
+
+/// A purge that can't write one document still takes the member off the
+/// others. It goes on past the failed write, and the documents it rewrote are
+/// re-checked before it answers 500, for the control plane to try again.
+#[tokio::test]
+async fn a_purge_that_cant_write_one_document_still_stops_the_member_reading_the_others() {
+    let relay = Relay::start().await;
+    let (mut alice, mut bob, mut carol) = three_joined(&relay, "d-written", "view").await;
+    relay.create("alice", "d-unwritable", &[("bob", "view")]).await;
+    relay.fail_writes_of("d-unwritable").await;
+
+    let (status, answer) = relay.call_control_plane("purge-member", json!({ "user_id": "bob" })).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "a write failed: {answer}");
+
+    bob.expect_told_access_removed().await;
+    reaches_only_the_kept(&mut alice, &mut carol, &mut bob, "after").await;
+}
+
+#[tokio::test]
+async fn a_retain_that_cant_write_one_document_still_stops_the_member_reading_the_others() {
+    let relay = Relay::start().await;
+    let (mut alice, mut bob, mut carol) = three_joined(&relay, "d-written", "view").await;
+    relay.create("alice", "d-unwritable", &[("bob", "view")]).await;
+    relay.fail_writes_of("d-unwritable").await;
+
+    let body = json!({ "member_ids": ["alice", "carol"] });
+    let (status, answer) = relay.call_control_plane("retain-members", body).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "a write failed: {answer}");
 
     bob.expect_told_access_removed().await;
     reaches_only_the_kept(&mut alice, &mut carol, &mut bob, "after").await;

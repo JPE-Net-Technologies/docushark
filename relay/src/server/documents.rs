@@ -125,6 +125,27 @@ pub struct RetainReport {
     pub names_cleared: usize,
 }
 
+/// A change of grants across a workspace's documents that couldn't write
+/// some of them. It goes on past a failed write, so `done` is all it could
+/// change (for the caller to act on: the documents' readers re-checked), and
+/// a retry has only the rest left.
+#[derive(Debug)]
+pub struct PartlyDone<T> {
+    pub done: T,
+    /// The first write's error.
+    pub error: String,
+}
+
+impl<T> PartlyDone<T> {
+    /// `Ok(done)` when no write failed.
+    fn of(done: T, error: Option<String>) -> Result<T, Self> {
+        match error {
+            None => Ok(done),
+            Some(error) => Err(Self { done, error }),
+        }
+    }
+}
+
 /// Whether a name field holds an account id rather than a name (DSK-17). An
 /// editor with no display name wrote the account id it was given: the
 /// document's own owner or last-modifier id, or a UUID, the shape the identity
@@ -3494,12 +3515,16 @@ impl DocumentStore {
     /// The documents whose index entry shares them with `user_id`: the ones
     /// [`Self::purge_user_from_workspace_shares`] needs the bodies of. Restore
     /// them first (DSK-314), since it can only change what's on the volume.
+    /// In id order, so a purge goes the same way each time.
     pub fn documents_shared_with(&self, ws: &WorkspaceId, user_id: &str) -> Vec<DocId> {
-        self.list_documents(ws)
+        let mut ids: Vec<DocId> = self
+            .list_documents(ws)
             .into_iter()
             .filter(|m| m.shared_with.as_ref().is_some_and(|s| s.iter().any(|e| e.user_id == user_id)))
             .map(|m| m.id)
-            .collect()
+            .collect();
+        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        ids
     }
 
     /// Drop a single user's share grant (`sharedWith`) from every document in a
@@ -3509,13 +3534,15 @@ impl DocumentStore {
     /// rebuilds the whole list with a fresh timestamp). Documents the user was
     /// never shared on are left untouched (no version bump, no R2 write).
     /// Ownership (`owner_id`) is never affected. Returns the ids of the
-    /// documents actually modified.
+    /// documents actually modified; a write that fails doesn't stop the purge
+    /// ([`PartlyDone`]).
     pub fn purge_user_from_workspace_shares(
         &self,
         ws: &WorkspaceId,
         user_id: &str,
-    ) -> Result<Vec<DocId>, String> {
+    ) -> Result<Vec<DocId>, PartlyDone<Vec<DocId>>> {
         let mut purged = Vec::new();
+        let mut failed = None;
         for doc_id in self.documents_shared_with(ws, user_id) {
             let mut doc = match self.get_document(ws, &doc_id) {
                 Ok(d) => d,
@@ -3547,9 +3574,17 @@ impl DocumentStore {
                 continue;
             }
 
-            doc["sharedWith"] = serde_json::to_value(&kept)
-                .map_err(|e| format!("Failed to serialize shares: {}", e))?;
-            self.save_document(ws, doc)?;
+            let written = serde_json::to_value(&kept)
+                .map_err(|e| format!("Failed to serialize shares: {}", e))
+                .and_then(|kept| {
+                    doc["sharedWith"] = kept;
+                    self.save_document(ws, doc)
+                });
+            if let Err(e) = written {
+                log::warn!("purge-member: couldn't write {}/{}: {}", ws.as_str(), doc_id.as_str(), e);
+                failed.get_or_insert(e);
+                continue;
+            }
             log::info!(
                 "purge-member: dropped a share grant from {}/{} ({} grants remain)",
                 ws.as_str(),
@@ -3559,14 +3594,16 @@ impl DocumentStore {
             purged.push(doc_id);
         }
 
-        Ok(purged)
+        PartlyDone::of(purged, failed)
     }
 
     /// The documents [`Self::retain_workspace_shares`] needs the bodies of, by
     /// their index entries: one naming a non-member, or with a name field that
-    /// may hold an id. Restore them first (DSK-314), as for a purge.
+    /// may hold an id. Restore them first (DSK-314), as for a purge. In id
+    /// order, as for a purge.
     pub fn documents_to_review(&self, ws: &WorkspaceId, members: &HashSet<String>) -> Vec<DocId> {
-        self.list_documents(ws)
+        let mut ids: Vec<DocId> = self
+            .list_documents(ws)
             .into_iter()
             .filter(|meta| {
                 let stale_grant =
@@ -3580,7 +3617,9 @@ impl DocumentStore {
                 stale_grant || id_in_name
             })
             .map(|meta| meta.id)
-            .collect()
+            .collect();
+        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        ids
     }
 
     /// Keep only `members`' share grants in every document of `ws`, and clear
@@ -3590,14 +3629,16 @@ impl DocumentStore {
     /// behind before that hook existed or out of its reach. A kept grant stays
     /// verbatim, ids themselves (`ownerId`, `lastModifiedBy`) are never touched,
     /// and a document with nothing to change isn't rewritten. With `dry_run`
-    /// nothing is written; the report says what would change.
+    /// nothing is written; the report says what would change. A write that
+    /// fails doesn't stop it ([`PartlyDone`]).
     pub fn retain_workspace_shares(
         &self,
         ws: &WorkspaceId,
         members: &HashSet<String>,
         dry_run: bool,
-    ) -> Result<RetainReport, String> {
+    ) -> Result<RetainReport, PartlyDone<RetainReport>> {
         let mut report = RetainReport::default();
+        let mut failed = None;
         for doc_id in self.documents_to_review(ws, members) {
             let mut doc = match self.get_document(ws, &doc_id) {
                 Ok(d) => d,
@@ -3630,16 +3671,23 @@ impl DocumentStore {
             }
 
             if !dry_run {
-                if dropped > 0 {
-                    doc["sharedWith"] = serde_json::to_value(&kept)
-                        .map_err(|e| format!("Failed to serialize shares: {}", e))?;
-                }
-                if let Some(body) = doc.as_object_mut() {
-                    for field in &id_names {
-                        body.remove(*field);
+                let written = (|| {
+                    if dropped > 0 {
+                        doc["sharedWith"] = serde_json::to_value(&kept)
+                            .map_err(|e| format!("Failed to serialize shares: {}", e))?;
                     }
+                    if let Some(body) = doc.as_object_mut() {
+                        for field in &id_names {
+                            body.remove(*field);
+                        }
+                    }
+                    self.save_document(ws, doc)
+                })();
+                if let Err(e) = written {
+                    log::warn!("retain-members: couldn't write {}/{}: {}", ws.as_str(), doc_id.as_str(), e);
+                    failed.get_or_insert(e);
+                    continue;
                 }
-                self.save_document(ws, doc)?;
                 log::info!(
                     "retain-members: {}/{} dropped {} grant(s), cleared {} name field(s)",
                     ws.as_str(),
@@ -3652,7 +3700,7 @@ impl DocumentStore {
             report.names_cleared += id_names.len();
             report.documents.push(doc_id);
         }
-        Ok(report)
+        PartlyDone::of(report, failed)
     }
 
     /// Set (or clear, with `None`) a document's collection membership. A document
