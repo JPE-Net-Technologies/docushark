@@ -163,7 +163,7 @@ pub use hydration::{shape_ids_in_json, total_shape_count};
 pub use protocol::{SyncError, SyncOutcome};
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{
     Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
 };
@@ -430,42 +430,48 @@ pub struct DocHandle {
 /// How the sweeper backs off work that keeps panicking: a document's
 /// snapshot, or one of its passes. After each failure in a row the work is
 /// left for twice as many sweeps, up to a cap, and a try that goes through
-/// clears that: for a snapshot, one that writes the document, whichever
-/// flush ran it. The sweeper counts the failures, one sweep at a time.
+/// clears that: for a snapshot, one that stores the document, whichever
+/// flush ran it.
 #[derive(Default)]
 pub struct SweepBackoff {
-    failures: AtomicU32,
-    skips_left: AtomicU32,
+    /// The failures in a row (the high half) and the sweeps the work is
+    /// still left for (the low half), in one word: each change is one atomic
+    /// step. A flush clearing it from another task, between a sweep's read
+    /// and its write, would otherwise be lost, and the document left for up
+    /// to the cap after a save.
+    state: AtomicU64,
 }
 
 impl SweepBackoff {
     /// Whether this sweep is to leave the work alone. Each sweep that does
     /// counts down.
     pub fn skip(&self) -> bool {
-        let left = self.skips_left.load(Ordering::Relaxed);
-        if left == 0 {
-            return false;
-        }
-        self.skips_left.store(left - 1, Ordering::Relaxed);
-        true
+        self.state
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
+                ((state as u32) > 0).then(|| state - 1)
+            })
+            .is_ok()
     }
 
     /// A try that panicked. Returns the failures in a row, and the sweeps the
     /// work is now left for: one after the first, twice as many after each
     /// next one, up to `cap`.
     pub fn failed(&self, cap: u32) -> (u32, u32) {
-        let failures = self.failures.load(Ordering::Relaxed).saturating_add(1);
-        self.failures.store(failures, Ordering::Relaxed);
-        let skips = 1u32.checked_shl(failures - 1).unwrap_or(u32::MAX).min(cap.max(1));
-        self.skips_left.store(skips, Ordering::Relaxed);
-        (failures, skips)
+        let mut now = (0, 0);
+        let _ = self.state.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
+            let failures = ((state >> 32) as u32).saturating_add(1);
+            let skips = 1u32.checked_shl(failures - 1).unwrap_or(u32::MAX).min(cap.max(1));
+            now = (failures, skips);
+            Some((u64::from(failures) << 32) | u64::from(skips))
+        });
+        now
     }
 
-    /// A try that went through (for a snapshot, one that wrote the document,
-    /// whichever flush ran it). Returns the failures in a row it ends.
+    /// A try that went through (for a snapshot, one that stored the
+    /// document, whichever flush ran it). Returns the failures in a row it
+    /// ends.
     pub fn succeeded(&self) -> u32 {
-        self.skips_left.store(0, Ordering::Relaxed);
-        self.failures.swap(0, Ordering::Relaxed)
+        (self.state.swap(0, Ordering::Relaxed) >> 32) as u32
     }
 }
 
