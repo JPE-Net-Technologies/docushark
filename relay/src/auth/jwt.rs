@@ -14,13 +14,13 @@ use super::{AuthError, JwksCache, RevocationSet};
 
 /// Skew tolerance from `relay/docs/api/token-format.md` §"Validation
 /// order".
-const CLOCK_SKEW_SECONDS: u64 = 60;
+pub(crate) const CLOCK_SKEW_SECONDS: u64 = 60;
 
 /// AU-5b (JP-300): hard ceiling on accepted token lifetime (`exp - iat`), as
 /// insurance against an issuer misconfigured to mint absurdly long-lived
 /// bearers (a long-lived token in a plaintext MCP config is the system's most
 /// likely theft vector). 90 days.
-const MAX_TOKEN_LIFETIME_SECONDS: u64 = 90 * 24 * 60 * 60;
+pub(crate) const MAX_TOKEN_LIFETIME_SECONDS: u64 = 90 * 24 * 60 * 60;
 
 /// Whether a token's declared lifetime is within [`MAX_TOKEN_LIFETIME_SECONDS`].
 /// Pure so it can be unit-tested without minting a signed token. A token whose

@@ -29,7 +29,7 @@ use super::style_profiles::{
 /// is then as it was before the write, or absent if it is new, as after a plain
 /// write. A caller that can't accept that syncs the directory itself, as the
 /// record of a workspace's closure does.
-pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = match path.parent() {

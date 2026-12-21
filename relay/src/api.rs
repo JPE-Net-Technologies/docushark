@@ -734,11 +734,28 @@ async fn revoke_handler(
             .into_response();
     }
 
-    state.auth().revocations.revoke_many(&batch.revocations);
+    let revocations = &state.auth().revocations;
+    revocations.revoke_many(&batch.revocations);
+    // In effect from here on. Answer once they're on the volume too, so a
+    // `204` means they hold after a restart; if they couldn't be saved, say
+    // so, and the control plane retries (applying a revocation twice is
+    // harmless, and the retry saves again).
+    if let Err(e) = revocations.save().await {
+        log::error!(
+            "applied {} revocation(s) but couldn't save them to the volume: {}",
+            batch.revocations.len(),
+            e
+        );
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ApiError::body("revocations applied but not saved; retry"),
+        )
+            .into_response();
+    }
     log::info!(
         "applied {} revocation(s); set_size={}",
         batch.revocations.len(),
-        state.auth().revocations.len()
+        revocations.len()
     );
     StatusCode::NO_CONTENT.into_response()
 }

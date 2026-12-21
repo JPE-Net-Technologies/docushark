@@ -11,7 +11,7 @@ This directory is the **authoritative wire spec** for the DocuShark relay's HTTP
 | `openapi.yaml` | OpenAPI 3.1 specification of every REST endpoint under `/api/v1/*` (and current `/api/*` legacy endpoints). |
 | `token-format.md` | App-token claim shape, signing algorithm (RS256), JWKS URL semantics, audience values, `wsp` and `region` claim meaning. |
 | `webhooks.md` | Forward spec, not yet implemented: outbound webhook payload schemas (revocation push, doc events). The relay emits no webhooks today. |
-| `revocation.md` | Webhook + polling protocol for app-token revocation, including the 60-second propagation window and fail-open semantics. |
+| `revocation.md` | Push + polling protocol for app-token revocation, including the 60-second propagation window, how revocations are kept across restarts, and fail-open semantics. |
 | `deprecation-policy.md` | Published deprecation policy — versioning rules, 6-month sunset window, `Deprecation` header semantics. |
 
 ## Source of truth
