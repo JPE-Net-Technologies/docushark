@@ -14660,6 +14660,79 @@ mod tests {
             }
         }
 
+        /// A file is readable through any one document the caller can read,
+        /// whichever others record it too; a document the relay no longer
+        /// holds, whose references are still recorded, makes nothing readable.
+        #[test]
+        fn a_file_is_readable_through_any_document_that_records_it() {
+            let dir = TempDir::new().unwrap();
+            let files = seed_files(&dir.path().to_path_buf());
+            let f = &files.f;
+            let ws = WorkspaceId::single_tenant();
+            f.relay.save_document(&ws, file_doc("adoc2", "alice", &files.mine)).unwrap();
+            f.blob_store.sync_doc_refs(&ws, "adoc2", HashSet::from([files.mine.clone()])).unwrap();
+            dispatch(&bob(f), "docushark_add_file", &json!({
+                "docId": "bdoc", "pageId": "p1", "fileName": "mine.txt", "blobRef": files.mine,
+            }))
+            .unwrap();
+
+            let gone = sha256_hex(b"recorded only by a document that is gone");
+            f.blob_store.save_blob(&ws, &gone, b"recorded only by a document that is gone", "text/plain", "alice").unwrap();
+            f.blob_store.sync_doc_refs(&ws, "gone", HashSet::from([gone.clone()])).unwrap();
+            let err = dispatch(&bob(f), "docushark_add_file", &json!({
+                "docId": "bdoc", "pageId": "p1", "fileName": "gone.txt", "blobRef": gone,
+            }))
+            .unwrap_err();
+            assert!(err.starts_with("ERR_FILE_NOT_FOUND"), "{err}");
+        }
+
+        /// What a target holds passes only for itself: a write to a shape,
+        /// reference, field or page that holds one file Bob can't read may
+        /// not add another.
+        #[test]
+        fn what_a_target_holds_does_not_pass_another_file() {
+            const OTHER: &[u8] = b"another file only alice may read";
+            let dir = TempDir::new().unwrap();
+            let files = seed_files(&dir.path().to_path_buf());
+            let f = &files.f;
+            let ws = WorkspaceId::single_tenant();
+            let other = sha256_hex(OTHER);
+            f.blob_store.save_blob(&ws, &other, OTHER, "text/plain", "alice").unwrap();
+            f.relay.save_document(&ws, file_doc("adoc2", "alice", &other)).unwrap();
+            f.blob_store.sync_doc_refs(&ws, "adoc2", HashSet::from([other.clone()])).unwrap();
+            let handle = f.make_resident("bdoc");
+            let (held, added) = (format!("blob://{}", files.secret), format!("blob://{other}"));
+            handle
+                .insert_shapes("p1", &[("tw".to_string(), json!({
+                    "id": "tw", "type": "rectangle", "x": 0.0, "y": 0.0, "width": 100.0, "height": 60.0,
+                    "text": held
+                }))])
+                .unwrap();
+            handle.insert_references(&[("rw".to_string(), json!({"id": "rw", "title": "W", "URL": held}))]);
+            handle.insert_fields(&[("fw".to_string(), json!({"name": "fw", "value": held}))]);
+            handle
+                .replace_prose_checked(&files.prose, &format!("<p>see</p><img src=\"{held}\">"), None)
+                .unwrap();
+            let writes = [
+                ("docushark_update_shape", json!({"docId": "bdoc", "pageId": "p1", "id": "tw", "patch": {"text": format!("{held} {added}")}})),
+                ("docushark_update_reference", json!({"docId": "bdoc", "id": "rw", "item": {"title": added}})),
+                ("docushark_set_fields", json!({"docId": "bdoc", "fields": [{"name": "fw", "value": format!("{held} {added}")}]})),
+                ("docushark_set_prose", json!({"docId": "bdoc", "pageId": files.prose, "format": "html",
+                    "content": format!("<p>see</p><img src=\"{held}\"><img src=\"{added}\">")})),
+                ("docushark_set_prose", json!({"docId": "bdoc", "pageId": files.prose, "anchor": "see", "format": "html",
+                    "content": format!("<p>see</p><img src=\"{added}\">")})),
+                ("docushark_insert_block", json!({"docId": "bdoc", "pageId": files.prose, "anchor": "see",
+                    "content": format!("![other]({added})")})),
+                ("docushark_insert_section", json!({"docId": "bdoc", "pageId": files.prose, "level": 2, "title": "S",
+                    "body": format!("![other]({added})")})),
+            ];
+            for (tool, args) in &writes {
+                let err = dispatch(&bob(f), tool, args).expect_err(&format!("{tool} {args}"));
+                assert!(err.starts_with("ERR_FILE_NOT_FOUND"), "{tool}: {err}");
+            }
+            assert!(!bdoc_refers_to(f, &other));
+        }
+
         /// A file just dropped into one open document attaches to another by
         /// its hash once a snapshot of the first records it; until then the
         /// answer is the one for a file that isn't stored.

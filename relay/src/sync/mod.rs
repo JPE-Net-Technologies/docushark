@@ -126,8 +126,8 @@ pub fn may_hide_blob_uri(html: &str) -> bool {
     // Bit k: the reference's first k characters are read and the next byte
     // may be its k-th. `shown`: read as written; `hidden`: read through a
     // character reference or a stretch the parse may leave out; `broken`: read
-    // up to a `<`, to go on after any later `>`. Bit 0 is always set: a
-    // reference may start at any byte.
+    // up to a `<`, to go on after any later `>`. Bit 0 of `shown` is always
+    // set: a reference may start at any byte.
     let (mut shown, mut hidden, mut broken) = (1u128, 0u128, 0u128);
     let mut i = 0;
     while i < bytes.len() {
