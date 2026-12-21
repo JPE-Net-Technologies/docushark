@@ -14600,6 +14600,17 @@ mod tests {
                 dispatch(&f.ctx(false), "docushark_add_shape", &json!({"docId": "bdoc", "pageId": "p1",
                     "shape": {"kind": "rectangle", "text": format!("blob://{}", files.secret)}}))
                 .unwrap();
+                // With private documents enforced too, the service caller names
+                // a stored file no document refers to.
+                let orphan = sha256_hex(b"a file no document refers to");
+                f.blob_store
+                    .save_blob(&WorkspaceId::single_tenant(), &orphan, b"a file no document refers to", "text/plain", "alice")
+                    .unwrap();
+                let mut service = f.ctx(false);
+                service.enforce_private_docs = true;
+                dispatch(&service, "docushark_add_shape", &json!({"docId": "bdoc", "pageId": "p1",
+                    "shape": {"kind": "rectangle", "text": format!("blob://{orphan}")}}))
+                .unwrap();
             }
         }
 

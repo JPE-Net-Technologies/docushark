@@ -2312,6 +2312,28 @@ async fn reading_a_file_by_its_hash_requires_access_to_it_over_storage() {
         })
         .await;
     let unstored = BlobStore::compute_hash(b"a photo nobody sent");
+    // What the store answers for a hash it doesn't hold, to a caller the rule
+    // passes (Dana's other document names a photo nobody sent), against what a
+    // non-reader gets for a stored one.
+    relay.doc_with_file("dana", "dangling", &unstored).await;
+    let body_of = |hash: &str, sub: &str| {
+        let (base, token, hash) = (relay.base.clone(), relay.member(sub), hash.to_string());
+        async move {
+            let answer = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("a client")
+                .get(format!("{base}/api/blobs/{hash}"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .expect("GET");
+            (answer.status(), answer.text().await.expect("a body").replace(&hash, "<hash>"))
+        }
+    };
+    let not_stored = body_of(&unstored, "dana").await;
+    assert_eq!(not_stored, (StatusCode::NOT_FOUND, "Blob not found: <hash>".to_string()));
+    assert_eq!(body_of(&hash, "bob").await, not_stored, "a non-reader gets the same answer, word for word");
 
     for phase in ["running", "restarted", "restored"] {
         match phase {

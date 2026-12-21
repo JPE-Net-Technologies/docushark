@@ -1852,9 +1852,12 @@ async fn reading_a_file_by_its_hash_requires_access_to_it() {
     let secret = b"alice's private notes, read by hash".as_slice();
     let hash = h.upload("alice", secret).await;
     h.doc_with_file("alice", "files", Some(&hash)).await;
+    // What the store answers for a hash it doesn't hold, to a caller the rule
+    // passes: Alice's other document names a file nobody sent.
     let unstored = blob_hash(b"a file nobody sent");
-    let not_stored = with_hash_hidden(h.get_blob("bob", &unstored).await, &unstored);
-    assert_eq!(not_stored.0, StatusCode::NOT_FOUND);
+    h.doc_with_file("alice", "dangling", Some(&unstored)).await;
+    let not_stored = with_hash_hidden(h.get_blob("alice", &unstored).await, &unstored);
+    assert_eq!(not_stored, (StatusCode::NOT_FOUND, "Blob not found: <hash>".to_string()));
 
     assert_eq!(h.get_blob("alice", &hash).await, (StatusCode::OK, secret.to_vec()), "its owner");
     assert_eq!(with_hash_hidden(h.get_blob("bob", &hash).await, &hash), not_stored, "a member who can't read it");
