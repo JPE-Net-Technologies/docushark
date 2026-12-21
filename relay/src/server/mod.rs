@@ -755,19 +755,30 @@ type WindowHook = Box<dyn FnMut(&str, &DocHandle) + Send>;
 
 /// A snapshot's hold on its document: one snapshot of a document at a time,
 /// from taking its dirty flag to the last write (DSK-311). A snapshot that
-/// panics puts the flag back as it unwinds, before the hold lets go, so a
-/// flush waiting for the hold (a leave's, a restore's, the shutdown's) finds
-/// the document dirty and saves it. Put back once the hold had let go, the
-/// flag could be found taken by such a flush, which then saved nothing, and
-/// a leave evicted the document with its edits.
+/// panics having taken the flag puts it back as it unwinds, before the hold
+/// lets go, so a flush waiting for the hold (a leave's, a restore's, the
+/// shutdown's) finds the document dirty and saves it. Put back once the hold
+/// had let go, the flag could be found taken by such a flush, which then
+/// saved nothing, and a leave evicted the document with its edits.
 struct SnapshotHold<'a> {
     handle: &'a DocHandle,
+    /// Whether this snapshot took the dirty flag: only then does its panic
+    /// put the flag back. Put back on any panic, it marked a clean document
+    /// dirty.
+    took_flag: bool,
     _lock: std::sync::MutexGuard<'a, ()>,
 }
 
 impl<'a> SnapshotHold<'a> {
     fn take(handle: &'a DocHandle) -> Self {
-        Self { handle, _lock: handle.snapshot_guard() }
+        Self { handle, took_flag: false, _lock: handle.snapshot_guard() }
+    }
+
+    /// Take the document's dirty flag ([`DocHandle::take_dirty`]): whether
+    /// it was set. A panic from then on puts it back.
+    fn take_dirty(&mut self) -> bool {
+        self.took_flag = self.handle.take_dirty();
+        self.took_flag
     }
 }
 
@@ -775,7 +786,7 @@ impl Drop for SnapshotHold<'_> {
     /// Runs before the fields drop, so with the lock still held. Nothing here
     /// may panic: a panic while unwinding aborts the process.
     fn drop(&mut self) {
-        if std::thread::panicking() {
+        if self.took_flag && std::thread::panicking() {
             self.handle.mark_dirty();
         }
     }
@@ -2306,12 +2317,13 @@ impl ServerState {
         // One snapshot of a document at a time, from the dirty flag to the
         // last write (DSK-311): a restore's flush waits for a sweep already
         // under way, rather than finding the flag taken and its sidecar not
-        // yet written. A panic from here on leaves the document dirty.
-        let _snapshotting = SnapshotHold::take(handle);
+        // yet written. A panic once the flag is taken leaves the document
+        // dirty.
+        let mut snapshotting = SnapshotHold::take(handle);
         if leave_restores && self.restore_in_flight(ws, doc_id) {
             return;
         }
-        if !handle.take_dirty() {
+        if !snapshotting.take_dirty() {
             return;
         }
         self.at_window("after-take-dirty", handle);
@@ -7714,6 +7726,33 @@ mod tests {
         assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "the leave evicted it");
         let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
         assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "the leave saved the edit");
+    }
+
+    /// A snapshot that panics puts its document's dirty flag back only if it
+    /// had taken it: one that panics before leaves a clean document clean.
+    /// Before, any panic under the hold marked the document dirty.
+    #[tokio::test]
+    async fn a_snapshot_that_panics_puts_back_only_a_flag_it_took() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (_, _, handle) = resident_doc_with(&state, "held-doc", &["s1"]).await;
+        handle.take_dirty();
+        let panics_holding = |take_flag: bool| {
+            let handle = Arc::clone(&handle);
+            std::thread::spawn(move || {
+                let mut hold = SnapshotHold::take(&handle);
+                if take_flag {
+                    assert!(hold.take_dirty(), "the flag was set");
+                }
+                panic!("the snapshot fails");
+            })
+            .join()
+            .is_err()
+        };
+        assert!(panics_holding(false), "it panicked before taking the flag");
+        assert!(!handle.take_dirty(), "the document is still clean");
+        handle.mark_dirty();
+        assert!(panics_holding(true), "it panicked having taken the flag");
+        assert!(handle.take_dirty(), "the flag is back");
     }
 
     /// The sweeper's tick in tests: the default snapshot interval.
