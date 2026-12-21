@@ -798,6 +798,23 @@ impl Drop for SnapshotHold<'_> {
     }
 }
 
+/// The test point "snapshot-let-go", which a snapshot passes once it has let
+/// go of its document, panicking or not: a test holds the thread there, with
+/// the document free for another flush.
+#[cfg(test)]
+struct LetGo<'a> {
+    state: &'a ServerState,
+    handle: &'a DocHandle,
+}
+
+#[cfg(test)]
+impl Drop for LetGo<'_> {
+    /// Passed while unwinding too, so a hook must not panic here.
+    fn drop(&mut self) {
+        self.state.at_window("snapshot-let-go", self.handle);
+    }
+}
+
 /// What the empty-page guard measures writing pages against (DSK-311).
 #[derive(Clone, Copy)]
 enum ProseBaseline {
@@ -2327,6 +2344,8 @@ impl ServerState {
         // under way, rather than finding the flag taken and its sidecar not
         // yet written. A panic once the flag is taken leaves the document
         // dirty.
+        #[cfg(test)]
+        let _let_go = LetGo { state: self, handle }; // Declared first: dropped after the hold.
         let mut snapshotting = SnapshotHold::take(self, handle);
         if leave_restores && self.restore_in_flight(ws, doc_id) {
             return;
@@ -7691,10 +7710,11 @@ mod tests {
     /// A flush waiting behind a snapshot that panics saves the edit: the
     /// snapshot puts its document's dirty flag back before it lets go of the
     /// document ([`SnapshotHold`]). Here the flush is a leave's, which then
-    /// evicts the document, and the sweep's snapshot fails once the leave
-    /// waits for it. When the sweep put the flag back only after the snapshot
-    /// had let go, the leave could find it taken, save nothing and evict the
-    /// document, and the edit was lost.
+    /// evicts the document. The sweep's snapshot fails once the leave waits
+    /// for it, and once it has let go, waits for the leave's flush: a flag put
+    /// back later than that is put back too late. When the sweep put the flag
+    /// back only after the snapshot had let go, the leave could find it taken,
+    /// save nothing and evict the document, and the edit was lost.
     #[test]
     fn a_flush_behind_a_snapshot_that_panics_saves_the_edit() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -7702,21 +7722,29 @@ mod tests {
         let (ws, doc_id, handle) = rt.block_on(resident_doc_with(&state, "flushed-doc", &["s1"]));
         handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
         handle.mark_dirty();
-        let (has_flag, leave_waits) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let (has_flag, leave_waits, flushed) = (Arc::new(Latch::default()), Arc::new(Latch::default()), Arc::new(Latch::default()));
         let waited = Arc::new(AtomicBool::new(false));
-        let (h, l, w) = (Arc::clone(&has_flag), Arc::clone(&leave_waits), Arc::clone(&waited));
-        let first = AtomicBool::new(true);
-        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| match at {
-            // The sweep's snapshot, holding the flag: it fails once the leave
-            // waits for it.
-            "after-take-dirty" if first.swap(false, Ordering::SeqCst) => {
-                h.set();
-                w.store(l.wait(), Ordering::SeqCst);
-                panic!("the sweep's snapshot fails after taking the dirty flag");
+        let (h, l, f, w) = (Arc::clone(&has_flag), Arc::clone(&leave_waits), Arc::clone(&flushed), Arc::clone(&waited));
+        let (first, sweeping) = (AtomicBool::new(true), std::sync::Mutex::new(None));
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            let on_sweep = *sweeping.lock().unwrap() == Some(std::thread::current().id());
+            match at {
+                // The sweep's snapshot, holding the flag: it fails once the
+                // leave waits for it.
+                "after-take-dirty" if first.swap(false, Ordering::SeqCst) => {
+                    *sweeping.lock().unwrap() = Some(std::thread::current().id());
+                    h.set();
+                    w.store(l.wait(), Ordering::SeqCst);
+                    panic!("the sweep's snapshot fails after taking the dirty flag");
+                }
+                // The leave's, finding the sweep's under way.
+                "snapshot-wait" => l.set(),
+                // The sweep's, as it has let go: on once the leave has flushed.
+                "snapshot-let-go" if on_sweep => {
+                    f.wait();
+                }
+                _ => {}
             }
-            // The leave's, finding the sweep's under way.
-            "snapshot-wait" => l.set(),
-            _ => {}
         }));
         let sweeper = {
             let state = Arc::clone(&state);
@@ -7729,6 +7757,7 @@ mod tests {
             let (state, ws, doc_id, handle) = (Arc::clone(&state), ws.clone(), doc_id.clone(), Arc::clone(&handle));
             std::thread::spawn(move || {
                 state.snapshot_doc(&ws, &doc_id, &handle);
+                flushed.set();
                 state.sync_registry().evict(&ws, &doc_id);
             })
         };
