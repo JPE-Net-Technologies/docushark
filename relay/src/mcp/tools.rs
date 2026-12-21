@@ -572,7 +572,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_add_file",
             hints: ToolHints::WRITE,
             description:
-                "Upload a file and attach it to a document as a canvas file card. Provide exactly one source: url (fetched server-side; https-only and the host must be on the relay's ingest allowlist), base64 (small files — the request body caps around 8 MB), or blobRef (attach a file already in the workspace store that you can read, e.g. one list_files shows on a document you can open; for any other file, send its bytes). The relay stores the bytes content-addressed, enforces the workspace storage quota, and returns the new shape id + blobRef.",
+                "Upload a file and attach it to a document as a canvas file card. Provide exactly one source: url (fetched server-side; https-only and the host must be on the relay's ingest allowlist), base64 (small files — the request body caps around 8 MB), or blobRef (attach a file already in the workspace store that you can read, e.g. one list_files shows on a document you can open, or one whose bytes you sent in the last 24 hours; for any other file, send its bytes). The relay stores the bytes content-addressed, enforces the workspace storage quota, and returns the new shape id + blobRef.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -582,7 +582,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                     "url": {"type": "string", "description": "https source to fetch server-side. The relay operator must allowlist the host (RELAY_BLOB_INGEST_ALLOWED_HOSTS)."},
                     "authorization": {"type": "string", "description": "Optional Authorization header value sent verbatim to the url source."},
                     "base64": {"type": "string", "description": "File bytes as standard base64 (RFC 4648, padded). For larger files use url or blobRef."},
-                    "blobRef": {"type": "string", "description": "SHA-256 hash of a file already in the workspace store that you can read — attaches without uploading. A file you can't read is refused as not found: send its bytes (base64 or url) instead. A file only just added in the editor can take a few seconds to become attachable."},
+                    "blobRef": {"type": "string", "description": "SHA-256 hash of a file already in the workspace store that you can read, or whose bytes you sent in the last 24 hours — attaches without uploading. Any other file is refused as not found: send its bytes (base64 or url) instead. A file someone else only just added in the editor can take a few seconds to become attachable."},
                     "mimeType": {"type": "string", "description": "Overrides MIME detection (else: url Content-Type / fileName extension)."},
                     "x": {"type": "number", "description": "Card center X in world units (default 0)."},
                     "y": {"type": "number", "description": "Card center Y in world units (default 0)."},
@@ -5856,7 +5856,7 @@ fn append_shape_json_in_place(
 // A write that makes a document refer to a blob therefore hands that file to
 // the document's readers. So every MCP write is held to the read rule for the
 // blobs it adds: its caller must be able to read each one already, or have
-// sent its bytes in this same call.
+// sent its bytes, in this call or within the last day.
 
 /// Whether this call's writes are held to the read rule. With private
 /// documents not enforced, and for the trusted service caller, every file in
@@ -5949,7 +5949,10 @@ fn refuse_unreadable_blobs(
 /// - this call sent the blob's bytes ([`ToolContext::uploaded_blob`]);
 /// - the document's recorded references include it: the dispatch gate has
 ///   already required Editor on `doc_id`, so its readers include the caller,
-///   and this one lookup spares the workspace-wide check below; or
+///   and this one lookup spares the workspace-wide check below;
+/// - the caller sent its bytes within the last day, in an earlier call or
+///   another way ([`crate::server::blobs::BlobStore::holds_possession`]): an
+///   import uploads its files first and writes the documents after; or
 /// - the caller can read it ([`crate::api::blob_read_allowed`], the rule the
 ///   reads apply).
 ///
@@ -5957,10 +5960,14 @@ fn refuse_unreadable_blobs(
 /// the document: a refusal costs about as much as the answer for a blob that
 /// isn't stored. A blob a document holds only through a live edit is recorded
 /// at the next snapshot; until then it passes only where the write replaces
-/// what holds it ([`blobs_added`]).
+/// what holds it ([`blobs_added`]), or for whoever sent its bytes.
 fn may_name_blob(ctx: &ToolContext, doc_id: &DocId, hash: &str) -> bool {
     ctx.uploaded_blob.as_deref() == Some(hash)
         || ctx.blob_store.doc_refers_to(&ctx.workspace_id, doc_id.as_str(), hash)
+        || ctx
+            .user_id
+            .as_deref()
+            .is_some_and(|user| ctx.blob_store.holds_possession(&ctx.workspace_id, user, hash))
         || crate::api::blob_read_allowed(
             ctx.blob_store,
             ctx.relay,
@@ -14731,6 +14738,52 @@ mod tests {
                 assert!(err.starts_with("ERR_FILE_NOT_FOUND"), "{tool}: {err}");
             }
             assert!(!bdoc_refers_to(f, &other));
+        }
+
+        /// A caller who sent a file's bytes may name it for a day, in a later
+        /// call and in a new document: an import sends its files first and
+        /// writes the documents that show them after. Not once the day is
+        /// over, nor another member, who didn't send them.
+        #[test]
+        fn a_file_its_caller_sent_may_be_named_for_a_day() {
+            const SENT: &[u8] = b"a picture an import sent";
+            let now = now_ms();
+            let day = crate::server::blobs::POSSESSION_TTL_MS;
+            for (caller, bob_sent_at, allowed) in [
+                ("bob", Some(now), true),
+                ("bob", Some(now - day + 60_000), true),
+                ("bob", Some(now - day - 1), false),
+                ("bob", None, false),
+                ("carol", Some(now), false),
+            ] {
+                let dir = TempDir::new().unwrap();
+                let files = seed_files(&dir.path().to_path_buf());
+                let f = &files.f;
+                let ws = WorkspaceId::single_tenant();
+                let hash = sha256_hex(SENT);
+                f.blob_store.save_blob(&ws, &hash, SENT, "image/png", "bob").unwrap();
+                if let Some(at) = bob_sent_at {
+                    f.blob_store.record_possession_at(&ws, "bob", &hash, at);
+                }
+                let ctx = f.ctx_as(caller, WorkspaceRole::Member, true);
+                let created = dispatch(&ctx, "docushark_create_document", &json!({"name": "Imported"})).unwrap();
+                let doc = created.result["id"].as_str().unwrap().to_string();
+                let page = dispatch(&ctx, "docushark_add_prose_page", &json!({"docId": doc, "content": "hello"}))
+                    .unwrap()
+                    .result["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                let named = dispatch(&ctx, "docushark_set_prose", &json!({"docId": doc, "pageId": page,
+                    "content": format!("![picture](blob://{hash})")}));
+                let case = format!("{caller}, Bob sent it at {bob_sent_at:?} (now {now})");
+                if allowed {
+                    named.unwrap_or_else(|e| panic!("{case}: {e}"));
+                } else {
+                    let err = named.expect_err(&case);
+                    assert!(err.starts_with("ERR_FILE_NOT_FOUND"), "{case}: {err}");
+                }
+            }
         }
 
         /// A file just dropped into one open document attaches to another by

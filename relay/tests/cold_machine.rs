@@ -364,6 +364,77 @@ impl Relay {
         self.dir.path().join(format!("relay_documents/workspaces/{WS}/{name}"))
     }
 
+    /// [`Self::send_file`] as `sub`, a member.
+    async fn send_file_as(&self, sub: &str, bytes: &[u8]) -> (StatusCode, String) {
+        let hash = BlobStore::compute_hash(bytes);
+        let sent = reqwest::Client::new()
+            .post(format!("{}/api/blobs/{hash}", self.base))
+            .bearer_auth(self.issuer.mint(sub, WS, WorkspaceRole::Member))
+            .header("content-type", "image/png")
+            .body(bytes.to_vec())
+            .send()
+            .await
+            .expect("send a file");
+        (sent.status(), hash)
+    }
+
+    /// Send a file straight to storage, as the editor does: `asker` asks for
+    /// an upload URL and puts the bytes there, then `finalizer` finalizes the
+    /// upload. Returns the file's hash.
+    async fn upload_directly(&self, asker: &str, finalizer: &str, bytes: &[u8]) -> String {
+        let hash = BlobStore::compute_hash(bytes);
+        let client = reqwest::Client::new();
+        let minted: Value = client
+            .post(format!("{}/api/v1/blobs/{hash}/upload-url", self.base))
+            .bearer_auth(self.issuer.mint(asker, WS, WorkspaceRole::Member))
+            .json(&json!({ "size": bytes.len(), "mimeType": "image/png" }))
+            .send()
+            .await
+            .expect("ask for an upload URL")
+            .json()
+            .await
+            .expect("an upload URL");
+        let mut put = client.put(minted["url"].as_str().unwrap_or_else(|| panic!("no upload URL: {minted}")));
+        for (name, value) in minted["headers"].as_object().into_iter().flatten() {
+            put = put.header(name.as_str(), value.as_str().unwrap_or_default());
+        }
+        let put = put.body(bytes.to_vec()).send().await.expect("put the bytes");
+        assert!(put.status().is_success(), "put: {}", put.status());
+        self.finalize(finalizer, &hash).await;
+        hash
+    }
+
+    async fn finalize(&self, sub: &str, hash: &str) {
+        let done = reqwest::Client::new()
+            .post(format!("{}/api/v1/blobs/{hash}/finalize", self.base))
+            .bearer_auth(self.issuer.mint(sub, WS, WorkspaceRole::Member))
+            .json(&json!({ "mimeType": "image/png" }))
+            .send()
+            .await
+            .expect("finalize");
+        assert!(done.status().is_success(), "finalize: {}", done.status());
+    }
+
+    /// As `sub`, a member, create a document and add a prose page showing the
+    /// image `hash`, as an import does once its files are sent.
+    async fn names_in_a_new_document(&self, sub: &str, hash: &str) -> Result<(), String> {
+        let token = self.issuer.mint(sub, WS, WorkspaceRole::Member);
+        let call = |name: &str, args: Value| {
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } })
+        };
+        let created = call("docushark_create_document", json!({ "name": "Imported" }));
+        let (status, created) = self.request(token.clone(), Method::POST, "/mcp", Some(created)).await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        let doc = created["result"]["structuredContent"]["id"].as_str().unwrap_or_else(|| panic!("{created}")).to_string();
+        let page = call("docushark_add_prose_page", json!({ "docId": doc, "content": format!("![photo](blob://{hash})") }));
+        let (status, added) = self.request(token, Method::POST, "/mcp", Some(page)).await;
+        assert_eq!(status, StatusCode::OK, "{added}");
+        match added["result"]["isError"].as_bool() {
+            Some(false) => Ok(()),
+            _ => Err(added["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string()),
+        }
+    }
+
     /// Send a file through the relay, as an older editor does; returns its
     /// hash.
     async fn send_file(&self, bytes: &[u8]) -> (StatusCode, String) {
@@ -2000,4 +2071,35 @@ async fn a_cold_restore_waits_for_the_closures_to_be_read() {
     assert!(!relay.on_volume("index.json").exists(), "restored before the closures");
     relay.fake.unlistable.store(false, Ordering::SeqCst);
     assert_eq!(relay.listed().await, DOCS, "restored once they are read");
+}
+
+// ─────────────────────── files sent to object storage ───────────────────────
+
+/// Sending a file's bytes lets the sender name the file in a document of their
+/// own in a later call, with private documents enforced: through the relay,
+/// also when storage holds the file already, or to storage on an upload URL
+/// they asked for and then finalized. A finalize from someone who didn't ask
+/// for the URL counts for nobody, and a file someone else sent stays refused.
+#[tokio::test]
+async fn a_file_sent_to_storage_may_be_named_by_whoever_sent_it() {
+    let relay = Relay::running().await;
+    let photo = b"a photo sent through the relay".as_slice();
+    let (status, through) = relay.send_file_as("bob", photo).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, again) = relay.send_file_as("carol", photo).await;
+    assert_eq!((status, &again), (StatusCode::OK, &through), "storage holds it already");
+    let direct = relay.upload_directly("bob", "bob", b"a photo sent to storage").await;
+    let finalized_by_carol = relay.upload_directly("bob", "carol", b"a photo carol finalized").await;
+
+    for (sub, hash) in [("bob", &through), ("carol", &through), ("bob", &direct)] {
+        let named = relay.names_in_a_new_document(sub, hash).await;
+        assert_eq!(named, Ok(()), "{sub} sent {hash}");
+    }
+    for (sub, hash) in [("carol", &direct), ("carol", &finalized_by_carol), ("bob", &finalized_by_carol)] {
+        let refused = relay.names_in_a_new_document(sub, hash).await;
+        assert!(refused.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND")), "{sub}, {hash}: {refused:?}");
+    }
+    // Bob asked for that upload URL, so his own finalize counts.
+    relay.finalize("bob", &finalized_by_carol).await;
+    assert_eq!(relay.names_in_a_new_document("bob", &finalized_by_carol).await, Ok(()));
 }

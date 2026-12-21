@@ -1348,6 +1348,27 @@ impl Harness {
             .expect("create doc");
         assert!(resp.status().is_success(), "seed PUT failed: {}", resp.status());
     }
+
+    /// As `sub`, a Member, do what an import does once its files are sent:
+    /// create a document, add a prose page, then write the page to show the
+    /// image `hash`, each in its own call. Returns the document's id, or the
+    /// error of the call that failed.
+    async fn import_naming(&self, sub: &str, hash: &str) -> Result<String, String> {
+        let created = self.mcp(sub, WorkspaceRole::Member, "docushark_create_document", json!({ "name": "Imported" })).await?;
+        let doc = created["id"].as_str().expect("a new document").to_string();
+        let page = self
+            .mcp(sub, WorkspaceRole::Member, "docushark_add_prose_page", json!({ "docId": doc, "content": "hello" }))
+            .await?;
+        let page = page["id"].as_str().expect("a new page").to_string();
+        self.mcp(
+            sub,
+            WorkspaceRole::Member,
+            "docushark_set_prose",
+            json!({ "docId": doc, "pageId": page, "content": format!("![picture](blob://{hash})") }),
+        )
+        .await?;
+        Ok(doc)
+    }
 }
 
 /// Attaching a file by its hash alone needs read access to it. A member who
@@ -1401,6 +1422,52 @@ async fn attaching_a_file_by_hash_needs_read_access_to_it() {
     bob("docushark_add_file", attach).await.expect("attach a file Bob may read");
     let got = bob("docushark_get_file", read).await.expect("read it through his own document");
     assert_eq!(got["base64"], json!(base64(secret)));
+}
+
+/// An import sends its files first and writes the documents that show them
+/// after, in later calls. Whoever sent a file's bytes may name it in a new
+/// document of their own, and read it there; another member, who didn't send
+/// them, still may not.
+#[tokio::test]
+async fn a_file_sent_in_one_call_may_be_named_in_the_next() {
+    let h = Harness::start(true).await;
+    let picture = b"a picture the import sent".as_slice();
+    let hash = h.upload("bob", picture).await;
+
+    let doc = h.import_naming("bob", &hash).await.expect("Bob sent the picture");
+    let got = h
+        .mcp("bob", WorkspaceRole::Member, "docushark_get_file", json!({ "docId": doc, "blobRef": hash }))
+        .await
+        .expect("read it through the new document");
+    assert_eq!(got["base64"], json!(base64(picture)));
+
+    let refused = h.import_naming("carol", &hash).await;
+    assert!(refused.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND")), "{refused:?}");
+}
+
+/// The bytes `add_file` sends count in later calls too: Bob, who sent a file
+/// into a document Alice shared with him, may still name it in his own
+/// documents once she stops sharing it. Carol, who never sent it, may not.
+#[tokio::test]
+async fn bytes_sent_with_add_file_count_in_later_calls() {
+    let h = Harness::start(true).await;
+    h.doc_with_file("alice", "alice-board", None).await;
+    h.share("alice", "alice-board", "bob", "edit").await;
+    let notes = b"notes bob added to alice's board".as_slice();
+    let hash = blob_hash(notes);
+    h.mcp(
+        "bob",
+        WorkspaceRole::Member,
+        "docushark_add_file",
+        json!({ "docId": "alice-board", "pageId": "p1", "fileName": "notes.txt", "base64": base64(notes) }),
+    )
+    .await
+    .expect("upload into the shared board");
+    h.share("alice", "alice-board", "bob", "none").await;
+
+    h.import_naming("bob", &hash).await.expect("Bob sent these bytes");
+    let refused = h.import_naming("carol", &hash).await;
+    assert!(refused.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND")), "{refused:?}");
 }
 
 /// The bytes sent in a call prove the caller has the file, so an upload

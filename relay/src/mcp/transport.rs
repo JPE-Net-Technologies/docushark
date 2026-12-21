@@ -662,6 +662,11 @@ async fn resolve_file_upload(
                     s.hash
                 );
             }
+            // The bytes prove the caller has the file: for a day they may name
+            // it in a document they write, in this call or a later one.
+            if let Some(user) = ctx.user_id.as_deref() {
+                state.blob_store.record_possession(&ctx.workspace_id, user, &s.hash);
+            }
             let Some(obj) = args.as_object_mut() else {
                 return FilePreflight::Error("invalid arguments".into());
             };

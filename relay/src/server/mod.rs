@@ -4386,6 +4386,9 @@ async fn blob_upload_handler(
             )
                 .into_response();
         }
+        // The bytes hash to `hash`, so the caller has the file, stored here
+        // before or not: for a day they may name it in a document they write.
+        state.blob_store.record_possession(&ws, &claims.sub, &hash);
         if state.blob_store.exists(&ws, &hash) {
             let size = state
                 .blob_store
@@ -4438,6 +4441,9 @@ async fn blob_upload_handler(
         .save_blob_with_quota(&ws, &hash, &body, &mime_type, &claims.sub, quota)
     {
         Ok(metadata) => {
+            // The store checked that the bytes hash to `hash`: for a day the
+            // caller may name the file in a document they write.
+            state.blob_store.record_possession(&ws, &claims.sub, &metadata.hash);
             let json = serde_json::json!({
                 "success": true,
                 "hash": metadata.hash,
