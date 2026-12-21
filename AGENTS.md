@@ -223,11 +223,28 @@ document's (and blob's) changes are serialized: landing inside those
 sequences, they lost acknowledged writes. The proxy upload's content hash,
 work on bytes the request owns, does run there (`spawn_blocking`). A document
 hydrates outside the registry's lock (`DocRegistry`): callers of one document
-take turns (the first hydrates, the rest share its handle, and a read or an
-eviction of it waits for that hydration), and other documents aren't held up;
-a pass that must reach or spare the documents being opened lists them with
-`open_or_opening`. A sweep that panics leaves its document dirty and doesn't
+take turns (the first reads its stored body and hydrates, the rest share its
+handle, and a read or an eviction of it waits for that hydration), and other
+documents aren't held up; a pass that must reach or spare the documents being
+opened lists them with `open_or_opening`. A delete evicts the document's live
+handle once the store has removed its body (`ServerState::after_doc_deleted`),
+so a document later restored over its id opens from its own body. A sweep that panics leaves its document dirty and doesn't
 end the sweeper.
+
+**Only the sharing routes change who can read a document:** a document's owner,
+its name and its shares change through `POST /api/docs/:id/share`,
+`POST /api/docs/:id/transfer` and the control plane's `purge-member` and
+`retain-members` alone. Each reads the stored body and writes it back holding
+the document's save lock (`DocumentStore::hold_for_access`), and the two routes
+check the caller's right holding it. Every other write keeps the ones stored
+when it writes, under the same lock: a save, a snapshot, a restore, the
+collection route, an MCP edit. A delete takes the lock too, so no write under
+way puts a deleted document back. A client's save is settled by the store
+holding the lock (`DocumentStore::save_client_document`): a new document is its
+creator's and starts unshared, one that exists needs the caller's write access,
+and a restore clears the tombstone only once the document is stored, in the
+same hold: one refused on the way leaves the document deleted, and no other
+save lands before it.
 
 **One connection can't hold up the others (DSK-232):** the relay never waits on
 a client while holding the shared client map, and drops a connection that stops
@@ -236,6 +253,22 @@ reading. Until it authenticates, a connection may send only `AUTH` and
 per-workspace bucket of their own, sized by the read quota, and stop while a
 connection has a backlog. A connection signs in once: `AUTH` on a signed-in
 connection is answered `ERR_ALREADY_AUTHENTICATED` and changes nothing.
+
+**Read access holds on an open connection:** `JOIN_DOC` checks read access, and
+every path that changes who may read a document calls
+`ServerState::recheck_readers` once the change is stored: the share and
+transfer routes, a save that creates the document (a deleted one restored
+comes back its restorer's and unshared, and its delete left its connections
+joined), and the control plane's `purge-member` and `retain-members`, for every
+document they rewrote, even when another's write failed. The
+connections that may no longer read it leave it and are told
+`ERR_VIEW_FORBIDDEN`, as a refused join is; a state request (`SyncStep1`) checks
+read access too. Anything new that changes a document's owner or shares must
+call it, or a connection joined before the change keeps receiving the document.
+Two limits: a connection keeps the workspace role it signed in with, so one
+whose role is lowered keeps what the old role let it read until its token
+expires or is revoked; and frames already queued for it (up to 100) still
+reach it.
 
 **Offline-first architecture**:
 - **OfflineQueue**: Queues save/delete operations when disconnected, processes on reconnect
@@ -314,6 +347,14 @@ and prose (`richTextPages`, HTML).
 **When adding MCP tools that write,** call `ctx.relay` (never `ctx.local`),
 guard with `reject_if_local`, and persist through `mutate_with_retry` so the
 optimistic-concurrency (`serverVersion`) check protects live collaborators.
+A write that puts content into a live document passes the blobs it adds (what
+it writes, less what the shape, item or page it replaces held) to
+`refuse_unreadable_blobs` first (`mutate_with_retry` does it for cold writes),
+so a document never comes to refer to a file its caller can't read, unless
+the caller sent its bytes within the last day (`BlobStore::record_possession`,
+recorded wherever the relay takes a file's bytes from a caller). Prose is read
+with `blobs_in_prose`, which parses only when `may_hide_blob_uri` says the
+string could hide a reference.
 The existing write tools are the reference pattern.
 
 **When extending the DSL adapter** (`relay/src/mcp/adapter.rs`), keep field

@@ -141,7 +141,7 @@ All tools are namespaced `docushark_*`.
 | `connect` | Connect two existing shapes with a connector, its ends on their anchors. `routing: "orthogonal"` routes it around the shapes in between and stores the route; `"straight"`, the default, draws a line between the anchors. |
 | `update_shape` | Patch an existing shape (`x`, `y`, `w`, `h`, `text`, `style`, and icon fields `iconId`/`iconDisplayMode`/`iconSize` — an empty `iconId` clears it). |
 | `generate_diagram` | Build a whole diagram from a `nodes` + `edges` graph; the relay auto-positions (`layered` with crossing minimization, or `grid`) and wires connectors to typed anchors with orthogonal obstacle-avoiding routing (`routing: "straight"` opts out). Writes the live Y.Doc on a resident doc (a connected editor sees the shapes immediately) — like the other shape tools. Pass `key` to make a retry safe: shape ids become `<key>:<node id>` (connectors `<key>:<from>-><to>`), so a repeated call is refused with `ERR_DIAGRAM_EXISTS` and nothing is written. Without a key, a repeat draws a second copy. |
-| `add_file` | Embed a file (blob) in the document — a PDF, image, spreadsheet, or dataset — and sync the document's blob references. Companion to `list_files`/`get_file`. |
+| `add_file` | Embed a file (blob) in the document — a PDF, image, spreadsheet, or dataset — and sync the document's blob references. Companion to `list_files`/`get_file`. By `blobRef` alone it attaches only a stored file you can already read, or one whose bytes you sent in the last 24 hours; any other file needs its bytes. |
 
 **Icons on shapes.** Call `list_icons` (filter by `query`/`category`) to find an
 `id` — e.g. `cloud-aws`/`cloud-azure`/`cloud-gcp` service icons for architecture
@@ -407,6 +407,22 @@ storage quota gets `ERR_STORAGE_QUOTA`; an `add_file` upload over it gets
   `instructions`: call `get_skills` before the first write, shape coordinates
   are centres, caller-chosen shape ids (and `generate_diagram`'s `key`) make retries safe, and documents that
   may be open should be edited one block at a time.
+- **A document refers only to files you can read.** A write may add a
+  reference to a stored file (a file card's `blobRef`, or `blob://<hash>`
+  anywhere in prose, a label, a field, a reference or a name) only when you can
+  already read that file (a document you can open refers to it), or when you
+  sent its bytes in the last 24 hours: with `add_file`, an upload through the
+  relay, or a URL the relay fetched for you. Bytes put on an upload URL go
+  straight to object storage and don't count. The relay keeps this in memory,
+  so a restart forgets it. Otherwise nothing is written and the call is
+  refused with `ERR_FILE_NOT_FOUND`, worded as for a file that isn't stored:
+  send the bytes instead. Prose is checked as the document will hold it, with
+  character references decoded. A file added to an open document in the
+  editor counts once the relay's next snapshot of that document records it,
+  within seconds; until then only a write to the shape, reference, field or
+  page that holds it may name it again, unless you sent its bytes as above.
+  With `[permissions].enforce_private_docs` off, every member reads every file
+  in the workspace, and this check refuses nothing.
 - **No open-in-editor link yet.** `create_document` returns the document `id`;
   a deep link back into the editor is not yet wired.
 

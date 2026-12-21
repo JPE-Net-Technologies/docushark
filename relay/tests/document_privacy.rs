@@ -241,6 +241,58 @@ impl Harness {
             .status()
     }
 
+    /// Save `body` as `sub`.
+    async fn put_body(&self, sub: &str, role: WorkspaceRole, doc_id: &str, body: Value) -> StatusCode {
+        reqwest::Client::new()
+            .put(format!("{}/api/docs/{}", self.base, doc_id))
+            .bearer_auth(self.token(sub, role))
+            .json(&body)
+            .send()
+            .await
+            .expect("put doc")
+            .status()
+    }
+
+    /// POST `body` to `path` as `sub`; the status.
+    async fn post_as(&self, sub: &str, role: WorkspaceRole, path: &str, body: Value) -> StatusCode {
+        reqwest::Client::new()
+            .post(format!("{}{}", self.base, path))
+            .bearer_auth(self.token(sub, role))
+            .json(&body)
+            .send()
+            .await
+            .expect("post")
+            .status()
+    }
+
+    /// The stored body, as a workspace owner reads it.
+    async fn stored(&self, doc_id: &str) -> Value {
+        let resp = reqwest::Client::new()
+            .get(format!("{}/api/docs/{}", self.base, doc_id))
+            .bearer_auth(self.token("admin", WorkspaceRole::Owner))
+            .send()
+            .await
+            .expect("get doc");
+        assert!(resp.status().is_success(), "read failed: {}", resp.status());
+        resp.json().await.expect("doc json")
+    }
+
+    /// Replace the document's shares with `shares` (user, permission).
+    async fn share_with(&self, owner: &str, doc_id: &str, shares: &[(&str, &str)]) {
+        let shares: Vec<Value> = shares
+            .iter()
+            .map(|(user, permission)| json!({ "userId": user, "userName": user, "permission": permission }))
+            .collect();
+        let resp = reqwest::Client::new()
+            .post(format!("{}/api/docs/{}/share", self.base, doc_id))
+            .bearer_auth(self.token(owner, WorkspaceRole::Owner))
+            .json(&json!({ "shares": shares }))
+            .send()
+            .await
+            .expect("share");
+        assert!(resp.status().is_success(), "share failed: {}", resp.status());
+    }
+
     async fn put_doc(&self, sub: &str, role: WorkspaceRole, doc_id: &str) -> StatusCode {
         reqwest::Client::new()
             .put(format!("{}/api/docs/{}", self.base, doc_id))
@@ -1052,6 +1104,261 @@ async fn writing_a_legacy_unowned_document_does_not_seize_it() {
     );
 }
 
+/// Only the sharing routes change who can read a document. An editor's save
+/// carrying a share list of its own used to replace the stored one, letting
+/// someone else in and shutting a reader out.
+#[tokio::test]
+async fn an_editors_save_doesnt_change_who_can_read() {
+    let h = Harness::start(true).await;
+    let doc = h.create_doc("alice", WorkspaceRole::Owner, "doc-alpha").await;
+    h.share_with("alice", &doc, &[("bob", "edit"), ("carol", "view")]).await;
+    let before = h.stored(&doc).await;
+
+    let saved = h
+        .put_body(
+            "bob",
+            WorkspaceRole::Member,
+            &doc,
+            json!({
+                "id": doc,
+                "name": "Edited",
+                "pageOrder": [],
+                "ownerName": "Mallory",
+                "sharedWith": [
+                    { "userId": "bob", "userName": "bob", "permission": "edit", "sharedAt": 1 },
+                    { "userId": "mallory", "userName": "mallory", "permission": "edit", "sharedAt": 1 },
+                ],
+            }),
+        )
+        .await;
+    assert!(saved.is_success(), "an editor's save lands: {saved}");
+
+    assert!(h.get_doc("carol", WorkspaceRole::Member, &doc).await.is_success(), "carol keeps reading");
+    assert!(!h.get_doc("mallory", WorkspaceRole::Member, &doc).await.is_success(), "mallory isn't let in");
+    let after = h.stored(&doc).await;
+    assert_eq!(after["name"], "Edited", "the save itself landed");
+    for field in ["ownerId", "ownerName", "sharedWith"] {
+        assert_eq!(after[field], before[field], "{field}");
+    }
+}
+
+/// Nor does a save give a document with no recorded owner one: naming an
+/// owner in the body made it theirs, taking it from every other member.
+#[tokio::test]
+async fn a_save_naming_an_owner_doesnt_give_an_unowned_document_one() {
+    let doc_id = "doc-legacy";
+    let h = Harness::start_with_legacy_doc(true, doc_id).await;
+
+    let body = json!({ "id": doc_id, "name": "Claimed", "pageOrder": [], "ownerId": "bob", "ownerName": "Bob" });
+    assert!(h.put_body("bob", WorkspaceRole::Member, doc_id, body).await.is_success());
+
+    assert!(
+        h.get_doc("alice", WorkspaceRole::Member, doc_id).await.is_success(),
+        "alice keeps the document"
+    );
+    let stored = h.stored(doc_id).await;
+    assert_eq!(stored["name"], "Claimed", "the save itself landed");
+    assert!(stored.get("ownerId").is_none_or(Value::is_null), "still unowned: {}", stored["ownerId"]);
+    assert!(stored.get("ownerName").is_none_or(Value::is_null), "{}", stored["ownerName"]);
+}
+
+/// A new document starts unshared, and its owner shares it. A share list in
+/// the body creating it was taken as it was.
+#[tokio::test]
+async fn a_new_document_starts_unshared() {
+    let h = Harness::start(true).await;
+    let body = json!({
+        "id": "doc-new",
+        "name": "New",
+        "pageOrder": [],
+        "sharedWith": [{ "userId": "mallory", "userName": "mallory", "permission": "edit", "sharedAt": 1 }],
+    });
+    assert!(h.put_body("bob", WorkspaceRole::Member, "doc-new", body).await.is_success());
+
+    assert!(!h.get_doc("mallory", WorkspaceRole::Member, "doc-new").await.is_success(), "mallory isn't let in");
+    let stored = h.stored("doc-new").await;
+    assert_eq!(stored["ownerId"], "bob", "its creator owns it");
+    assert!(stored.get("sharedWith").is_none_or(Value::is_null), "{}", stored["sharedWith"]);
+
+    // A copy naming another owner is its creator's too, without that owner's
+    // name.
+    let copy = json!({
+        "id": "doc-copy",
+        "name": "Copy",
+        "pageOrder": [],
+        "ownerId": "mallory",
+        "ownerName": "Mallory",
+        "sharedWith": [{ "userId": "mallory", "userName": "mallory", "permission": "edit", "sharedAt": 1 }],
+    });
+    assert!(h.put_body("bob", WorkspaceRole::Member, "doc-copy", copy).await.is_success());
+    assert!(!h.get_doc("mallory", WorkspaceRole::Member, "doc-copy").await.is_success(), "mallory isn't let in");
+    let stored = h.stored("doc-copy").await;
+    assert_eq!(stored["ownerId"], "bob", "its creator owns it");
+    assert!(stored.get("ownerName").is_none_or(Value::is_null), "{}", stored["ownerName"]);
+    assert!(stored.get("sharedWith").is_none_or(Value::is_null), "{}", stored["sharedWith"]);
+}
+
+/// `first`, with a save of `body` by `sub` (and `query`, for the save's URL)
+/// sent from another thread when `first` reaches the store's test point `at`.
+/// The point waits up to half a second for that save's answer. Returns both
+/// statuses.
+async fn save_meanwhile(
+    h: &Harness,
+    at: &'static str,
+    (sub, role, query): (&str, WorkspaceRole, &str),
+    body: Value,
+    first: impl std::future::Future<Output = StatusCode>,
+) -> (StatusCode, StatusCode) {
+    use std::sync::Mutex;
+    let store = h.server.get_doc_store().await.expect("doc store");
+    let doc_id = body["id"].as_str().expect("an id").to_string();
+    let second = Mutex::new(Some((format!("{}/api/docs/{doc_id}{query}", h.base), h.token(sub, role), body)));
+    let sent: Arc<Mutex<Option<std::thread::JoinHandle<StatusCode>>>> = Arc::default();
+    let slot = sent.clone();
+    store.set_window_hook(Some(Arc::new(move |_: &docushark_relay::server::documents::DocumentStore, point: &str| {
+        if point != at {
+            return;
+        }
+        let Some((url, token, body)) = second.lock().unwrap().take() else { return };
+        let (done, answered) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+            let status = runtime.block_on(async {
+                reqwest::Client::new().put(url).bearer_auth(token).json(&body).send().await.expect("the second save").status()
+            });
+            let _ = done.send(());
+            status
+        });
+        // The hook blocks a runtime worker, which may hold the task the
+        // second save needs: its work goes to another thread meanwhile.
+        let _ = tokio::task::block_in_place(|| answered.recv_timeout(Duration::from_millis(500)));
+        *slot.lock().unwrap() = Some(thread);
+    })));
+    let first = first.await;
+    store.set_window_hook(None);
+    let second = sent.lock().unwrap().take().expect("the first save reached the test point").join().expect("the second save");
+    (first, second)
+}
+
+/// A deleted document's restore by its owner can't be taken over: a save by a
+/// member with no access, sent while the restore holds the document, finds the
+/// owner's document once it's let in, and is refused. One landing between the
+/// tombstone's clear and the restore's save once created the document as
+/// theirs; the tombstone now stays until the restore is stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owners_restore_cant_be_taken_over() {
+    let h = Harness::start(true).await;
+    let doc = h.create_doc("alice", WorkspaceRole::Member, "doc-restored").await;
+    assert!(h.delete_doc("alice", WorkspaceRole::Member, &doc).await.is_success());
+
+    let restore = reqwest::Client::new()
+        .put(format!("{}/api/docs/{}?overrideTombstone=true", h.base, doc))
+        .bearer_auth(h.token("alice", WorkspaceRole::Member))
+        .json(&json!({ "id": doc, "name": "Restored", "pageOrder": [], "notes": "the owner's" }))
+        .send();
+    let squat = json!({ "id": doc, "name": "Mallory's", "pageOrder": [] });
+    let (restored, squatted) =
+        save_meanwhile(&h, "after-existence-read", ("mallory", WorkspaceRole::Member, ""), squat, async {
+            restore.await.expect("restore").status()
+        })
+        .await;
+
+    assert!(restored.is_success(), "the owner's restore: {restored}");
+    assert!(!squatted.is_success(), "mallory's save is refused: {squatted}");
+    let stored = h.stored(&doc).await;
+    assert_eq!(stored["ownerId"], "alice", "{stored}");
+    assert_eq!(stored["name"], "Restored");
+    assert!(h.get_doc("alice", WorkspaceRole::Member, &doc).await.is_success(), "alice reads it");
+    let mallory = h.get_doc("mallory", WorkspaceRole::Member, &doc).await;
+    assert!(matches!(mallory, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND), "mallory doesn't: {mallory}");
+}
+
+/// A restore refused on the way leaves the document deleted, and its id with
+/// it: here the owner's, sent with a version the document never had. A save by
+/// another member is then refused as for any deleted id, and so is their
+/// restore. The owner's restore goes through when it's sent again.
+#[tokio::test]
+async fn a_refused_restore_leaves_the_document_deleted() {
+    let h = Harness::start(true).await;
+    let doc = h.create_doc("alice", WorkspaceRole::Member, "doc-refused").await;
+    assert!(h.delete_doc("alice", WorkspaceRole::Member, &doc).await.is_success());
+    let body = |name: &str| json!({ "id": doc, "name": name, "pageOrder": [] });
+
+    let stale = format!("{doc}?overrideTombstone=true&expectedVersion=7");
+    let refused = h.put_body("alice", WorkspaceRole::Member, &stale, body("Restored")).await;
+    assert_eq!(refused, StatusCode::CONFLICT, "the stale restore");
+
+    let taken = h.put_body("bob", WorkspaceRole::Member, &doc, body("Bob's")).await;
+    assert_eq!(taken, StatusCode::GONE, "bob's save finds the document deleted");
+    let restore = format!("{doc}?overrideTombstone=true");
+    let not_his = h.put_body("bob", WorkspaceRole::Member, &restore, body("Bob's")).await;
+    assert_eq!(not_his, StatusCode::FORBIDDEN, "bob may not restore it");
+    assert!(!h.get_doc("alice", WorkspaceRole::Member, &doc).await.is_success(), "still deleted");
+
+    let restored = h.put_body("alice", WorkspaceRole::Member, &restore, body("Restored")).await;
+    assert_eq!(restored, StatusCode::OK, "the owner's restore, sent again");
+    let stored = h.stored(&doc).await;
+    assert_eq!(stored["ownerId"], "alice", "{stored}");
+    assert_eq!(stored["name"], "Restored");
+}
+
+/// Of two members creating the same new id at once, the second finds the
+/// first's document, and saving it needs write access, as any update does: a
+/// member without it is refused, and a workspace owner's save is made. The
+/// route had found no document, so the update went through unchecked. The
+/// refusal comes before the version check, which would have told the member
+/// the document's version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_create_of_an_id_needs_write_access() {
+    let h = Harness::start(true).await;
+    let cases = [
+        ("carol", WorkspaceRole::Member, "", StatusCode::FORBIDDEN),
+        ("dave", WorkspaceRole::Member, "?expectedVersion=7", StatusCode::FORBIDDEN),
+        ("admin", WorkspaceRole::Owner, "", StatusCode::OK),
+    ];
+    for (sub, role, query, answer) in cases {
+        let doc = format!("doc-twice-{sub}");
+        let first = h.put_body("bob", WorkspaceRole::Member, &doc, json!({ "id": doc, "name": "Bob's", "pageOrder": [] }));
+        let second = json!({ "id": doc, "name": "Second", "pageOrder": [] });
+        let (created, saved) = save_meanwhile(&h, "after-existence-read", (sub, role, query), second, first).await;
+        assert!(created.is_success(), "{sub}: bob creates it: {created}");
+        assert_eq!(saved, answer, "{sub}: the second save");
+        let stored = h.stored(&doc).await;
+        assert_eq!(stored["ownerId"], "bob", "{sub}: {stored}");
+        assert_eq!(stored["name"], if answer.is_success() { "Second" } else { "Bob's" }, "{sub}");
+    }
+}
+
+/// Only a document's owner shares it or transfers it, checked as the change
+/// is made: a member it's shared with is refused both, and once it's
+/// transferred, its former owner is refused a second transfer and a share.
+#[tokio::test]
+async fn only_the_owner_shares_or_transfers_a_document() {
+    let h = Harness::start(true).await;
+    let doc = h.create_doc("alice", WorkspaceRole::Member, "doc-owned").await;
+    let share = |user: &str| json!({ "shares": [{ "userId": user, "userName": user, "permission": "edit" }] });
+    let transfer = |to: &str| json!({ "newOwnerId": to, "newOwnerName": to });
+    let (share_path, transfer_path) = (format!("/api/docs/{doc}/share"), format!("/api/docs/{doc}/transfer"));
+    let member = WorkspaceRole::Member;
+    assert_eq!(h.post_as("alice", member, &share_path, share("bob")).await, StatusCode::OK);
+
+    assert_eq!(h.post_as("bob", member, &share_path, share("mallory")).await, StatusCode::FORBIDDEN, "an editor doesn't share");
+    assert_eq!(h.post_as("bob", member, &transfer_path, transfer("bob")).await, StatusCode::FORBIDDEN, "nor take it");
+
+    assert_eq!(h.post_as("alice", member, &transfer_path, transfer("bob")).await, StatusCode::OK);
+    assert_eq!(
+        h.post_as("alice", member, &transfer_path, transfer("carol")).await,
+        StatusCode::FORBIDDEN,
+        "its former owner doesn't transfer it again"
+    );
+    assert_eq!(h.post_as("alice", member, &share_path, share("mallory")).await, StatusCode::FORBIDDEN, "nor share it");
+    let stored = h.stored(&doc).await;
+    assert_eq!(stored["ownerId"], "bob");
+    let grantees: Vec<&str> =
+        stored["sharedWith"].as_array().into_iter().flatten().filter_map(|share| share["userId"].as_str()).collect();
+    assert!(!grantees.contains(&"mallory"), "{grantees:?}");
+}
+
 /// A private document's DOC_EVENT must not reach members who cannot read it.
 ///
 /// `DocEvent` carries the document's name, owner and share list. Broadcasting
@@ -1279,4 +1586,247 @@ async fn rest_reads_do_not_make_a_document_resident() {
         "JOIN_DOC did not make the document resident — the gauge is not measuring what this test assumes"
     );
     drop(ws);
+}
+
+// ============================================================
+// Files named by their hash
+// ============================================================
+
+/// The content hash a stored file goes by.
+fn blob_hash(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
+/// Standard padded base64, for `add_file`'s `base64` source.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+impl Harness {
+    /// Upload `bytes` as `sub`, a Member, the way the editor does; returns the
+    /// hash.
+    async fn upload(&self, sub: &str, bytes: &[u8]) -> String {
+        let hash = blob_hash(bytes);
+        let resp = reqwest::Client::new()
+            .post(format!("{}/api/blobs/{}", self.base, hash))
+            .bearer_auth(self.token(sub, WorkspaceRole::Member))
+            .header("content-type", "text/plain")
+            .body(bytes.to_vec())
+            .send()
+            .await
+            .expect("upload");
+        assert!(resp.status().is_success(), "upload failed: {}", resp.status());
+        hash
+    }
+
+    /// A document owned by `sub`, a Member, with one canvas page `p1`, which
+    /// holds a file card for `file` when one is given.
+    async fn doc_with_file(&self, sub: &str, id: &str, file: Option<&str>) {
+        let shapes = match file {
+            Some(hash) => json!({ "f1": {
+                "id": "f1", "type": "file", "x": 0, "y": 0, "width": 200, "height": 160,
+                "blobRef": hash, "fileName": "notes.txt"
+            } }),
+            None => json!({}),
+        };
+        let order = if file.is_some() { json!(["f1"]) } else { json!([]) };
+        let resp = reqwest::Client::new()
+            .put(format!("{}/api/docs/{}", self.base, id))
+            .bearer_auth(self.token(sub, WorkspaceRole::Member))
+            .json(&json!({
+                "id": id, "name": "Files", "pageOrder": ["p1"], "activePageId": "p1",
+                "pages": { "p1": { "id": "p1", "name": "Page 1", "shapes": shapes, "shapeOrder": order } }
+            }))
+            .send()
+            .await
+            .expect("create doc");
+        assert!(resp.status().is_success(), "seed PUT failed: {}", resp.status());
+    }
+
+    /// As `sub`, a Member, do what an import does once its files are sent:
+    /// create a document, add a prose page, then write the page to show the
+    /// image `hash`, each in its own call. Returns the document's id, or the
+    /// error of the call that failed.
+    async fn import_naming(&self, sub: &str, hash: &str) -> Result<String, String> {
+        let created = self.mcp(sub, WorkspaceRole::Member, "docushark_create_document", json!({ "name": "Imported" })).await?;
+        let doc = created["id"].as_str().expect("a new document").to_string();
+        let page = self
+            .mcp(sub, WorkspaceRole::Member, "docushark_add_prose_page", json!({ "docId": doc, "content": "hello" }))
+            .await?;
+        let page = page["id"].as_str().expect("a new page").to_string();
+        self.mcp(
+            sub,
+            WorkspaceRole::Member,
+            "docushark_set_prose",
+            json!({ "docId": doc, "pageId": page, "content": format!("![picture](blob://{hash})") }),
+        )
+        .await?;
+        Ok(doc)
+    }
+}
+
+/// Attaching a file by its hash alone needs read access to it. A member who
+/// can't read another member's private document doesn't get its file by naming
+/// the file's hash in a document of their own, with `add_file` or in any other
+/// text; once the document is shared with them, they may.
+#[tokio::test]
+async fn attaching_a_file_by_hash_needs_read_access_to_it() {
+    let h = Harness::start(true).await;
+    let secret = b"alice's private notes".as_slice();
+    let hash = h.upload("alice", secret).await;
+    h.doc_with_file("alice", "alice-files", Some(&hash)).await;
+    h.doc_with_file("bob", "bob-files", None).await;
+    let attach = json!({ "docId": "bob-files", "pageId": "p1", "fileName": "notes.txt", "blobRef": hash });
+    let read = json!({ "docId": "bob-files", "blobRef": hash });
+    let bob = |tool: &'static str, args: Value| h.mcp("bob", WorkspaceRole::Member, tool, args);
+
+    let refused = bob("docushark_add_file", attach.clone()).await;
+    assert!(
+        refused.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND") && e.contains("send its bytes")),
+        "{refused:?}"
+    );
+    // Word for word the answer for a hash that isn't stored, and on a page
+    // that doesn't exist both get the page's answer.
+    let unstored = blob_hash(b"stored nowhere");
+    let not_stored = bob(
+        "docushark_add_file",
+        json!({ "docId": "bob-files", "pageId": "p1", "fileName": "notes.txt", "blobRef": unstored }),
+    )
+    .await;
+    assert_eq!(not_stored.map_err(|e| e.replace(&unstored, &hash)), refused.clone());
+    for blob in [&hash, &unstored] {
+        let on_no_page = bob(
+            "docushark_add_file",
+            json!({ "docId": "bob-files", "pageId": "nope", "fileName": "notes.txt", "blobRef": blob }),
+        )
+        .await;
+        assert!(on_no_page.as_ref().is_err_and(|e| e.starts_with("ERR_PAGE_NOT_FOUND")), "{on_no_page:?}");
+    }
+    let named = bob(
+        "docushark_add_shape",
+        json!({ "docId": "bob-files", "pageId": "p1",
+                "shape": { "kind": "rectangle", "text": format!("blob://{hash}") } }),
+    )
+    .await;
+    assert!(named.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND")), "{named:?}");
+    let got = bob("docushark_get_file", read.clone()).await;
+    assert!(got.is_err(), "Bob read Alice's file through his own document: {got:?}");
+
+    h.share("alice", "alice-files", "bob", "view").await;
+    bob("docushark_add_file", attach).await.expect("attach a file Bob may read");
+    let got = bob("docushark_get_file", read).await.expect("read it through his own document");
+    assert_eq!(got["base64"], json!(base64(secret)));
+}
+
+/// An import sends its files first and writes the documents that show them
+/// after, in later calls. Whoever sent a file's bytes may name it in a new
+/// document of their own, and read it there; another member, who didn't send
+/// them, still may not.
+#[tokio::test]
+async fn a_file_sent_in_one_call_may_be_named_in_the_next() {
+    let h = Harness::start(true).await;
+    let picture = b"a picture the import sent".as_slice();
+    let hash = h.upload("bob", picture).await;
+
+    let doc = h.import_naming("bob", &hash).await.expect("Bob sent the picture");
+    let got = h
+        .mcp("bob", WorkspaceRole::Member, "docushark_get_file", json!({ "docId": doc, "blobRef": hash }))
+        .await
+        .expect("read it through the new document");
+    assert_eq!(got["base64"], json!(base64(picture)));
+
+    let refused = h.import_naming("carol", &hash).await;
+    assert!(refused.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND")), "{refused:?}");
+}
+
+/// The bytes `add_file` sends count in later calls too: Bob, who sent a file
+/// into a document Alice shared with him, may still name it in his own
+/// documents once she stops sharing it. Carol, who never sent it, may not.
+#[tokio::test]
+async fn bytes_sent_with_add_file_count_in_later_calls() {
+    let h = Harness::start(true).await;
+    h.doc_with_file("alice", "alice-board", None).await;
+    h.share("alice", "alice-board", "bob", "edit").await;
+    let notes = b"notes bob added to alice's board".as_slice();
+    let hash = blob_hash(notes);
+    h.mcp(
+        "bob",
+        WorkspaceRole::Member,
+        "docushark_add_file",
+        json!({ "docId": "alice-board", "pageId": "p1", "fileName": "notes.txt", "base64": base64(notes) }),
+    )
+    .await
+    .expect("upload into the shared board");
+    h.share("alice", "alice-board", "bob", "none").await;
+
+    h.import_naming("bob", &hash).await.expect("Bob sent these bytes");
+    let refused = h.import_naming("carol", &hash).await;
+    assert!(refused.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND")), "{refused:?}");
+}
+
+/// The bytes sent in a call prove the caller has the file, so an upload
+/// attaches with no other access: new bytes, and the bytes of a file another
+/// member keeps private alike (the store holds them once).
+#[tokio::test]
+async fn an_upload_with_bytes_attaches_without_other_access() {
+    let h = Harness::start(true).await;
+    let secret = b"alice's private notes".as_slice();
+    let hash = h.upload("alice", secret).await;
+    h.doc_with_file("alice", "alice-files", Some(&hash)).await;
+    h.doc_with_file("bob", "bob-files", None).await;
+
+    for (name, bytes) in [("own.txt", b"bob's own bytes".as_slice()), ("notes.txt", secret)] {
+        let added = h
+            .mcp(
+                "bob",
+                WorkspaceRole::Member,
+                "docushark_add_file",
+                json!({ "docId": "bob-files", "pageId": "p1", "fileName": name, "base64": base64(bytes) }),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("upload of {name} refused: {e}"));
+        assert_eq!(added["blobRef"], json!(blob_hash(bytes)));
+        let got = h
+            .mcp(
+                "bob",
+                WorkspaceRole::Member,
+                "docushark_get_file",
+                json!({ "docId": "bob-files", "blobRef": blob_hash(bytes) }),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{name} unreadable after its upload: {e}"));
+        assert_eq!(got["base64"], json!(base64(bytes)));
+    }
+}
+
+/// With enforcement off every member reads every file in the workspace, so
+/// attaching a stored file by its hash stays open to them.
+#[tokio::test]
+async fn flag_off_a_stored_file_attaches_by_hash() {
+    let h = Harness::start(false).await;
+    let hash = h.upload("alice", b"alice's notes").await;
+    h.doc_with_file("alice", "alice-files", Some(&hash)).await;
+    h.doc_with_file("bob", "bob-files", None).await;
+    let attached = h
+        .mcp(
+            "bob",
+            WorkspaceRole::Member,
+            "docushark_add_file",
+            json!({ "docId": "bob-files", "pageId": "p1", "fileName": "notes.txt", "blobRef": hash }),
+        )
+        .await;
+    assert!(attached.is_ok(), "{attached:?}");
 }

@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use docushark_relay::auth::WorkspaceRole;
 use docushark_relay::config::{TenancyConfig, TenancyMode};
+use docushark_relay::server::protocol::WorkspaceId;
 use docushark_relay::server::{NetworkMode, ServerConfig, WebSocketServer};
 use docushark_relay::test_support::OidcTestIssuer;
 use serde_json::{json, Value};
@@ -72,22 +73,15 @@ fn share(user_id: &str, permission: &str, shared_at: u64) -> Value {
     })
 }
 
-/// Seed a document via the REST save handler with the given `sharedWith` array.
-async fn save_doc(http: &str, token: &str, id: &str, shares: Vec<Value>) {
-    let status = reqwest::Client::new()
-        .put(format!("{http}/api/docs/{id}"))
-        .bearer_auth(token)
-        .json(&json!({
-            "id": id,
-            "name": id,
-            "ownerId": "owner-1",
-            "sharedWith": shares,
-        }))
-        .send()
-        .await
-        .expect("save request")
-        .status();
-    assert_eq!(status, reqwest::StatusCode::OK, "seed save for {id} failed");
+/// Seed a document `owner-1` owns with the given `sharedWith` array. Through
+/// the store: a save doesn't set a document's shares, and this way each grant
+/// keeps the `sharedAt` it's given.
+async fn save_doc(server: &WebSocketServer, id: &str, shares: Vec<Value>) {
+    let store = server.get_doc_store().await.expect("doc store");
+    let ws = WorkspaceId::from_configured("alpha").expect("workspace id");
+    store
+        .save_document(&ws, json!({ "id": id, "name": id, "ownerId": "owner-1", "sharedWith": shares }))
+        .unwrap_or_else(|e| panic!("seed save for {id} failed: {e}"));
 }
 
 /// Fetch a document body.
@@ -135,17 +129,17 @@ async fn purge(
 
 #[tokio::test]
 async fn purge_removes_user_everywhere_and_keeps_other_grants_verbatim() {
-    let (_server, http, issuer, _tmp) = start_relay(Some(PUSH_BEARER)).await;
+    let (server, http, issuer, _tmp) = start_relay(Some(PUSH_BEARER)).await;
     let owner = issuer.mint("owner-1", "alpha", WorkspaceRole::Owner);
 
     // doc1: shared with X (edit) and Y (view, sharedAt=222); doc2: X only;
     // doc3: Y only (X never on it → must be left untouched, no version bump).
-    save_doc(&http, &owner, "doc1", vec![
+    save_doc(&server, "doc1", vec![
         share("user-x", "edit", 111),
         share("user-y", "view", 222),
     ]).await;
-    save_doc(&http, &owner, "doc2", vec![share("user-x", "view", 333)]).await;
-    save_doc(&http, &owner, "doc3", vec![share("user-y", "edit", 444)]).await;
+    save_doc(&server, "doc2", vec![share("user-x", "view", 333)]).await;
+    save_doc(&server, "doc3", vec![share("user-y", "edit", 444)]).await;
 
     let doc3_before = get_doc(&http, &owner, "doc3").await;
     let doc3_ver_before = doc3_before.get("serverVersion").cloned();
@@ -177,9 +171,8 @@ async fn purge_removes_user_everywhere_and_keeps_other_grants_verbatim() {
 
 #[tokio::test]
 async fn purge_is_idempotent() {
-    let (_server, http, issuer, _tmp) = start_relay(Some(PUSH_BEARER)).await;
-    let owner = issuer.mint("owner-1", "alpha", WorkspaceRole::Owner);
-    save_doc(&http, &owner, "doc1", vec![share("user-x", "edit", 111)]).await;
+    let (server, http, _issuer, _tmp) = start_relay(Some(PUSH_BEARER)).await;
+    save_doc(&server, "doc1", vec![share("user-x", "edit", 111)]).await;
 
     let (s1, b1) = purge(&http, PUSH_BEARER, "alpha", "user-x").await;
     assert_eq!(s1, reqwest::StatusCode::OK);
@@ -193,9 +186,9 @@ async fn purge_is_idempotent() {
 
 #[tokio::test]
 async fn purge_rejects_wrong_bearer() {
-    let (_server, http, issuer, _tmp) = start_relay(Some(PUSH_BEARER)).await;
+    let (server, http, issuer, _tmp) = start_relay(Some(PUSH_BEARER)).await;
     let owner = issuer.mint("owner-1", "alpha", WorkspaceRole::Owner);
-    save_doc(&http, &owner, "doc1", vec![share("user-x", "edit", 111)]).await;
+    save_doc(&server, "doc1", vec![share("user-x", "edit", 111)]).await;
 
     let (status, _) = purge(&http, "not-the-bearer", "alpha", "user-x").await;
     assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);

@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use docushark_relay::auth::WorkspaceRole;
 use docushark_relay::config::{TenancyConfig, TenancyMode};
+use docushark_relay::server::protocol::WorkspaceId;
 use docushark_relay::server::{NetworkMode, ServerConfig, WebSocketServer};
 use docushark_relay::test_support::OidcTestIssuer;
 use reqwest::StatusCode;
@@ -50,20 +51,16 @@ fn share(user_id: &str, shared_at: u64) -> Value {
 }
 
 /// Seed a document owned by `owner-1` with these grants and name fields.
-async fn save_doc(http: &str, token: &str, id: &str, shares: Vec<Value>, names: Value) {
+/// Through the store: a save doesn't set a document's shares, and this way
+/// each grant keeps the `sharedAt` it's given.
+async fn save_doc(server: &WebSocketServer, id: &str, shares: Vec<Value>, names: Value) {
     let mut body = json!({ "id": id, "name": id, "ownerId": "owner-1", "sharedWith": shares });
     for (k, v) in names.as_object().expect("names object") {
         body[k] = v.clone();
     }
-    let status = reqwest::Client::new()
-        .put(format!("{http}/api/docs/{id}"))
-        .bearer_auth(token)
-        .json(&body)
-        .send()
-        .await
-        .expect("save request")
-        .status();
-    assert_eq!(status, StatusCode::OK, "seed save for {id} failed");
+    let store = server.get_doc_store().await.expect("doc store");
+    let ws = WorkspaceId::from_configured(WS).expect("workspace id");
+    store.save_document(&ws, body).unwrap_or_else(|e| panic!("seed save for {id} failed: {e}"));
 }
 
 async fn get_doc(http: &str, token: &str, id: &str) -> Value {
@@ -99,26 +96,23 @@ async fn retain(http: &str, bearer: &str, ws: &str, body: Value) -> (StatusCode,
 
 /// Two documents with a former member's grant, two with only members, and
 /// name fields holding an account id or a real name.
-async fn seed(http: &str, owner: &str) {
+async fn seed(server: &WebSocketServer) {
     save_doc(
-        http,
-        owner,
+        server,
         "d1",
         vec![share("member-a", 1), share("former-x", 2)],
         json!({ "ownerName": "owner-1", "lastModifiedBy": "owner-1", "lastModifiedByName": ACCOUNT_ID }),
     )
     .await;
     save_doc(
-        http,
-        owner,
+        server,
         "d2",
         vec![share("former-x", 3), share("former-y", 4), share("member-b", 5)],
         json!({ "ownerName": "Justin P.", "lastModifiedBy": "member-b", "lastModifiedByName": "Member B" }),
     )
     .await;
     save_doc(
-        http,
-        owner,
+        server,
         "d3",
         vec![share("member-a", 6)],
         json!({ "ownerName": "Justin P.", "lastModifiedBy": "owner-1", "lastModifiedByName": "Justin P." }),
@@ -126,8 +120,7 @@ async fn seed(http: &str, owner: &str) {
     .await;
     // Members only, but its owner name holds an account id.
     save_doc(
-        http,
-        owner,
+        server,
         "d4",
         vec![share("member-b", 7)],
         json!({ "ownerName": OTHER_ACCOUNT_ID, "lastModifiedBy": "member-b", "lastModifiedByName": "Member B" }),
@@ -139,9 +132,9 @@ const MEMBERS: &[&str] = &["owner-1", "member-a", "member-b"];
 
 #[tokio::test]
 async fn a_dry_run_counts_and_changes_nothing() {
-    let (_server, http, issuer, _tmp) = start_relay(Some(PUSH_BEARER)).await;
+    let (server, http, issuer, _tmp) = start_relay(Some(PUSH_BEARER)).await;
     let owner = issuer.mint("owner-1", WS, WorkspaceRole::Owner);
-    seed(&http, &owner).await;
+    seed(&server).await;
     let before = get_doc(&http, &owner, "d1").await;
 
     let (status, body) = retain(&http, PUSH_BEARER, WS, json!({ "member_ids": MEMBERS, "dry_run": true })).await;
@@ -159,9 +152,9 @@ async fn a_dry_run_counts_and_changes_nothing() {
 
 #[tokio::test]
 async fn it_keeps_members_grants_verbatim_and_drops_the_rest() {
-    let (_server, http, issuer, _tmp) = start_relay(Some(PUSH_BEARER)).await;
+    let (server, http, issuer, _tmp) = start_relay(Some(PUSH_BEARER)).await;
     let owner = issuer.mint("owner-1", WS, WorkspaceRole::Owner);
-    seed(&http, &owner).await;
+    seed(&server).await;
     let d3_before = get_doc(&http, &owner, "d3").await;
 
     let (status, body) = retain(&http, PUSH_BEARER, WS, json!({ "member_ids": MEMBERS })).await;
@@ -200,9 +193,9 @@ async fn it_keeps_members_grants_verbatim_and_drops_the_rest() {
 
 #[tokio::test]
 async fn an_empty_member_list_is_refused() {
-    let (_server, http, issuer, _tmp) = start_relay(Some(PUSH_BEARER)).await;
+    let (server, http, issuer, _tmp) = start_relay(Some(PUSH_BEARER)).await;
     let owner = issuer.mint("owner-1", WS, WorkspaceRole::Owner);
-    seed(&http, &owner).await;
+    seed(&server).await;
     // A workspace always has a member; an empty list is a caller's mistake that
     // would drop every grant.
     let (status, _) = retain(&http, PUSH_BEARER, WS, json!({ "member_ids": [] })).await;

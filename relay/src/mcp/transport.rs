@@ -493,8 +493,12 @@ async fn resolve_citation_doi(name: &str, args: &mut Value) -> DoiPreflight {
 /// Result of the JP-430 E3 file-upload preflight for `add_file`.
 enum FilePreflight {
     /// Not `add_file`, or the source is already a `blobRef` — proceed to sync
-    /// dispatch with `args` (possibly mutated to carry the stored blob).
+    /// dispatch with `args` unchanged.
     Continue,
+    /// The call's bytes are stored as this blob, and `args` now carries its
+    /// `blobRef`/`mimeType`/`fileSize`: proceed to sync dispatch, which may
+    /// attach it on the strength of the upload (`ToolContext::uploaded_blob`).
+    Stored(String),
     /// A tool error message (validation, decode, fetch, quota, store).
     Error(String),
 }
@@ -658,6 +662,11 @@ async fn resolve_file_upload(
                     s.hash
                 );
             }
+            // The bytes prove the caller has the file: for a day they may name
+            // it in a document they write, in this call or a later one.
+            if let Some(user) = ctx.user_id.as_deref() {
+                state.blob_store.record_possession(&ctx.workspace_id, user, &s.hash);
+            }
             let Some(obj) = args.as_object_mut() else {
                 return FilePreflight::Error("invalid arguments".into());
             };
@@ -667,7 +676,7 @@ async fn resolve_file_upload(
             obj.remove("url");
             obj.remove("base64");
             obj.remove("authorization");
-            FilePreflight::Continue
+            FilePreflight::Stored(s.hash)
         }
         Err(e) => FilePreflight::Error(file_upload_error(e)),
     }
@@ -686,7 +695,7 @@ async fn handle_tools_call(
     };
     let mut args = params.get("arguments").cloned().unwrap_or(json!({}));
 
-    let ctx = ToolContext {
+    let mut ctx = ToolContext {
         relay: &state.doc_store,
         blob_store: &state.blob_store,
         s3: state.s3.as_ref(),
@@ -720,6 +729,8 @@ async fn handle_tools_call(
         registry: &state.sync_registry,
         on_doc_update: state.on_doc_update.as_ref(),
         on_doc_deleted: &state.on_doc_deleted,
+        // Set below, once the upload preflight has stored this call's bytes.
+        uploaded_blob: None,
     };
 
     // Per-workspace rate limit. Writes draw from the shared write bucket (same
@@ -833,9 +844,16 @@ async fn handle_tools_call(
                 );
                 FilePreflight::Error("internal error".into())
             });
-            match file {
+            let uploaded = match file {
                 FilePreflight::Error(msg) => Err(msg),
-                FilePreflight::Continue => {
+                FilePreflight::Continue => Ok(None),
+                FilePreflight::Stored(hash) => Ok(Some(hash)),
+            };
+            match uploaded {
+                Err(msg) => Err(msg),
+                Ok(uploaded) => {
+                    // The bytes this call sent prove the caller has that file.
+                    ctx.uploaded_blob = uploaded;
                     // Phase 21.2: catch tool panics so one bad tool call can't take
                     // down the MCP HTTP server. `dispatch` is sync, so we use the
                     // stdlib catch_unwind directly (no future combinator needed).

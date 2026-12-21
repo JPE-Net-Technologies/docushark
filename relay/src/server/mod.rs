@@ -711,6 +711,11 @@ pub struct ServerState {
     /// the window a point names.
     #[cfg(test)]
     window_hook: std::sync::Mutex<Option<WindowHook>>,
+    /// Tests only: told when a join is about to take the client map to join,
+    /// where it checks read access, so a test can change access while the
+    /// join waits for the map.
+    #[cfg(test)]
+    join_takes_clients: tokio::sync::Notify,
     /// Brings workspaces back from object storage (DSK-314). `None` on the
     /// filesystem backend, where the volume is all there is.
     cold_start: Option<cold_start::ColdStart>,
@@ -1009,6 +1014,8 @@ impl ServerState {
             panic_tenant_trigger,
             #[cfg(test)]
             window_hook: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            join_takes_clients: tokio::sync::Notify::new(),
             cold_start,
             blob_upload_gate: Arc::new(tokio::sync::Semaphore::new(blob_upload_permits)),
             ingest_http_client,
@@ -1563,10 +1570,6 @@ impl ServerState {
 
     pub(crate) fn binary_persistence(&self) -> bool {
         self.binary_persistence
-    }
-
-    pub(crate) fn poison_guard(&self) -> bool {
-        self.poison_guard
     }
 
     /// JP-370: whether per-document access is enforced on the read paths
@@ -2145,6 +2148,19 @@ impl ServerState {
         Some(self.doc_store.newest_recovery_point(ws, doc_id).map(|p| p.id) != before)
     }
 
+    /// The document's live handle: the one resident, or one hydrated from its
+    /// stored body and sidecar, read holding the document's turn in the
+    /// registry ([`DocRegistry::ensure_loaded`]). A delete removes them before
+    /// it evicts the handle ([`Self::after_doc_deleted`]), so no handle of a
+    /// deleted document is left for a later one with its id.
+    pub(crate) fn open_doc(&self, ws: &WorkspaceId, doc_id: &DocId) -> Result<Arc<DocHandle>, String> {
+        self.sync_registry.ensure_loaded(ws, doc_id, self.poison_guard, || {
+            let body = self.doc_store.get_document(ws, doc_id)?;
+            let sidecar = if self.binary_persistence { self.doc_store.load_ydoc_binary(ws, doc_id) } else { None };
+            Ok((body, sidecar))
+        })
+    }
+
     /// Evict the authoritative Y.Doc for `(ws, doc_id)` if no currently
     /// connected client is still joined to it. Called from the disconnect
     /// path and on a doc switch, so a doc's handle is dropped as soon as its
@@ -2166,6 +2182,76 @@ impl ServerState {
             }
             self.sync_registry.evict(ws, doc_id);
         }
+    }
+
+    /// The connections joined to `(ws, doc_id)` that may no longer read it
+    /// leave it. Read access is checked when a connection joins, so one joined
+    /// before its access was removed would otherwise go on receiving the
+    /// document's updates and presence, and could ask for its whole state.
+    ///
+    /// Every path that changes who may read a document calls this once the
+    /// change is stored: a share revoked or set to none, a member's grants
+    /// dropped by the control plane, ownership moved, a document a save
+    /// creates (a deleted one restored comes back unshared, to the connections
+    /// its delete left joined). A connection that
+    /// leaves is told as a refused join is (`ERR_VIEW_FORBIDDEN`), and the
+    /// Y.Doc goes once nobody is left on it. One that may still read the
+    /// document stays as it is: an editor lowered to viewer still reads, and
+    /// the write gate in `handle_sync` refuses its writes.
+    ///
+    /// Two limits. A connection's role is the one it signed in with: one whose
+    /// role is lowered keeps what the old one let it read until its token
+    /// expires or is revoked (the session recheck). And frames already queued
+    /// for a connection, up to its queue's 100, still reach it.
+    pub(crate) async fn recheck_readers(&self, ws: &WorkspaceId, doc_id: &DocId) {
+        // Why a joined connection may no longer read the document, if so. Only
+        // a refusal counts: a document that isn't listed (one being deleted,
+        // which tells its connections itself) leaves them where they are.
+        let lost = |client: &ClientState| -> Option<permissions::PermissionError> {
+            if &client.current_workspace_id != ws || client.current_doc_id.as_ref() != Some(doc_id) {
+                return None;
+            }
+            match permissions::check_read_permission(
+                &self.doc_store,
+                ws,
+                doc_id,
+                &ws_principal(client.user_id.as_deref(), client.role),
+                self.enforce_private_docs,
+            ) {
+                Err(e @ permissions::PermissionError::AccessDenied { .. }) => Some(e),
+                _ => None,
+            }
+        };
+        // Most changes leave every joined connection its access, and finding
+        // that out doesn't hold up the others' deliveries.
+        if !self.clients.read().await.values().any(|client| lost(client).is_some()) {
+            return;
+        }
+        let told: Vec<(mpsc::Sender<Vec<u8>>, Vec<u8>)> = {
+            let mut clients = self.clients.write().await;
+            clients
+                .iter_mut()
+                .filter_map(|(id, client)| {
+                    let e = lost(client)?;
+                    client.current_doc_id = None;
+                    log::info!("Client {} left document {}: its read access was removed", id, doc_id.as_str());
+                    let err = ErrorResponse { request_id: None, error: permissions::to_error_string(&e) };
+                    let frame = encode_message(MESSAGE_ERROR, &err).ok()?;
+                    Some((client.tx.clone(), frame))
+                })
+                .collect()
+        };
+        for (tx, frame) in told {
+            // Not waited for (DSK-232): a connection that stopped reading would
+            // hold up the change that refused it. A full queue gets the frame
+            // once it has room.
+            if let Err(mpsc::error::TrySendError::Full(frame)) = tx.try_send(frame) {
+                tokio::spawn(async move {
+                    let _ = tx.send(frame).await;
+                });
+            }
+        }
+        self.evict_doc_if_unused(ws, doc_id).await;
     }
 
     /// Capture a recovery point from the persisted sidecar unless the newest
@@ -2571,6 +2657,9 @@ impl ServerState {
             // Doc deleted out from under us → nothing to persist.
             Err(_) => return wrote_sidecar,
         };
+        // The body is written back below: a change landing now is in it as
+        // it was read.
+        self.at_window("after-body-read", handle);
         // Divergence guard (JP-340): the flatten writes all pages, but we only
         // persist when the stored active page still matches what we hydrated —
         // a mismatch means the JSON body drifted from what's resident (e.g. the
@@ -2823,13 +2912,7 @@ impl ServerState {
             self.snapshot_doc(ws, doc_id, &handle);
             return Some((handle, true, flushed));
         }
-        let current = self.doc_store.get_document(ws, doc_id).ok()?;
-        let sidecar = if self.binary_persistence {
-            self.doc_store.load_ydoc_binary(ws, doc_id)
-        } else {
-            None
-        };
-        let handle = self.sync_registry.ensure(ws, doc_id, &current, sidecar.as_deref(), self.poison_guard);
+        let handle = self.open_doc(ws, doc_id).ok()?;
         let flushed = handle.state_vector();
         handle.mark_dirty();
         self.snapshot_doc(ws, doc_id, &handle);
@@ -3030,14 +3113,15 @@ impl ServerState {
         Ok(removed)
     }
 
-    /// Shared post-delete side effects (JP-350): tear down the doc's public
-    /// projection (JP-470 — a deleted document's published artifact must stop
-    /// serving no matter which surface deleted it), broadcast a `Deleted` doc
-    /// event (so connected clients leave/Trash the doc), and release the doc's
-    /// blob references for GC (JP-120). The store delete itself is the
-    /// caller's responsibility — this runs the identical follow-up for the
-    /// REST `delete_doc_handler`, the MCP `delete_document` tool, and the
-    /// recovery-restore retirement so the paths can't drift.
+    /// Shared post-delete side effects (JP-350): drop the doc's live handle,
+    /// tear down its public projection (JP-470 — a deleted document's
+    /// published artifact must stop serving no matter which surface deleted
+    /// it), broadcast a `Deleted` doc event (so connected clients leave/Trash
+    /// the doc), and release the doc's blob references for GC (JP-120). The
+    /// store delete itself is the caller's responsibility — this runs the
+    /// identical follow-up for the REST `delete_doc_handler`, the MCP
+    /// `delete_document` tool, and the recovery-restore retirement so the
+    /// paths can't drift.
     pub(crate) async fn after_doc_deleted(
         &self,
         ws: &WorkspaceId,
@@ -3045,6 +3129,12 @@ impl ServerState {
         user_id: Option<String>,
         former: Option<DocumentMetadata>,
     ) {
+        // The live handle goes, unsaved, as the MCP delete drops it: a
+        // connection still joined keeps the document open, and a document
+        // restored over its id would open the handle left, the deleted one's
+        // state and all. The store removed the body first, so no hydration
+        // puts a handle of it back ([`Self::open_doc`]).
+        self.sync_registry.evict(ws, doc_id);
         if let Err(e) = self.teardown_publish(ws, doc_id).await {
             // Deliberately non-fatal: the document is already gone from the
             // store, so a dangling registry entry only overstates the meter
@@ -4387,6 +4477,9 @@ async fn blob_upload_handler(
                 .into_response();
         }
         if state.blob_store.exists(&ws, &hash) {
+            // The bytes hash to `hash`, so the caller has the file the store
+            // holds: for a day they may name it in a document they write.
+            state.blob_store.record_possession(&ws, &claims.sub, &hash);
             let size = state
                 .blob_store
                 .get_metadata(&ws, &hash)
@@ -4419,13 +4512,18 @@ async fn blob_upload_handler(
             .blob_store
             .record_finalized_blob(&ws, &hash, body.len() as u64, &mime_type, &claims.sub)
         {
-            Ok(meta) => (
-                StatusCode::OK,
-                axum::Json(serde_json::json!({
-                    "success": true, "hash": meta.hash, "size": meta.size, "mimeType": meta.mime_type,
-                })),
-            )
-                .into_response(),
+            Ok(meta) => {
+                // Stored, from bytes that hash to `hash`: for a day the caller
+                // may name the file in a document they write.
+                state.blob_store.record_possession(&ws, &claims.sub, &hash);
+                (
+                    StatusCode::OK,
+                    axum::Json(serde_json::json!({
+                        "success": true, "hash": meta.hash, "size": meta.size, "mimeType": meta.mime_type,
+                    })),
+                )
+                    .into_response()
+            }
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
         };
     }
@@ -4438,6 +4536,9 @@ async fn blob_upload_handler(
         .save_blob_with_quota(&ws, &hash, &body, &mime_type, &claims.sub, quota)
     {
         Ok(metadata) => {
+            // The store checked that the bytes hash to `hash`: for a day the
+            // caller may name the file in a document they write.
+            state.blob_store.record_possession(&ws, &claims.sub, &metadata.hash);
             let json = serde_json::json!({
                 "success": true,
                 "hash": metadata.hash,
@@ -5605,6 +5706,32 @@ async fn handle_sync(client_id: u64, data: &[u8], state: &Arc<ServerState>) {
         }
     }
 
+    // The read gate on state requests, which are answered with up to the whole
+    // document. JOIN_DOC checked read access, and a change that removes it
+    // re-checks the document's readers (`recheck_readers`); this catches a
+    // change of access that reached the store some other way. A refused
+    // connection leaves the document then, as it would have on the change.
+    // One index lookup, on a frame a client sends when it (re)syncs.
+    if state_request {
+        let read = crate::server::permissions::check_read_permission(
+            state.doc_store(),
+            &workspace_id,
+            &doc_id,
+            &ws_principal(user_id.as_deref(), role),
+            state.enforce_private_docs(),
+        );
+        if let Err(crate::server::permissions::PermissionError::AccessDenied { .. }) = read {
+            log::info!(
+                "refusing a state request (read access removed) client_id={} workspace_id={} doc_id={}",
+                client_id,
+                workspace_id.as_str(),
+                doc_id.as_str(),
+            );
+            state.recheck_readers(&workspace_id, &doc_id).await;
+            return;
+        }
+    }
+
     // JP-34: apply the frame to the authoritative Y.Doc, then answer/broadcast.
     // The handle should already exist (created on JOIN_DOC); hydrate on demand
     // to cover the JOIN→SYNC race or a join-time body-load failure.
@@ -5614,23 +5741,7 @@ async fn handle_sync(client_id: u64, data: &[u8], state: &Arc<ServerState>) {
             // JP-200: cover the JOIN→SYNC race on a cold machine — restore from R2
             // by id before the body load so hydrate-on-demand still works.
             let _ = state.ensure_doc_local(&workspace_id, &doc_id).await;
-            match state.doc_store().get_document(&workspace_id, &doc_id) {
-            Ok(doc_json) => {
-                let ydoc_bin = if state.binary_persistence() {
-                    state.doc_store().load_ydoc_binary(&workspace_id, &doc_id)
-                } else {
-                    None
-                };
-                Some(state.sync_registry().ensure(
-                    &workspace_id,
-                    &doc_id,
-                    &doc_json,
-                    ydoc_bin.as_deref(),
-                    state.poison_guard(),
-                ))
-            }
-            Err(_) => None,
-            }
+            state.open_doc(&workspace_id, &doc_id).ok()
         }
     };
 
@@ -5785,18 +5896,13 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
         return;
     }
 
-    // Snapshot the client's workspace + identity for the doc-store lookup and
-    // the JP-370 per-document read gate. The join is rejected (without setting
-    // current_doc_id) if the client record disappeared (race) or the doc isn't
-    // a relay document.
-    let (workspace_id, user_id, role) = {
+    // Snapshot the client's workspace for the doc-store lookups. The join is
+    // rejected (without setting current_doc_id) if the client record
+    // disappeared (race) or the doc isn't a relay document.
+    let workspace_id = {
         let clients = state.clients.read().await;
         match clients.get(&client_id) {
-            Some(c) => (
-                c.current_workspace_id.clone(),
-                c.user_id.clone(),
-                c.role.clone(),
-            ),
+            Some(c) => c.current_workspace_id.clone(),
             None => return,
         }
     };
@@ -5888,14 +5994,37 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
     // reason as the write gate below — the resolver owns the flag. The error
     // frame mirrors the ERR_UNKNOWN_DOC branch so the client strands its local
     // copy rather than syncing blind.
-    {
-        if let Err(e) = crate::server::permissions::check_read_permission(
+    //
+    // Checked with the join itself, under the client map's lock: a change of
+    // access stored meanwhile is seen here, or its re-check of the document's
+    // readers (`recheck_readers`) finds this connection joined. Checked before
+    // the lock, a join waiting for it went ahead on the access it had.
+    #[cfg(test)]
+    state.join_takes_clients.notify_one();
+    let joined = {
+        let mut clients = state.clients.write().await;
+        // Client record vanished mid-join (disconnect race) — nothing to do.
+        let Some(client) = clients.get_mut(&client_id) else {
+            return;
+        };
+        let checked = crate::server::permissions::check_read_permission(
             state.doc_store(),
             &workspace_id,
             &request.doc_id,
-            &ws_principal(user_id.as_deref(), role),
+            &ws_principal(client.user_id.as_deref(), client.role),
             state.enforce_private_docs(),
-        ) {
+        );
+        match checked {
+            Ok(_) => Ok(client.current_doc_id.replace(request.doc_id.clone())),
+            Err(e) => Err(e),
+        }
+    };
+    let previous_doc_id = match joined {
+        Ok(previous) => {
+            log::info!("Client {} joined document {}", client_id, request.doc_id.as_str());
+            previous
+        }
+        Err(e) => {
             log::info!(
                 "rejecting JOIN_DOC (access denied) client_id={} workspace_id={} doc_id={}",
                 client_id,
@@ -5911,18 +6040,6 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
             }
             return;
         }
-    }
-
-    let previous_doc_id = {
-        let mut clients = state.clients.write().await;
-        match clients.get_mut(&client_id) {
-            Some(client) => {
-                log::info!("Client {} joined document {}", client_id, request.doc_id.as_str());
-                client.current_doc_id.replace(request.doc_id.clone())
-            }
-            // Client record vanished mid-join (disconnect race) — nothing to do.
-            None => return,
-        }
     };
 
     // If the client switched away from another doc, evict that doc's
@@ -5937,22 +6054,8 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
     // relay-initiated SyncStep1 so it converges onto authoritative state. The
     // metadata-exists check above guarantees the doc is known; a body-load
     // failure is logged but non-fatal — `handle_sync` hydrates on demand.
-    match state.doc_store().get_document(&workspace_id, &request.doc_id) {
-        Ok(doc_json) => {
-            let ydoc_bin = if state.binary_persistence() {
-                state
-                    .doc_store()
-                    .load_ydoc_binary(&workspace_id, &request.doc_id)
-            } else {
-                None
-            };
-            let handle = state.sync_registry().ensure(
-                &workspace_id,
-                &request.doc_id,
-                &doc_json,
-                ydoc_bin.as_deref(),
-                state.poison_guard(),
-            );
+    match state.open_doc(&workspace_id, &request.doc_id) {
+        Ok(handle) => {
             send_to_client(client_id, handle.sync_step1_frame(), state).await;
         }
         Err(e) => {
@@ -6733,6 +6836,53 @@ mod tests {
         assert!(!shared(&state), "the index is behind");
         read_and_leave(&state, &ws, &doc_id).await;
         assert!(shared(&state), "back in step");
+    }
+
+    /// A change of access stored while a snapshot is under way stays. The
+    /// snapshot writes back the body it read, and used to put back a share
+    /// revoked meanwhile and the owner a transfer had replaced.
+    #[tokio::test]
+    async fn a_snapshot_under_way_keeps_a_change_of_access_made_meanwhile() {
+        let state = test_server_state_with(TenancyConfig::default(), true).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("shared-doc".to_string()).unwrap();
+        let mut body = body_with_shapes("shared-doc", &["s1"]);
+        body["ownerId"] = serde_json::json!("owner-1");
+        body["ownerName"] = serde_json::json!("Owner One");
+        body["sharedWith"] = serde_json::json!([{ "userId": "reader-2", "userName": "Reader Two", "permission": "view", "sharedAt": 1 }]);
+        state.doc_store().save_document(&ws, body).unwrap();
+        let handle = open_stored(&state, &ws, &doc_id);
+        handle.insert_shapes("p1", &[("s-new".to_string(), shape_json("s-new"))]).unwrap();
+
+        // While the snapshot holds the body it read, the owner revokes the
+        // reader and hands the document to someone else.
+        let store = state.doc_store().clone();
+        let changed = Arc::new(std::sync::Mutex::new(None));
+        let seen = changed.clone();
+        let (hook_ws, hook_id) = (ws.clone(), doc_id.clone());
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            if at == "after-body-read" && seen.lock().unwrap().is_none() {
+                store.update_document_shares(&hook_ws, &hook_id, &[]).unwrap();
+                store.transfer_ownership(&hook_ws, &hook_id, "owner-2", "Owner Two", "owner-1").unwrap();
+                *seen.lock().unwrap() = Some(store.get_document(&hook_ws, &hook_id).unwrap());
+            }
+        }));
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        *state.window_hook.lock().unwrap() = None;
+
+        let changed = changed.lock().unwrap().take().expect("the change landed while the snapshot was under way");
+        let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        assert!(stored["pages"]["p1"]["shapes"].get("s-new").is_some(), "the snapshot wrote");
+        for field in ["ownerId", "ownerName", "sharedWith"] {
+            assert_eq!(stored[field], changed[field], "{field}");
+        }
+        let listed = state.doc_store().get_metadata(&ws, &doc_id).unwrap();
+        assert_eq!(listed.owner_id.as_deref(), Some("owner-2"));
+        let principal = ws_principal(Some("reader-2"), Some(WorkspaceRole::Member));
+        assert!(
+            permissions::check_read_permission(state.doc_store(), &ws, &doc_id, &principal, true).is_err(),
+            "the reader stays revoked"
+        );
     }
 
     /// Reading a document only ever saved as JSON gives it a sidecar, edit or
@@ -9428,6 +9578,132 @@ mod tests {
             erx.try_recv().map(|f| !is_edit_forbidden(&f)).unwrap_or(true),
             "an editor's write must not be edit-forbidden",
         );
+    }
+
+    /// A document owned by `owner-1` with private-document enforcement on,
+    /// shared with `reader-2` to view, and `reader-2` signed in to its
+    /// workspace, joined to nothing yet.
+    async fn shared_with_a_reader() -> (Arc<ServerState>, DocId, u64, mpsc::Receiver<Vec<u8>>) {
+        let state = test_server_state_with(TenancyConfig::default(), true).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("shared-doc".to_string()).unwrap();
+        state
+            .doc_store
+            .save_document(
+                &ws,
+                serde_json::json!({
+                    "id": "shared-doc", "name": "Shared", "ownerId": "owner-1",
+                    "pageOrder": ["p1"], "pages": {}, "createdAt": 1u64, "modifiedAt": 1u64,
+                }),
+            )
+            .expect("save");
+        let view = crate::server::protocol::ShareEntry {
+            user_id: "reader-2".into(),
+            user_name: "Reader".into(),
+            permission: "view".into(),
+        };
+        state.doc_store.update_document_shares(&ws, &doc_id, &[view]).expect("share");
+        let (tx, rx) = mpsc::channel(16);
+        let client_id = state.next_client_id();
+        state.clients.write().await.insert(
+            client_id,
+            ClientState {
+                id: client_id,
+                user_id: Some("reader-2".to_string()),
+                username: None,
+                role: Some(WorkspaceRole::Member),
+                current_doc_id: None,
+                current_workspace_id: ws,
+                authenticated: true,
+                jti: None,
+                token_exp: None,
+                tx,
+                reassembly: chunk::ChunkReassembler::default(),
+            },
+        );
+        (state, doc_id, client_id, rx)
+    }
+
+    fn is_view_forbidden(frame: &[u8]) -> bool {
+        decode_message_type(frame) == Some(MESSAGE_ERROR)
+            && decode_payload::<ErrorResponse>(frame).is_ok_and(|e| e.error.starts_with("ERR_VIEW_FORBIDDEN"))
+    }
+
+    /// A state request is answered with up to the whole document, so it is
+    /// refused to a connection that may no longer read it, however its access
+    /// went: here by a change no re-check of the document's readers followed.
+    /// The connection is told, as a refused join is, and leaves the document,
+    /// whose Y.Doc goes once nobody is left on it.
+    #[tokio::test]
+    async fn a_state_request_is_refused_once_read_access_is_gone() {
+        let (state, doc_id, client_id, mut rx) = shared_with_a_reader().await;
+        let ws = WorkspaceId::single_tenant();
+        let join = encode_message(MESSAGE_JOIN_DOC, &JoinDocRequest { doc_id: doc_id.clone() }).unwrap();
+        handle_join_doc(client_id, &join, &state).await;
+        let asked = rx.try_recv().expect("the relay's state request");
+        assert_eq!((asked[0], asked[1]), (MESSAGE_SYNC, 0), "joined");
+        assert!(state.sync_registry().get(&ws, &doc_id).is_some());
+
+        state.doc_store.update_document_shares(&ws, &doc_id, &[]).expect("unshare");
+
+        handle_sync(client_id, &[MESSAGE_SYNC, 0, 1, 0], &state).await;
+        let answer = rx.try_recv().expect("an answer");
+        assert!(is_view_forbidden(&answer), "refused, not answered: {answer:?}");
+        assert!(rx.try_recv().is_err(), "and nothing else");
+        let joined_to = state.clients.read().await.get(&client_id).and_then(|c| c.current_doc_id.clone());
+        assert_eq!(joined_to, None, "it left the document");
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "nobody is left on the document");
+    }
+
+    /// The re-check takes a connection off a document only when the document's
+    /// permissions refuse it. A document deleted meanwhile (one being purged
+    /// or shared as it goes) is the delete path's to answer: its connections
+    /// stay joined, and a write is told ERR_DELETED, on which the editor puts
+    /// its copy away. Taken off, the connection would hear nothing more.
+    #[tokio::test]
+    async fn a_recheck_leaves_a_deleted_documents_connections_to_the_delete_path() {
+        let (state, doc_id, client_id, mut rx) = shared_with_a_reader().await;
+        let ws = WorkspaceId::single_tenant();
+        let join = encode_message(MESSAGE_JOIN_DOC, &JoinDocRequest { doc_id: doc_id.clone() }).unwrap();
+        handle_join_doc(client_id, &join, &state).await;
+        rx.try_recv().expect("the relay's state request");
+
+        assert_eq!(state.doc_store.delete_document(&ws, &doc_id), Ok(true));
+        state.recheck_readers(&ws, &doc_id).await;
+        assert!(rx.try_recv().is_err(), "the re-check tells it nothing");
+
+        handle_sync(client_id, &[MESSAGE_SYNC, 2, 2, 0, 0], &state).await;
+        let answer = rx.try_recv().expect("an answer to the write");
+        let err: ErrorResponse = decode_payload(&answer).expect("an error frame");
+        assert_eq!(err.error, "ERR_DELETED");
+    }
+
+    /// A join's read check is made with the join, under the client map's lock,
+    /// so a change of access stored while the join waits for that lock is
+    /// seen. Made before it, the join went ahead on the access it had, after
+    /// the change's own re-check of the document's readers had found nobody.
+    #[tokio::test]
+    async fn a_join_sees_a_change_of_access_made_while_it_waits() {
+        let (state, doc_id, client_id, mut rx) = shared_with_a_reader().await;
+        let ws = WorkspaceId::single_tenant();
+
+        // Held, the client map keeps the join waiting where it joins. The
+        // test runs on one thread, so the join goes from the point it tells
+        // of to waiting for the map before this test goes on.
+        let held = state.clients.read().await;
+        let join = tokio::spawn({
+            let state = state.clone();
+            let frame = encode_message(MESSAGE_JOIN_DOC, &JoinDocRequest { doc_id: doc_id.clone() }).unwrap();
+            async move { handle_join_doc(client_id, &frame, &state).await }
+        });
+        state.join_takes_clients.notified().await;
+        state.doc_store.update_document_shares(&ws, &doc_id, &[]).expect("unshare");
+        drop(held);
+        join.await.expect("join");
+
+        let joined_to = state.clients.read().await.get(&client_id).and_then(|c| c.current_doc_id.clone());
+        assert_eq!(joined_to, None, "the join must see the share go");
+        assert!(is_view_forbidden(&rx.try_recv().expect("an answer")), "and say so");
     }
 
     /// Phase 21.3: per-workspace connection cap is enforced atomically
