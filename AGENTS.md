@@ -229,6 +229,20 @@ a pass that must reach or spare the documents being opened lists them with
 `open_or_opening`. A sweep that panics leaves its document dirty and doesn't
 end the sweeper.
 
+**Only the sharing routes change who can read a document:** a document's owner,
+its name and its shares change through `POST /api/docs/:id/share`,
+`POST /api/docs/:id/transfer` and the control plane's `purge-member` and
+`retain-members` alone. Each reads the stored body and writes it back holding
+the document's save lock (`DocumentStore::hold_for_access`), and the two routes
+check the caller's right holding it. Every other write keeps the ones stored
+when it writes, under the same lock: a save, a snapshot, a restore, the
+collection route, an MCP edit. A delete takes the lock too, so no write under
+way puts a deleted document back. A client's save is settled by the store
+holding the lock (`DocumentStore::save_client_document`): a new document is its
+creator's and starts unshared, one that exists needs the caller's write access,
+and a restore clears the tombstone in the same hold, so no other save lands
+before it.
+
 **One connection can't hold up the others (DSK-232):** the relay never waits on
 a client while holding the shared client map, and drops a connection that stops
 reading. Until it authenticates, a connection may send only `AUTH` and

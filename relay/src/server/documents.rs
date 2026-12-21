@@ -642,6 +642,173 @@ pub struct DocumentStore {
     /// The workspaces closed for good, kept under `closed/`; see
     /// [`super::closure`].
     closures: Arc<super::closure::Closures>,
+    /// See [`Self::at_window`].
+    #[cfg(any(test, feature = "test-helpers"))]
+    window_hook: std::sync::Mutex<Option<StoreWindowHook>>,
+}
+
+/// Called at a named point inside a write, where a test lands another write
+/// (see `DocumentStore::at_window`). Test builds only.
+#[cfg(any(test, feature = "test-helpers"))]
+pub type StoreWindowHook = Arc<dyn Fn(&DocumentStore, &str) + Send + Sync>;
+
+/// A stored document's owner, the owner's name and its shares, as its body
+/// has them: what every write but a change of access keeps. Absent and null
+/// are the same.
+#[derive(Debug, Default, Deserialize)]
+struct StoredAccess {
+    #[serde(rename = "ownerId")]
+    owner_id: Option<serde_json::Value>,
+    #[serde(rename = "ownerName")]
+    owner_name: Option<serde_json::Value>,
+    #[serde(rename = "sharedWith")]
+    shared_with: Option<serde_json::Value>,
+}
+
+impl StoredAccess {
+    /// From an index entry, for a body that can't be read.
+    fn listed(meta: &DocumentMetadata) -> Self {
+        Self {
+            owner_id: meta.owner_id.clone().map(serde_json::Value::String),
+            owner_name: meta.owner_name.clone().map(serde_json::Value::String),
+            shared_with: meta.shared_with.as_ref().and_then(|shares| serde_json::to_value(shares).ok()),
+        }
+    }
+
+    /// Put them into `doc` in place of its own, taking out any the stored
+    /// body doesn't have.
+    fn put_into(self, doc: &mut serde_json::Value) {
+        let Some(body) = doc.as_object_mut() else { return };
+        for (field, value) in [("ownerId", self.owner_id), ("ownerName", self.owner_name), ("sharedWith", self.shared_with)] {
+            match value {
+                Some(value) => {
+                    body.insert(field.to_string(), value);
+                }
+                None => {
+                    body.remove(field);
+                }
+            }
+        }
+    }
+}
+
+/// Who a write is for, which decides what it does with the owner and shares
+/// (see [`DocumentStore::save_document_with_expected_version`]).
+#[derive(Debug, Clone, Copy)]
+enum Writer<'a> {
+    /// The store or an internal caller: a document that exists keeps the
+    /// stored owner and shares, and a new one takes the body's.
+    Store,
+    /// A client's save (see [`ClientSave`]): a document that exists keeps
+    /// the stored owner and shares, and needs the caller's write access; a
+    /// new one is the caller's and unshared.
+    Client(ClientSave<'a>),
+    /// A change of access ([`HeldForAccess`]): the body's are written.
+    AccessChange,
+}
+
+/// Who a client's save is from (see [`DocumentStore::save_client_document`]).
+#[derive(Debug, Clone, Copy)]
+pub struct ClientSave<'a> {
+    /// The caller's user id. A document the save creates is theirs.
+    pub caller: &'a str,
+    /// The caller's role in the workspace.
+    pub role: crate::auth::WorkspaceRole,
+    /// Whether private documents are enforced, as for the route's checks.
+    pub enforce: bool,
+    /// `overrideTombstone`: re-create a deleted document. Its recorded owner
+    /// or a workspace owner may.
+    pub restore: bool,
+}
+
+impl ClientSave<'_> {
+    fn principal(&self) -> super::permissions::Principal<'_> {
+        super::permissions::Principal::User { user_id: self.caller, workspace_role: self.role }
+    }
+}
+
+/// Why a client's save wasn't made.
+#[derive(Debug)]
+pub enum ClientSaveError {
+    /// The caller can't write the document, which exists: the route's write
+    /// check, made holding the document.
+    Refused(super::permissions::PermissionError),
+    /// A restore of a deleted document by someone who is neither its recorded
+    /// owner nor a workspace owner.
+    RestoreRefused,
+    /// The save failed.
+    Failed(String),
+}
+
+impl From<String> for ClientSaveError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<&str> for ClientSaveError {
+    fn from(error: &str) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+impl ClientSaveError {
+    /// As a message, for the writers no refusal comes from: the store's own,
+    /// and a change of access.
+    fn into_message(self) -> String {
+        match self {
+            Self::Failed(error) => error,
+            Self::Refused(error) => error.to_string(),
+            Self::RestoreRefused => "restore refused".to_string(),
+        }
+    }
+}
+
+/// Why a change of access wasn't made.
+#[derive(Debug)]
+pub enum AccessError {
+    /// The caller may not make it. Checked holding the document, so a change
+    /// that landed first, a transfer say, counts.
+    Refused(super::permissions::PermissionError),
+    /// The document couldn't be read or written.
+    Failed(String),
+}
+
+/// A stored document held for a change of access: its save lock, from
+/// reading the body to writing it back, so nothing written meanwhile is
+/// undone by the write (see [`DocumentStore::hold_for_access`]).
+struct HeldForAccess<'a> {
+    store: &'a DocumentStore,
+    ws: &'a WorkspaceId,
+    doc_id: DocId,
+    _one_at_a_time: std::sync::MutexGuard<'a, ()>,
+}
+
+impl HeldForAccess<'_> {
+    /// Whether `by` may change who can read the document, as the sharing
+    /// routes require (its owner, or a workspace owner), now that it's held.
+    /// Asked before, a transfer landing in between went unseen.
+    fn allows(&self, by: &super::permissions::Principal<'_>, enforce: bool) -> Result<(), AccessError> {
+        super::permissions::check_delete_permission(self.store, self.ws, &self.doc_id, by, enforce)
+            .map(|_| ())
+            .map_err(AccessError::Refused)
+    }
+
+    /// The body as stored now.
+    fn read(&self) -> Result<serde_json::Value, String> {
+        let doc = self.store.get_document(self.ws, &self.doc_id)?;
+        self.store.at_window("access-read");
+        Ok(doc)
+    }
+
+    /// Write it back with the owner and shares it has now.
+    fn write(self, doc: serde_json::Value) -> Result<(), String> {
+        match self.store.save_locked(self.ws, doc, self.doc_id.clone(), None, None, Writer::AccessChange).map_err(ClientSaveError::into_message)? {
+            SaveOutcome::Created { .. } | SaveOutcome::Updated { .. } => Ok(()),
+            SaveOutcome::Tombstoned => Err("document is tombstoned (deleted)".to_string()),
+            other => Err(format!("unexpected outcome of a change of access: {other:?}")),
+        }
+    }
 }
 
 /// Object storage couldn't be read, so what it holds is unknown (DSK-314).
@@ -737,6 +904,8 @@ impl DocumentStore {
             restored: RwLock::new(HashSet::new()),
             restorer: std::sync::OnceLock::new(),
             closures: Arc::new(super::closure::Closures::new(&documents_dir)),
+            #[cfg(any(test, feature = "test-helpers"))]
+            window_hook: std::sync::Mutex::new(None),
         };
 
         // Eagerly preload every workspace index (and collection registry) so
@@ -2891,7 +3060,7 @@ impl DocumentStore {
                 current
             )),
             // This non-versioned helper is used for internal writes to existing
-            // docs (locks, shares); a tombstoned id here is a logic error.
+            // docs (locks, collections); a tombstoned id here is a logic error.
             SaveOutcome::Tombstoned => Err("document is tombstoned (deleted)".to_string()),
             SaveOutcome::IdNotCreatable => Err("no new document may have this id".to_string()),
             // `gate = None` cannot produce storage outcomes (JP-443).
@@ -3009,43 +3178,152 @@ impl DocumentStore {
     /// for first creation) and returned. The version is also injected
     /// into the doc body under `serverVersion` so clients can read it
     /// back via `GET /api/docs/:id` without consulting metadata.
+    ///
+    /// The owner, the owner's name and the shares of a document that exists
+    /// are kept as stored, whatever `doc` says: only a change of access sets
+    /// them (`DocumentStore::hold_for_access`).
     pub fn save_document_with_expected_version(
         &self,
         ws: &WorkspaceId,
-        mut doc: serde_json::Value,
+        doc: serde_json::Value,
         expected: Option<u64>,
         gate: Option<&DocSaveGate>,
     ) -> Result<SaveOutcome, String> {
+        self.save_as(ws, doc, expected, gate, Writer::Store).map_err(ClientSaveError::into_message)
+    }
+
+    /// [`Self::save_document_with_expected_version`] for a client's save.
+    /// What the route looked at before the store held the document may be out
+    /// of date, so it's settled here, holding the document's lock:
+    ///
+    /// - A deleted document is refused, unless `client.restore` and the caller
+    ///   may restore it; its tombstone is then cleared, and the save made, in
+    ///   the same hold, so no other save lands in between.
+    /// - A document that exists needs the caller's write access, as on the
+    ///   route, and keeps its stored owner and shares.
+    /// - A document the save creates is the caller's, and unshared, whatever
+    ///   the body says.
+    pub fn save_client_document(
+        &self,
+        ws: &WorkspaceId,
+        doc: serde_json::Value,
+        expected: Option<u64>,
+        gate: Option<&DocSaveGate>,
+        client: ClientSave<'_>,
+    ) -> Result<SaveOutcome, ClientSaveError> {
+        self.save_as(ws, doc, expected, gate, Writer::Client(client))
+    }
+
+    fn save_as(
+        &self,
+        ws: &WorkspaceId,
+        doc: serde_json::Value,
+        expected: Option<u64>,
+        gate: Option<&DocSaveGate>,
+        writer: Writer<'_>,
+    ) -> Result<SaveOutcome, ClientSaveError> {
         let id_str = doc.get("id")
             .and_then(|v| v.as_str())
             .ok_or("Document missing 'id' field")?
             .to_string();
-        let doc_id = DocId::from_body_id(id_str.clone())
+        let doc_id = DocId::from_body_id(id_str)
             .map_err(|e| format!("Invalid document id: {}", e))?;
-        let id = id_str;
+        let _one_at_a_time = self.save_lock(ws, &doc_id);
+        self.save_locked(ws, doc, doc_id, expected, gate, writer)
+    }
+
+    /// The lock a save of a document holds from its version check to its
+    /// index entry (DSK-316), shared by id hash. A change of access holds it
+    /// from its read on, a snapshot while it writes, and a delete: no write
+    /// lands between another's read of the stored owner and shares and its
+    /// write.
+    fn save_lock(&self, ws: &WorkspaceId, doc_id: &DocId) -> std::sync::MutexGuard<'_, ()> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (ws.as_str(), doc_id.as_str()).hash(&mut hasher);
+        let lock = &self.save_locks[hasher.finish() as usize % self.save_locks.len()];
+        lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Hold a stored document for a change of access: the sharing routes,
+    /// and the control plane's purge and retain of grants. The change starts
+    /// from the body as stored, and no other write lands before it's written.
+    fn hold_for_access<'a>(&'a self, ws: &'a WorkspaceId, doc_id: &DocId) -> HeldForAccess<'a> {
+        HeldForAccess { store: self, ws, doc_id: doc_id.clone(), _one_at_a_time: self.save_lock(ws, doc_id) }
+    }
+
+    /// The owner and shares a write keeps: the stored body's, which is the
+    /// truth (after a save cut short, the index is behind it), or those of
+    /// `listed`, the index entry the write found, if the body can't be read.
+    fn stored_access(&self, ws: &WorkspaceId, doc_id: &DocId, listed: &DocumentMetadata) -> StoredAccess {
+        std::fs::read(self.doc_path(ws, doc_id))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_else(|| StoredAccess::listed(listed))
+    }
+
+    /// Whether `client` may restore the deleted document: its recorded owner,
+    /// or a workspace owner, who manages every document. (The route once read
+    /// `role_str(role) == "admin"`, a value nothing ever produced, so only the
+    /// document's own owner could restore.)
+    fn may_restore(&self, ws: &WorkspaceId, doc_id: &DocId, client: &ClientSave<'_>) -> bool {
+        client.role == crate::auth::WorkspaceRole::Owner
+            || self.tombstone_owner(ws, doc_id).is_some_and(|owner| owner == client.caller)
+    }
+
+    /// A client's new document: the caller's, and unshared. The owner's name
+    /// stays only if the body named no other owner.
+    fn make_callers(doc: &mut serde_json::Value, caller: &str) {
+        let Some(body) = doc.as_object_mut() else { return };
+        let named_another = body.get("ownerId").and_then(|v| v.as_str()).is_some_and(|owner| owner != caller);
+        body.insert("ownerId".to_string(), serde_json::json!(caller));
+        body.remove("sharedWith");
+        if named_another {
+            body.remove("ownerName");
+        }
+    }
+
+    /// [`Self::save_document_with_expected_version`], for a caller holding
+    /// the document's save lock, writing for `writer`.
+    fn save_locked(
+        &self,
+        ws: &WorkspaceId,
+        mut doc: serde_json::Value,
+        doc_id: DocId,
+        expected: Option<u64>,
+        gate: Option<&DocSaveGate>,
+        writer: Writer<'_>,
+    ) -> Result<SaveOutcome, ClientSaveError> {
+        let id = doc_id.as_str().to_string();
 
         // JP-375: refuse to resurrect a tombstoned id. A blind re-create (a
         // returning offline editor's transfer, a stale PUT) would undo a delete
-        // or a restore and re-introduce the old state. The deliberate override
-        // path (`clear_tombstone`, Owner-gated) lifts the tombstone first.
+        // or a restore and re-introduce the old state. A client's deliberate
+        // override restores it, as its recorded owner or a workspace owner:
+        // the tombstone is cleared here, holding the document, so no other
+        // save lands between the clear and this one.
         if self.is_deleted(ws, &doc_id) {
-            return Ok(SaveOutcome::Tombstoned);
+            let Writer::Client(client) = writer else { return Ok(SaveOutcome::Tombstoned) };
+            if !client.restore {
+                return Ok(SaveOutcome::Tombstoned);
+            }
+            if !self.may_restore(ws, &doc_id, &client) {
+                return Err(ClientSaveError::RestoreRefused);
+            }
+            // DSK-324: refused before the tombstone is cleared, so it stays.
+            if !self.id_is_storable(ws, &doc_id) {
+                return Ok(SaveOutcome::IdNotCreatable);
+            }
+            self.clear_tombstone(ws, &doc_id);
+            self.at_window("after-tombstone-clear");
         }
-
-        let _one_at_a_time = {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            (ws.as_str(), &id).hash(&mut hasher);
-            let lock = &self.save_locks[hasher.finish() as usize % self.save_locks.len()];
-            lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-        };
 
         // Read current stored version (if any) for the concurrency check, plus
         // the storage-gate inputs (this doc's recorded size + the workspace
         // doc-bytes sum) in the same lock hold so they're mutually consistent.
         // Holding the read lock briefly is fine; the rest of the save runs
         // outside the lock.
-        let (prior_version, doc_existed, old_size, ws_doc_bytes) = {
+        let (prior_version, doc_existed, old_size, ws_doc_bytes, listed) = {
             let index = self.index.read().map_err(|e| e.to_string())?;
             let ws_map = index.get(ws);
             let ws_doc_bytes: u64 = ws_map
@@ -3055,7 +3333,7 @@ impl DocumentStore {
                 // `old_size = None` means the entry predates size recording and
                 // its body isn't locally stat-able (evicted) — see the lenient
                 // branch in the gate below.
-                Some(meta) => (meta.server_version.unwrap_or(0), true, meta.size_bytes, ws_doc_bytes),
+                Some(meta) => (meta.server_version.unwrap_or(0), true, meta.size_bytes, ws_doc_bytes, Some(meta.clone())),
                 None => {
                     // DSK-324: a new document may only take an id whose stored
                     // objects can't be another document's, an existing one's
@@ -3066,10 +3344,26 @@ impl DocumentStore {
                     {
                         return Ok(SaveOutcome::IdNotCreatable);
                     }
-                    (0, false, Some(0), ws_doc_bytes)
+                    (0, false, Some(0), ws_doc_bytes, None)
                 }
             }
         };
+        self.at_window("after-existence-read");
+
+        // A client's save of a document that exists needs write access to it,
+        // checked here, holding the document, against the entry this save
+        // updates: the route looked before, and a document it found missing
+        // may exist by now, created or restored meanwhile. Before the version
+        // check, so a caller without access learns nothing from that.
+        if let (Some(listed), Writer::Client(client)) = (&listed, writer) {
+            super::permissions::check_permission_on(
+                listed,
+                &client.principal(),
+                client.enforce,
+                super::permissions::Permission::Editor,
+            )
+            .map_err(ClientSaveError::Refused)?;
+        }
 
         // DSK-324: nor a recently deleted one's (checked here, outside the
         // index lock).
@@ -3086,6 +3380,21 @@ impl DocumentStore {
                     current: prior_version,
                 });
             }
+        }
+
+        match (&listed, writer) {
+            // Only a change of access sets who can read a document. Any other
+            // write to one that exists keeps the owner, the owner's name and
+            // the shares stored now, under this lock: a body read before a
+            // share was revoked would put it back (a restore, the collection
+            // route), and a client's own would choose the document's readers.
+            (Some(listed), Writer::Store | Writer::Client(_)) => {
+                let stored = self.stored_access(ws, &doc_id, listed);
+                self.at_window("access-read");
+                stored.put_into(&mut doc);
+            }
+            (None, Writer::Client(client)) => Self::make_callers(&mut doc, client.caller),
+            _ => {}
         }
 
         let new_version = prior_version + 1;
@@ -3184,6 +3493,11 @@ impl DocumentStore {
     /// serialized byte size that was written, so the caller can observe
     /// per-document size overages (JP-443) — the snapshot itself is **never**
     /// gated: refusing a CRDT flush would drop already-merged edits.
+    ///
+    /// Like any write but a change of access, it keeps the owner and shares
+    /// stored when it writes, holding the document's save lock: the body was
+    /// read before the snapshot flattened into it, and would undo a change of
+    /// access made since.
     pub fn persist_snapshot(&self, ws: &WorkspaceId, mut doc: serde_json::Value) -> Result<u64, String> {
         let id = doc
             .get("id")
@@ -3193,22 +3507,29 @@ impl DocumentStore {
         let doc_id = DocId::from_body_id(id.clone())
             .map_err(|e| format!("Invalid document id: {}", e))?;
 
+        let _one_at_a_time = self.save_lock(ws, &doc_id);
+
         // Preserve the stored version; refuse to snapshot a doc that doesn't
         // already exist (no version to preserve, and persist_snapshot is never
         // a create path).
-        let version = {
+        let listed = {
             let index = self.index.read().map_err(|e| e.to_string())?;
             match index.get(ws).and_then(|m| m.get(&id)) {
-                Some(meta) => meta.server_version.unwrap_or(0),
+                Some(meta) => meta.clone(),
                 None => return Err("Document not found".to_string()),
             }
         };
+        let version = listed.server_version.unwrap_or(0);
+        self.at_window("after-existence-read");
 
         // Keep the body's serverVersion in lockstep with the preserved index
         // version so a subsequent read doesn't see a stale number.
         if let Some(obj) = doc.as_object_mut() {
             obj.insert("serverVersion".to_string(), serde_json::json!(version));
         }
+        let stored = self.stored_access(ws, &doc_id, &listed);
+        self.at_window("access-read");
+        stored.put_into(&mut doc);
 
         let mut metadata = Self::metadata_from_body(&doc, doc_id.clone(), version);
 
@@ -3241,6 +3562,12 @@ impl DocumentStore {
     /// `Ok(false)` if the doc isn't in this workspace's index — even
     /// when another workspace holds a doc with the same id.
     pub fn delete_document(&self, ws: &WorkspaceId, doc_id: &DocId) -> Result<bool, String> {
+        // A delete holds the document's save lock too: a write waiting for it
+        // then finds the document gone and its tombstone, and one under way
+        // ends first and is deleted with the rest. Taking no lock, it could
+        // land in a save that had found the document listed, which wrote it
+        // back with no owner and no shares.
+        let _one_at_a_time = self.save_lock(ws, doc_id);
         // Check if document exists in this workspace, and capture its version +
         // owner for the tombstone record.
         let (last_server_version, owner_id) = {
@@ -3459,6 +3786,29 @@ impl DocumentStore {
         false
     }
 
+    /// A named point inside a write, where a test lands another write. The
+    /// hook is called without holding its own lock, so it may write too.
+    /// Does nothing outside test builds.
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub(crate) fn at_window(&self, point: &str) {
+        let hook = self.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if let Some(hook) = hook {
+            hook(self, point);
+        }
+    }
+
+    /// See the test build's [`Self::at_window`].
+    #[cfg(not(any(test, feature = "test-helpers")))]
+    #[inline(always)]
+    pub(crate) fn at_window(&self, _point: &str) {}
+
+    /// Set the hook `at_window` calls, or clear it with `None`: for
+    /// integration tests, which land a write at a named point inside another.
+    #[cfg(feature = "test-helpers")]
+    pub fn set_window_hook(&self, hook: Option<StoreWindowHook>) {
+        *self.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
+    }
+
     /// Get document metadata (alias for get_metadata)
     pub fn get_document_metadata(
         &self,
@@ -3468,15 +3818,44 @@ impl DocumentStore {
         self.get_metadata(ws, doc_id)
     }
 
-    /// Update document sharing permissions
+    /// Update document sharing permissions, as `by`: its owner or a
+    /// workspace owner, checked holding the document.
+    pub fn update_document_shares_as(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        shares: &[super::protocol::ShareEntry],
+        by: &super::permissions::Principal<'_>,
+        enforce: bool,
+    ) -> Result<(), AccessError> {
+        self.write_shares(ws, doc_id, shares, Some((by, enforce)))
+    }
+
+    /// [`Self::update_document_shares_as`] with nobody to check, as tests
+    /// seed a document's grants.
+    #[cfg(test)]
     pub fn update_document_shares(
         &self,
         ws: &WorkspaceId,
         doc_id: &DocId,
         shares: &[super::protocol::ShareEntry],
     ) -> Result<(), String> {
-        // Load document
-        let mut doc = self.get_document(ws, doc_id)?;
+        self.write_shares(ws, doc_id, shares, None).map_err(|e| format!("{e:?}"))
+    }
+
+    fn write_shares(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        shares: &[super::protocol::ShareEntry],
+        by: Option<(&super::permissions::Principal<'_>, bool)>,
+    ) -> Result<(), AccessError> {
+        // Load document, held until it's written back.
+        let held = self.hold_for_access(ws, doc_id);
+        if let Some((by, enforce)) = by {
+            held.allows(by, enforce)?;
+        }
+        let mut doc = held.read().map_err(AccessError::Failed)?;
 
         // Build new shares list
         let now = std::time::SystemTime::now()
@@ -3497,10 +3876,10 @@ impl DocumentStore {
 
         // Update document JSON
         doc["sharedWith"] = serde_json::to_value(&new_shares)
-            .map_err(|e| format!("Failed to serialize shares: {}", e))?;
+            .map_err(|e| AccessError::Failed(format!("Failed to serialize shares: {}", e)))?;
 
         // Save document
-        self.save_document(ws, doc)?;
+        held.write(doc).map_err(AccessError::Failed)?;
 
         log::info!(
             "Updated shares for document {}: {} users",
@@ -3536,7 +3915,8 @@ impl DocumentStore {
     ) -> Result<Vec<DocId>, String> {
         let mut purged = Vec::new();
         for doc_id in self.documents_shared_with(ws, user_id) {
-            let mut doc = match self.get_document(ws, &doc_id) {
+            let held = self.hold_for_access(ws, &doc_id);
+            let mut doc = match held.read() {
                 Ok(d) => d,
                 Err(e) => {
                     log::warn!(
@@ -3568,7 +3948,7 @@ impl DocumentStore {
 
             doc["sharedWith"] = serde_json::to_value(&kept)
                 .map_err(|e| format!("Failed to serialize shares: {}", e))?;
-            self.save_document(ws, doc)?;
+            held.write(doc)?;
             log::info!(
                 "purge-member: dropped a share grant from {}/{} ({} grants remain)",
                 ws.as_str(),
@@ -3618,7 +3998,8 @@ impl DocumentStore {
     ) -> Result<RetainReport, String> {
         let mut report = RetainReport::default();
         for doc_id in self.documents_to_review(ws, members) {
-            let mut doc = match self.get_document(ws, &doc_id) {
+            let held = self.hold_for_access(ws, &doc_id);
+            let mut doc = match held.read() {
                 Ok(d) => d,
                 Err(e) => {
                     log::warn!("retain-members: skip {}/{}: {}", ws.as_str(), doc_id.as_str(), e);
@@ -3658,7 +4039,7 @@ impl DocumentStore {
                         body.remove(*field);
                     }
                 }
-                self.save_document(ws, doc)?;
+                held.write(doc)?;
                 log::info!(
                     "retain-members: {}/{} dropped {} grant(s), cleared {} name field(s)",
                     ws.as_str(),
@@ -3679,7 +4060,8 @@ impl DocumentStore {
     /// unassigns it. Writes `collectionId` onto the body and saves through the
     /// normal path, so `metadata_from_body` lifts it into the index and the save
     /// mirrors body + index to R2 — no separate membership store. Mirrors
-    /// `update_document_shares` (metadata-shaped mutation of the body).
+    /// `update_document_shares` (metadata-shaped mutation of the body). Any
+    /// editor may call it, and the save keeps the stored owner and shares.
     pub fn update_document_collection(
         &self,
         ws: &WorkspaceId,
@@ -3687,6 +4069,7 @@ impl DocumentStore {
         collection_id: Option<&str>,
     ) -> Result<(), String> {
         let mut doc = self.get_document(ws, doc_id)?;
+        self.at_window("after-collection-read");
         match collection_id {
             Some(cid) => doc["collectionId"] = serde_json::json!(cid),
             None => {
@@ -3698,7 +4081,25 @@ impl DocumentStore {
         self.save_document(ws, doc)
     }
 
-    /// Transfer document ownership to another user
+    /// Transfer document ownership to another user, as `by`: its owner or a
+    /// workspace owner, checked holding the document. Two transfers sent
+    /// together: the second finds its caller no longer the owner.
+    #[allow(clippy::too_many_arguments)]
+    pub fn transfer_ownership_as(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        new_owner_id: &str,
+        new_owner_name: &str,
+        previous_owner_id: &str,
+        by: &super::permissions::Principal<'_>,
+        enforce: bool,
+    ) -> Result<(), AccessError> {
+        self.write_transfer(ws, doc_id, new_owner_id, new_owner_name, previous_owner_id, Some((by, enforce)))
+    }
+
+    /// [`Self::transfer_ownership_as`] with nobody to check, for tests.
+    #[cfg(test)]
     pub fn transfer_ownership(
         &self,
         ws: &WorkspaceId,
@@ -3707,8 +4108,25 @@ impl DocumentStore {
         new_owner_name: &str,
         previous_owner_id: &str,
     ) -> Result<(), String> {
-        // Load document
-        let mut doc = self.get_document(ws, doc_id)?;
+        self.write_transfer(ws, doc_id, new_owner_id, new_owner_name, previous_owner_id, None)
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    fn write_transfer(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        new_owner_id: &str,
+        new_owner_name: &str,
+        previous_owner_id: &str,
+        by: Option<(&super::permissions::Principal<'_>, bool)>,
+    ) -> Result<(), AccessError> {
+        // Load document, held until it's written back.
+        let held = self.hold_for_access(ws, doc_id);
+        if let Some((by, enforce)) = by {
+            held.allows(by, enforce)?;
+        }
+        let mut doc = held.read().map_err(AccessError::Failed)?;
 
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -3746,10 +4164,10 @@ impl DocumentStore {
         }
 
         doc["sharedWith"] = serde_json::to_value(&shares)
-            .map_err(|e| format!("Failed to serialize shares: {}", e))?;
+            .map_err(|e| AccessError::Failed(format!("Failed to serialize shares: {}", e)))?;
 
         // Save document
-        self.save_document(ws, doc)?;
+        held.write(doc).map_err(AccessError::Failed)?;
 
         log::info!(
             "Transferred ownership of document {} from {} to {}",
@@ -6240,5 +6658,387 @@ mod tests {
         let report = store.retain_workspace_shares(&ws, &members, false).unwrap();
         assert!(report.documents.is_empty(), "nothing to change: {report:?}");
         assert_eq!(std::fs::read(&path).unwrap(), written, "not rewritten");
+    }
+
+    // Only the sharing routes change who can read a document: every other
+    // write keeps the owner and shares stored when it writes.
+
+    /// A document "o" owns, shared with `grantees` to edit.
+    fn shared_doc(id: &str, grantees: &[&str]) -> serde_json::Value {
+        let shares: Vec<serde_json::Value> = grantees
+            .iter()
+            .map(|g| serde_json::json!({ "userId": g, "userName": g, "permission": "edit", "sharedAt": 1 }))
+            .collect();
+        serde_json::json!({ "id": id, "name": id, "ownerId": "o", "ownerName": "Owner", "sharedWith": shares })
+    }
+
+    fn grantees(shares: &serde_json::Value) -> Vec<String> {
+        shares.as_array().into_iter().flatten().filter_map(|s| s["userId"].as_str().map(String::from)).collect()
+    }
+
+    fn listed_grantees(store: &DocumentStore, ws: &WorkspaceId, doc_id: &DocId) -> Vec<String> {
+        let listed = store.get_metadata(ws, doc_id).unwrap().shared_with.unwrap_or_default();
+        listed.into_iter().map(|s| s.user_id).collect()
+    }
+
+    fn entry(user: &str, permission: &str) -> super::super::protocol::ShareEntry {
+        super::super::protocol::ShareEntry {
+            user_id: user.to_string(),
+            user_name: user.to_string(),
+            permission: permission.to_string(),
+        }
+    }
+
+    /// Run `write` with `meanwhile` started on another thread once the write
+    /// has read the stored owner and shares (its "access-read"). Holding the
+    /// document from that read to its own write, the write lets `meanwhile`
+    /// in after it. This waits a while for `meanwhile` to finish, which it
+    /// can do first only if the write doesn't hold the document.
+    fn while_it_writes(
+        store: &Arc<DocumentStore>,
+        meanwhile: impl FnOnce(&DocumentStore) + Send + 'static,
+        write: impl FnOnce(&DocumentStore),
+    ) {
+        while_at(store, "access-read", meanwhile, write);
+    }
+
+    /// [`while_it_writes`], with `meanwhile` started at `point`.
+    fn while_at(
+        store: &Arc<DocumentStore>,
+        at: &'static str,
+        meanwhile: impl FnOnce(&DocumentStore) + Send + 'static,
+        write: impl FnOnce(&DocumentStore),
+    ) {
+        let meanwhile = std::sync::Mutex::new(Some(meanwhile));
+        let started = Arc::new(std::sync::Mutex::new(None));
+        let slot = started.clone();
+        let other = Arc::downgrade(store);
+        *store.window_hook.lock().unwrap() = Some(Arc::new(move |_: &DocumentStore, point: &str| {
+            if point != at {
+                return;
+            }
+            let Some(meanwhile) = meanwhile.lock().unwrap().take() else {
+                return;
+            };
+            let other = other.upgrade().expect("the store");
+            let (done, finished) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                meanwhile(&other);
+                let _ = done.send(());
+            });
+            let _ = finished.recv_timeout(std::time::Duration::from_millis(300));
+            *slot.lock().unwrap() = Some(thread);
+        }));
+        write(store);
+        *store.window_hook.lock().unwrap() = None;
+        let thread = started.lock().unwrap().take().expect("the write reached the test point");
+        thread.join().unwrap();
+    }
+
+    /// No write puts back a grant removed while it runs. Each case removes
+    /// "reader" while the write is under way; the grant used to come back
+    /// with the body the write had read.
+    #[test]
+    fn no_write_puts_back_a_grant_removed_while_it_runs() {
+        type Write = Box<dyn FnOnce(&DocumentStore, &WorkspaceId, &DocId)>;
+        let cases: Vec<(&str, Write)> = vec![
+            ("a purge", Box::new(|store, ws, _| {
+                store.purge_user_from_workspace_shares(ws, "former").unwrap();
+            })),
+            ("a retain", Box::new(|store, ws, _| {
+                let members: HashSet<String> = ["o", "reader"].into_iter().map(String::from).collect();
+                store.retain_workspace_shares(ws, &members, false).unwrap();
+            })),
+            ("a transfer", Box::new(|store, ws, doc_id| {
+                store.transfer_ownership(ws, doc_id, "heir", "Heir", "o").unwrap();
+            })),
+            ("a save", Box::new(|store, ws, _| {
+                let mut body = shared_doc("d", &["former", "reader"]);
+                body["name"] = serde_json::json!("Renamed");
+                store.save_document(ws, body).unwrap();
+            })),
+            ("a snapshot", Box::new(|store, ws, _| {
+                store.persist_snapshot(ws, shared_doc("d", &["former", "reader"])).unwrap();
+            })),
+        ];
+        for (case, write) in cases {
+            let dir = tempdir().unwrap();
+            let store = Arc::new(DocumentStore::new(dir.path().to_path_buf()));
+            let ws = WorkspaceId::single_tenant();
+            let doc_id = DocId::from_http_path("d".to_string()).unwrap();
+            store.save_document(&ws, shared_doc("d", &["former", "reader"])).unwrap();
+            let removal_ws = ws.clone();
+            while_it_writes(
+                &store,
+                move |store| {
+                    store.purge_user_from_workspace_shares(&removal_ws, "reader").unwrap();
+                },
+                |store| write(store, &ws, &doc_id),
+            );
+            let listed = listed_grantees(&store, &ws, &doc_id);
+            assert!(!listed.contains(&"reader".to_string()), "{case}: the reader came back: {listed:?}");
+            let body = store.get_document(&ws, &doc_id).unwrap();
+            assert_eq!(grantees(&body["sharedWith"]), listed, "{case}: the body and its index entry agree");
+        }
+    }
+
+    /// A change of shares writes the body it read, so a save landing
+    /// meanwhile follows it rather than being written over.
+    #[test]
+    fn a_change_of_shares_keeps_a_save_made_while_it_runs() {
+        let dir = tempdir().unwrap();
+        let store = Arc::new(DocumentStore::new(dir.path().to_path_buf()));
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("d".to_string()).unwrap();
+        store.save_document(&ws, shared_doc("d", &["reader"])).unwrap();
+        let save_ws = ws.clone();
+        while_it_writes(
+            &store,
+            move |store| {
+                let mut body = shared_doc("d", &[]);
+                body["name"] = serde_json::json!("Renamed");
+                store.save_document(&save_ws, body).unwrap();
+            },
+            |store| store.update_document_shares(&ws, &doc_id, &[entry("carol", "view")]).unwrap(),
+        );
+        let body = store.get_document(&ws, &doc_id).unwrap();
+        assert_eq!(body["name"], "Renamed", "the save made meanwhile is kept");
+        assert_eq!(grantees(&body["sharedWith"]), ["carol"], "and so is the change of shares");
+    }
+
+    /// A delete landing while a write is under way is ordered with it: the
+    /// write ends, then the document is deleted. One landing between the
+    /// write's reading of the index and its reading of the stored owner and
+    /// shares had the write put the document back, with neither.
+    #[test]
+    fn a_delete_during_a_write_deletes_what_it_wrote() {
+        type Write = Box<dyn FnOnce(&DocumentStore, &WorkspaceId)>;
+        let cases: Vec<(&str, Write)> = vec![
+            ("a save", Box::new(|store, ws| {
+                let mut body = shared_doc("d", &["reader"]);
+                body["name"] = serde_json::json!("Renamed");
+                let _ = store.save_document(ws, body);
+            })),
+            ("a snapshot", Box::new(|store, ws| {
+                let _ = store.persist_snapshot(ws, shared_doc("d", &["reader"]));
+            })),
+        ];
+        for (case, write) in cases {
+            let dir = tempdir().unwrap();
+            let store = Arc::new(DocumentStore::new(dir.path().to_path_buf()));
+            let ws = WorkspaceId::single_tenant();
+            let doc_id = DocId::from_http_path("d".to_string()).unwrap();
+            store.save_document(&ws, shared_doc("d", &["reader"])).unwrap();
+            let (delete_ws, delete_id) = (ws.clone(), doc_id.clone());
+            while_at(
+                &store,
+                "after-existence-read",
+                move |store| assert!(store.delete_document(&delete_ws, &delete_id).unwrap(), "deleted"),
+                |store| write(store, &ws),
+            );
+            let listed = store.get_metadata(&ws, &doc_id);
+            assert!(listed.is_none(), "{case}: the deleted document came back: {listed:?}");
+            assert!(store.is_deleted(&ws, &doc_id), "{case}: its tombstone stays");
+            assert!(!store.doc_path(&ws, &doc_id).exists(), "{case}: and its body is gone");
+        }
+    }
+
+    /// A client's save by `caller`, a workspace member.
+    fn member(caller: &str) -> ClientSave<'_> {
+        ClientSave { caller, role: crate::auth::WorkspaceRole::Member, enforce: true, restore: false }
+    }
+
+    /// A deleted document is restored by its recorded owner or a workspace
+    /// owner, and by no one else: the store checks, holding the document,
+    /// before it clears the tombstone, which another's attempt leaves.
+    #[test]
+    fn a_restore_is_its_owners_or_a_workspace_owners() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        for id in ["mine", "managed"] {
+            let mut body = shared_doc(id, &[]);
+            body["ownerId"] = serde_json::json!("alice");
+            store.save_document(&ws, body).unwrap();
+            assert!(store.delete_document(&ws, &DocId::from_http_path(id.to_string()).unwrap()).unwrap());
+        }
+        let restore = |caller, role, id: &str| {
+            let client = ClientSave { caller, role, enforce: true, restore: true };
+            store.save_client_document(&ws, shared_doc(id, &[]), None, None, client)
+        };
+        let deleted = |id: &str| store.is_deleted(&ws, &DocId::from_http_path(id.to_string()).unwrap());
+
+        let refused = restore("mallory", crate::auth::WorkspaceRole::Member, "mine");
+        assert!(matches!(refused, Err(ClientSaveError::RestoreRefused)), "{refused:?}");
+        assert!(deleted("mine"), "the tombstone stays");
+        let without = store.save_client_document(&ws, shared_doc("mine", &[]), None, None, member("alice"));
+        assert!(matches!(without, Ok(SaveOutcome::Tombstoned)), "no override: {without:?}");
+
+        let restored = restore("alice", crate::auth::WorkspaceRole::Member, "mine");
+        assert!(matches!(restored, Ok(SaveOutcome::Created { .. })), "{restored:?}");
+        assert!(!deleted("mine"));
+        let managed = restore("admin", crate::auth::WorkspaceRole::Owner, "managed");
+        assert!(matches!(managed, Ok(SaveOutcome::Created { .. })), "{managed:?}");
+    }
+
+    /// A restore of an id no new document may take is refused before the
+    /// tombstone is cleared, so the tombstone stays (DSK-324). The legacy id
+    /// here has a Kelvin sign where new ids have a K.
+    #[test]
+    fn a_refused_restore_keeps_the_tombstone() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let legacy = "doc-\u{212A}";
+        let body = serde_json::to_vec(&serde_json::json!({ "id": legacy, "name": "Legacy", "ownerId": "alice" })).unwrap();
+        store.install_restored_doc(&ws, &body, None).unwrap();
+        let doc_id = DocId::from_http_path(legacy.to_string()).unwrap();
+        assert!(store.delete_document(&ws, &doc_id).unwrap());
+        let client = ClientSave { caller: "alice", role: crate::auth::WorkspaceRole::Member, enforce: true, restore: true };
+        let outcome = store.save_client_document(&ws, serde_json::json!({ "id": legacy, "name": "Back" }), None, None, client);
+        assert!(matches!(outcome, Ok(SaveOutcome::IdNotCreatable)), "{outcome:?}");
+        assert!(store.is_deleted(&ws, &doc_id), "the tombstone stays");
+    }
+
+    /// A client's save that creates a document makes it the caller's, and
+    /// unshared, whatever its body says. The route looks for the document
+    /// before the store holds it, so a save it took for an update can create.
+    #[test]
+    fn a_client_create_is_the_callers_and_unshared() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let mut copy = shared_doc("d", &["mallory"]);
+        copy["ownerId"] = serde_json::json!("mallory");
+        copy["ownerName"] = serde_json::json!("Mallory");
+        let outcome = store.save_client_document(&ws, copy, None, None, member("bob")).unwrap();
+        assert!(matches!(outcome, SaveOutcome::Created { .. }), "{outcome:?}");
+        let created = store.get_document(&ws, &DocId::from_http_path("d".to_string()).unwrap()).unwrap();
+        assert_eq!(created["ownerId"], "bob");
+        assert!(created.get("ownerName").is_none(), "not another's name: {}", created["ownerName"]);
+        assert!(created.get("sharedWith").is_none(), "unshared: {}", created["sharedWith"]);
+
+        // One naming its caller as owner keeps the caller's name, as moving a
+        // local document into a workspace does.
+        let mut own = shared_doc("e", &["mallory"]);
+        own["ownerId"] = serde_json::json!("bob");
+        own["ownerName"] = serde_json::json!("Bob");
+        store.save_client_document(&ws, own, None, None, member("bob")).unwrap();
+        let created = store.get_document(&ws, &DocId::from_http_path("e".to_string()).unwrap()).unwrap();
+        assert_eq!(created["ownerName"], "Bob");
+        assert!(created.get("sharedWith").is_none(), "unshared: {}", created["sharedWith"]);
+    }
+
+    /// The sharing routes' check is made holding the document. Of two changes
+    /// sent together by the owner, a transfer first, the second waits for it
+    /// and is refused: its caller is no longer the owner. Asked before the
+    /// hold, both went through.
+    #[test]
+    fn a_change_of_access_is_checked_holding_the_document() {
+        use super::super::permissions::Principal;
+        const ALICE: Principal<'static> =
+            Principal::User { user_id: "alice", workspace_role: crate::auth::WorkspaceRole::Member };
+        type Second = Box<dyn FnOnce(&DocumentStore, &WorkspaceId, &DocId) -> Result<(), AccessError> + Send>;
+        let cases: Vec<(&str, Second)> = vec![
+            ("a second transfer", Box::new(|store, ws, doc_id| {
+                store.transfer_ownership_as(ws, doc_id, "carol", "Carol", "alice", &ALICE, true)
+            })),
+            ("a change of shares", Box::new(|store, ws, doc_id| {
+                store.update_document_shares_as(ws, doc_id, &[entry("mallory", "edit")], &ALICE, true)
+            })),
+        ];
+        for (case, second) in cases {
+            let dir = tempdir().unwrap();
+            let store = Arc::new(DocumentStore::new(dir.path().to_path_buf()));
+            let ws = WorkspaceId::single_tenant();
+            let doc_id = DocId::from_http_path("d".to_string()).unwrap();
+            let mut body = shared_doc("d", &[]);
+            body["ownerId"] = serde_json::json!("alice");
+            store.save_document(&ws, body).unwrap();
+            let (second_ws, second_id) = (ws.clone(), doc_id.clone());
+            while_it_writes(
+                &store,
+                move |store| {
+                    let refused = second(store, &second_ws, &second_id);
+                    assert!(matches!(refused, Err(AccessError::Refused(_))), "{case}: {refused:?}");
+                },
+                |store| store.transfer_ownership_as(&ws, &doc_id, "bob", "Bob", "alice", &ALICE, true).unwrap(),
+            );
+            let stored = store.get_document(&ws, &doc_id).unwrap();
+            assert_eq!(stored["ownerId"], "bob", "{case}");
+            assert!(!grantees(&stored["sharedWith"]).contains(&"mallory".to_string()), "{case}: {}", stored["sharedWith"]);
+        }
+    }
+
+    /// The collection route writes the body it read, and any editor may use
+    /// it: one read before a share was revoked put the reader back.
+    #[test]
+    fn a_collection_change_keeps_a_share_revoked_meanwhile() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("d".to_string()).unwrap();
+        store.save_document(&ws, shared_doc("d", &["reader"])).unwrap();
+        let (revoke_ws, revoke_id) = (ws.clone(), doc_id.clone());
+        *store.window_hook.lock().unwrap() = Some(Arc::new(move |store: &DocumentStore, point: &str| {
+            if point == "after-collection-read" {
+                store.update_document_shares(&revoke_ws, &revoke_id, &[]).unwrap();
+            }
+        }));
+        store.update_document_collection(&ws, &doc_id, Some("c1")).unwrap();
+        *store.window_hook.lock().unwrap() = None;
+        let body = store.get_document(&ws, &doc_id).unwrap();
+        assert_eq!(body["collectionId"], "c1");
+        assert!(grantees(&body["sharedWith"]).is_empty(), "the reader stays revoked: {}", body["sharedWith"]);
+        assert!(listed_grantees(&store, &ws, &doc_id).is_empty());
+    }
+
+    /// What a write keeps is the stored body's owner and shares. After a
+    /// change of access cut short before its index entry (DSK-313), the index
+    /// still names the reader: keeping its list would put the reader back.
+    #[test]
+    fn a_write_keeps_the_shares_the_stored_body_has() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("d".to_string()).unwrap();
+        store.save_document(&ws, shared_doc("d", &["reader"])).unwrap();
+        // The revoke reached the body, and the relay stopped before the index.
+        let path = store.doc_path(&ws, &doc_id);
+        let mut body: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        body["sharedWith"] = serde_json::json!([]);
+        std::fs::write(&path, serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!(listed_grantees(&store, &ws, &doc_id), ["reader"], "the index is behind");
+
+        // A client saves the copy it had.
+        let mut copy = shared_doc("d", &["reader"]);
+        copy["name"] = serde_json::json!("Renamed");
+        store.save_document(&ws, copy).unwrap();
+        let saved = store.get_document(&ws, &doc_id).unwrap();
+        assert_eq!(saved["name"], "Renamed");
+        assert!(grantees(&saved["sharedWith"]).is_empty(), "the revoke stays: {}", saved["sharedWith"]);
+        assert!(listed_grantees(&store, &ws, &doc_id).is_empty(), "and the index catches up");
+    }
+
+    /// A stored body that can't be read leaves its index entry, which
+    /// permission checks go by: a write keeps the owner and shares listed.
+    #[test]
+    fn a_write_over_an_unreadable_body_keeps_the_listed_owner_and_shares() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("d".to_string()).unwrap();
+        store.save_document(&ws, shared_doc("d", &["reader"])).unwrap();
+        std::fs::write(store.doc_path(&ws, &doc_id), b"{ not json").unwrap();
+
+        let mut body = shared_doc("d", &["mallory"]);
+        body["ownerId"] = serde_json::json!("mallory");
+        body["ownerName"] = serde_json::json!("Mallory");
+        store.save_document(&ws, body).unwrap();
+        let saved = store.get_document(&ws, &doc_id).unwrap();
+        assert_eq!(saved["ownerId"], "o");
+        assert_eq!(saved["ownerName"], "Owner");
+        assert_eq!(grantees(&saved["sharedWith"]), ["reader"]);
+        assert_eq!(listed_grantees(&store, &ws, &doc_id), ["reader"]);
     }
 }
