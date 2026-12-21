@@ -2354,9 +2354,9 @@ impl ServerState {
             return;
         }
         self.at_window("after-take-dirty", handle);
-        // A snapshot that wrote the document clears the sweeper's backoff,
+        // A snapshot that stored the document clears the sweeper's backoff,
         // whichever flush ran it: an edit after it is saved at the next
-        // sweep. One that wrote nothing (the document deleted, its workspace
+        // sweep. One that couldn't (the document deleted, its workspace
         // closed) leaves the backoff as it was.
         if self.write_snapshot(ws, doc_id, handle, prose_baseline) {
             let failed = handle.snapshot_backoff().succeeded();
@@ -2372,7 +2372,8 @@ impl ServerState {
 
     /// A snapshot's writes, once it has taken its document's dirty flag
     /// ([`Self::snapshot_doc_inner`]): the sidecar, then the stored body.
-    /// Whether it wrote either.
+    /// Whether the document is stored as it is now: either written, or the
+    /// stored body found the same.
     fn write_snapshot(
         &self,
         ws: &WorkspaceId,
@@ -2627,7 +2628,7 @@ impl ServerState {
                 prior_sidecar.is_some_and(|before| crate::sync::same_document(&before, &now))
             });
             if same_sidecar && !self.doc_store.upload_unconfirmed(ws, doc_id) {
-                return wrote_sidecar;
+                return true;
             }
             json["modifiedAt"] = stored["modifiedAt"].clone();
         }
@@ -6205,6 +6206,31 @@ mod tests {
         ))
     }
 
+    /// `test_server_state`, with the binary sidecars on or off.
+    fn test_server_state_sidecars(sidecars: bool) -> Arc<ServerState> {
+        let tenancy = TenancyConfig::default();
+        let write_limiter = Arc::new(build_workspace_limiter(tenancy.limits.writes_per_sec, tenancy.limits.writes_burst));
+        Arc::new(ServerState::new(
+            tempfile::tempdir().unwrap().keep(),
+            StorageConfig::default(),
+            test_auth_state(),
+            None,
+            "default".to_string(),
+            tenancy,
+            write_limiter,
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            false,
+            sidecars,
+            true,
+            0,
+            20,
+            false,
+            #[cfg(debug_assertions)]
+            None,
+        ))
+    }
+
     /// `test_server_state_with`, on other storage.
     fn test_server_state_storing(storage: StorageConfig) -> Arc<ServerState> {
         let tenancy = TenancyConfig::default();
@@ -7928,35 +7954,81 @@ mod tests {
 
     /// A flush that saves a document whose snapshot had been panicking clears
     /// the sweeper's backoff, whichever flush it was: the next edit is saved
-    /// at the next sweep. Before, only a sweep's own snapshot cleared it, and
-    /// an edit after a leave's save, or Version history's, could wait out the
-    /// rest of the backoff, up to about an hour, in memory only.
+    /// at the next sweep, with sidecars or without. Before, only a sweep's
+    /// own snapshot cleared it, and an edit after a leave's save, or Version
+    /// history's, could wait out the rest of the backoff, up to about an
+    /// hour, in memory only.
     #[tokio::test]
     async fn a_flush_that_saves_clears_the_snapshot_backoff() {
+        for sidecars in [true, false] {
+            let state = test_server_state_sidecars(sidecars);
+            let (ws, doc_id, handle) = resident_doc_with(&state, "mended-doc", &["s1"]).await;
+            let edit = |shape: &str| {
+                handle.insert_shapes("p1", &[(shape.to_string(), shape_json(shape))]).unwrap();
+                handle.mark_dirty();
+            };
+            let saved = |shape: &str| {
+                let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+                stored["pages"]["p1"]["shapes"].get(shape).is_some()
+            };
+            edit("s2");
+            let failing = Arc::new(AtomicBool::new(true));
+            let f = Arc::clone(&failing);
+            *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+                if at == "after-take-dirty" && f.load(Ordering::SeqCst) {
+                    panic!("this document's snapshot fails");
+                }
+            }));
+            // Three failures in a row, at sweeps 1, 3 and 6: left for the next four.
+            for _ in 0..6 {
+                state.sweep_snapshots(SWEEP_TICK);
+            }
+            // Mended, and saved by a flush outside the sweep: a leave's, say.
+            failing.store(false, Ordering::SeqCst);
+            state.snapshot_doc(&ws, &doc_id, &handle);
+            assert!(saved("s2"), "sidecars {sidecars}: the flush saved the edit");
+            edit("s3");
+            state.sweep_snapshots(SWEEP_TICK);
+            assert!(saved("s3"), "sidecars {sidecars}: the next edit is saved at the next sweep");
+        }
+    }
+
+    /// A snapshot that can write only the sidecar, the stored body's active
+    /// page having moved on, clears the sweeper's backoff too: the sidecar
+    /// holds the whole document.
+    #[tokio::test]
+    async fn a_snapshot_that_writes_only_its_sidecar_clears_the_backoff() {
         let state = test_server_state_with(TenancyConfig::default(), false).await;
-        let (ws, doc_id, handle) = resident_doc_with(&state, "mended-doc", &["s1"]).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "moved-on-doc", &["s1"]).await;
         handle.mark_dirty();
-        let failing = Arc::new(AtomicBool::new(true));
-        let f = Arc::clone(&failing);
+        let (failing, tries) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
+        let (f, t) = (Arc::clone(&failing), Arc::clone(&tries));
         *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
-            if at == "after-take-dirty" && f.load(Ordering::SeqCst) {
-                panic!("this document's snapshot fails");
+            if at == "after-take-dirty" {
+                t.fetch_add(1, Ordering::SeqCst);
+                if f.load(Ordering::SeqCst) {
+                    panic!("this document's snapshot fails");
+                }
             }
         }));
         // Three failures in a row, at sweeps 1, 3 and 6: left for the next four.
         for _ in 0..6 {
             state.sweep_snapshots(SWEEP_TICK);
         }
-        // Mended, and saved by a flush outside the sweep: a leave's, say.
+        let mut body = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        body["activePageId"] = serde_json::json!("p2");
+        body["pageOrder"] = serde_json::json!(["p1", "p2"]);
+        body["pages"]["p2"] = serde_json::json!({ "id": "p2", "shapes": {}, "shapeOrder": [] });
+        state.doc_store().save_document(&ws, body).unwrap();
         failing.store(false, Ordering::SeqCst);
         state.snapshot_doc(&ws, &doc_id, &handle);
-        assert!(!handle.take_dirty(), "the flush took the flag");
-        handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+        let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        assert_eq!(stored["activePageId"], "p2", "the body was left as it was");
         handle.mark_dirty();
+        let before = tries.load(Ordering::SeqCst);
         state.sweep_snapshots(SWEEP_TICK);
         *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
-        assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "the next edit is saved at the next sweep");
+        assert_eq!(tries.load(Ordering::SeqCst), before + 1, "the next sweep tries the document");
     }
 
     /// A snapshot that writes nothing (here, its document deleted meanwhile)
