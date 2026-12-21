@@ -274,7 +274,8 @@ binary, single config file, one volume."
 - Access is gated by RS256 JWTs from your configured OIDC issuer. The
   relay trusts the issuer's JWKS; rotate signing keys at the issuer and
   the relay picks them up within the JWKS cache TTL (5 min) without a
-  restart. Revoke a leaked token by `jti` via the revocation transports.
+  restart. Revoke a leaked token by `jti` via the revocation transports;
+  the relay keeps revocations on its volume, so they hold across restarts.
 - The MCP endpoint binds to 127.0.0.1 by default — it carries write
   capability against relay-stored documents and has its own bearer
   token. If you need it remotely, SSH-forward port 9877, or set

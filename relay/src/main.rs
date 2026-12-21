@@ -16,9 +16,7 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 
-use docushark_relay::auth::{
-    JwksCache, OidcAuthState, OidcValidationConfig, RevocationSet,
-};
+use docushark_relay::auth::{JwksCache, OidcAuthState, OidcValidationConfig};
 use docushark_relay::config::{McpExpose, NetworkMode, RelayConfig};
 use docushark_relay::mcp::{McpConfig as InternalMcpConfig, McpServer, PublicMount};
 use docushark_relay::server::protocol::{DocEventType, DocId, WorkspaceId};
@@ -267,10 +265,14 @@ async fn run_serve(
 
     std::fs::create_dir_all(&config.storage.path)?;
 
-    // Build the OIDC validator + JWKS cache + revocation set. The
-    // background refresh task and the polling task are spawned below.
+    // Build the OIDC validator + JWKS cache + revocation set. The JWKS
+    // background refresh task is spawned below. The revocations kept on the
+    // volume are read here, before the listener binds, so the first request
+    // after a restart is checked against them; with a polling feed, polling
+    // starts from them now. Push lives on `POST /api/v1/internal/revoke`.
     let jwks_cache = JwksCache::new(config.auth.jwks_url.clone());
-    let revocations = RevocationSet::new();
+    let (revocations, _revocation_poller) =
+        docushark_relay::auth::start_revocations(&config.storage.path, &config.auth);
     let auth = OidcAuthState::new(
         OidcValidationConfig {
             issuer: config.auth.issuer.clone(),
@@ -288,7 +290,7 @@ async fn run_serve(
     // until this pod is truly ready). Skipped when no JWKS URL is configured
     // (static-token-only deployments). Fail-open: on timeout we log and proceed —
     // the background refresher keeps trying and `JwksUnavailable` surfaces as a
-    // 503 (not a 401) meanwhile.
+    // 503 on REST (not a 401) meanwhile.
     if !config.auth.jwks_url.trim().is_empty() {
         let warm_started = std::time::Instant::now();
         if jwks_cache
@@ -306,21 +308,9 @@ async fn run_serve(
     }
 
     // Spawn the periodic JWKS refresh (5-min steady cadence, short cold-retry
-    // until the first success, + 1-h fail-open grace; see `token-format.md`).
+    // until the first success; an uncached `kid` gets `JwksUnavailable` an
+    // hour after the last success; see `token-format.md`).
     let _jwks_refresh_handle = jwks_cache.start_background_refresh();
-
-    // Optional polling fallback for revocations. Push transport lives
-    // on `POST /api/v1/internal/revoke`.
-    if let (Some(url), Some(bearer)) = (
-        config.auth.revocation_polling_url.clone(),
-        config.auth.revocation_polling_bearer.clone(),
-    ) {
-        let interval = config.auth.revocation_polling_interval();
-        let revocations_for_poll = revocations.clone();
-        tokio::spawn(async move {
-            poll_revocations(url, bearer, interval, revocations_for_poll).await;
-        });
-    }
 
     let server = Arc::new(WebSocketServer::new());
     server.set_app_data_dir(config.storage.path.clone()).await;
@@ -341,17 +331,18 @@ async fn run_serve(
         region,
     );
     // JP-457: make the access-control posture loud at boot. ON is now the
-    // default; a deployment that has opted out grants every workspace member
-    // read and write on every document, which is a deliberate self-host choice
-    // and a serious mistake on a multi-tenant pod.
+    // default; a deployment that has opted out lets every workspace member read
+    // every document and every member but a workspace Viewer edit it, which is
+    // a deliberate self-host choice and a serious mistake on a multi-tenant pod.
     if config.permissions.enforce_private_docs {
         log::info!("permissions: per-document access enforcement ENABLED (private-by-default)");
     } else {
         log::warn!(
-            "permissions: per-document access enforcement is DISABLED — any workspace member \
-             can read and edit any document in their workspace (owner/editor/viewer shares are \
-             NOT enforced). Unset [permissions] enforce_private_docs (or \
-             RELAY_ENFORCE_PRIVATE_DOCS=1) to restore the default."
+            "permissions: per-document access enforcement is DISABLED — every workspace member \
+             can read every document in their workspace, and every member but a workspace \
+             Viewer can edit it (owner/editor/viewer shares are NOT enforced). Unset \
+             [permissions] enforce_private_docs (or RELAY_ENFORCE_PRIVATE_DOCS=1) to restore \
+             the default."
         );
     }
     #[cfg(debug_assertions)]
@@ -623,62 +614,5 @@ async fn wait_for_shutdown_signal() -> anyhow::Result<()> {
     {
         tokio::signal::ctrl_c().await?;
         Ok(())
-    }
-}
-
-/// Polling fallback for the revocation transport (see
-/// `relay/docs/api/revocation.md`). Loops at the configured cadence,
-/// fetches new revocations since the last successful poll, and applies
-/// them to the in-memory set. On any error, `since` is *not* advanced;
-/// the next loop iteration retries.
-async fn poll_revocations(
-    url: String,
-    bearer: String,
-    interval: std::time::Duration,
-    revocations: RevocationSet,
-) {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .expect("reqwest client");
-    let mut since = chrono::Utc::now() - chrono::Duration::days(1);
-    let mut ticker = tokio::time::interval(interval);
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        ticker.tick().await;
-        let response = client
-            .get(&url)
-            .bearer_auth(&bearer)
-            // Emit the JS-interoperable RFC3339 subset: `Z` suffix + millisecond
-            // precision. Plain `to_rfc3339()` uses a numeric `+00:00` offset,
-            // which some runtimes' `Date.parse` (e.g. workerd) reject, 400ing
-            // the poll. `next_since` echoed back from the control plane is
-            // re-normalised here too, so a populated batch can't re-break it.
-            .query(&[("since", since.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))])
-            .send()
-            .await;
-        let body = match response {
-            Ok(r) if r.status().is_success() => r.json::<docushark_relay::auth::RevocationBatch>().await,
-            Ok(r) => {
-                log::warn!("revocation poll: HTTP {}", r.status());
-                continue;
-            }
-            Err(e) => {
-                log::warn!("revocation poll: {}", e);
-                continue;
-            }
-        };
-        match body {
-            Ok(batch) => {
-                if !batch.revocations.is_empty() {
-                    log::info!("revocation poll: applied {} entries", batch.revocations.len());
-                    revocations.revoke_many(&batch.revocations);
-                }
-                if let Some(next) = batch.next_since {
-                    since = next;
-                }
-            }
-            Err(e) => log::warn!("revocation poll: decode {}", e),
-        }
     }
 }

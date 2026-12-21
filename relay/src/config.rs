@@ -306,8 +306,8 @@ impl S3StorageConfig {
 pub struct AuthConfig {
     /// Token `iss` claim value. Verified verbatim.
     pub issuer: String,
-    /// HTTPS URL the relay GETs to populate the JWKS cache. 5-minute
-    /// TTL + 1-hour fail-open grace per `token-format.md`.
+    /// HTTPS URL the relay GETs to populate the JWKS cache, refreshed every
+    /// 5 minutes; cached keys outlive an outage (see `token-format.md`).
     pub jwks_url: String,
     /// Token `aud` claim value. Defaults to `"docushark-relay"`.
     pub audience: String,
@@ -750,8 +750,10 @@ impl Default for SyncConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct PermissionsConfig {
     /// When true, document access is gated by the document's owner/share set.
-    /// When false, access is workspace-scoped: any member may read and edit any
-    /// document in their workspace.
+    /// When false, every member of a workspace may read its documents, and
+    /// every member but a workspace Viewer may edit them. Either way a Viewer
+    /// may not edit or delete an existing document, and deleting one takes
+    /// owner access to it: its owner, a workspace owner, or an owner share.
     pub enforce_private_docs: bool,
 }
 

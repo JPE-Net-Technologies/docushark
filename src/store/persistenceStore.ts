@@ -48,7 +48,8 @@ import { activeWorkspaceId } from './activeWorkspace';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { useSessionStore } from './sessionStore';
 import { useHistoryStore } from './historyStore';
-import { useDocumentRegistry } from './documentRegistry';
+import { isActiveDocReadOnly, useDocumentRegistry } from './documentRegistry';
+import { isMovingToTrash } from './movingToTrash';
 import { belongsToAnotherWorkspace, documentWorkspaceId } from './documentWorkspace';
 import { useTrashStore } from './trashStore';
 import { isRemoteDocument, isCachedDocument, isSyncedDocument } from '../types/DocumentRegistry';
@@ -1442,6 +1443,9 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
       // Rename the current document
       renameDocument: (name: string) => {
+        // The title is part of the document: none where it can't be edited
+        // here (the read-only gate), whichever surface asked.
+        if (isActiveDocReadOnly()) return;
         const state = get();
         const docId = state.currentDocumentId;
         const isSaved = !!(docId && state.documents[docId]);
@@ -1831,9 +1835,14 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
       // Rename a document by id (any document, active or not, local or relay).
       renameDocumentById: async (docId: string, newName: string) => {
+        // Trash keeps the copy it took when the move began: a later name
+        // would be lost with the document.
+        if (isMovingToTrash(docId)) return { ok: false, reason: 'moving-to-trash' };
         // Active doc takes the simpler path that also updates pageStore-driven
-        // titles via the existing renameDocument action.
+        // titles via the existing renameDocument action, which keeps to the
+        // read-only gate.
         if (docId === get().currentDocumentId) {
+          if (isActiveDocReadOnly()) return { ok: false, reason: 'read-only' };
           get().renameDocument(newName);
           return { ok: true };
         }
@@ -1868,6 +1877,10 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       // without a session REST-saves, with version conflicts surfaced as a
       // typed result.
       setDocumentTags: async (docId: string, tags: string[]) => {
+        // As for a rename: the copy in Trash would lose them, and the open
+        // document keeps to the read-only gate.
+        if (isMovingToTrash(docId)) return { ok: false, reason: 'moving-to-trash' };
+        if (docId === get().currentDocumentId && isActiveDocReadOnly()) return { ok: false, reason: 'read-only' };
         const normalized = normalizeTags(tags);
         if (docId !== get().currentDocumentId && isWorkspaceDocument(docId)) {
           const shown = useDocumentRegistry.getState().getRecord(docId)?.tags;
@@ -2163,7 +2176,13 @@ export function initializePersistence(): void {
 
 type DetailsResult =
   | { ok: true }
-  | { ok: false; reason: 'not-found' | 'version-conflict' | 'network-error'; message?: string };
+  | {
+      ok: false;
+      // `moving-to-trash`: the document is on its way to Trash; `read-only`:
+      // the open document can't be edited here (the read-only gate).
+      reason: 'not-found' | 'version-conflict' | 'network-error' | 'moving-to-trash' | 'read-only';
+      message?: string;
+    };
 
 function isWorkspaceDocument(docId: string): boolean {
   const record = useDocumentRegistry.getState().getRecord(docId);

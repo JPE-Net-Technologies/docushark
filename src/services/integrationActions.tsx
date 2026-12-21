@@ -97,6 +97,8 @@ function actionsForProvider({ provider }: WorkspaceProviderState): Command[] {
       // (DSK-194); the document browser's Import > From <provider> makes a
       // workspace document for it instead.
       canExecute: canAddMirrorPage,
+      // It adds a page to the open document: not on one that's read-only.
+      edits: true,
       execute: () => openMirrorPicker(provider.id),
     },
   ];

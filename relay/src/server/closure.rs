@@ -66,7 +66,7 @@ use super::protocol::WorkspaceId;
 
 /// The most a caller that mustn't keep a client waiting (a sign-in) waits on
 /// storage for a closure record, in one attempt.
-const QUICK_READ: Duration = Duration::from_secs(2);
+pub(super) const QUICK_READ: Duration = Duration::from_secs(2);
 
 /// The most one reading of the closed workspaces in storage may take, and so
 /// the most a restore waits for one.

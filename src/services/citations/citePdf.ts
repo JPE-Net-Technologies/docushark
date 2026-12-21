@@ -19,7 +19,8 @@ export interface PdfCitationHints {
   title: string | null;
 }
 
-export type CitePdfStatus = 'added' | 'duplicate' | 'no-doi' | 'resolve-failed';
+/** `read-only`: the open document is read-only, so nothing was added. */
+export type CitePdfStatus = 'added' | 'duplicate' | 'no-doi' | 'resolve-failed' | 'read-only';
 
 export interface CitePdfResult {
   status: CitePdfStatus;
@@ -90,7 +91,8 @@ export async function extractPdfCitationHints(data: ArrayBuffer): Promise<PdfCit
 export async function citeDoi(doi: string): Promise<CitePdfStatus> {
   const result = await resolveDoi(doi);
   if (result.items.length === 0) return 'resolve-failed';
-  const { added } = importReferences(result.items);
+  const { added, readOnly } = importReferences(result.items);
+  if (readOnly) return 'read-only';
   return added > 0 ? 'added' : 'duplicate';
 }
 
@@ -112,6 +114,7 @@ export function citeMinimal(fileName: string, title: string | null): CitePdfStat
     type: 'document',
     title: title ?? fileName.replace(/\.pdf$/i, ''),
   };
-  const { added } = importReferences([item]);
+  const { added, readOnly } = importReferences([item]);
+  if (readOnly) return 'read-only';
   return added > 0 ? 'added' : 'duplicate';
 }

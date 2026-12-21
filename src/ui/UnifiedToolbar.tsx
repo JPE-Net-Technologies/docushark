@@ -31,10 +31,14 @@ import { openRestoredDocument } from '../services/openDocument';
 import { useDocumentNamingStore } from '../services/documentNaming';
 import { useRelaySessionUsable } from '../store/connectionStore';
 import {
+  activeDocReadOnlyReason,
+  readOnlyNotice,
   useActiveDocReadOnly,
+  useActiveDocReadOnlyReason,
   useActiveDocumentId,
   useActiveDocumentRecord,
 } from '../store/documentRegistry';
+import { useNotificationStore } from '../store/notificationStore';
 import { useAutoSave } from '../hooks/useAutoSave';
 import { opener } from '../platform/opener';
 import { LayoutSelector } from './layout/LayoutSelector';
@@ -50,11 +54,13 @@ import { ToolsPanel } from './tools/ToolsPanel';
 import './UnifiedToolbar.css';
 
 /**
- * Inline document name with save status.
+ * Inline document name with save status. A document that can't be edited here
+ * (the read-only gate) shows its name, and offers no rename.
  */
 export function DocumentInfo() {
   const currentDocumentName = usePersistenceStore((state) => state.currentDocumentName);
   const renameDocument = usePersistenceStore((state) => state.renameDocument);
+  const readOnlyReason = useActiveDocReadOnlyReason();
 
   const [isEditing, setIsEditing] = useState(false);
   const [editValue, setEditValue] = useState('');
@@ -68,11 +74,13 @@ export function DocumentInfo() {
 
   const prefillRef = useRef('');
   const handleStartEdit = useCallback(() => {
+    // The naming prompt asks here too: nothing to name on a read-only document.
+    if (readOnlyReason !== null) return;
     const prefill = untitled && suggestion ? suggestion : currentDocumentName;
     prefillRef.current = prefill;
     setEditValue(prefill);
     setIsEditing(true);
-  }, [currentDocumentName, untitled, suggestion]);
+  }, [currentDocumentName, untitled, suggestion, readOnlyReason]);
 
   // The "Give this document a name?" prompt's Rename opens the title here.
   const seenTitleEditRequest = useRef(titleEditRequest);
@@ -85,7 +93,14 @@ export function DocumentInfo() {
   const handleSubmit = useCallback(() => {
     const trimmed = editValue.trim();
     if (trimmed && trimmed !== currentDocumentName) {
-      renameDocument(trimmed);
+      // The field can be open when the document turns read-only: the rename is
+      // refused then, and says why rather than putting the old name back.
+      const reason = activeDocReadOnlyReason();
+      if (reason !== null) {
+        useNotificationStore.getState().info(`${readOnlyNotice(reason)}, so it can’t be renamed.`);
+      } else {
+        renameDocument(trimmed);
+      }
     }
     setIsEditing(false);
   }, [editValue, currentDocumentName, renameDocument]);
@@ -124,6 +139,10 @@ export function DocumentInfo() {
           onBlur={() => (editValue.trim() !== prefillRef.current.trim() ? handleSubmit() : handleCancel())}
           onKeyDown={handleKeyDown}
         />
+      ) : readOnlyReason !== null ? (
+        <span className="document-name-button is-readonly" title={readOnlyNotice(readOnlyReason)}>
+          {currentDocumentName}
+        </span>
       ) : (
         <button
           className={`document-name-button${untitled ? ' is-untitled' : ''}`}

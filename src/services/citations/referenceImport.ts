@@ -9,6 +9,7 @@
 
 import type { CSLItem } from '../../types/Citation';
 import { useReferenceStore } from '../../store/referenceStore';
+import { activeDocReadOnlyReason, type ReadOnlyReason } from '../../store/documentRegistry';
 
 export interface DedupeResult {
   /** Incoming items not already present in `existing`. */
@@ -20,6 +21,8 @@ export interface DedupeResult {
 export interface ImportResult {
   added: number;
   duplicates: number;
+  /** Set when nothing was looked at: the open document is read-only, and why. */
+  readOnly?: ReadOnlyReason;
 }
 
 /** Lower-cased DOI, or `null` when absent — DOIs are case-insensitive. */
@@ -62,6 +65,11 @@ export function dedupeReferences(existing: CSLItem[], incoming: CSLItem[]): Dedu
  * ones into `referenceStore`. Returns how many were added vs skipped.
  */
 export function importReferences(incoming: CSLItem[]): ImportResult {
+  // The read-only gate, here because every import into the library lands here:
+  // a lookup that outlives the moment it was asked in (a DOI takes a while)
+  // adds nothing to a document that turned read-only meanwhile.
+  const readOnly = activeDocReadOnlyReason();
+  if (readOnly !== null) return { added: 0, duplicates: 0, readOnly };
   const store = useReferenceStore.getState();
   const { unique, duplicates } = dedupeReferences(store.listReferences(), incoming);
   for (const item of unique) {

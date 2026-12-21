@@ -19,6 +19,7 @@ import { referencePreview } from '../services/citations/preview';
 import { parseReferences, resolveDoi, type IngestResult } from '../services/citations/ingest';
 import { importReferences } from '../services/citations/referenceImport';
 import { useNotificationStore } from '../store/notificationStore';
+import { cannotAddNotice } from '../store/documentRegistry';
 import './ReferenceManagerDialog.css';
 import { RichSelect } from './components/RichSelect';
 
@@ -64,7 +65,13 @@ export function ReferenceManagerDialog({ onClose }: ReferenceManagerDialogProps)
       notify.info('No references found');
       return;
     }
-    const { added, duplicates } = importReferences(result.items);
+    const { added, duplicates, readOnly } = importReferences(result.items);
+    // A lookup this dialog started can end after the document turned read-only
+    // (the dialog closes then): say why nothing was added, not "Added 0".
+    if (readOnly) {
+      notify.info(cannotAddNotice(readOnly));
+      return;
+    }
     if (added === 0 && duplicates > 0) {
       notify.info('Already in your library');
       return;

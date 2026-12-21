@@ -113,17 +113,21 @@ describe('with Layers beside it', () => {
     expect(useUIPreferencesStore.getState().layout.modeOverrides.power.properties?.width).toBe(280);
   });
 
-  it('greys out a view-only selection’s properties, but not the Layers list', async () => {
+  it('greys out a view-only selection’s properties, but not the Layers list or the tabs', async () => {
     h.readOnly = true;
     act(() => useSessionStore.getState().select(['r1']));
     useUIPreferencesStore.getState().setSidePanelTab('layers');
     render(<PropertyPanel layersTab />);
-    expect(frame().style.pointerEvents).toBe('');
+    const outOfReach = () => frame().querySelector('fieldset.property-panel-readonly') as HTMLFieldSetElement | null;
+    expect(outOfReach()).toBeNull();
     // The properties' pickers settle after mounting: let them, inside act.
     await act(async () => {
       useUIPreferencesStore.getState().setSidePanelTab('properties');
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(frame().style.pointerEvents).toBe('none');
+    expect(outOfReach()?.disabled).toBe(true);
+    expect(within(screen.getByRole('tabpanel')).getByText('Rectangle').closest('fieldset')).toBe(outOfReach());
+    expect(frame().style.pointerEvents).toBe('');
+    expect(tab(/^Layers/).closest('fieldset')).toBeNull();
   });
 });

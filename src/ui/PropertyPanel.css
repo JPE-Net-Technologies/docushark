@@ -185,6 +185,24 @@
   overflow: hidden;
 }
 
+/* A read-only selection's properties: shown, greyed out and out of reach (see
+   PropertyPanelFrame). The fieldset takes the body's place in the panel's
+   column, and is the column the body's regions sit in. */
+.property-panel-readonly {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  opacity: 0.6;
+  pointer-events: none;
+}
+
 /* Collapsed-section summary swatches */
 .summary-swatch {
   display: inline-block;
