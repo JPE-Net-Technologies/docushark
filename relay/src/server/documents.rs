@@ -652,6 +652,75 @@ pub struct DocumentStore {
 #[cfg(test)]
 type StoreWindowHook = Arc<dyn Fn(&DocumentStore, &str) + Send + Sync>;
 
+/// A stored document's owner, the owner's name and its shares, as its body
+/// has them: what every write but a change of access keeps. Absent and null
+/// are the same.
+#[derive(Debug, Default, Deserialize)]
+struct StoredAccess {
+    #[serde(rename = "ownerId")]
+    owner_id: Option<serde_json::Value>,
+    #[serde(rename = "ownerName")]
+    owner_name: Option<serde_json::Value>,
+    #[serde(rename = "sharedWith")]
+    shared_with: Option<serde_json::Value>,
+}
+
+impl StoredAccess {
+    /// From an index entry, for a body that can't be read.
+    fn listed(meta: Option<DocumentMetadata>) -> Self {
+        let Some(meta) = meta else { return Self::default() };
+        Self {
+            owner_id: meta.owner_id.map(serde_json::Value::String),
+            owner_name: meta.owner_name.map(serde_json::Value::String),
+            shared_with: meta.shared_with.and_then(|shares| serde_json::to_value(shares).ok()),
+        }
+    }
+
+    /// Put them into `doc` in place of its own, taking out any the stored
+    /// body doesn't have.
+    fn put_into(self, doc: &mut serde_json::Value) {
+        let Some(body) = doc.as_object_mut() else { return };
+        for (field, value) in [("ownerId", self.owner_id), ("ownerName", self.owner_name), ("sharedWith", self.shared_with)] {
+            match value {
+                Some(value) => {
+                    body.insert(field.to_string(), value);
+                }
+                None => {
+                    body.remove(field);
+                }
+            }
+        }
+    }
+}
+
+/// A stored document held for a change of access: its save lock, from
+/// reading the body to writing it back, so nothing written meanwhile is
+/// undone by the write (see [`DocumentStore::hold_for_access`]).
+struct HeldForAccess<'a> {
+    store: &'a DocumentStore,
+    ws: &'a WorkspaceId,
+    doc_id: DocId,
+    _one_at_a_time: std::sync::MutexGuard<'a, ()>,
+}
+
+impl HeldForAccess<'_> {
+    /// The body as stored now.
+    fn read(&self) -> Result<serde_json::Value, String> {
+        let doc = self.store.get_document(self.ws, &self.doc_id)?;
+        self.store.at_window("access-read");
+        Ok(doc)
+    }
+
+    /// Write it back with the owner and shares it has now.
+    fn write(self, doc: serde_json::Value) -> Result<(), String> {
+        match self.store.save_locked(self.ws, doc, self.doc_id.clone(), None, None, true)? {
+            SaveOutcome::Created { .. } | SaveOutcome::Updated { .. } => Ok(()),
+            SaveOutcome::Tombstoned => Err("document is tombstoned (deleted)".to_string()),
+            other => Err(format!("unexpected outcome of a change of access: {other:?}")),
+        }
+    }
+}
+
 /// Object storage couldn't be read, so what it holds is unknown (DSK-314).
 /// Never to be taken for "nothing there": the caller says to try again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2901,7 +2970,7 @@ impl DocumentStore {
                 current
             )),
             // This non-versioned helper is used for internal writes to existing
-            // docs (locks, shares); a tombstoned id here is a logic error.
+            // docs (locks, collections); a tombstoned id here is a logic error.
             SaveOutcome::Tombstoned => Err("document is tombstoned (deleted)".to_string()),
             SaveOutcome::IdNotCreatable => Err("no new document may have this id".to_string()),
             // `gate = None` cannot produce storage outcomes (JP-443).
@@ -3019,10 +3088,14 @@ impl DocumentStore {
     /// for first creation) and returned. The version is also injected
     /// into the doc body under `serverVersion` so clients can read it
     /// back via `GET /api/docs/:id` without consulting metadata.
+    ///
+    /// The owner, the owner's name and the shares of a document that exists
+    /// are kept as stored, whatever `doc` says: only a change of access sets
+    /// them (`DocumentStore::hold_for_access`).
     pub fn save_document_with_expected_version(
         &self,
         ws: &WorkspaceId,
-        mut doc: serde_json::Value,
+        doc: serde_json::Value,
         expected: Option<u64>,
         gate: Option<&DocSaveGate>,
     ) -> Result<SaveOutcome, String> {
@@ -3030,9 +3103,55 @@ impl DocumentStore {
             .and_then(|v| v.as_str())
             .ok_or("Document missing 'id' field")?
             .to_string();
-        let doc_id = DocId::from_body_id(id_str.clone())
+        let doc_id = DocId::from_body_id(id_str)
             .map_err(|e| format!("Invalid document id: {}", e))?;
-        let id = id_str;
+        let _one_at_a_time = self.save_lock(ws, &doc_id);
+        self.save_locked(ws, doc, doc_id, expected, gate, false)
+    }
+
+    /// The lock a save of a document holds from its version check to its
+    /// index entry (DSK-316), shared by id hash. A change of access holds it
+    /// from its read on, and a snapshot while it writes: no write lands
+    /// between another's read of the stored owner and shares and its write.
+    fn save_lock(&self, ws: &WorkspaceId, doc_id: &DocId) -> std::sync::MutexGuard<'_, ()> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (ws.as_str(), doc_id.as_str()).hash(&mut hasher);
+        let lock = &self.save_locks[hasher.finish() as usize % self.save_locks.len()];
+        lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Hold a stored document for a change of access: the sharing routes,
+    /// and the control plane's purge and retain of grants. The change starts
+    /// from the body as stored, and no other write lands before it's written.
+    fn hold_for_access<'a>(&'a self, ws: &'a WorkspaceId, doc_id: &DocId) -> HeldForAccess<'a> {
+        HeldForAccess { store: self, ws, doc_id: doc_id.clone(), _one_at_a_time: self.save_lock(ws, doc_id) }
+    }
+
+    /// The owner and shares a write keeps: the stored body's, which is the
+    /// truth (after a save cut short, the index is behind it), or the index
+    /// entry's, which permission checks go by, if the body can't be read.
+    fn stored_access(&self, ws: &WorkspaceId, doc_id: &DocId) -> StoredAccess {
+        std::fs::read(self.doc_path(ws, doc_id))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_else(|| StoredAccess::listed(self.get_metadata(ws, doc_id)))
+    }
+
+    /// [`Self::save_document_with_expected_version`], for a caller holding
+    /// the document's save lock. `changes_access` is for a change of access
+    /// alone ([`HeldForAccess::write`]), whose owner and shares are written
+    /// as they are.
+    fn save_locked(
+        &self,
+        ws: &WorkspaceId,
+        mut doc: serde_json::Value,
+        doc_id: DocId,
+        expected: Option<u64>,
+        gate: Option<&DocSaveGate>,
+        changes_access: bool,
+    ) -> Result<SaveOutcome, String> {
+        let id = doc_id.as_str().to_string();
 
         // JP-375: refuse to resurrect a tombstoned id. A blind re-create (a
         // returning offline editor's transfer, a stale PUT) would undo a delete
@@ -3041,14 +3160,6 @@ impl DocumentStore {
         if self.is_deleted(ws, &doc_id) {
             return Ok(SaveOutcome::Tombstoned);
         }
-
-        let _one_at_a_time = {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            (ws.as_str(), &id).hash(&mut hasher);
-            let lock = &self.save_locks[hasher.finish() as usize % self.save_locks.len()];
-            lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-        };
 
         // Read current stored version (if any) for the concurrency check, plus
         // the storage-gate inputs (this doc's recorded size + the workspace
@@ -3096,6 +3207,17 @@ impl DocumentStore {
                     current: prior_version,
                 });
             }
+        }
+
+        // Only a change of access sets who can read a document. Any other
+        // write to one that exists keeps the owner, the owner's name and the
+        // shares stored now, under this lock: a body read before a share was
+        // revoked would put it back (a restore, the collection route), and a
+        // client's own would choose the document's readers.
+        if doc_existed && !changes_access {
+            let stored = self.stored_access(ws, &doc_id);
+            self.at_window("access-read");
+            stored.put_into(&mut doc);
         }
 
         let new_version = prior_version + 1;
@@ -3194,6 +3316,11 @@ impl DocumentStore {
     /// serialized byte size that was written, so the caller can observe
     /// per-document size overages (JP-443) — the snapshot itself is **never**
     /// gated: refusing a CRDT flush would drop already-merged edits.
+    ///
+    /// Like any write but a change of access, it keeps the owner and shares
+    /// stored when it writes, holding the document's save lock: the body was
+    /// read before the snapshot flattened into it, and would undo a change of
+    /// access made since.
     pub fn persist_snapshot(&self, ws: &WorkspaceId, mut doc: serde_json::Value) -> Result<u64, String> {
         let id = doc
             .get("id")
@@ -3202,6 +3329,8 @@ impl DocumentStore {
             .to_string();
         let doc_id = DocId::from_body_id(id.clone())
             .map_err(|e| format!("Invalid document id: {}", e))?;
+
+        let _one_at_a_time = self.save_lock(ws, &doc_id);
 
         // Preserve the stored version; refuse to snapshot a doc that doesn't
         // already exist (no version to preserve, and persist_snapshot is never
@@ -3219,6 +3348,9 @@ impl DocumentStore {
         if let Some(obj) = doc.as_object_mut() {
             obj.insert("serverVersion".to_string(), serde_json::json!(version));
         }
+        let stored = self.stored_access(ws, &doc_id);
+        self.at_window("access-read");
+        stored.put_into(&mut doc);
 
         let mut metadata = Self::metadata_from_body(&doc, doc_id.clone(), version);
 
@@ -3482,9 +3614,9 @@ impl DocumentStore {
         doc_id: &DocId,
         shares: &[super::protocol::ShareEntry],
     ) -> Result<(), String> {
-        // Load document
-        let mut doc = self.get_document(ws, doc_id)?;
-        self.at_window("access-read");
+        // Load document, held until it's written back.
+        let held = self.hold_for_access(ws, doc_id);
+        let mut doc = held.read()?;
 
         // Build new shares list
         let now = std::time::SystemTime::now()
@@ -3508,7 +3640,7 @@ impl DocumentStore {
             .map_err(|e| format!("Failed to serialize shares: {}", e))?;
 
         // Save document
-        self.save_document(ws, doc)?;
+        held.write(doc)?;
 
         log::info!(
             "Updated shares for document {}: {} users",
@@ -3544,7 +3676,8 @@ impl DocumentStore {
     ) -> Result<Vec<DocId>, String> {
         let mut purged = Vec::new();
         for doc_id in self.documents_shared_with(ws, user_id) {
-            let mut doc = match self.get_document(ws, &doc_id) {
+            let held = self.hold_for_access(ws, &doc_id);
+            let mut doc = match held.read() {
                 Ok(d) => d,
                 Err(e) => {
                     log::warn!(
@@ -3556,7 +3689,6 @@ impl DocumentStore {
                     continue;
                 }
             };
-            self.at_window("access-read");
 
             // Re-read the body's shares (authoritative over the index snapshot)
             // and drop the target user, keeping every other grant verbatim.
@@ -3577,7 +3709,7 @@ impl DocumentStore {
 
             doc["sharedWith"] = serde_json::to_value(&kept)
                 .map_err(|e| format!("Failed to serialize shares: {}", e))?;
-            self.save_document(ws, doc)?;
+            held.write(doc)?;
             log::info!(
                 "purge-member: dropped a share grant from {}/{} ({} grants remain)",
                 ws.as_str(),
@@ -3627,14 +3759,14 @@ impl DocumentStore {
     ) -> Result<RetainReport, String> {
         let mut report = RetainReport::default();
         for doc_id in self.documents_to_review(ws, members) {
-            let mut doc = match self.get_document(ws, &doc_id) {
+            let held = self.hold_for_access(ws, &doc_id);
+            let mut doc = match held.read() {
                 Ok(d) => d,
                 Err(e) => {
                     log::warn!("retain-members: skip {}/{}: {}", ws.as_str(), doc_id.as_str(), e);
                     continue;
                 }
             };
-            self.at_window("access-read");
             // The body is authoritative over the index snapshot.
             let existing: Vec<DocumentShare> = doc
                 .get("sharedWith")
@@ -3668,7 +3800,7 @@ impl DocumentStore {
                         body.remove(*field);
                     }
                 }
-                self.save_document(ws, doc)?;
+                held.write(doc)?;
                 log::info!(
                     "retain-members: {}/{} dropped {} grant(s), cleared {} name field(s)",
                     ws.as_str(),
@@ -3689,7 +3821,8 @@ impl DocumentStore {
     /// unassigns it. Writes `collectionId` onto the body and saves through the
     /// normal path, so `metadata_from_body` lifts it into the index and the save
     /// mirrors body + index to R2 — no separate membership store. Mirrors
-    /// `update_document_shares` (metadata-shaped mutation of the body).
+    /// `update_document_shares` (metadata-shaped mutation of the body). Any
+    /// editor may call it, and the save keeps the stored owner and shares.
     pub fn update_document_collection(
         &self,
         ws: &WorkspaceId,
@@ -3718,9 +3851,9 @@ impl DocumentStore {
         new_owner_name: &str,
         previous_owner_id: &str,
     ) -> Result<(), String> {
-        // Load document
-        let mut doc = self.get_document(ws, doc_id)?;
-        self.at_window("access-read");
+        // Load document, held until it's written back.
+        let held = self.hold_for_access(ws, doc_id);
+        let mut doc = held.read()?;
 
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -3761,7 +3894,7 @@ impl DocumentStore {
             .map_err(|e| format!("Failed to serialize shares: {}", e))?;
 
         // Save document
-        self.save_document(ws, doc)?;
+        held.write(doc)?;
 
         log::info!(
             "Transferred ownership of document {} from {} to {}",
