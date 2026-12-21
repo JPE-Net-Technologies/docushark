@@ -1198,20 +1198,21 @@ async fn a_new_document_starts_unshared() {
     assert!(stored.get("sharedWith").is_none_or(Value::is_null), "{}", stored["sharedWith"]);
 }
 
-/// `first`, with a save of `body` by `sub` sent from another thread when
-/// `first` reaches the store's test point `at`. The point waits up to half a
-/// second for that save's answer. Returns both statuses.
+/// `first`, with a save of `body` by `sub` (and `query`, for the save's URL)
+/// sent from another thread when `first` reaches the store's test point `at`.
+/// The point waits up to half a second for that save's answer. Returns both
+/// statuses.
 async fn save_meanwhile(
     h: &Harness,
     at: &'static str,
-    (sub, role): (&str, WorkspaceRole),
+    (sub, role, query): (&str, WorkspaceRole, &str),
     body: Value,
     first: impl std::future::Future<Output = StatusCode>,
 ) -> (StatusCode, StatusCode) {
     use std::sync::Mutex;
     let store = h.server.get_doc_store().await.expect("doc store");
     let doc_id = body["id"].as_str().expect("an id").to_string();
-    let second = Mutex::new(Some((format!("{}/api/docs/{doc_id}", h.base), h.token(sub, role), body)));
+    let second = Mutex::new(Some((format!("{}/api/docs/{doc_id}{query}", h.base), h.token(sub, role), body)));
     let sent: Arc<Mutex<Option<std::thread::JoinHandle<StatusCode>>>> = Arc::default();
     let slot = sent.clone();
     store.set_window_hook(Some(Arc::new(move |_: &docushark_relay::server::documents::DocumentStore, point: &str| {
@@ -1257,7 +1258,7 @@ async fn an_owners_restore_cant_be_taken_over() {
         .send();
     let squat = json!({ "id": doc, "name": "Mallory's", "pageOrder": [] });
     let (restored, squatted) =
-        save_meanwhile(&h, "after-tombstone-clear", ("mallory", WorkspaceRole::Member), squat, async {
+        save_meanwhile(&h, "after-tombstone-clear", ("mallory", WorkspaceRole::Member, ""), squat, async {
             restore.await.expect("restore").status()
         })
         .await;
@@ -1275,20 +1276,27 @@ async fn an_owners_restore_cant_be_taken_over() {
 /// Of two members creating the same new id at once, the second finds the
 /// first's document, and saving it needs write access, as any update does: a
 /// member without it is refused, and a workspace owner's save is made. The
-/// route had found no document, so the update went through unchecked.
+/// route had found no document, so the update went through unchecked. The
+/// refusal comes before the version check, which would have told the member
+/// the document's version.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_create_of_an_id_needs_write_access() {
     let h = Harness::start(true).await;
-    for (sub, role, allowed) in [("carol", WorkspaceRole::Member, false), ("admin", WorkspaceRole::Owner, true)] {
+    let cases = [
+        ("carol", WorkspaceRole::Member, "", StatusCode::FORBIDDEN),
+        ("dave", WorkspaceRole::Member, "?expectedVersion=7", StatusCode::FORBIDDEN),
+        ("admin", WorkspaceRole::Owner, "", StatusCode::OK),
+    ];
+    for (sub, role, query, answer) in cases {
         let doc = format!("doc-twice-{sub}");
         let first = h.put_body("bob", WorkspaceRole::Member, &doc, json!({ "id": doc, "name": "Bob's", "pageOrder": [] }));
         let second = json!({ "id": doc, "name": "Second", "pageOrder": [] });
-        let (created, saved) = save_meanwhile(&h, "after-existence-read", (sub, role), second, first).await;
+        let (created, saved) = save_meanwhile(&h, "after-existence-read", (sub, role, query), second, first).await;
         assert!(created.is_success(), "{sub}: bob creates it: {created}");
-        assert_eq!(saved.is_success(), allowed, "{sub}: the second save: {saved}");
+        assert_eq!(saved, answer, "{sub}: the second save");
         let stored = h.stored(&doc).await;
         assert_eq!(stored["ownerId"], "bob", "{sub}: {stored}");
-        assert_eq!(stored["name"], if allowed { "Second" } else { "Bob's" }, "{sub}");
+        assert_eq!(stored["name"], if answer.is_success() { "Second" } else { "Bob's" }, "{sub}");
     }
 }
 
