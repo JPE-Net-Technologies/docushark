@@ -59,7 +59,7 @@ use crate::sync::{
     prose_count_in_binary, shape_ids_in_json, suspicious_prose_zeroing, suspicious_zeroing, total_shape_count,
     FRESH_SHAPE_WINDOW,
     version_point_due,
-    DocHandle, DocRegistry,
+    DocHandle, DocRegistry, SweepBackoff,
 };
 pub(crate) use blob_backend::S3Backend;
 
@@ -2738,7 +2738,7 @@ impl ServerState {
     /// peer's edit made after the restore. It could also compare the
     /// half-restored document with the stored body and report a wipe.
     pub(crate) fn sweep_snapshots(&self, tick: std::time::Duration) {
-        let cap = snapshot_backoff_cap(tick);
+        let cap = backoff_cap(tick);
         for ((ws, doc_id), handle) in self.sync_registry.entries() {
             if self.restore_in_flight(&ws, &doc_id) {
                 continue;
@@ -2776,23 +2776,25 @@ impl ServerState {
     /// snapshots are on (`snapshots`, the sweeper's tick), then reclaim cold,
     /// R2-confirmed docs from the volume cache (JP-231), then reclaim deferred
     /// orphans whose grace has elapsed (JP-127 follow-up; no-op when grace is
-    /// 0 or nothing is pending). Each runs on its own ([`sweep_passes`]).
-    pub(crate) fn sweep(&self, snapshots: Option<std::time::Duration>, doc_cache_max_bytes: u64) {
-        let passes: [(&str, &dyn Fn()); 3] = [
-            ("snapshot", &|| {
+    /// 0 or nothing is pending). Each runs on its own, and one that keeps
+    /// panicking is left for a while by its own backoff, from the sweeper's
+    /// `backoffs` ([`sweep_passes`]).
+    pub(crate) fn sweep(&self, snapshots: Option<std::time::Duration>, doc_cache_max_bytes: u64, backoffs: &PassBackoffs) {
+        let passes: [(&str, &SweepBackoff, &dyn Fn()); 3] = [
+            ("snapshot", &backoffs.snapshot, &|| {
                 if let Some(tick) = snapshots {
                     self.sweep_snapshots(tick);
                 }
             }),
-            ("volume-cache", &|| self.evict_cold_docs_if_over_budget(doc_cache_max_bytes)),
-            ("orphan-reclaim", &|| {
+            ("volume-cache", &backoffs.volume_cache, &|| self.evict_cold_docs_if_over_budget(doc_cache_max_bytes)),
+            ("orphan-reclaim", &backoffs.orphan_reclaim, &|| {
                 let reclaimed = self.blob_store.reclaim_expired_orphans();
                 if reclaimed > 0 {
                     log::info!("sweeper reclaimed {} expired orphan blob(s)", reclaimed);
                 }
             }),
         ];
-        sweep_passes(&passes);
+        sweep_passes(&passes, backoffs.cap);
     }
 
     /// Make a document's binary state current before a version is taken
@@ -3082,18 +3084,61 @@ async fn run_sweeper<T>(mut ticks: impl futures_util::Stream<Item = T> + Unpin, 
 /// Run the sweeper's passes in turn, each on its own: a pass that panics is
 /// logged, and the passes after it run all the same. Caught for the whole
 /// sweep, a volume-cache pass that panicked at every tick also kept the
-/// orphan reclaim from ever running.
-fn sweep_passes(passes: &[(&str, &dyn Fn())]) {
-    for (name, pass) in passes {
-        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pass)) {
-            log::error!("the sweeper's {name} pass panicked: {}", panic_message(&panic));
+/// orphan reclaim from ever running. A pass that keeps panicking is left for
+/// twice as many sweeps after each failure, up to `cap`, by its own backoff,
+/// which holds up no other pass: tried at every tick, it was reported twice
+/// at every tick, some 17,000 times a day at the default ten seconds.
+fn sweep_passes(passes: &[(&str, &SweepBackoff, &dyn Fn())], cap: u32) {
+    for (name, backoff, pass) in passes {
+        if backoff.skip() {
+            continue;
+        }
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(pass)) {
+            Ok(()) => {
+                let failed = backoff.succeeded();
+                if failed > 0 {
+                    log::info!("the sweeper's {name} pass went through after {failed} that panicked");
+                }
+            }
+            Err(panic) => {
+                let (failures, left_for) = backoff.failed(cap);
+                let panic = panic_message(&panic);
+                if failures == 1 {
+                    log::error!("the sweeper's {name} pass panicked; left for {left_for} sweep(s): {panic}");
+                } else {
+                    log::warn!("the sweeper's {name} pass panicked again, {failures} in a row; left for {left_for} sweeps: {panic}");
+                }
+            }
         }
     }
 }
 
-/// The most sweeps the sweeper leaves a document whose snapshot keeps
-/// panicking, at a sweep every `tick`: about an hour of them.
-fn snapshot_backoff_cap(tick: std::time::Duration) -> u32 {
+/// The sweeper's passes' backoffs, one each ([`sweep_passes`]), kept by the
+/// sweeper from one sweep to the next.
+pub(crate) struct PassBackoffs {
+    /// The most sweeps a pass is left for: about an hour of them.
+    cap: u32,
+    snapshot: SweepBackoff,
+    volume_cache: SweepBackoff,
+    orphan_reclaim: SweepBackoff,
+}
+
+impl PassBackoffs {
+    /// For a sweep every `tick`.
+    pub(crate) fn new(tick: std::time::Duration) -> Self {
+        Self {
+            cap: backoff_cap(tick),
+            snapshot: SweepBackoff::default(),
+            volume_cache: SweepBackoff::default(),
+            orphan_reclaim: SweepBackoff::default(),
+        }
+    }
+}
+
+/// The most sweeps the sweeper leaves work that keeps panicking (a
+/// document's snapshot, or one of its passes), at a sweep every `tick`:
+/// about an hour of them.
+fn backoff_cap(tick: std::time::Duration) -> u32 {
     u32::try_from(3600 / tick.as_secs().max(1)).unwrap_or(u32::MAX).max(1)
 }
 
@@ -3628,8 +3673,9 @@ impl WebSocketServer {
                 // Skip the immediate first tick; nothing is dirty at startup.
                 ticker.tick().await;
                 let snapshots = (snapshot_interval_secs > 0).then(|| std::time::Duration::from_secs(tick_secs));
+                let backoffs = PassBackoffs::new(std::time::Duration::from_secs(tick_secs));
                 run_sweeper(tokio_stream::wrappers::IntervalStream::new(ticker), move || {
-                    sweeper_state.sweep(snapshots, doc_cache_max_bytes)
+                    sweeper_state.sweep(snapshots, doc_cache_max_bytes, &backoffs)
                 })
                 .await;
             });
@@ -7648,7 +7694,7 @@ mod tests {
                 panic!("a snapshot fails after taking the dirty flag");
             }
         }));
-        state.sweep(Some(SWEEP_TICK), 1);
+        state.sweep(Some(SWEEP_TICK), 1, &PassBackoffs::new(SWEEP_TICK));
         *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let failed = failed.lock().unwrap().expect("a snapshot failed");
         let (failing, other_id) = match failed == Arc::as_ptr(&first) as usize {
@@ -7945,14 +7991,82 @@ mod tests {
     /// panicked at every tick also kept the orphan reclaim from ever running.
     #[test]
     fn a_sweep_pass_that_panics_leaves_the_next_ones_to_run() {
-        let ran = std::sync::Mutex::new(Vec::new());
-        let passes: [(&str, &dyn Fn()); 3] = [
-            ("first", &|| ran.lock().unwrap().push("first")),
-            ("failing", &|| panic!("a pass fails")),
-            ("last", &|| ran.lock().unwrap().push("last")),
+        let (ran, backoffs) = (std::sync::Mutex::new(Vec::new()), PassBackoffs::new(SWEEP_TICK));
+        let passes: [(&str, &SweepBackoff, &dyn Fn()); 3] = [
+            ("first", &backoffs.snapshot, &|| ran.lock().unwrap().push("first")),
+            ("failing", &backoffs.volume_cache, &|| panic!("a pass fails")),
+            ("last", &backoffs.orphan_reclaim, &|| ran.lock().unwrap().push("last")),
         ];
-        sweep_passes(&passes);
+        sweep_passes(&passes, backoffs.cap);
         assert_eq!(*ran.lock().unwrap(), ["first", "last"]);
+    }
+
+    /// A sweep pass that keeps panicking is tried less and less often, on its
+    /// own: left for twice as many sweeps after each failure, up to about an
+    /// hour of them, and back at every sweep once a try goes through. The
+    /// other passes run at every sweep all along. Before, it was tried and
+    /// reported at every sweep.
+    #[test]
+    fn a_sweep_pass_that_keeps_panicking_is_tried_less_and_less_often() {
+        // At 15 minutes a sweep, an hour is four sweeps: the most it's left for.
+        let backoffs = PassBackoffs::new(std::time::Duration::from_secs(900));
+        let (sweep, failing, others) = (AtomicU64::new(0), AtomicBool::new(true), AtomicU64::new(0));
+        let tried = std::sync::Mutex::new(Vec::new());
+        let passes: [(&str, &SweepBackoff, &dyn Fn()); 3] = [
+            ("first", &backoffs.snapshot, &|| {
+                others.fetch_add(1, Ordering::SeqCst);
+            }),
+            ("failing", &backoffs.volume_cache, &|| {
+                tried.lock().unwrap().push(sweep.load(Ordering::SeqCst));
+                if failing.load(Ordering::SeqCst) {
+                    panic!("a pass fails");
+                }
+            }),
+            ("last", &backoffs.orphan_reclaim, &|| {
+                others.fetch_add(1, Ordering::SeqCst);
+            }),
+        ];
+        for n in 1..=24 {
+            sweep.store(n, Ordering::SeqCst);
+            // The 21st sweep's try goes through; the tries after it fail again.
+            failing.store(n != 21, Ordering::SeqCst);
+            sweep_passes(&passes, backoffs.cap);
+        }
+        assert_eq!(*tried.lock().unwrap(), [1, 3, 6, 11, 16, 21, 22, 24]);
+        assert_eq!(others.load(Ordering::SeqCst), 48, "the other passes ran at every sweep");
+    }
+
+    /// Each of the sweeper's passes is left alone by its own backoff: with the
+    /// volume-cache pass left for a sweep, as after a panic, the snapshots are
+    /// made all the same, and the other way round.
+    #[tokio::test]
+    async fn each_sweep_pass_is_left_alone_on_its_own() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "edited-doc", &["s1"]).await;
+        // Uploaded and cold: the volume-cache pass deletes its files, if it runs.
+        let cold_id = DocId::from_http_path("cold-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, body_with_shapes("cold-doc", &["s1"])).unwrap();
+        let uploaded = state.doc_store().current_local_gen(&ws, &cold_id);
+        state.doc_store().set_mirrored_gen(&ws, &cold_id, uploaded);
+        let edit = |shape: &str| {
+            handle.insert_shapes("p1", &[(shape.to_string(), shape_json(shape))]).unwrap();
+            handle.mark_dirty();
+        };
+        let saved = |shape: &str| {
+            let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+            stored["pages"]["p1"]["shapes"].get(shape).is_some()
+        };
+        let backoffs = PassBackoffs::new(SWEEP_TICK);
+        edit("s2");
+        backoffs.volume_cache.failed(backoffs.cap);
+        state.sweep(Some(SWEEP_TICK), 1, &backoffs);
+        assert!(saved("s2"), "the snapshot pass ran");
+        assert!(state.doc_store().get_document(&ws, &cold_id).is_ok(), "the volume-cache pass was left alone");
+        edit("s3");
+        backoffs.snapshot.failed(backoffs.cap);
+        state.sweep(Some(SWEEP_TICK), 1, &backoffs);
+        assert!(!saved("s3"), "the snapshot pass was left alone");
+        assert!(state.doc_store().get_document(&ws, &cold_id).is_err(), "the volume-cache pass ran");
     }
 
     /// A sweeper fed by the ticks sent on the returned sender.

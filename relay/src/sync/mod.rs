@@ -424,23 +424,23 @@ pub struct DocHandle {
     snapshotting: Mutex<()>,
     /// The sweeper's backoff while this document's snapshot keeps panicking.
     /// Kept here, it goes with the handle when the document is evicted.
-    snapshot_backoff: SnapshotBackoff,
+    snapshot_backoff: SweepBackoff,
 }
 
-/// How the snapshot sweeper backs off a document whose snapshot keeps
-/// panicking: after each failure in a row it skips the document for twice as
-/// many sweeps, up to a cap, and a snapshot that writes the document clears
-/// it, whichever flush ran it. The sweeper counts the failures, one sweep at
-/// a time.
+/// How the sweeper backs off work that keeps panicking: a document's
+/// snapshot, or one of its passes. After each failure in a row the work is
+/// left for twice as many sweeps, up to a cap, and a try that goes through
+/// clears that: for a snapshot, one that writes the document, whichever
+/// flush ran it. The sweeper counts the failures, one sweep at a time.
 #[derive(Default)]
-pub struct SnapshotBackoff {
+pub struct SweepBackoff {
     failures: AtomicU32,
     skips_left: AtomicU32,
 }
 
-impl SnapshotBackoff {
-    /// Whether this sweep is to leave the document alone. Each sweep that
-    /// does counts down.
+impl SweepBackoff {
+    /// Whether this sweep is to leave the work alone. Each sweep that does
+    /// counts down.
     pub fn skip(&self) -> bool {
         let left = self.skips_left.load(Ordering::Relaxed);
         if left == 0 {
@@ -450,9 +450,9 @@ impl SnapshotBackoff {
         true
     }
 
-    /// A snapshot that panicked. Returns the failures in a row, and the
-    /// sweeps the document is now skipped for: one after the first, twice as
-    /// many after each next one, up to `cap`.
+    /// A try that panicked. Returns the failures in a row, and the sweeps the
+    /// work is now left for: one after the first, twice as many after each
+    /// next one, up to `cap`.
     pub fn failed(&self, cap: u32) -> (u32, u32) {
         let failures = self.failures.load(Ordering::Relaxed).saturating_add(1);
         self.failures.store(failures, Ordering::Relaxed);
@@ -461,8 +461,8 @@ impl SnapshotBackoff {
         (failures, skips)
     }
 
-    /// A snapshot that wrote the document, whichever flush ran it. Returns
-    /// the failures in a row it ends.
+    /// A try that went through (for a snapshot, one that wrote the document,
+    /// whichever flush ran it). Returns the failures in a row it ends.
     pub fn succeeded(&self) -> u32 {
         self.skips_left.store(0, Ordering::Relaxed);
         self.failures.swap(0, Ordering::Relaxed)
@@ -509,7 +509,7 @@ impl DocHandle {
             dirty: AtomicBool::new(poison_healed || stale_overlay),
             shapes_first_seen: Mutex::new(HashMap::new()),
             snapshotting: Mutex::new(()),
-            snapshot_backoff: SnapshotBackoff::default(),
+            snapshot_backoff: SweepBackoff::default(),
         };
         if stale_overlay {
             handle.overlay_json(doc_json);
@@ -793,7 +793,7 @@ impl DocHandle {
             dirty: AtomicBool::new(false),
             shapes_first_seen: Mutex::new(HashMap::new()),
             snapshotting: Mutex::new(()),
-            snapshot_backoff: SnapshotBackoff::default(),
+            snapshot_backoff: SweepBackoff::default(),
         };
         handle.note_live_shapes_older();
         handle
@@ -855,7 +855,7 @@ impl DocHandle {
     }
 
     /// The sweeper's backoff for this document's snapshot.
-    pub fn snapshot_backoff(&self) -> &SnapshotBackoff {
+    pub fn snapshot_backoff(&self) -> &SweepBackoff {
         &self.snapshot_backoff
     }
 
