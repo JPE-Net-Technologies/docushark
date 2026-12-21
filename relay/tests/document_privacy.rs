@@ -241,6 +241,46 @@ impl Harness {
             .status()
     }
 
+    /// Save `body` as `sub`.
+    async fn put_body(&self, sub: &str, role: WorkspaceRole, doc_id: &str, body: Value) -> StatusCode {
+        reqwest::Client::new()
+            .put(format!("{}/api/docs/{}", self.base, doc_id))
+            .bearer_auth(self.token(sub, role))
+            .json(&body)
+            .send()
+            .await
+            .expect("put doc")
+            .status()
+    }
+
+    /// The stored body, as a workspace owner reads it.
+    async fn stored(&self, doc_id: &str) -> Value {
+        let resp = reqwest::Client::new()
+            .get(format!("{}/api/docs/{}", self.base, doc_id))
+            .bearer_auth(self.token("admin", WorkspaceRole::Owner))
+            .send()
+            .await
+            .expect("get doc");
+        assert!(resp.status().is_success(), "read failed: {}", resp.status());
+        resp.json().await.expect("doc json")
+    }
+
+    /// Replace the document's shares with `shares` (user, permission).
+    async fn share_with(&self, owner: &str, doc_id: &str, shares: &[(&str, &str)]) {
+        let shares: Vec<Value> = shares
+            .iter()
+            .map(|(user, permission)| json!({ "userId": user, "userName": user, "permission": permission }))
+            .collect();
+        let resp = reqwest::Client::new()
+            .post(format!("{}/api/docs/{}/share", self.base, doc_id))
+            .bearer_auth(self.token(owner, WorkspaceRole::Owner))
+            .json(&json!({ "shares": shares }))
+            .send()
+            .await
+            .expect("share");
+        assert!(resp.status().is_success(), "share failed: {}", resp.status());
+    }
+
     async fn put_doc(&self, sub: &str, role: WorkspaceRole, doc_id: &str) -> StatusCode {
         reqwest::Client::new()
             .put(format!("{}/api/docs/{}", self.base, doc_id))
@@ -1050,6 +1090,83 @@ async fn writing_a_legacy_unowned_document_does_not_seize_it() {
         h.get_doc("alice", WorkspaceRole::Member, doc_id).await.is_success(),
         "writing a legacy document must not seize it from other members"
     );
+}
+
+/// Only the sharing routes change who can read a document. An editor's save
+/// carrying a share list of its own used to replace the stored one, letting
+/// someone else in and shutting a reader out.
+#[tokio::test]
+async fn an_editors_save_doesnt_change_who_can_read() {
+    let h = Harness::start(true).await;
+    let doc = h.create_doc("alice", WorkspaceRole::Owner, "doc-alpha").await;
+    h.share_with("alice", &doc, &[("bob", "edit"), ("carol", "view")]).await;
+    let before = h.stored(&doc).await;
+
+    let saved = h
+        .put_body(
+            "bob",
+            WorkspaceRole::Member,
+            &doc,
+            json!({
+                "id": doc,
+                "name": "Edited",
+                "pageOrder": [],
+                "ownerName": "Mallory",
+                "sharedWith": [
+                    { "userId": "bob", "userName": "bob", "permission": "edit", "sharedAt": 1 },
+                    { "userId": "mallory", "userName": "mallory", "permission": "edit", "sharedAt": 1 },
+                ],
+            }),
+        )
+        .await;
+    assert!(saved.is_success(), "an editor's save lands: {saved}");
+
+    assert!(h.get_doc("carol", WorkspaceRole::Member, &doc).await.is_success(), "carol keeps reading");
+    assert!(!h.get_doc("mallory", WorkspaceRole::Member, &doc).await.is_success(), "mallory isn't let in");
+    let after = h.stored(&doc).await;
+    assert_eq!(after["name"], "Edited", "the save itself landed");
+    for field in ["ownerId", "ownerName", "sharedWith"] {
+        assert_eq!(after[field], before[field], "{field}");
+    }
+}
+
+/// Nor does a save give a document with no recorded owner one: naming an
+/// owner in the body made it theirs, taking it from every other member.
+#[tokio::test]
+async fn a_save_naming_an_owner_doesnt_give_an_unowned_document_one() {
+    let doc_id = "doc-legacy";
+    let h = Harness::start_with_legacy_doc(true, doc_id).await;
+
+    let body = json!({ "id": doc_id, "name": "Claimed", "pageOrder": [], "ownerId": "bob", "ownerName": "Bob" });
+    assert!(h.put_body("bob", WorkspaceRole::Member, doc_id, body).await.is_success());
+
+    assert!(
+        h.get_doc("alice", WorkspaceRole::Member, doc_id).await.is_success(),
+        "alice keeps the document"
+    );
+    let stored = h.stored(doc_id).await;
+    assert_eq!(stored["name"], "Claimed", "the save itself landed");
+    assert!(stored.get("ownerId").is_none_or(Value::is_null), "still unowned: {}", stored["ownerId"]);
+    assert!(stored.get("ownerName").is_none_or(Value::is_null), "{}", stored["ownerName"]);
+}
+
+/// A new document starts unshared, and its owner shares it. A share list in
+/// the body creating it was taken as it was.
+#[tokio::test]
+async fn a_new_document_starts_unshared() {
+    let h = Harness::start(true).await;
+    let body = json!({
+        "id": "doc-new",
+        "name": "New",
+        "pageOrder": [],
+        "sharedWith": [{ "userId": "mallory", "userName": "mallory", "permission": "edit", "sharedAt": 1 }],
+    });
+    assert!(h.put_body("bob", WorkspaceRole::Member, "doc-new", body).await.is_success());
+
+    assert!(!h.get_doc("mallory", WorkspaceRole::Member, "doc-new").await.is_success(), "mallory isn't let in");
+    let stored = h.stored("doc-new").await;
+    assert_eq!(stored["ownerId"], "bob", "its creator owns it");
+    assert!(stored.get("sharedWith").is_none_or(Value::is_null), "{}", stored["sharedWith"]);
 }
 
 /// A private document's DOC_EVENT must not reach members who cannot read it.

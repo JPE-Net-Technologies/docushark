@@ -642,7 +642,15 @@ pub struct DocumentStore {
     /// The workspaces closed for good, kept under `closed/`; see
     /// [`super::closure`].
     closures: Arc<super::closure::Closures>,
+    /// See [`Self::at_window`].
+    #[cfg(test)]
+    window_hook: std::sync::Mutex<Option<StoreWindowHook>>,
 }
+
+/// Called at a named point inside a write, where a test lands another write
+/// (see [`DocumentStore::at_window`]).
+#[cfg(test)]
+type StoreWindowHook = Arc<dyn Fn(&DocumentStore, &str) + Send + Sync>;
 
 /// Object storage couldn't be read, so what it holds is unknown (DSK-314).
 /// Never to be taken for "nothing there": the caller says to try again.
@@ -737,6 +745,8 @@ impl DocumentStore {
             restored: RwLock::new(HashSet::new()),
             restorer: std::sync::OnceLock::new(),
             closures: Arc::new(super::closure::Closures::new(&documents_dir)),
+            #[cfg(test)]
+            window_hook: std::sync::Mutex::new(None),
         };
 
         // Eagerly preload every workspace index (and collection registry) so
@@ -3440,6 +3450,22 @@ impl DocumentStore {
         false
     }
 
+    /// A named point inside a write, where a test lands another write. The
+    /// hook is called without holding its own lock, so it may write too.
+    /// Does nothing outside tests.
+    #[cfg(test)]
+    fn at_window(&self, point: &str) {
+        let hook = self.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if let Some(hook) = hook {
+            hook(self, point);
+        }
+    }
+
+    /// See the test build's [`Self::at_window`].
+    #[cfg(not(test))]
+    #[inline(always)]
+    fn at_window(&self, _point: &str) {}
+
     /// Get document metadata (alias for get_metadata)
     pub fn get_document_metadata(
         &self,
@@ -3458,6 +3484,7 @@ impl DocumentStore {
     ) -> Result<(), String> {
         // Load document
         let mut doc = self.get_document(ws, doc_id)?;
+        self.at_window("access-read");
 
         // Build new shares list
         let now = std::time::SystemTime::now()
@@ -3529,6 +3556,7 @@ impl DocumentStore {
                     continue;
                 }
             };
+            self.at_window("access-read");
 
             // Re-read the body's shares (authoritative over the index snapshot)
             // and drop the target user, keeping every other grant verbatim.
@@ -3606,6 +3634,7 @@ impl DocumentStore {
                     continue;
                 }
             };
+            self.at_window("access-read");
             // The body is authoritative over the index snapshot.
             let existing: Vec<DocumentShare> = doc
                 .get("sharedWith")
@@ -3668,6 +3697,7 @@ impl DocumentStore {
         collection_id: Option<&str>,
     ) -> Result<(), String> {
         let mut doc = self.get_document(ws, doc_id)?;
+        self.at_window("after-collection-read");
         match collection_id {
             Some(cid) => doc["collectionId"] = serde_json::json!(cid),
             None => {
@@ -3690,6 +3720,7 @@ impl DocumentStore {
     ) -> Result<(), String> {
         // Load document
         let mut doc = self.get_document(ws, doc_id)?;
+        self.at_window("access-read");
 
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -6221,5 +6252,213 @@ mod tests {
         let report = store.retain_workspace_shares(&ws, &members, false).unwrap();
         assert!(report.documents.is_empty(), "nothing to change: {report:?}");
         assert_eq!(std::fs::read(&path).unwrap(), written, "not rewritten");
+    }
+
+    // Only the sharing routes change who can read a document: every other
+    // write keeps the owner and shares stored when it writes.
+
+    /// A document "o" owns, shared with `grantees` to edit.
+    fn shared_doc(id: &str, grantees: &[&str]) -> serde_json::Value {
+        let shares: Vec<serde_json::Value> = grantees
+            .iter()
+            .map(|g| serde_json::json!({ "userId": g, "userName": g, "permission": "edit", "sharedAt": 1 }))
+            .collect();
+        serde_json::json!({ "id": id, "name": id, "ownerId": "o", "ownerName": "Owner", "sharedWith": shares })
+    }
+
+    fn grantees(shares: &serde_json::Value) -> Vec<String> {
+        shares.as_array().into_iter().flatten().filter_map(|s| s["userId"].as_str().map(String::from)).collect()
+    }
+
+    fn listed_grantees(store: &DocumentStore, ws: &WorkspaceId, doc_id: &DocId) -> Vec<String> {
+        let listed = store.get_metadata(ws, doc_id).unwrap().shared_with.unwrap_or_default();
+        listed.into_iter().map(|s| s.user_id).collect()
+    }
+
+    fn entry(user: &str, permission: &str) -> super::super::protocol::ShareEntry {
+        super::super::protocol::ShareEntry {
+            user_id: user.to_string(),
+            user_name: user.to_string(),
+            permission: permission.to_string(),
+        }
+    }
+
+    /// Run `write` with `meanwhile` started on another thread once the write
+    /// has read the stored owner and shares (its "access-read"). Holding the
+    /// document from that read to its own write, the write lets `meanwhile`
+    /// in after it. This waits a while for `meanwhile` to finish, which it
+    /// can do first only if the write doesn't hold the document.
+    fn while_it_writes(
+        store: &Arc<DocumentStore>,
+        meanwhile: impl FnOnce(&DocumentStore) + Send + 'static,
+        write: impl FnOnce(&DocumentStore),
+    ) {
+        let meanwhile = std::sync::Mutex::new(Some(meanwhile));
+        let started = Arc::new(std::sync::Mutex::new(None));
+        let slot = started.clone();
+        let other = Arc::downgrade(store);
+        *store.window_hook.lock().unwrap() = Some(Arc::new(move |_: &DocumentStore, point: &str| {
+            if point != "access-read" {
+                return;
+            }
+            let Some(meanwhile) = meanwhile.lock().unwrap().take() else {
+                return;
+            };
+            let other = other.upgrade().expect("the store");
+            let (done, finished) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                meanwhile(&other);
+                let _ = done.send(());
+            });
+            let _ = finished.recv_timeout(std::time::Duration::from_millis(300));
+            *slot.lock().unwrap() = Some(thread);
+        }));
+        write(store);
+        *store.window_hook.lock().unwrap() = None;
+        let thread = started.lock().unwrap().take().expect("the write read the stored owner and shares");
+        thread.join().unwrap();
+    }
+
+    /// No write puts back a grant removed while it runs. Each case removes
+    /// "reader" while the write is under way; the grant used to come back
+    /// with the body the write had read.
+    #[test]
+    fn no_write_puts_back_a_grant_removed_while_it_runs() {
+        type Write = Box<dyn FnOnce(&DocumentStore, &WorkspaceId, &DocId)>;
+        let cases: Vec<(&str, Write)> = vec![
+            ("a purge", Box::new(|store, ws, _| {
+                store.purge_user_from_workspace_shares(ws, "former").unwrap();
+            })),
+            ("a retain", Box::new(|store, ws, _| {
+                let members: HashSet<String> = ["o", "reader"].into_iter().map(String::from).collect();
+                store.retain_workspace_shares(ws, &members, false).unwrap();
+            })),
+            ("a transfer", Box::new(|store, ws, doc_id| {
+                store.transfer_ownership(ws, doc_id, "heir", "Heir", "o").unwrap();
+            })),
+            ("a save", Box::new(|store, ws, _| {
+                let mut body = shared_doc("d", &["former", "reader"]);
+                body["name"] = serde_json::json!("Renamed");
+                store.save_document(ws, body).unwrap();
+            })),
+            ("a snapshot", Box::new(|store, ws, _| {
+                store.persist_snapshot(ws, shared_doc("d", &["former", "reader"])).unwrap();
+            })),
+        ];
+        for (case, write) in cases {
+            let dir = tempdir().unwrap();
+            let store = Arc::new(DocumentStore::new(dir.path().to_path_buf()));
+            let ws = WorkspaceId::single_tenant();
+            let doc_id = DocId::from_http_path("d".to_string()).unwrap();
+            store.save_document(&ws, shared_doc("d", &["former", "reader"])).unwrap();
+            let removal_ws = ws.clone();
+            while_it_writes(
+                &store,
+                move |store| {
+                    store.purge_user_from_workspace_shares(&removal_ws, "reader").unwrap();
+                },
+                |store| write(store, &ws, &doc_id),
+            );
+            let listed = listed_grantees(&store, &ws, &doc_id);
+            assert!(!listed.contains(&"reader".to_string()), "{case}: the reader came back: {listed:?}");
+            let body = store.get_document(&ws, &doc_id).unwrap();
+            assert_eq!(grantees(&body["sharedWith"]), listed, "{case}: the body and its index entry agree");
+        }
+    }
+
+    /// A change of shares writes the body it read, so a save landing
+    /// meanwhile follows it rather than being written over.
+    #[test]
+    fn a_change_of_shares_keeps_a_save_made_while_it_runs() {
+        let dir = tempdir().unwrap();
+        let store = Arc::new(DocumentStore::new(dir.path().to_path_buf()));
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("d".to_string()).unwrap();
+        store.save_document(&ws, shared_doc("d", &["reader"])).unwrap();
+        let save_ws = ws.clone();
+        while_it_writes(
+            &store,
+            move |store| {
+                let mut body = shared_doc("d", &[]);
+                body["name"] = serde_json::json!("Renamed");
+                store.save_document(&save_ws, body).unwrap();
+            },
+            |store| store.update_document_shares(&ws, &doc_id, &[entry("carol", "view")]).unwrap(),
+        );
+        let body = store.get_document(&ws, &doc_id).unwrap();
+        assert_eq!(body["name"], "Renamed", "the save made meanwhile is kept");
+        assert_eq!(grantees(&body["sharedWith"]), ["carol"], "and so is the change of shares");
+    }
+
+    /// The collection route writes the body it read, and any editor may use
+    /// it: one read before a share was revoked put the reader back.
+    #[test]
+    fn a_collection_change_keeps_a_share_revoked_meanwhile() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("d".to_string()).unwrap();
+        store.save_document(&ws, shared_doc("d", &["reader"])).unwrap();
+        let (revoke_ws, revoke_id) = (ws.clone(), doc_id.clone());
+        *store.window_hook.lock().unwrap() = Some(Arc::new(move |store: &DocumentStore, point: &str| {
+            if point == "after-collection-read" {
+                store.update_document_shares(&revoke_ws, &revoke_id, &[]).unwrap();
+            }
+        }));
+        store.update_document_collection(&ws, &doc_id, Some("c1")).unwrap();
+        *store.window_hook.lock().unwrap() = None;
+        let body = store.get_document(&ws, &doc_id).unwrap();
+        assert_eq!(body["collectionId"], "c1");
+        assert!(grantees(&body["sharedWith"]).is_empty(), "the reader stays revoked: {}", body["sharedWith"]);
+        assert!(listed_grantees(&store, &ws, &doc_id).is_empty());
+    }
+
+    /// What a write keeps is the stored body's owner and shares. After a
+    /// change of access cut short before its index entry (DSK-313), the index
+    /// still names the reader: keeping its list would put the reader back.
+    #[test]
+    fn a_write_keeps_the_shares_the_stored_body_has() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("d".to_string()).unwrap();
+        store.save_document(&ws, shared_doc("d", &["reader"])).unwrap();
+        // The revoke reached the body, and the relay stopped before the index.
+        let path = store.doc_path(&ws, &doc_id);
+        let mut body: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        body["sharedWith"] = serde_json::json!([]);
+        std::fs::write(&path, serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!(listed_grantees(&store, &ws, &doc_id), ["reader"], "the index is behind");
+
+        // A client saves the copy it had.
+        let mut copy = shared_doc("d", &["reader"]);
+        copy["name"] = serde_json::json!("Renamed");
+        store.save_document(&ws, copy).unwrap();
+        let saved = store.get_document(&ws, &doc_id).unwrap();
+        assert_eq!(saved["name"], "Renamed");
+        assert!(grantees(&saved["sharedWith"]).is_empty(), "the revoke stays: {}", saved["sharedWith"]);
+        assert!(listed_grantees(&store, &ws, &doc_id).is_empty(), "and the index catches up");
+    }
+
+    /// A stored body that can't be read leaves its index entry, which
+    /// permission checks go by: a write keeps the owner and shares listed.
+    #[test]
+    fn a_write_over_an_unreadable_body_keeps_the_listed_owner_and_shares() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("d".to_string()).unwrap();
+        store.save_document(&ws, shared_doc("d", &["reader"])).unwrap();
+        std::fs::write(store.doc_path(&ws, &doc_id), b"{ not json").unwrap();
+
+        let mut body = shared_doc("d", &["mallory"]);
+        body["ownerId"] = serde_json::json!("mallory");
+        body["ownerName"] = serde_json::json!("Mallory");
+        store.save_document(&ws, body).unwrap();
+        let saved = store.get_document(&ws, &doc_id).unwrap();
+        assert_eq!(saved["ownerId"], "o");
+        assert_eq!(saved["ownerName"], "Owner");
+        assert_eq!(grantees(&saved["sharedWith"]), ["reader"]);
+        assert_eq!(listed_grantees(&store, &ws, &doc_id), ["reader"]);
     }
 }
