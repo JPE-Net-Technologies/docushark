@@ -2220,6 +2220,13 @@ async fn save_doc_handler(
                 DocEventType::Updated
             };
             state.emit_doc_event(&ws, &doc_id, event_type, Some(claims.sub.clone()));
+            // A save keeps the owner and shares of a document that exists. One
+            // it creates is the caller's and unshared, and may be a deleted one
+            // restored, whose delete left its connections joined: those that
+            // may not read it now stop receiving it.
+            if matches!(outcome, SaveOutcome::Created { .. }) {
+                state.recheck_readers(&ws, &doc_id).await;
+            }
             // Refresh the blob refcount; release+GC anything this doc dropped.
             if let Err(e) = state.blob_store().sync_doc_refs(&ws, doc_id.as_str(), blob_refs) {
                 log::warn!(

@@ -2182,7 +2182,9 @@ impl ServerState {
     ///
     /// Every path that changes who may read a document calls this once the
     /// change is stored: a share revoked or set to none, a member's grants
-    /// dropped by the control plane, ownership moved. A connection that
+    /// dropped by the control plane, ownership moved, a document a save
+    /// creates (a deleted one restored comes back unshared, to the connections
+    /// its delete left joined). A connection that
     /// leaves is told as a refused join is (`ERR_VIEW_FORBIDDEN`), and the
     /// Y.Doc goes once nobody is left on it. One that may still read the
     /// document stays as it is: an editor lowered to viewer still reads, and

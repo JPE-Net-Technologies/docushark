@@ -12,9 +12,10 @@
 //!
 //! The paths: a share revoked, or lowered to none; a member's grants dropped by
 //! the control plane (`purge-member`, `retain-members`); ownership moved off a
-//! document every member could edit. A save doesn't change who can read a
-//! document (the share list in its body isn't taken), so a reader it leaves
-//! out stays as it was.
+//! document every member could edit; a deleted document restored, which comes
+//! back its restorer's and unshared. A save of a document that exists doesn't
+//! change who can read it (the share list in its body isn't taken), so a
+//! reader it leaves out stays as it was.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -507,9 +508,9 @@ async fn members_lose_a_document_whose_ownership_moves_to_someone_else() {
     reaches_only_the_kept(&mut alice, &mut dave, &mut bob, "after").await;
 }
 
-/// A save doesn't change who can read the document: the share list in its
-/// body isn't taken. A reader it leaves out is told nothing, and goes on
-/// receiving the document.
+/// A save of a document that exists doesn't change who can read it: the share
+/// list in its body isn't taken. A reader it leaves out is told nothing, and
+/// goes on receiving the document.
 #[tokio::test]
 async fn a_save_whose_share_list_leaves_a_reader_out_doesnt_cut_them_off() {
     let relay = Relay::start().await;
@@ -533,6 +534,46 @@ async fn a_save_whose_share_list_leaves_a_reader_out_doesnt_cut_them_off() {
     bob.expect_update("after").await;
     carol.expect_update("after").await;
     assert!(bob.state_request_answered().await, "bob still gets the document's state");
+}
+
+/// A delete leaves the connections joined to the document: each is told the
+/// document went and its writes are refused, but a client may stay. A restore
+/// brings the document back its restorer's and unshared, so a reader it was
+/// shared with stops receiving it once it's back. A workspace owner, who may
+/// read every document, keeps it.
+#[tokio::test]
+async fn a_restored_document_stops_reaching_the_readers_its_delete_left_joined() {
+    let relay = Relay::start().await;
+    relay.create("alice", "d-restored", &[("bob", "view")]).await;
+    let mut alice = Conn::joined(&relay, WS, "alice", WorkspaceRole::Member, "d-restored").await;
+    let mut bob = Conn::joined(&relay, WS, "bob", WorkspaceRole::Member, "d-restored").await;
+    let mut olive = Conn::joined(&relay, WS, "olive", WorkspaceRole::Owner, "d-restored").await;
+    alice.write("before").await;
+    bob.expect_update("before").await;
+    olive.expect_update("before").await;
+
+    let http = reqwest::Client::new();
+    let token = relay.token("alice", WorkspaceRole::Member);
+    let deleted = http
+        .delete(format!("{}/api/docs/d-restored", relay.http))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("delete")
+        .status();
+    assert_eq!(deleted, StatusCode::OK, "delete");
+    let restored = http
+        .put(format!("{}/api/docs/d-restored?overrideTombstone=true", relay.http))
+        .bearer_auth(&token)
+        .json(&json!({ "id": "d-restored", "name": "Doc", "pageOrder": [] }))
+        .send()
+        .await
+        .expect("restore")
+        .status();
+    assert_eq!(restored, StatusCode::OK, "restore");
+
+    bob.expect_told_access_removed().await;
+    reaches_only_the_kept(&mut alice, &mut olive, &mut bob, "after").await;
 }
 
 /// Connections are matched by workspace and document: revoking a share leaves

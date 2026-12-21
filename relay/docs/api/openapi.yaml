@@ -986,10 +986,11 @@ paths:
         of the workspace may join any of its documents.
 
         A joined caller whose read access is taken away (a share revoked or
-        set to `none`, or a document that had no owner given one) gets an
-        ERROR frame with `ERR_VIEW_FORBIDDEN` and is taken off the document:
-        it gets no more SYNC or AWARENESS frames for it, and its SyncStep1
-        isn't answered. The connection stays open.
+        set to `none`, a document that had no owner given one, or a deleted
+        document it stayed joined to restored, which brings it back unshared)
+        gets an ERROR frame with `ERR_VIEW_FORBIDDEN` and is taken off the
+        document: it gets no more SYNC or AWARENESS frames for it, and its
+        SyncStep1 isn't answered. The connection stays open.
 
         Live edits are gated separately: a caller who may read but not write
         (a `view` share, or the workspace `viewer` role) has its write-bearing
