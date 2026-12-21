@@ -3132,10 +3132,8 @@ impl ServerState {
         // The live handle goes, unsaved, as the MCP delete drops it: a
         // connection still joined keeps the document open, and a document
         // restored over its id would open the handle left, the deleted one's
-        // state and all. A restore under way ends first (DSK-311). The store
-        // removed the body first, so no hydration puts a handle of it back
-        // ([`Self::open_doc`]).
-        self.wait_for_restore(ws, doc_id).await;
+        // state and all. The store removed the body first, so no hydration
+        // puts a handle of it back ([`Self::open_doc`]).
         self.sync_registry.evict(ws, doc_id);
         if let Err(e) = self.teardown_publish(ws, doc_id).await {
             // Deliberately non-fatal: the document is already gone from the
