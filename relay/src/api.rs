@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 
 use crate::auth::{OidcClaims, WorkspaceRole};
 use crate::server::documents::{
-    sanitize_collection_defs, CollectionDef, DocSaveGate, SaveOutcome, SetCollectionsOutcome,
+    sanitize_collection_defs, AccessError, CollectionDef, DocSaveGate, SaveOutcome, SetCollectionsOutcome,
 };
 use crate::server::style_profiles::{
     sanitize_style_profiles, SetStyleProfilesOutcome, StyleProfileDef,
@@ -1991,7 +1991,7 @@ async fn save_doc_handler(
     headers: HeaderMap,
     Path(id): Path<String>,
     Query(query): Query<SaveQuery>,
-    Json(mut document): Json<Value>,
+    Json(document): Json<Value>,
 ) -> impl IntoResponse {
     let claims = match require_auth(&state, &headers).await {
         Ok(c) => c,
@@ -2054,12 +2054,16 @@ async fn save_doc_handler(
     //
     // On create the owner is the authenticated caller, and the document starts
     // unshared: its owner shares it. A share list in the body is a copy's (a
-    // document re-created over its tombstone, say) and isn't taken. On update
-    // the store keeps the stored owner, its name and the shares, whatever the
-    // body says (`DocumentStore::save_document_with_expected_version`). Who
-    // can read a document changes through the sharing routes alone: `POST
-    // /share` and `POST /transfer`, which re-check Owner permission, and the
-    // control plane's `purge-member` and `retain-members`.
+    // document re-created over its tombstone, say) and isn't taken, nor is
+    // the name of an owner other than the caller. On update the store keeps
+    // the stored owner, its name and the shares, whatever the body says. The
+    // store decides which it is, holding the document
+    // (`DocumentStore::save_client_document`): `doc_exists` above may be out
+    // of date by then, and a document gone meanwhile is created as the
+    // caller's. Who can read a document changes through the sharing routes
+    // alone: `POST /share` and `POST /transfer`, which check Owner permission
+    // holding the document, and the control plane's `purge-member` and
+    // `retain-members`.
     //
     // A document with no recorded owner — a legacy one, predating ownership
     // stamping — stays so: a save naming an owner doesn't give it one.
@@ -2078,12 +2082,6 @@ async fn save_doc_handler(
     // quo. `relay_unowned_documents` reports the population; draining it is
     // a deliberate act (an operator backfill, or an explicit "claim"
     // affordance), never a side effect of typing.
-    if !doc_exists {
-        document["ownerId"] = json!(claims.sub);
-        if let Some(body) = document.as_object_mut() {
-            body.remove("sharedWith");
-        }
-    }
 
     // DSK-324: whether a new document may take this id is the store's rule
     // (`SaveOutcome::IdNotCreatable`, answered 400 below, before anything is
@@ -2163,7 +2161,7 @@ async fn save_doc_handler(
 
     let outcome = match state
         .doc_store()
-        .save_document_with_expected_version(&ws, document, query.expected_version, Some(&gate))
+        .save_client_document(&ws, document, query.expected_version, Some(&gate), &claims.sub)
     {
         Ok(o) => o,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response(),
@@ -2272,8 +2270,9 @@ async fn delete_doc_handler(
     // from "not here" (a cold index also answers 404). It's asked before the
     // permission check, which finds no metadata for a deleted id, and confirms
     // only that the id the caller already holds was deleted. One still listed
-    // (a save racing its delete can leave one) is deleted again as any listed
-    // document is: answered 410, it could never leave the list.
+    // (a save racing its delete, in an older build, could leave one) is deleted
+    // again as any listed document is: answered 410, it could never leave the
+    // list.
     if state.doc_store().is_deleted(&ws, &doc_id) && state.doc_store().get_metadata(&ws, &doc_id).is_none() {
         return (StatusCode::GONE, ApiError::body("document was deleted")).into_response();
     }
@@ -2332,19 +2331,20 @@ async fn share_doc_handler(
         return resp;
     }
 
-    // Owner-only — matches WS handler at server::mod::handle_doc_share.
-    if let Err(e) = check_delete_permission(
-        state.doc_store(),
+    // Owner-only: the document's owner, or a workspace owner. The store asks
+    // holding the document, so a transfer that lands first counts.
+    match state.doc_store().update_document_shares_as(
         &ws,
         &doc_id,
+        &body.shares,
         &principal(&claims, role),
         state.enforce_private_docs(),
     ) {
-        return permission_error_response(&e);
-    }
-
-    if let Err(e) = state.doc_store().update_document_shares(&ws, &doc_id, &body.shares) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response();
+        Ok(()) => {}
+        Err(AccessError::Refused(e)) => return permission_error_response(&e),
+        Err(AccessError::Failed(e)) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response();
+        }
     }
 
     state.emit_doc_event(&ws, &doc_id, DocEventType::Updated, Some(claims.sub.clone()));
@@ -2794,33 +2794,33 @@ async fn transfer_doc_handler(
         return resp;
     }
 
-    if let Err(e) = check_delete_permission(
-        state.doc_store(),
-        &ws,
-        &doc_id,
-        &principal(&claims, role),
-        state.enforce_private_docs(),
-    ) {
-        // 404 for cross-workspace probes; 403 + "Only owner" for the
-        // owner-vs-editor case.
-        if matches!(e, PermissionError::DocumentNotFound) {
-            return permission_error_response(&e);
-        }
-        return (
-            StatusCode::FORBIDDEN,
-            ApiError::body(format!("Only owner can transfer: {}", to_error_string(&e))),
-        )
-            .into_response();
-    }
-
-    if let Err(e) = state.doc_store().transfer_ownership(
+    // Owner-only, asked by the store holding the document: of two transfers
+    // sent together, the second finds its caller no longer the owner.
+    match state.doc_store().transfer_ownership_as(
         &ws,
         &doc_id,
         &body.new_owner_id,
         &body.new_owner_name,
         &claims.sub,
+        &principal(&claims, role),
+        state.enforce_private_docs(),
     ) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response();
+        Ok(()) => {}
+        // 404 for cross-workspace probes; 403 + "Only owner" for the
+        // owner-vs-editor case.
+        Err(AccessError::Refused(e)) if matches!(e, PermissionError::DocumentNotFound) => {
+            return permission_error_response(&e);
+        }
+        Err(AccessError::Refused(e)) => {
+            return (
+                StatusCode::FORBIDDEN,
+                ApiError::body(format!("Only owner can transfer: {}", to_error_string(&e))),
+            )
+                .into_response();
+        }
+        Err(AccessError::Failed(e)) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response();
+        }
     }
 
     state.emit_doc_event(&ws, &doc_id, DocEventType::Updated, Some(claims.sub.clone()));
