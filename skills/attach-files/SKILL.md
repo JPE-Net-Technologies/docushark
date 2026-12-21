@@ -21,7 +21,10 @@ the bytes). Work in one **relay** document.
    `{transport:"url", url}` to GET directly (no auth headers — it's presigned
    and expires; re-call for a fresh one), or `{transport:"inline", base64}`
    for small files on a filesystem-backed relay. Files over the inline cap on
-   a filesystem relay are only viewable in the app.
+   a filesystem relay are only viewable in the app. A file you can't read
+   answers `ERR_FILE_NOT_FOUND`, as one that isn't stored does: you can read a
+   file a document you can open records, or one whose bytes you sent in the
+   last 24 hours.
 
 ## Attach a file
 
