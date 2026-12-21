@@ -8673,6 +8673,29 @@ mod tests {
         assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "nobody is left on the document");
     }
 
+    /// The re-check takes a connection off a document only when the document's
+    /// permissions refuse it. A document deleted meanwhile (one being purged
+    /// or shared as it goes) is the delete path's to answer: its connections
+    /// stay joined, and a write is told ERR_DELETED, on which the editor puts
+    /// its copy away. Taken off, the connection would hear nothing more.
+    #[tokio::test]
+    async fn a_recheck_leaves_a_deleted_documents_connections_to_the_delete_path() {
+        let (state, doc_id, client_id, mut rx) = shared_with_a_reader().await;
+        let ws = WorkspaceId::single_tenant();
+        let join = encode_message(MESSAGE_JOIN_DOC, &JoinDocRequest { doc_id: doc_id.clone() }).unwrap();
+        handle_join_doc(client_id, &join, &state).await;
+        rx.try_recv().expect("the relay's state request");
+
+        assert_eq!(state.doc_store.delete_document(&ws, &doc_id), Ok(true));
+        state.recheck_readers(&ws, &doc_id).await;
+        assert!(rx.try_recv().is_err(), "the re-check tells it nothing");
+
+        handle_sync(client_id, &[MESSAGE_SYNC, 2, 2, 0, 0], &state).await;
+        let answer = rx.try_recv().expect("an answer to the write");
+        let err: ErrorResponse = decode_payload(&answer).expect("an error frame");
+        assert_eq!(err.error, "ERR_DELETED");
+    }
+
     /// A join's read check is made with the join, under the client map's lock,
     /// so a change of access stored while the join waits for that lock is
     /// seen. Made before it, the join went ahead on the access it had, after
