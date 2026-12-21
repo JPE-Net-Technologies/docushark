@@ -1994,11 +1994,25 @@ async fn a_document_restored_over_a_deleted_one_opens_from_its_own_body() {
     relay.server.stop().await.expect("stop");
 }
 
+/// Whether `client` hears that `doc_id` was deleted before 300 ms pass with
+/// nothing more.
+async fn hears_deleted(client: &mut WsClient, doc_id: &str) -> bool {
+    let mut heard = false;
+    while let Some((ty, bytes)) = client.recv_within(300).await {
+        if ty == MESSAGE_DOC_EVENT {
+            let event: Value = serde_json::from_slice(&bytes[1..]).unwrap_or_default();
+            heard |= event["eventType"] == "deleted" && event["docId"] == doc_id;
+        }
+    }
+    heard
+}
+
 /// A delete that fails once it has removed the document's body (here its
 /// workspace's index can't be written) answers an error, and the document is
 /// deleted all the same: a client still joined hears of it, no one else's
 /// save takes the id, and its live state goes with it, so its owner's
-/// restore opens from the restored body.
+/// restore opens from the restored body. One that fails before it removes
+/// anything leaves the document as it was, and no one hears of a deletion.
 #[tokio::test]
 async fn a_delete_that_fails_part_way_leaves_the_document_deleted() {
     let relay = start_relay().await;
@@ -2012,6 +2026,14 @@ async fn a_delete_that_fails_part_way_leaves_the_document_deleted() {
     owner.send_sync(&local.set_setting_update("alices", "hers")).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
 
+    let store = relay.server.get_doc_store().await.expect("the store");
+    let ws = docushark_relay::server::protocol::WorkspaceId::single_tenant();
+    store.fail_next_delete(&ws, &DocId::from_http_path("doc-failed".to_string()).unwrap());
+    let refused = delete_doc(&relay.http, &alice, "doc-failed").await;
+    assert_eq!(refused, reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!hears_deleted(&mut owner, "doc-failed").await, "a delete that removed nothing isn't heard of");
+    assert_eq!(get_doc(&relay.http, &alice, "doc-failed").await["name"], "Alice's", "the document is as it was");
+
     let index = relay._tmp.path().join("relay_documents").join("workspaces").join("default").join("index.json");
     std::fs::remove_file(&index).expect("the workspace's index");
     std::fs::create_dir_all(index.join("blocker")).unwrap();
@@ -2019,14 +2041,7 @@ async fn a_delete_that_fails_part_way_leaves_the_document_deleted() {
     std::fs::remove_dir_all(&index).unwrap();
     assert_eq!(deleted, reqwest::StatusCode::INTERNAL_SERVER_ERROR, "the failure is reported");
 
-    let mut heard = false;
-    while let Some((ty, bytes)) = owner.recv_within(300).await {
-        if ty == MESSAGE_DOC_EVENT {
-            let event: Value = serde_json::from_slice(&bytes[1..]).unwrap_or_default();
-            heard |= event["eventType"] == "deleted" && event["docId"] == "doc-failed";
-        }
-    }
-    assert!(heard, "the client still joined hears of the deletion");
+    assert!(hears_deleted(&mut owner, "doc-failed").await, "the client still joined hears of the deletion");
 
     let bobs = json!({ "id": "doc-failed", "name": "Bob's", "pageOrder": [] });
     let taken = put_doc_status(&relay.http, &bob, bobs, "").await;

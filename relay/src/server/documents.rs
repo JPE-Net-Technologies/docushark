@@ -1811,6 +1811,7 @@ impl DocumentStore {
         if self.get_metadata(ws, doc_id).is_none() || self.is_deleted(ws, doc_id) || !live() {
             return Ok(false);
         }
+        self.at_window("sidecar-checked");
         self.persist_ydoc_binary(ws, doc_id, bytes)?;
         Ok(true)
     }
@@ -7260,10 +7261,46 @@ mod tests {
         assert_eq!(store.get_document(&ws, &doc_id).unwrap()["name"], "restored");
     }
 
+    /// A snapshot's sidecar is checked and written holding the document's save
+    /// lock, which a delete takes: one landing once the checks have passed
+    /// waits for the write, and removes what it wrote.
+    #[test]
+    fn a_delete_waits_for_a_checked_sidecar_write() {
+        let dir = tempdir().unwrap();
+        let store = Arc::new(DocumentStore::new(dir.path().to_path_buf()));
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc-raced".to_string()).unwrap();
+        store.save_client_document(&ws, shared_doc("doc-raced", &[]), None, None, member("alice")).unwrap();
+        let deleting = Arc::new(std::sync::Mutex::new(None));
+        let (meanwhile, ws2, id2, slot) = (store.clone(), ws.clone(), doc_id.clone(), deleting.clone());
+        *store.window_hook.lock().unwrap() = Some(Arc::new(move |_: &DocumentStore, point: &str| {
+            if point != "sidecar-checked" {
+                return;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (store, ws, doc_id) = (meanwhile.clone(), ws2.clone(), id2.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(store.delete_document(&ws, &doc_id));
+            });
+            // Long enough for a delete that doesn't wait for this write.
+            let ended = rx.recv_timeout(std::time::Duration::from_millis(300)).ok();
+            *slot.lock().unwrap() = Some((ended, rx));
+        }));
+        let written = store.persist_snapshot_sidecar(&ws, &doc_id, b"state", &|| true);
+        *store.window_hook.lock().unwrap() = None;
+
+        assert_eq!(written, Ok(true));
+        let (ended, rx) = deleting.lock().unwrap().take().expect("the checks passed");
+        assert!(ended.is_none(), "the delete waited for the write");
+        assert_eq!(rx.recv().unwrap(), Ok(true));
+        assert!(store.load_ydoc_binary(&ws, &doc_id).is_none(), "and removed what it wrote");
+    }
+
     /// A restore whose index can't be written answers an error with the
     /// document stored and still deleted: no save but the restore takes it,
     /// and its owner's retry stores it. Storage's copy of a leftover sidecar
-    /// was removed all the same, before the body's write.
+    /// was removed all the same, before the body's write, and the retry, a
+    /// restore too, removes one left under the id meanwhile.
     #[test]
     fn a_restore_whose_index_write_fails_is_stored_by_a_retry() {
         let dir = tempdir().unwrap();
@@ -7289,9 +7326,12 @@ mod tests {
         let theirs = store.save_client_document(&ws, shared_doc("doc-back", &[]), None, None, ClientSave { restore: true, ..member("bob") });
         assert!(matches!(theirs, Err(ClientSaveError::RestoreRefused)), "{theirs:?}");
 
+        // An older build's snapshot, say.
+        store.persist_ydoc_binary(&ws, &doc_id, b"not the restored one's").unwrap();
         let retried = store.save_client_document(&ws, shared_doc("doc-back", &[]), None, None, restore);
         assert!(matches!(retried, Ok(SaveOutcome::Updated { .. })), "{retried:?}");
         assert!(!store.is_deleted(&ws, &doc_id), "the retry clears the tombstone");
+        assert!(store.load_ydoc_binary(&ws, &doc_id).is_none(), "and removes the sidecar left meanwhile");
         assert_eq!(store.get_metadata(&ws, &doc_id).and_then(|m| m.owner_id).as_deref(), Some("alice"));
     }
 

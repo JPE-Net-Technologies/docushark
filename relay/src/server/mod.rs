@@ -8266,15 +8266,16 @@ mod tests {
         }
     }
 
-    /// A snapshot that writes nothing (here, its document deleted meanwhile)
+    /// A snapshot that writes nothing (here, its workspace closed meanwhile)
     /// leaves the sweeper's backoff as it was: a document whose snapshot
     /// panicked is left for twice as long after its next failure. Before, any
     /// try of the sweep's that didn't panic cleared the backoff, whether it
-    /// wrote the document or not.
+    /// wrote the document or not. (A delete would close the document's live
+    /// state, and the sweep wouldn't reach it again.)
     #[tokio::test]
     async fn a_snapshot_that_writes_nothing_leaves_the_backoff() {
         let state = test_server_state_with(TenancyConfig::default(), false).await;
-        let (ws, doc_id, handle) = resident_doc_with(&state, "deleted-doc", &["s1"]).await;
+        let (ws, _, handle) = resident_doc_with(&state, "closed-doc", &["s1"]).await;
         handle.mark_dirty();
         let (failing, sweep) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
         let tried = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -8290,11 +8291,11 @@ mod tests {
         for n in 1..=7 {
             sweep.store(n, Ordering::SeqCst);
             match n {
-                // The third sweep's try goes through, and finds the document
-                // deleted: it writes nothing.
+                // The third sweep's try goes through, and finds the workspace
+                // closed: it writes nothing.
                 3 => {
                     failing.store(false, Ordering::SeqCst);
-                    assert!(state.doc_store().delete_document(&ws, &doc_id).unwrap());
+                    state.doc_store().closures().mark_closed(&ws);
                 }
                 // Edited since, and its snapshot fails again.
                 4 => {
@@ -10030,6 +10031,27 @@ mod tests {
             assert_eq!(page_shapes(&store.get_document(&ws, &doc_id).unwrap()), ["s2"], "{at}: the restored body stays");
             assert_eq!(opened_shapes(&state, &ws, &doc_id), ["s2"], "{at}: it opens from its own body");
         }
+    }
+
+    /// A restore keeps a client's edits made since its version by writing the
+    /// live state's sidecar. From a handle that is no longer the document's
+    /// live state (its document deleted, and restored over the id, since),
+    /// nothing is written.
+    #[test]
+    fn keeping_edits_from_a_handle_no_longer_live_writes_nothing() {
+        let state = test_server_state_sidecars(true);
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc-kept".to_string()).unwrap();
+        let store = state.doc_store();
+        store.save_client_document(&ws, generation_body("doc-kept", 1), None, None, alices(false)).unwrap();
+        let deleted_ones = state.open_doc(&ws, &doc_id).unwrap();
+        assert!(store.delete_document(&ws, &doc_id).unwrap());
+        store.save_client_document(&ws, generation_body("doc-kept", 2), None, None, alices(true)).unwrap();
+
+        state.keep_edits_since(&ws, &doc_id, &deleted_ones, &yrs::StateVector::default(), 1);
+        assert!(store.load_ydoc_binary(&ws, &doc_id).is_none(), "no sidecar is written");
+        assert!(store.list_recovery_points(&ws, &doc_id).is_empty(), "nor a version");
+        assert_eq!(opened_shapes(&state, &ws, &doc_id), ["s2"]);
     }
 
     /// Snapshots, openings and flushes racing a document's delete and its

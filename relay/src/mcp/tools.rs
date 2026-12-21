@@ -9602,12 +9602,20 @@ mod tests {
     /// A delete that fails once it has removed the document's body (here the
     /// index can't be written) is reported as failed, and the document is
     /// deleted all the same: its deletion is announced, as a delete's is.
+    /// One that fails before it removes anything leaves the document as it
+    /// was, and announces nothing.
     #[test]
     fn a_delete_that_fails_part_way_still_announces_the_deletion() {
         let dir = TempDir::new().unwrap();
         let f = seed(&dir.path().to_path_buf());
         let ws = WorkspaceId::single_tenant();
         let doc_id = DocId::from_http_path("doc1".into()).unwrap();
+        f.relay.fail_next_delete(&ws, &doc_id);
+        assert!(dispatch(&f.ctx(true), "docushark_delete_document", &json!({"docId": "doc1"})).is_err());
+        assert!(f.relay.get_document(&ws, &doc_id).is_ok(), "nothing was removed");
+        assert!(!f.relay.is_deleted(&ws, &doc_id));
+        assert!(f.deletions().is_empty(), "nor a deletion announced");
+
         let index = f.relay.documents_dir().join("workspaces").join(ws.as_str()).join("index.json");
         std::fs::remove_file(&index).unwrap();
         std::fs::create_dir_all(index.join("blocker")).unwrap();
