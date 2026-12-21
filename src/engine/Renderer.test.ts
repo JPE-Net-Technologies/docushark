@@ -1025,6 +1025,67 @@ describe('Renderer', () => {
     });
   });
 
+  // A read-only canvas can select (to copy), but nothing there resizes or
+  // rotates: its selection is drawn as a box, without the handles that say so.
+  describe('a selection without handles (read-only)', () => {
+    /** A context that takes any call; counts the boxes and circles drawn. */
+    function countingCanvas(): { canvas: HTMLCanvasElement; counts: { rect: number; arc: number } } {
+      const counts = { rect: 0, arc: 0 };
+      const state: Record<string | symbol, unknown> = { canvas: { width: 800, height: 600 }, globalAlpha: 1 };
+      const ctx = new Proxy(state, {
+        get: (target, prop) => {
+          if (prop in target) return target[prop];
+          if (prop === 'rect' || prop === 'arc') return () => void (counts[prop] += 1);
+          if (prop === 'measureText') return () => ({ width: 30, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 });
+          if (prop === 'then' || typeof prop === 'symbol') return undefined;
+          return () => undefined;
+        },
+        set: (target, prop, value) => {
+          target[prop] = value;
+          return true;
+        },
+      });
+      const canvas = {
+        width: 800,
+        height: 600,
+        getContext: vi.fn().mockReturnValue(ctx),
+        getBoundingClientRect: vi.fn().mockReturnValue({ left: 0, top: 0, width: 800, height: 600 }),
+      } as unknown as HTMLCanvasElement;
+      return { canvas, counts };
+    }
+
+    it('draws the selection box, and no resize or rotation handles', () => {
+      const { canvas, counts } = countingCanvas();
+      const renderer = createRenderer(canvas, new Camera());
+      const shape = {
+        id: 'a', type: 'rectangle', x: 0, y: 0, width: 100, height: 60, rotation: 0, opacity: 1,
+        locked: false, visible: true, fill: '#ffffff', stroke: '#000000', strokeWidth: 1, cornerRadius: 0,
+      } as Shape;
+      renderer.setShapes({ a: shape }, ['a']);
+      const frame = () => {
+        counts.rect = 0;
+        counts.arc = 0;
+        renderer.renderNow();
+        return { ...counts };
+      };
+
+      const unselected = frame();
+      renderer.setSelection(new Set(['a']));
+      const withHandles = frame();
+      renderer.setHandlesVisible(false);
+      const withoutHandles = frame();
+
+      // The box only: one rectangle more than nothing selected, no circle.
+      expect(withoutHandles).toEqual({ rect: unselected.rect + 1, arc: unselected.arc });
+      // For contrast: the resize squares and the rotation circle.
+      expect(withHandles.rect).toBeGreaterThanOrEqual(withoutHandles.rect + 4);
+      expect(withHandles.arc).toBe(withoutHandles.arc + 1);
+
+      renderer.setHandlesVisible(true);
+      expect(frame()).toEqual(withHandles);
+    });
+  });
+
   describe('camera transform integration', () => {
     it('applies correct transform for zoomed camera', () => {
       const canvas = createMockCanvas();

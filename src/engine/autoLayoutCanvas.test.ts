@@ -76,7 +76,14 @@ describe('auto-layout canvas', () => {
     for (const id of ['arrange.autoLayoutCanvasTB', 'arrange.autoLayoutCanvasLR']) {
       const command = getAllCommands().find((c) => c.id === id);
       expect(command, id).toBeDefined();
-      expect(command!.canExecute).toBe(canAutoLayoutCanvas);
+      // Its own guard, behind the read-only gate: on an editable document
+      // (none open here) it runs exactly when there is something to tidy.
+      expect(command!.edits).toBe(true);
+      expect(command!.canExecute!()).toBe(false);
+      useDocumentStore.getState().addShapes([node('p', 0, 0), node('q', 300, 0), conn('pq', 'p', 'q')]);
+      expect(canAutoLayoutCanvas()).toBe(true);
+      expect(command!.canExecute!()).toBe(true);
+      useDocumentStore.setState({ shapes: {}, shapeOrder: [] });
       expect(isOnSurface(command!, 'canvasMenu')).toBe(true);
       expect(isOnSurface(command!, 'palette')).toBe(true);
     }

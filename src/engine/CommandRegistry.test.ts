@@ -1,6 +1,8 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { useSessionStore } from '../store/sessionStore';
 import { useSettingsStore } from '../store/settingsStore';
+import { useDocumentStore } from '../store/documentStore';
+import type { Shape } from '../shapes/Shape';
 import {
   getPaletteCommands,
   findShortcutConflicts,
@@ -17,7 +19,23 @@ describe('CommandRegistry palette', () => {
   it('offers the radial auto-layout beside the others, with the shared guard (DSK-298)', () => {
     const radial = getAllCommands().find((c) => c.id === 'arrange.autoLayoutRadial');
     expect(radial?.label).toBe('Auto-layout selection (radial)');
-    expect(radial?.canExecute).toBe(canRadialLayoutSelection);
+    // The menu's guard, behind the read-only gate: on an editable document
+    // (none open here) the command runs exactly when the menu offers it.
+    expect(radial?.edits).toBe(true);
+    const shape = (id: string, x: number) =>
+      ({ id, type: 'rectangle', x, y: 0, width: 10, height: 10, rotation: 0, opacity: 1, locked: false, visible: true }) as unknown as Shape;
+    useDocumentStore.setState({ shapes: { a: shape('a', 0), b: shape('b', 50) }, shapeOrder: ['a', 'b'] });
+    try {
+      useSessionStore.getState().select(['a', 'b']);
+      expect(canRadialLayoutSelection()).toBe(true);
+      expect(radial?.canExecute?.()).toBe(true);
+      useSessionStore.getState().clearSelection();
+      expect(canRadialLayoutSelection()).toBe(false);
+      expect(radial?.canExecute?.()).toBe(false);
+    } finally {
+      useSessionStore.getState().clearSelection();
+      useDocumentStore.setState({ shapes: {}, shapeOrder: [] });
+    }
   });
 
   it('exposes the PDF export and import commands (reachable from the mobile palette)', () => {

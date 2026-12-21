@@ -841,8 +841,37 @@ function recordIsReadOnly(rec: DocumentRecord | undefined): boolean {
 }
 
 /**
- * Read-only resolution for the ACTIVE document. Two distinct "nothing there"
- * cases, deliberately opposite:
+ * Why the open document can't be edited here:
+ *
+ * - `'view-only'`: this person holds less than edit rights on it (a viewer,
+ *   no grant, a guest reading a published link), or nothing established them;
+ * - `'moving-to-trash'`: it is on its way to Trash (`movingToTrash.ts`).
+ *
+ * A writing page that mirrors an outside page is read-only as well, page by
+ * page; the prose editors add that to this.
+ */
+export type ReadOnlyReason = 'view-only' | 'moving-to-trash';
+
+/**
+ * The gate's one rule, shared by its imperative and reactive forms. A new
+ * cause of read-only joins here, and every edit path follows. Moving to Trash
+ * comes first: it is the reason that ends.
+ */
+function readOnlyReason(movingToTrash: boolean, viewOnly: boolean): ReadOnlyReason | null {
+  if (movingToTrash) return 'moving-to-trash';
+  if (viewOnly) return 'view-only';
+  return null;
+}
+
+/**
+ * The read-only gate: why the open document can't be edited here, or null
+ * when it can. Every way of changing the open document asks it, through this,
+ * {@link isActiveDocReadOnly} or their hooks: the canvas engine (tools, the
+ * arrow keys, paste), every command the registry marks `edits` (keys, the
+ * palette, the Tools grid, the menus), the imports onto the canvas, the canvas
+ * menu, the prose editors, the title and the Whiteboard.
+ *
+ * Two "nothing there" cases, deliberately opposite:
  *
  * - `activeDocumentId === null` — no registered document is active. This is
  *   the fresh scratch document (registered only on first save,
@@ -853,11 +882,16 @@ function recordIsReadOnly(rec: DocumentRecord | undefined): boolean {
  *   `recordIsReadOnly(undefined)`; the guest path and any future
  *   partially-registered state land here.
  */
-export function isActiveDocReadOnly(): boolean {
+export function activeDocReadOnlyReason(): ReadOnlyReason | null {
   const state = useDocumentRegistry.getState();
-  if (state.activeDocumentId === null) return false;
-  if (isMovingToTrash(state.activeDocumentId)) return true;
-  return recordIsReadOnly(state.entries[state.activeDocumentId]?.record);
+  const id = state.activeDocumentId;
+  if (id === null) return null;
+  return readOnlyReason(isMovingToTrash(id), recordIsReadOnly(state.entries[id]?.record));
+}
+
+/** Whether the open document can't be edited here: the gate gives a reason. */
+export function isActiveDocReadOnly(): boolean {
+  return activeDocReadOnlyReason() !== null;
 }
 
 /** Whether the active document is on its way to Trash, read-only until the move ends. */
@@ -866,7 +900,16 @@ export function isActiveDocMovingToTrash(): boolean {
   return id !== null && isMovingToTrash(id);
 }
 
-/** Reactive hook form of {@link isActiveDocReadOnly} for React components. */
+/** What a surface says for a reason: a clause, so it can go on ("…, so nothing was added."). */
+export function readOnlyNotice(reason: ReadOnlyReason): string {
+  return reason === 'moving-to-trash' ? 'This document is moving to Trash' : 'This document is view only';
+}
+
+/** What every surface that adds to the document says when it can't. */
+export function cannotAddNotice(reason: ReadOnlyReason): string {
+  return `${readOnlyNotice(reason)}, so nothing can be added to it.`;
+}
+
 /**
  * The active document's record, imperatively. Mirrors `useActiveDocumentRecord`
  * for callers outside React (a command's `canExecute`).
@@ -878,14 +921,24 @@ export function getActiveDocumentRecord() {
     : state.entries[state.activeDocumentId]?.record;
 }
 
-export function useActiveDocReadOnly(): boolean {
+/**
+ * Reactive form of {@link activeDocReadOnlyReason}, for React components. Each
+ * input is selected as a primitive, so a component re-renders only when the
+ * answer can change.
+ */
+export function useActiveDocReadOnlyReason(): ReadOnlyReason | null {
   const movingToTrash = useActiveDocMovingToTrash();
-  const recordReadOnly = useDocumentRegistry((state) =>
+  const viewOnly = useDocumentRegistry((state) =>
     state.activeDocumentId === null
       ? false
       : recordIsReadOnly(state.entries[state.activeDocumentId]?.record),
   );
-  return movingToTrash || recordReadOnly;
+  return readOnlyReason(movingToTrash, viewOnly);
+}
+
+/** Reactive form of {@link isActiveDocReadOnly}, for React components. */
+export function useActiveDocReadOnly(): boolean {
+  return useActiveDocReadOnlyReason() !== null;
 }
 
 /** Reactive hook form of {@link isActiveDocMovingToTrash}. */

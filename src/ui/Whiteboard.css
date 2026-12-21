@@ -68,6 +68,17 @@
   font-weight: 500;
 }
 
+/* A document that can't be edited here: the board is shown as it is. */
+.whiteboard-readonly {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
+  padding: 1px 8px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+
 .whiteboard-close-btn {
   width: 28px;
   height: 28px;

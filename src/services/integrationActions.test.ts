@@ -37,6 +37,10 @@ describe('currentIntegrationActions', () => {
     expect(currentIntegrationActions()[0]?.canExecute).toBe(canAddMirrorPage);
   });
 
+  it('declares an edit: it adds a page, so the registry keeps it off a read-only document', () => {
+    expect(currentIntegrationActions()[0]?.edits).toBe(true);
+  });
+
   it('puts the action on BOTH the palette and the Tools grid', () => {
     expect(currentIntegrationActions()[0]?.surfaces).toEqual(['palette', 'tools']);
   });
@@ -68,6 +72,9 @@ describe('currentIntegrationActions', () => {
     const actions = currentIntegrationActions();
     expect(actions.map((a) => a.id)).toEqual(['integration.connect']);
     expect(actions[0]?.label).toBe('Connect an integration…');
+    // It opens the account site and leaves the document as it is: not an edit,
+    // so it stays on a read-only document.
+    expect(actions[0]?.edits).toBeUndefined();
   });
 
   it('offers ONE connect action, not one per unconnected provider', () => {

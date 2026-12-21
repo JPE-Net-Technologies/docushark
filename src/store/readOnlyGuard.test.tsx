@@ -15,9 +15,24 @@
  * Mutation check (verification step): revert either arm and the named test
  * here fails.
  */
-import { beforeEach, describe, expect, it } from 'vitest';
-import { isActiveDocReadOnly, useDocumentRegistry } from './documentRegistry';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  activeDocReadOnlyReason,
+  isActiveDocReadOnly,
+  readOnlyNotice,
+  useActiveDocReadOnlyReason,
+  useDocumentRegistry,
+} from './documentRegistry';
+import { act, renderHook } from '@testing-library/react';
+import { setMovingToTrash } from './movingToTrash';
 import type { ExternalDocument } from '../types/DocumentRegistry';
+import {
+  OPEN_DOC_ID,
+  closeDocument,
+  openEditableDocument,
+  openReadOnlyDocument,
+  workspaceRecord,
+} from '../test/openDocument';
 
 function externalRecord(id: string): ExternalDocument {
   return {
@@ -169,5 +184,60 @@ describe('isActiveDocReadOnly (fail-closed, JP-464)', () => {
       .getFilteredDocuments()
       .map((r) => r.id);
     expect(listed).not.toContain('guest-2');
+  });
+});
+
+describe('the read-only gate says why (activeDocReadOnlyReason)', () => {
+  // The one place every edit path asks. The reason lets a surface say why
+  // nothing changed, and is what a new cause of read-only joins.
+  afterEach(() => closeDocument());
+
+  it('an editable document, or none open: no reason', () => {
+    expect(activeDocReadOnlyReason()).toBeNull();
+    openEditableDocument();
+    expect(activeDocReadOnlyReason()).toBeNull();
+    expect(isActiveDocReadOnly()).toBe(false);
+  });
+
+  it('a viewer, no grant, a guest record or an unregistered id: view only', () => {
+    openReadOnlyDocument('view-only');
+    expect(activeDocReadOnlyReason()).toBe('view-only');
+    useDocumentRegistry.setState({
+      entries: { [OPEN_DOC_ID]: { record: workspaceRecord('none'), isLoading: false } },
+    });
+    expect(activeDocReadOnlyReason()).toBe('view-only');
+    useDocumentRegistry.getState().registerExternal(externalRecord('guest-3'));
+    useDocumentRegistry.getState().setActiveDocument('guest-3');
+    expect(activeDocReadOnlyReason()).toBe('view-only');
+    useDocumentRegistry.setState({ activeDocumentId: 'ghost-doc' });
+    expect(activeDocReadOnlyReason()).toBe('view-only');
+  });
+
+  it('an editable document on its way to Trash: moving to Trash, and editable again after', () => {
+    openReadOnlyDocument('moving-to-trash');
+    expect(activeDocReadOnlyReason()).toBe('moving-to-trash');
+    expect(isActiveDocReadOnly()).toBe(true);
+    setMovingToTrash(OPEN_DOC_ID, false);
+    expect(activeDocReadOnlyReason()).toBeNull();
+  });
+
+  it('the hook answers the same, and follows a change', () => {
+    openEditableDocument();
+    const { result } = renderHook(() => useActiveDocReadOnlyReason());
+    expect(result.current).toBeNull();
+    act(() => setMovingToTrash(OPEN_DOC_ID, true));
+    expect(result.current).toBe('moving-to-trash');
+    act(() => {
+      setMovingToTrash(OPEN_DOC_ID, false);
+      useDocumentRegistry.setState({
+        entries: { [OPEN_DOC_ID]: { record: workspaceRecord('viewer'), isLoading: false } },
+      });
+    });
+    expect(result.current).toBe('view-only');
+  });
+
+  it('each reason has a sentence a surface can show', () => {
+    expect(readOnlyNotice('view-only')).toBe('This document is view only');
+    expect(readOnlyNotice('moving-to-trash')).toBe('This document is moving to Trash');
   });
 });
