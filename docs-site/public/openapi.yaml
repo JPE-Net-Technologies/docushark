@@ -122,6 +122,12 @@ paths:
     put:
       tags: [docs]
       summary: Save (create or replace) a document
+      description: |
+        A save doesn't change who can read the document: the body's `ownerId`,
+        `ownerName` and `sharedWith` aren't taken. A new document's owner is
+        the caller, and it starts unshared. An existing one keeps its stored
+        owner, owner name and shares, which change through
+        `POST /api/docs/{id}/share` and `POST /api/docs/{id}/transfer`.
       security:
         - bearerAuth: []
       parameters:
@@ -1305,6 +1311,9 @@ components:
           description: Last modification time, in milliseconds since the Unix epoch.
         ownerId:
           type: string
+          description: |
+            The document's owner, set by the relay: its creator, until
+            `POST /api/docs/{id}/transfer`. A save's value isn't taken.
         isRelayDocument:
           type: boolean
           description: Wire-field for clients to distinguish local-only vs relay-stored.

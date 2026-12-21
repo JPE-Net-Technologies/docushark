@@ -211,6 +211,15 @@ the flatten writes **every** page's shape surface back to its `pages[id]` object
 (not just the active page's), so a live page-switch mid-session no
 longer risks dropping the other pages' edits.
 
+**Only the sharing routes change who can read a document:** a document's owner,
+its name and its shares change through `POST /api/docs/:id/share`,
+`POST /api/docs/:id/transfer` and the control plane's `purge-member` and
+`retain-members` alone. Each reads the stored body and writes it back holding
+the document's save lock (`DocumentStore::hold_for_access`). Every other write
+keeps the ones stored when it writes, under the same lock: a save, a snapshot,
+a restore, the collection route, an MCP edit. A new document's owner is its
+creator, and it starts unshared.
+
 **One connection can't hold up the others (DSK-232):** the relay never waits on
 a client while holding the shared client map, and drops a connection that stops
 reading. Until it authenticates, a connection may send only `AUTH` and
