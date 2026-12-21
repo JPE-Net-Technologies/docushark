@@ -1825,6 +1825,19 @@ impl Harness {
         self.get_blob_with(&self.token(sub, WorkspaceRole::Member), hash).await
     }
 
+    /// What `POST /api/v1/blobs/:hash/upload-url` answers `sub`, a member,
+    /// for a small file: the status and the body.
+    async fn upload_url(&self, sub: &str, hash: &str) -> (StatusCode, String) {
+        let resp = no_redirects()
+            .post(format!("{}/api/v1/blobs/{hash}/upload-url", self.base))
+            .bearer_auth(self.token(sub, WorkspaceRole::Member))
+            .json(&json!({ "size": 64 }))
+            .send()
+            .await
+            .expect("ask for an upload URL");
+        (resp.status(), resp.text().await.expect("the body"))
+    }
+
     /// What `HEAD /api/blobs/:hash` answers `sub`, a member.
     async fn head_blob(&self, sub: &str, hash: &str) -> StatusCode {
         no_redirects()
@@ -1861,6 +1874,11 @@ async fn reading_a_file_by_its_hash_requires_access_to_it() {
 
     assert_eq!(h.get_blob("alice", &hash).await, (StatusCode::OK, secret.to_vec()), "its owner");
     assert_eq!(with_hash_hidden(h.get_blob("bob", &hash).await, &hash), not_stored, "a member who can't read it");
+    // The filesystem backend presigns nothing: upload-url gives him its 409,
+    // the answer for a hash that isn't stored, and never says the file exists.
+    let refused = h.upload_url("bob", &hash).await;
+    assert_eq!(refused, (StatusCode::CONFLICT, r#"{"error":"presign_unsupported"}"#.to_string()), "upload-url");
+    assert_eq!(h.upload_url("bob", &unstored).await, refused, "upload-url for a hash that isn't stored");
 
     h.share("alice", "files", "carol", "view").await;
     assert_eq!(h.get_blob("carol", &hash).await, (StatusCode::OK, secret.to_vec()), "a reader");
