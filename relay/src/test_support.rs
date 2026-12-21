@@ -121,8 +121,8 @@ impl OidcTestIssuer {
     }
 
     /// A member's bearer as an MCP client holds it: `aud = [resource,
-    /// audience]`, where the resource is the pod's `{origin}/mcp` (AU-2's
-    /// production shape), for `sub` in `workspace` with `role`.
+    /// audience]`, where the resource is the pod's `{origin}/mcp`, as the
+    /// control plane mints it, for `sub` in `workspace` with `role`.
     pub fn mint_mcp_bearer(&self, sub: &str, workspace: &str, role: WorkspaceRole, resource: &str) -> String {
         let now = Utc::now().timestamp() as u64;
         let claims = OidcClaims {
