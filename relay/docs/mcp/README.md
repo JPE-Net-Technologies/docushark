@@ -426,9 +426,10 @@ storage quota gets `ERR_STORAGE_QUOTA`; an `add_file` upload over it gets
   reference to a stored file (a file card's `blobRef`, or `blob://<hash>`
   anywhere in prose, a label, a field, a reference or a name) only when you can
   already read that file (a document you can open refers to it), or when you
-  sent its bytes in the last 24 hours: with `add_file`, an upload, or a URL the
-  relay fetched for you. The relay keeps that in memory, so a restart forgets
-  it. Otherwise nothing is written and the call is refused with
+  sent its bytes in the last 24 hours: with `add_file`, an upload through the
+  relay, or a URL the relay fetched for you. Bytes put on an upload URL go
+  straight to object storage and don't count. The relay keeps this in memory,
+  so a restart forgets it. Otherwise nothing is written and the call is refused with
   `ERR_FILE_NOT_FOUND`, worded as for a file that isn't stored: send the bytes
   instead. Prose is checked as the document will hold it, with character
   references decoded. A file someone else added to an open document in the
