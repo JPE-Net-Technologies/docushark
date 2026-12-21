@@ -342,17 +342,18 @@ async fn run_serve(
         region,
     );
     // JP-457: make the access-control posture loud at boot. ON is now the
-    // default; a deployment that has opted out grants every workspace member
-    // read and write on every document, which is a deliberate self-host choice
-    // and a serious mistake on a multi-tenant pod.
+    // default; a deployment that has opted out lets every workspace member read
+    // every document and every member but a workspace Viewer edit it, which is
+    // a deliberate self-host choice and a serious mistake on a multi-tenant pod.
     if config.permissions.enforce_private_docs {
         log::info!("permissions: per-document access enforcement ENABLED (private-by-default)");
     } else {
         log::warn!(
-            "permissions: per-document access enforcement is DISABLED — any workspace member \
-             can read and edit any document in their workspace (owner/editor/viewer shares are \
-             NOT enforced). Unset [permissions] enforce_private_docs (or \
-             RELAY_ENFORCE_PRIVATE_DOCS=1) to restore the default."
+            "permissions: per-document access enforcement is DISABLED — every workspace member \
+             can read every document in their workspace, and every member but a workspace \
+             Viewer can edit it (owner/editor/viewer shares are NOT enforced). Unset \
+             [permissions] enforce_private_docs (or RELAY_ENFORCE_PRIVATE_DOCS=1) to restore \
+             the default."
         );
     }
     #[cfg(debug_assertions)]

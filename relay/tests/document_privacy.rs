@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use docushark_relay::auth::WorkspaceRole;
 use docushark_relay::config::{TenancyConfig, TenancyMode};
+use docushark_relay::mcp::{DocChangedSink, DocDeletedSink, PublicMount};
 use docushark_relay::server::protocol::{
     encode_message, DocEventType, DocId, WorkspaceId, MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE,
     MESSAGE_DOC_EVENT, MESSAGE_ERROR, MESSAGE_JOIN_DOC, MESSAGE_SYNC, PROTOCOL_VERSION,
@@ -127,6 +128,14 @@ impl Harness {
             })
             .await
             .expect("set_config");
+        // MCP on the same listener (`[mcp] expose = "public"`, JWT callers
+        // only), so a test can put the same question to REST, the WebSocket
+        // and MCP.
+        let on_doc_changed: Arc<DocChangedSink> = Arc::new(|_, _| {});
+        let on_doc_deleted: Arc<DocDeletedSink> = Arc::new(|_, _, _| {});
+        let mount = PublicMount::new(data_dir.clone(), on_doc_changed, on_doc_deleted, None, 300)
+            .expect("mcp mount");
+        server.set_mcp_public_mount(mount).await;
 
         let bound = server.start(0).await.expect("start");
         let ws_base = bound.clone();
@@ -243,6 +252,70 @@ impl Harness {
             .status()
     }
 
+    async fn delete_doc(&self, sub: &str, role: WorkspaceRole, doc_id: &str) -> StatusCode {
+        reqwest::Client::new()
+            .delete(format!("{}/api/docs/{}", self.base, doc_id))
+            .bearer_auth(self.token(sub, role))
+            .send()
+            .await
+            .expect("delete doc")
+            .status()
+    }
+
+    /// The document's name, read by its owner: whether a refused write left it
+    /// alone. `None` once the document is gone (410 once deleted, 404 if it
+    /// never existed).
+    async fn doc_name(&self, owner: &str, doc_id: &str) -> Option<String> {
+        let resp = reqwest::Client::new()
+            .get(format!("{}/api/docs/{}", self.base, doc_id))
+            .bearer_auth(self.token(owner, WorkspaceRole::Member))
+            .send()
+            .await
+            .expect("get doc");
+        if matches!(resp.status(), StatusCode::GONE | StatusCode::NOT_FOUND) {
+            return None;
+        }
+        assert!(resp.status().is_success(), "owner read failed: {}", resp.status());
+        let body: Value = resp.json().await.expect("doc json");
+        Some(body["name"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// Call an MCP tool as `sub`. `Ok` carries the tool's structured result,
+    /// `Err` its error text (MCP reports a tool's refusal as a result with
+    /// `isError`, not as an HTTP or JSON-RPC error).
+    async fn mcp(&self, sub: &str, role: WorkspaceRole, tool: &str, args: Value) -> Result<Value, String> {
+        let body: Value = reqwest::Client::new()
+            .post(format!("{}/mcp", self.base))
+            .bearer_auth(self.token(sub, role))
+            .json(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": args },
+            }))
+            .send()
+            .await
+            .expect("mcp call")
+            .json()
+            .await
+            .expect("mcp json");
+        let result = &body["result"];
+        match result["isError"].as_bool() {
+            Some(false) => Ok(result["structuredContent"].clone()),
+            Some(true) => Err(result["content"][0]["text"].as_str().unwrap_or_default().to_string()),
+            None => panic!("not a tools/call result: {body}"),
+        }
+    }
+
+    async fn mcp_doc_ids(&self, sub: &str, role: WorkspaceRole) -> Vec<String> {
+        let listed = self
+            .mcp(sub, role, "docushark_list_documents", json!({}))
+            .await
+            .expect("mcp list_documents");
+        listed["documents"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|d| d["id"].as_str().map(str::to_string)).collect())
+            .unwrap_or_default()
+    }
+
     async fn list_doc_ids(&self, sub: &str, role: WorkspaceRole) -> Vec<String> {
         let body: Value = reqwest::Client::new()
             .get(format!("{}/api/docs", self.base))
@@ -345,13 +418,28 @@ async fn flag_off_surfaces_agree_with_each_other() {
     let rest_get = h.get_doc("bob", WorkspaceRole::Member, &doc).await;
     let rest_put = h.put_doc("bob", WorkspaceRole::Member, &doc).await;
     let join = h.try_join("bob", WorkspaceRole::Member, &doc).await;
+    let mcp_listed = h.mcp_doc_ids("bob", WorkspaceRole::Member).await;
+    let mcp_get = h
+        .mcp("bob", WorkspaceRole::Member, "docushark_get_document", json!({ "docId": doc }))
+        .await;
+    let mcp_write = h
+        .mcp(
+            "bob",
+            WorkspaceRole::Member,
+            "docushark_rename_document",
+            json!({ "docId": doc, "name": "Renamed by bob" }),
+        )
+        .await;
 
     let summary = format!(
-        "flag=OFF  listed={}  REST GET={}  REST PUT={}  WS JOIN={}",
+        "flag=OFF  listed={}  REST GET={}  REST PUT={}  WS JOIN={}  MCP listed={}  MCP GET={}  MCP WRITE={}",
         listed.contains(&doc),
         rest_get,
         rest_put,
         join.as_ref().map(|_| "allowed".into()).unwrap_or_else(|e| e.clone()),
+        mcp_listed.contains(&doc),
+        mcp_get.as_ref().map(|_| "allowed".into()).unwrap_or_else(|e| e.clone()),
+        mcp_write.as_ref().map(|_| "allowed".into()).unwrap_or_else(|e| e.clone()),
     );
     println!("{summary}");
 
@@ -365,6 +453,166 @@ async fn flag_off_surfaces_agree_with_each_other() {
         "incoherent read surfaces — {summary}. A document that appears in the \
          listing must be fetchable by the same caller."
     );
+    // MCP answers as REST does, for reads and for writes.
+    assert_eq!(mcp_listed.contains(&doc), can_see_in_list, "MCP listing disagrees — {summary}");
+    assert_eq!(mcp_get.is_ok(), can_fetch, "MCP read disagrees — {summary}");
+    assert_eq!(mcp_write.is_ok(), rest_put.is_success(), "MCP write disagrees — {summary}");
+    // And what they agree on is the flag-off grant: a member who doesn't own
+    // the document reads and writes it everywhere.
+    assert!(can_see_in_list && can_fetch && join.is_ok(), "a member must read it — {summary}");
+    assert!(rest_put.is_success() && mcp_write.is_ok(), "a member must write it — {summary}");
+}
+
+/// With enforcement off, a workspace Viewer still writes on no surface: the
+/// off switch grants every member Editor, and the Viewer role caps it at
+/// read. REST and the live-edit path have applied the cap for a while; MCP
+/// must too.
+#[tokio::test]
+async fn flag_off_a_workspace_viewer_writes_on_no_surface() {
+    let h = Harness::start(false).await;
+    let doc = h.create_doc("alice", WorkspaceRole::Member, "doc-alpha").await;
+
+    // Reading is open to every member, a Viewer included, on every surface.
+    assert!(h.get_doc("dave", WorkspaceRole::Viewer, &doc).await.is_success());
+    assert!(
+        h.mcp("dave", WorkspaceRole::Viewer, "docushark_get_document", json!({ "docId": doc }))
+            .await
+            .is_ok(),
+        "MCP must let a Viewer read, as REST does"
+    );
+
+    // Writing is refused on every surface.
+    assert_eq!(
+        h.put_doc("dave", WorkspaceRole::Viewer, &doc).await,
+        StatusCode::FORBIDDEN,
+        "REST PUT must refuse a Viewer"
+    );
+    assert!(
+        ws_write_refused(&h, "dave", WorkspaceRole::Viewer, &doc).await,
+        "the live-edit path must refuse a Viewer"
+    );
+    for (tool, args) in [
+        ("docushark_rename_document", json!({ "docId": doc, "name": "Renamed by dave" })),
+        ("docushark_add_canvas_page", json!({ "docId": doc, "name": "Dave's page" })),
+        ("docushark_add_prose_page", json!({ "docId": doc, "content": "Dave's text" })),
+    ] {
+        let outcome = h.mcp("dave", WorkspaceRole::Viewer, tool, args).await;
+        assert!(
+            outcome.as_ref().is_err_and(|e| e.starts_with("ERR_EDIT_FORBIDDEN")),
+            "MCP {tool} must refuse a Viewer as REST and the WebSocket do, got {outcome:?}"
+        );
+    }
+    assert_eq!(
+        h.doc_name("alice", &doc).await.as_deref(),
+        Some("Private Doc"),
+        "a refused write must leave the document as it was"
+    );
+}
+
+/// With enforcement off, deleting a document still takes its owner (or a
+/// workspace owner), as on REST: the off switch grants members Editor, not
+/// Owner.
+#[tokio::test]
+async fn flag_off_only_an_owner_deletes_on_any_surface() {
+    let h = Harness::start(false).await;
+    let doc = h.create_doc("alice", WorkspaceRole::Member, "doc-alpha").await;
+
+    assert_eq!(
+        h.delete_doc("bob", WorkspaceRole::Member, &doc).await,
+        StatusCode::FORBIDDEN,
+        "REST must refuse another member's delete"
+    );
+    for (sub, role) in [("bob", WorkspaceRole::Member), ("dave", WorkspaceRole::Viewer)] {
+        let outcome = h
+            .mcp(sub, role, "docushark_delete_document", json!({ "docId": doc }))
+            .await;
+        assert!(
+            outcome.as_ref().is_err_and(|e| e.starts_with("ERR_DELETE_FORBIDDEN")),
+            "MCP delete_document must refuse {sub} ({role:?}) as REST does, got {outcome:?}"
+        );
+    }
+    assert!(h.doc_name("alice", &doc).await.is_some(), "a refused delete must leave the document");
+
+    // Its owner may.
+    let outcome = h
+        .mcp("alice", WorkspaceRole::Member, "docushark_delete_document", json!({ "docId": doc }))
+        .await;
+    assert!(outcome.is_ok(), "the owner's delete must succeed: {outcome:?}");
+    assert_eq!(h.doc_name("alice", &doc).await, None, "the owner's delete must take effect");
+}
+
+/// A Viewer's `add_file` is refused before the upload stores anything; a
+/// member who doesn't own the document may add the file (enforcement off).
+#[tokio::test]
+async fn flag_off_a_viewers_add_file_stores_no_bytes() {
+    let h = Harness::start(false).await;
+    h.create_doc_with_page("alice", "doc-files").await;
+    let blobs = h.server.blob_store_handle().await;
+    let before = blobs.get_blob_count();
+    let args = json!({ "docId": "doc-files", "pageId": "p1", "fileName": "a.txt", "base64": "Zm9vYmFy" });
+
+    let viewer = h.mcp("dave", WorkspaceRole::Viewer, "docushark_add_file", args.clone()).await;
+    assert!(viewer.as_ref().is_err_and(|e| e.starts_with("ERR_EDIT_FORBIDDEN")), "{viewer:?}");
+    assert_eq!(blobs.get_blob_count(), before, "a refused add_file stored bytes");
+
+    let member = h.mcp("bob", WorkspaceRole::Member, "docushark_add_file", args).await;
+    assert!(member.is_ok(), "a member's add_file was refused: {member:?}");
+    assert_eq!(blobs.get_blob_count(), before + 1);
+}
+
+/// The MCP gate checks the very id a tool acts on. An indexed id that the path
+/// check would refuse (here one with a tab, as older data can hold) is checked
+/// like any other: with enforcement off a Viewer may read it but not delete
+/// it, with it on an unshared member may do neither, and its owner may.
+#[tokio::test]
+async fn the_mcp_gate_checks_ids_the_path_check_refuses() {
+    for enforce in [false, true] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let data_dir = tmp.path().to_path_buf();
+        let ws_dir = data_dir.join("relay_documents/workspaces").join(WS);
+        let docs = ws_dir.join("docs");
+        std::fs::create_dir_all(&docs).expect("docs dir");
+        let id = "owned\tdoc";
+        assert!(DocId::from_http_path(id.to_string()).is_err(), "the path check must refuse the id");
+        let body = json!({
+            "id": id, "name": "Alice's", "ownerId": "alice", "pageOrder": ["p1"], "activePageId": "p1",
+            "pages": { "p1": { "id": "p1", "shapes": {}, "shapeOrder": [] } }, "serverVersion": 1,
+        });
+        std::fs::write(docs.join(format!("{id}.json")), serde_json::to_vec(&body).unwrap()).unwrap();
+        std::fs::write(
+            ws_dir.join("index.json"),
+            serde_json::to_vec(&json!({ id: {
+                "id": id, "name": "Alice's", "pageCount": 1, "modifiedAt": 1, "createdAt": 1,
+                "isRelayDocument": true, "serverVersion": 1, "ownerId": "alice",
+            }}))
+            .unwrap(),
+        )
+        .unwrap();
+        let h = Harness::boot(enforce, data_dir, Some(tmp)).await;
+
+        let (sub, role) = if enforce { ("bob", WorkspaceRole::Member) } else { ("dave", WorkspaceRole::Viewer) };
+        let read = h.mcp(sub, role, "docushark_get_document", json!({ "docId": id })).await;
+        if enforce {
+            assert!(
+                read.as_ref().is_err_and(|e| e.starts_with("ERR_VIEW_FORBIDDEN")),
+                "enforce={enforce}: {sub} must not read it, got {:?}",
+                read.map(|_| "the document")
+            );
+        } else {
+            assert!(read.is_ok(), "enforce={enforce}: a Viewer may read it: {read:?}");
+        }
+        let deleted = h.mcp(sub, role, "docushark_delete_document", json!({ "docId": id })).await;
+        assert!(
+            deleted.as_ref().is_err_and(|e| e.starts_with("ERR_DELETE_FORBIDDEN")),
+            "enforce={enforce}: {sub} must not delete it, got {deleted:?}"
+        );
+        assert!(
+            h.mcp("alice", WorkspaceRole::Member, "docushark_get_document", json!({ "docId": id }))
+                .await
+                .is_ok(),
+            "enforce={enforce}: its owner reads it"
+        );
+    }
 }
 
 /// Same matrix with enforcement on: every surface must refuse.
@@ -497,6 +745,7 @@ async fn flag_off_lets_an_unshared_member_write_over_websocket() {
         "REST and the live-edit path disagree about whether bob may write \
          (REST denied={rest_denied}, WS denied={ws_denied})"
     );
+    assert!(!ws_denied, "with enforcement off, a member may write over the live-edit path");
 }
 
 /// With enforcement on, the live-edit gate must refuse a view-only share.
