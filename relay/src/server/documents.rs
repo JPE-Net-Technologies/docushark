@@ -6862,6 +6862,25 @@ mod tests {
         assert!(matches!(managed, Ok(SaveOutcome::Created { .. })), "{managed:?}");
     }
 
+    /// A restore of an id no new document may take is refused before the
+    /// tombstone is cleared, so the tombstone stays (DSK-324). The legacy id
+    /// here has a Kelvin sign where new ids have a K.
+    #[test]
+    fn a_refused_restore_keeps_the_tombstone() {
+        let dir = tempdir().unwrap();
+        let store = DocumentStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let legacy = "doc-\u{212A}";
+        let body = serde_json::to_vec(&serde_json::json!({ "id": legacy, "name": "Legacy", "ownerId": "alice" })).unwrap();
+        store.install_restored_doc(&ws, &body, None).unwrap();
+        let doc_id = DocId::from_http_path(legacy.to_string()).unwrap();
+        assert!(store.delete_document(&ws, &doc_id).unwrap());
+        let client = ClientSave { caller: "alice", role: crate::auth::WorkspaceRole::Member, enforce: true, restore: true };
+        let outcome = store.save_client_document(&ws, serde_json::json!({ "id": legacy, "name": "Back" }), None, None, client);
+        assert!(matches!(outcome, Ok(SaveOutcome::IdNotCreatable)), "{outcome:?}");
+        assert!(store.is_deleted(&ws, &doc_id), "the tombstone stays");
+    }
+
     /// A client's save that creates a document makes it the caller's, and
     /// unshared, whatever its body says. The route looks for the document
     /// before the store holds it, so a save it took for an update can create.
