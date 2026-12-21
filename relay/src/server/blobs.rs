@@ -220,7 +220,8 @@ const SENDS_PER_HOLDER: usize = 16_384;
 /// The most sends [`RecentSends`] keeps in all: 10 to 15 MB, or some 47 MB
 /// when every send is a different caller's. Past it, lapsed sends go first,
 /// looked for at most once a minute, then the oldest send of whoever holds
-/// the most.
+/// the most: of several who hold as many, the one whose oldest send is the
+/// oldest. The send being recorded is never the one that goes.
 const SENDS_IN_ALL: usize = 100_000;
 
 /// How often, at most, a full [`RecentSends`] looks for lapsed sends.
@@ -254,6 +255,15 @@ impl Default for RecentSends {
 /// The hash of the oldest send in `held`.
 fn oldest_send(held: &HashMap<String, u64>) -> Option<String> {
     held.iter().min_by_key(|(_, at)| **at).map(|(hash, _)| hash.clone())
+}
+
+/// Give a map's spare room back once it holds far fewer entries than it has
+/// room for: a holder that filled up and then lapsed keeps no more than it
+/// needs.
+fn shrink_if_sparse<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
+    if map.capacity() > 64 && map.len() < map.capacity() / 4 {
+        map.shrink_to(map.len() * 2);
+    }
 }
 
 impl RecentSends {
@@ -290,22 +300,44 @@ impl RecentSends {
                 let before = held.len();
                 held.retain(|_, at| at_ms.saturating_sub(*at) < POSSESSION_TTL_MS);
                 *total -= before - held.len();
+                shrink_if_sparse(held);
             }
             by_holder.retain(|_, held| !held.is_empty());
+            shrink_if_sparse(by_holder);
         }
+        // The send just recorded is never the one to go.
+        let recording = |key: &(WorkspaceId, String)| key.0 == *ws && key.1 == user;
+        let spare = |key: &(WorkspaceId, String), held: &HashMap<String, u64>| {
+            held.len() > usize::from(recording(key))
+        };
         while *total > self.in_all {
-            let Some(largest) = by_holder.iter().max_by_key(|(_, held)| held.len()).map(|(key, _)| key.clone()) else {
+            let Some(most) = by_holder.iter().filter(|(key, held)| spare(key, held)).map(|(_, held)| held.len()).max()
+            else {
                 break;
             };
-            let Some(held) = by_holder.get_mut(&largest) else {
+            let victim = by_holder
+                .iter()
+                .filter(|(key, held)| held.len() == most && spare(key, held))
+                .filter_map(|(key, held)| {
+                    held.iter()
+                        .filter(|(sent, _)| !(recording(key) && sent.as_str() == hash))
+                        .min_by_key(|(_, at)| **at)
+                        .map(|(sent, at)| (*at, key.clone(), sent.clone()))
+                })
+                .min_by_key(|(at, _, _)| *at);
+            let Some((_, key, sent)) = victim else {
                 break;
             };
-            if let Some(oldest) = oldest_send(held) {
-                held.remove(&oldest);
-                *total -= 1;
-            }
+            let Some(held) = by_holder.get_mut(&key) else {
+                break;
+            };
+            held.remove(&sent);
+            *total -= 1;
             if held.is_empty() {
-                by_holder.remove(&largest);
+                by_holder.remove(&key);
+                shrink_if_sparse(by_holder);
+            } else {
+                shrink_if_sparse(held);
             }
         }
     }
@@ -326,6 +358,19 @@ impl RecentSends {
     #[cfg(test)]
     fn len(&self) -> usize {
         self.sends.read().map(|sends| sends.total).unwrap_or(0)
+    }
+
+    /// How many sends `(ws, user)`'s map has room for, and the outer map's room
+    /// for holders.
+    #[cfg(test)]
+    fn room(&self, ws: &WorkspaceId, user: &str) -> (usize, usize) {
+        self.sends
+            .read()
+            .map(|sends| {
+                let held = sends.by_holder.get(&(ws.clone(), user.to_string())).map_or(0, HashMap::capacity);
+                (held, sends.by_holder.capacity())
+            })
+            .unwrap_or((0, 0))
     }
 
     #[cfg(test)]
@@ -3914,31 +3959,50 @@ mod tests {
         assert!(!store.holds_possession(&alpha, "erin", &hash));
     }
 
-    /// A caller who sends more than the bound loses only their own oldest
-    /// sends in that workspace: another caller's stay there, and every send in
-    /// another workspace stays, theirs included.
+    /// A caller who sends far more than any shared bound would hold loses only
+    /// their own oldest sends in that workspace: another caller's stay there,
+    /// and every send in another workspace stays, theirs included.
     #[test]
     fn a_flood_of_sends_evicts_only_the_senders_own_oldest() {
-        let sends = RecentSends::default();
+        let sends = RecentSends::with_limits(5, 12);
         let alpha = WorkspaceId::from_configured("alpha").unwrap();
         let beta = WorkspaceId::from_configured("beta").unwrap();
         let start = 1_000_000_000_000;
         sends.record(&alpha, "bob", "bob's picture", start);
         sends.record(&beta, "carol", "carol's picture", start);
         sends.record(&beta, "mallory", "mallory's picture", start);
-        let flood = SENDS_PER_HOLDER as u64 + 100;
+        let flood = 1_000;
         for i in 0..flood {
-            sends.record(&alpha, "mallory", &format!("{i:064}"), start + 1 + i);
+            sends.record(&alpha, "mallory", &format!("m{i}"), start + 1 + i);
         }
         let now = start + flood + 1;
         assert!(sends.holds(&alpha, "bob", "bob's picture", now), "another caller's send in the flooded workspace stays");
         assert!(sends.holds(&beta, "carol", "carol's picture", now), "a send in another workspace stays");
         assert!(sends.holds(&beta, "mallory", "mallory's picture", now), "and so does her own there");
-        assert_eq!(sends.held_by(&alpha, "mallory"), SENDS_PER_HOLDER);
-        assert!(!sends.holds(&alpha, "mallory", &format!("{:064}", 99), now), "her oldest went");
-        assert!(sends.holds(&alpha, "mallory", &format!("{:064}", 100), now));
-        assert!(sends.holds(&alpha, "mallory", &format!("{:064}", flood - 1), now), "her newest stays");
-        assert_eq!(sends.len(), 3 + SENDS_PER_HOLDER);
+        assert_eq!(sends.held_by(&alpha, "mallory"), 5);
+        assert!(!sends.holds(&alpha, "mallory", &format!("m{}", flood - 6), now), "her oldest went");
+        for i in flood - 5..flood {
+            assert!(sends.holds(&alpha, "mallory", &format!("m{i}"), now), "her newest stay");
+        }
+        assert_eq!(sends.len(), 8);
+    }
+
+    /// The bound itself: a caller keeps their newest 16,384 sends in a
+    /// workspace.
+    #[test]
+    fn a_caller_keeps_their_newest_sends_up_to_the_bound() {
+        let sends = RecentSends::default();
+        let ws = WorkspaceId::single_tenant();
+        let start = 1_000_000_000_000;
+        let flood = SENDS_PER_HOLDER as u64 + 100;
+        for i in 0..flood {
+            sends.record(&ws, "mallory", &format!("{i:064}"), start + i);
+        }
+        let now = start + flood;
+        assert_eq!(sends.held_by(&ws, "mallory"), 16_384);
+        assert!(!sends.holds(&ws, "mallory", &format!("{:064}", 99), now), "her oldest went");
+        assert!(sends.holds(&ws, "mallory", &format!("{:064}", 100), now));
+        assert!(sends.holds(&ws, "mallory", &format!("{:064}", flood - 1), now), "her newest stays");
     }
 
     /// An import writes a page after sending its files, so a caller's bound
@@ -3977,6 +4041,103 @@ mod tests {
         for (ws, user, hash) in [(&alpha, "bob", "b0"), (&alpha, "bob", "b1"), (&alpha, "carol", "c0"), (&beta, "dave", "d0")] {
             assert!(sends.holds(ws, user, hash, at(32)), "{user} keeps {hash}");
         }
+    }
+
+    /// Of holders who hold as many, the one whose oldest send is the oldest
+    /// gives it up; map order never decides.
+    #[test]
+    fn at_the_ceiling_the_oldest_of_the_largest_holders_goes() {
+        let sends = RecentSends::with_limits(5, 100);
+        let ws = WorkspaceId::single_tenant();
+        let at = |n: u64| 1_000_000_000_000 + n;
+        for n in 0..100 {
+            sends.record(&ws, &format!("u{n}"), "only", at(n));
+        }
+        sends.record(&ws, "u100", "only", at(100));
+        assert_eq!(sends.len(), 100);
+        assert!(!sends.holds(&ws, "u0", "only", at(101)), "the oldest of a hundred equal holders");
+        for n in 1..=100 {
+            assert!(sends.holds(&ws, &format!("u{n}"), "only", at(101)), "u{n} keeps its send");
+        }
+    }
+
+    /// The send being recorded stays even when it is the oldest there is, or
+    /// its caller's only one.
+    #[test]
+    fn the_send_being_recorded_is_never_the_one_that_goes() {
+        let sends = RecentSends::with_limits(5, 3);
+        let ws = WorkspaceId::single_tenant();
+        let at = |n: u64| 1_000_000_000_000 + n;
+        for (n, user) in ["ann", "ben", "cal"].into_iter().enumerate() {
+            sends.record(&ws, user, "only", at(10 + n as u64));
+        }
+        // Recorded late, with an older time than any other send.
+        sends.record(&ws, "dee", "only", at(1));
+        assert!(sends.holds(&ws, "dee", "only", at(20)), "the send being recorded");
+        assert!(!sends.holds(&ws, "ann", "only", at(20)), "the oldest of the others went instead");
+        assert!(sends.holds(&ws, "ben", "only", at(20)));
+        assert!(sends.holds(&ws, "cal", "only", at(20)));
+        // The largest holder gives up its oldest, never the send it is recording.
+        sends.record(&ws, "ben", "second", at(0));
+        assert!(sends.holds(&ws, "ben", "second", at(20)), "recorded, though older than ben's other send");
+        assert!(!sends.holds(&ws, "ben", "only", at(20)));
+        assert_eq!(sends.len(), 3);
+    }
+
+    /// A holder that filled up and then lapsed gives its room back, and so
+    /// does the map of holders.
+    #[test]
+    fn a_holder_that_lapses_gives_its_room_back() {
+        // At the ceiling once everything is recorded, so only the last send goes over it.
+        let sends = RecentSends::with_limits(2_000, 1_501);
+        let ws = WorkspaceId::single_tenant();
+        let start = 1_000_000_000_000;
+        for i in 0..1_000 {
+            sends.record(&ws, "mallory", &format!("m{i}"), start);
+        }
+        for n in 0..500 {
+            sends.record(&ws, &format!("u{n}"), "only", start);
+        }
+        sends.record(&ws, "mallory", "fresh", start + POSSESSION_TTL_MS - 5);
+        assert!(sends.room(&ws, "mallory").0 >= 1_000);
+        assert!(sends.room(&ws, "mallory").1 >= 500);
+        // Over the ceiling a day later: everything but the fresh send lapsed.
+        sends.record(&ws, "bob", "later", start + POSSESSION_TTL_MS);
+        assert_eq!(sends.held_by(&ws, "mallory"), 1);
+        assert_eq!(sends.len(), 2);
+        let (held, holders) = sends.room(&ws, "mallory");
+        assert!(held < 16, "mallory's map keeps room for {held}");
+        assert!(holders < 16, "the map of holders keeps room for {holders}");
+    }
+
+    /// Lapsed sends are looked for at most once a minute; in between, the
+    /// largest holder gives up its oldest live send instead.
+    #[test]
+    fn lapsed_sends_are_looked_for_at_most_once_a_minute() {
+        let sends = RecentSends::with_limits(5, 4);
+        let ws = WorkspaceId::single_tenant();
+        let start = 1_000_000_000_000;
+        let lapse = start + POSSESSION_TTL_MS;
+        sends.record(&ws, "ann", "a1", start);
+        sends.record(&ws, "ben", "b1", start + 1);
+        sends.record(&ws, "mal", "m1", lapse - 100);
+        sends.record(&ws, "mal", "m2", lapse - 99);
+        assert_eq!(sends.len(), 4);
+        // ann's send has lapsed: the first look drops it.
+        sends.record(&ws, "cal", "c1", lapse);
+        assert_eq!(sends.held_by(&ws, "ann"), 0);
+        assert_eq!(sends.held_by(&ws, "ben"), 1);
+        // Half a minute on, ben's send has lapsed too, but it is too soon to
+        // look again: mal, who holds the most, gives up m1.
+        sends.record(&ws, "mal", "m3", lapse + 30_000);
+        assert_eq!(sends.held_by(&ws, "ben"), 1, "not looked for again within the minute");
+        assert!(!sends.holds(&ws, "mal", "m1", lapse + 30_000));
+        assert!(sends.holds(&ws, "mal", "m2", lapse + 30_000));
+        // A minute after the first look, ben's lapsed send goes and mal keeps both.
+        sends.record(&ws, "dee", "d1", lapse + 60_000);
+        assert_eq!(sends.held_by(&ws, "ben"), 0);
+        assert_eq!(sends.held_by(&ws, "mal"), 2);
+        assert_eq!(sends.len(), 4);
     }
 
     /// Past the ceiling, lapsed sends go before anyone's live ones.

@@ -2158,3 +2158,36 @@ async fn a_finalize_lets_no_one_name_a_file_they_did_not_send() {
     assert_eq!(relay.names_in_a_new_document("alice", &hash).await, Ok(()));
     assert_eq!(relay.download_url_status("alice", &hash).await, StatusCode::OK);
 }
+
+/// An upload the relay refuses records no one as having the file: one over
+/// the workspace's storage quota (507), and one put in storage whose record
+/// couldn't be written (500).
+#[tokio::test]
+async fn a_refused_upload_lets_no_one_name_the_file() {
+    let relay = Relay::running().await;
+    let refused = |r: &Result<(), String>| r.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND"));
+
+    let over_quota = b"a photo over the quota".as_slice();
+    let hash = BlobStore::compute_hash(over_quota);
+    let sent = reqwest::Client::new()
+        .post(format!("{}/api/blobs/{hash}", relay.base))
+        .bearer_auth(relay.issuer.mint_with_limits("bob", WS, WorkspaceRole::Member, Some(1), None))
+        .header("content-type", "image/png")
+        .body(over_quota.to_vec())
+        .send()
+        .await
+        .expect("send a file");
+    assert_eq!(sent.status(), StatusCode::INSUFFICIENT_STORAGE);
+    let named = relay.names_in_a_new_document("bob", &hash).await;
+    assert!(refused(&named), "over the quota: {named:?}");
+
+    // A directory where the record of stored files goes: the bytes reach
+    // storage, and recording them fails.
+    let record = relay.dir.path().join("relay_documents/blob_index.json");
+    let _ = std::fs::remove_file(&record);
+    std::fs::create_dir_all(&record).expect("a directory in the record's place");
+    let (status, hash) = relay.send_file_as("bob", b"a photo whose record failed").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let named = relay.names_in_a_new_document("bob", &hash).await;
+    assert!(refused(&named), "record failed: {named:?}");
+}
