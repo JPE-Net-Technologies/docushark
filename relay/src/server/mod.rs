@@ -4287,6 +4287,23 @@ async fn resolve_blob_workspace(
 }
 
 /// Upload a blob (POST /api/blobs/:hash)
+/// Run `work` on the blocking pool, holding `permit` until it's done. An
+/// upload's permit counts the memory its body takes, and work on the pool
+/// carries on with its copy of the body even once the request has gone (a
+/// client that hung up): let go with the request, the permit let another
+/// upload read its body in alongside.
+fn on_blocking_pool_holding<T: Send + 'static>(
+    permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    tokio::task::spawn_blocking(move || {
+        // `work`, and what it holds, go first.
+        let done = work();
+        drop(permit);
+        done
+    })
+}
+
 async fn blob_upload_handler(
     Path(hash): Path<String>,
     State(state): State<Arc<ServerState>>,
@@ -4306,9 +4323,10 @@ async fn blob_upload_handler(
     // RB-1b (JP-299): acquire a permit *before* buffering the body so a burst of
     // concurrent uploads can't OOM the pod — worst-case upload RAM is bounded to
     // `max_concurrent_blob_uploads × max_blob_bytes`. The permit is held until
-    // this handler returns (covers the buffer + the store write).
-    let _permit = match state.blob_upload_gate().clone().acquire_owned().await {
-        Ok(p) => p,
+    // this handler returns (covers the buffer + the store write), and until
+    // the hash below is done, should the client hang up first.
+    let permit = match state.blob_upload_gate().clone().acquire_owned().await {
+        Ok(p) => Arc::new(p),
         Err(_) => {
             return (StatusCode::SERVICE_UNAVAILABLE, "upload gate unavailable".to_string())
                 .into_response()
@@ -4348,7 +4366,7 @@ async fn blob_upload_handler(
         // check the presigned path can't perform. On the blocking pool, as it
         // reads up to `max_blob_bytes`. Once checked, the hash is the one the
         // PUT below signs: the bytes are hashed once, and sent uncopied.
-        let actual = match tokio::task::spawn_blocking({
+        let actual = match on_blocking_pool_holding(Arc::clone(&permit), {
             let body = body.clone();
             move || BlobStore::compute_hash(&body)
         })
@@ -8067,6 +8085,30 @@ mod tests {
         state.sweep(Some(SWEEP_TICK), 1, &backoffs);
         assert!(!saved("s3"), "the snapshot pass was left alone");
         assert!(state.doc_store().get_document(&ws, &cold_id).is_err(), "the volume-cache pass ran");
+    }
+
+    /// Work for a request on the blocking pool holds the request's permit
+    /// until the work is done, even once the request has gone: a cancelled
+    /// upload's hash keeps its copy of the body, which the permit counts.
+    /// Before, the permit was let go with the request, and another upload
+    /// could read its body in alongside.
+    #[tokio::test]
+    async fn work_on_the_blocking_pool_holds_its_permit_until_done() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = Arc::new(Arc::clone(&gate).acquire_owned().await.unwrap());
+        let (started, finish) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let (s, f) = (Arc::clone(&started), Arc::clone(&finish));
+        let work = on_blocking_pool_holding(Arc::clone(&permit), move || {
+            s.set();
+            f.wait()
+        });
+        assert!(started.wait(), "the work started");
+        // The request is gone: its handler was dropped.
+        drop(permit);
+        assert_eq!(gate.available_permits(), 0, "the work holds the permit");
+        finish.set();
+        assert!(work.await.unwrap(), "the work finished");
+        assert_eq!(gate.available_permits(), 1, "and let it go");
     }
 
     /// A sweeper fed by the ticks sent on the returned sender.
