@@ -122,6 +122,13 @@ paths:
     put:
       tags: [docs]
       summary: Save (create or replace) a document
+      description: |
+        A save doesn't change who can read the document. A new document's
+        owner is the caller, and it starts unshared: the body's `ownerId` and
+        `sharedWith` aren't taken, nor an `ownerName` sent with another user's
+        `ownerId`. An existing one keeps its stored owner, owner name and
+        shares, whatever the body says; they change through
+        `POST /api/docs/{id}/share` and `POST /api/docs/{id}/transfer`.
       security:
         - bearerAuth: []
       parameters:
@@ -140,7 +147,8 @@ paths:
           description: |
             Deliberately re-create a tombstoned (deleted) id (JP-375). Without it,
             saving a tombstoned id is refused with 410. Gated to the document's
-            original owner or a workspace admin.
+            original owner or a workspace admin. The tombstone is cleared and
+            the document saved in one step: no other save lands in between.
       requestBody:
         required: true
         content:
@@ -162,6 +170,12 @@ paths:
                     type: integer
                     format: int64
                     description: The document's `serverVersion` after this save.
+        '403':
+          description: |
+            The caller can't write the document, checked as the save is made,
+            so one created or restored meanwhile counts. Also a restore
+            (`overrideTombstone=true`) by someone who is neither the deleted
+            document's owner nor a workspace admin.
         '409':
           description: Version conflict.
         '410':
@@ -206,7 +220,8 @@ paths:
       description: |
         Replaces the document's `sharedWith` list with the entries given: a
         user left out, or sent with permission `none`, loses access. Issues no
-        link. Owner-only: the document's owner or a workspace owner.
+        link. Owner-only: the document's owner or a workspace owner, checked
+        as the change is made, so a transfer that lands first counts.
       security:
         - bearerAuth: []
       requestBody:
@@ -229,6 +244,10 @@ paths:
     post:
       tags: [docs]
       summary: Transfer ownership of a document
+      description: |
+        Owner-only: the document's owner or a workspace owner, checked as the
+        transfer is made. Of two transfers sent together by the owner, the
+        second is refused: its caller is no longer the owner.
       security:
         - bearerAuth: []
       requestBody:
@@ -241,7 +260,9 @@ paths:
         '200':
           description: Ownership transferred.
         '403':
-          description: Caller is not the current owner.
+          description: The caller is neither the document's owner nor a workspace owner.
+        '404':
+          description: Document not found in the caller's workspace.
 
   /api/docs/{id}/collection:
     parameters:
@@ -1311,6 +1332,9 @@ components:
           description: Last modification time, in milliseconds since the Unix epoch.
         ownerId:
           type: string
+          description: |
+            The document's owner, set by the relay: its creator, until
+            `POST /api/docs/{id}/transfer`. A save's value isn't taken.
         isRelayDocument:
           type: boolean
           description: Wire-field for clients to distinguish local-only vs relay-stored.

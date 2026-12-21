@@ -12,8 +12,9 @@
 //!
 //! The paths: a share revoked, or lowered to none; a member's grants dropped by
 //! the control plane (`purge-member`, `retain-members`); ownership moved off a
-//! document every member could edit; a save whose share list leaves the reader
-//! out.
+//! document every member could edit. A save doesn't change who can read a
+//! document (the share list in its body isn't taken), so a reader it leaves
+//! out stays as it was.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -506,10 +507,11 @@ async fn members_lose_a_document_whose_ownership_moves_to_someone_else() {
     reaches_only_the_kept(&mut alice, &mut dave, &mut bob, "after").await;
 }
 
-/// A save carries the document's share list. One that leaves a reader out
-/// takes the document from them at once, as a share change does.
+/// A save doesn't change who can read the document: the share list in its
+/// body isn't taken. A reader it leaves out is told nothing, and goes on
+/// receiving the document.
 #[tokio::test]
-async fn a_save_whose_share_list_leaves_a_reader_out_stops_reaching_them() {
+async fn a_save_whose_share_list_leaves_a_reader_out_doesnt_cut_them_off() {
     let relay = Relay::start().await;
     let (mut alice, mut bob, mut carol) = three_joined(&relay, "d-save", "view").await;
 
@@ -526,8 +528,11 @@ async fn a_save_whose_share_list_leaves_a_reader_out_stops_reaching_them() {
         .status();
     assert_eq!(status, StatusCode::OK);
 
-    bob.expect_told_access_removed().await;
-    reaches_only_the_kept(&mut alice, &mut carol, &mut bob, "after").await;
+    assert_eq!(bob.error_within(QUIET_MS).await, None, "bob is told nothing");
+    alice.write("after").await;
+    bob.expect_update("after").await;
+    carol.expect_update("after").await;
+    assert!(bob.state_request_answered().await, "bob still gets the document's state");
 }
 
 /// Connections are matched by workspace and document: revoking a share leaves

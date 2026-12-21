@@ -59,7 +59,7 @@ use crate::sync::{
     prose_count_in_binary, shape_ids_in_json, suspicious_prose_zeroing, suspicious_zeroing, total_shape_count,
     FRESH_SHAPE_WINDOW,
     version_point_due,
-    DocHandle, DocRegistry,
+    DocHandle, DocRegistry, SweepBackoff,
 };
 pub(crate) use blob_backend::S3Backend;
 
@@ -755,8 +755,70 @@ struct RecentRestore {
 }
 
 /// A test's hook at the named points of [`ServerState::at_window`] (DSK-311).
+/// Shared, as threads at two points can be in it at once.
 #[cfg(test)]
-type WindowHook = Box<dyn FnMut(&str, &DocHandle) + Send>;
+type WindowHook = Arc<dyn Fn(&str, &DocHandle) + Send + Sync>;
+
+/// A snapshot's hold on its document: one snapshot of a document at a time,
+/// from taking its dirty flag to the last write (DSK-311). A snapshot that
+/// panics having taken the flag puts it back as it unwinds, before the hold
+/// lets go, so a flush waiting for the hold (a leave's, a restore's, the
+/// shutdown's) finds the document dirty and saves it. Put back once the hold
+/// had let go, the flag could be found taken by such a flush, which then
+/// saved nothing, and a leave evicted the document with its edits.
+struct SnapshotHold<'a> {
+    handle: &'a DocHandle,
+    /// Whether this snapshot took the dirty flag: only then does its panic
+    /// put the flag back. Put back on any panic, it marked a clean document
+    /// dirty.
+    took_flag: bool,
+    _lock: std::sync::MutexGuard<'a, ()>,
+}
+
+impl<'a> SnapshotHold<'a> {
+    /// Hold the document for a snapshot, waiting for one under way.
+    fn take(state: &ServerState, handle: &'a DocHandle) -> Self {
+        let lock = handle.try_snapshot_guard().unwrap_or_else(|| {
+            state.at_window("snapshot-wait", handle);
+            handle.snapshot_guard()
+        });
+        Self { handle, took_flag: false, _lock: lock }
+    }
+
+    /// Take the document's dirty flag ([`DocHandle::take_dirty`]): whether
+    /// it was set. A panic from then on puts it back.
+    fn take_dirty(&mut self) -> bool {
+        self.took_flag = self.handle.take_dirty();
+        self.took_flag
+    }
+}
+
+impl Drop for SnapshotHold<'_> {
+    /// Runs before the fields drop, so with the lock still held. Nothing here
+    /// may panic: a panic while unwinding aborts the process.
+    fn drop(&mut self) {
+        if self.took_flag && std::thread::panicking() {
+            self.handle.mark_dirty();
+        }
+    }
+}
+
+/// The test point "snapshot-let-go", which a snapshot passes once it has let
+/// go of its document, panicking or not: a test holds the thread there, with
+/// the document free for another flush.
+#[cfg(test)]
+struct LetGo<'a> {
+    state: &'a ServerState,
+    handle: &'a DocHandle,
+}
+
+#[cfg(test)]
+impl Drop for LetGo<'_> {
+    /// Passed while unwinding too, so a hook must not panic here.
+    fn drop(&mut self) {
+        self.state.at_window("snapshot-let-go", self.handle);
+    }
+}
 
 /// What the empty-page guard measures writing pages against (DSK-311).
 #[derive(Clone, Copy)]
@@ -1172,11 +1234,7 @@ impl ServerState {
                 _ => log::warn!("the closure record of {} can't be read, so it isn't kept on the volume", ws.as_str()),
             }
         }
-        for ((open_ws, doc_id), _) in self.sync_registry.entries() {
-            if closures.status(&open_ws) == closure::Closure::Closed {
-                self.sync_registry.evict(&open_ws, &doc_id);
-            }
-        }
+        self.drop_documents_of(|open_ws| closures.status(open_ws) == closure::Closure::Closed);
         closures.announce();
     }
 
@@ -1207,11 +1265,7 @@ impl ServerState {
         closures.mark_closed(ws);
         let recorded = self.record_closure(ws).await;
 
-        for ((open_ws, doc_id), _) in self.sync_registry.entries() {
-            if &open_ws == ws {
-                self.sync_registry.evict(&open_ws, &doc_id);
-            }
-        }
+        self.drop_documents_of(|open_ws| open_ws == ws);
         closures.announce();
         let closed_at = recorded.inspect_err(|e| {
             log::warn!("workspace {} closed, but its record isn't all written: {}", ws.as_str(), e);
@@ -1222,6 +1276,18 @@ impl ServerState {
         }
         log::info!("workspace {} closed", ws.as_str());
         Ok(closed_at)
+    }
+
+    /// Drop, unsaved, the documents of the workspaces `closed` picks: those
+    /// open, and those being opened, whose hydration is waited for (see
+    /// [`crate::sync::DocRegistry::evict`]), so that none is left open behind
+    /// a close.
+    fn drop_documents_of(&self, closed: impl Fn(&WorkspaceId) -> bool) {
+        for (ws, doc_id) in self.sync_registry.open_or_opening() {
+            if closed(&ws) {
+                self.sync_registry.evict(&ws, &doc_id);
+            }
+        }
     }
 
     /// Write the record of `ws`'s closure to the volume and to object storage:
@@ -1993,8 +2059,10 @@ impl ServerState {
     /// client's edit (DSK-311). Does nothing outside tests.
     #[cfg(test)]
     pub(crate) fn at_window(&self, point: &str, handle: &DocHandle) {
-        let mut hook = self.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(hook) = hook.as_mut() {
+        // Called with the hook's lock let go: at one point, a hook can wait
+        // for another thread to reach another.
+        let hook = self.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if let Some(hook) = hook {
             hook(point, handle);
         }
     }
@@ -2349,25 +2417,55 @@ impl ServerState {
         // One snapshot of a document at a time, from the dirty flag to the
         // last write (DSK-311): a restore's flush waits for a sweep already
         // under way, rather than finding the flag taken and its sidecar not
-        // yet written.
-        let _snapshotting = handle.snapshot_guard();
+        // yet written. A panic once the flag is taken leaves the document
+        // dirty.
+        #[cfg(test)]
+        let _let_go = LetGo { state: self, handle }; // Declared first: dropped after the hold.
+        let mut snapshotting = SnapshotHold::take(self, handle);
         if leave_restores && self.restore_in_flight(ws, doc_id) {
             return;
         }
-        if !handle.take_dirty() {
+        if !snapshotting.take_dirty() {
             return;
         }
         self.at_window("after-take-dirty", handle);
+        // A snapshot that stored the document clears the sweeper's backoff,
+        // whichever flush ran it: an edit after it is saved at the next
+        // sweep. One that couldn't (the document deleted, its workspace
+        // closed) leaves the backoff as it was.
+        if self.write_snapshot(ws, doc_id, handle, prose_baseline) {
+            let failed = handle.snapshot_backoff().succeeded();
+            if failed > 0 {
+                log::info!(
+                    "snapshot of {}/{} went through after {failed} that panicked",
+                    ws.as_str(),
+                    doc_id.as_str()
+                );
+            }
+        }
+    }
+
+    /// A snapshot's writes, once it has taken its document's dirty flag
+    /// ([`Self::snapshot_doc_inner`]): the sidecar, then the stored body.
+    /// Whether the document is stored as it is now: either written, or the
+    /// stored body found the same.
+    fn write_snapshot(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        handle: &Arc<DocHandle>,
+        prose_baseline: ProseBaseline,
+    ) -> bool {
         // A deleted document writes nothing (DSK-270): a session still open on
         // it would otherwise put a sidecar, and a version, back on disk for an
         // id that no longer exists, where nothing would ever remove them.
         if self.doc_store.is_deleted(ws, doc_id) {
-            return;
+            return false;
         }
         // Nor does a closed workspace's: what wasn't saved when it closed stays
         // unsaved.
         if self.doc_store.closures().check(ws).is_err() {
-            return;
+            return false;
         }
 
         // What is stored now: what the guard measures from, and what the writes
@@ -2497,6 +2595,7 @@ impl ServerState {
         // a write failure is logged; `dirty` is re-marked at the JSON step's
         // retry, and the next sweep rewrites both.
         let mut sidecar = None;
+        let mut wrote_sidecar = false;
         if self.binary_persistence {
             let version = self
                 .doc_store
@@ -2504,7 +2603,8 @@ impl ServerState {
                 .and_then(|m| m.server_version)
                 .unwrap_or(0);
             let bytes = handle.encode_binary(version);
-            if let Err(e) = self.doc_store.persist_ydoc_binary(ws, doc_id, &bytes) {
+            let written = self.doc_store.persist_ydoc_binary(ws, doc_id, &bytes);
+            if let Err(e) = &written {
                 handle.mark_dirty();
                 log::warn!(
                     "binary Y.Doc snapshot failed for {}/{}: {} — will retry",
@@ -2533,18 +2633,22 @@ impl ServerState {
                     self.capture_version_point(ws, doc_id, "periodic");
                 }
             }
+            wrote_sidecar = written.is_ok();
             sidecar = Some(bytes);
             // The stored body's write follows: an edit landing now is in
             // neither the sidecar just written nor, maybe, the body.
             self.at_window("after-sidecar-write", handle);
         }
 
-        let Some(page) = handle.page_id() else { return };
+        let Some(page) = handle.page_id() else { return wrote_sidecar };
         let mut json = match self.doc_store.get_document(ws, doc_id) {
             Ok(json) => json,
             // Doc deleted out from under us → nothing to persist.
-            Err(_) => return,
+            Err(_) => return wrote_sidecar,
         };
+        // The body is written back below: a change landing now is in it as
+        // it was read.
+        self.at_window("after-body-read", handle);
         // Divergence guard (JP-340): the flatten writes all pages, but we only
         // persist when the stored active page still matches what we hydrated —
         // a mismatch means the JSON body drifted from what's resident (e.g. the
@@ -2559,11 +2663,11 @@ impl ServerState {
                 ws.as_str(),
                 doc_id.as_str()
             );
-            return;
+            return wrote_sidecar;
         }
         if !handle.flatten_into(&mut json) {
             // Page object missing in the body — treat like divergence.
-            return;
+            return wrote_sidecar;
         }
         // JP-278: the flatten above writes shapes + prose but never the
         // top-level `blobReferences` array the relay refcounts against — so a
@@ -2602,7 +2706,7 @@ impl ServerState {
                 prior_sidecar.is_some_and(|before| crate::sync::same_document(&before, &now))
             });
             if same_sidecar && !self.doc_store.upload_unconfirmed(ws, doc_id) {
-                return;
+                return true;
             }
             json["modifiedAt"] = stored["modifiedAt"].clone();
         }
@@ -2623,6 +2727,7 @@ impl ServerState {
                         cap
                     );
                 }
+                true
             }
             Err(e) => {
                 // Retry on the next tick rather than dropping the edit.
@@ -2633,6 +2738,7 @@ impl ServerState {
                     doc_id.as_str(),
                     e
                 );
+                wrote_sidecar
             }
         }
     }
@@ -2682,10 +2788,24 @@ impl ServerState {
     /// Snapshot every resident dirty doc (JP-36). Driven by the graceful
     /// shutdown flush, which first waits a while for restores running to end
     /// ([`Self::wait_for_restores`]); the interval sweeper uses
-    /// [`Self::sweep_snapshots`].
+    /// [`Self::sweep_snapshots`]. A snapshot that panics is logged, and the
+    /// flush carries on with the others. Stopped there, it left the documents
+    /// after it unsaved, and the shutdown skipped draining the upload queue;
+    /// and a document whose snapshot keeps panicking stays dirty
+    /// ([`SnapshotHold`]), so every shutdown reached it.
     pub(crate) fn snapshot_all(&self) {
         for ((ws, doc_id), handle) in self.sync_registry.entries() {
-            self.snapshot_doc(&ws, &doc_id, &handle);
+            let snapshot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.snapshot_doc(&ws, &doc_id, &handle)
+            }));
+            if let Err(panic) = snapshot {
+                log::error!(
+                    "shutdown snapshot of {}/{} panicked; its edits since the last save aren't saved: {}",
+                    ws.as_str(),
+                    doc_id.as_str(),
+                    panic_message(&panic)
+                );
+            }
         }
     }
 
@@ -2696,15 +2816,64 @@ impl ServerState {
     /// tag while the stored body moved on, and the next hydrate could drop a
     /// peer's edit made after the restore. It could also compare the
     /// half-restored document with the stored body and report a wipe.
-    pub(crate) fn sweep_snapshots(&self) {
+    pub(crate) fn sweep_snapshots(&self, tick: std::time::Duration) {
+        let cap = backoff_cap(tick);
         for ((ws, doc_id), handle) in self.sync_registry.entries() {
             if self.restore_in_flight(&ws, &doc_id) {
                 continue;
             }
+            // A document whose snapshot keeps panicking is left alone for a
+            // while: every try was reported, and could rewrite and upload its
+            // sidecar.
+            let backoff = handle.snapshot_backoff();
+            if backoff.skip() {
+                continue;
+            }
             // Checked again under the document's snapshot lock, which a
-            // restore that took the document meanwhile may hold.
-            self.snapshot_doc_inner(&ws, &doc_id, &handle, ProseBaseline::Sidecar, true);
+            // restore that took the document meanwhile may hold. A snapshot
+            // that panics leaves its document dirty ([`SnapshotHold`]), and
+            // this sweep carries on with the others.
+            let snapshot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.snapshot_doc_inner(&ws, &doc_id, &handle, ProseBaseline::Sidecar, true)
+            }));
+            // One that writes the document clears the backoff, whichever
+            // flush it is ([`Self::snapshot_doc_inner`]).
+            if let Err(panic) = snapshot {
+                let (ws, doc) = (ws.as_str(), doc_id.as_str());
+                let (failures, left_for) = backoff.failed(cap);
+                let panic = panic_message(&panic);
+                if failures == 1 {
+                    log::error!("snapshot of {ws}/{doc} panicked; it stays dirty, left for {left_for} sweep(s): {panic}");
+                } else {
+                    log::warn!("snapshot of {ws}/{doc} panicked again, {failures} in a row; left for {left_for} sweeps: {panic}");
+                }
+            }
         }
+    }
+
+    /// One pass of the sweeper: flatten dirty Y.Docs first (JP-36), when
+    /// snapshots are on (`snapshots`, the sweeper's tick), then reclaim cold,
+    /// R2-confirmed docs from the volume cache (JP-231), then reclaim deferred
+    /// orphans whose grace has elapsed (JP-127 follow-up; no-op when grace is
+    /// 0 or nothing is pending). Each runs on its own, and one that keeps
+    /// panicking is left for a while by its own backoff, from the sweeper's
+    /// `backoffs` ([`sweep_passes`]).
+    pub(crate) fn sweep(&self, snapshots: Option<std::time::Duration>, doc_cache_max_bytes: u64, backoffs: &PassBackoffs) {
+        let passes: [(&str, &SweepBackoff, &dyn Fn()); 3] = [
+            ("snapshot", &backoffs.snapshot, &|| {
+                if let Some(tick) = snapshots {
+                    self.sweep_snapshots(tick);
+                }
+            }),
+            ("volume-cache", &backoffs.volume_cache, &|| self.evict_cold_docs_if_over_budget(doc_cache_max_bytes)),
+            ("orphan-reclaim", &backoffs.orphan_reclaim, &|| {
+                let reclaimed = self.blob_store.reclaim_expired_orphans();
+                if reclaimed > 0 {
+                    log::info!("sweeper reclaimed {} expired orphan blob(s)", reclaimed);
+                }
+            }),
+        ];
+        sweep_passes(&passes, backoffs.cap);
     }
 
     /// Make a document's binary state current before a version is taken
@@ -2768,12 +2937,9 @@ impl ServerState {
         }
         let low_water = max_bytes / 100 * 85;
         let snapshot = self.doc_store.cache_snapshot();
-        let resident: HashSet<(WorkspaceId, DocId)> = self
-            .sync_registry
-            .entries()
-            .into_iter()
-            .map(|((ws, doc_id), _)| (ws, doc_id))
-            .collect();
+        // A document being opened counts too: it's about to be resident, and
+        // its snapshots will read and write its body on the volume.
+        let resident: HashSet<(WorkspaceId, DocId)> = self.sync_registry.open_or_opening().into_iter().collect();
         let victims = documents::select_victims(&snapshot, &resident, max_bytes, low_water);
         if victims.is_empty() {
             log::info!(
@@ -2978,6 +3144,81 @@ impl ServerState {
             );
         }
     }
+}
+
+/// The snapshot sweeper's loop (JP-36): one `sweep` per tick, until the ticks
+/// end. A sweep that panics is logged, and the next tick sweeps again: the
+/// panic used to end the sweeper for the life of the process, and dirty
+/// documents were then saved only as their last client left. The sweep runs
+/// on the async worker, as one sequence: its passes check, then act, and on a
+/// one-worker runtime nothing else of the relay lands in between.
+async fn run_sweeper<T>(mut ticks: impl futures_util::Stream<Item = T> + Unpin, sweep: impl Fn()) {
+    while ticks.next().await.is_some() {
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&sweep)) {
+            log::error!("snapshot sweep panicked: {}", panic_message(&panic));
+        }
+    }
+}
+
+/// Run the sweeper's passes in turn, each on its own: a pass that panics is
+/// logged, and the passes after it run all the same. Caught for the whole
+/// sweep, a volume-cache pass that panicked at every tick also kept the
+/// orphan reclaim from ever running. A pass that keeps panicking is left for
+/// twice as many sweeps after each failure, up to `cap`, by its own backoff,
+/// which holds up no other pass: tried at every tick, it was reported twice
+/// at every tick, some 17,000 times a day at the default ten seconds.
+fn sweep_passes(passes: &[(&str, &SweepBackoff, &dyn Fn())], cap: u32) {
+    for (name, backoff, pass) in passes {
+        if backoff.skip() {
+            continue;
+        }
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(pass)) {
+            Ok(()) => {
+                let failed = backoff.succeeded();
+                if failed > 0 {
+                    log::info!("the sweeper's {name} pass went through after {failed} that panicked");
+                }
+            }
+            Err(panic) => {
+                let (failures, left_for) = backoff.failed(cap);
+                let panic = panic_message(&panic);
+                if failures == 1 {
+                    log::error!("the sweeper's {name} pass panicked; left for {left_for} sweep(s): {panic}");
+                } else {
+                    log::warn!("the sweeper's {name} pass panicked again, {failures} in a row; left for {left_for} sweeps: {panic}");
+                }
+            }
+        }
+    }
+}
+
+/// The sweeper's passes' backoffs, one each ([`sweep_passes`]), kept by the
+/// sweeper from one sweep to the next.
+pub(crate) struct PassBackoffs {
+    /// The most sweeps a pass is left for: about an hour of them.
+    cap: u32,
+    snapshot: SweepBackoff,
+    volume_cache: SweepBackoff,
+    orphan_reclaim: SweepBackoff,
+}
+
+impl PassBackoffs {
+    /// For a sweep every `tick`.
+    pub(crate) fn new(tick: std::time::Duration) -> Self {
+        Self {
+            cap: backoff_cap(tick),
+            snapshot: SweepBackoff::default(),
+            volume_cache: SweepBackoff::default(),
+            orphan_reclaim: SweepBackoff::default(),
+        }
+    }
+}
+
+/// The most sweeps the sweeper leaves work that keeps panicking (a
+/// document's snapshot, or one of its passes), at a sweep every `tick`:
+/// about an hour of them.
+fn backoff_cap(tick: std::time::Duration) -> u32 {
+    u32::try_from(3600 / tick.as_secs().max(1)).unwrap_or(u32::MAX).max(1)
 }
 
 /// WebSocket server manager
@@ -3510,21 +3751,12 @@ impl WebSocketServer {
                     tokio::time::interval(std::time::Duration::from_secs(tick_secs));
                 // Skip the immediate first tick; nothing is dirty at startup.
                 ticker.tick().await;
-                loop {
-                    ticker.tick().await;
-                    // Flatten dirty Y.Docs first (JP-36), then reclaim cold,
-                    // R2-confirmed docs from the volume cache (JP-231).
-                    if snapshot_interval_secs > 0 {
-                        sweeper_state.sweep_snapshots();
-                    }
-                    sweeper_state.evict_cold_docs_if_over_budget(doc_cache_max_bytes);
-                    // JP-127 follow-up: reclaim deferred orphans whose grace has
-                    // elapsed (no-op when grace is 0 or nothing is pending).
-                    let reclaimed = sweeper_state.blob_store.reclaim_expired_orphans();
-                    if reclaimed > 0 {
-                        log::info!("sweeper reclaimed {} expired orphan blob(s)", reclaimed);
-                    }
-                }
+                let snapshots = (snapshot_interval_secs > 0).then(|| std::time::Duration::from_secs(tick_secs));
+                let backoffs = PassBackoffs::new(std::time::Duration::from_secs(tick_secs));
+                run_sweeper(tokio_stream::wrappers::IntervalStream::new(ticker), move || {
+                    sweeper_state.sweep(snapshots, doc_cache_max_bytes, &backoffs)
+                })
+                .await;
             });
             *self.snapshot_task.write().await = Some(handle);
         }
@@ -4134,6 +4366,23 @@ async fn resolve_blob_workspace(
 }
 
 /// Upload a blob (POST /api/blobs/:hash)
+/// Run `work` on the blocking pool, holding `permit` until it's done. An
+/// upload's permit counts the memory its body takes, and work on the pool
+/// carries on with its copy of the body even once the request has gone (a
+/// client that hung up): let go with the request, the permit let another
+/// upload read its body in alongside.
+fn on_blocking_pool_holding<T: Send + 'static>(
+    permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    tokio::task::spawn_blocking(move || {
+        // `work`, and what it holds, go first.
+        let done = work();
+        drop(permit);
+        done
+    })
+}
+
 async fn blob_upload_handler(
     Path(hash): Path<String>,
     State(state): State<Arc<ServerState>>,
@@ -4153,9 +4402,10 @@ async fn blob_upload_handler(
     // RB-1b (JP-299): acquire a permit *before* buffering the body so a burst of
     // concurrent uploads can't OOM the pod — worst-case upload RAM is bounded to
     // `max_concurrent_blob_uploads × max_blob_bytes`. The permit is held until
-    // this handler returns (covers the buffer + the store write).
-    let _permit = match state.blob_upload_gate().clone().acquire_owned().await {
-        Ok(p) => p,
+    // this handler returns (covers the buffer + the store write), and until
+    // the hash below is done, should the client hang up first.
+    let permit = match state.blob_upload_gate().clone().acquire_owned().await {
+        Ok(p) => Arc::new(p),
         Err(_) => {
             return (StatusCode::SERVICE_UNAVAILABLE, "upload gate unavailable".to_string())
                 .into_response()
@@ -4192,8 +4442,21 @@ async fn blob_upload_handler(
     // a client that can't do the presigned direct PUT still works end-to-end.
     if let Some(s3) = state.s3_backend() {
         // We hold the bytes here, so verify the content hash — the integrity
-        // check the presigned path can't perform.
-        let actual = BlobStore::compute_hash(&body);
+        // check the presigned path can't perform. On the blocking pool, as it
+        // reads up to `max_blob_bytes`. Once checked, the hash is the one the
+        // PUT below signs: the bytes are hashed once, and sent uncopied.
+        let actual = match on_blocking_pool_holding(Arc::clone(&permit), {
+            let body = body.clone();
+            move || BlobStore::compute_hash(&body)
+        })
+        .await
+        {
+            Ok(actual) => actual,
+            Err(e) => {
+                log::error!("hashing a proxy upload for {} failed: {}", ws.as_str(), e);
+                return (StatusCode::INTERNAL_SERVER_ERROR, "blob hash failed".to_string()).into_response();
+            }
+        };
         if actual != hash {
             return (
                 StatusCode::BAD_REQUEST,
@@ -4226,7 +4489,7 @@ async fn blob_upload_handler(
                     .into_response();
             }
         }
-        if let Err(e) = s3.put_object(&ws, &hash, body.to_vec(), &mime_type).await {
+        if let Err(e) = s3.put_object(&ws, &hash, body.clone(), &mime_type).await {
             log::warn!("proxy upload to object storage failed for {}/{}: {}", ws.as_str(), hash, e);
             return (StatusCode::BAD_GATEWAY, "blob store unavailable".to_string()).into_response();
         }
@@ -6075,6 +6338,31 @@ mod tests {
         ))
     }
 
+    /// `test_server_state`, with the binary sidecars on or off.
+    fn test_server_state_sidecars(sidecars: bool) -> Arc<ServerState> {
+        let tenancy = TenancyConfig::default();
+        let write_limiter = Arc::new(build_workspace_limiter(tenancy.limits.writes_per_sec, tenancy.limits.writes_burst));
+        Arc::new(ServerState::new(
+            tempfile::tempdir().unwrap().keep(),
+            StorageConfig::default(),
+            test_auth_state(),
+            None,
+            "default".to_string(),
+            tenancy,
+            write_limiter,
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            false,
+            sidecars,
+            true,
+            0,
+            20,
+            false,
+            #[cfg(debug_assertions)]
+            None,
+        ))
+    }
+
     /// `test_server_state_with`, on other storage.
     fn test_server_state_storing(storage: StorageConfig) -> Arc<ServerState> {
         let tenancy = TenancyConfig::default();
@@ -6557,6 +6845,53 @@ mod tests {
         assert!(shared(&state), "back in step");
     }
 
+    /// A change of access stored while a snapshot is under way stays. The
+    /// snapshot writes back the body it read, and used to put back a share
+    /// revoked meanwhile and the owner a transfer had replaced.
+    #[tokio::test]
+    async fn a_snapshot_under_way_keeps_a_change_of_access_made_meanwhile() {
+        let state = test_server_state_with(TenancyConfig::default(), true).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("shared-doc".to_string()).unwrap();
+        let mut body = body_with_shapes("shared-doc", &["s1"]);
+        body["ownerId"] = serde_json::json!("owner-1");
+        body["ownerName"] = serde_json::json!("Owner One");
+        body["sharedWith"] = serde_json::json!([{ "userId": "reader-2", "userName": "Reader Two", "permission": "view", "sharedAt": 1 }]);
+        state.doc_store().save_document(&ws, body).unwrap();
+        let handle = open_stored(&state, &ws, &doc_id);
+        handle.insert_shapes("p1", &[("s-new".to_string(), shape_json("s-new"))]).unwrap();
+
+        // While the snapshot holds the body it read, the owner revokes the
+        // reader and hands the document to someone else.
+        let store = state.doc_store().clone();
+        let changed = Arc::new(std::sync::Mutex::new(None));
+        let seen = changed.clone();
+        let (hook_ws, hook_id) = (ws.clone(), doc_id.clone());
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            if at == "after-body-read" && seen.lock().unwrap().is_none() {
+                store.update_document_shares(&hook_ws, &hook_id, &[]).unwrap();
+                store.transfer_ownership(&hook_ws, &hook_id, "owner-2", "Owner Two", "owner-1").unwrap();
+                *seen.lock().unwrap() = Some(store.get_document(&hook_ws, &hook_id).unwrap());
+            }
+        }));
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        *state.window_hook.lock().unwrap() = None;
+
+        let changed = changed.lock().unwrap().take().expect("the change landed while the snapshot was under way");
+        let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        assert!(stored["pages"]["p1"]["shapes"].get("s-new").is_some(), "the snapshot wrote");
+        for field in ["ownerId", "ownerName", "sharedWith"] {
+            assert_eq!(stored[field], changed[field], "{field}");
+        }
+        let listed = state.doc_store().get_metadata(&ws, &doc_id).unwrap();
+        assert_eq!(listed.owner_id.as_deref(), Some("owner-2"));
+        let principal = ws_principal(Some("reader-2"), Some(WorkspaceRole::Member));
+        assert!(
+            permissions::check_read_permission(state.doc_store(), &ws, &doc_id, &principal, true).is_err(),
+            "the reader stays revoked"
+        );
+    }
+
     /// Reading a document only ever saved as JSON gives it a sidecar, edit or
     /// no edit. Loading the JSON makes new CRDT identities each time, so
     /// without one the next load would give a client still holding the first
@@ -6894,12 +7229,12 @@ mod tests {
         let (ws, doc_id, handle) = resident_doc_with(&state, "sweep-doc", &["s1"]).await;
         handle.mark_dirty();
         let slot = state.begin_restore(&ws, &doc_id).expect("the restore slot");
-        state.sweep_snapshots();
+        state.sweep_snapshots(SWEEP_TICK);
         assert!(handle.take_dirty(), "still dirty: the restore snapshots it");
 
         handle.mark_dirty();
         drop(slot);
-        state.sweep_snapshots();
+        state.sweep_snapshots(SWEEP_TICK);
         assert!(!handle.take_dirty(), "swept once the restore is done");
     }
 
@@ -7294,10 +7629,9 @@ mod tests {
             }
             // The edit lands once, as the restore's flush has written its
             // sidecar (a client joining the document opened for it, if closed).
-            let mut landed = false;
-            *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, h: &DocHandle| {
-                if at == "after-sidecar-write" && !landed {
-                    landed = true;
+            let landed = AtomicBool::new(false);
+            *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, h: &DocHandle| {
+                if at == "after-sidecar-write" && !landed.swap(true, Ordering::SeqCst) {
                     h.insert_shapes("p1", &[("s-late".to_string(), shape_json("s-late"))]).unwrap();
                 }
             }));
@@ -7327,7 +7661,7 @@ mod tests {
         let handle = state.sync_registry().ensure(&ws, &doc_id, &now, None, false);
         handle.mark_dirty();
         state.snapshot_doc(&ws, &doc_id, &handle);
-        *state.window_hook.lock().unwrap() = Some(Box::new(|at: &str, h: &DocHandle| {
+        *state.window_hook.lock().unwrap() = Some(Arc::new(|at: &str, h: &DocHandle| {
             if at == "after-overlay" {
                 let _ = h.clear_prose("pb");
                 let _ = h.clear_prose("pc");
@@ -7427,7 +7761,7 @@ mod tests {
             if renamed == "in an editor" {
                 let _ = handle.set_metadata_title("New", documents::now_ms());
             } else if renamed == "meanwhile" {
-                *state.window_hook.lock().unwrap() = Some(Box::new(|at: &str, h: &DocHandle| {
+                *state.window_hook.lock().unwrap() = Some(Arc::new(|at: &str, h: &DocHandle| {
                     if at == "after-details-read" {
                         let _ = h.set_metadata_title("New", documents::now_ms());
                     }
@@ -7481,7 +7815,7 @@ mod tests {
         let (ws, doc_id, handle) = resident_doc_with(&state, "turns", &["s1"]).await;
         let reached = Arc::new(AtomicBool::new(false));
         let seen = reached.clone();
-        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, _: &DocHandle| {
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
             if at == "after-details-read" {
                 let (handle, got_a_turn) = (handle.clone(), Arc::new(AtomicBool::new(false)));
                 let snapshot = got_a_turn.clone();
@@ -7513,17 +7847,16 @@ mod tests {
         handle.insert_shapes("p1", &[("s-edit".to_string(), shape_json("s-edit"))]).unwrap();
         // The sweep stops for a while once it has taken the dirty flag.
         let (paused, sweep_paused) = std::sync::mpsc::channel();
-        let mut once = false;
-        *state.window_hook.lock().unwrap() = Some(Box::new(move |at: &str, _: &DocHandle| {
-            if at == "after-take-dirty" && !once {
-                once = true;
+        let once = AtomicBool::new(false);
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            if at == "after-take-dirty" && !once.swap(true, Ordering::SeqCst) {
                 paused.send(()).unwrap();
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
         }));
         let sweeper = {
             let state = Arc::clone(&state);
-            std::thread::spawn(move || state.sweep_snapshots())
+            std::thread::spawn(move || state.sweep_snapshots(SWEEP_TICK))
         };
         sweep_paused.recv().unwrap();
 
@@ -7544,7 +7877,7 @@ mod tests {
         let under_way = handle.snapshot_guard();
         let sweeper = {
             let state = Arc::clone(&state);
-            std::thread::spawn(move || state.sweep_snapshots())
+            std::thread::spawn(move || state.sweep_snapshots(SWEEP_TICK))
         };
         // The sweep passes its first check and waits on the lock; meanwhile
         // the restore takes the document.
@@ -7554,6 +7887,541 @@ mod tests {
         sweeper.join().unwrap();
         assert!(handle.take_dirty(), "still dirty: the restore snapshots it");
         drop(slot);
+    }
+
+    /// A snapshot that panics in a sweep, after taking the dirty flag, leaves
+    /// its document dirty for the next sweep, and the sweep carries on: the
+    /// other documents are saved, and the volume-cache pass runs.
+    #[tokio::test]
+    async fn a_snapshot_that_panics_keeps_its_document_dirty_and_the_sweep_carries_on() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, first_id, first) = resident_doc_with(&state, "first-doc", &["s1"]).await;
+        let (_, second_id, second) = resident_doc_with(&state, "second-doc", &["s1"]).await;
+        for handle in [&first, &second] {
+            handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+            handle.mark_dirty();
+        }
+        // Uploaded and cold: the volume-cache pass deletes its files, if it runs.
+        let cold_id = DocId::from_http_path("cold-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, body_with_shapes("cold-doc", &["s1"])).unwrap();
+        let uploaded = state.doc_store().current_local_gen(&ws, &cold_id);
+        state.doc_store().set_mirrored_gen(&ws, &cold_id, uploaded);
+        // The sweep's first snapshot fails, whichever document it takes first.
+        let failed = Arc::new(std::sync::Mutex::new(None::<usize>));
+        let f = Arc::clone(&failed);
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, handle: &DocHandle| {
+            let mut first_failure = f.lock().unwrap();
+            if at == "after-take-dirty" && first_failure.is_none() {
+                *first_failure = Some(handle as *const DocHandle as usize);
+                drop(first_failure);
+                panic!("a snapshot fails after taking the dirty flag");
+            }
+        }));
+        state.sweep(Some(SWEEP_TICK), 1, &PassBackoffs::new(SWEEP_TICK));
+        *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let failed = failed.lock().unwrap().expect("a snapshot failed");
+        let (failing, other_id) = match failed == Arc::as_ptr(&first) as usize {
+            true => (&first, &second_id),
+            false => (&second, &first_id),
+        };
+        assert!(failing.take_dirty(), "the failing document stays dirty");
+        let stored = state.doc_store().get_document(&ws, other_id).unwrap();
+        assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "the other document was saved");
+        assert!(state.doc_store().get_document(&ws, &cold_id).is_err(), "the volume-cache pass ran");
+    }
+
+    /// The shutdown flush carries on past a snapshot that panics: the other
+    /// documents are saved. Before, the panic ended the flush there: the
+    /// documents after it kept their edits unsaved, and the shutdown skipped
+    /// draining the upload queue. A document whose snapshot keeps panicking
+    /// stays dirty ([`SnapshotHold`]), so every shutdown reached it.
+    #[tokio::test]
+    async fn the_shutdown_flush_carries_on_past_a_snapshot_that_panics() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let mut docs = Vec::new();
+        for n in 0..8 {
+            let (ws, doc_id, handle) = resident_doc_with(&state, &format!("stopping-doc-{n}"), &["s1"]).await;
+            handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+            handle.mark_dirty();
+            docs.push((ws, doc_id, handle));
+        }
+        // The flush's first snapshot fails, whichever document it takes first.
+        let failed = Arc::new(std::sync::Mutex::new(None::<usize>));
+        let f = Arc::clone(&failed);
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, handle: &DocHandle| {
+            let mut first_failure = f.lock().unwrap();
+            if at == "after-take-dirty" && first_failure.is_none() {
+                *first_failure = Some(handle as *const DocHandle as usize);
+                drop(first_failure);
+                panic!("a snapshot fails after taking the dirty flag");
+            }
+        }));
+        state.snapshot_all();
+        *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let failed = failed.lock().unwrap().expect("a snapshot failed");
+        for (ws, doc_id, handle) in &docs {
+            if Arc::as_ptr(handle) as usize == failed {
+                assert!(handle.take_dirty(), "the failing document stays dirty");
+            } else {
+                let stored = state.doc_store().get_document(ws, doc_id).unwrap();
+                assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "{} was saved", doc_id.as_str());
+            }
+        }
+    }
+
+    /// Stopping carries on past a snapshot that panics: the stop returns, its
+    /// flush having saved the other document. Before, the panic went up
+    /// through the stop to its caller, past the upload queue's drain and the
+    /// rest of the shutdown.
+    #[tokio::test]
+    async fn stopping_carries_on_past_a_snapshot_that_panics() {
+        let server = WebSocketServer::new();
+        let temp_dir = tempfile::tempdir().unwrap();
+        server.set_app_data_dir(temp_dir.path().to_path_buf()).await;
+        server.set_auth(test_auth_state()).await;
+        server.start(0).await.unwrap();
+        let state = server.state.read().await.clone().expect("running");
+        let (ws, _, failing) = resident_doc_with(&state, "failing-doc", &["s1"]).await;
+        let (_, saved_id, saved) = resident_doc_with(&state, "saved-doc", &["s1"]).await;
+        for handle in [&failing, &saved] {
+            handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+            handle.mark_dirty();
+        }
+        let bad = Arc::as_ptr(&failing) as usize;
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, handle: &DocHandle| {
+            if at == "after-take-dirty" && handle as *const DocHandle as usize == bad {
+                panic!("this document's snapshot fails");
+            }
+        }));
+        assert!(server.stop().await.is_ok(), "stopped");
+        *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        assert!(!server.is_running());
+        let stored = state.doc_store().get_document(&ws, &saved_id).unwrap();
+        assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "the other document was saved");
+        assert!(failing.take_dirty(), "the failing document stays dirty");
+    }
+
+    /// A flush waiting behind a snapshot that panics saves the edit: the
+    /// snapshot puts its document's dirty flag back before it lets go of the
+    /// document ([`SnapshotHold`]). Here the flush is a leave's, which then
+    /// evicts the document. The sweep's snapshot fails once the leave waits
+    /// for it, and once it has let go, waits for the leave's flush: a flag put
+    /// back later than that is put back too late. When the sweep put the flag
+    /// back only after the snapshot had let go, the leave could find it taken,
+    /// save nothing and evict the document, and the edit was lost.
+    #[test]
+    fn a_flush_behind_a_snapshot_that_panics_saves_the_edit() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let state = rt.block_on(test_server_state_with(TenancyConfig::default(), false));
+        let (ws, doc_id, handle) = rt.block_on(resident_doc_with(&state, "flushed-doc", &["s1"]));
+        handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+        handle.mark_dirty();
+        let (has_flag, leave_waits, flushed) = (Arc::new(Latch::default()), Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let waited = Arc::new(AtomicBool::new(false));
+        let (h, l, f, w) = (Arc::clone(&has_flag), Arc::clone(&leave_waits), Arc::clone(&flushed), Arc::clone(&waited));
+        let (first, sweeping) = (AtomicBool::new(true), std::sync::Mutex::new(None));
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            let on_sweep = *sweeping.lock().unwrap() == Some(std::thread::current().id());
+            match at {
+                // The sweep's snapshot, holding the flag: it fails once the
+                // leave waits for it.
+                "after-take-dirty" if first.swap(false, Ordering::SeqCst) => {
+                    *sweeping.lock().unwrap() = Some(std::thread::current().id());
+                    h.set();
+                    w.store(l.wait(), Ordering::SeqCst);
+                    panic!("the sweep's snapshot fails after taking the dirty flag");
+                }
+                // The leave's, finding the sweep's under way.
+                "snapshot-wait" => l.set(),
+                // The sweep's, as it has let go: on once the leave has flushed.
+                "snapshot-let-go" if on_sweep => {
+                    f.wait();
+                }
+                _ => {}
+            }
+        }));
+        let sweeper = {
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || state.sweep_snapshots(SWEEP_TICK))
+        };
+        assert!(has_flag.wait(), "the sweep holds the flag");
+        // The last client leaving: a snapshot, waiting for the sweep's, then
+        // the eviction.
+        let leaver = {
+            let (state, ws, doc_id, handle) = (Arc::clone(&state), ws.clone(), doc_id.clone(), Arc::clone(&handle));
+            std::thread::spawn(move || {
+                state.snapshot_doc(&ws, &doc_id, &handle);
+                flushed.set();
+                state.sync_registry().evict(&ws, &doc_id);
+            })
+        };
+        leaver.join().unwrap();
+        sweeper.join().unwrap();
+        *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        assert!(waited.load(Ordering::SeqCst), "the leave was waiting as the sweep's snapshot failed");
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "the leave evicted it");
+        let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "the leave saved the edit");
+    }
+
+    /// A snapshot that panics puts its document's dirty flag back only if it
+    /// had taken it: one that panics before leaves a clean document clean.
+    /// Before, any panic under the hold marked the document dirty.
+    #[tokio::test]
+    async fn a_snapshot_that_panics_puts_back_only_a_flag_it_took() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (_, _, handle) = resident_doc_with(&state, "held-doc", &["s1"]).await;
+        handle.take_dirty();
+        let panics_holding = |take_flag: bool| {
+            let (state, handle) = (Arc::clone(&state), Arc::clone(&handle));
+            std::thread::spawn(move || {
+                let mut hold = SnapshotHold::take(&state, &handle);
+                if take_flag {
+                    assert!(hold.take_dirty(), "the flag was set");
+                }
+                panic!("the snapshot fails");
+            })
+            .join()
+            .is_err()
+        };
+        assert!(panics_holding(false), "it panicked before taking the flag");
+        assert!(!handle.take_dirty(), "the document is still clean");
+        handle.mark_dirty();
+        assert!(panics_holding(true), "it panicked having taken the flag");
+        assert!(handle.take_dirty(), "the flag is back");
+    }
+
+    /// The sweeper's tick in tests: the default snapshot interval.
+    const SWEEP_TICK: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// A document whose snapshot keeps panicking is left for twice as many
+    /// sweeps after each failure, up to about an hour of them, and a snapshot
+    /// that goes through clears that: its next failure is left for one sweep
+    /// again. Before, it was tried at every sweep: each panic reported twice
+    /// and, once past its sidecar's write, the sidecar rewritten and uploaded.
+    #[tokio::test]
+    async fn a_snapshot_that_keeps_panicking_is_tried_less_and_less_often() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (_, _, handle) = resident_doc_with(&state, "failing-doc", &["s1"]).await;
+        handle.mark_dirty();
+        let (failing, sweep) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
+        let tried = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (f, s, t) = (Arc::clone(&failing), Arc::clone(&sweep), Arc::clone(&tried));
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            if at == "after-take-dirty" {
+                t.lock().unwrap().push(s.load(Ordering::SeqCst));
+                if f.load(Ordering::SeqCst) {
+                    panic!("this document's snapshot fails");
+                }
+            }
+        }));
+        // At 15 minutes a sweep, an hour is four sweeps: the most it's left for.
+        let tick = std::time::Duration::from_secs(900);
+        for n in 1..=24 {
+            sweep.store(n, Ordering::SeqCst);
+            // The 21st sweep's try goes through; the tries after it fail again.
+            failing.store(n != 21, Ordering::SeqCst);
+            if n == 22 {
+                assert!(!handle.take_dirty(), "saved, so clean");
+                handle.mark_dirty();
+            }
+            state.sweep_snapshots(tick);
+        }
+        *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        assert_eq!(*tried.lock().unwrap(), [1, 3, 6, 11, 16, 21, 22, 24]);
+    }
+
+    /// A flush that saves a document whose snapshot had been panicking clears
+    /// the sweeper's backoff, whichever flush it was: the next edit is saved
+    /// at the next sweep, with sidecars or without. Before, only a sweep's
+    /// own snapshot cleared it, and an edit after a leave's save, or Version
+    /// history's, could wait out the rest of the backoff, up to about an
+    /// hour, in memory only.
+    #[tokio::test]
+    async fn a_flush_that_saves_clears_the_snapshot_backoff() {
+        for sidecars in [true, false] {
+            let state = test_server_state_sidecars(sidecars);
+            let (ws, doc_id, handle) = resident_doc_with(&state, "mended-doc", &["s1"]).await;
+            let edit = |shape: &str| {
+                handle.insert_shapes("p1", &[(shape.to_string(), shape_json(shape))]).unwrap();
+                handle.mark_dirty();
+            };
+            let saved = |shape: &str| {
+                let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+                stored["pages"]["p1"]["shapes"].get(shape).is_some()
+            };
+            edit("s2");
+            let failing = Arc::new(AtomicBool::new(true));
+            let f = Arc::clone(&failing);
+            *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+                if at == "after-take-dirty" && f.load(Ordering::SeqCst) {
+                    panic!("this document's snapshot fails");
+                }
+            }));
+            // Three failures in a row, at sweeps 1, 3 and 6: left for the next four.
+            for _ in 0..6 {
+                state.sweep_snapshots(SWEEP_TICK);
+            }
+            // Mended, and saved by a flush outside the sweep: a leave's, say.
+            failing.store(false, Ordering::SeqCst);
+            state.snapshot_doc(&ws, &doc_id, &handle);
+            assert!(saved("s2"), "sidecars {sidecars}: the flush saved the edit");
+            edit("s3");
+            state.sweep_snapshots(SWEEP_TICK);
+            assert!(saved("s3"), "sidecars {sidecars}: the next edit is saved at the next sweep");
+        }
+    }
+
+    /// A snapshot that can write only the sidecar, the stored body's active
+    /// page having moved on, clears the sweeper's backoff too: the sidecar
+    /// holds the whole document.
+    #[tokio::test]
+    async fn a_snapshot_that_writes_only_its_sidecar_clears_the_backoff() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "moved-on-doc", &["s1"]).await;
+        handle.mark_dirty();
+        let (failing, tries) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
+        let (f, t) = (Arc::clone(&failing), Arc::clone(&tries));
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            if at == "after-take-dirty" {
+                t.fetch_add(1, Ordering::SeqCst);
+                if f.load(Ordering::SeqCst) {
+                    panic!("this document's snapshot fails");
+                }
+            }
+        }));
+        // Three failures in a row, at sweeps 1, 3 and 6: left for the next four.
+        for _ in 0..6 {
+            state.sweep_snapshots(SWEEP_TICK);
+        }
+        let mut body = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        body["activePageId"] = serde_json::json!("p2");
+        body["pageOrder"] = serde_json::json!(["p1", "p2"]);
+        body["pages"]["p2"] = serde_json::json!({ "id": "p2", "shapes": {}, "shapeOrder": [] });
+        state.doc_store().save_document(&ws, body).unwrap();
+        failing.store(false, Ordering::SeqCst);
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        assert_eq!(stored["activePageId"], "p2", "the body was left as it was");
+        handle.mark_dirty();
+        let before = tries.load(Ordering::SeqCst);
+        state.sweep_snapshots(SWEEP_TICK);
+        *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        assert_eq!(tries.load(Ordering::SeqCst), before + 1, "the next sweep tries the document");
+    }
+
+    /// A snapshot that finds its document stored as it is (nothing to add
+    /// since its last save, as when a client connects) clears the sweeper's
+    /// backoff too, with sidecars or without: nothing needed writing, and the
+    /// next edit is saved at the next sweep.
+    #[tokio::test]
+    async fn a_snapshot_that_finds_its_document_stored_clears_the_backoff() {
+        for sidecars in [true, false] {
+            let state = test_server_state_sidecars(sidecars);
+            let (ws, doc_id, handle) = resident_doc_with(&state, "unchanged-doc", &["s1"]).await;
+            // Saved once, so its body and any sidecar hold it as it is.
+            handle.mark_dirty();
+            state.snapshot_doc(&ws, &doc_id, &handle);
+            let failing = Arc::new(AtomicBool::new(true));
+            let f = Arc::clone(&failing);
+            *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+                if at == "after-take-dirty" && f.load(Ordering::SeqCst) {
+                    panic!("this document's snapshot fails");
+                }
+            }));
+            // Marked dirty with nothing to add, and three failures in a row,
+            // at sweeps 1, 3 and 6: left for the next four.
+            handle.mark_dirty();
+            for _ in 0..6 {
+                state.sweep_snapshots(SWEEP_TICK);
+            }
+            // Mended: a flush finds the document stored as it is.
+            failing.store(false, Ordering::SeqCst);
+            state.snapshot_doc(&ws, &doc_id, &handle);
+            handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+            handle.mark_dirty();
+            state.sweep_snapshots(SWEEP_TICK);
+            let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+            assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "sidecars {sidecars}: the next edit is saved at the next sweep");
+        }
+    }
+
+    /// A snapshot that writes nothing (here, its document deleted meanwhile)
+    /// leaves the sweeper's backoff as it was: a document whose snapshot
+    /// panicked is left for twice as long after its next failure. Before, any
+    /// try of the sweep's that didn't panic cleared the backoff, whether it
+    /// wrote the document or not.
+    #[tokio::test]
+    async fn a_snapshot_that_writes_nothing_leaves_the_backoff() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "deleted-doc", &["s1"]).await;
+        handle.mark_dirty();
+        let (failing, sweep) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
+        let tried = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (f, s, t) = (Arc::clone(&failing), Arc::clone(&sweep), Arc::clone(&tried));
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            if at == "after-take-dirty" {
+                t.lock().unwrap().push(s.load(Ordering::SeqCst));
+                if f.load(Ordering::SeqCst) {
+                    panic!("this document's snapshot fails");
+                }
+            }
+        }));
+        for n in 1..=7 {
+            sweep.store(n, Ordering::SeqCst);
+            match n {
+                // The third sweep's try goes through, and finds the document
+                // deleted: it writes nothing.
+                3 => {
+                    failing.store(false, Ordering::SeqCst);
+                    assert!(state.doc_store().delete_document(&ws, &doc_id).unwrap());
+                }
+                // Edited since, and its snapshot fails again.
+                4 => {
+                    failing.store(true, Ordering::SeqCst);
+                    handle.mark_dirty();
+                }
+                _ => {}
+            }
+            state.sweep_snapshots(SWEEP_TICK);
+        }
+        *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        // The failures at sweeps 1 and 4 are two in a row: after the second,
+        // it's left for two sweeps.
+        assert_eq!(*tried.lock().unwrap(), [1, 3, 4, 7]);
+    }
+
+    /// The sweeper's passes run each on its own: one that panics is logged,
+    /// and the passes after it still run. Before, a volume-cache pass that
+    /// panicked at every tick also kept the orphan reclaim from ever running.
+    #[test]
+    fn a_sweep_pass_that_panics_leaves_the_next_ones_to_run() {
+        let (ran, backoffs) = (std::sync::Mutex::new(Vec::new()), PassBackoffs::new(SWEEP_TICK));
+        let passes: [(&str, &SweepBackoff, &dyn Fn()); 3] = [
+            ("first", &backoffs.snapshot, &|| ran.lock().unwrap().push("first")),
+            ("failing", &backoffs.volume_cache, &|| panic!("a pass fails")),
+            ("last", &backoffs.orphan_reclaim, &|| ran.lock().unwrap().push("last")),
+        ];
+        sweep_passes(&passes, backoffs.cap);
+        assert_eq!(*ran.lock().unwrap(), ["first", "last"]);
+    }
+
+    /// A sweep pass that keeps panicking is tried less and less often, on its
+    /// own: left for twice as many sweeps after each failure, up to about an
+    /// hour of them, and back at every sweep once a try goes through. The
+    /// other passes run at every sweep all along. Before, it was tried and
+    /// reported at every sweep.
+    #[test]
+    fn a_sweep_pass_that_keeps_panicking_is_tried_less_and_less_often() {
+        // At 15 minutes a sweep, an hour is four sweeps: the most it's left for.
+        let backoffs = PassBackoffs::new(std::time::Duration::from_secs(900));
+        let (sweep, failing, others) = (AtomicU64::new(0), AtomicBool::new(true), AtomicU64::new(0));
+        let tried = std::sync::Mutex::new(Vec::new());
+        let passes: [(&str, &SweepBackoff, &dyn Fn()); 3] = [
+            ("first", &backoffs.snapshot, &|| {
+                others.fetch_add(1, Ordering::SeqCst);
+            }),
+            ("failing", &backoffs.volume_cache, &|| {
+                tried.lock().unwrap().push(sweep.load(Ordering::SeqCst));
+                if failing.load(Ordering::SeqCst) {
+                    panic!("a pass fails");
+                }
+            }),
+            ("last", &backoffs.orphan_reclaim, &|| {
+                others.fetch_add(1, Ordering::SeqCst);
+            }),
+        ];
+        for n in 1..=24 {
+            sweep.store(n, Ordering::SeqCst);
+            // The 21st sweep's try goes through; the tries after it fail again.
+            failing.store(n != 21, Ordering::SeqCst);
+            sweep_passes(&passes, backoffs.cap);
+        }
+        assert_eq!(*tried.lock().unwrap(), [1, 3, 6, 11, 16, 21, 22, 24]);
+        assert_eq!(others.load(Ordering::SeqCst), 48, "the other passes ran at every sweep");
+    }
+
+    /// Each of the sweeper's passes is left alone by its own backoff: with the
+    /// volume-cache pass left for a sweep, as after a panic, the snapshots are
+    /// made all the same, and the other way round.
+    #[tokio::test]
+    async fn each_sweep_pass_is_left_alone_on_its_own() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "edited-doc", &["s1"]).await;
+        // Uploaded and cold: the volume-cache pass deletes its files, if it runs.
+        let cold_id = DocId::from_http_path("cold-doc".to_string()).unwrap();
+        state.doc_store().save_document(&ws, body_with_shapes("cold-doc", &["s1"])).unwrap();
+        let uploaded = state.doc_store().current_local_gen(&ws, &cold_id);
+        state.doc_store().set_mirrored_gen(&ws, &cold_id, uploaded);
+        let edit = |shape: &str| {
+            handle.insert_shapes("p1", &[(shape.to_string(), shape_json(shape))]).unwrap();
+            handle.mark_dirty();
+        };
+        let saved = |shape: &str| {
+            let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+            stored["pages"]["p1"]["shapes"].get(shape).is_some()
+        };
+        let backoffs = PassBackoffs::new(SWEEP_TICK);
+        edit("s2");
+        backoffs.volume_cache.failed(backoffs.cap);
+        state.sweep(Some(SWEEP_TICK), 1, &backoffs);
+        assert!(saved("s2"), "the snapshot pass ran");
+        assert!(state.doc_store().get_document(&ws, &cold_id).is_ok(), "the volume-cache pass was left alone");
+        edit("s3");
+        backoffs.snapshot.failed(backoffs.cap);
+        state.sweep(Some(SWEEP_TICK), 1, &backoffs);
+        assert!(!saved("s3"), "the snapshot pass was left alone");
+        assert!(state.doc_store().get_document(&ws, &cold_id).is_err(), "the volume-cache pass ran");
+    }
+
+    /// Work for a request on the blocking pool holds the request's permit
+    /// until the work is done, even once the request has gone: a cancelled
+    /// upload's hash keeps its copy of the body, which the permit counts.
+    /// Before, the permit was let go with the request, and another upload
+    /// could read its body in alongside.
+    #[tokio::test]
+    async fn work_on_the_blocking_pool_holds_its_permit_until_done() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = Arc::new(Arc::clone(&gate).acquire_owned().await.unwrap());
+        let (started, finish) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let (s, f) = (Arc::clone(&started), Arc::clone(&finish));
+        let work = on_blocking_pool_holding(Arc::clone(&permit), move || {
+            s.set();
+            f.wait()
+        });
+        assert!(started.wait(), "the work started");
+        // The request is gone: its handler was dropped.
+        drop(permit);
+        assert_eq!(gate.available_permits(), 0, "the work holds the permit");
+        finish.set();
+        assert!(work.await.unwrap(), "the work finished");
+        assert_eq!(gate.available_permits(), 1, "and let it go");
+    }
+
+    /// A sweeper fed by the ticks sent on the returned sender.
+    fn sweeper_on_ticks(sweep: impl Fn() + Send + 'static) -> (mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+        let (ticks, received) = mpsc::channel(1);
+        let sweeper = tokio::spawn(run_sweeper(tokio_stream::wrappers::ReceiverStream::new(received), sweep));
+        (ticks, sweeper)
+    }
+
+    /// A sweep that panics doesn't end the sweeper: the next tick sweeps
+    /// again. Before, the panic ended it for the life of the process, and
+    /// dirty documents were saved only as their last client left.
+    #[tokio::test]
+    async fn a_sweep_that_panics_does_not_end_the_sweeper() {
+        let sweeps = Arc::new(AtomicU64::new(0));
+        let s = Arc::clone(&sweeps);
+        let (ticks, sweeper) = sweeper_on_ticks(move || {
+            if s.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("a sweep failed");
+            }
+        });
+        ticks.send(()).await.unwrap();
+        ticks.send(()).await.expect("the sweeper still takes ticks");
+        drop(ticks);
+        sweeper.await.expect("the sweeper ended with its ticks, not with the panic");
+        assert_eq!(sweeps.load(Ordering::SeqCst), 2);
     }
 
     /// DSK-307: a document only ever saved as JSON has no sidecar for the
@@ -7930,6 +8798,114 @@ mod tests {
         assert!(announced.has_changed().unwrap(), "connections told");
         assert_eq!(state.doc_store().get_document(&ws, &doc_id).unwrap(), saved, "unsaved");
         assert_eq!(state.doc_store().closures().status(&ws), closure::Closure::Closed);
+    }
+
+    /// Long enough for anything that isn't stuck: only a failing test waits
+    /// it out.
+    const HOLD_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Set once, and waited on for up to [`HOLD_BOUND`].
+    #[derive(Default)]
+    struct Latch {
+        set: std::sync::Mutex<bool>,
+        changed: std::sync::Condvar,
+    }
+
+    impl Latch {
+        fn set(&self) {
+            *self.set.lock().unwrap() = true;
+            self.changed.notify_all();
+        }
+
+        /// Whether it was set within [`HOLD_BOUND`].
+        fn wait(&self) -> bool {
+            let set = self.set.lock().unwrap();
+            *self.changed.wait_timeout_while(set, HOLD_BOUND, |set| !*set).unwrap().0
+        }
+    }
+
+    /// `doc_id`, saved in `ws`, being opened on another thread: its hydration
+    /// is held until something waits for its turn (an eviction does), or the
+    /// returned latch is set. The opener's thread returns the handle.
+    fn opening_held(state: &Arc<ServerState>, ws: &WorkspaceId, doc_id: &DocId) -> (std::thread::JoinHandle<Arc<DocHandle>>, Arc<Latch>) {
+        state.doc_store().save_document(ws, body_with_shapes(doc_id.as_str(), &["s1"])).unwrap();
+        let (hydrating, release) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+        let (h, r) = (Arc::clone(&hydrating), Arc::clone(&release));
+        state.sync_registry().set_hook(move |point, _| match point {
+            "hydrate" => {
+                h.set();
+                r.wait();
+            }
+            "wait" => r.set(),
+            _ => {}
+        });
+        let opener = {
+            let (state, ws, doc_id) = (Arc::clone(state), ws.clone(), doc_id.clone());
+            let body = state.doc_store().get_document(&ws, &doc_id).unwrap();
+            std::thread::spawn(move || state.sync_registry().ensure(&ws, &doc_id, &body, None, false))
+        };
+        assert!(hydrating.wait(), "the hydration began");
+        (opener, release)
+    }
+
+    /// A workspace closed while one of its documents is being opened: the
+    /// close waits for that hydration and drops the document, rather than
+    /// leaving it open behind the close.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_a_workspace_drops_a_document_being_opened() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::from_configured("closing-ws").unwrap();
+        let doc_id = DocId::from_http_path("opening-doc".to_string()).unwrap();
+        let (opener, release) = opening_held(&state, &ws, &doc_id);
+        let closed = state.close_workspace(&ws).await;
+        // Nothing to let go if the close waited for it.
+        release.set();
+        opener.join().unwrap();
+        assert!(closed.is_ok(), "closed: {closed:?}");
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "the document being opened was dropped");
+    }
+
+    /// The same, for a closure the list of closed workspaces finds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_closure_listed_late_drops_a_document_being_opened() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("opening-doc".to_string()).unwrap();
+        let (opener, release) = opening_held(&state, &ws, &doc_id);
+        let s3 = S3Backend::new(crate::server::blob_backend::S3Config {
+            endpoint: "http://127.0.0.1:9".to_string(),
+            bucket: "b".to_string(),
+            region: "auto".to_string(),
+            access_key_id: "k".to_string(),
+            secret_access_key: "s".to_string(),
+            key_prefix: String::new(),
+            put_ttl_secs: 60,
+            get_ttl_secs: 60,
+        });
+        state.apply_listed(&s3, vec![ws.as_str().to_string()]).await;
+        release.set();
+        opener.join().unwrap();
+        assert_eq!(state.doc_store().closures().status(&ws), closure::Closure::Closed);
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "the document being opened was dropped");
+    }
+
+    /// The volume-cache pass leaves alone a document being opened: it isn't
+    /// listed as open until its hydration is done, but it's about to be
+    /// resident, and its snapshots need its body on the volume.
+    #[tokio::test]
+    async fn the_cache_pass_leaves_a_document_being_opened_alone() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("opening-doc".to_string()).unwrap();
+        let (opener, release) = opening_held(&state, &ws, &doc_id);
+        // Uploaded and cold: a victim, unless it's in use.
+        let uploaded = state.doc_store().current_local_gen(&ws, &doc_id);
+        state.doc_store().set_mirrored_gen(&ws, &doc_id, uploaded);
+        state.evict_cold_docs_if_over_budget(1);
+        let kept = state.doc_store().get_document(&ws, &doc_id).is_ok();
+        release.set();
+        opener.join().unwrap();
+        assert!(kept, "the files of a document being opened were deleted");
     }
 
     /// A SYNC frame adding shape `id` to page `p1`, as an editor sends one.

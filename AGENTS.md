@@ -211,6 +211,38 @@ the flatten writes **every** page's shape surface back to its `pages[id]` object
 (not just the active page's), so a live page-switch mid-session no
 longer risks dropping the other pages' edits.
 
+**Blocking work and the async workers:** on a one-CPU machine tokio has one
+async worker, which serves every socket and request, so blocking work on it
+holds everyone up. On that one worker, a sequence with no await inside also
+runs with nothing else of the relay landing in it, and several rely on that:
+a join's read of the stored body and its hydration, a leave's snapshot and
+eviction, the sweeper's volume-cache pass (victims picked, then their files
+deleted) and its orphan reclaim (grants checked, then the blob deleted). Don't
+move MCP tool calls or the sweeper to tokio's blocking pool before each
+document's (and blob's) changes are serialized: landing inside those
+sequences, they lost acknowledged writes. The proxy upload's content hash,
+work on bytes the request owns, does run there (`spawn_blocking`). A document
+hydrates outside the registry's lock (`DocRegistry`): callers of one document
+take turns (the first hydrates, the rest share its handle, and a read or an
+eviction of it waits for that hydration), and other documents aren't held up;
+a pass that must reach or spare the documents being opened lists them with
+`open_or_opening`. A sweep that panics leaves its document dirty and doesn't
+end the sweeper.
+
+**Only the sharing routes change who can read a document:** a document's owner,
+its name and its shares change through `POST /api/docs/:id/share`,
+`POST /api/docs/:id/transfer` and the control plane's `purge-member` and
+`retain-members` alone. Each reads the stored body and writes it back holding
+the document's save lock (`DocumentStore::hold_for_access`), and the two routes
+check the caller's right holding it. Every other write keeps the ones stored
+when it writes, under the same lock: a save, a snapshot, a restore, the
+collection route, an MCP edit. A delete takes the lock too, so no write under
+way puts a deleted document back. A client's save is settled by the store
+holding the lock (`DocumentStore::save_client_document`): a new document is its
+creator's and starts unshared, one that exists needs the caller's write access,
+and a restore clears the tombstone in the same hold, so no other save lands
+before it.
+
 **One connection can't hold up the others (DSK-232):** the relay never waits on
 a client while holding the shared client map, and drops a connection that stops
 reading. Until it authenticates, a connection may send only `AUTH` and
