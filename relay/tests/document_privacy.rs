@@ -1240,11 +1240,11 @@ async fn save_meanwhile(
     (first, second)
 }
 
-/// A deleted document's restore by its owner can't be taken over. A save by
-/// a member with no access, landing once the tombstone was cleared and
-/// before the restore's save, created the document as theirs; the owner's
-/// save then updated it, keeping them as its owner, with the restored
-/// content.
+/// A deleted document's restore by its owner can't be taken over: a save by a
+/// member with no access, sent while the restore holds the document, finds the
+/// owner's document once it's let in, and is refused. One landing between the
+/// tombstone's clear and the restore's save once created the document as
+/// theirs; the tombstone now stays until the restore is stored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_owners_restore_cant_be_taken_over() {
     let h = Harness::start(true).await;
@@ -1258,7 +1258,7 @@ async fn an_owners_restore_cant_be_taken_over() {
         .send();
     let squat = json!({ "id": doc, "name": "Mallory's", "pageOrder": [] });
     let (restored, squatted) =
-        save_meanwhile(&h, "after-tombstone-clear", ("mallory", WorkspaceRole::Member, ""), squat, async {
+        save_meanwhile(&h, "after-existence-read", ("mallory", WorkspaceRole::Member, ""), squat, async {
             restore.await.expect("restore").status()
         })
         .await;
@@ -1271,6 +1271,35 @@ async fn an_owners_restore_cant_be_taken_over() {
     assert!(h.get_doc("alice", WorkspaceRole::Member, &doc).await.is_success(), "alice reads it");
     let mallory = h.get_doc("mallory", WorkspaceRole::Member, &doc).await;
     assert!(matches!(mallory, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND), "mallory doesn't: {mallory}");
+}
+
+/// A restore refused on the way leaves the document deleted, and its id with
+/// it: here the owner's, sent with a version the document never had. A save by
+/// another member is then refused as for any deleted id, and so is their
+/// restore. The owner's restore goes through when it's sent again.
+#[tokio::test]
+async fn a_refused_restore_leaves_the_document_deleted() {
+    let h = Harness::start(true).await;
+    let doc = h.create_doc("alice", WorkspaceRole::Member, "doc-refused").await;
+    assert!(h.delete_doc("alice", WorkspaceRole::Member, &doc).await.is_success());
+    let body = |name: &str| json!({ "id": doc, "name": name, "pageOrder": [] });
+
+    let stale = format!("{doc}?overrideTombstone=true&expectedVersion=7");
+    let refused = h.put_body("alice", WorkspaceRole::Member, &stale, body("Restored")).await;
+    assert_eq!(refused, StatusCode::CONFLICT, "the stale restore");
+
+    let taken = h.put_body("bob", WorkspaceRole::Member, &doc, body("Bob's")).await;
+    assert_eq!(taken, StatusCode::GONE, "bob's save finds the document deleted");
+    let restore = format!("{doc}?overrideTombstone=true");
+    let not_his = h.put_body("bob", WorkspaceRole::Member, &restore, body("Bob's")).await;
+    assert_eq!(not_his, StatusCode::FORBIDDEN, "bob may not restore it");
+    assert!(!h.get_doc("alice", WorkspaceRole::Member, &doc).await.is_success(), "still deleted");
+
+    let restored = h.put_body("alice", WorkspaceRole::Member, &restore, body("Restored")).await;
+    assert_eq!(restored, StatusCode::OK, "the owner's restore, sent again");
+    let stored = h.stored(&doc).await;
+    assert_eq!(stored["ownerId"], "alice", "{stored}");
+    assert_eq!(stored["name"], "Restored");
 }
 
 /// Of two members creating the same new id at once, the second finds the

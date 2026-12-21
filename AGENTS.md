@@ -223,10 +223,12 @@ document's (and blob's) changes are serialized: landing inside those
 sequences, they lost acknowledged writes. The proxy upload's content hash,
 work on bytes the request owns, does run there (`spawn_blocking`). A document
 hydrates outside the registry's lock (`DocRegistry`): callers of one document
-take turns (the first hydrates, the rest share its handle, and a read or an
-eviction of it waits for that hydration), and other documents aren't held up;
-a pass that must reach or spare the documents being opened lists them with
-`open_or_opening`. A sweep that panics leaves its document dirty and doesn't
+take turns (the first reads its stored body and hydrates, the rest share its
+handle, and a read or an eviction of it waits for that hydration), and other
+documents aren't held up; a pass that must reach or spare the documents being
+opened lists them with `open_or_opening`. A delete evicts the document's live
+handle once the store has removed its body (`ServerState::after_doc_deleted`),
+so a document later restored over its id opens from its own body. A sweep that panics leaves its document dirty and doesn't
 end the sweeper.
 
 **Only the sharing routes change who can read a document:** a document's owner,
@@ -240,8 +242,9 @@ collection route, an MCP edit. A delete takes the lock too, so no write under
 way puts a deleted document back. A client's save is settled by the store
 holding the lock (`DocumentStore::save_client_document`): a new document is its
 creator's and starts unshared, one that exists needs the caller's write access,
-and a restore clears the tombstone in the same hold, so no other save lands
-before it.
+and a restore clears the tombstone only once the document is stored, in the
+same hold: one refused on the way leaves the document deleted, and no other
+save lands before it.
 
 **One connection can't hold up the others (DSK-232):** the relay never waits on
 a client while holding the shared client map, and drops a connection that stops

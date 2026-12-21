@@ -1572,10 +1572,6 @@ impl ServerState {
         self.binary_persistence
     }
 
-    pub(crate) fn poison_guard(&self) -> bool {
-        self.poison_guard
-    }
-
     /// JP-370: whether per-document access is enforced on the read paths
     /// (document listing + WS join). When false, access is workspace-scoped.
     pub(crate) fn enforce_private_docs(&self) -> bool {
@@ -2150,6 +2146,19 @@ impl ServerState {
             self.evict_captured_if_unused(ws, doc_id).await;
         }
         Some(self.doc_store.newest_recovery_point(ws, doc_id).map(|p| p.id) != before)
+    }
+
+    /// The document's live handle: the one resident, or one hydrated from its
+    /// stored body and sidecar, read holding the document's turn in the
+    /// registry ([`DocRegistry::ensure_loaded`]). A delete removes them before
+    /// it evicts the handle ([`Self::after_doc_deleted`]), so no handle of a
+    /// deleted document is left for a later one with its id.
+    pub(crate) fn open_doc(&self, ws: &WorkspaceId, doc_id: &DocId) -> Result<Arc<DocHandle>, String> {
+        self.sync_registry.ensure_loaded(ws, doc_id, self.poison_guard, || {
+            let body = self.doc_store.get_document(ws, doc_id)?;
+            let sidecar = if self.binary_persistence { self.doc_store.load_ydoc_binary(ws, doc_id) } else { None };
+            Ok((body, sidecar))
+        })
     }
 
     /// Evict the authoritative Y.Doc for `(ws, doc_id)` if no currently
@@ -2903,13 +2912,7 @@ impl ServerState {
             self.snapshot_doc(ws, doc_id, &handle);
             return Some((handle, true, flushed));
         }
-        let current = self.doc_store.get_document(ws, doc_id).ok()?;
-        let sidecar = if self.binary_persistence {
-            self.doc_store.load_ydoc_binary(ws, doc_id)
-        } else {
-            None
-        };
-        let handle = self.sync_registry.ensure(ws, doc_id, &current, sidecar.as_deref(), self.poison_guard);
+        let handle = self.open_doc(ws, doc_id).ok()?;
         let flushed = handle.state_vector();
         handle.mark_dirty();
         self.snapshot_doc(ws, doc_id, &handle);
@@ -3110,14 +3113,15 @@ impl ServerState {
         Ok(removed)
     }
 
-    /// Shared post-delete side effects (JP-350): tear down the doc's public
-    /// projection (JP-470 — a deleted document's published artifact must stop
-    /// serving no matter which surface deleted it), broadcast a `Deleted` doc
-    /// event (so connected clients leave/Trash the doc), and release the doc's
-    /// blob references for GC (JP-120). The store delete itself is the
-    /// caller's responsibility — this runs the identical follow-up for the
-    /// REST `delete_doc_handler`, the MCP `delete_document` tool, and the
-    /// recovery-restore retirement so the paths can't drift.
+    /// Shared post-delete side effects (JP-350): drop the doc's live handle,
+    /// tear down its public projection (JP-470 — a deleted document's
+    /// published artifact must stop serving no matter which surface deleted
+    /// it), broadcast a `Deleted` doc event (so connected clients leave/Trash
+    /// the doc), and release the doc's blob references for GC (JP-120). The
+    /// store delete itself is the caller's responsibility — this runs the
+    /// identical follow-up for the REST `delete_doc_handler`, the MCP
+    /// `delete_document` tool, and the recovery-restore retirement so the
+    /// paths can't drift.
     pub(crate) async fn after_doc_deleted(
         &self,
         ws: &WorkspaceId,
@@ -3125,6 +3129,12 @@ impl ServerState {
         user_id: Option<String>,
         former: Option<DocumentMetadata>,
     ) {
+        // The live handle goes, unsaved, as the MCP delete drops it: a
+        // connection still joined keeps the document open, and a document
+        // restored over its id would open the handle left, the deleted one's
+        // state and all. The store removed the body first, so no hydration
+        // puts a handle of it back ([`Self::open_doc`]).
+        self.sync_registry.evict(ws, doc_id);
         if let Err(e) = self.teardown_publish(ws, doc_id).await {
             // Deliberately non-fatal: the document is already gone from the
             // store, so a dangling registry entry only overstates the meter
@@ -5731,23 +5741,7 @@ async fn handle_sync(client_id: u64, data: &[u8], state: &Arc<ServerState>) {
             // JP-200: cover the JOIN→SYNC race on a cold machine — restore from R2
             // by id before the body load so hydrate-on-demand still works.
             let _ = state.ensure_doc_local(&workspace_id, &doc_id).await;
-            match state.doc_store().get_document(&workspace_id, &doc_id) {
-            Ok(doc_json) => {
-                let ydoc_bin = if state.binary_persistence() {
-                    state.doc_store().load_ydoc_binary(&workspace_id, &doc_id)
-                } else {
-                    None
-                };
-                Some(state.sync_registry().ensure(
-                    &workspace_id,
-                    &doc_id,
-                    &doc_json,
-                    ydoc_bin.as_deref(),
-                    state.poison_guard(),
-                ))
-            }
-            Err(_) => None,
-            }
+            state.open_doc(&workspace_id, &doc_id).ok()
         }
     };
 
@@ -6060,22 +6054,8 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
     // relay-initiated SyncStep1 so it converges onto authoritative state. The
     // metadata-exists check above guarantees the doc is known; a body-load
     // failure is logged but non-fatal — `handle_sync` hydrates on demand.
-    match state.doc_store().get_document(&workspace_id, &request.doc_id) {
-        Ok(doc_json) => {
-            let ydoc_bin = if state.binary_persistence() {
-                state
-                    .doc_store()
-                    .load_ydoc_binary(&workspace_id, &request.doc_id)
-            } else {
-                None
-            };
-            let handle = state.sync_registry().ensure(
-                &workspace_id,
-                &request.doc_id,
-                &doc_json,
-                ydoc_bin.as_deref(),
-                state.poison_guard(),
-            );
+    match state.open_doc(&workspace_id, &request.doc_id) {
+        Ok(handle) => {
             send_to_client(client_id, handle.sync_step1_frame(), state).await;
         }
         Err(e) => {

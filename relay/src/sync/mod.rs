@@ -2830,21 +2830,58 @@ impl DocRegistry {
         ydoc_bin: Option<&[u8]>,
         poison_guard: bool,
     ) -> Arc<DocHandle> {
+        let opened = self.open(ws, doc_id, || {
+            Ok::<_, std::convert::Infallible>(DocHandle::hydrate(doc_json, ydoc_bin, poison_guard))
+        });
+        match opened {
+            Ok(handle) => handle,
+            Err(never) => match never {},
+        }
+    }
+
+    /// [`Self::ensure`] for a document whose stored body and sidecar `load`
+    /// reads, only if no handle is resident, and only once the document's turn
+    /// is held. An eviction waits for a turn held ([`Self::evict`]), so one
+    /// made after a document's body is removed leaves no handle of it: a
+    /// hydration ends before it and is dropped, or starts after it and finds
+    /// no body. Read before the turn, a body could go in after the eviction.
+    pub fn ensure_loaded<E>(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        poison_guard: bool,
+        load: impl FnOnce() -> Result<(Value, Option<Vec<u8>>), E>,
+    ) -> Result<Arc<DocHandle>, E> {
+        self.open(ws, doc_id, || {
+            let (doc_json, ydoc_bin) = load()?;
+            Ok(DocHandle::hydrate(&doc_json, ydoc_bin.as_deref(), poison_guard))
+        })
+    }
+
+    /// The resident handle of `(ws, doc_id)`, or the one `hydrate` makes, put
+    /// in. Idempotent: concurrent callers share the first hydration. Only the
+    /// document's turn is held while `hydrate` runs, not the registry's lock.
+    fn open<E>(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        hydrate: impl FnOnce() -> Result<DocHandle, E>,
+    ) -> Result<Arc<DocHandle>, E> {
         let key = (ws.clone(), doc_id.clone());
         if let Some(handle) = self.resident(&key) {
-            return handle;
+            return Ok(handle);
         }
         let turn = self.turn(&key);
         let _turn = turn.take();
         // A caller before us in the turn hydrated it.
         if let Some(handle) = self.resident(&key) {
-            return handle;
+            return Ok(handle);
         }
         self.at("hydrate", doc_id);
-        let hydrated = Arc::new(DocHandle::hydrate(doc_json, ydoc_bin, poison_guard));
+        let hydrated = Arc::new(hydrate()?);
         // Not the map's guard itself as the last expression: it would outlive
         // `turn`, whose drop takes `turns` (see the lock order).
-        self.put_in(&key, hydrated)
+        Ok(self.put_in(&key, hydrated))
     }
 
     /// Tell `hook` of the points of [`Self::at`], from a test of another
@@ -3911,6 +3948,34 @@ mod tests {
     fn open_elsewhere(registry: &Arc<DocRegistry>, id: &str) -> std::thread::JoinHandle<Arc<DocHandle>> {
         let (registry, id) = (Arc::clone(registry), doc_named(id));
         std::thread::spawn(move || registry.ensure(&WorkspaceId::single_tenant(), &id, &json_body(1), None, false))
+    }
+
+    /// A hydration reads the stored body holding the document's turn, so an
+    /// eviction made while it reads waits for it, and drops the handle it put
+    /// in. A delete evicts once the store has removed the body, so it leaves
+    /// no handle of the deleted document. Here the eviction is asked for while
+    /// the body is read.
+    #[test]
+    fn an_eviction_made_while_the_body_is_read_drops_the_handle() {
+        let registry = Arc::new(DocRegistry::new());
+        let ws = WorkspaceId::single_tenant();
+        let id = doc_named("deleted");
+        let (evicted, eviction) = std::sync::mpsc::channel();
+        let mut ended_during_the_read = false;
+        let opened = registry.ensure_loaded(&ws, &id, false, || {
+            let (registry, ws, id) = (Arc::clone(&registry), ws.clone(), id.clone());
+            std::thread::spawn(move || {
+                registry.evict(&ws, &id);
+                let _ = evicted.send(());
+            });
+            // Given the time to end, it waits for this read instead.
+            ended_during_the_read = eviction.recv_timeout(std::time::Duration::from_millis(200)).is_ok();
+            Ok::<_, String>((json_body(1), None))
+        });
+        assert!(opened.is_ok());
+        assert!(!ended_during_the_read, "the eviction waited for the read");
+        eviction.recv_timeout(BOUND).expect("the eviction ended");
+        assert!(registry.get(&ws, &id).is_none(), "and dropped the handle");
     }
 
     /// Hydrating one document doesn't hold up reads, hydrations or evictions
