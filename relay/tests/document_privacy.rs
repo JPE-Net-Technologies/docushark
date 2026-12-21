@@ -241,6 +241,58 @@ impl Harness {
             .status()
     }
 
+    /// Save `body` as `sub`.
+    async fn put_body(&self, sub: &str, role: WorkspaceRole, doc_id: &str, body: Value) -> StatusCode {
+        reqwest::Client::new()
+            .put(format!("{}/api/docs/{}", self.base, doc_id))
+            .bearer_auth(self.token(sub, role))
+            .json(&body)
+            .send()
+            .await
+            .expect("put doc")
+            .status()
+    }
+
+    /// POST `body` to `path` as `sub`; the status.
+    async fn post_as(&self, sub: &str, role: WorkspaceRole, path: &str, body: Value) -> StatusCode {
+        reqwest::Client::new()
+            .post(format!("{}{}", self.base, path))
+            .bearer_auth(self.token(sub, role))
+            .json(&body)
+            .send()
+            .await
+            .expect("post")
+            .status()
+    }
+
+    /// The stored body, as a workspace owner reads it.
+    async fn stored(&self, doc_id: &str) -> Value {
+        let resp = reqwest::Client::new()
+            .get(format!("{}/api/docs/{}", self.base, doc_id))
+            .bearer_auth(self.token("admin", WorkspaceRole::Owner))
+            .send()
+            .await
+            .expect("get doc");
+        assert!(resp.status().is_success(), "read failed: {}", resp.status());
+        resp.json().await.expect("doc json")
+    }
+
+    /// Replace the document's shares with `shares` (user, permission).
+    async fn share_with(&self, owner: &str, doc_id: &str, shares: &[(&str, &str)]) {
+        let shares: Vec<Value> = shares
+            .iter()
+            .map(|(user, permission)| json!({ "userId": user, "userName": user, "permission": permission }))
+            .collect();
+        let resp = reqwest::Client::new()
+            .post(format!("{}/api/docs/{}/share", self.base, doc_id))
+            .bearer_auth(self.token(owner, WorkspaceRole::Owner))
+            .json(&json!({ "shares": shares }))
+            .send()
+            .await
+            .expect("share");
+        assert!(resp.status().is_success(), "share failed: {}", resp.status());
+    }
+
     async fn put_doc(&self, sub: &str, role: WorkspaceRole, doc_id: &str) -> StatusCode {
         reqwest::Client::new()
             .put(format!("{}/api/docs/{}", self.base, doc_id))
@@ -1050,6 +1102,232 @@ async fn writing_a_legacy_unowned_document_does_not_seize_it() {
         h.get_doc("alice", WorkspaceRole::Member, doc_id).await.is_success(),
         "writing a legacy document must not seize it from other members"
     );
+}
+
+/// Only the sharing routes change who can read a document. An editor's save
+/// carrying a share list of its own used to replace the stored one, letting
+/// someone else in and shutting a reader out.
+#[tokio::test]
+async fn an_editors_save_doesnt_change_who_can_read() {
+    let h = Harness::start(true).await;
+    let doc = h.create_doc("alice", WorkspaceRole::Owner, "doc-alpha").await;
+    h.share_with("alice", &doc, &[("bob", "edit"), ("carol", "view")]).await;
+    let before = h.stored(&doc).await;
+
+    let saved = h
+        .put_body(
+            "bob",
+            WorkspaceRole::Member,
+            &doc,
+            json!({
+                "id": doc,
+                "name": "Edited",
+                "pageOrder": [],
+                "ownerName": "Mallory",
+                "sharedWith": [
+                    { "userId": "bob", "userName": "bob", "permission": "edit", "sharedAt": 1 },
+                    { "userId": "mallory", "userName": "mallory", "permission": "edit", "sharedAt": 1 },
+                ],
+            }),
+        )
+        .await;
+    assert!(saved.is_success(), "an editor's save lands: {saved}");
+
+    assert!(h.get_doc("carol", WorkspaceRole::Member, &doc).await.is_success(), "carol keeps reading");
+    assert!(!h.get_doc("mallory", WorkspaceRole::Member, &doc).await.is_success(), "mallory isn't let in");
+    let after = h.stored(&doc).await;
+    assert_eq!(after["name"], "Edited", "the save itself landed");
+    for field in ["ownerId", "ownerName", "sharedWith"] {
+        assert_eq!(after[field], before[field], "{field}");
+    }
+}
+
+/// Nor does a save give a document with no recorded owner one: naming an
+/// owner in the body made it theirs, taking it from every other member.
+#[tokio::test]
+async fn a_save_naming_an_owner_doesnt_give_an_unowned_document_one() {
+    let doc_id = "doc-legacy";
+    let h = Harness::start_with_legacy_doc(true, doc_id).await;
+
+    let body = json!({ "id": doc_id, "name": "Claimed", "pageOrder": [], "ownerId": "bob", "ownerName": "Bob" });
+    assert!(h.put_body("bob", WorkspaceRole::Member, doc_id, body).await.is_success());
+
+    assert!(
+        h.get_doc("alice", WorkspaceRole::Member, doc_id).await.is_success(),
+        "alice keeps the document"
+    );
+    let stored = h.stored(doc_id).await;
+    assert_eq!(stored["name"], "Claimed", "the save itself landed");
+    assert!(stored.get("ownerId").is_none_or(Value::is_null), "still unowned: {}", stored["ownerId"]);
+    assert!(stored.get("ownerName").is_none_or(Value::is_null), "{}", stored["ownerName"]);
+}
+
+/// A new document starts unshared, and its owner shares it. A share list in
+/// the body creating it was taken as it was.
+#[tokio::test]
+async fn a_new_document_starts_unshared() {
+    let h = Harness::start(true).await;
+    let body = json!({
+        "id": "doc-new",
+        "name": "New",
+        "pageOrder": [],
+        "sharedWith": [{ "userId": "mallory", "userName": "mallory", "permission": "edit", "sharedAt": 1 }],
+    });
+    assert!(h.put_body("bob", WorkspaceRole::Member, "doc-new", body).await.is_success());
+
+    assert!(!h.get_doc("mallory", WorkspaceRole::Member, "doc-new").await.is_success(), "mallory isn't let in");
+    let stored = h.stored("doc-new").await;
+    assert_eq!(stored["ownerId"], "bob", "its creator owns it");
+    assert!(stored.get("sharedWith").is_none_or(Value::is_null), "{}", stored["sharedWith"]);
+
+    // A copy naming another owner is its creator's too, without that owner's
+    // name.
+    let copy = json!({
+        "id": "doc-copy",
+        "name": "Copy",
+        "pageOrder": [],
+        "ownerId": "mallory",
+        "ownerName": "Mallory",
+        "sharedWith": [{ "userId": "mallory", "userName": "mallory", "permission": "edit", "sharedAt": 1 }],
+    });
+    assert!(h.put_body("bob", WorkspaceRole::Member, "doc-copy", copy).await.is_success());
+    assert!(!h.get_doc("mallory", WorkspaceRole::Member, "doc-copy").await.is_success(), "mallory isn't let in");
+    let stored = h.stored("doc-copy").await;
+    assert_eq!(stored["ownerId"], "bob", "its creator owns it");
+    assert!(stored.get("ownerName").is_none_or(Value::is_null), "{}", stored["ownerName"]);
+    assert!(stored.get("sharedWith").is_none_or(Value::is_null), "{}", stored["sharedWith"]);
+}
+
+/// `first`, with a save of `body` by `sub` (and `query`, for the save's URL)
+/// sent from another thread when `first` reaches the store's test point `at`.
+/// The point waits up to half a second for that save's answer. Returns both
+/// statuses.
+async fn save_meanwhile(
+    h: &Harness,
+    at: &'static str,
+    (sub, role, query): (&str, WorkspaceRole, &str),
+    body: Value,
+    first: impl std::future::Future<Output = StatusCode>,
+) -> (StatusCode, StatusCode) {
+    use std::sync::Mutex;
+    let store = h.server.get_doc_store().await.expect("doc store");
+    let doc_id = body["id"].as_str().expect("an id").to_string();
+    let second = Mutex::new(Some((format!("{}/api/docs/{doc_id}{query}", h.base), h.token(sub, role), body)));
+    let sent: Arc<Mutex<Option<std::thread::JoinHandle<StatusCode>>>> = Arc::default();
+    let slot = sent.clone();
+    store.set_window_hook(Some(Arc::new(move |_: &docushark_relay::server::documents::DocumentStore, point: &str| {
+        if point != at {
+            return;
+        }
+        let Some((url, token, body)) = second.lock().unwrap().take() else { return };
+        let (done, answered) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+            let status = runtime.block_on(async {
+                reqwest::Client::new().put(url).bearer_auth(token).json(&body).send().await.expect("the second save").status()
+            });
+            let _ = done.send(());
+            status
+        });
+        // The hook blocks a runtime worker, which may hold the task the
+        // second save needs: its work goes to another thread meanwhile.
+        let _ = tokio::task::block_in_place(|| answered.recv_timeout(Duration::from_millis(500)));
+        *slot.lock().unwrap() = Some(thread);
+    })));
+    let first = first.await;
+    store.set_window_hook(None);
+    let second = sent.lock().unwrap().take().expect("the first save reached the test point").join().expect("the second save");
+    (first, second)
+}
+
+/// A deleted document's restore by its owner can't be taken over. A save by
+/// a member with no access, landing once the tombstone was cleared and
+/// before the restore's save, created the document as theirs; the owner's
+/// save then updated it, keeping them as its owner, with the restored
+/// content.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owners_restore_cant_be_taken_over() {
+    let h = Harness::start(true).await;
+    let doc = h.create_doc("alice", WorkspaceRole::Member, "doc-restored").await;
+    assert!(h.delete_doc("alice", WorkspaceRole::Member, &doc).await.is_success());
+
+    let restore = reqwest::Client::new()
+        .put(format!("{}/api/docs/{}?overrideTombstone=true", h.base, doc))
+        .bearer_auth(h.token("alice", WorkspaceRole::Member))
+        .json(&json!({ "id": doc, "name": "Restored", "pageOrder": [], "notes": "the owner's" }))
+        .send();
+    let squat = json!({ "id": doc, "name": "Mallory's", "pageOrder": [] });
+    let (restored, squatted) =
+        save_meanwhile(&h, "after-tombstone-clear", ("mallory", WorkspaceRole::Member, ""), squat, async {
+            restore.await.expect("restore").status()
+        })
+        .await;
+
+    assert!(restored.is_success(), "the owner's restore: {restored}");
+    assert!(!squatted.is_success(), "mallory's save is refused: {squatted}");
+    let stored = h.stored(&doc).await;
+    assert_eq!(stored["ownerId"], "alice", "{stored}");
+    assert_eq!(stored["name"], "Restored");
+    assert!(h.get_doc("alice", WorkspaceRole::Member, &doc).await.is_success(), "alice reads it");
+    let mallory = h.get_doc("mallory", WorkspaceRole::Member, &doc).await;
+    assert!(matches!(mallory, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND), "mallory doesn't: {mallory}");
+}
+
+/// Of two members creating the same new id at once, the second finds the
+/// first's document, and saving it needs write access, as any update does: a
+/// member without it is refused, and a workspace owner's save is made. The
+/// route had found no document, so the update went through unchecked. The
+/// refusal comes before the version check, which would have told the member
+/// the document's version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_create_of_an_id_needs_write_access() {
+    let h = Harness::start(true).await;
+    let cases = [
+        ("carol", WorkspaceRole::Member, "", StatusCode::FORBIDDEN),
+        ("dave", WorkspaceRole::Member, "?expectedVersion=7", StatusCode::FORBIDDEN),
+        ("admin", WorkspaceRole::Owner, "", StatusCode::OK),
+    ];
+    for (sub, role, query, answer) in cases {
+        let doc = format!("doc-twice-{sub}");
+        let first = h.put_body("bob", WorkspaceRole::Member, &doc, json!({ "id": doc, "name": "Bob's", "pageOrder": [] }));
+        let second = json!({ "id": doc, "name": "Second", "pageOrder": [] });
+        let (created, saved) = save_meanwhile(&h, "after-existence-read", (sub, role, query), second, first).await;
+        assert!(created.is_success(), "{sub}: bob creates it: {created}");
+        assert_eq!(saved, answer, "{sub}: the second save");
+        let stored = h.stored(&doc).await;
+        assert_eq!(stored["ownerId"], "bob", "{sub}: {stored}");
+        assert_eq!(stored["name"], if answer.is_success() { "Second" } else { "Bob's" }, "{sub}");
+    }
+}
+
+/// Only a document's owner shares it or transfers it, checked as the change
+/// is made: a member it's shared with is refused both, and once it's
+/// transferred, its former owner is refused a second transfer and a share.
+#[tokio::test]
+async fn only_the_owner_shares_or_transfers_a_document() {
+    let h = Harness::start(true).await;
+    let doc = h.create_doc("alice", WorkspaceRole::Member, "doc-owned").await;
+    let share = |user: &str| json!({ "shares": [{ "userId": user, "userName": user, "permission": "edit" }] });
+    let transfer = |to: &str| json!({ "newOwnerId": to, "newOwnerName": to });
+    let (share_path, transfer_path) = (format!("/api/docs/{doc}/share"), format!("/api/docs/{doc}/transfer"));
+    let member = WorkspaceRole::Member;
+    assert_eq!(h.post_as("alice", member, &share_path, share("bob")).await, StatusCode::OK);
+
+    assert_eq!(h.post_as("bob", member, &share_path, share("mallory")).await, StatusCode::FORBIDDEN, "an editor doesn't share");
+    assert_eq!(h.post_as("bob", member, &transfer_path, transfer("bob")).await, StatusCode::FORBIDDEN, "nor take it");
+
+    assert_eq!(h.post_as("alice", member, &transfer_path, transfer("bob")).await, StatusCode::OK);
+    assert_eq!(
+        h.post_as("alice", member, &transfer_path, transfer("carol")).await,
+        StatusCode::FORBIDDEN,
+        "its former owner doesn't transfer it again"
+    );
+    assert_eq!(h.post_as("alice", member, &share_path, share("mallory")).await, StatusCode::FORBIDDEN, "nor share it");
+    let stored = h.stored(&doc).await;
+    assert_eq!(stored["ownerId"], "bob");
+    let grantees: Vec<&str> =
+        stored["sharedWith"].as_array().into_iter().flatten().filter_map(|share| share["userId"].as_str()).collect();
+    assert!(!grantees.contains(&"mallory"), "{grantees:?}");
 }
 
 /// A private document's DOC_EVENT must not reach members who cannot read it.

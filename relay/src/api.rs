@@ -25,7 +25,8 @@ use serde_json::{json, Value};
 
 use crate::auth::{OidcClaims, WorkspaceRole};
 use crate::server::documents::{
-    sanitize_collection_defs, CollectionDef, DocSaveGate, SaveOutcome, SetCollectionsOutcome,
+    sanitize_collection_defs, AccessError, ClientSave, ClientSaveError, CollectionDef, DocSaveGate, SaveOutcome,
+    SetCollectionsOutcome,
 };
 use crate::server::style_profiles::{
     sanitize_style_profiles, SetStyleProfilesOutcome, StyleProfileDef,
@@ -1991,7 +1992,7 @@ async fn save_doc_handler(
     headers: HeaderMap,
     Path(id): Path<String>,
     Query(query): Query<SaveQuery>,
-    Json(mut document): Json<Value>,
+    Json(document): Json<Value>,
 ) -> impl IntoResponse {
     let claims = match require_auth(&state, &headers).await {
         Ok(c) => c,
@@ -2049,96 +2050,54 @@ async fn save_doc_handler(
     // could PUT `"ownerId": "<self>"` and seize the document (gaining share
     // management and delete), and a document created without the field had no
     // owner at all — unreadable by its own creator once enforcement is on.
+    // `sharedWith` was taken from the body the same way, so any editor's save
+    // could let someone in or shut a reader out.
     //
-    // On create the owner is the authenticated caller. On update the stored
-    // owner is re-asserted over whatever the body says. `POST /transfer` stays
-    // the only route that changes ownership, and it re-checks Owner permission.
-    match (doc_exists, existing.as_ref().and_then(|m| m.owner_id.as_deref())) {
-        // Established owner — re-assert it, and the display name with it so the
-        // pair can't drift.
-        (_, Some(owner)) => {
-            document["ownerId"] = json!(owner);
-            match existing.as_ref().and_then(|m| m.owner_name.as_deref()) {
-                Some(name) => document["ownerName"] = json!(name),
-                None => {
-                    document.as_object_mut().map(|o| o.remove("ownerName"));
-                }
-            }
-        }
-        // An existing document with no recorded owner — a legacy one, predating
-        // ownership stamping. Deliberately left alone.
-        //
-        // An earlier revision adopted the writer here, on the theory that it
-        // would drain the carve-out. Running it showed that to be wrong twice
-        // over. It doesn't drain: a document open in a collaborative session
-        // persists through the CRDT snapshot path, which never touches this
-        // handler, so content saves while ownership stays absent. And where it
-        // *did* fire it was harmful — silently transferring a legacy document
-        // to whoever saved first, which revokes it from every other member who
-        // could previously see it. Editing a document is not a claim of
-        // ownership over it.
-        //
-        // Leaving these unowned preserves exactly the pre-enforcement status
-        // quo. `relay_unowned_documents` reports the population; draining it is
-        // a deliberate act (an operator backfill, or an explicit "claim"
-        // affordance), never a side effect of typing.
-        (true, None) => {}
-        // A new document: the caller creating it is its owner.
-        (false, None) => {
-            document["ownerId"] = json!(claims.sub);
-        }
-    }
+    // On create the owner is the authenticated caller, and the document starts
+    // unshared: its owner shares it. A share list in the body is a copy's (a
+    // document re-created over its tombstone, say) and isn't taken, nor is
+    // the name of an owner other than the caller. On update the store keeps
+    // the stored owner, its name and the shares, whatever the body says. The
+    // store decides which it is, holding the document
+    // (`DocumentStore::save_client_document`): `doc_exists` above may be out
+    // of date by then, and a document gone meanwhile is created as the
+    // caller's. Who can read a document changes through the sharing routes
+    // alone: `POST /share` and `POST /transfer`, which check Owner permission
+    // holding the document, and the control plane's `purge-member` and
+    // `retain-members`.
+    //
+    // A document with no recorded owner — a legacy one, predating ownership
+    // stamping — stays so: a save naming an owner doesn't give it one.
+    //
+    // An earlier revision adopted the writer here, on the theory that it
+    // would drain the carve-out. Running it showed that to be wrong twice
+    // over. It doesn't drain: a document open in a collaborative session
+    // persists through the CRDT snapshot path, which never touches this
+    // handler, so content saves while ownership stays absent. And where it
+    // *did* fire it was harmful — silently transferring a legacy document
+    // to whoever saved first, which revokes it from every other member who
+    // could previously see it. Editing a document is not a claim of
+    // ownership over it.
+    //
+    // Leaving these unowned preserves exactly the pre-enforcement status
+    // quo. `relay_unowned_documents` reports the population; draining it is
+    // a deliberate act (an operator backfill, or an explicit "claim"
+    // affordance), never a side effect of typing.
 
     // DSK-324: whether a new document may take this id is the store's rule
     // (`SaveOutcome::IdNotCreatable`, answered 400 below, before anything is
     // written). A tombstoned id is the tombstone's to answer first (410, or
     // 403); its override is checked before the tombstone is cleared.
-
+    //
     // JP-375: a tombstoned id is normally refused with 410 (resurrection guard).
     // A returning offline editor's transfer / a stale PUT must not silently
     // re-create a deleted doc. The deliberate `overrideTombstone=true` lifts it —
     // but only for the original owner or a workspace admin, since the doc's live
     // metadata (and ACL) is gone, leaving the recorded tombstone owner as the
-    // only thing to authorize against.
-    if state.doc_store().is_deleted(&ws, &doc_id) {
-        if !query.override_tombstone {
-            return (
-                StatusCode::GONE,
-                ApiError::body(
-                    "document was deleted; pass overrideTombstone=true to restore it",
-                ),
-            )
-                .into_response();
-        }
-        // A workspace owner manages every document, including restoring a
-        // deleted one. This previously read `role_str(role) == "admin"`, a
-        // value nothing ever produced — so the branch was dead and only the
-        // document's own owner could restore.
-        let manages_workspace = role == WorkspaceRole::Owner;
-        let is_owner = state
-            .doc_store()
-            .tombstone_owner(&ws, &doc_id)
-            .map(|owner| owner == claims.sub)
-            .unwrap_or(false);
-        if !manages_workspace && !is_owner {
-            return (
-                StatusCode::FORBIDDEN,
-                ApiError::body(
-                    "only the document owner or a workspace admin can restore a deleted document",
-                ),
-            )
-                .into_response();
-        }
-        // DSK-324: refused before the tombstone is cleared, so it stays.
-        if !state.doc_store().id_is_storable(&ws, &doc_id) {
-            return (
-                StatusCode::BAD_REQUEST,
-                ApiError::body("invalid document id: no new document may have this id"),
-            )
-                .into_response();
-        }
-        state.doc_store().clear_tombstone(&ws, &doc_id);
-    }
+    // only thing to authorize against. The store answers both, and clears the
+    // tombstone, holding the document (`DocumentStore::save_client_document`).
+    // Cleared here, before the store held it, a save by anyone else could land
+    // first, create the document as theirs, and keep it.
 
     // Storage gate (JP-81 / JP-443): document bytes count toward the single
     // storage meter, enforced delta-aware inside the save — a growing save
@@ -2165,12 +2124,32 @@ async fn save_doc_handler(
     // derived from live content so a save can't release in-use blobs.
     let blob_refs = save_blob_refs(&document);
 
+    let client = ClientSave {
+        caller: &claims.sub,
+        role,
+        enforce: state.enforce_private_docs(),
+        restore: query.override_tombstone,
+    };
     let outcome = match state
         .doc_store()
-        .save_document_with_expected_version(&ws, document, query.expected_version, Some(&gate))
+        .save_client_document(&ws, document, query.expected_version, Some(&gate), client)
     {
         Ok(o) => o,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response(),
+        // The write check above, made again by the store holding the
+        // document: one this route found missing may exist by now.
+        Err(ClientSaveError::Refused(e)) => return permission_error_response(&e),
+        Err(ClientSaveError::RestoreRefused) => {
+            return (
+                StatusCode::FORBIDDEN,
+                ApiError::body(
+                    "only the document owner or a workspace admin can restore a deleted document",
+                ),
+            )
+                .into_response()
+        }
+        Err(ClientSaveError::Failed(e)) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response()
+        }
     };
 
     match outcome {
@@ -2200,9 +2179,7 @@ async fn save_doc_handler(
             }),
         )
             .into_response(),
-        // JP-375: the store also guards resurrection; the handler clears the
-        // tombstone above when overriding, so this is a safety net (e.g. a race
-        // re-tombstoned between the check and the save).
+        // JP-375: a deleted document's save, without the override.
         SaveOutcome::Tombstoned => (
             StatusCode::GONE,
             ApiError::body("document was deleted; pass overrideTombstone=true to restore it"),
@@ -2276,8 +2253,9 @@ async fn delete_doc_handler(
     // from "not here" (a cold index also answers 404). It's asked before the
     // permission check, which finds no metadata for a deleted id, and confirms
     // only that the id the caller already holds was deleted. One still listed
-    // (a save racing its delete can leave one) is deleted again as any listed
-    // document is: answered 410, it could never leave the list.
+    // (a save racing its delete, in an older build, could leave one) is deleted
+    // again as any listed document is: answered 410, it could never leave the
+    // list.
     if state.doc_store().is_deleted(&ws, &doc_id) && state.doc_store().get_metadata(&ws, &doc_id).is_none() {
         return (StatusCode::GONE, ApiError::body("document was deleted")).into_response();
     }
@@ -2336,19 +2314,20 @@ async fn share_doc_handler(
         return resp;
     }
 
-    // Owner-only — matches WS handler at server::mod::handle_doc_share.
-    if let Err(e) = check_delete_permission(
-        state.doc_store(),
+    // Owner-only: the document's owner, or a workspace owner. The store asks
+    // holding the document, so a transfer that lands first counts.
+    match state.doc_store().update_document_shares_as(
         &ws,
         &doc_id,
+        &body.shares,
         &principal(&claims, role),
         state.enforce_private_docs(),
     ) {
-        return permission_error_response(&e);
-    }
-
-    if let Err(e) = state.doc_store().update_document_shares(&ws, &doc_id, &body.shares) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response();
+        Ok(()) => {}
+        Err(AccessError::Refused(e)) => return permission_error_response(&e),
+        Err(AccessError::Failed(e)) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response();
+        }
     }
 
     state.emit_doc_event(&ws, &doc_id, DocEventType::Updated, Some(claims.sub.clone()));
@@ -2798,33 +2777,33 @@ async fn transfer_doc_handler(
         return resp;
     }
 
-    if let Err(e) = check_delete_permission(
-        state.doc_store(),
-        &ws,
-        &doc_id,
-        &principal(&claims, role),
-        state.enforce_private_docs(),
-    ) {
-        // 404 for cross-workspace probes; 403 + "Only owner" for the
-        // owner-vs-editor case.
-        if matches!(e, PermissionError::DocumentNotFound) {
-            return permission_error_response(&e);
-        }
-        return (
-            StatusCode::FORBIDDEN,
-            ApiError::body(format!("Only owner can transfer: {}", to_error_string(&e))),
-        )
-            .into_response();
-    }
-
-    if let Err(e) = state.doc_store().transfer_ownership(
+    // Owner-only, asked by the store holding the document: of two transfers
+    // sent together, the second finds its caller no longer the owner.
+    match state.doc_store().transfer_ownership_as(
         &ws,
         &doc_id,
         &body.new_owner_id,
         &body.new_owner_name,
         &claims.sub,
+        &principal(&claims, role),
+        state.enforce_private_docs(),
     ) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response();
+        Ok(()) => {}
+        // 404 for cross-workspace probes; 403 + "Only owner" for the
+        // owner-vs-editor case.
+        Err(AccessError::Refused(e)) if matches!(e, PermissionError::DocumentNotFound) => {
+            return permission_error_response(&e);
+        }
+        Err(AccessError::Refused(e)) => {
+            return (
+                StatusCode::FORBIDDEN,
+                ApiError::body(format!("Only owner can transfer: {}", to_error_string(&e))),
+            )
+                .into_response();
+        }
+        Err(AccessError::Failed(e)) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response();
+        }
     }
 
     state.emit_doc_event(&ws, &doc_id, DocEventType::Updated, Some(claims.sub.clone()));

@@ -2571,6 +2571,9 @@ impl ServerState {
             // Doc deleted out from under us → nothing to persist.
             Err(_) => return wrote_sidecar,
         };
+        // The body is written back below: a change landing now is in it as
+        // it was read.
+        self.at_window("after-body-read", handle);
         // Divergence guard (JP-340): the flatten writes all pages, but we only
         // persist when the stored active page still matches what we hydrated —
         // a mismatch means the JSON body drifted from what's resident (e.g. the
@@ -6733,6 +6736,53 @@ mod tests {
         assert!(!shared(&state), "the index is behind");
         read_and_leave(&state, &ws, &doc_id).await;
         assert!(shared(&state), "back in step");
+    }
+
+    /// A change of access stored while a snapshot is under way stays. The
+    /// snapshot writes back the body it read, and used to put back a share
+    /// revoked meanwhile and the owner a transfer had replaced.
+    #[tokio::test]
+    async fn a_snapshot_under_way_keeps_a_change_of_access_made_meanwhile() {
+        let state = test_server_state_with(TenancyConfig::default(), true).await;
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("shared-doc".to_string()).unwrap();
+        let mut body = body_with_shapes("shared-doc", &["s1"]);
+        body["ownerId"] = serde_json::json!("owner-1");
+        body["ownerName"] = serde_json::json!("Owner One");
+        body["sharedWith"] = serde_json::json!([{ "userId": "reader-2", "userName": "Reader Two", "permission": "view", "sharedAt": 1 }]);
+        state.doc_store().save_document(&ws, body).unwrap();
+        let handle = open_stored(&state, &ws, &doc_id);
+        handle.insert_shapes("p1", &[("s-new".to_string(), shape_json("s-new"))]).unwrap();
+
+        // While the snapshot holds the body it read, the owner revokes the
+        // reader and hands the document to someone else.
+        let store = state.doc_store().clone();
+        let changed = Arc::new(std::sync::Mutex::new(None));
+        let seen = changed.clone();
+        let (hook_ws, hook_id) = (ws.clone(), doc_id.clone());
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            if at == "after-body-read" && seen.lock().unwrap().is_none() {
+                store.update_document_shares(&hook_ws, &hook_id, &[]).unwrap();
+                store.transfer_ownership(&hook_ws, &hook_id, "owner-2", "Owner Two", "owner-1").unwrap();
+                *seen.lock().unwrap() = Some(store.get_document(&hook_ws, &hook_id).unwrap());
+            }
+        }));
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        *state.window_hook.lock().unwrap() = None;
+
+        let changed = changed.lock().unwrap().take().expect("the change landed while the snapshot was under way");
+        let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        assert!(stored["pages"]["p1"]["shapes"].get("s-new").is_some(), "the snapshot wrote");
+        for field in ["ownerId", "ownerName", "sharedWith"] {
+            assert_eq!(stored[field], changed[field], "{field}");
+        }
+        let listed = state.doc_store().get_metadata(&ws, &doc_id).unwrap();
+        assert_eq!(listed.owner_id.as_deref(), Some("owner-2"));
+        let principal = ws_principal(Some("reader-2"), Some(WorkspaceRole::Member));
+        assert!(
+            permissions::check_read_permission(state.doc_store(), &ws, &doc_id, &principal, true).is_err(),
+            "the reader stays revoked"
+        );
     }
 
     /// Reading a document only ever saved as JSON gives it a sidecar, edit or
