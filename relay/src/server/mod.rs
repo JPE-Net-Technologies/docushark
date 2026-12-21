@@ -2354,16 +2354,42 @@ impl ServerState {
             return;
         }
         self.at_window("after-take-dirty", handle);
+        // A snapshot that wrote the document clears the sweeper's backoff,
+        // whichever flush ran it: an edit after it is saved at the next
+        // sweep. One that wrote nothing (the document deleted, its workspace
+        // closed) leaves the backoff as it was.
+        if self.write_snapshot(ws, doc_id, handle, prose_baseline) {
+            let failed = handle.snapshot_backoff().succeeded();
+            if failed > 0 {
+                log::info!(
+                    "snapshot of {}/{} went through after {failed} that panicked",
+                    ws.as_str(),
+                    doc_id.as_str()
+                );
+            }
+        }
+    }
+
+    /// A snapshot's writes, once it has taken its document's dirty flag
+    /// ([`Self::snapshot_doc_inner`]): the sidecar, then the stored body.
+    /// Whether it wrote either.
+    fn write_snapshot(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        handle: &Arc<DocHandle>,
+        prose_baseline: ProseBaseline,
+    ) -> bool {
         // A deleted document writes nothing (DSK-270): a session still open on
         // it would otherwise put a sidecar, and a version, back on disk for an
         // id that no longer exists, where nothing would ever remove them.
         if self.doc_store.is_deleted(ws, doc_id) {
-            return;
+            return false;
         }
         // Nor does a closed workspace's: what wasn't saved when it closed stays
         // unsaved.
         if self.doc_store.closures().check(ws).is_err() {
-            return;
+            return false;
         }
 
         // What is stored now: what the guard measures from, and what the writes
@@ -2493,6 +2519,7 @@ impl ServerState {
         // a write failure is logged; `dirty` is re-marked at the JSON step's
         // retry, and the next sweep rewrites both.
         let mut sidecar = None;
+        let mut wrote_sidecar = false;
         if self.binary_persistence {
             let version = self
                 .doc_store
@@ -2500,7 +2527,8 @@ impl ServerState {
                 .and_then(|m| m.server_version)
                 .unwrap_or(0);
             let bytes = handle.encode_binary(version);
-            if let Err(e) = self.doc_store.persist_ydoc_binary(ws, doc_id, &bytes) {
+            let written = self.doc_store.persist_ydoc_binary(ws, doc_id, &bytes);
+            if let Err(e) = &written {
                 handle.mark_dirty();
                 log::warn!(
                     "binary Y.Doc snapshot failed for {}/{}: {} — will retry",
@@ -2529,17 +2557,18 @@ impl ServerState {
                     self.capture_version_point(ws, doc_id, "periodic");
                 }
             }
+            wrote_sidecar = written.is_ok();
             sidecar = Some(bytes);
             // The stored body's write follows: an edit landing now is in
             // neither the sidecar just written nor, maybe, the body.
             self.at_window("after-sidecar-write", handle);
         }
 
-        let Some(page) = handle.page_id() else { return };
+        let Some(page) = handle.page_id() else { return wrote_sidecar };
         let mut json = match self.doc_store.get_document(ws, doc_id) {
             Ok(json) => json,
             // Doc deleted out from under us → nothing to persist.
-            Err(_) => return,
+            Err(_) => return wrote_sidecar,
         };
         // Divergence guard (JP-340): the flatten writes all pages, but we only
         // persist when the stored active page still matches what we hydrated —
@@ -2555,11 +2584,11 @@ impl ServerState {
                 ws.as_str(),
                 doc_id.as_str()
             );
-            return;
+            return wrote_sidecar;
         }
         if !handle.flatten_into(&mut json) {
             // Page object missing in the body — treat like divergence.
-            return;
+            return wrote_sidecar;
         }
         // JP-278: the flatten above writes shapes + prose but never the
         // top-level `blobReferences` array the relay refcounts against — so a
@@ -2598,7 +2627,7 @@ impl ServerState {
                 prior_sidecar.is_some_and(|before| crate::sync::same_document(&before, &now))
             });
             if same_sidecar && !self.doc_store.upload_unconfirmed(ws, doc_id) {
-                return;
+                return wrote_sidecar;
             }
             json["modifiedAt"] = stored["modifiedAt"].clone();
         }
@@ -2619,6 +2648,7 @@ impl ServerState {
                         cap
                     );
                 }
+                true
             }
             Err(e) => {
                 // Retry on the next tick rather than dropping the edit.
@@ -2629,6 +2659,7 @@ impl ServerState {
                     doc_id.as_str(),
                     e
                 );
+                wrote_sidecar
             }
         }
     }
@@ -2726,22 +2757,16 @@ impl ServerState {
             let snapshot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.snapshot_doc_inner(&ws, &doc_id, &handle, ProseBaseline::Sidecar, true)
             }));
-            let (ws, doc) = (ws.as_str(), doc_id.as_str());
-            match snapshot {
-                Ok(()) => {
-                    let failed = backoff.succeeded();
-                    if failed > 0 {
-                        log::info!("snapshot of {ws}/{doc} went through after {failed} that panicked");
-                    }
-                }
-                Err(panic) => {
-                    let (failures, left_for) = backoff.failed(cap);
-                    let panic = panic_message(&panic);
-                    if failures == 1 {
-                        log::error!("snapshot of {ws}/{doc} panicked; it stays dirty, left for {left_for} sweep(s): {panic}");
-                    } else {
-                        log::warn!("snapshot of {ws}/{doc} panicked again, {failures} in a row; left for {left_for} sweeps: {panic}");
-                    }
+            // One that writes the document clears the backoff, whichever
+            // flush it is ([`Self::snapshot_doc_inner`]).
+            if let Err(panic) = snapshot {
+                let (ws, doc) = (ws.as_str(), doc_id.as_str());
+                let (failures, left_for) = backoff.failed(cap);
+                let panic = panic_message(&panic);
+                if failures == 1 {
+                    log::error!("snapshot of {ws}/{doc} panicked; it stays dirty, left for {left_for} sweep(s): {panic}");
+                } else {
+                    log::warn!("snapshot of {ws}/{doc} panicked again, {failures} in a row; left for {left_for} sweeps: {panic}");
                 }
             }
         }
@@ -7835,6 +7860,84 @@ mod tests {
         }
         *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         assert_eq!(*tried.lock().unwrap(), [1, 3, 6, 11, 16, 21, 22, 24]);
+    }
+
+    /// A flush that saves a document whose snapshot had been panicking clears
+    /// the sweeper's backoff, whichever flush it was: the next edit is saved
+    /// at the next sweep. Before, only a sweep's own snapshot cleared it, and
+    /// an edit after a leave's save, or Version history's, could wait out the
+    /// rest of the backoff, up to about an hour, in memory only.
+    #[tokio::test]
+    async fn a_flush_that_saves_clears_the_snapshot_backoff() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "mended-doc", &["s1"]).await;
+        handle.mark_dirty();
+        let failing = Arc::new(AtomicBool::new(true));
+        let f = Arc::clone(&failing);
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            if at == "after-take-dirty" && f.load(Ordering::SeqCst) {
+                panic!("this document's snapshot fails");
+            }
+        }));
+        // Three failures in a row, at sweeps 1, 3 and 6: left for the next four.
+        for _ in 0..6 {
+            state.sweep_snapshots(SWEEP_TICK);
+        }
+        // Mended, and saved by a flush outside the sweep: a leave's, say.
+        failing.store(false, Ordering::SeqCst);
+        state.snapshot_doc(&ws, &doc_id, &handle);
+        assert!(!handle.take_dirty(), "the flush took the flag");
+        handle.insert_shapes("p1", &[("s2".to_string(), shape_json("s2"))]).unwrap();
+        handle.mark_dirty();
+        state.sweep_snapshots(SWEEP_TICK);
+        *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        let stored = state.doc_store().get_document(&ws, &doc_id).unwrap();
+        assert!(stored["pages"]["p1"]["shapes"].get("s2").is_some(), "the next edit is saved at the next sweep");
+    }
+
+    /// A snapshot that writes nothing (here, its document deleted meanwhile)
+    /// leaves the sweeper's backoff as it was: a document whose snapshot
+    /// panicked is left for twice as long after its next failure. Before, any
+    /// try of the sweep's that didn't panic cleared the backoff, whether it
+    /// wrote the document or not.
+    #[tokio::test]
+    async fn a_snapshot_that_writes_nothing_leaves_the_backoff() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "deleted-doc", &["s1"]).await;
+        handle.mark_dirty();
+        let (failing, sweep) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
+        let tried = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (f, s, t) = (Arc::clone(&failing), Arc::clone(&sweep), Arc::clone(&tried));
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            if at == "after-take-dirty" {
+                t.lock().unwrap().push(s.load(Ordering::SeqCst));
+                if f.load(Ordering::SeqCst) {
+                    panic!("this document's snapshot fails");
+                }
+            }
+        }));
+        for n in 1..=7 {
+            sweep.store(n, Ordering::SeqCst);
+            match n {
+                // The third sweep's try goes through, and finds the document
+                // deleted: it writes nothing.
+                3 => {
+                    failing.store(false, Ordering::SeqCst);
+                    assert!(state.doc_store().delete_document(&ws, &doc_id).unwrap());
+                }
+                // Edited since, and its snapshot fails again.
+                4 => {
+                    failing.store(true, Ordering::SeqCst);
+                    handle.mark_dirty();
+                }
+                _ => {}
+            }
+            state.sweep_snapshots(SWEEP_TICK);
+        }
+        *state.window_hook.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        // The failures at sweeps 1 and 4 are two in a row: after the second,
+        // it's left for two sweeps.
+        assert_eq!(*tried.lock().unwrap(), [1, 3, 4, 7]);
     }
 
     /// The sweeper's passes run each on its own: one that panics is logged,

@@ -429,8 +429,9 @@ pub struct DocHandle {
 
 /// How the snapshot sweeper backs off a document whose snapshot keeps
 /// panicking: after each failure in a row it skips the document for twice as
-/// many sweeps, up to a cap, and a snapshot that goes through clears it. Only
-/// the sweeper uses it, one sweep at a time.
+/// many sweeps, up to a cap, and a snapshot that writes the document clears
+/// it, whichever flush ran it. The sweeper counts the failures, one sweep at
+/// a time.
 #[derive(Default)]
 pub struct SnapshotBackoff {
     failures: AtomicU32,
@@ -460,7 +461,8 @@ impl SnapshotBackoff {
         (failures, skips)
     }
 
-    /// A snapshot that went through. Returns the failures in a row it ends.
+    /// A snapshot that wrote the document, whichever flush ran it. Returns
+    /// the failures in a row it ends.
     pub fn succeeded(&self) -> u32 {
         self.skips_left.store(0, Ordering::Relaxed);
         self.failures.swap(0, Ordering::Relaxed)
