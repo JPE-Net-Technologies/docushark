@@ -168,6 +168,12 @@ pub struct ToolContext<'a> {
     /// Sink invoked by `delete_document` after the store delete to run the
     /// Deleted-event broadcast + blob release (JP-350). See [`DocDeletedSink`].
     pub on_doc_deleted: &'a Arc<DocDeletedSink>,
+    /// The blob whose bytes this call sent: `add_file`'s `url` or `base64`
+    /// source, stored by the transport before dispatch. Sending the bytes
+    /// proves the caller has the file, so a write may refer to it without any
+    /// other access ([`refuse_unreadable_blobs`]). `None` for every other call,
+    /// and set only by the transport, never from the call's arguments.
+    pub uploaded_blob: Option<String>,
 }
 
 /// Callback the MCP write path invokes to push a framed CRDT sync update to
@@ -566,7 +572,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_add_file",
             hints: ToolHints::WRITE,
             description:
-                "Upload a file and attach it to a document as a canvas file card. Provide exactly one source: url (fetched server-side; https-only and the host must be on the relay's ingest allowlist), base64 (small files — the request body caps around 8 MB), or blobRef (attach a file already in the workspace store, e.g. from list_files or a previous upload). The relay stores the bytes content-addressed, enforces the workspace storage quota, and returns the new shape id + blobRef.",
+                "Upload a file and attach it to a document as a canvas file card. Provide exactly one source: url (fetched server-side; https-only and the host must be on the relay's ingest allowlist), base64 (small files — the request body caps around 8 MB), or blobRef (attach a file already in the workspace store that you can read, e.g. one list_files shows on a document you can open; for any other file, send its bytes). The relay stores the bytes content-addressed, enforces the workspace storage quota, and returns the new shape id + blobRef.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -576,7 +582,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
                     "url": {"type": "string", "description": "https source to fetch server-side. The relay operator must allowlist the host (RELAY_BLOB_INGEST_ALLOWED_HOSTS)."},
                     "authorization": {"type": "string", "description": "Optional Authorization header value sent verbatim to the url source."},
                     "base64": {"type": "string", "description": "File bytes as standard base64 (RFC 4648, padded). For larger files use url or blobRef."},
-                    "blobRef": {"type": "string", "description": "SHA-256 hash of a blob already in the workspace store — attaches without uploading."},
+                    "blobRef": {"type": "string", "description": "SHA-256 hash of a file already in the workspace store that you can read — attaches without uploading. A file you can't read is refused as not found: send its bytes (base64 or url) instead."},
                     "mimeType": {"type": "string", "description": "Overrides MIME detection (else: url Content-Type / fileName extension)."},
                     "x": {"type": "number", "description": "Card center X in world units (default 0)."},
                     "y": {"type": "number", "description": "Card center Y in world units (default 0)."},
@@ -2781,6 +2787,10 @@ fn create_document(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Strin
         }
     }
 
+    // Saved without the write funnel, so held to the read rule here: the name
+    // is content, and the next write would record what it refers to.
+    refuse_unreadable_blobs(ctx, &doc_id, || blobs_in(&doc))?;
+
     // Brand-new id, so there's nothing to race — the unconditional save
     // creates it at version 1. Gated (JP-443): a fresh doc is pure growth.
     match ctx.relay.save_document_gated(&ctx.workspace_id, doc, &doc_save_gate(ctx))? {
@@ -3702,6 +3712,8 @@ fn add_prose_page(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String
         let mut mint = mint_block_id;
         crate::sync::fill_block_ids(&content, &std::collections::HashSet::new(), &mut mint)
     };
+    // Before the stored write and the live seed alike.
+    refuse_unreadable_blobs(ctx, &parsed.doc_id, || blobs_in_prose(&html))?;
 
     let id = mutate_with_retry(ctx, &parsed.doc_id, |doc| {
         let now = now_ms();
@@ -5185,6 +5197,7 @@ fn generate_diagram(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
             // One transaction, single broadcast (atomic) — same as `add_shapes`.
             let items: Vec<(String, Value)> =
                 shapes.iter().map(|(id, dsl)| (id.clone(), build_shape_json(dsl, id))).collect();
+            refuse_unreadable_blobs(ctx, &parsed.doc_id, || blobs_in_items(&items))?;
             let framed = handle.insert_shapes(page_id, &items)?;
             Ok((framed, result.clone()))
         },
@@ -5412,6 +5425,7 @@ fn write_prose_page_checked(
     html: &str,
     check: Option<crate::sync::RevisionCheck<'_>>,
 ) -> Result<String, String> {
+    refuse_unreadable_blobs(ctx, doc_id, || blobs_in_prose(html))?;
     if let Some(handle) = resident_handle(ctx, doc_id) {
         let (framed, revision) = handle.replace_prose_checked(page_id, html, check.as_ref())?;
         ctx.broadcast_update(doc_id, framed);
@@ -5621,6 +5635,7 @@ fn write_prose_block_live_or_json(
     until: Option<crate::sync::TargetSpec<'_>>,
     html: &str,
 ) -> Result<Vec<Option<String>>, String> {
+    refuse_unreadable_blobs(ctx, doc_id, || blobs_in_prose(html))?;
     if let Some(handle) = resident_handle(ctx, doc_id) {
         let mut mint = mint_block_id;
         let (framed, ids) = handle.replace_prose_block_with_ids(page_id, target, until, html, Some(&mut mint))?;
@@ -5669,6 +5684,7 @@ fn write_insert_block_live_or_json(
     side: crate::sync::InsertSide,
     html: &str,
 ) -> Result<Vec<Option<String>>, String> {
+    refuse_unreadable_blobs(ctx, doc_id, || blobs_in_prose(html))?;
     if let Some(handle) = resident_handle(ctx, doc_id) {
         let mut mint = mint_block_id;
         let (framed, ids) = handle.insert_prose_block_with_ids(page_id, target, side, html, Some(&mut mint))?;
@@ -5819,6 +5835,127 @@ fn append_shape_json_in_place(
     Ok(())
 }
 
+// ============ Blobs a write may refer to ============
+//
+// A file's bytes are read by naming it in a document the caller can read
+// (`get_file`, and the REST download gate, `crate::api::blob_read_allowed`).
+// A write that makes a document refer to a blob therefore hands that file to
+// the document's readers. So every MCP write is held to the read rule for the
+// blobs it adds: its caller must be able to read each one already, or have
+// sent its bytes in this same call.
+
+/// Whether this call's writes are held to the read rule. With private
+/// documents not enforced, and for the trusted service caller, every file in
+/// the workspace is readable already (`blob_read_allowed`), so a write can't
+/// widen anyone's reach and nothing needs scanning.
+fn holds_writes_to_blob_reads(ctx: &ToolContext) -> bool {
+    ctx.enforce_private_docs
+        && !matches!(ctx.principal(), crate::server::permissions::Principal::Service)
+}
+
+/// The blobs a JSON value refers to, by the reference walk's rules: a raw
+/// hash under a `blobRef` key, or `blob://<hash>` inside any string.
+fn blobs_in(value: &Value) -> std::collections::BTreeSet<String> {
+    crate::api::collect_blob_references(value).into_iter().collect()
+}
+
+/// [`blobs_in`] over the values of `(id, value)` pairs (shapes, fields,
+/// references), without copying them into one value first.
+fn blobs_in_items(items: &[(String, Value)]) -> std::collections::BTreeSet<String> {
+    items.iter().flat_map(|(_, value)| blobs_in(value)).collect()
+}
+
+/// The blobs prose HTML refers to, as written and as the document will hold
+/// it: a live write, or the next hydration of a stored page, parses the HTML,
+/// and the parse can make a reference the string didn't show (it decodes
+/// `blob&#58;//…`, and joins text around an element it drops).
+fn blobs_in_prose(html: &str) -> std::collections::BTreeSet<String> {
+    let mut found = std::collections::BTreeSet::new();
+    crate::api::collect_blob_uris_in_str(html, &mut found);
+    crate::api::collect_blob_uris_in_str(&crate::sync::stored_html(html), &mut found);
+    found
+}
+
+/// The blobs `doc_id` refers to as it stands: the stored body with any live
+/// edits folded in, each prose page read as the document will hold it. Empty
+/// for a document that doesn't exist yet.
+fn blobs_in_document(ctx: &ToolContext, doc_id: &DocId) -> std::collections::BTreeSet<String> {
+    let Ok((doc, _)) = fetch_doc_resident(ctx, doc_id) else {
+        return std::collections::BTreeSet::new();
+    };
+    let mut found = blobs_in(&doc);
+    let pages = doc
+        .get("richTextPages")
+        .and_then(|r| r.get("pages"))
+        .and_then(|p| p.as_object());
+    for page in pages.into_iter().flat_map(|p| p.values()) {
+        if let Some(html) = page.get("content").and_then(|c| c.as_str()) {
+            found.extend(blobs_in_prose(html));
+        }
+    }
+    found
+}
+
+/// The answer for a blob a write may not refer to. Worded as the answer for a
+/// blob that isn't stored at all, so a refusal never tells a caller that a file
+/// they can't read exists; it asks for the bytes, which prove they have it.
+fn err_file_not_found(hash: &str) -> String {
+    format!(
+        "ERR_FILE_NOT_FOUND: blob '{hash}' is not in this workspace's store, or you can't read it. \
+         A document can refer only to files you can read: to attach this one, send its bytes \
+         (add_file with base64 or url)."
+    )
+}
+
+/// Refuse a write that would make `doc_id` refer to a blob its caller can't
+/// read. `named` yields the blobs the write puts into the document; it runs
+/// only when the read rule holds ([`holds_writes_to_blob_reads`]). Each blob
+/// passes when:
+/// - this call sent its bytes ([`ToolContext::uploaded_blob`]);
+/// - the document's recorded references include it: the dispatch gate has
+///   already required Editor on `doc_id`, so its readers include the caller,
+///   and this one lookup spares the workspace-wide check below;
+/// - the caller can read it ([`crate::api::blob_read_allowed`], the rule the
+///   reads apply); or
+/// - the document refers to it already, through a live edit that no snapshot
+///   has recorded yet: writing it again reveals nothing.
+fn refuse_unreadable_blobs(
+    ctx: &ToolContext,
+    doc_id: &DocId,
+    named: impl FnOnce() -> std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    if !holds_writes_to_blob_reads(ctx) {
+        return Ok(());
+    }
+    let mut in_document: Option<std::collections::BTreeSet<String>> = None;
+    for hash in named() {
+        if ctx.uploaded_blob.as_deref() == Some(hash.as_str()) {
+            continue;
+        }
+        if ctx.blob_store.doc_refers_to(&ctx.workspace_id, doc_id.as_str(), &hash) {
+            continue;
+        }
+        if crate::api::blob_read_allowed(
+            ctx.blob_store,
+            ctx.relay,
+            ctx.enforce_private_docs,
+            &ctx.workspace_id,
+            &hash,
+            &ctx.principal(),
+        ) {
+            continue;
+        }
+        if in_document
+            .get_or_insert_with(|| blobs_in_document(ctx, doc_id))
+            .contains(&hash)
+        {
+            continue;
+        }
+        return Err(err_file_not_found(&hash));
+    }
+    Ok(())
+}
+
 /// Maximum optimistic-concurrency retries before a write gives up. A
 /// conflict means a concurrent writer (a live collaborator's WS save, or
 /// another MCP call) bumped the doc's `serverVersion` between our read and
@@ -5851,6 +5988,9 @@ fn mutate_with_retry<R>(
     for _ in 0..MAX_WRITE_ATTEMPTS {
         let mut doc = ctx.relay.get_document(&ctx.workspace_id, doc_id)?;
         let expected = doc.get("serverVersion").and_then(|v| v.as_u64());
+        // What the document refers to before this write, so only the blobs the
+        // write adds are held to the read rule below.
+        let before = holds_writes_to_blob_reads(ctx).then(|| blobs_in(&doc));
         let value = mutate(&mut doc)?;
         // JP-430 E3: REST-save blob-ref parity. Every cold MCP write now
         // registers the doc's blob references exactly like `save_doc_handler`:
@@ -5866,6 +6006,10 @@ fn mutate_with_retry<R>(
         let mut content_refs: Vec<String> =
             crate::api::collect_blob_references(&doc).into_iter().collect();
         content_refs.sort();
+        refuse_unreadable_blobs(ctx, doc_id, || {
+            let before = before.unwrap_or_default();
+            content_refs.iter().filter(|hash| !before.contains(*hash)).cloned().collect()
+        })?;
         if let Some(obj) = doc.as_object_mut() {
             obj.insert("blobReferences".into(), json!(content_refs));
         }
@@ -5996,6 +6140,7 @@ fn add_reference(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String>
         let existing = handle.references_json();
         let plan = super::citations::plan_additions(&existing, &items)?;
         if !plan.added.is_empty() {
+            refuse_unreadable_blobs(ctx, &parsed.doc_id, || blobs_in_items(&plan.added))?;
             let framed = handle.insert_references(&plan.added);
             ctx.broadcast_update(&parsed.doc_id, framed);
         }
@@ -6072,6 +6217,7 @@ fn update_reference(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Stri
             &parsed.item,
             !parsed.replace,
         )?;
+        refuse_unreadable_blobs(ctx, &parsed.doc_id, || blobs_in(&updated))?;
         let framed = handle.insert_references(&[(parsed.id.clone(), updated.clone())]);
         ctx.broadcast_update(&parsed.doc_id, framed);
         return Ok(ToolOutcome {
@@ -6316,6 +6462,7 @@ fn set_fields(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
             .collect();
         let added_before: std::collections::HashSet<String> =
             handle.fields_json().keys().cloned().collect();
+        refuse_unreadable_blobs(ctx, &parsed.doc_id, || blobs_in_items(&items))?;
         let framed = handle.insert_fields(&items);
         ctx.broadcast_update(&parsed.doc_id, framed);
         let set: Vec<String> = sets.iter().map(|s| s.name.clone()).collect();
@@ -6389,6 +6536,7 @@ fn add_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
             let id = shape_id_or_gen(&parsed.shape);
             let mut items = [(id.clone(), build_shape_json(&parsed.shape, &id))];
             seat_connectors(&mut items, || handle.shapes_json(page_id));
+            refuse_unreadable_blobs(ctx, &parsed.doc_id, || blobs_in_items(&items))?;
             let framed = handle.insert_shapes(page_id, &items)?;
             Ok((framed, json!({"id": id, "warning": Value::Null})))
         },
@@ -6498,13 +6646,15 @@ fn add_file(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         );
     }
     // Attach-only gate: the blob must already be in this workspace's store.
-    // Opaque wording (same as get_file) — never a cross-tenant hash oracle.
+    // Opaque wording — never a cross-tenant hash oracle — and the same answer
+    // the write below gives a blob the caller can't read, so neither tells a
+    // caller whether a file they can't read is stored. Attaching by hash alone
+    // needs read access to the file: the write holds the shape to the read
+    // rule like any other write (`refuse_unreadable_blobs`), and only an
+    // upload in this same call stands in for it.
     let meta = ctx.blob_store.get_metadata(&ctx.workspace_id, &blob_ref);
     if !ctx.blob_store.exists(&ctx.workspace_id, &blob_ref) {
-        return Err(format!(
-            "ERR_FILE_NOT_FOUND: blob '{}' is not in this workspace's store",
-            blob_ref
-        ));
+        return Err(err_file_not_found(&blob_ref));
     }
 
     // Mime precedence: caller/preflight-resolved value, else the blob index
@@ -6576,6 +6726,7 @@ fn add_file(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         &parsed.doc_id,
         &parsed.page_id,
         |handle, page_id| {
+            refuse_unreadable_blobs(ctx, &parsed.doc_id, || blobs_in(&shape))?;
             let framed = handle.insert_shapes(page_id, &[(id.clone(), shape.clone())])?;
             Ok((framed, result.clone()))
         },
@@ -6586,9 +6737,20 @@ fn add_file(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
         },
     )
     .map_err(|e| {
-        // The bytes are already stored; hand the agent the attach-only retry
-        // handle so a transient failure doesn't force a re-upload.
-        format!("{e} (the file's bytes are stored — retry with blobRef=\"{blob_ref}\" to attach without re-uploading)")
+        // Only an upload leaves bytes behind that the agent may not know of,
+        // and a write the read rule refused fails the same way when sent again.
+        if ctx.uploaded_blob.as_deref() != Some(blob_ref.as_str()) || e.starts_with("ERR_FILE_NOT_FOUND") {
+            return e;
+        }
+        if holds_writes_to_blob_reads(ctx) {
+            // The upload stands in for read access in its own call only, so a
+            // bare blobRef could be refused: point at the call itself.
+            format!("{e} (the file's bytes are stored; sending the same call again attaches it without storing a second copy)")
+        } else {
+            // The bytes are already stored; hand the agent the attach-only
+            // retry handle so a transient failure doesn't force a re-upload.
+            format!("{e} (the file's bytes are stored — retry with blobRef=\"{blob_ref}\" to attach without re-uploading)")
+        }
     })?;
 
     // Register the blob reference NOW, additively. On the live path the JSON
@@ -6655,6 +6817,7 @@ fn add_shapes(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
             let mut items = build_shape_batch(&parsed.shapes);
             seat_connectors(&mut items, || handle.shapes_json(page_id));
             let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
+            refuse_unreadable_blobs(ctx, &parsed.doc_id, || blobs_in_items(&items))?;
             let framed = handle.insert_shapes(page_id, &items)?;
             Ok((framed, json!({"ids": ids, "warning": Value::Null})))
         },
@@ -6776,6 +6939,7 @@ fn connect(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
             let id = shape_id_or_gen(&dsl);
             let mut items = [(id.clone(), build_shape_json(&dsl, &id))];
             seat_connectors(&mut items, || handle.shapes_json(page_id));
+            refuse_unreadable_blobs(ctx, &parsed.doc_id, || blobs_in_items(&items))?;
             let framed = handle.insert_shapes(page_id, &items)?;
             Ok((framed, json!({"id": id, "routing": routing, "warning": Value::Null})))
         },
@@ -6847,6 +7011,7 @@ fn update_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
                 return Err("ERR_INVALID_ARGS: Patch did not specify any updatable fields".into());
             }
             stamp_provenance(&mut shape);
+            refuse_unreadable_blobs(ctx, &parsed.doc_id, || blobs_in(&shape))?;
             let framed = handle.overwrite_shape(page_id, &parsed.id, shape)?;
             Ok((framed, json!({"id": parsed.id, "changed": changed, "warning": Value::Null})))
         },
@@ -7427,6 +7592,7 @@ mod tests {
                 registry: &self.registry,
                 on_doc_update: &*self.on_doc_update,
                 on_doc_deleted: &self.on_doc_deleted,
+                uploaded_blob: None,
             }
         }
 
@@ -7455,6 +7621,7 @@ mod tests {
                 registry: &self.registry,
                 on_doc_update: &*self.on_doc_update,
                 on_doc_deleted: &self.on_doc_deleted,
+                uploaded_blob: None,
             }
         }
 
@@ -14118,4 +14285,349 @@ mod tests {
             }
         }
     }
+
+    // BEGIN blob-reference write tests (kept contiguous: they run unchanged
+    // against the code before the read rule, where every one of them fails).
+    /// A write may refer only to files its caller can read: naming a stored
+    /// blob in a document hands the file to the document's readers.
+    mod writes_name_only_readable_files {
+        use super::*;
+        use crate::auth::WorkspaceRole;
+        use std::collections::HashSet;
+
+        const SECRET: &[u8] = b"a file only alice may read";
+        const MINE: &[u8] = b"a file bob may read";
+
+        /// A one-page document owned by `owner` whose page holds a file card
+        /// for `hash`.
+        fn file_doc(id: &str, owner: &str, hash: &str) -> Value {
+            let mut doc = make_doc(id, "p1", id);
+            doc["ownerId"] = json!(owner);
+            doc["pages"]["p1"]["shapes"] = json!({"f1": {
+                "id": "f1", "type": "file", "x": 0.0, "y": 0.0, "width": 200.0, "height": 160.0,
+                "blobRef": hash, "fileName": "f.txt"
+            }});
+            doc["pages"]["p1"]["shapeOrder"] = json!(["f1"]);
+            doc
+        }
+
+        /// Alice's document `adoc` refers to `secret`; Bob's `bown` refers to
+        /// `mine`; Bob's `bdoc` refers to nothing yet, and has a canvas page
+        /// `p1` with shapes `s1` and `s2`, a prose page reading "hello" (its
+        /// id returned) and a reference `r0`. Both files are stored, and
+        /// private documents are enforced for Bob's context.
+        struct Files {
+            f: Fixture,
+            secret: String,
+            mine: String,
+            prose: String,
+        }
+
+        fn seed_files(dir: &PathBuf) -> Files {
+            let f = seed(dir);
+            let ws = WorkspaceId::single_tenant();
+            let secret = sha256_hex(SECRET);
+            let mine = sha256_hex(MINE);
+            f.blob_store.save_blob(&ws, &secret, SECRET, "text/plain", "alice").unwrap();
+            f.blob_store.save_blob(&ws, &mine, MINE, "text/plain", "bob").unwrap();
+            f.relay.save_document(&ws, file_doc("adoc", "alice", &secret)).unwrap();
+            f.blob_store.sync_doc_refs(&ws, "adoc", HashSet::from([secret.clone()])).unwrap();
+            f.relay.save_document(&ws, file_doc("bown", "bob", &mine)).unwrap();
+            f.blob_store.sync_doc_refs(&ws, "bown", HashSet::from([mine.clone()])).unwrap();
+            let mut bdoc = make_doc("bdoc", "p1", "Bob's");
+            bdoc["ownerId"] = json!("bob");
+            f.relay.save_document(&ws, bdoc).unwrap();
+            let bob = f.ctx_as("bob", WorkspaceRole::Member, true);
+            for id in ["s1", "s2"] {
+                dispatch(&bob, "docushark_add_shape", &json!({"docId": "bdoc", "pageId": "p1",
+                    "shape": {"kind": "rectangle", "id": id, "x": 0.0, "y": 0.0}}))
+                .unwrap();
+            }
+            let prose = dispatch(&bob, "docushark_add_prose_page", &json!({"docId": "bdoc", "content": "hello"}))
+                .unwrap()
+                .result["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            dispatch(&bob, "docushark_add_reference", &json!({"docId": "bdoc", "items": [{"id": "r0", "title": "T"}]}))
+                .unwrap();
+            Files { f, secret, mine, prose }
+        }
+
+        fn bob(f: &Fixture) -> ToolContext<'_> {
+            f.ctx_as("bob", WorkspaceRole::Member, true)
+        }
+
+        /// Every MCP write that puts content into an existing document, each
+        /// naming `hash` in what it writes.
+        fn writes_naming(hash: &str, prose: &str) -> Vec<(&'static str, Value)> {
+            let uri = format!("blob://{hash}");
+            vec![
+                ("docushark_add_file", json!({"docId": "bdoc", "pageId": "p1", "fileName": "x.txt", "blobRef": hash})),
+                ("docushark_add_shape", json!({"docId": "bdoc", "pageId": "p1", "shape": {"kind": "rectangle", "text": uri}})),
+                ("docushark_add_shapes", json!({"docId": "bdoc", "pageId": "p1", "shapes": [{"kind": "rectangle", "text": uri}]})),
+                ("docushark_connect", json!({"docId": "bdoc", "pageId": "p1", "fromId": "s1", "toId": "s2", "label": uri})),
+                ("docushark_update_shape", json!({"docId": "bdoc", "pageId": "p1", "id": "s1", "patch": {"text": uri}})),
+                ("docushark_generate_diagram", json!({"docId": "bdoc", "pageId": "p1", "nodes": [{"id": "n1", "label": uri}], "edges": []})),
+                ("docushark_set_prose", json!({"docId": "bdoc", "pageId": prose, "content": format!("![image]({uri})")})),
+                // The parse decodes the reference the string spells out.
+                ("docushark_set_prose", json!({"docId": "bdoc", "pageId": prose, "format": "html", "content": format!("<p>blob&#58;//{hash}</p>")})),
+                // With every block's id given, the HTML is stored as written,
+                // and the parse that reads it later decodes the reference.
+                ("docushark_set_prose", json!({"docId": "bdoc", "pageId": prose, "format": "html", "content": format!("<p id=\"blk-cccccccccc\">blob&#58;//{hash}</p>")})),
+                ("docushark_add_prose_page", json!({"docId": "bdoc", "format": "html", "content": format!("<p id=\"blk-dddddddddd\">blob&#58;//{hash}</p>")})),
+                ("docushark_set_prose", json!({"docId": "bdoc", "pageId": prose, "anchor": "hello", "content": uri})),
+                ("docushark_insert_block", json!({"docId": "bdoc", "pageId": prose, "anchor": "hello", "content": uri})),
+                ("docushark_insert_section", json!({"docId": "bdoc", "pageId": prose, "level": 2, "title": "Files", "body": uri})),
+                ("docushark_add_prose_page", json!({"docId": "bdoc", "content": uri})),
+                ("docushark_rename_prose_page", json!({"docId": "bdoc", "pageId": prose, "name": uri})),
+                ("docushark_add_canvas_page", json!({"docId": "bdoc", "name": uri})),
+                ("docushark_rename_canvas_page", json!({"docId": "bdoc", "pageId": "p1", "name": uri})),
+                ("docushark_rename_document", json!({"docId": "bdoc", "name": uri})),
+                ("docushark_set_fields", json!({"docId": "bdoc", "fields": [{"name": "f", "value": uri}]})),
+                ("docushark_add_reference", json!({"docId": "bdoc", "items": [{"id": "r1", "title": uri}]})),
+                ("docushark_update_reference", json!({"docId": "bdoc", "id": "r0", "item": {"title": uri}})),
+            ]
+        }
+
+        /// Whether `bdoc` refers to `hash` in any way: its recorded
+        /// references, or its content as it stands, live edits included.
+        fn bdoc_refers_to(f: &Fixture, hash: &str) -> bool {
+            let ws = WorkspaceId::single_tenant();
+            let doc_id = DocId::from_http_path("bdoc".to_string()).unwrap();
+            f.blob_store.doc_refers_to(&ws, "bdoc", hash)
+                || blobs_in_document(&bob(f), &doc_id).contains(hash)
+        }
+
+        fn bob_reads_through_bdoc(f: &Fixture, hash: &str) -> Result<ToolOutcome, String> {
+            dispatch(&bob(f), "docushark_get_file", &json!({"docId": "bdoc", "blobRef": hash}))
+        }
+
+        #[test]
+        fn attaching_a_file_by_hash_needs_read_access_to_it() {
+            for live in [false, true] {
+                let dir = TempDir::new().unwrap();
+                let files = seed_files(&dir.path().to_path_buf());
+                let f = &files.f;
+                let _handle = live.then(|| f.make_resident("bdoc"));
+                assert!(
+                    dispatch(&bob(f), "docushark_get_file", &json!({"docId": "adoc", "blobRef": files.secret})).is_err(),
+                    "Bob can't read Alice's file to begin with"
+                );
+
+                let err = dispatch(&bob(f), "docushark_add_file", &json!({
+                    "docId": "bdoc", "pageId": "p1", "fileName": "x.txt", "blobRef": files.secret,
+                }))
+                .expect_err("attaching a file Bob can't read, by its hash alone");
+                // The answer a hash that isn't stored gets, and it asks for the bytes.
+                assert_eq!(
+                    err,
+                    format!(
+                        "ERR_FILE_NOT_FOUND: blob '{}' is not in this workspace's store, or you can't read it. \
+                         A document can refer only to files you can read: to attach this one, send its bytes \
+                         (add_file with base64 or url).",
+                        files.secret
+                    ),
+                    "live: {live}"
+                );
+                // Word for word, so the answer doesn't tell whether the file exists.
+                let unstored = sha256_hex(b"stored nowhere");
+                let not_stored = dispatch(&bob(f), "docushark_add_file", &json!({
+                    "docId": "bdoc", "pageId": "p1", "fileName": "x.txt", "blobRef": unstored,
+                }))
+                .unwrap_err();
+                assert_eq!(not_stored.replace(&unstored, &files.secret), err, "live: {live}");
+                assert!(!bdoc_refers_to(f, &files.secret), "live: {live}");
+                assert!(bob_reads_through_bdoc(f, &files.secret).is_err(), "live: {live}");
+
+                // A file he can read attaches as before.
+                dispatch(&bob(f), "docushark_add_file", &json!({
+                    "docId": "bdoc", "pageId": "p1", "fileName": "mine.txt", "blobRef": files.mine,
+                }))
+                .unwrap();
+                assert!(bdoc_refers_to(f, &files.mine), "live: {live}");
+                assert!(bob_reads_through_bdoc(f, &files.mine).is_ok(), "live: {live}");
+            }
+        }
+
+        #[test]
+        fn no_write_refers_to_a_file_its_caller_cannot_read() {
+            let cases = writes_naming("0".repeat(64).as_str(), "page").len();
+            for live in [false, true] {
+                for case in 0..cases {
+                    let dir = TempDir::new().unwrap();
+                    let files = seed_files(&dir.path().to_path_buf());
+                    let f = &files.f;
+                    let _handle = live.then(|| f.make_resident("bdoc"));
+                    let (tool, args) = writes_naming(&files.secret, &files.prose).swap_remove(case);
+                    let err = dispatch(&bob(f), tool, &args)
+                        .expect_err(&format!("{tool} {args} (live: {live}) named a file Bob can't read"));
+                    assert!(
+                        err.starts_with("ERR_FILE_NOT_FOUND") && err.contains("send its bytes"),
+                        "{tool} (live: {live}): {err}"
+                    );
+                    assert!(!bdoc_refers_to(f, &files.secret), "{tool} (live: {live}) wrote the reference");
+                    assert!(bob_reads_through_bdoc(f, &files.secret).is_err(), "{tool} (live: {live})");
+                }
+            }
+        }
+
+        #[test]
+        fn writes_still_refer_to_files_their_caller_can_read() {
+            let cases = writes_naming("0".repeat(64).as_str(), "page").len();
+            for live in [false, true] {
+                for case in 0..cases {
+                    let dir = TempDir::new().unwrap();
+                    let files = seed_files(&dir.path().to_path_buf());
+                    let f = &files.f;
+                    let _handle = live.then(|| f.make_resident("bdoc"));
+                    let (tool, args) = writes_naming(&files.mine, &files.prose).swap_remove(case);
+                    if let Err(e) = dispatch(&bob(f), tool, &args) {
+                        panic!("{tool} {args} (live: {live}): {e}");
+                    }
+                    assert!(bdoc_refers_to(f, &files.mine), "{tool} (live: {live})");
+                }
+            }
+        }
+
+        #[test]
+        fn a_new_document_cannot_name_a_file_its_caller_cannot_read() {
+            let dir = TempDir::new().unwrap();
+            let files = seed_files(&dir.path().to_path_buf());
+            let f = &files.f;
+            let ws = WorkspaceId::single_tenant();
+            let before = f.relay.list_documents(&ws).len();
+            let err = dispatch(&bob(f), "docushark_create_document", &json!({"name": format!("blob://{}", files.secret)}))
+                .expect_err("a new document named after a file Bob can't read");
+            assert!(err.starts_with("ERR_FILE_NOT_FOUND"), "{err}");
+            assert_eq!(f.relay.list_documents(&ws).len(), before, "nothing was created");
+            dispatch(&bob(f), "docushark_create_document", &json!({"name": format!("blob://{}", files.mine)}))
+                .unwrap();
+            assert_eq!(f.relay.list_documents(&ws).len(), before + 1);
+        }
+
+        /// The read rule follows the reads: with private documents not
+        /// enforced every member reads every file, and the service caller
+        /// manages the workspace, so neither is held back.
+        #[test]
+        fn without_private_documents_any_stored_file_attaches() {
+            for live in [false, true] {
+                let dir = TempDir::new().unwrap();
+                let files = seed_files(&dir.path().to_path_buf());
+                let f = &files.f;
+                let _handle = live.then(|| f.make_resident("bdoc"));
+                let open = f.ctx_as("bob", WorkspaceRole::Member, false);
+                dispatch(&open, "docushark_add_file", &json!({
+                    "docId": "bdoc", "pageId": "p1", "fileName": "x.txt", "blobRef": files.secret,
+                }))
+                .unwrap();
+                dispatch(&f.ctx(false), "docushark_add_shape", &json!({"docId": "bdoc", "pageId": "p1",
+                    "shape": {"kind": "rectangle", "text": format!("blob://{}", files.secret)}}))
+                .unwrap();
+            }
+        }
+
+        /// A reference the document holds already, put there by a live edit
+        /// that no snapshot has recorded yet, may be written again: it names
+        /// nothing the document's readers don't have.
+        #[test]
+        fn a_reference_the_document_already_holds_may_be_written_again() {
+            let dir = TempDir::new().unwrap();
+            let files = seed_files(&dir.path().to_path_buf());
+            let f = &files.f;
+            let handle = f.make_resident("bdoc");
+            handle
+                .insert_shapes("p1", &[("fw".to_string(), json!({
+                    "id": "fw", "type": "file", "x": 0.0, "y": 0.0, "width": 200.0, "height": 160.0,
+                    "blobRef": files.secret, "fileName": "f.txt"
+                }))])
+                .unwrap();
+            assert!(!f.blob_store.doc_refers_to(&WorkspaceId::single_tenant(), "bdoc", &files.secret));
+            dispatch(&bob(f), "docushark_update_shape", &json!({"docId": "bdoc", "pageId": "p1",
+                "id": "fw", "patch": {"x": 40.0}}))
+            .unwrap();
+        }
+
+        // BEGIN needs the upload field (not in the code before the read rule)
+        /// Bytes sent in the call prove the caller has the file: the transport
+        /// stores them and dispatch attaches the result, which no document
+        /// refers to yet. By its hash alone, in a later call, it's refused.
+        #[test]
+        fn bytes_sent_in_the_call_stand_in_for_read_access() {
+            for live in [false, true] {
+                let dir = TempDir::new().unwrap();
+                let files = seed_files(&dir.path().to_path_buf());
+                let f = &files.f;
+                let _handle = live.then(|| f.make_resident("bdoc"));
+                let ws = WorkspaceId::single_tenant();
+                let fresh = sha256_hex(b"bytes bob just sent");
+                f.blob_store.save_blob(&ws, &fresh, b"bytes bob just sent", "text/plain", "bob").unwrap();
+                let args = json!({"docId": "bdoc", "pageId": "p1", "fileName": "new.txt", "blobRef": fresh});
+
+                let mut uploading = bob(f);
+                uploading.uploaded_blob = Some(fresh.clone());
+                dispatch(&uploading, "docushark_add_file", &args).unwrap();
+                assert!(bob_reads_through_bdoc(f, &fresh).is_ok(), "live: {live}");
+
+                // The proof lasts its own call: by hash alone, a file nobody's
+                // document refers to is nobody's to read.
+                let lone = sha256_hex(b"bytes no document refers to");
+                f.blob_store.save_blob(&ws, &lone, b"bytes no document refers to", "text/plain", "bob").unwrap();
+                let err = dispatch(&uploading, "docushark_add_file", &json!({
+                    "docId": "bdoc", "pageId": "p1", "fileName": "lone.txt", "blobRef": lone,
+                }))
+                .expect_err("only the blob this call uploaded stands in for read access");
+                assert!(err.starts_with("ERR_FILE_NOT_FOUND"), "live: {live}: {err}");
+            }
+        }
+
+        /// The note an upload's failed attach carries points at a retry that
+        /// works: with the read rule holding, sending the same call again.
+        #[test]
+        fn a_failed_attach_after_an_upload_says_how_to_retry() {
+            let dir = TempDir::new().unwrap();
+            let files = seed_files(&dir.path().to_path_buf());
+            let f = &files.f;
+            let ws = WorkspaceId::single_tenant();
+            let fresh = sha256_hex(b"bytes bob just sent");
+            f.blob_store.save_blob(&ws, &fresh, b"bytes bob just sent", "text/plain", "bob").unwrap();
+            let mut uploading = bob(f);
+            uploading.uploaded_blob = Some(fresh.clone());
+            // The page is gone by the time the write lands.
+            let err = dispatch(&uploading, "docushark_add_file", &json!({
+                "docId": "bdoc", "pageId": "no-such-page", "fileName": "new.txt", "blobRef": fresh,
+            }))
+            .unwrap_err();
+            assert!(err.contains("sending the same call again attaches it"), "{err}");
+            assert!(!err.contains("retry with blobRef"), "{err}");
+
+            // A write the read rule refused gets no note: sent again, it fails
+            // again (here the card's label names a file Bob can't read).
+            let err = dispatch(&uploading, "docushark_add_file", &json!({
+                "docId": "bdoc", "pageId": "p1", "fileName": "new.txt", "blobRef": fresh,
+                "label": format!("blob://{}", files.secret),
+            }))
+            .unwrap_err();
+            assert!(err.starts_with("ERR_FILE_NOT_FOUND"), "{err}");
+            assert!(!err.contains("the file's bytes are stored"), "{err}");
+
+            // Where a bare blobRef would attach, the note says so.
+            let mut service = f.ctx(false);
+            service.uploaded_blob = Some(fresh.clone());
+            let err = dispatch(&service, "docushark_add_file", &json!({
+                "docId": "bdoc", "pageId": "no-such-page", "fileName": "new.txt", "blobRef": fresh,
+            }))
+            .unwrap_err();
+            assert!(err.contains(&format!("retry with blobRef=\"{fresh}\"")), "{err}");
+
+            // An attach-only call has no bytes behind it to point at.
+            let err = dispatch(&bob(f), "docushark_add_file", &json!({
+                "docId": "bdoc", "pageId": "no-such-page", "fileName": "mine.txt", "blobRef": files.mine,
+            }))
+            .unwrap_err();
+            assert!(!err.contains("the file's bytes are stored"), "{err}");
+        }
+        // END needs the upload field
+    }
+    // END blob-reference write tests
 }

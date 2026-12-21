@@ -73,6 +73,15 @@ pub fn validate_prose_html(html: &str) -> Vec<ProseFix> {
     validate_prose_write(html, html)
 }
 
+/// Prose HTML as a document holds it once the editor's rules have read it:
+/// parsed, sanitized and written out again, as every live write and every
+/// hydration of a stored page does. The parse decodes character references
+/// (`&#58;` reads as `:`), so a string can say more here than it did as given.
+pub fn stored_html(html: &str) -> String {
+    let (blocks, _fixes) = prose_validate::sanitize_blocks(prose_parse::html_to_blocks(html));
+    prose_ids::blocks_to_html(&blocks)
+}
+
 /// [`validate_prose_html`] for a write that stores `written`: the HTML as given
 /// with block ids filled (DSK-67). The fixes come from `html`, since the fill
 /// parses and re-serializes, and what the parse dropped is gone from `written`;

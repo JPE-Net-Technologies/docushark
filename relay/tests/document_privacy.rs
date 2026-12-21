@@ -1280,3 +1280,162 @@ async fn rest_reads_do_not_make_a_document_resident() {
     );
     drop(ws);
 }
+
+// ============================================================
+// Files named by their hash
+// ============================================================
+
+/// The content hash a stored file goes by.
+fn blob_hash(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
+/// Standard padded base64, for `add_file`'s `base64` source.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+impl Harness {
+    /// Upload `bytes` as `sub`, a Member, the way the editor does; returns the
+    /// hash.
+    async fn upload(&self, sub: &str, bytes: &[u8]) -> String {
+        let hash = blob_hash(bytes);
+        let resp = reqwest::Client::new()
+            .post(format!("{}/api/blobs/{}", self.base, hash))
+            .bearer_auth(self.token(sub, WorkspaceRole::Member))
+            .header("content-type", "text/plain")
+            .body(bytes.to_vec())
+            .send()
+            .await
+            .expect("upload");
+        assert!(resp.status().is_success(), "upload failed: {}", resp.status());
+        hash
+    }
+
+    /// A document owned by `sub`, a Member, with one canvas page `p1`, which
+    /// holds a file card for `file` when one is given.
+    async fn doc_with_file(&self, sub: &str, id: &str, file: Option<&str>) {
+        let shapes = match file {
+            Some(hash) => json!({ "f1": {
+                "id": "f1", "type": "file", "x": 0, "y": 0, "width": 200, "height": 160,
+                "blobRef": hash, "fileName": "notes.txt"
+            } }),
+            None => json!({}),
+        };
+        let order = if file.is_some() { json!(["f1"]) } else { json!([]) };
+        let resp = reqwest::Client::new()
+            .put(format!("{}/api/docs/{}", self.base, id))
+            .bearer_auth(self.token(sub, WorkspaceRole::Member))
+            .json(&json!({
+                "id": id, "name": "Files", "pageOrder": ["p1"], "activePageId": "p1",
+                "pages": { "p1": { "id": "p1", "name": "Page 1", "shapes": shapes, "shapeOrder": order } }
+            }))
+            .send()
+            .await
+            .expect("create doc");
+        assert!(resp.status().is_success(), "seed PUT failed: {}", resp.status());
+    }
+}
+
+/// Attaching a file by its hash alone needs read access to it. A member who
+/// can't read another member's private document doesn't get its file by naming
+/// the file's hash in a document of their own, with `add_file` or in any other
+/// text; once the document is shared with them, they may.
+#[tokio::test]
+async fn attaching_a_file_by_hash_needs_read_access_to_it() {
+    let h = Harness::start(true).await;
+    let secret = b"alice's private notes".as_slice();
+    let hash = h.upload("alice", secret).await;
+    h.doc_with_file("alice", "alice-files", Some(&hash)).await;
+    h.doc_with_file("bob", "bob-files", None).await;
+    let attach = json!({ "docId": "bob-files", "pageId": "p1", "fileName": "notes.txt", "blobRef": hash });
+    let read = json!({ "docId": "bob-files", "blobRef": hash });
+    let bob = |tool: &'static str, args: Value| h.mcp("bob", WorkspaceRole::Member, tool, args);
+
+    let refused = bob("docushark_add_file", attach.clone()).await;
+    assert!(
+        refused.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND") && e.contains("send its bytes")),
+        "{refused:?}"
+    );
+    let named = bob(
+        "docushark_add_shape",
+        json!({ "docId": "bob-files", "pageId": "p1",
+                "shape": { "kind": "rectangle", "text": format!("blob://{hash}") } }),
+    )
+    .await;
+    assert!(named.as_ref().is_err_and(|e| e.starts_with("ERR_FILE_NOT_FOUND")), "{named:?}");
+    let got = bob("docushark_get_file", read.clone()).await;
+    assert!(got.is_err(), "Bob read Alice's file through his own document: {got:?}");
+
+    h.share("alice", "alice-files", "bob", "view").await;
+    bob("docushark_add_file", attach).await.expect("attach a file Bob may read");
+    let got = bob("docushark_get_file", read).await.expect("read it through his own document");
+    assert_eq!(got["base64"], json!(base64(secret)));
+}
+
+/// The bytes sent in a call prove the caller has the file, so an upload
+/// attaches with no other access: new bytes, and the bytes of a file another
+/// member keeps private alike (the store holds them once).
+#[tokio::test]
+async fn an_upload_with_bytes_attaches_without_other_access() {
+    let h = Harness::start(true).await;
+    let secret = b"alice's private notes".as_slice();
+    let hash = h.upload("alice", secret).await;
+    h.doc_with_file("alice", "alice-files", Some(&hash)).await;
+    h.doc_with_file("bob", "bob-files", None).await;
+
+    for (name, bytes) in [("own.txt", b"bob's own bytes".as_slice()), ("notes.txt", secret)] {
+        let added = h
+            .mcp(
+                "bob",
+                WorkspaceRole::Member,
+                "docushark_add_file",
+                json!({ "docId": "bob-files", "pageId": "p1", "fileName": name, "base64": base64(bytes) }),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("upload of {name} refused: {e}"));
+        assert_eq!(added["blobRef"], json!(blob_hash(bytes)));
+        let got = h
+            .mcp(
+                "bob",
+                WorkspaceRole::Member,
+                "docushark_get_file",
+                json!({ "docId": "bob-files", "blobRef": blob_hash(bytes) }),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{name} unreadable after its upload: {e}"));
+        assert_eq!(got["base64"], json!(base64(bytes)));
+    }
+}
+
+/// With enforcement off every member reads every file in the workspace, so
+/// attaching a stored file by its hash stays open to them.
+#[tokio::test]
+async fn flag_off_a_stored_file_attaches_by_hash() {
+    let h = Harness::start(false).await;
+    let hash = h.upload("alice", b"alice's notes").await;
+    h.doc_with_file("alice", "alice-files", Some(&hash)).await;
+    h.doc_with_file("bob", "bob-files", None).await;
+    let attached = h
+        .mcp(
+            "bob",
+            WorkspaceRole::Member,
+            "docushark_add_file",
+            json!({ "docId": "bob-files", "pageId": "p1", "fileName": "notes.txt", "blobRef": hash }),
+        )
+        .await;
+    assert!(attached.is_ok(), "{attached:?}");
+}

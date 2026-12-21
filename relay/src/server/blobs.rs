@@ -561,6 +561,18 @@ impl BlobStore {
             .unwrap_or_default()
     }
 
+    /// Whether the references recorded for `(ws, doc_id)` include `hash`: one
+    /// lookup, where [`Self::docs_referencing`] walks every document's set.
+    pub fn doc_refers_to(&self, ws: &WorkspaceId, doc_id: &str, hash: &str) -> bool {
+        self.doc_refs
+            .read()
+            .map(|refs| {
+                refs.get(&(ws.clone(), doc_id.to_string()))
+                    .is_some_and(|hashes| hashes.contains(hash))
+            })
+            .unwrap_or(false)
+    }
+
     /// Load the per-document blob-reference map from disk (JP-120). Absent
     /// sidecar = empty map; `ServerState` seeds it from existing docs at
     /// startup, so a cold boot still ends up with a complete map.
