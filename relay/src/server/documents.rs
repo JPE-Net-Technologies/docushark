@@ -3725,9 +3725,7 @@ impl DocumentStore {
 
         // The body is gone, so the document is deleted from here, whatever
         // fails: the rest of it is removed, its id tombstoned and its live
-        // state closed, and a failure is reported once that is done. Stopped
-        // at the failure, the delete left the id open for any save to take,
-        // and the deleted document's live state open for that document.
+        // state closed, and a failure is reported once that is done.
         let removed = self.remove_rest_of_deleted(ws, doc_id);
 
         // JP-375: record the tombstone so the id can't be silently resurrected
