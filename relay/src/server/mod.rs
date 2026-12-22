@@ -4357,13 +4357,14 @@ pub(crate) fn auth_error_to_http(e: &AuthError) -> (StatusCode, String) {
 ///
 /// The workspace is restored first if this machine doesn't have it (DSK-314):
 /// a file recorded in empty bookkeeping would pass for all of it, here and in
-/// storage. A 503 while storage can't be read, a 410 once it is closed.
+/// storage. A 503 while storage can't be read, a 410 once it is closed. The
+/// caller's role in the workspace comes back too, for the read rule.
 async fn resolve_blob_workspace(
     state: &Arc<ServerState>,
     claims: &OidcClaims,
     requested: Option<&str>,
-) -> Result<(WorkspaceId, ClaimLimits), axum::response::Response> {
-    let (ws, _role, limits) =
+) -> Result<(WorkspaceId, WorkspaceRole, ClaimLimits), axum::response::Response> {
+    let (ws, role, limits) =
         match WorkspaceId::from_oidc_array(claims, requested, state.relay_region()) {
             Ok(v) => v,
             Err(_) => {
@@ -4374,7 +4375,7 @@ async fn resolve_blob_workspace(
         return Err((StatusCode::FORBIDDEN, "forbidden".to_string()).into_response());
     }
     state.ensure_workspace_restored(&ws).await.map_err(crate::api::unavailable)?;
-    Ok((ws, limits))
+    Ok((ws, role, limits))
 }
 
 /// Upload a blob (POST /api/blobs/:hash)
@@ -4406,7 +4407,7 @@ async fn blob_upload_handler(
         Ok(c) => c,
         Err((status, msg)) => return (status, msg).into_response(),
     };
-    let (ws, claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
+    let (ws, _role, claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
         Ok(w) => w,
         Err(resp) => return resp,
     };
@@ -4573,10 +4574,16 @@ async fn blob_download_handler(
         Ok(c) => c,
         Err((status, msg)) => return (status, msg).into_response(),
     };
-    let (ws, _claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
+    let (ws, role, _claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
         Ok(w) => w,
         Err(resp) => return resp,
     };
+
+    // Reading a file by its hash requires access to it: anyone else gets the
+    // answer for a hash that isn't stored, on either backend, and no redirect.
+    if !crate::api::caller_can_read_blob(&state, &ws, &hash, &claims.sub, role) {
+        return (StatusCode::NOT_FOUND, format!("Blob not found: {}", hash)).into_response();
+    }
 
     // S3/R2 backend: gate on the workspace ACL (an unknown/cross-tenant hash
     // has no ACL → opaque 404), then 302-redirect to a short-TTL presigned GET
@@ -4646,11 +4653,13 @@ async fn blob_exists_handler(
         Ok(c) => c,
         Err((status, msg)) => return (status, msg).into_response(),
     };
-    let (ws, _claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
+    let (ws, _role, _claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
         Ok(w) => w,
         Err(resp) => return resp,
     };
 
+    // Whether the workspace stores the file, to any member: editors send a
+    // file again when this says it isn't there. Reading it needs access (GET).
     if state.blob_store.exists(&ws, &hash) {
         // Return metadata in headers if available
         if let Some(metadata) = state.blob_store.get_metadata(&ws, &hash) {

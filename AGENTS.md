@@ -357,6 +357,17 @@ with `blobs_in_prose`, which parses only when `may_hide_blob_uri` says the
 string could hide a reference.
 The existing write tools are the reference pattern.
 
+**When adding a path that reads a file by its hash** (REST or MCP), ask
+`api::caller_can_read_blob` (`api::blob_read_allowed` from the MCP tools)
+before giving the bytes or a URL, and refuse with the answer for a hash that
+isn't stored. The rule passes a caller who sent the bytes within the last day,
+or who can read a document that refers to the file
+(`BlobStore::docs_referencing`, a reverse index of the recorded references).
+`GET /api/blobs/:hash`, `download-url`, the `upload-url` shortcut and
+`get_file` are the reference pattern. `HEAD /api/blobs/:hash` still tells any
+member whether the workspace stores a file: editors send a file again when it
+says no.
+
 **When extending the DSL adapter** (`relay/src/mcp/adapter.rs`), keep field
 names and defaults in sync with the TS handlers in `src/shapes/*.ts`
 (DEFAULT_SHAPE_STYLE / DEFAULT_RECTANGLE / etc.). Drift will show up as a

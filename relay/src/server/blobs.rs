@@ -220,7 +220,8 @@ const SENDS_PER_HOLDER: usize = 16_384;
 /// The most sends [`RecentSends`] keeps in all: 10 to 15 MB, or some 47 MB
 /// when every send is a different caller's. Past it, lapsed sends go first,
 /// looked for at most once a minute, then the oldest send of whoever holds
-/// the most.
+/// the most: of several who hold as many, the one whose oldest send is the
+/// oldest. The send being recorded is never the one that goes.
 const SENDS_IN_ALL: usize = 100_000;
 
 /// How often, at most, a full [`RecentSends`] looks for lapsed sends.
@@ -254,6 +255,15 @@ impl Default for RecentSends {
 /// The hash of the oldest send in `held`.
 fn oldest_send(held: &HashMap<String, u64>) -> Option<String> {
     held.iter().min_by_key(|(_, at)| **at).map(|(hash, _)| hash.clone())
+}
+
+/// Give a map's spare room back once it holds far fewer entries than it has
+/// room for: a holder that filled up and then lapsed keeps no more than it
+/// needs.
+fn shrink_if_sparse<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
+    if map.capacity() > 64 && map.len() < map.capacity() / 4 {
+        map.shrink_to(map.len() * 2);
+    }
 }
 
 impl RecentSends {
@@ -290,22 +300,43 @@ impl RecentSends {
                 let before = held.len();
                 held.retain(|_, at| at_ms.saturating_sub(*at) < POSSESSION_TTL_MS);
                 *total -= before - held.len();
+                shrink_if_sparse(held);
             }
             by_holder.retain(|_, held| !held.is_empty());
+            shrink_if_sparse(by_holder);
         }
+        // The send just recorded is never the one to go: a holder whose only
+        // send it is has none to give up.
+        let recording = |key: &(WorkspaceId, String)| key.0 == *ws && key.1 == user;
         while *total > self.in_all {
-            let Some(largest) = by_holder.iter().max_by_key(|(_, held)| held.len()).map(|(key, _)| key.clone()) else {
+            let Some(most) = by_holder.values().map(HashMap::len).max() else {
                 break;
             };
-            let Some(held) = by_holder.get_mut(&largest) else {
+            // Candidates by reference: only the one chosen is copied out.
+            let victim = by_holder
+                .iter()
+                .filter(|(_, held)| held.len() == most)
+                .filter_map(|(key, held)| {
+                    held.iter()
+                        .filter(|(sent, _)| !(recording(key) && sent.as_str() == hash))
+                        .min_by_key(|(_, at)| **at)
+                        .map(|(sent, at)| (*at, key, sent))
+                })
+                .min_by_key(|(at, _, _)| *at)
+                .map(|(_, key, sent)| (key.clone(), sent.clone()));
+            let Some((key, sent)) = victim else {
                 break;
             };
-            if let Some(oldest) = oldest_send(held) {
-                held.remove(&oldest);
-                *total -= 1;
-            }
+            let Some(held) = by_holder.get_mut(&key) else {
+                break;
+            };
+            held.remove(&sent);
+            *total -= 1;
             if held.is_empty() {
-                by_holder.remove(&largest);
+                by_holder.remove(&key);
+                shrink_if_sparse(by_holder);
+            } else {
+                shrink_if_sparse(held);
             }
         }
     }
@@ -326,6 +357,19 @@ impl RecentSends {
     #[cfg(test)]
     fn len(&self) -> usize {
         self.sends.read().map(|sends| sends.total).unwrap_or(0)
+    }
+
+    /// How many sends `(ws, user)`'s map has room for, and the outer map's room
+    /// for holders.
+    #[cfg(test)]
+    fn room(&self, ws: &WorkspaceId, user: &str) -> (usize, usize) {
+        self.sends
+            .read()
+            .map(|sends| {
+                let held = sends.by_holder.get(&(ws.clone(), user.to_string())).map_or(0, HashMap::capacity);
+                (held, sends.by_holder.capacity())
+            })
+            .unwrap_or((0, 0))
     }
 
     #[cfg(test)]
@@ -364,8 +408,9 @@ pub struct BlobStore {
     /// can be released (no remaining doc in the workspace references it)
     /// and when the underlying bytes can be reclaimed (no workspace holds
     /// an ACL). Persisted to `blob_refs.json`. Keyed by doc-id `String` to
-    /// avoid a `DocId: Hash` dependency.
-    doc_refs: RwLock<HashMap<(WorkspaceId, String), HashSet<String>>>,
+    /// avoid a `DocId: Hash` dependency. Kept with its reverse, hash →
+    /// documents, for the read rule ([`Self::docs_referencing`]).
+    doc_refs: RwLock<DocRefs>,
     /// The blob hashes each document's kept versions refer to (DSK-271):
     /// `(workspace, doc_id)` → version id → hashes. A blob stays while a kept
     /// version refers to it, so restoring the version brings its images and
@@ -419,6 +464,88 @@ pub struct BlobStore {
     possession: RecentSends,
 }
 
+/// The blobs each document refers to, and the reverse: the documents that
+/// refer to each blob. Both maps change together, under the one lock, so a
+/// lookup by hash reads one entry instead of every document's set. Reads go
+/// to the by-document map through `Deref`; every change goes through the
+/// methods here, which keep the two maps the same.
+#[derive(Default)]
+struct DocRefs {
+    /// `(workspace, doc_id)` → the hashes that document refers to.
+    by_doc: HashMap<(WorkspaceId, String), HashSet<String>>,
+    /// `(workspace, hash)` → the documents that refer to it.
+    by_hash: HashMap<(WorkspaceId, String), HashSet<String>>,
+}
+
+impl std::ops::Deref for DocRefs {
+    type Target = HashMap<(WorkspaceId, String), HashSet<String>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.by_doc
+    }
+}
+
+impl DocRefs {
+    /// Set what `key`'s document refers to; returns what it referred to before.
+    fn insert(&mut self, key: (WorkspaceId, String), hashes: HashSet<String>) -> Option<HashSet<String>> {
+        let (ws, doc) = (&key.0, &key.1);
+        match self.by_doc.get(&key) {
+            Some(old) => {
+                for hash in old.difference(&hashes) {
+                    Self::unlink(&mut self.by_hash, ws, hash, doc);
+                }
+                for hash in hashes.difference(old) {
+                    self.by_hash.entry((ws.clone(), hash.clone())).or_default().insert(doc.clone());
+                }
+            }
+            None => {
+                for hash in &hashes {
+                    self.by_hash.entry((ws.clone(), hash.clone())).or_default().insert(doc.clone());
+                }
+            }
+        }
+        self.by_doc.insert(key, hashes)
+    }
+
+    /// Add one reference; whether it is new.
+    fn add(&mut self, ws: &WorkspaceId, doc: &str, hash: &str) -> bool {
+        let added = self.by_doc.entry((ws.clone(), doc.to_string())).or_default().insert(hash.to_string());
+        if added {
+            self.by_hash.entry((ws.clone(), hash.to_string())).or_default().insert(doc.to_string());
+        }
+        added
+    }
+
+    /// Drop a document's references; returns them.
+    fn remove(&mut self, key: &(WorkspaceId, String)) -> Option<HashSet<String>> {
+        let old = self.by_doc.remove(key)?;
+        for hash in &old {
+            Self::unlink(&mut self.by_hash, &key.0, hash, &key.1);
+        }
+        Some(old)
+    }
+
+    fn clear(&mut self) {
+        self.by_doc.clear();
+        self.by_hash.clear();
+    }
+
+    /// The documents in `ws` that refer to `hash`.
+    fn referencing(&self, ws: &WorkspaceId, hash: &str) -> Option<&HashSet<String>> {
+        self.by_hash.get(&(ws.clone(), hash.to_string()))
+    }
+
+    fn unlink(by_hash: &mut HashMap<(WorkspaceId, String), HashSet<String>>, ws: &WorkspaceId, hash: &str, doc: &str) {
+        let key = (ws.clone(), hash.to_string());
+        if let Some(docs) = by_hash.get_mut(&key) {
+            docs.remove(doc);
+            if docs.is_empty() {
+                by_hash.remove(&key);
+            }
+        }
+    }
+}
+
 impl BlobStore {
     /// Create a filesystem-backed blob store rooted at `app_data_dir`,
     /// backfilling ACLs for any pre-existing content-addressed blobs (every
@@ -443,7 +570,7 @@ impl BlobStore {
             meta_dir,
             index: RwLock::new(HashMap::new()),
             acls: RwLock::new(HashSet::new()),
-            doc_refs: RwLock::new(HashMap::new()),
+            doc_refs: RwLock::new(DocRefs::default()),
             version_refs: RwLock::new(HashMap::new()),
             published_refs: RwLock::new(HashMap::new()),
             orphaned_at: RwLock::new(HashMap::new()),
@@ -687,25 +814,22 @@ impl BlobStore {
             .unwrap_or_default()
     }
 
-    /// The ids of documents in `ws` that reference `hash` (JP-370). Reverse of
-    /// the `doc_refs` map; used by the blob read gate to decide whether a caller
-    /// who may read at least one referencing document may fetch the bytes. An
-    /// empty result means no document references it (an orphan, or unknown hash).
+    /// The ids of documents in `ws` that reference `hash` (JP-370), from the
+    /// reverse index: one lookup, whatever the number of documents. Used by
+    /// the read rule to decide whether a caller who may read at least one of
+    /// them may read the file. The ids are copied out, so the permission
+    /// checks run after the lock is released. An empty result means no
+    /// document references it (an orphan, or unknown hash).
     pub fn docs_referencing(&self, ws: &WorkspaceId, hash: &str) -> Vec<String> {
         self.doc_refs
             .read()
             .ok()
-            .map(|refs| {
-                refs.iter()
-                    .filter(|((w, _doc), hashes)| w == ws && hashes.contains(hash))
-                    .map(|((_w, doc), _hashes)| doc.clone())
-                    .collect()
-            })
+            .and_then(|refs| refs.referencing(ws, hash).map(|docs| docs.iter().cloned().collect()))
             .unwrap_or_default()
     }
 
     /// Whether the references recorded for `(ws, doc_id)` include `hash`: one
-    /// lookup, where [`Self::docs_referencing`] walks every document's set.
+    /// lookup.
     pub fn doc_refers_to(&self, ws: &WorkspaceId, doc_id: &str, hash: &str) -> bool {
         self.doc_refs
             .read()
@@ -1703,9 +1827,7 @@ impl BlobStore {
     pub fn add_doc_ref(&self, ws: &WorkspaceId, doc_id: &str, hash: &str) -> Result<(), String> {
         let changed = {
             let mut refs = self.doc_refs.write().map_err(|e| e.to_string())?;
-            refs.entry((ws.clone(), doc_id.to_string()))
-                .or_default()
-                .insert(hash.to_string())
+            refs.add(ws, doc_id, hash)
         };
         if changed {
             self.save_doc_refs()?;
@@ -2371,6 +2493,69 @@ mod tests {
 
     // JP-370 (C1): the reverse lookup powering the blob read gate — which docs
     // in a workspace reference a given hash, scoped to that workspace.
+    /// The documents referring to a file come from the reverse index. Every
+    /// change to the references keeps it the same as a scan of them: saves
+    /// that add and drop files, an added reference, a deletion, seeds, a
+    /// restore from the ledger, and a reload from the volume.
+    #[test]
+    fn the_documents_referring_to_a_file_match_a_scan_through_every_change() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        let alpha = WorkspaceId::from_configured("alpha").unwrap();
+        let beta = WorkspaceId::from_configured("beta").unwrap();
+        let h = |c: char| c.to_string().repeat(64);
+        let sorted = |mut docs: Vec<String>| {
+            docs.sort();
+            docs
+        };
+        let check = |store: &BlobStore, step: &str| {
+            let refs = store.doc_refs.read().unwrap();
+            for ws in [&alpha, &beta] {
+                for c in ['a', 'b', 'c', 'd'] {
+                    let scanned: Vec<String> = refs
+                        .iter()
+                        .filter(|((w, _), hashes)| w == ws && hashes.contains(&h(c)))
+                        .map(|((_, doc), _)| doc.clone())
+                        .collect();
+                    let indexed: Vec<String> =
+                        refs.referencing(ws, &h(c)).map(|docs| docs.iter().cloned().collect()).unwrap_or_default();
+                    assert_eq!(sorted(indexed), sorted(scanned), "{step}: {} {c}", ws.as_str());
+                }
+            }
+            assert!(refs.by_hash.values().all(|docs| !docs.is_empty()), "{step}: an empty entry is kept");
+        };
+        store.sync_doc_refs(&alpha, "d1", HashSet::from([h('a'), h('b')])).unwrap();
+        check(&store, "a first save");
+        store.sync_doc_refs(&alpha, "d2", HashSet::from([h('b'), h('c')])).unwrap();
+        check(&store, "a second document");
+        store.sync_doc_refs(&alpha, "d1", HashSet::from([h('c')])).unwrap();
+        check(&store, "a save that drops two files");
+        store.add_doc_ref(&alpha, "d3", &h('a')).unwrap();
+        check(&store, "an added reference");
+        store.sync_doc_refs(&beta, "d1", HashSet::from([h('a')])).unwrap();
+        check(&store, "the same ids in another workspace");
+        store.release_doc_refs(&alpha, "d2").unwrap();
+        check(&store, "a deleted document");
+        store.seed_doc_refs(&alpha, "d4", HashSet::from([h('d'), h('a')])).unwrap();
+        check(&store, "a seed");
+        store.seed_doc_refs(&alpha, "d4", HashSet::new()).unwrap();
+        check(&store, "a seed to nothing");
+        assert_eq!(sorted(store.docs_referencing(&alpha, &h('a'))), vec!["d3"]);
+        assert_eq!(sorted(store.docs_referencing(&alpha, &h('c'))), vec!["d1"]);
+        assert!(store.docs_referencing(&alpha, &h('b')).is_empty());
+        assert_eq!(store.docs_referencing(&beta, &h('a')), vec!["d1"]);
+
+        let elsewhere = tempdir().unwrap();
+        let restored = BlobStore::new(elsewhere.path().to_path_buf());
+        restored.install_ledger(&alpha, store.ledger_for_workspace(&alpha)).unwrap();
+        check(&restored, "a restore from the ledger");
+        assert_eq!(sorted(restored.docs_referencing(&alpha, &h('a'))), vec!["d3"]);
+        let reloaded = BlobStore::new(dir.path().to_path_buf());
+        check(&reloaded, "a reload from the volume");
+        assert_eq!(sorted(reloaded.docs_referencing(&alpha, &h('c'))), vec!["d1"]);
+        assert_eq!(reloaded.docs_referencing(&beta, &h('a')), vec!["d1"]);
+    }
+
     #[test]
     fn docs_referencing_is_workspace_scoped_reverse_of_doc_refs() {
         let dir = tempdir().unwrap();
@@ -3914,31 +4099,50 @@ mod tests {
         assert!(!store.holds_possession(&alpha, "erin", &hash));
     }
 
-    /// A caller who sends more than the bound loses only their own oldest
-    /// sends in that workspace: another caller's stay there, and every send in
-    /// another workspace stays, theirs included.
+    /// A caller who sends far more than any shared bound would hold loses only
+    /// their own oldest sends in that workspace: another caller's stay there,
+    /// and every send in another workspace stays, theirs included.
     #[test]
     fn a_flood_of_sends_evicts_only_the_senders_own_oldest() {
-        let sends = RecentSends::default();
+        let sends = RecentSends::with_limits(5, 12);
         let alpha = WorkspaceId::from_configured("alpha").unwrap();
         let beta = WorkspaceId::from_configured("beta").unwrap();
         let start = 1_000_000_000_000;
         sends.record(&alpha, "bob", "bob's picture", start);
         sends.record(&beta, "carol", "carol's picture", start);
         sends.record(&beta, "mallory", "mallory's picture", start);
-        let flood = SENDS_PER_HOLDER as u64 + 100;
+        let flood = 1_000;
         for i in 0..flood {
-            sends.record(&alpha, "mallory", &format!("{i:064}"), start + 1 + i);
+            sends.record(&alpha, "mallory", &format!("m{i}"), start + 1 + i);
         }
         let now = start + flood + 1;
         assert!(sends.holds(&alpha, "bob", "bob's picture", now), "another caller's send in the flooded workspace stays");
         assert!(sends.holds(&beta, "carol", "carol's picture", now), "a send in another workspace stays");
         assert!(sends.holds(&beta, "mallory", "mallory's picture", now), "and so does her own there");
-        assert_eq!(sends.held_by(&alpha, "mallory"), SENDS_PER_HOLDER);
-        assert!(!sends.holds(&alpha, "mallory", &format!("{:064}", 99), now), "her oldest went");
-        assert!(sends.holds(&alpha, "mallory", &format!("{:064}", 100), now));
-        assert!(sends.holds(&alpha, "mallory", &format!("{:064}", flood - 1), now), "her newest stays");
-        assert_eq!(sends.len(), 3 + SENDS_PER_HOLDER);
+        assert_eq!(sends.held_by(&alpha, "mallory"), 5);
+        assert!(!sends.holds(&alpha, "mallory", &format!("m{}", flood - 6), now), "her oldest went");
+        for i in flood - 5..flood {
+            assert!(sends.holds(&alpha, "mallory", &format!("m{i}"), now), "her newest stay");
+        }
+        assert_eq!(sends.len(), 8);
+    }
+
+    /// The bound itself: a caller keeps their newest 16,384 sends in a
+    /// workspace.
+    #[test]
+    fn a_caller_keeps_their_newest_sends_up_to_the_bound() {
+        let sends = RecentSends::default();
+        let ws = WorkspaceId::single_tenant();
+        let start = 1_000_000_000_000;
+        let flood = SENDS_PER_HOLDER as u64 + 100;
+        for i in 0..flood {
+            sends.record(&ws, "mallory", &format!("{i:064}"), start + i);
+        }
+        let now = start + flood;
+        assert_eq!(sends.held_by(&ws, "mallory"), 16_384);
+        assert!(!sends.holds(&ws, "mallory", &format!("{:064}", 99), now), "her oldest went");
+        assert!(sends.holds(&ws, "mallory", &format!("{:064}", 100), now));
+        assert!(sends.holds(&ws, "mallory", &format!("{:064}", flood - 1), now), "her newest stays");
     }
 
     /// An import writes a page after sending its files, so a caller's bound
@@ -3977,6 +4181,103 @@ mod tests {
         for (ws, user, hash) in [(&alpha, "bob", "b0"), (&alpha, "bob", "b1"), (&alpha, "carol", "c0"), (&beta, "dave", "d0")] {
             assert!(sends.holds(ws, user, hash, at(32)), "{user} keeps {hash}");
         }
+    }
+
+    /// Of holders who hold as many, the one whose oldest send is the oldest
+    /// gives it up; map order never decides.
+    #[test]
+    fn at_the_ceiling_the_oldest_of_the_largest_holders_goes() {
+        let sends = RecentSends::with_limits(5, 100);
+        let ws = WorkspaceId::single_tenant();
+        let at = |n: u64| 1_000_000_000_000 + n;
+        for n in 0..100 {
+            sends.record(&ws, &format!("u{n}"), "only", at(n));
+        }
+        sends.record(&ws, "u100", "only", at(100));
+        assert_eq!(sends.len(), 100);
+        assert!(!sends.holds(&ws, "u0", "only", at(101)), "the oldest of a hundred equal holders");
+        for n in 1..=100 {
+            assert!(sends.holds(&ws, &format!("u{n}"), "only", at(101)), "u{n} keeps its send");
+        }
+    }
+
+    /// The send being recorded stays even when it is the oldest there is, or
+    /// its caller's only one.
+    #[test]
+    fn the_send_being_recorded_is_never_the_one_that_goes() {
+        let sends = RecentSends::with_limits(5, 3);
+        let ws = WorkspaceId::single_tenant();
+        let at = |n: u64| 1_000_000_000_000 + n;
+        for (n, user) in ["ann", "ben", "cal"].into_iter().enumerate() {
+            sends.record(&ws, user, "only", at(10 + n as u64));
+        }
+        // Recorded late, with an older time than any other send.
+        sends.record(&ws, "dee", "only", at(1));
+        assert!(sends.holds(&ws, "dee", "only", at(20)), "the send being recorded");
+        assert!(!sends.holds(&ws, "ann", "only", at(20)), "the oldest of the others went instead");
+        assert!(sends.holds(&ws, "ben", "only", at(20)));
+        assert!(sends.holds(&ws, "cal", "only", at(20)));
+        // The largest holder gives up its oldest, never the send it is recording.
+        sends.record(&ws, "ben", "second", at(0));
+        assert!(sends.holds(&ws, "ben", "second", at(20)), "recorded, though older than ben's other send");
+        assert!(!sends.holds(&ws, "ben", "only", at(20)));
+        assert_eq!(sends.len(), 3);
+    }
+
+    /// A holder that filled up and then lapsed gives its room back, and so
+    /// does the map of holders.
+    #[test]
+    fn a_holder_that_lapses_gives_its_room_back() {
+        // At the ceiling once everything is recorded, so only the last send goes over it.
+        let sends = RecentSends::with_limits(2_000, 1_501);
+        let ws = WorkspaceId::single_tenant();
+        let start = 1_000_000_000_000;
+        for i in 0..1_000 {
+            sends.record(&ws, "mallory", &format!("m{i}"), start);
+        }
+        for n in 0..500 {
+            sends.record(&ws, &format!("u{n}"), "only", start);
+        }
+        sends.record(&ws, "mallory", "fresh", start + POSSESSION_TTL_MS - 5);
+        assert!(sends.room(&ws, "mallory").0 >= 1_000);
+        assert!(sends.room(&ws, "mallory").1 >= 500);
+        // Over the ceiling a day later: everything but the fresh send lapsed.
+        sends.record(&ws, "bob", "later", start + POSSESSION_TTL_MS);
+        assert_eq!(sends.held_by(&ws, "mallory"), 1);
+        assert_eq!(sends.len(), 2);
+        let (held, holders) = sends.room(&ws, "mallory");
+        assert!(held < 16, "mallory's map keeps room for {held}");
+        assert!(holders < 16, "the map of holders keeps room for {holders}");
+    }
+
+    /// Lapsed sends are looked for at most once a minute; in between, the
+    /// largest holder gives up its oldest live send instead.
+    #[test]
+    fn lapsed_sends_are_looked_for_at_most_once_a_minute() {
+        let sends = RecentSends::with_limits(5, 4);
+        let ws = WorkspaceId::single_tenant();
+        let start = 1_000_000_000_000;
+        let lapse = start + POSSESSION_TTL_MS;
+        sends.record(&ws, "ann", "a1", start);
+        sends.record(&ws, "ben", "b1", start + 1);
+        sends.record(&ws, "mal", "m1", lapse - 100);
+        sends.record(&ws, "mal", "m2", lapse - 99);
+        assert_eq!(sends.len(), 4);
+        // ann's send has lapsed: the first look drops it.
+        sends.record(&ws, "cal", "c1", lapse);
+        assert_eq!(sends.held_by(&ws, "ann"), 0);
+        assert_eq!(sends.held_by(&ws, "ben"), 1);
+        // Half a minute on, ben's send has lapsed too, but it is too soon to
+        // look again: mal, who holds the most, gives up m1.
+        sends.record(&ws, "mal", "m3", lapse + 30_000);
+        assert_eq!(sends.held_by(&ws, "ben"), 1, "not looked for again within the minute");
+        assert!(!sends.holds(&ws, "mal", "m1", lapse + 30_000));
+        assert!(sends.holds(&ws, "mal", "m2", lapse + 30_000));
+        // A minute after the first look, ben's lapsed send goes and mal keeps both.
+        sends.record(&ws, "dee", "d1", lapse + 60_000);
+        assert_eq!(sends.held_by(&ws, "ben"), 0);
+        assert_eq!(sends.held_by(&ws, "mal"), 2);
+        assert_eq!(sends.len(), 4);
     }
 
     /// Past the ceiling, lapsed sends go before anyone's live ones.
