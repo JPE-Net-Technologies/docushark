@@ -211,6 +211,12 @@ paths:
           description: |
             The document was deleted already, and is no longer listed. Unlike
             404, this is definite: a client may keep its copy in Trash.
+        '500':
+          description: |
+            The delete failed. One that fails once the document's body is
+            removed has deleted the document all the same: it is no longer
+            served, and only a restore takes its id. A retry answers 410, or
+            finishes the delete.
 
   /api/docs/{id}/share:
     parameters:
@@ -667,10 +673,13 @@ paths:
     head:
       tags: [blobs]
       summary: Check whether a blob exists
+      description: |
+        Whether the workspace stores the blob, for any member of it. Reading
+        the blob needs access to it (see `GET`).
       security:
         - bearerAuth: []
       responses:
-        '200':
+        '204':
           description: Blob present.
         '404':
           description: Blob not present.
@@ -681,6 +690,11 @@ paths:
         On a filesystem backend the relay streams the bytes (200). On an
         object-storage backend it ACL-checks the workspace and returns a 302
         redirect to a short-lived presigned URL the client fetches directly.
+        Reading a blob by its hash requires access to it: with private
+        documents enforced, the caller must be able to read a document that
+        refers to it, or have sent its bytes through the relay in the last 24
+        hours. Anyone else gets 404, as for a blob that isn't stored, and no
+        redirect.
       security:
         - bearerAuth: []
       responses:
@@ -702,7 +716,7 @@ paths:
               schema:
                 type: string
         '404':
-          description: Not found.
+          description: Not found, or not readable to the caller.
     post:
       tags: [blobs]
       summary: Upload a blob through the relay (hash in path must match content)
@@ -710,7 +724,9 @@ paths:
         Proxies the bytes through the relay. This is the upload path for the
         filesystem backend; object-storage backends use the presigned flow
         (`POST /api/v1/blobs/{hash}/upload-url` then `.../finalize`) so bytes go
-        directly to storage.
+        directly to storage, and come here when `upload-url` answers 409. The
+        relay checks the bytes against the hash, so a caller whose upload
+        succeeds may read the blob for 24 hours.
       security:
         - bearerAuth: []
       requestBody:
@@ -790,9 +806,10 @@ paths:
         Mint a short-lived presigned PUT so the client uploads blob bytes
         directly to object storage, bypassing the relay; after the PUT, call
         `finalize`. Returns `{ "exists": true }` when the workspace already holds
-        the blob (skip upload + finalize). On a filesystem backend the relay
-        cannot presign and returns 409 — clients then fall back to the proxy
-        `POST /api/blobs/{hash}`.
+        the blob and the caller may read it, as `GET /api/blobs/{hash}` decides
+        (skip upload + finalize). On a filesystem backend the relay cannot
+        presign and returns 409 — clients then fall back to the proxy
+        `POST /api/blobs/{hash}`. A finalize doesn't count as sending the bytes.
       security:
         - bearerAuth: []
       requestBody:
@@ -811,7 +828,7 @@ paths:
                   type: string
       responses:
         '200':
-          description: A presigned upload, or an already-exists marker for a dedup hit.
+          description: A presigned upload, or an already-exists marker for a dedup hit the caller may read.
           content:
             application/json:
               schema:
@@ -836,7 +853,9 @@ paths:
                       key:
                         type: string
         '409':
-          description: Filesystem backend — presign unavailable; use the proxy upload.
+          description: |
+            No presigned upload: a filesystem backend, or a blob the caller
+            must send through the relay. Use the proxy upload.
         '413':
           description: Asserted size exceeds the per-blob limit.
         '507':

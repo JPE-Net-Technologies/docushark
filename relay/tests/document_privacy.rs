@@ -1830,3 +1830,107 @@ async fn flag_off_a_stored_file_attaches_by_hash() {
         .await;
     assert!(attached.is_ok(), "{attached:?}");
 }
+
+/// A client that follows no redirect, so a test sees a 302 as a 302.
+fn no_redirects() -> reqwest::Client {
+    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("a client")
+}
+
+impl Harness {
+    /// What `GET /api/blobs/:hash` answers `token`: the status, and the body
+    /// with the hash written as `<hash>`.
+    async fn get_blob_with(&self, token: &str, hash: &str) -> (StatusCode, Vec<u8>) {
+        let resp = no_redirects()
+            .get(format!("{}/api/blobs/{hash}", self.base))
+            .bearer_auth(token)
+            .send()
+            .await
+            .expect("read a file");
+        (resp.status(), resp.bytes().await.expect("the body").to_vec())
+    }
+
+    /// [`Self::get_blob_with`] as `sub`, a member.
+    async fn get_blob(&self, sub: &str, hash: &str) -> (StatusCode, Vec<u8>) {
+        self.get_blob_with(&self.token(sub, WorkspaceRole::Member), hash).await
+    }
+
+    /// What `POST /api/v1/blobs/:hash/upload-url` answers `sub`, a member,
+    /// for a small file: the status and the body.
+    async fn upload_url(&self, sub: &str, hash: &str) -> (StatusCode, String) {
+        let resp = no_redirects()
+            .post(format!("{}/api/v1/blobs/{hash}/upload-url", self.base))
+            .bearer_auth(self.token(sub, WorkspaceRole::Member))
+            .json(&json!({ "size": 64 }))
+            .send()
+            .await
+            .expect("ask for an upload URL");
+        (resp.status(), resp.text().await.expect("the body"))
+    }
+
+    /// What `HEAD /api/blobs/:hash` answers `sub`, a member.
+    async fn head_blob(&self, sub: &str, hash: &str) -> StatusCode {
+        no_redirects()
+            .head(format!("{}/api/blobs/{hash}", self.base))
+            .bearer_auth(self.token(sub, WorkspaceRole::Member))
+            .send()
+            .await
+            .expect("look for a file")
+            .status()
+    }
+}
+
+/// An answer with `hash` written as `<hash>`, to compare it with another's.
+fn with_hash_hidden((status, body): (StatusCode, Vec<u8>), hash: &str) -> (StatusCode, String) {
+    (status, String::from_utf8_lossy(&body).replace(hash, "<hash>"))
+}
+
+/// Reading a file by its hash requires access to it: a document the caller
+/// can read that refers to it, or having sent its bytes. A member with
+/// neither gets the answer a hash that isn't stored gets, word for word, and
+/// so do a reader whose share was removed and an MCP client's bearer.
+#[tokio::test]
+async fn reading_a_file_by_its_hash_requires_access_to_it() {
+    let h = Harness::start(true).await;
+    let secret = b"alice's private notes, read by hash".as_slice();
+    let hash = h.upload("alice", secret).await;
+    h.doc_with_file("alice", "files", Some(&hash)).await;
+    // What the store answers for a hash it doesn't hold, to a caller the rule
+    // passes: Alice's other document names a file nobody sent.
+    let unstored = blob_hash(b"a file nobody sent");
+    h.doc_with_file("alice", "dangling", Some(&unstored)).await;
+    let not_stored = with_hash_hidden(h.get_blob("alice", &unstored).await, &unstored);
+    assert_eq!(not_stored, (StatusCode::NOT_FOUND, "Blob not found: <hash>".to_string()));
+
+    assert_eq!(h.get_blob("alice", &hash).await, (StatusCode::OK, secret.to_vec()), "its owner");
+    assert_eq!(with_hash_hidden(h.get_blob("bob", &hash).await, &hash), not_stored, "a member who can't read it");
+    // The filesystem backend presigns nothing: upload-url gives him its 409,
+    // the answer for a hash that isn't stored, and never says the file exists.
+    let refused = h.upload_url("bob", &hash).await;
+    assert_eq!(refused, (StatusCode::CONFLICT, r#"{"error":"presign_unsupported"}"#.to_string()), "upload-url");
+    assert_eq!(h.upload_url("bob", &unstored).await, refused, "upload-url for a hash that isn't stored");
+
+    h.share("alice", "files", "carol", "view").await;
+    assert_eq!(h.get_blob("carol", &hash).await, (StatusCode::OK, secret.to_vec()), "a reader");
+    h.share("alice", "files", "carol", "none").await;
+    assert_eq!(with_hash_hidden(h.get_blob("carol", &hash).await, &hash), not_stored, "once her share is removed");
+
+    let bearer = h.issuer.mint_mcp_bearer("bob", WS, WorkspaceRole::Member, &format!("{}/mcp", h.base));
+    assert_eq!(with_hash_hidden(h.get_blob_with(&bearer, &hash).await, &hash), not_stored, "an MCP client's bearer");
+
+    let sent = b"bob's own photo, read back".as_slice();
+    let mine = h.upload("bob", sent).await;
+    assert_eq!(h.get_blob("bob", &mine).await, (StatusCode::OK, sent.to_vec()), "what he just sent");
+}
+
+/// HEAD tells any member whether the workspace stores a file: editors send a
+/// file again when it says no. Reading the file still needs access.
+#[tokio::test]
+async fn a_head_tells_any_member_whether_a_file_is_stored() {
+    let h = Harness::start(true).await;
+    let hash = h.upload("alice", b"alice's notes, looked for with HEAD").await;
+    h.doc_with_file("alice", "files", Some(&hash)).await;
+    assert_eq!(h.head_blob("bob", &blob_hash(b"stored nowhere")).await, StatusCode::NOT_FOUND, "a file that isn't stored");
+    assert_eq!(h.head_blob("alice", &hash).await, StatusCode::NO_CONTENT, "its owner");
+    assert_eq!(h.head_blob("bob", &hash).await, StatusCode::NO_CONTENT, "a member who can't read it");
+    assert_eq!(h.get_blob("bob", &hash).await.0, StatusCode::NOT_FOUND, "who still can't read it");
+}

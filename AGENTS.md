@@ -226,10 +226,19 @@ hydrates outside the registry's lock (`DocRegistry`): callers of one document
 take turns (the first reads its stored body and hydrates, the rest share its
 handle, and a read or an eviction of it waits for that hydration), and other
 documents aren't held up; a pass that must reach or spare the documents being
-opened lists them with `open_or_opening`. A delete evicts the document's live
-handle once the store has removed its body (`ServerState::after_doc_deleted`),
-so a document later restored over its id opens from its own body. A sweep that panics leaves its document dirty and doesn't
-end the sweeper.
+opened lists them with `open_or_opening`. A delete closes the document's live
+handle holding the document's save lock once the store has removed its body
+(`LiveDocuments`), also when a later step of it fails, so a document later
+restored over its id opens from its own body. A snapshot writes its sidecar
+and body holding that lock too, and only while its handle is still the
+registry's current one (`DocRegistry::is_current`): a handle a sweep listed
+before the delete writes nothing. A document created or restored over an id
+starts without a sidecar left under it, here and in object storage. A document
+closes once no client is joined to it and nothing is left unsaved, decided
+holding its turn with the client map read (`DocRegistry::close_if_unchanged`),
+so a join waits for the close and opens it afresh: the last leave flushes and
+closes it, and the sweep closes one a leave left open. A sweep that panics
+leaves its document dirty and doesn't end the sweeper.
 
 **Only the sharing routes change who can read a document:** a document's owner,
 its name and its shares change through `POST /api/docs/:id/share`,
@@ -356,6 +365,17 @@ recorded wherever the relay takes a file's bytes from a caller). Prose is read
 with `blobs_in_prose`, which parses only when `may_hide_blob_uri` says the
 string could hide a reference.
 The existing write tools are the reference pattern.
+
+**When adding a path that reads a file by its hash** (REST or MCP), ask
+`api::caller_can_read_blob` (`api::blob_read_allowed` from the MCP tools)
+before giving the bytes or a URL, and refuse with the answer for a hash that
+isn't stored. The rule passes a caller who sent the bytes within the last day,
+or who can read a document that refers to the file
+(`BlobStore::docs_referencing`, a reverse index of the recorded references).
+`GET /api/blobs/:hash`, `download-url`, the `upload-url` shortcut and
+`get_file` are the reference pattern. `HEAD /api/blobs/:hash` still tells any
+member whether the workspace stores a file: editors send a file again when it
+says no.
 
 **When extending the DSL adapter** (`relay/src/mcp/adapter.rs`), keep field
 names and defaults in sync with the TS handlers in `src/shapes/*.ts`

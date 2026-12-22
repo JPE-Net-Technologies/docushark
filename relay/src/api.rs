@@ -318,12 +318,15 @@ pub(crate) fn normalize_stored_mime(mime: &str) -> String {
 
 /// JP-370 (C1): may this caller read the bytes of `hash`? When private-doc
 /// enforcement is off, blob access stays workspace-scoped (legacy). When on, the
-/// caller must be able to read at least one document in the workspace that
-/// references the blob — otherwise a member denied a private doc could still
-/// fetch its images/attachments by content hash (blob hashes are derivable and
-/// shared workspace-wide). With enforcement on, an orphan blob (no referencing
-/// doc) is readable by no caller here, workspace owners and admins included.
-fn caller_can_read_blob(
+/// caller must have sent its bytes in the last day, or be able to read at least
+/// one document in the workspace that references the blob: blob hashes are
+/// derivable and shared workspace-wide, so a hash alone proves nothing. With
+/// enforcement on, an orphan blob (no referencing doc) is readable only by
+/// whoever sent its bytes; not by a workspace owner or admin either. Every read
+/// by hash asks this: `GET /api/blobs/:hash`, `download-url` and the upload
+/// shortcut (MCP `get_file` asks [`blob_read_allowed`]). `HEAD` tells any
+/// member whether the workspace stores the blob.
+pub(crate) fn caller_can_read_blob(
     state: &Arc<ServerState>,
     ws: &WorkspaceId,
     hash: &str,
@@ -353,12 +356,20 @@ pub(crate) fn blob_read_allowed(
     if !enforce_private_docs {
         return true;
     }
-    // The trusted loopback caller manages the whole workspace.
-    if matches!(principal, Principal::Service) {
+    let user_id = match principal {
+        // The trusted loopback caller manages the whole workspace.
+        Principal::Service => return true,
+        Principal::User { user_id, .. } => Some(*user_id),
+        Principal::Anonymous => None,
+    };
+    // A caller who sent the bytes has the file: reading it back shows them
+    // nothing new (`BlobStore::record_possession`).
+    if user_id.is_some_and(|user| blob_store.holds_possession(ws, user, hash)) {
         return true;
     }
-    // Every referencing document is read under one hold of the index's lock,
-    // with nothing cloned: a refusal checks them all.
+    // The documents that refer to it come from the reverse index, copied out
+    // of its lock; each is then read under one hold of the document index's
+    // lock, with nothing cloned: a refusal checks them all.
     let referencing = blob_store.docs_referencing(ws, hash);
     doc_store.any_metadata(ws, referencing.iter().map(String::as_str), |m| {
         crate::server::permissions::get_user_permission(m, principal, enforce_private_docs)
@@ -1106,7 +1117,7 @@ async fn blob_upload_url_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, _role, limits) = match resolve_workspace(&state, &claims).await {
+    let (ws, role, limits) = match resolve_workspace(&state, &claims).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -1122,8 +1133,15 @@ async fn blob_upload_url_handler(
     };
 
     // Dedup: the workspace already has this blob → client skips upload+finalize.
+    // Only for a caller who may read it: anyone else gets the filesystem
+    // backend's answer and sends the bytes through the relay's proxy upload,
+    // which checks them. An upload URL for a stored hash could overwrite the
+    // stored object, so none is given.
     if state.blob_store().exists(&ws, &hash) {
-        return (StatusCode::OK, Json(json!({ "exists": true }))).into_response();
+        if caller_can_read_blob(&state, &ws, &hash, &claims.sub, role) {
+            return (StatusCode::OK, Json(json!({ "exists": true }))).into_response();
+        }
+        return (StatusCode::CONFLICT, ApiError::body("presign_unsupported")).into_response();
     }
 
     // Per-request size ceiling (mirrors the proxy body limit, JP-125).
@@ -2303,7 +2321,17 @@ async fn delete_doc_handler(
             ApiError::body("document not found"),
         )
             .into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response(),
+        Err(e) => {
+            // A delete that fails once it has removed the body still deletes
+            // the document (the store tombstones its id and closes its live
+            // state): its readers hear of it as of any delete, and its
+            // published copy stops serving. The failure is answered all the
+            // same.
+            if state.doc_store().is_deleted(&ws, &doc_id) && state.doc_store().get_metadata(&ws, &doc_id).is_none() {
+                state.after_doc_deleted(&ws, &doc_id, Some(claims.sub.clone()), former).await;
+            }
+            (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response()
+        }
     }
 }
 
