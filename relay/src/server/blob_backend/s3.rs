@@ -202,6 +202,14 @@ pub struct StoredObject {
     pub nonce: Option<String>,
 }
 
+impl StoredObject {
+    /// Whether storage checked the bytes against the SHA-256 of the file
+    /// whose hash is `hash`. No checksum is no match.
+    pub fn checksum_matches(&self, hash: &str) -> bool {
+        self.checksum_sha256.as_deref() == Some(checksum_sha256_of(hash).as_str())
+    }
+}
+
 impl S3Backend {
     /// Build the backend, normalizing the endpoint + key prefix.
     pub fn new(mut config: S3Config) -> Self {
@@ -241,6 +249,11 @@ impl S3Backend {
     /// Whether upload links are bound to the file they are made for.
     pub fn binds_uploads(&self) -> bool {
         self.bind_uploads
+    }
+
+    /// A fresh nonce for a bound upload link: 128 random bits, in hex.
+    pub fn new_upload_nonce(&self) -> String {
+        format!("{:032x}", rand::random::<u128>())
     }
 
     /// Refuse every write (PUT or DELETE) to the objects of a workspace `gate`

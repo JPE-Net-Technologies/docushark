@@ -264,6 +264,15 @@ pub struct S3StorageConfig {
     pub put_ttl_secs: u64,
     /// Presigned GET URL lifetime (seconds).
     pub get_ttl_secs: u64,
+    /// Bind each upload link to the file it is made for. The link signs the
+    /// file's SHA-256 (`x-amz-checksum-sha256`) and a nonce minted for it
+    /// (`x-amz-meta-upload-nonce`), so storage refuses other bytes, and
+    /// finalize checks the checksum storage kept. It also makes `HEAD
+    /// /api/blobs/:hash` ask the read rule. Needs storage that checks the
+    /// checksum on a presigned PUT and returns it on a HEAD with checksum mode
+    /// on, as R2 and S3 do: with storage that doesn't, finalize refuses every
+    /// upload rather than record bytes it couldn't check. Off by default.
+    pub bind_uploads: bool,
 }
 
 impl Default for S3StorageConfig {
@@ -277,6 +286,7 @@ impl Default for S3StorageConfig {
             key_prefix: String::new(),
             put_ttl_secs: DEFAULT_S3_PUT_TTL_SECS,
             get_ttl_secs: DEFAULT_S3_GET_TTL_SECS,
+            bind_uploads: false,
         }
     }
 }
@@ -1016,6 +1026,7 @@ impl RelayConfig {
             "RELAY_R2_KEY_PREFIX",
             "RELAY_R2_PUT_TTL_SECS",
             "RELAY_R2_GET_TTL_SECS",
+            "RELAY_R2_BIND_UPLOADS",
         ];
         if r2_vars.iter().any(|k| get(k).is_some()) {
             let s3 = self.storage.s3.get_or_insert_with(S3StorageConfig::default);
@@ -1046,6 +1057,13 @@ impl RelayConfig {
                 s3.get_ttl_secs = v.parse().map_err(|_| {
                     anyhow::anyhow!("RELAY_R2_GET_TTL_SECS must be a u64 (got {v:?})")
                 })?;
+            }
+            if let Some(v) = get("RELAY_R2_BIND_UPLOADS") {
+                s3.bind_uploads = match v.to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" | "on" => true,
+                    "0" | "false" | "no" | "off" => false,
+                    other => anyhow::bail!("RELAY_R2_BIND_UPLOADS must be a boolean (got {other:?})"),
+                };
             }
         }
         if !backend_pinned {
