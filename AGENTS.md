@@ -226,10 +226,19 @@ hydrates outside the registry's lock (`DocRegistry`): callers of one document
 take turns (the first reads its stored body and hydrates, the rest share its
 handle, and a read or an eviction of it waits for that hydration), and other
 documents aren't held up; a pass that must reach or spare the documents being
-opened lists them with `open_or_opening`. A delete evicts the document's live
-handle once the store has removed its body (`ServerState::after_doc_deleted`),
-so a document later restored over its id opens from its own body. A sweep that panics leaves its document dirty and doesn't
-end the sweeper.
+opened lists them with `open_or_opening`. A delete closes the document's live
+handle holding the document's save lock once the store has removed its body
+(`LiveDocuments`), also when a later step of it fails, so a document later
+restored over its id opens from its own body. A snapshot writes its sidecar
+and body holding that lock too, and only while its handle is still the
+registry's current one (`DocRegistry::is_current`): a handle a sweep listed
+before the delete writes nothing. A document created or restored over an id
+starts without a sidecar left under it, here and in object storage. A document
+closes once no client is joined to it and nothing is left unsaved, decided
+holding its turn with the client map read (`DocRegistry::close_if_unchanged`),
+so a join waits for the close and opens it afresh: the last leave flushes and
+closes it, and the sweep closes one a leave left open. A sweep that panics
+leaves its document dirty and doesn't end the sweeper.
 
 **Only the sharing routes change who can read a document:** a document's owner,
 its name and its shares change through `POST /api/docs/:id/share`,

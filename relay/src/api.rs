@@ -2321,7 +2321,17 @@ async fn delete_doc_handler(
             ApiError::body("document not found"),
         )
             .into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response(),
+        Err(e) => {
+            // A delete that fails once it has removed the body still deletes
+            // the document (the store tombstones its id and closes its live
+            // state): its readers hear of it as of any delete, and its
+            // published copy stops serving. The failure is answered all the
+            // same.
+            if state.doc_store().is_deleted(&ws, &doc_id) && state.doc_store().get_metadata(&ws, &doc_id).is_none() {
+                state.after_doc_deleted(&ws, &doc_id, Some(claims.sub.clone()), former).await;
+            }
+            (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response()
+        }
     }
 }
 
