@@ -8227,10 +8227,13 @@ mod tests {
     /// that goes through clears that: its next failure is left for one sweep
     /// again. Before, it was tried at every sweep: each panic reported twice
     /// and, once past its sidecar's write, the sidecar rewritten and uploaded.
+    /// A client keeps the document open, as one in use: a sweep closes one
+    /// nobody uses once it's saved.
     #[tokio::test]
     async fn a_snapshot_that_keeps_panicking_is_tried_less_and_less_often() {
         let state = test_server_state_with(TenancyConfig::default(), false).await;
-        let (_, _, handle) = resident_doc_with(&state, "failing-doc", &["s1"]).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "failing-doc", &["s1"]).await;
+        let _user = client_joined_to(&state, &ws, Some(&doc_id)).await;
         handle.mark_dirty();
         let (failing, sweep) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
         let tried = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -8379,11 +8382,14 @@ mod tests {
     /// panicked is left for twice as long after its next failure. Before, any
     /// try of the sweep's that didn't panic cleared the backoff, whether it
     /// wrote the document or not. (A delete would close the document's live
-    /// state, and the sweep wouldn't reach it again.)
+    /// state, and the sweep wouldn't reach it again.) A client keeps the
+    /// document open, as one in use: a sweep closes one nobody uses once
+    /// nothing is left to save.
     #[tokio::test]
     async fn a_snapshot_that_writes_nothing_leaves_the_backoff() {
         let state = test_server_state_with(TenancyConfig::default(), false).await;
-        let (ws, _, handle) = resident_doc_with(&state, "closed-doc", &["s1"]).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "closed-doc", &["s1"]).await;
+        let _user = client_joined_to(&state, &ws, Some(&doc_id)).await;
         handle.mark_dirty();
         let (failing, sweep) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
         let tried = Arc::new(std::sync::Mutex::new(Vec::new()));
