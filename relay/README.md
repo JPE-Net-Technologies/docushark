@@ -219,6 +219,7 @@ This table is the canonical inventory — a drift test
 | `RELAY_R2_KEY_PREFIX` | `[storage.s3].key_prefix` |
 | `RELAY_R2_PUT_TTL_SECS` | `[storage.s3].put_ttl_secs` (presigned upload URL lifetime) |
 | `RELAY_R2_GET_TTL_SECS` | `[storage.s3].get_ttl_secs` (presigned download URL lifetime) |
+| `RELAY_R2_BIND_UPLOADS` | `[storage.s3].bind_uploads` (default `false`): bind each upload link to the file it is made for. The link signs the file's SHA-256 (`x-amz-checksum-sha256`) and a nonce (`x-amz-meta-upload-nonce`), so storage takes only the file's own bytes; finalize checks the checksum storage kept, and `HEAD /api/blobs/:hash` asks the read rule. Needs storage that checks the checksum on a presigned PUT and returns it on a HEAD with checksum mode on, as R2 and S3 do: with storage that doesn't, every finalize is refused (409 `upload_unverified`) rather than recording bytes it couldn't check. Browser uploads also need the bucket's CORS policy to allow both headers on a PUT |
 | `RELAY_JWT_ISSUER` | `[auth].issuer` |
 | `RELAY_JWT_JWKS_URL` | `[auth].jwks_url` |
 | `RELAY_JWT_AUDIENCE` | `[auth].audience` |
