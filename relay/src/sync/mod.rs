@@ -963,7 +963,18 @@ impl DocHandle {
     /// Apply one inbound sync frame body (bytes *after* the `MESSAGE_SYNC`
     /// prefix) and report what to send back / broadcast. Marks the doc dirty
     /// when the frame actually changed state (an applied update → a broadcast).
+    ///
+    /// A frame that can carry changes (sync step 2 or an update, told by its
+    /// message type) marks the doc before they go in, too: a close deciding
+    /// meanwhile finds it changed ([`DocRegistry::close_if_unchanged`]). The
+    /// doc is marked again once they're in, for a snapshot that took the flag
+    /// meanwhile. A frame that fails leaves the flag to the next snapshot,
+    /// which stores the same state again and clears it, as it does for an
+    /// update that changes nothing.
     pub fn handle_sync_message(&self, body: &[u8]) -> Result<SyncOutcome, SyncError> {
+        if matches!(body.first(), Some(&yrs::sync::protocol::MSG_SYNC_STEP_2 | &yrs::sync::protocol::MSG_SYNC_UPDATE)) {
+            self.dirty.store(true, Ordering::Relaxed);
+        }
         let outcome = protocol::process_sync_message(&self.doc, body)?;
         if outcome.broadcast.is_some() {
             self.dirty.store(true, Ordering::Relaxed);
@@ -2685,7 +2696,8 @@ type DocKey = (WorkspaceId, DocId);
 /// comes before all of these, and no hydration takes it. A handle's snapshot
 /// lock comes first of all: a snapshot writes holding it and then the save
 /// lock, and a close decides holding it and then the turn
-/// ([`Self::close_if_unchanged`]).
+/// ([`Self::close_if_unchanged`]). Holding the turn, the close also reads
+/// the server's client map, which it only tries, never waits for.
 #[derive(Default)]
 pub struct DocRegistry {
     docs: RwLock<HashMap<DocKey, Arc<DocHandle>>>,
@@ -2696,8 +2708,9 @@ pub struct DocRegistry {
     turns: Mutex<HashMap<DocKey, Arc<Mutex<()>>>>,
     /// Tests only: told of each hydration (`"hydrate"`), of each caller
     /// about to wait for another's turn on a document (`"wait"`), of each
-    /// turn given back (`"give-back"`) and of each listing holding the turns
-    /// (`"listing"`), so a test can hold one while it does other things
+    /// turn given back (`"give-back"`), of each listing holding the turns
+    /// (`"listing"`) and of each close that found the document unused
+    /// (`"closing"`), so a test can hold one while it does other things
     /// ([`Self::at`]).
     #[cfg(test)]
     hook: Mutex<Option<RegistryHook>>,
@@ -2916,13 +2929,23 @@ impl DocRegistry {
         self.docs_mut().remove(&key);
     }
 
-    /// Drop `handle`, the resident handle of `(ws, doc_id)`, if it is
-    /// unchanged since its last written snapshot (its dirty flag isn't set).
-    /// Decided holding the handle's snapshot lock, so a snapshot that took
-    /// the flag has written by then or put the flag back, and then the
-    /// document's turn, so no opening of it lands meanwhile. One that changed
-    /// stays, for the caller to flush again.
-    pub fn close_if_unchanged(&self, ws: &WorkspaceId, doc_id: &DocId, handle: &Arc<DocHandle>) -> Closing {
+    /// Drop `handle`, the resident handle of `(ws, doc_id)`, if nothing uses
+    /// it and it is unchanged since its last written snapshot (its dirty flag
+    /// isn't set). Decided holding the handle's snapshot lock, so a snapshot
+    /// that took the flag has written by then or put the flag back, and then
+    /// the document's turn, so no opening of it lands meanwhile. `unused`
+    /// says, holding both, that nothing uses the document, and what it
+    /// returns is held until the handle is gone: the server's client map,
+    /// read, so a client joining waits for the close and then opens the
+    /// document afresh. One in use stays open for its user, and one that
+    /// changed for the caller to flush again.
+    pub fn close_if_unchanged<Unused>(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        handle: &Arc<DocHandle>,
+        unused: impl FnOnce() -> Option<Unused>,
+    ) -> Closing {
         let _no_snapshot = handle.snapshot_guard();
         let key = (ws.clone(), doc_id.clone());
         let turn = self.turn(&key);
@@ -2930,6 +2953,10 @@ impl DocRegistry {
         if !self.resident(&key).is_some_and(|open| Arc::ptr_eq(&open, handle)) {
             return Closing::NotOpen;
         }
+        let Some(_unused) = unused() else {
+            return Closing::InUse;
+        };
+        self.at("closing", doc_id);
         if handle.is_dirty() {
             return Closing::Changed;
         }
@@ -2991,10 +3018,14 @@ impl DocRegistry {
 /// What [`DocRegistry::close_if_unchanged`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Closing {
-    /// The handle went: it was unchanged since its last written snapshot.
+    /// The handle went: nothing used it, and it was unchanged since its last
+    /// written snapshot.
     Closed,
     /// It changed since, and stays open, to be flushed again.
     Changed,
+    /// Something uses it (a client joined to the document), and it stays
+    /// open for that.
+    InUse,
     /// It isn't the document's resident handle: none is, or another.
     NotOpen,
 }
@@ -4006,25 +4037,57 @@ mod tests {
         DocId::from_http_path(id.to_string()).unwrap()
     }
 
-    /// A close is decided for one handle: a handle changed since its last
-    /// snapshot stays open, and one no longer the document's open handle (its
-    /// document deleted, and opened again since) leaves the open one alone.
+    /// A client's edit marks its document changed before the edit goes in, and
+    /// it stays marked once it's in: a close deciding while it goes in finds
+    /// the document changed ([`DocRegistry::close_if_unchanged`]). A frame
+    /// asking for state marks nothing.
     #[test]
-    fn a_close_drops_only_its_own_unchanged_handle() {
+    fn a_sync_edit_marks_the_document_changed_before_it_goes_in() {
+        use yrs::updates::encoder::Encode;
+        use yrs::{Map, Transact};
+        let handle = Arc::new(DocHandle::hydrate(&json_body(1), None, false));
+        handle.take_dirty();
+        let asked = handle.doc.transact().state_vector();
+        handle.handle_sync_message(&yrs::sync::SyncMessage::SyncStep1(asked).encode_v1()).unwrap();
+        assert!(!handle.is_dirty(), "a frame asking for state changes nothing");
+
+        let marked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (watched, seen) = (handle.clone(), marked.clone());
+        let subscription = handle.doc.observe_update_v1(move |_, _| seen.lock().unwrap().push(watched.is_dirty()));
+
+        let client = yrs::Doc::new();
+        client.get_or_insert_map("settings").insert(&mut client.transact_mut(), "theme", "dark");
+        let update = client.transact().encode_state_as_update_v1(&yrs::StateVector::default());
+        handle.handle_sync_message(&yrs::sync::SyncMessage::Update(update).encode_v1()).unwrap();
+        drop(subscription);
+
+        assert_eq!(*marked.lock().unwrap(), [true], "changed as the edit went in");
+        assert!(handle.is_dirty(), "and once it's in");
+    }
+
+    /// A close is decided for one handle: a handle in use or changed since
+    /// its last snapshot stays open, and one no longer the document's open
+    /// handle (its document deleted, and opened again since) leaves the open
+    /// one alone.
+    #[test]
+    fn a_close_drops_only_its_own_unused_unchanged_handle() {
         let registry = DocRegistry::new();
         let ws = WorkspaceId::single_tenant();
         let id = doc_named("doc-1");
+        let unused = || Some(());
         let old = registry.ensure(&ws, &id, &json_body(1), None, false);
         registry.evict(&ws, &id);
         let open = registry.ensure(&ws, &id, &json_body(2), None, false);
-        assert_eq!(registry.close_if_unchanged(&ws, &id, &old), Closing::NotOpen);
+        assert_eq!(registry.close_if_unchanged(&ws, &id, &old, unused), Closing::NotOpen);
         assert!(registry.get(&ws, &id).is_some_and(|h| Arc::ptr_eq(&h, &open)), "the open one stays");
 
+        assert_eq!(registry.close_if_unchanged(&ws, &id, &open, || None::<()>), Closing::InUse);
+        assert!(registry.get(&ws, &id).is_some(), "one in use stays open");
         open.mark_dirty();
-        assert_eq!(registry.close_if_unchanged(&ws, &id, &open), Closing::Changed);
+        assert_eq!(registry.close_if_unchanged(&ws, &id, &open, unused), Closing::Changed);
         assert!(registry.get(&ws, &id).is_some(), "a changed one stays open");
         assert!(open.take_dirty(), "still to be flushed");
-        assert_eq!(registry.close_if_unchanged(&ws, &id, &open), Closing::Closed);
+        assert_eq!(registry.close_if_unchanged(&ws, &id, &open, unused), Closing::Closed);
         assert!(registry.get(&ws, &id).is_none());
     }
 

@@ -233,8 +233,12 @@ restored over its id opens from its own body. A snapshot writes its sidecar
 and body holding that lock too, and only while its handle is still the
 registry's current one (`DocRegistry::is_current`): a handle a sweep listed
 before the delete writes nothing. A document created or restored over an id
-starts without a sidecar left under it, here and in object storage. A sweep
-that panics leaves its document dirty and doesn't end the sweeper.
+starts without a sidecar left under it, here and in object storage. A document
+closes once no client is joined to it and nothing is left unsaved, decided
+holding its turn with the client map read (`DocRegistry::close_if_unchanged`),
+so a join waits for the close and opens it afresh: the last leave flushes and
+closes it, and the sweep closes one a leave left open. A sweep that panics
+leaves its document dirty and doesn't end the sweeper.
 
 **Only the sharing routes change who can read a document:** a document's owner,
 its name and its shares change through `POST /api/docs/:id/share`,
