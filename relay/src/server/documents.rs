@@ -30,6 +30,39 @@ use super::style_profiles::{
 /// write. A caller that can't accept that syncs the directory itself, as the
 /// record of a workspace's closure does.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    stage_atomic(path, bytes)?.commit()
+}
+
+/// A file written and synced beside its destination, [`write_atomic`]'s
+/// first step: [`Self::commit`] renames it into place, and dropping it
+/// uncommitted removes it. A caller writes the bytes before taking a lock, and
+/// renames them into place holding it.
+pub(crate) struct Staged {
+    tmp: PathBuf,
+    path: PathBuf,
+    committed: bool,
+}
+
+impl Staged {
+    /// Rename the file into place.
+    pub(crate) fn commit(mut self) -> std::io::Result<()> {
+        std::fs::rename(&self.tmp, &self.path)?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = std::fs::remove_file(&self.tmp);
+        }
+    }
+}
+
+/// Write `bytes` beside `path` and sync them, for [`Staged::commit`] to put in
+/// place ([`write_atomic`]).
+pub(crate) fn stage_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<Staged> {
     use std::io::Write;
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = match path.parent() {
@@ -46,16 +79,12 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         std::process::id(),
         TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    let result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    // Removed again if a step fails: it's dropped uncommitted.
+    let staged = Staged { tmp, path: path.to_path_buf(), committed: false };
+    let mut f = std::fs::File::create(&staged.tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    Ok(staged)
 }
 
 /// A document-mirror operation enqueued for the background R2 worker (JP-200).
@@ -1798,8 +1827,9 @@ impl DocumentStore {
     /// only while the document is listed and not deleted, and `live` says
     /// the state is its live one. A delete removes the sidecar holding the
     /// lock, so none written after it comes back for a document later
-    /// restored over the id to open as its own. Returns whether it was
-    /// written.
+    /// restored over the id to open as its own. The bytes are written and
+    /// synced before the lock is taken, which is held only for the checks and
+    /// the rename. Returns whether it was written.
     pub fn persist_snapshot_sidecar(
         &self,
         ws: &WorkspaceId,
@@ -1807,13 +1837,48 @@ impl DocumentStore {
         bytes: &[u8],
         live: &dyn Fn() -> bool,
     ) -> Result<bool, String> {
+        let _ = std::fs::create_dir_all(self.workspace_root(ws).join("docs"));
+        let staged = stage_atomic(&self.ydoc_path(ws, doc_id), bytes).map_err(|e| format!("Write error: {}", e))?;
         let _one_at_a_time = self.save_lock(ws, doc_id);
-        if self.get_metadata(ws, doc_id).is_none() || self.is_deleted(ws, doc_id) || !live() {
+        if !self.snapshot_may_write(ws, doc_id, live) {
             return Ok(false);
         }
         self.at_window("sidecar-checked");
-        self.persist_ydoc_binary(ws, doc_id, bytes)?;
+        staged.commit().map_err(|e| format!("Write error: {}", e))?;
+        self.note_local_write(ws, doc_id, false);
+        self.enqueue_mirror(MirrorOp::Put {
+            ws: ws.clone(),
+            doc_id: doc_id.clone(),
+            ext: "ydoc",
+        });
         Ok(true)
+    }
+
+    /// Whether a snapshot may write the document's state, checked holding its
+    /// save lock: it is listed and not deleted, and `live` says the state is
+    /// its live one.
+    fn snapshot_may_write(&self, ws: &WorkspaceId, doc_id: &DocId, live: &dyn Fn() -> bool) -> bool {
+        self.get_metadata(ws, doc_id).is_some() && !self.is_deleted(ws, doc_id) && live()
+    }
+
+    /// [`Self::push_recovery_point_bytes`] for a snapshot's empty-page guard,
+    /// holding the document's save lock as the snapshot's writes are
+    /// ([`Self::persist_snapshot_sidecar`]): a delete removes the versions
+    /// holding the lock, so none kept after it comes back for a document later
+    /// restored over the id. Returns whether a version was kept.
+    pub fn push_snapshot_recovery_point(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        bytes: &[u8],
+        live: &dyn Fn() -> bool,
+    ) -> bool {
+        let _one_at_a_time = self.save_lock(ws, doc_id);
+        if !self.snapshot_may_write(ws, doc_id, live) {
+            return false;
+        }
+        self.at_window("version-checked");
+        self.push_recovery_point_bytes(ws, doc_id, bytes)
     }
 
     /// Read a document's binary `Y.Doc` sidecar (JP-108), or `None` if there
@@ -3641,7 +3706,7 @@ impl DocumentStore {
         };
         let version = listed.server_version.unwrap_or(0);
         self.at_window("after-existence-read");
-        if self.is_deleted(ws, &doc_id) || !live() {
+        if !self.snapshot_may_write(ws, &doc_id, live) {
             return Ok(None);
         }
 
@@ -7216,10 +7281,11 @@ mod tests {
         assert_eq!(store.load_ydoc_binary(&ws, &doc_id).as_deref(), Some(&b"its own"[..]), "an update keeps it");
     }
 
-    /// A snapshot writes a document's sidecar and body only while the document
-    /// is listed and not deleted, and the state is its live one: not for an
-    /// id never stored, nor a document stored by a restore whose index write
-    /// failed (listed and still deleted), nor from a state that isn't live.
+    /// A snapshot writes a document's sidecar and body, and keeps a version of
+    /// it, only while the document is listed and not deleted, and the state is
+    /// its live one: not for an id never stored, nor a document stored by a
+    /// restore whose index write failed (listed and still deleted), nor from a
+    /// state that isn't live. A sidecar refused leaves no file behind.
     #[test]
     fn a_snapshot_writes_only_a_listed_documents_live_state() {
         let dir = tempdir().unwrap();
@@ -7232,19 +7298,30 @@ mod tests {
             body
         };
 
+        let left_behind = || {
+            let docs = store.ydoc_path(&ws, &DocId::from_http_path("doc-snap".to_string()).unwrap());
+            let files = std::fs::read_dir(docs.parent().unwrap()).unwrap();
+            files.filter_map(|f| f.ok()).filter(|f| f.file_name().to_string_lossy().contains(".tmp-")).count()
+        };
         let never = DocId::from_http_path("doc-never".to_string()).unwrap();
         assert_eq!(store.persist_snapshot_sidecar(&ws, &never, b"state", &live), Ok(false), "an id never stored");
+        assert!(!store.push_snapshot_recovery_point(&ws, &never, b"state", &live), "an id never stored");
         assert!(store.load_ydoc_binary(&ws, &never).is_none());
 
         let doc_id = DocId::from_http_path("doc-snap".to_string()).unwrap();
         store.save_client_document(&ws, named("stored"), None, None, member("alice")).unwrap();
         assert_eq!(store.persist_snapshot_sidecar(&ws, &doc_id, b"held", &gone), Ok(false), "a state not live");
         assert_eq!(store.persist_snapshot(&ws, named("held"), &gone), Ok(None), "a state not live");
+        assert!(!store.push_snapshot_recovery_point(&ws, &doc_id, b"held", &gone), "a state not live");
         assert!(store.load_ydoc_binary(&ws, &doc_id).is_none());
+        assert!(store.list_recovery_points(&ws, &doc_id).is_empty());
         assert_eq!(store.get_document(&ws, &doc_id).unwrap()["name"], "stored");
+        assert_eq!(left_behind(), 0, "a refused sidecar leaves no file behind");
 
         assert_eq!(store.persist_snapshot_sidecar(&ws, &doc_id, b"live", &live), Ok(true));
         assert!(matches!(store.persist_snapshot(&ws, named("live"), &live), Ok(Some(_))));
+        assert!(store.push_snapshot_recovery_point(&ws, &doc_id, b"live", &live));
+        assert_eq!(store.load_ydoc_binary(&ws, &doc_id).as_deref(), Some(&b"live"[..]));
         assert_eq!(store.get_document(&ws, &doc_id).unwrap()["name"], "live");
 
         assert!(store.delete_document(&ws, &doc_id).unwrap());
@@ -7255,15 +7332,25 @@ mod tests {
         assert!(store.get_metadata(&ws, &doc_id).is_some() && store.is_deleted(&ws, &doc_id));
         assert_eq!(store.persist_snapshot_sidecar(&ws, &doc_id, b"deleted", &live), Ok(false), "a deleted document");
         assert_eq!(store.persist_snapshot(&ws, named("deleted"), &live), Ok(None), "a deleted document");
+        assert!(!store.push_snapshot_recovery_point(&ws, &doc_id, b"deleted", &live), "a deleted document");
         assert!(store.load_ydoc_binary(&ws, &doc_id).is_none());
+        assert!(store.list_recovery_points(&ws, &doc_id).is_empty());
         assert_eq!(store.get_document(&ws, &doc_id).unwrap()["name"], "restored");
+        assert_eq!(left_behind(), 0, "a refused sidecar leaves no file behind");
     }
 
     /// A snapshot's sidecar is checked and written holding the document's save
     /// lock, which a delete takes: one landing once the checks have passed
-    /// waits for the write, and removes what it wrote.
+    /// waits for the write, and removes what it wrote. The same for a version
+    /// the empty-page guard keeps.
     #[test]
     fn a_delete_waits_for_a_checked_sidecar_write() {
+        for point in ["sidecar-checked", "version-checked"] {
+            delete_waits_for_a_checked_write(point);
+        }
+    }
+
+    fn delete_waits_for_a_checked_write(at: &'static str) {
         let dir = tempdir().unwrap();
         let store = Arc::new(DocumentStore::new(dir.path().to_path_buf()));
         let ws = WorkspaceId::single_tenant();
@@ -7272,7 +7359,7 @@ mod tests {
         let deleting = Arc::new(std::sync::Mutex::new(None));
         let (meanwhile, ws2, id2, slot) = (store.clone(), ws.clone(), doc_id.clone(), deleting.clone());
         *store.window_hook.lock().unwrap() = Some(Arc::new(move |_: &DocumentStore, point: &str| {
-            if point != "sidecar-checked" {
+            if point != at {
                 return;
             }
             let (tx, rx) = std::sync::mpsc::channel();
@@ -7284,14 +7371,18 @@ mod tests {
             let ended = rx.recv_timeout(std::time::Duration::from_millis(300)).ok();
             *slot.lock().unwrap() = Some((ended, rx));
         }));
-        let written = store.persist_snapshot_sidecar(&ws, &doc_id, b"state", &|| true);
+        let written = match at {
+            "sidecar-checked" => store.persist_snapshot_sidecar(&ws, &doc_id, b"state", &|| true) == Ok(true),
+            _ => store.push_snapshot_recovery_point(&ws, &doc_id, b"state", &|| true),
+        };
         *store.window_hook.lock().unwrap() = None;
 
-        assert_eq!(written, Ok(true));
+        assert!(written, "{at}: written");
         let (ended, rx) = deleting.lock().unwrap().take().expect("the checks passed");
-        assert!(ended.is_none(), "the delete waited for the write");
+        assert!(ended.is_none(), "{at}: the delete waited for the write");
         assert_eq!(rx.recv().unwrap(), Ok(true));
-        assert!(store.load_ydoc_binary(&ws, &doc_id).is_none(), "and removed what it wrote");
+        assert!(store.load_ydoc_binary(&ws, &doc_id).is_none(), "{at}: and removed what it wrote");
+        assert!(store.list_recovery_points(&ws, &doc_id).is_empty(), "{at}: and removed what it wrote");
     }
 
     /// A restore whose index can't be written answers an error with the

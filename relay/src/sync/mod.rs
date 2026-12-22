@@ -988,6 +988,12 @@ impl DocHandle {
         self.dirty.swap(false, Ordering::Relaxed)
     }
 
+    /// Whether the document changed since a snapshot last took the dirty flag
+    /// ([`Self::take_dirty`]), leaving the flag as it is.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Relaxed)
+    }
+
     /// Hold for the whole of a snapshot of this document (DSK-311): another
     /// snapshot of it waits until this one has written everything.
     pub fn snapshot_guard(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -2676,7 +2682,10 @@ type DocKey = (WorkspaceId, DocId);
 /// expression, whose temporaries Rust 2021 drops after the function's
 /// locals. The document store calls in holding a document's save lock (a
 /// delete's [`Self::evict`], a snapshot's [`Self::is_current`]), so that lock
-/// comes before all of these, and no hydration takes it.
+/// comes before all of these, and no hydration takes it. A handle's snapshot
+/// lock comes first of all: a snapshot writes holding it and then the save
+/// lock, and a close decides holding it and then the turn
+/// ([`Self::close_if_unchanged`]).
 #[derive(Default)]
 pub struct DocRegistry {
     docs: RwLock<HashMap<DocKey, Arc<DocHandle>>>,
@@ -2907,6 +2916,27 @@ impl DocRegistry {
         self.docs_mut().remove(&key);
     }
 
+    /// Drop `handle`, the resident handle of `(ws, doc_id)`, if it is
+    /// unchanged since its last written snapshot (its dirty flag isn't set).
+    /// Decided holding the handle's snapshot lock, so a snapshot that took
+    /// the flag has written by then or put the flag back, and then the
+    /// document's turn, so no opening of it lands meanwhile. One that changed
+    /// stays, for the caller to flush again.
+    pub fn close_if_unchanged(&self, ws: &WorkspaceId, doc_id: &DocId, handle: &Arc<DocHandle>) -> Closing {
+        let _no_snapshot = handle.snapshot_guard();
+        let key = (ws.clone(), doc_id.clone());
+        let turn = self.turn(&key);
+        let _turn = turn.take();
+        if !self.resident(&key).is_some_and(|open| Arc::ptr_eq(&open, handle)) {
+            return Closing::NotOpen;
+        }
+        if handle.is_dirty() {
+            return Closing::Changed;
+        }
+        self.docs_mut().remove(&key);
+        Closing::Closed
+    }
+
     /// Whether `handle` is the resident handle of `(ws, doc_id)`, the
     /// document's live state: not one evicted that a caller still holds (one a
     /// sweep listed before its document was deleted, and maybe restored over
@@ -2958,6 +2988,17 @@ impl DocRegistry {
     }
 }
 
+/// What [`DocRegistry::close_if_unchanged`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closing {
+    /// The handle went: it was unchanged since its last written snapshot.
+    Closed,
+    /// It changed since, and stays open, to be flushed again.
+    Changed,
+    /// It isn't the document's resident handle: none is, or another.
+    NotOpen,
+}
+
 /// The live documents a store's delete closes: the handle goes, unsaved, once
 /// a hydration of it under way has ended.
 impl crate::server::documents::LiveDocuments for DocRegistry {
@@ -2969,7 +3010,7 @@ impl crate::server::documents::LiveDocuments for DocRegistry {
 #[cfg(test)]
 mod tests {
     use super::{
-        binary, collapse_doubled_prose, hydration, prose_html, protocol, DocHandle, DocRegistry,
+        binary, collapse_doubled_prose, hydration, prose_html, protocol, Closing, DocHandle, DocRegistry,
         TransactionMut, XmlFragmentRef, FRESH_SHAPE_WINDOW,
     };
     use serde_json::json;
@@ -3963,6 +4004,28 @@ mod tests {
 
     fn doc_named(id: &str) -> DocId {
         DocId::from_http_path(id.to_string()).unwrap()
+    }
+
+    /// A close is decided for one handle: a handle changed since its last
+    /// snapshot stays open, and one no longer the document's open handle (its
+    /// document deleted, and opened again since) leaves the open one alone.
+    #[test]
+    fn a_close_drops_only_its_own_unchanged_handle() {
+        let registry = DocRegistry::new();
+        let ws = WorkspaceId::single_tenant();
+        let id = doc_named("doc-1");
+        let old = registry.ensure(&ws, &id, &json_body(1), None, false);
+        registry.evict(&ws, &id);
+        let open = registry.ensure(&ws, &id, &json_body(2), None, false);
+        assert_eq!(registry.close_if_unchanged(&ws, &id, &old), Closing::NotOpen);
+        assert!(registry.get(&ws, &id).is_some_and(|h| Arc::ptr_eq(&h, &open)), "the open one stays");
+
+        open.mark_dirty();
+        assert_eq!(registry.close_if_unchanged(&ws, &id, &open), Closing::Changed);
+        assert!(registry.get(&ws, &id).is_some(), "a changed one stays open");
+        assert!(open.take_dirty(), "still to be flushed");
+        assert_eq!(registry.close_if_unchanged(&ws, &id, &open), Closing::Closed);
+        assert!(registry.get(&ws, &id).is_none());
     }
 
     /// Open `id` in `registry` on another thread.

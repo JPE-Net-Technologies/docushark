@@ -2877,11 +2877,9 @@ fn delete_document(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, Strin
         serde_json::from_value(args.clone()).map_err(invalid_args)?;
     reject_if_local(ctx, &parsed.doc_id)?;
 
-    // Evict the resident Y.Doc FIRST, without snapshotting (raw registry evict),
-    // so no live handle can re-flatten the JSON we're about to delete and
-    // resurrect the doc. Unsaved CRDT edits are intentionally dropped — the doc
-    // is being deleted. No-op when the doc isn't resident.
-    ctx.registry.evict(&ctx.workspace_id, &parsed.doc_id);
+    // The store closes the document's live state as it deletes it, holding the
+    // document's save lock, and only once the body is gone: a delete that fails
+    // before removing anything leaves it open, unsaved edits and all.
 
     // DSK-269: who may read the document decides who hears of its deletion,
     // and the delete removes that metadata, so it is read first.
@@ -7714,11 +7712,14 @@ mod tests {
     }
 
     fn seed(dir: &PathBuf) -> Fixture {
-        let relay = Arc::new(DocumentStore::new(dir.clone()));
+        let registry = Arc::new(DocRegistry::new());
+        // As the server wires them: a delete closes the document's live state.
+        let mut store = DocumentStore::new(dir.clone());
+        store.set_live_documents(registry.clone());
+        let relay = Arc::new(store);
         let blob_store = Arc::new(BlobStore::new(dir.clone()));
         let local = Arc::new(LocalDocumentMirror::new(dir.clone()));
         relay.save_document(&WorkspaceId::single_tenant(), make_doc("doc1", "p1", "Relay Doc")).unwrap();
-        let registry = Arc::new(DocRegistry::new());
         let broadcasts = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = broadcasts.clone();
         let on_doc_update: Arc<OnDocUpdate> =
@@ -9597,6 +9598,26 @@ mod tests {
         assert!(f.registry.get(&ws, &doc_id).is_none(), "resident handle evicted");
         assert!(f.relay.get_document(&ws, &doc_id).is_err(), "doc stays deleted");
         assert!(f.deletions().iter().any(|(_, d, _)| *d == doc_id), "delete sink fired");
+    }
+
+    /// A delete that fails before it removes anything leaves the document open
+    /// as it was: its live state is kept, an unsaved edit and all.
+    #[test]
+    fn a_delete_that_fails_before_removing_anything_keeps_the_live_document() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc1".into()).unwrap();
+        let live = f.make_resident("doc1");
+        let shape = json!({"id": "unsaved", "type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10});
+        live.insert_shapes("p1", &[("unsaved".to_string(), shape)]).unwrap();
+        live.mark_dirty();
+        f.relay.fail_next_delete(&ws, &doc_id);
+        assert!(dispatch(&f.ctx(true), "docushark_delete_document", &json!({"docId": "doc1"})).is_err());
+
+        let kept = f.registry.get(&ws, &doc_id).expect("the live document is kept");
+        assert!(Arc::ptr_eq(&kept, &live), "the same live state");
+        assert!(kept.take_dirty(), "with its unsaved edit");
     }
 
     /// A delete that fails once it has removed the document's body (here the
