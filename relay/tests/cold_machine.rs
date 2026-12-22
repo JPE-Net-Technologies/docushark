@@ -2213,11 +2213,11 @@ const READS: Reads = Reads {
     upload_url: (StatusCode::OK, true),
 };
 
-/// Anyone else, as for a file that isn't stored; the upload shortcut asks for
-/// the bytes.
+/// Anyone else, as for a file that isn't stored, except HEAD, which tells any
+/// member that the workspace stores it; the upload shortcut asks for the bytes.
 const REFUSED: Reads = Reads {
     get: StatusCode::NOT_FOUND,
-    head: StatusCode::NOT_FOUND,
+    head: StatusCode::NO_CONTENT,
     download_url: StatusCode::NOT_FOUND,
     upload_url: (StatusCode::CONFLICT, false),
 };
@@ -2273,13 +2273,13 @@ impl Relay {
 
 /// Over object storage, reading a file by its hash requires access to it. A
 /// reader of a document that refers to the file is redirected to the bytes,
-/// finds it with HEAD, gets a download URL and is told it is stored; so is
-/// whoever just sent its bytes. Anyone else, including a reader whose share
-/// was removed and an MCP client's bearer, gets what an unstored hash gets,
-/// and no redirect. The rule holds after a restart and on a machine that
-/// restored the workspace from storage, where the record of who sent what
-/// is gone. While storage can't be read, a machine without the workspace
-/// answers 503.
+/// gets a download URL and is told it is stored; so is whoever just sent its
+/// bytes. Anyone else, including a reader whose share was removed and an MCP
+/// client's bearer, gets a 404 and no redirect, while HEAD tells any member
+/// that the workspace stores it. The rule holds after a restart and on a
+/// machine that restored the workspace from storage, where the record of who
+/// sent what is gone. While storage can't be read, a machine without the
+/// workspace answers 503.
 #[tokio::test]
 async fn reading_a_file_by_its_hash_requires_access_to_it_over_storage() {
     let mut relay = Relay::running().await;

@@ -4653,14 +4653,14 @@ async fn blob_exists_handler(
         Ok(c) => c,
         Err((status, msg)) => return (status, msg).into_response(),
     };
-    let (ws, role, _claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
+    let (ws, _role, _claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
         Ok(w) => w,
         Err(resp) => return resp,
     };
 
-    // Found only for a caller who may read it: a reader, or whoever sent its
-    // bytes. Anyone else gets the answer for a hash that isn't stored.
-    if state.blob_store.exists(&ws, &hash) && crate::api::caller_can_read_blob(&state, &ws, &hash, &claims.sub, role) {
+    // Whether the workspace stores the file, to any member: editors send a
+    // file again when this says it isn't there. Reading it needs access (GET).
+    if state.blob_store.exists(&ws, &hash) {
         // Return metadata in headers if available
         if let Some(metadata) = state.blob_store.get_metadata(&ws, &hash) {
             Response::builder()

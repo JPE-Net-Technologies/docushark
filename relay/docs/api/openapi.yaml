@@ -666,19 +666,17 @@ paths:
           pattern: '^[0-9a-f]{64}$'
     head:
       tags: [blobs]
-      summary: Check whether a blob is there for you to read
+      summary: Check whether a blob exists
       description: |
-        With private documents enforced, a blob is found only for a caller who
-        may read it: one who can read a document that refers to it, or who sent
-        its bytes through the relay in the last 24 hours. Anyone else gets 404,
-        as for a blob that isn't stored.
+        Whether the workspace stores the blob, for any member of it. Reading
+        the blob needs access to it (see `GET`).
       security:
         - bearerAuth: []
       responses:
         '204':
-          description: Blob present and readable to the caller.
+          description: Blob present.
         '404':
-          description: Blob not present, or not readable to the caller.
+          description: Blob not present.
     get:
       tags: [blobs]
       summary: Download a blob

@@ -1922,20 +1922,15 @@ async fn reading_a_file_by_its_hash_requires_access_to_it() {
     assert_eq!(h.get_blob("bob", &mine).await, (StatusCode::OK, sent.to_vec()), "what he just sent");
 }
 
-/// HEAD finds a file only for whoever may read it: 204 for a reader, and for
-/// whoever sent its bytes, right after; 404 for anyone else, as for a hash
-/// that isn't stored.
+/// HEAD tells any member whether the workspace stores a file: editors send a
+/// file again when it says no. Reading the file still needs access.
 #[tokio::test]
-async fn a_head_finds_a_file_only_for_whoever_may_read_it() {
+async fn a_head_tells_any_member_whether_a_file_is_stored() {
     let h = Harness::start(true).await;
     let hash = h.upload("alice", b"alice's notes, looked for with HEAD").await;
     h.doc_with_file("alice", "files", Some(&hash)).await;
-    assert_eq!(h.head_blob("bob", &blob_hash(b"stored nowhere")).await, StatusCode::NOT_FOUND);
-    assert_eq!(h.head_blob("bob", &hash).await, StatusCode::NOT_FOUND, "a member who can't read it");
-    h.share("alice", "files", "bob", "view").await;
-    assert_eq!(h.head_blob("bob", &hash).await, StatusCode::NO_CONTENT, "a reader");
-
-    let fresh = h.upload("carol", b"carol's photo, just sent").await;
-    assert_eq!(h.head_blob("carol", &fresh).await, StatusCode::NO_CONTENT, "its sender, right after");
-    assert_eq!(h.head_blob("dave", &fresh).await, StatusCode::NOT_FOUND, "nobody else");
+    assert_eq!(h.head_blob("bob", &blob_hash(b"stored nowhere")).await, StatusCode::NOT_FOUND, "a file that isn't stored");
+    assert_eq!(h.head_blob("alice", &hash).await, StatusCode::NO_CONTENT, "its owner");
+    assert_eq!(h.head_blob("bob", &hash).await, StatusCode::NO_CONTENT, "a member who can't read it");
+    assert_eq!(h.get_blob("bob", &hash).await.0, StatusCode::NOT_FOUND, "who still can't read it");
 }

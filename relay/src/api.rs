@@ -323,8 +323,9 @@ pub(crate) fn normalize_stored_mime(mime: &str) -> String {
 /// derivable and shared workspace-wide, so a hash alone proves nothing. With
 /// enforcement on, an orphan blob (no referencing doc) is readable only by
 /// whoever sent its bytes; not by a workspace owner or admin either. Every read
-/// by hash asks this: `GET` and `HEAD /api/blobs/:hash`, `download-url`, and
-/// the upload shortcut.
+/// by hash asks this: `GET /api/blobs/:hash`, `download-url` and the upload
+/// shortcut (MCP `get_file` asks [`blob_read_allowed`]). `HEAD` tells any
+/// member whether the workspace stores the blob.
 pub(crate) fn caller_can_read_blob(
     state: &Arc<ServerState>,
     ws: &WorkspaceId,
