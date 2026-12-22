@@ -312,6 +312,7 @@ impl RecentSends {
             let Some(most) = by_holder.values().map(HashMap::len).max() else {
                 break;
             };
+            // Candidates by reference: only the one chosen is copied out.
             let victim = by_holder
                 .iter()
                 .filter(|(_, held)| held.len() == most)
@@ -319,10 +320,11 @@ impl RecentSends {
                     held.iter()
                         .filter(|(sent, _)| !(recording(key) && sent.as_str() == hash))
                         .min_by_key(|(_, at)| **at)
-                        .map(|(sent, at)| (*at, key.clone(), sent.clone()))
+                        .map(|(sent, at)| (*at, key, sent))
                 })
-                .min_by_key(|(at, _, _)| *at);
-            let Some((_, key, sent)) = victim else {
+                .min_by_key(|(at, _, _)| *at)
+                .map(|(_, key, sent)| (key.clone(), sent.clone()));
+            let Some((key, sent)) = victim else {
                 break;
             };
             let Some(held) = by_holder.get_mut(&key) else {
