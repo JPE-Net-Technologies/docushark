@@ -2213,13 +2213,23 @@ const READS: Reads = Reads {
     upload_url: (StatusCode::OK, true),
 };
 
-/// Anyone else, as for a file that isn't stored, except HEAD, which tells any
-/// member that the workspace stores it; the upload shortcut asks for the bytes.
+/// Anyone else in the workspace. GET and download-url answer as for a file
+/// that isn't stored ([`NOT_STORED`]), HEAD tells any member that the
+/// workspace stores it, and the upload shortcut, which gives a file that isn't
+/// stored an upload URL, asks for the bytes through the relay instead.
 const REFUSED: Reads = Reads {
     get: StatusCode::NOT_FOUND,
     head: StatusCode::NO_CONTENT,
     download_url: StatusCode::NOT_FOUND,
     upload_url: (StatusCode::CONFLICT, false),
+};
+
+/// A file that isn't stored: nothing to read, and an upload URL for it.
+const NOT_STORED: Reads = Reads {
+    get: StatusCode::NOT_FOUND,
+    head: StatusCode::NOT_FOUND,
+    download_url: StatusCode::NOT_FOUND,
+    upload_url: (StatusCode::OK, false),
 };
 
 impl Relay {
@@ -2347,7 +2357,7 @@ async fn reading_a_file_by_its_hash_requires_access_to_it_over_storage() {
         assert_eq!(relay.reads(&relay.member("bob"), &hash).await, REFUSED, "{phase}: a member who can't read it");
         let bearer = relay.issuer.mint_mcp_bearer("bob", WS, WorkspaceRole::Member, &format!("{}/mcp", relay.base));
         assert_eq!(relay.reads(&bearer, &hash).await, REFUSED, "{phase}: an MCP client's bearer");
-        assert_eq!(relay.reads(&relay.member("bob"), &unstored).await.get, StatusCode::NOT_FOUND, "{phase}");
+        assert_eq!(relay.reads(&relay.member("bob"), &unstored).await, NOT_STORED, "{phase}: a file that isn't stored");
         let sender = if phase == "running" { READS } else { REFUSED };
         assert_eq!(relay.reads(&relay.member("carol"), &sent).await, sender, "{phase}: whoever sent it");
         assert_eq!(relay.reads(&relay.member("bob"), &sent).await, REFUSED, "{phase}: not anyone else");
