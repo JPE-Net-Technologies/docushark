@@ -7335,6 +7335,20 @@ mod tests {
         assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "closed again");
     }
 
+    /// A restore closes the document it opened before it lets go of its slot,
+    /// as the route holds it: a restore in flight keeps a document open only
+    /// from other closes.
+    #[tokio::test]
+    async fn a_restore_holding_its_slot_closes_the_document_it_opened() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, point) = closed_doc_with_a_version(&state, "closed-doc", &["s-old"]).await;
+        let slot = state.begin_restore(&ws, &doc_id).expect("the restore slot");
+
+        assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "closed again, its slot still held");
+        drop(slot);
+    }
+
     /// 2. The interval sweeper leaves a document being restored to the
     /// restore: it stays dirty, and is swept again once the restore is done.
     #[tokio::test]
