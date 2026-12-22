@@ -1340,6 +1340,20 @@ mod tests {
             .is_err());
     }
 
+    /// Upload links are bound only when asked: the setting is off by default,
+    /// takes the usual booleans, and refuses anything else.
+    #[test]
+    fn env_overlay_binds_upload_links_only_when_asked() {
+        assert!(!S3StorageConfig::default().bind_uploads);
+        for (value, bound) in [("true", true), ("1", true), ("on", true), ("false", false), ("0", false), ("off", false)] {
+            let mut cfg = RelayConfig::default();
+            cfg.apply_env_overrides(env_getter(&[("RELAY_R2_BIND_UPLOADS", value)])).expect("overlay applies");
+            assert_eq!(cfg.storage.s3.expect("s3 parsed").bind_uploads, bound, "{value}");
+        }
+        let mut cfg = RelayConfig::default();
+        assert!(cfg.apply_env_overrides(env_getter(&[("RELAY_R2_BIND_UPLOADS", "sometimes")])).is_err());
+    }
+
     #[test]
     fn limits_defaults_are_unlimited() {
         // JP-81: a self-host deploy is unconstrained out of the box.
