@@ -154,6 +154,52 @@ pub struct S3Backend {
     /// Told whether each durable write succeeded: the process's monitor, or a
     /// test's own.
     durability: &'static crate::observability::DurabilityMonitor,
+    /// Whether upload links are bound to the file they are made for
+    /// (`[storage.s3] bind_uploads`); see [`Self::presign_put_bound`].
+    bind_uploads: bool,
+}
+
+/// The header that carries a file's SHA-256 on a bound upload, and that
+/// storage returns on a HEAD with checksum mode on.
+pub const CHECKSUM_SHA256: &str = "x-amz-checksum-sha256";
+/// The user metadata a bound upload link stores with the object: the nonce
+/// minted for that link.
+pub const UPLOAD_NONCE: &str = "x-amz-meta-upload-nonce";
+
+/// The `x-amz-checksum-sha256` value of the file whose hash is `hash`: its 32
+/// bytes, base64-encoded.
+pub fn checksum_sha256_of(hash: &str) -> String {
+    base64_standard(&hex::decode(hash).unwrap_or_default())
+}
+
+/// Standard base64, with padding.
+fn base64_standard(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// What storage says of an object at finalize.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredObject {
+    pub size: u64,
+    /// The SHA-256 storage checked the bytes against when they were stored,
+    /// if it kept one.
+    pub checksum_sha256: Option<String>,
+    /// The nonce of the bound link that stored the bytes, if any.
+    pub nonce: Option<String>,
 }
 
 impl S3Backend {
@@ -182,7 +228,19 @@ impl S3Backend {
                 .expect("R2 HTTP client"),
             gate: std::sync::OnceLock::new(),
             durability: crate::observability::durability(),
+            bind_uploads: false,
         }
+    }
+
+    /// Bind upload links to the file they are made for, or not (the default).
+    pub fn binding_uploads(mut self, on: bool) -> Self {
+        self.bind_uploads = on;
+        self
+    }
+
+    /// Whether upload links are bound to the file they are made for.
+    pub fn binds_uploads(&self) -> bool {
+        self.bind_uploads
     }
 
     /// Refuse every write (PUT or DELETE) to the objects of a workspace `gate`
@@ -422,6 +480,29 @@ impl S3Backend {
         }
     }
 
+    /// [`Self::presign_put`], bound to the file it is made for. The link also
+    /// signs the file's SHA-256 ([`CHECKSUM_SHA256`]), so storage refuses any
+    /// other bytes, and `nonce` ([`UPLOAD_NONCE`]), which storage keeps with
+    /// the object, so finalize can tell which link stored it.
+    pub fn presign_put_bound(&self, ws: &WorkspaceId, hash: &str, content_type: &str, nonce: &str) -> PresignedUpload {
+        let now = Utc::now();
+        let key = self.object_key(ws, hash);
+        let signed: Vec<(String, String)> = vec![
+            ("content-type".to_string(), content_type.to_string()),
+            (CHECKSUM_SHA256.to_string(), checksum_sha256_of(hash)),
+            (UPLOAD_NONCE.to_string(), nonce.to_string()),
+        ];
+        let url = self.presign("PUT", &key, self.config.put_ttl_secs, &signed, now);
+        let expires_at =
+            now.timestamp_millis().max(0) as u64 + self.config.put_ttl_secs.saturating_mul(1000);
+        PresignedUpload {
+            url,
+            headers: signed,
+            key,
+            expires_at,
+        }
+    }
+
     /// Mint a presigned GET URL for a workspace's blob (host-only signature; a
     /// GET has no body or pinned headers).
     pub fn presign_get(&self, ws: &WorkspaceId, hash: &str) -> String {
@@ -504,6 +585,34 @@ impl S3Backend {
             Some(s) => Ok(Some((s, content_type))),
             None => Err(format!("R2 HEAD {} missing content-length", key)),
         }
+    }
+
+    /// HEAD the object with checksum mode on, for finalize of a bound upload:
+    /// its size, the SHA-256 storage checked it against, and the nonce of the
+    /// link that stored it. `Ok(None)` on 404.
+    pub async fn head_object_checked(&self, ws: &WorkspaceId, hash: &str) -> Result<Option<StoredObject>, String> {
+        let key = self.object_key(ws, hash);
+        let checksum_mode = [("x-amz-checksum-mode".to_string(), "ENABLED".to_string())];
+        let resp = self
+            .send_signed("HEAD", &key, Bytes::new(), EMPTY_SHA256, &checksum_mode)
+            .await?;
+        if resp.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(format!("R2 HEAD {} -> {}", key, failure(resp, ERROR_BODY_WAIT).await));
+        }
+        let header = |name: &str| {
+            resp.headers().get(name).and_then(|v| v.to_str().ok()).map(|v| v.trim().to_string())
+        };
+        let size = header(reqwest::header::CONTENT_LENGTH.as_str())
+            .and_then(|v| v.parse::<u64>().ok())
+            .ok_or_else(|| format!("R2 HEAD {} missing content-length", key))?;
+        Ok(Some(StoredObject {
+            size,
+            checksum_sha256: header(CHECKSUM_SHA256),
+            nonce: header(UPLOAD_NONCE),
+        }))
     }
 
     /// DELETE the object. A 404 is treated as success (idempotent reclaim).
@@ -1877,6 +1986,54 @@ mod tests {
             mint.headers,
             vec![("content-type".to_string(), "image/png".to_string())]
         );
+    }
+
+    #[test]
+    fn base64_matches_the_standard_vectors() {
+        for (bytes, encoded) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(base64_standard(bytes.as_bytes()), encoded, "{bytes:?}");
+        }
+        // The SHA-256 of nothing, as S3 writes it.
+        let empty = hex::encode(Sha256::digest(b""));
+        assert_eq!(checksum_sha256_of(&empty), "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=");
+    }
+
+    /// A bound upload link signs the file's checksum and its nonce besides the
+    /// content type, and hands back all three for the client to send.
+    #[test]
+    fn presign_put_bound_signs_the_checksum_and_the_nonce() {
+        let backend = S3Backend::new(S3Config {
+            endpoint: "https://acct.r2.cloudflarestorage.com".to_string(),
+            bucket: "blobs".to_string(),
+            region: "auto".to_string(),
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "secret".to_string(),
+            key_prefix: String::new(),
+            put_ttl_secs: 900,
+            get_ttl_secs: 900,
+        })
+        .binding_uploads(true);
+        assert!(backend.binds_uploads());
+        let ws = WorkspaceId::single_tenant();
+        let hash = hex::encode(Sha256::digest(b"a photo"));
+        let mint = backend.presign_put_bound(&ws, &hash, "image/png", "n0nce");
+        assert!(
+            mint.url.contains("X-Amz-SignedHeaders=content-type%3Bhost%3Bx-amz-checksum-sha256%3Bx-amz-meta-upload-nonce"),
+            "{}",
+            mint.url
+        );
+        assert_eq!(
+            mint.headers,
+            vec![
+                ("content-type".to_string(), "image/png".to_string()),
+                (CHECKSUM_SHA256.to_string(), base64_standard(&Sha256::digest(b"a photo"))),
+                (UPLOAD_NONCE.to_string(), "n0nce".to_string()),
+            ]
+        );
+        // Another nonce, another signature; the unbound link signs neither.
+        let other = backend.presign_put_bound(&ws, &hash, "image/png", "other");
+        assert_ne!(other.url, mint.url);
+        assert!(!backend.presign_put(&ws, &hash, "image/png").url.contains("x-amz-checksum-sha256"));
     }
 
     /// A PUT as the object store receives it: path, signed payload hash,
