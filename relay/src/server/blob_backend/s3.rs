@@ -1977,6 +1977,44 @@ mod tests {
         backend.delete_object_at(&key).await.unwrap();
     }
 
+    /// Against a real S3 server (MinIO or R2): a bound upload link stores only
+    /// its file. A PUT of other bytes is refused and stores nothing; the
+    /// file's own bytes are taken, and a HEAD with checksum mode on reads
+    /// back the checksum and the nonce. Ignored by default: run it with
+    /// `RELAY_TEST_S3_*` set and `--ignored`.
+    #[tokio::test]
+    #[ignore = "needs a live S3 endpoint in RELAY_TEST_S3_*"]
+    async fn bound_upload_link_against_live_endpoint() {
+        let Some(backend) = test_backend_from_env() else {
+            eprintln!("skipping the bound upload check: RELAY_TEST_S3_ENDPOINT unset");
+            return;
+        };
+        let backend = backend.binding_uploads(true);
+        let ws = WorkspaceId::single_tenant();
+        let nonce = backend.new_upload_nonce();
+        let body = format!("a bound upload, checked by storage ({nonce})").into_bytes();
+        let hash = hex::encode(Sha256::digest(&body));
+        let mint = backend.presign_put_bound(&ws, &hash, "text/plain", &nonce);
+        let http = reqwest::Client::new();
+        let put = |bytes: Vec<u8>| {
+            let mut put = http.put(&mint.url).body(bytes);
+            for (k, v) in &mint.headers {
+                put = put.header(k, v);
+            }
+            put.send()
+        };
+        let refused = put(b"other bytes for the same link".to_vec()).await.unwrap().status();
+        assert!(refused.is_client_error(), "other bytes: {refused}");
+        assert_eq!(backend.head_object(&ws, &hash).await.unwrap(), None, "nothing stored");
+        let taken = put(body.clone()).await.unwrap().status();
+        assert!(taken.is_success(), "the file's own bytes: {taken}");
+        let stored = backend.head_object_checked(&ws, &hash).await.unwrap().expect("stored");
+        assert_eq!(stored.size, body.len() as u64);
+        assert!(stored.checksum_matches(&hash), "{stored:?}");
+        assert_eq!(stored.nonce.as_deref(), Some(nonce.as_str()));
+        backend.delete_object(&ws, &hash).await.unwrap();
+    }
+
     #[test]
     fn presign_put_pins_content_type_only() {
         let backend = S3Backend::new(S3Config {

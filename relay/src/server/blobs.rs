@@ -2567,6 +2567,45 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    /// A bound upload link counts once, for whom and for what it was minted,
+    /// until it lapses with its link.
+    #[test]
+    fn an_upload_link_counts_once_for_whom_and_what_it_was_minted() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        let (ws, other) = (WorkspaceId::single_tenant(), WorkspaceId::from_configured("other").unwrap());
+        store.remember_upload_link_at("n1", &ws, "dana", "h1", 2_000, 1_000);
+        assert!(!store.take_upload_link_at("n1", &ws, "bob", "h1", 1_500), "another caller");
+        assert!(!store.take_upload_link_at("n1", &ws, "dana", "h2", 1_500), "another file");
+        assert!(!store.take_upload_link_at("n1", &other, "dana", "h1", 1_500), "another workspace");
+        assert!(!store.take_upload_link_at("n2", &ws, "dana", "h1", 1_500), "another link");
+        assert!(store.take_upload_link_at("n1", &ws, "dana", "h1", 1_500));
+        assert!(!store.take_upload_link_at("n1", &ws, "dana", "h1", 1_500), "used up");
+        store.remember_upload_link_at("n3", &ws, "dana", "h1", 2_000, 1_000);
+        assert!(store.take_upload_link_at("n3", &ws, "dana", "h1", 1_999), "until its link lapses");
+        store.remember_upload_link_at("n4", &ws, "dana", "h1", 2_000, 1_000);
+        assert!(!store.take_upload_link_at("n4", &ws, "dana", "h1", 2_000), "and not after");
+    }
+
+    /// The links remembered are bounded: past the bound the oldest goes
+    /// first, and lapsed ones go as new ones come.
+    #[test]
+    fn the_upload_links_remembered_are_bounded() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::new(dir.path().to_path_buf());
+        let ws = WorkspaceId::single_tenant();
+        for n in 0..=MINTED_UPLOADS_IN_ALL {
+            store.remember_upload_link_at(&format!("n{n}"), &ws, "dana", "h", 10_000_000, 1_000);
+        }
+        assert_eq!(store.minted_uploads.lock().unwrap().by_nonce.len(), MINTED_UPLOADS_IN_ALL);
+        assert!(!store.take_upload_link_at("n0", &ws, "dana", "h", 2_000), "the oldest is forgotten first");
+        assert!(store.take_upload_link_at("n1", &ws, "dana", "h", 2_000));
+        assert!(store.take_upload_link_at(&format!("n{MINTED_UPLOADS_IN_ALL}"), &ws, "dana", "h", 2_000));
+        store.remember_upload_link_at("late", &ws, "dana", "h", 20_000_000, 10_000_001);
+        let minted = store.minted_uploads.lock().unwrap();
+        assert_eq!((minted.by_nonce.len(), minted.lapsing.len()), (1, 1), "every earlier link had lapsed");
+    }
+
     // JP-370 (C1): the reverse lookup powering the blob read gate — which docs
     // in a workspace reference a given hash, scoped to that workspace.
     /// The documents referring to a file come from the reverse index. Every
