@@ -325,16 +325,17 @@ export function DocumentEditorPanel({
       pendingLoadRef.current = null;
     }
 
-    // Save the page we are leaving — but ONLY when the mounted editor is the one
-    // bound to that page. Leaving a read-only page (offline-created → ProsePreview,
-    // no editor) desyncs editor/lastActivePageRef, and an unguarded save would
-    // write the incoming editable page's content into the read-only page's slot
-    // (JP-334). Relay docs mirror each fragment per page via the collab editor's
-    // own onUpdate, so skipping here loses nothing. (Skip too if mid-load.)
+    // Save the page we are leaving. A local document's one editor still holds
+    // it: only the load below puts the next page in, though the editor has
+    // already named the next page as its own. A workspace document has an editor
+    // for each page, or none for a read-only one, so there the mounted editor
+    // must be the one bound to the page being left, or the incoming page's
+    // content would land in it (JP-334); each mirrors its own page, so skipping
+    // loses nothing. (Skip too if mid-load.)
     if (
       lastActivePageRef.current &&
       !isLoadingRef.current &&
-      shouldPersistLeavingPage(editorPageIdRef.current, lastActivePageRef.current)
+      (!isRelayDoc || shouldPersistLeavingPage(editorPageIdRef.current, lastActivePageRef.current))
     ) {
       const currentContent = editor.getHTML();
       updatePageContent(lastActivePageRef.current, currentContent);
