@@ -71,6 +71,12 @@ pub struct WorkspaceClaim {
     /// Same minting/fallback story as `quota_bytes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor_limit: Option<u32>,
+    /// Per-workspace cap on live connections, editors and viewers together: a
+    /// guard on what one workspace can cost a server, where each connection is
+    /// a task, a send queue and a share of every broadcast. Same fallback story
+    /// as `quota_bytes`; never enforced below `editor_limit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_limit: Option<u32>,
     /// Per-document serialized-JSON size ceiling for REST/MCP document writes
     /// (JP-443). Same minting/fallback story as `quota_bytes`; absent →
     /// `[tenancy.limits].max_doc_bytes`. An abuse guard on a single document's
@@ -251,14 +257,15 @@ mod tests {
 
     #[test]
     fn workspace_claim_limit_fields_round_trip() {
-        // JP-81: optional `quota_bytes` / `editor_limit` parse when present.
+        // JP-81: the optional limits parse when present.
         let with: WorkspaceClaim = serde_json::from_value(json!({
             "id": "ws_1", "role": "owner", "region": "yyz",
-            "quota_bytes": 262144000u64, "editor_limit": 2
+            "quota_bytes": 262144000u64, "editor_limit": 2, "connection_limit": 60
         }))
         .unwrap();
         assert_eq!(with.quota_bytes, Some(262_144_000));
         assert_eq!(with.editor_limit, Some(2));
+        assert_eq!(with.connection_limit, Some(60));
 
         // Absent fields default to None (legacy / self-host tokens parse).
         let without: WorkspaceClaim = serde_json::from_value(json!({
@@ -267,11 +274,13 @@ mod tests {
         .unwrap();
         assert_eq!(without.quota_bytes, None);
         assert_eq!(without.editor_limit, None);
+        assert_eq!(without.connection_limit, None);
 
         // None is omitted on the wire (skip_serializing_if).
         let serialized = serde_json::to_value(&without).unwrap();
         assert!(serialized.get("quota_bytes").is_none());
         assert!(serialized.get("editor_limit").is_none());
+        assert!(serialized.get("connection_limit").is_none());
     }
 
     #[test]

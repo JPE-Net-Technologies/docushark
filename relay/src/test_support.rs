@@ -25,6 +25,7 @@ use crate::auth::{
     validate_token, AuthError, JwksCache, OidcAuthState, OidcClaims, OidcValidationConfig,
     Revocation, RevocationSet, WorkspaceClaim, WorkspaceRole,
 };
+use crate::server::protocol::ClaimLimits;
 
 const TEST_ISSUER: &str = "https://test.docushark.local";
 const TEST_AUDIENCE: &str = "docushark-relay";
@@ -112,6 +113,7 @@ impl OidcTestIssuer {
                 region: "default".to_string(),
                 quota_bytes: None,
                 editor_limit: None,
+                connection_limit: None,
                 max_doc_bytes: None,
             }],
         };
@@ -138,6 +140,7 @@ impl OidcTestIssuer {
                 region: "default".to_string(),
                 quota_bytes: None,
                 editor_limit: None,
+                connection_limit: None,
                 max_doc_bytes: None,
             }],
         };
@@ -183,7 +186,7 @@ impl OidcTestIssuer {
         region: &str,
         ttl_seconds: u64,
     ) -> String {
-        self.mint_full(sub, workspace, role, region, ttl_seconds, None, None, None)
+        self.mint_full(sub, workspace, role, region, ttl_seconds, ClaimLimits::default())
     }
 
     /// Mint a token carrying per-workspace `quota_bytes` / `editor_limit`
@@ -197,7 +200,20 @@ impl OidcTestIssuer {
         quota_bytes: Option<u64>,
         editor_limit: Option<u32>,
     ) -> String {
-        self.mint_full(sub, workspace, role, "default", 3600, quota_bytes, editor_limit, None)
+        let limits = ClaimLimits { quota_bytes, editor_limit, ..ClaimLimits::default() };
+        self.mint_with_claim_limits(sub, workspace, role, limits)
+    }
+
+    /// Mint a token carrying any of the per-workspace limit fields. A `None`
+    /// is left out of the claim.
+    pub fn mint_with_claim_limits(
+        &self,
+        sub: &str,
+        workspace: &str,
+        role: WorkspaceRole,
+        limits: ClaimLimits,
+    ) -> String {
+        self.mint_full(sub, workspace, role, "default", 3600, limits)
     }
 
     /// Mint a token additionally carrying the `max_doc_bytes` per-document
@@ -209,10 +225,10 @@ impl OidcTestIssuer {
         role: WorkspaceRole,
         max_doc_bytes: Option<u64>,
     ) -> String {
-        self.mint_full(sub, workspace, role, "default", 3600, None, None, max_doc_bytes)
+        let limits = ClaimLimits { max_doc_bytes, ..ClaimLimits::default() };
+        self.mint_with_claim_limits(sub, workspace, role, limits)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn mint_full(
         &self,
         sub: &str,
@@ -220,9 +236,7 @@ impl OidcTestIssuer {
         role: WorkspaceRole,
         region: &str,
         ttl_seconds: u64,
-        quota_bytes: Option<u64>,
-        editor_limit: Option<u32>,
-        max_doc_bytes: Option<u64>,
+        limits: ClaimLimits,
     ) -> String {
         let now = Utc::now().timestamp() as u64;
         let claims = OidcClaims {
@@ -236,9 +250,10 @@ impl OidcTestIssuer {
                 id: workspace.to_string(),
                 role,
                 region: region.to_string(),
-                quota_bytes,
-                editor_limit,
-                max_doc_bytes,
+                quota_bytes: limits.quota_bytes,
+                editor_limit: limits.editor_limit,
+                connection_limit: limits.connection_limit,
+                max_doc_bytes: limits.max_doc_bytes,
             }],
         };
         let mut header = Header::new(Algorithm::RS256);

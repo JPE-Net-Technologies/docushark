@@ -672,6 +672,9 @@ struct UsageResponse {
     max_doc_bytes: Option<u64>,
     active_editors: u32,
     editor_limit: Option<u32>,
+    /// Live connections, editors and viewers together.
+    active_connections: u32,
+    connection_limit: Option<u32>,
 }
 
 /// Body of `POST /api/v1/blobs/:hash/upload-url`. `size` is the client-asserted
@@ -1094,6 +1097,8 @@ async fn usage_handler(
             max_doc_bytes: effective.max_doc_bytes,
             active_editors: counts.editors,
             editor_limit: effective.editor_limit,
+            active_connections: counts.total(),
+            connection_limit: effective.connection_limit,
         }),
     )
         .into_response()

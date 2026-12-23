@@ -762,7 +762,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [storageBytes, docBytes, blobBytes, activeEditors]
+                required: [storageBytes, docBytes, blobBytes, activeEditors, activeConnections]
                 properties:
                   storageBytes:
                     type: integer
@@ -789,6 +789,14 @@ paths:
                   editorLimit:
                     type: [integer, 'null']
                     description: Concurrent-editor cap; null = unlimited.
+                  activeConnections:
+                    type: integer
+                    description: Live connections, editors and viewers together.
+                  connectionLimit:
+                    type: [integer, 'null']
+                    description: |
+                      Cap on live connections, never below `editorLimit`;
+                      null = unlimited.
 
   /api/v1/blobs/{hash}/upload-url:
     parameters:
@@ -994,6 +1002,11 @@ paths:
         Token verification follows `token-format.md`. A token whose region
         does not match the relay's configured region gets an AUTH_RESPONSE
         with `error: "forbidden"`, and the socket stays open.
+
+        A workspace with as many connections as it may have refuses AUTH with
+        `ERR_WORKSPACE_CONNECTION_LIMIT`, and one with as many editors refuses
+        an owner's or member's with `ERR_EDITOR_LIMIT`. The token is good: keep
+        it, close the socket and try again later.
 
         A JOIN_DOC frame is answered with an ERROR frame (the connection stays
         open) when the document is unknown (`ERR_UNKNOWN_DOC`) or deleted

@@ -42,6 +42,8 @@ pub struct WorkspaceId(String);
 pub struct ClaimLimits {
     pub quota_bytes: Option<u64>,
     pub editor_limit: Option<u32>,
+    /// Cap on live connections, editors and viewers together.
+    pub connection_limit: Option<u32>,
     /// Per-document serialized-JSON size ceiling (JP-443).
     pub max_doc_bytes: Option<u64>,
 }
@@ -104,6 +106,7 @@ impl WorkspaceId {
             ClaimLimits {
                 quota_bytes: chosen.quota_bytes,
                 editor_limit: chosen.editor_limit,
+                connection_limit: chosen.connection_limit,
                 max_doc_bytes: chosen.max_doc_bytes,
             },
         ))

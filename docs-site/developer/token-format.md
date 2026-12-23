@@ -87,13 +87,15 @@ The relay enforces the raw numbers in the claim and does not interpret them.
   uploads / growing document saves past this return **HTTP 507**.
 - `editor_limit` — integer cap on concurrent **editor** (role `owner`/`member`)
   connections. Viewers are never counted against it.
+- `connection_limit` — integer cap on all live connections, editors and viewers
+  together. One below the editor limit is raised to it.
 - `max_doc_bytes` — integer ceiling on a single document's serialized JSON
   size. A REST document write over it returns **HTTP 413** with a typed
   `DOC_TOO_LARGE` body; an MCP write returns `ERR_DOC_TOO_LARGE`. Bounds one
   document's memory/transfer/snapshot footprint, independent of the quota.
 
 ```json
-{ "id": "ws_01H...", "role": "owner", "region": "yyz", "quota_bytes": 262144000, "editor_limit": 2, "max_doc_bytes": 10485760 }
+{ "id": "ws_01H...", "role": "owner", "region": "yyz", "quota_bytes": 262144000, "editor_limit": 2, "connection_limit": 40, "max_doc_bytes": 10485760 }
 ```
 
 Single-workspace deployments may still ship a one-entry `wsp` array — the shape is fixed.
@@ -167,7 +169,7 @@ The `[tenancy.limits]` block configures per-workspace traffic limits, enforced f
 | -- | -- |
 | `writes_per_sec` | Token-bucket refill rate. Applies to WS CRDT sync frames that carry writes and to MCP write tools; a state request (SyncStep1) that the relay answers doesn't draw from it. Over-quota WS frames are dropped with an `ERR_RATE_LIMIT` reply, and the client should back off and re-sync (the editor re-joins the document); over-quota MCP calls return HTTP `429` with `Retry-After`. |
 | `writes_burst` | Token-bucket capacity. Short spikes up to this size pass through without throttling. |
-| `max_ws_connections_per_workspace` | Authenticated WS connection cap per workspace (editors + viewers — the total-connection safety ceiling that also guards pure-viewer flooding). The Nth + 1 connect fails with `ERR_WORKSPACE_CONNECTION_LIMIT` on the `AUTH_RESPONSE`. |
+| `max_ws_connections_per_workspace` | Per-workspace cap on authenticated WS connections, editors and viewers together. `0` = unlimited; relays without the `connection_limit` claim refuse every connection at `0`. Fallback for the JWT `connection_limit` claim. |
 | `max_ws_payload_bytes` | Per-frame payload size cap. An over-cap frame gets `ERR_MESSAGE_TOO_LARGE` and the connection stays open; more than three drop it. Send large updates as `SYNC_CHUNK` frames. |
 | `storage_quota_bytes` | Per-workspace storage-byte quota. `0` = unlimited. Fallback for the JWT `quota_bytes` claim. |
 | `max_editors_per_workspace` | Per-workspace concurrent-**editor** cap. `0` = unlimited. Fallback for the JWT `editor_limit` claim. |
@@ -177,7 +179,7 @@ The values shown are the defaults; self-hosters can override any field. `storage
 
 ### Effective limit resolution
 
-For `quota_bytes` / `editor_limit` / `max_doc_bytes`, the **effective limit is the JWT claim value if present, else the config fallback**. A resolved `0` (from either source) means unlimited. This lets a control plane mint absolute per-workspace numbers in the token while self-hosters rely on `[tenancy.limits]`.
+For `quota_bytes` / `editor_limit` / `connection_limit` / `max_doc_bytes`, the **effective limit is the JWT claim value if present, else the config fallback**. A resolved `0` (from either source) means unlimited. An effective `connection_limit` below the effective `editor_limit` is then raised to it. This lets a control plane mint absolute per-workspace numbers in the token while self-hosters rely on `[tenancy.limits]`.
 
 ### Storage enforcement (`507`)
 
@@ -187,21 +189,30 @@ The document gate is **delta-aware**: only a save that *grows* the document and 
 
 ### Editor cap (`ERR_EDITOR_LIMIT`)
 
-When a workspace has an effective `editor_limit`, the Nth + 1 **editor** (role `owner`/`member`) WS connection is refused at auth with `ERR_EDITOR_LIMIT` on the `AUTH_RESPONSE`. **Viewers (role `viewer`) are never refused on this axis.** The total-connection ceiling above still applies to everyone.
+When a workspace has an effective `editor_limit`, the Nth + 1 **editor** (role `owner`/`member`) WS connection is refused at auth with `ERR_EDITOR_LIMIT` on the `AUTH_RESPONSE`. **Viewers (role `viewer`) are never refused on this axis.** The connection limit below still applies to everyone.
+
+### Connection limit (`ERR_WORKSPACE_CONNECTION_LIMIT`)
+
+Each open connection costs the relay a task, a send queue and a share of every broadcast, whoever holds it, so the effective `connection_limit` bounds how many a workspace has at once. It counts every authenticated WS connection, editors and viewers together: a tab or a device, not a person. The Nth + 1 is refused at auth with `ERR_WORKSPACE_CONNECTION_LIMIT` on the `AUTH_RESPONSE`.
+
+It is never below the editor limit, or editors could not reach theirs: with an `editor_limit` of 40 and a connection limit of 25, the relay lets 40 connect. Viewers count towards it too, so set it above `editor_limit` to leave room for them.
+
+A refusal on either limit says nothing against the token. Keep it, close the connection, and try again later at an easy pace: there is room as soon as somebody leaves. Limits are checked at sign-in only, so a token minted with a lower one closes nothing that is already open.
 
 ## Usage endpoint
 
 `GET /api/v1/usage` returns the **calling token's own** workspace usage and effective limits (JSON, camelCase). The workspace is resolved from the validated JWT exactly like `/api/docs`, so a caller can never read another workspace's numbers. `null` quota/limit means unlimited.
 
 ```json
-{ "storageBytes": 12345678, "docBytes": 345678, "blobBytes": 12000000, "storageQuota": 262144000, "maxDocBytes": 10485760, "activeEditors": 1, "editorLimit": 2 }
+{ "storageBytes": 12345678, "docBytes": 345678, "blobBytes": 12000000, "storageQuota": 262144000, "maxDocBytes": 10485760, "activeEditors": 1, "editorLimit": 2, "activeConnections": 3, "connectionLimit": 40 }
 ```
 
 The response carries counts only — no document ids and no content.
 `storageBytes` is the combined meter (`docBytes + blobBytes`); the halves ride
 alongside so clients can render a split. `maxDocBytes` is the effective
 per-document ceiling (`null` = none), letting a client warn before a write is
-refused with 413.
+refused with 413. `activeConnections` counts editors and viewers, and
+`connectionLimit` is the limit it is held to.
 
 ## Token lifetime guidance
 
