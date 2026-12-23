@@ -45,6 +45,9 @@ import {
 } from '../store/connectionStore';
 import { attemptTokenRefresh } from '../api/tokenRefresh';
 import { standUpRestProvider } from '../api/restoreCloudSession';
+import { userFromRelayToken } from '../api/relayTokenUser';
+import { localPresence } from './localPresence';
+import { useWorkspaceDirectory } from '../store/workspaceDirectoryStore';
 import { usePresenceStore } from '../store/presenceStore';
 import { RelayClient } from '../api/relayClient';
 import { RestDocumentProvider } from '../api/restDocumentProvider';
@@ -334,6 +337,7 @@ let idbPersistence: IndexeddbPersistence | null = null;
 let relayClient: RelayClient | null = null;
 let connectionUnsubscribe: (() => void) | null = null;
 let awarenessUnsubscribe: (() => void) | null = null;
+let directoryUnsubscribe: (() => void) | null = null;
 /**
  * JP-420: one silent refresh-and-retry per WS auth rejection, rate-limited so
  * a relay that keeps refusing fresh tokens (revocation lag, clock skew) can't
@@ -450,6 +454,11 @@ function endConnection(): void {
     awarenessUnsubscribe = null;
   }
 
+  if (directoryUnsubscribe) {
+    directoryUnsubscribe();
+    directoryUnsubscribe = null;
+  }
+
   if (connectionUnsubscribe) {
     connectionUnsubscribe();
     connectionUnsubscribe = null;
@@ -463,6 +472,17 @@ function endConnection(): void {
 
   usePresenceStore.getState().setLocalUser(null);
   usePresenceStore.getState().clearRemoteUsers();
+}
+
+/**
+ * Tell the others in the document who this is, and the caret and badges here
+ * with them. Said again whenever it changes: the relay confirms the id after the
+ * session starts, and the directory that holds the name may load later still.
+ */
+function announceLocalUser(userId: string): void {
+  const { id, name, color } = localPresence(userId);
+  syncProvider?.setLocalAwareness({ id, name, color });
+  usePresenceStore.getState().setLocalUser({ userId: id, name, color });
 }
 
 /** Signed out: no relay provider, document list or identity. */
@@ -706,13 +726,12 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
             });
           }
 
-          // Adopt the server-confirmed identity (the token `sub`) for the
-          // local awareness/presence user once authenticated.
+          // The relay's word on who this is, and the directory that names them.
+          // (Its `username` is the account id: tokens carry no name.)
           if (success && user) {
             config.user.id = user.id;
-            if (user.username) {
-              config.user.name = user.username;
-            }
+            announceLocalUser(user.id);
+            void useWorkspaceDirectory.getState().ensureLoaded();
           }
 
           // If a relay doc was selected at startup but couldn't be loaded
@@ -766,18 +785,13 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
         get()._updateRemoteUsers(users);
       });
 
-      // Set local user awareness
-      syncProvider.setLocalAwareness({
-        id: config.user.id,
-        name: config.user.name,
-        color: config.user.color,
-      });
-
-      // Set local user in presence store
-      usePresenceStore.getState().setLocalUser({
-        userId: config.user.id,
-        name: config.user.name,
-        color: config.user.color,
+      // Say who this is from the first message, by the token's own id: the
+      // caller's `user` is a placeholder on every path that restores a session
+      // or switches documents, and others saw it ("You") for good.
+      config.user.id = userFromRelayToken(config.token)?.id ?? config.user.id;
+      announceLocalUser(config.user.id);
+      directoryUnsubscribe = useWorkspaceDirectory.subscribe((state, prev) => {
+        if (state.members !== prev.members) announceLocalUser(config.user.id);
       });
 
       // Build the REST client + adapter so the relay document store

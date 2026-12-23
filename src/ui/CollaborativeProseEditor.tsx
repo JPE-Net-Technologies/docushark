@@ -29,7 +29,7 @@ import { useEditor } from '@tiptap/react';
 import type { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
-import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
+import { ProseCarets } from '../tiptap/ProseCarets';
 import type { Doc as YDoc } from 'yjs';
 import type { Awareness } from 'y-protocols/awareness';
 import type { AnyExtension } from '@tiptap/core';
@@ -92,7 +92,7 @@ export function CollaborativeProseEditor({
   // the awareness `cursor` field — disjoint from the canvas `user.cursor`.
   const collaborationCursor: AnyExtension[] =
     awareness && user
-      ? [CollaborationCursor.configure({ provider: { awareness }, user })]
+      ? [ProseCarets.configure({ provider: { awareness } })]
       : [];
 
   const editor = useEditor(

@@ -14,7 +14,8 @@
 
 .collaboration-cursor__label {
   border-radius: 3px 3px 3px 0;
-  color: #0d0d0d;
+  /* Every person's colour holds white text (utils/personColor.ts). */
+  color: #fff;
   font-size: 12px;
   font-style: normal;
   font-weight: 600;

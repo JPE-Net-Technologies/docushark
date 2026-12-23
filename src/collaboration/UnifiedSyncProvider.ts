@@ -355,9 +355,10 @@ export class UnifiedSyncProvider {
     return this.awareness;
   }
 
-  /** Set local user awareness state */
+  /** Set who the local user is, keeping the pointer and selection already shared. */
   setLocalAwareness(state: Partial<AwarenessUserState>): void {
-    this.awareness.setLocalStateField('user', state);
+    const user = (this.awareness.getLocalState()?.['user'] as AwarenessUserState) ?? {};
+    this.awareness.setLocalStateField('user', { ...user, ...state });
   }
 
   /** Update cursor position */

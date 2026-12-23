@@ -7,19 +7,8 @@
 
 import { useMemo } from 'react';
 import { useCollaborationStore, RemoteUser } from '../collaboration';
+import { personColor } from '../utils/personColor';
 import './PresenceIndicators.css';
-
-/**
- * Generate a consistent color from a user ID.
- */
-function getUserColor(userId: string): string {
-  let hash = 0;
-  for (let i = 0; i < userId.length; i++) {
-    hash = userId.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  const hue = Math.abs(hash) % 360;
-  return `hsl(${hue}, 70%, 50%)`;
-}
 
 /**
  * Get initials from a display name.
@@ -38,7 +27,7 @@ interface UserAvatarProps {
 }
 
 function UserAvatar({ user, size = 'medium' }: UserAvatarProps) {
-  const color = user.color || getUserColor(user.id);
+  const color = user.color || personColor(user.id);
   const initials = getInitials(user.name);
 
   return (
