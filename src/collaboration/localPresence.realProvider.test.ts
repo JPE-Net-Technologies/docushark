@@ -23,6 +23,7 @@ import { useCollaborationStore } from './collaborationStore';
 import { resetSyncStateManager } from './SyncStateManager';
 import { encodeMessage, MESSAGE_AUTH_RESPONSE, MESSAGE_AWARENESS } from './protocol';
 import type { AwarenessUserState } from './UnifiedSyncProvider';
+import { activeWorkspaceId } from '../store/activeWorkspace';
 import { useConnectionStore } from '../store/connectionStore';
 import { usePresenceStore } from '../store/presenceStore';
 import { UNKNOWN_PERSON, useWorkspaceDirectory } from '../store/workspaceDirectoryStore';
@@ -120,6 +121,9 @@ describe('who the others see', () => {
 
   it('is never the placeholder or the account id, from the first message on', () => {
     start();
+    // Known before the relay answers: an editor that opens now draws carets only
+    // if there is someone to be.
+    expect(usePresenceStore.getState().localUser).toMatchObject({ userId: ANA, name: UNKNOWN_PERSON });
     const heard: (string | undefined)[] = [];
     onlooker.awareness.on('change', () => heard.push(onlooker.sees()?.name));
     FakeWebSocket.last.connect(ANA);
@@ -153,8 +157,10 @@ describe('who the others see', () => {
       token: 'an-opaque-token',
       user: { ...PLACEHOLDER },
     });
+    // Already loaded, so nothing but the relay's answer can say who this is.
+    useWorkspaceDirectory.getState().setMembers(TEAM, activeWorkspaceId());
     FakeWebSocket.last.connect(ANA);
-    expect(onlooker.sees()?.id).toBe(ANA);
+    expect(onlooker.sees()).toMatchObject({ id: ANA, name: 'Ana Duarte' });
   });
 
   it('gives two people two colours', () => {
