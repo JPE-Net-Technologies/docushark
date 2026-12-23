@@ -1185,7 +1185,7 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
         serverUrl: config.serverUrl,
         documentId: docId,
         ...(joins ? { token } : {}),
-        // Reset to a placeholder; `onAuthenticated` re-adopts the token `sub`.
+        // A placeholder: the session says who you are from the token.
         user: { id: 'pending', name: 'You', color: '#4a90d9' },
       });
     },

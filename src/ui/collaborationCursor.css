@@ -1,10 +1,9 @@
-/* Remote collaborator carets in the prose editor (CollaborationCursor).
- * The extension's default builder sets the per-user colour inline (caret border
- * + label background); this provides layout only. */
+/* Remote collaborator carets in the prose editor (tiptap/ProseCarets.ts, which
+ * sets --person-color on each). */
 
 .collaboration-cursor__caret {
-  border-left: 1px solid #0d0d0d;
-  border-right: 1px solid #0d0d0d;
+  border: 0 solid var(--person-color);
+  border-width: 0 1px;
   margin-left: -1px;
   margin-right: -1px;
   pointer-events: none;
@@ -12,7 +11,13 @@
   word-break: normal;
 }
 
+/* The colours are dark enough to hold white text, too dark for a hairline here. */
+[data-theme='dark'] .collaboration-cursor__caret {
+  border-color: color-mix(in srgb, var(--person-color) 55%, white);
+}
+
 .collaboration-cursor__label {
+  background-color: var(--person-color);
   border-radius: 3px 3px 3px 0;
   /* Every person's colour holds white text (utils/personColor.ts). */
   color: #fff;
@@ -21,8 +26,11 @@
   font-weight: 600;
   left: -1px;
   line-height: normal;
+  max-width: 160px;
+  overflow: hidden;
   padding: 0.1rem 0.3rem;
   position: absolute;
+  text-overflow: ellipsis;
   top: -1.4em;
   user-select: none;
   white-space: nowrap;

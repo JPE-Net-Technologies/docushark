@@ -26,9 +26,8 @@ import { loadConnection } from '../api/relayConnection';
 import { restUrlToWsUrl } from '../api/completeCloudSignIn';
 
 /**
- * Placeholder awareness identity used until the provider authenticates and
- * `onAuthenticated` adopts the token's `sub` (awareness only matters once
- * connected, so a placeholder is harmless offline).
+ * Who the session says you are until it has a token or the relay's answer to go
+ * by. Nobody sees it: without either, the session isn't connected.
  */
 const PLACEHOLDER_USER = { id: 'pending', name: 'You', color: '#4a90d9' };
 

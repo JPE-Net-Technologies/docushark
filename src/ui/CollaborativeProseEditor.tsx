@@ -54,13 +54,13 @@ export interface CollaborativeProseEditorProps {
   /**
    * Live Yjs awareness (from `getSyncProvider()?.getAwareness()`). When present
    * with `user`, remote collaborators' carets render in the prose via
-   * CollaborationCursor. Shares the awareness channel with canvas presence — the
+   * ProseCarets. Shares the awareness channel with canvas presence — the
    * caret state lives in the top-level `cursor` field; canvas cursors live under
    * `user.cursor`, so they coexist (the shared `user` name/color is the same
    * identity). Null offline / before the provider connects → no carets.
    */
   awareness?: Awareness | null;
-  /** Local user identity for the caret label (from presence `localUser`). */
+  /** The local user, once the session has one: carets wait for it. */
   user?: { name: string; color: string } | null;
   /** Editor instance callback (the panel keeps it for autosave/toolbar). The
    *  `pageId` lets the panel pair the editor with its page (JP-334). */
@@ -115,12 +115,10 @@ export function CollaborativeProseEditor({
       ],
       editable: !readOnly,
       // Build the editor in a commit-phase effect, not during render. Tiptap's
-      // default constructs the editor inside render; here that synchronously sets
-      // local Yjs awareness (via CollaborationCursor), which fires the awareness
-      // listener that writes collaborationStore.remoteUsers — a setState during
-      // render that React flags ("Cannot update FloatingCollabIndicator while
-      // rendering CollaborativeProseEditor"). Deferring construction keeps render
-      // pure. The component already handles `editor === null` on first render.
+      // default constructs the editor inside render, where whatever an extension
+      // tells the shared awareness or a store is a setState during render, which
+      // React flags. The component already handles `editor === null` on first
+      // render.
       immediatelyRender: false,
       // No initial `content`: the relay is the sole prose seeder (JP-284), so the
       // editor adopts the bound fragment. Passing content would inject a second

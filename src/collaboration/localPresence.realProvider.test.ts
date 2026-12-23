@@ -28,6 +28,7 @@ import { useConnectionStore } from '../store/connectionStore';
 import { usePresenceStore } from '../store/presenceStore';
 import { UNKNOWN_PERSON, useWorkspaceDirectory } from '../store/workspaceDirectoryStore';
 import { __resetForTests as resetTokenRefresh } from '../api/tokenRefresh';
+import { PERSON_COLORS } from '../utils/personColor';
 
 /** Another person's browser: it applies each awareness message it is sent. */
 class Onlooker {
@@ -131,6 +132,14 @@ describe('who the others see', () => {
     expect(onlooker.sees()?.id).toBe(ANA);
   });
 
+  it('is not the account id, though the directory holds it for a name it couldn’t find', async () => {
+    directory.load = async () => [member(ANA, ANA)];
+    start();
+    FakeWebSocket.last.connect(ANA);
+    await vi.waitFor(() => expect(useWorkspaceDirectory.getState().loaded).toBe(true));
+    expect(onlooker.sees()?.name).toBe(UNKNOWN_PERSON);
+  });
+
   it('is still you after you switch documents', async () => {
     useWorkspaceDirectory.getState().setMembers(ROSTER, 'ws-1');
     start();
@@ -163,7 +172,7 @@ describe('who the others see', () => {
     expect(onlooker.sees()).toMatchObject({ id: ANA, name: 'Ana Duarte' });
   });
 
-  it('gives two people two colours', () => {
+  it('gives people their colours in the roster’s order, so two never match while there are enough', () => {
     useWorkspaceDirectory.getState().setMembers(ROSTER, 'ws-1');
     const colorOf = (sub: string) => {
       onlooker = new Onlooker();
@@ -172,9 +181,7 @@ describe('who the others see', () => {
       FakeWebSocket.last.connect(sub);
       return onlooker.sees()?.color;
     };
-    const ana = colorOf(ANA);
-    expect(ana).toMatch(/^#/);
-    expect(colorOf(BEN)).not.toBe(ana);
+    expect([colorOf(BEN), colorOf(ANA)]).toEqual(PERSON_COLORS.slice(0, 2));
   });
 
   it('is nobody once you have left: a directory that loads later says nothing', () => {
