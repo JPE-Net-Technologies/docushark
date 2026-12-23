@@ -6,6 +6,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { jsPDF, type ImageOptions } from 'jspdf';
 
 const drawn = vi.hoisted(() => [] as string[][]);
+const steps = vi.hoisted(() => [] as string[]);
+vi.mock('../drawnImages', () => ({ imagesLoading: () => false, imagesLoaded: async () => void steps.push('icons and previews are here') }));
+vi.mock('./diagramVectors', async (original) => ({
+  ...(await original<typeof import('./diagramVectors')>()),
+  prepareVectorFonts: async () => [],
+  drawShapesAsVectors: () => void steps.push('drawn'),
+}));
 vi.mock('../exportUtils', async (original) => ({
   ...(await original<typeof import('../exportUtils')>()),
   exportToPng: async (data: { selectedIds: string[] }) => {
@@ -47,8 +54,11 @@ const joined = [
   { ...base, id: 'g', type: 'group', x: 0, y: 0, childIds: ['a', 'b'] } as unknown as Shape,
 ];
 
-async function print() {
-  const doc = new DrawingDoc(new jsPDF({ unit: 'mm' }));
+class VectorDoc extends DrawingDoc {
+  readonly vectors = new jsPDF({ unit: 'mm' });
+}
+
+async function print(doc = new DrawingDoc(new jsPDF({ unit: 'mm' }))) {
   const content = [{ type: 'embeddedGroup', attrs: { groupId: 'g', groupName: 'Joined' } }];
   await layOut(doc, 'helvetica', {
     options: DEFAULT_PDF_OPTIONS,
@@ -86,6 +96,12 @@ describe('a diagram in the writing, printed', () => {
     const [picture] = await print();
     const bounds = getExportBounds(findGroup('g')!, 'selection')!;
     expect(picture!.width).toBeCloseTo((bounds.width + 2 * GROUP_PICTURE_PADDING) * MM_PER_CSS_PX, 6);
+  });
+
+  it('is drawn once its icons and file previews are here', async () => {
+    steps.length = 0;
+    await print(new VectorDoc(new jsPDF({ unit: 'mm' })));
+    expect(steps).toEqual(['icons and previews are here', 'drawn']);
   });
 
   it('is left out once its group is gone', async () => {

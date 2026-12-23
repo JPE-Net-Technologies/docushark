@@ -10,6 +10,7 @@ import { usePaperModeActive } from '../paper/usePaperMode';
 import { GROUP_PICTURE_PADDING } from '../shapes/groupPicture';
 import { findGroup, samePicture, watchDiagrams, type GroupSource } from '../store/diagramSources';
 import { useThemeStore } from '../store/themeStore';
+import { imagesLoading } from '../utils/drawnImages';
 import { exportPixelSize, exportToPng, getExportBounds } from '../utils/exportUtils';
 
 /** Drawn at twice its size, so it stays sharp on a dense screen... */
@@ -48,6 +49,11 @@ export function useGroupSource(groupId: string | null): { source: GroupSource | 
   return { source, gone };
 }
 
+/** How long a picture waits for its icons and file previews. One that comes later has it drawn again. */
+const IMAGES_WAIT_MS = 500;
+/** How long a drawing keeps the next waiting, if it never ends. */
+const TURN_MS = 5000;
+
 /** One at a time: a document that opens on many diagrams draws them in turn. */
 let lastDrawing: Promise<unknown> = Promise.resolve();
 
@@ -64,10 +70,12 @@ function drawInTurn(source: GroupSource, scale: number, onDark: boolean, wanted:
           autoInk: onDark ? 'white' : 'black',
           padding: GROUP_PICTURE_PADDING,
           filename: 'group',
+          imagesLimitMs: IMAGES_WAIT_MS,
         })
       : null;
   const drawing = lastDrawing.then(draw);
-  lastDrawing = drawing.catch(() => {});
+  const turnOver = new Promise((resolve) => setTimeout(resolve, TURN_MS));
+  lastDrawing = Promise.race([drawing, turnOver]).catch(() => {});
   return drawing;
 }
 
@@ -89,10 +97,12 @@ export function useGroupImage(source: GroupSource | null): GroupImage {
     return bounds ? exportPixelSize(bounds, GROUP_PICTURE_PADDING, 1) : { width: 0, height: 0 };
   }, [source]);
   const [drawn, setDrawn] = useState<{ url: string | null; failed: boolean }>({ url: null, failed: false });
+  const [imagesArrived, setImagesArrived] = useState(0);
 
   useEffect(() => {
     if (!source) return;
     let wanted = true;
+    let late: ReturnType<typeof setInterval> | undefined;
     const scale = Math.min(
       PICTURE_SCALE,
       Math.sqrt(PICTURE_MAX_PIXELS / (width * height)),
@@ -100,7 +110,14 @@ export function useGroupImage(source: GroupSource | null): GroupImage {
     );
     drawInTurn(source, scale, onDark, () => wanted).then(
       (blob) => {
-        if (wanted && blob) setDrawn({ url: URL.createObjectURL(blob), failed: false });
+        if (!wanted || !blob) return;
+        setDrawn({ url: URL.createObjectURL(blob), failed: false });
+        if (!imagesLoading(source.shapes)) return;
+        late = setInterval(() => {
+          if (imagesLoading(source.shapes)) return;
+          clearInterval(late);
+          setImagesArrived((times) => times + 1);
+        }, IMAGES_WAIT_MS);
       },
       (error) => {
         console.error('[diagram] Failed to draw a group in the writing:', error);
@@ -109,8 +126,9 @@ export function useGroupImage(source: GroupSource | null): GroupImage {
     );
     return () => {
       wanted = false;
+      clearInterval(late);
     };
-  }, [source, width, height, onDark]);
+  }, [source, width, height, onDark, imagesArrived]);
 
   // Each picture is let go when the next replaces it, or when the diagram closes.
   const { url } = drawn;

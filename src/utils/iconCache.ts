@@ -277,6 +277,12 @@ function loadRawSvgAsync(
   entry.image.src = dataUrl;
 }
 
+/** Whether an icon that was asked for is still on its way. One that couldn't be loaded isn't. */
+export function iconsLoading(): boolean {
+  for (const entry of cache.values()) if (!entry.ready && !entry.error) return true;
+  return false;
+}
+
 /**
  * Clear a specific icon from the cache.
  * Use this when an icon is updated or deleted.

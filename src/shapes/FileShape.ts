@@ -98,6 +98,14 @@ function getThumbnailImage(shape: FileShape): HTMLImageElement | null {
   return img;
 }
 
+/** Whether a file's preview is still on its way. Asks for it, if nothing has yet. */
+export function isThumbnailLoading(shape: FileShape): boolean {
+  const thumbnail = shape.preview?.thumbnail;
+  if (!thumbnail) return false;
+  const image = getThumbnailImage(shape);
+  return image ? !image.complete : !isBlobMissing(blobHashFromRef(thumbnail) ?? '');
+}
+
 /**
  * Get the four corners of a file shape in local space (before rotation).
  */

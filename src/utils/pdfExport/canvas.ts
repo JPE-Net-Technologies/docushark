@@ -5,7 +5,7 @@
 
 import type { JSONContent } from '@tiptap/core';
 import { PDFDiagramEmbed } from '../../types/PDFExport';
-import { exportPixelSize, exportToPng, getExportBounds, type ExportData } from '../exportUtils';
+import { exportPixelSize, exportToPng, getExportBounds, imagesForDrawing, type ExportData } from '../exportUtils';
 import { useDocumentStore } from '../../store/documentStore';
 import { findGroup } from '../../store/diagramSources';
 import { GROUP_PICTURE_PADDING } from '../../shapes/groupPicture';
@@ -81,6 +81,11 @@ async function placeShapes(
     draw: async (x, y) => {
       try {
         const fontFaces = await prepareVectorFonts(vectors, Object.values(exportData.shapes));
+        await imagesForDrawing(
+          exportData,
+          { format: 'png', scope, scale: 1, padding: picture.padding, background: picture.background, filename: picture.filename },
+          bounds,
+        );
         drawShapesAsVectors(
           vectors,
           exportData,

@@ -15,6 +15,7 @@ import { withPathRecording } from '../shapes/path/RecordedPath';
 import { svgCanvasContext } from './svgExport/svgCanvas';
 import { fontsOf } from '../fonts/canvasFont';
 import { fontsReady } from '../fonts/fontLoader';
+import { imagesLoaded, imagesLoading } from './drawnImages';
 import type { GroupLabelPosition } from '../shapes/GroupStyles';
 
 /**
@@ -44,6 +45,8 @@ export interface ExportOptions {
    * unknown. Default: 'auto'.
    */
   autoInk?: 'auto' | 'black' | 'white';
+  /** How long to wait for icons and file previews that aren't loaded yet. Default: 5 seconds. */
+  imagesLimitMs?: number;
 }
 
 /**
@@ -314,9 +317,18 @@ export async function exportToPng(
     // these shapes use, or the image would hold their fallbacks.
     await fontsReady(fontsOf(Object.values(data.shapes)));
 
-    // Apply scale
-    ctx.scale(scale, scale);
-    drawExport(ctx, data, options, bounds, { width: width / scale, height: height / scale });
+    const extent = { width: width / scale, height: height / scale };
+    const draw = () => {
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      ctx.clearRect(0, 0, extent.width, extent.height);
+      drawExport(ctx, data, options, bounds, extent);
+    };
+    draw();
+    // Drawing asks for the icons and previews it shows. If any wasn't here yet, wait, and draw again.
+    if (imagesLoading(data.shapes)) {
+      await imagesLoaded(data.shapes, options.imagesLimitMs);
+      draw();
+    }
 
     // Convert to blob and cleanup
     return await new Promise((resolve, reject) => {
@@ -415,6 +427,16 @@ export function drawExport(
   } finally {
     setRenderContext(null);
   }
+}
+
+/**
+ * Wait for the icons and previews a drawing shows, for a surface that can't be
+ * wiped and drawn again (the PDF): they're asked for by drawing it out of sight.
+ */
+export async function imagesForDrawing(data: ExportData, options: ExportOptions, bounds: Box): Promise<void> {
+  const ctx = document.createElement('canvas').getContext('2d');
+  if (ctx) drawExport(ctx, data, options, bounds, { width: bounds.width, height: bounds.height });
+  await imagesLoaded(data.shapes, options.imagesLimitMs);
 }
 
 /**

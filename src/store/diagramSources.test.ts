@@ -72,6 +72,11 @@ describe('what a picture of a group shows', () => {
     expect(found.selectedIds).toEqual(['within', 'g']);
   });
 
+  it('ends, even for groups that hold each other', () => {
+    draw([rect('a'), group('inner', 'g', 'a'), group('g', 'inner')], ['g']);
+    expect(Object.keys(findGroup('g')!.shapes).sort()).toEqual(['a', 'g', 'inner']);
+  });
+
   it('can be of a group inside another', () => {
     draw([rect('a'), group('inner', 'a'), group('outer', 'inner')], ['outer']);
     expect(findGroup('inner')).toMatchObject({ shapeOrder: ['inner'], shapes: { inner: {}, a: {} } });
@@ -153,6 +158,21 @@ describe('whether a picture has to be drawn again', () => {
     const before = look();
     change();
     expect(samePicture(before, look())).toBe(false);
+  });
+
+  it('yes: a connector went in front of it', () => {
+    draw([rect('a'), rect('b'), connector('c', 'a', 'b'), group('g', 'a', 'b')], ['c', 'g']);
+    const before = look();
+    useDocumentStore.setState({ shapeOrder: ['g', 'c'] });
+    expect(samePicture(before, look())).toBe(false);
+  });
+
+  it('it isn’t the same diagram on another page, where “Open diagram” now has to go', () => {
+    const before = look()!;
+    draw([]);
+    addClosedPage('moved', Object.values(before.shapes));
+    expect(look()!.pageId).toBe('moved');
+    expect(samePicture(before, { ...before, pageId: 'moved' })).toBe(false);
   });
 
   it('nothing is the same as nothing', () => {

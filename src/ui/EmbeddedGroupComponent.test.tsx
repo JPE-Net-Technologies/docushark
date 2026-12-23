@@ -12,7 +12,9 @@ import type { ExportData, ExportOptions } from '../utils/exportUtils';
 const h = vi.hoisted(() => ({
   draw: vi.fn<(data: ExportData, options: ExportOptions) => Promise<Blob>>(),
   paper: false,
+  imagesLoading: false,
 }));
+vi.mock('../utils/drawnImages', () => ({ imagesLoading: () => h.imagesLoading, imagesLoaded: async () => {} }));
 vi.mock('../utils/exportUtils', async (original) => ({
   ...(await original<typeof import('../utils/exportUtils')>()),
   exportToPng: h.draw,
@@ -25,6 +27,7 @@ vi.mock('../paper/usePaperMode', async (original) => ({
 import '../shapes/Rectangle';
 import '../shapes/Group';
 import { EmbeddedGroup } from '../tiptap/EmbeddedGroupExtension';
+import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { DIAGRAMS_SETTLE_MS } from '../store/diagramSources';
 import { useDocumentStore } from '../store/documentStore';
 import { usePageStore } from '../store/pageStore';
@@ -64,6 +67,7 @@ const picture = () => screen.queryByRole<HTMLImageElement>('img');
 beforeEach(() => {
   vi.useFakeTimers();
   h.paper = false;
+  h.imagesLoading = false;
   h.draw.mockReset().mockImplementation(async () => new Blob(['png']));
   urls = [];
   released = [];
@@ -169,6 +173,51 @@ describe('a diagram in the writing', () => {
     expect(scale).toBeGreaterThan(0.5);
   });
 
+  it('is no longer than a browser will draw', async () => {
+    draw(rect('a', { width: 12000, height: 20 }), group());
+    open();
+    await pass(0);
+    expect(12000 * h.draw.mock.calls[0]![1].scale).toBeLessThanOrEqual(8192);
+  });
+
+  it('is never the last diagram’s picture when an edit makes this one another’s', async () => {
+    draw(rect('a'), group(), { ...group({ name: 'Another' }), id: 'h' } as Shape);
+    open();
+    await pass(0);
+    expect(picture()!.src).toBe('blob:1');
+    let finish!: (blob: Blob) => void;
+    h.draw.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    act(() => void editor.chain().setNodeSelection(8).updateAttributes('embeddedGroup', { groupId: 'h' }).run());
+    await pass(0);
+    expect(screen.getByRole('img', { name: 'Diagram: Another' }).tagName).toBe('DIV');
+    await act(async () => finish(new Blob(['png'])));
+    expect(picture()!.src).toBe('blob:2');
+  });
+
+  it('is drawn again when an icon or a file’s preview comes late', async () => {
+    h.imagesLoading = true;
+    open();
+    await pass(0);
+    expect(picture()!.src).toBe('blob:1');
+    await pass(5000);
+    expect(h.draw).toHaveBeenCalledTimes(1);
+    h.imagesLoading = false;
+    await pass(500);
+    expect(picture()!.src).toBe('blob:2');
+    await pass(5000);
+    expect(h.draw).toHaveBeenCalledTimes(2);
+  });
+
+  it('doesn’t keep the next one waiting for a drawing that never ends', async () => {
+    draw(rect('a'), group(), { ...group({ name: 'Another' }), id: 'h' } as Shape);
+    h.draw.mockImplementationOnce(() => new Promise(() => {}));
+    open('<div data-type="embedded-group" data-group-id="g"></div><div data-type="embedded-group" data-group-id="h"></div>');
+    await pass(0);
+    expect(h.draw).toHaveBeenCalledTimes(1);
+    await pass(5000);
+    expect(screen.getByRole<HTMLImageElement>('img', { name: 'Diagram: Another' }).src).toBe('blob:1');
+  });
+
   it('lets its picture go when the writing closes', async () => {
     const view = open();
     await pass(0);
@@ -210,8 +259,9 @@ describe('when there is no picture to show', () => {
     const { shapes, shapeOrder } = useDocumentStore.getState();
     act(() => useDocumentStore.getState().ungroupShape('g'));
     await pass(DIAGRAMS_SETTLE_MS);
+    await pass(GONE_AFTER_MS - 1);
     expect(screen.queryByText(/no longer a group/)).toBeNull();
-    await pass(GONE_AFTER_MS);
+    await pass(1);
     // By the name the writing kept: the group's own went with it.
     expect(screen.getByText(/^Its old name is no longer a group on the canvas/)).toBeTruthy();
     expect(edits).toBe(0);
@@ -220,6 +270,19 @@ describe('when there is no picture to show', () => {
     await pass(DIAGRAMS_SETTLE_MS);
     expect(screen.queryByText(/no longer a group/)).toBeNull();
     expect(picture()).not.toBeNull();
+  });
+
+  it('waits for a shared document’s shapes to arrive before it says so', async () => {
+    const before = useCollaborationStore.getState();
+    useCollaborationStore.setState({ isActive: true, isAdopted: false });
+    draw();
+    open();
+    await pass(10 * GONE_AFTER_MS);
+    expect(screen.queryByText(/no longer a group/)).toBeNull();
+    act(() => useCollaborationStore.setState({ isAdopted: true }));
+    await pass(GONE_AFTER_MS);
+    expect(screen.getByText(/no longer a group/)).toBeTruthy();
+    useCollaborationStore.setState(before, true);
   });
 
   it('offers to take it out of the writing, where the writing can be edited', async () => {

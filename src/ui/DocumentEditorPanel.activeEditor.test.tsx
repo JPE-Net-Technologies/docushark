@@ -50,6 +50,17 @@ const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve
 const shown = () => getActiveProseEditor()?.getText();
 const openPage = (id: string) => act(() => useRichTextPagesStore.getState().setActivePage(id));
 const collaboration = useCollaborationStore.getState();
+/** Make a document the shared one, its text in step. */
+function share(documentId = 'doc-b') {
+  const doc = new YjsDocument();
+  useCollaborationStore.setState({
+    isActive: true,
+    isSynced: true,
+    isIdbSynced: true,
+    config: { documentId } as never,
+    getYjsDocument: () => doc,
+  });
+}
 
 beforeEach(() => {
   usePersistenceStore.setState({ currentDocumentId: 'doc-a' });
@@ -87,14 +98,7 @@ describe('the editor on screen', () => {
   });
 
   it('in a shared document is the page’s own editor, never the one it replaced', async () => {
-    const doc = new YjsDocument();
-    useCollaborationStore.setState({
-      isActive: true,
-      isSynced: true,
-      isIdbSynced: true,
-      config: { documentId: 'doc-a' } as never,
-      getYjsDocument: () => doc,
-    });
+    share('doc-a');
     render(<DocumentEditorPanel />);
     await settle();
     expect(shown()).toBe('one in the shared document');
@@ -102,6 +106,18 @@ describe('the editor on screen', () => {
     expect([undefined, 'two in the shared document']).toContain(shown());
     await settle();
     expect(shown()).toBe('two in the shared document');
+  });
+
+  it('goes to whoever waits for it only once it’s the shared document’s own', async () => {
+    const next = whenProseEditorActive(1000);
+    render(<DocumentEditorPanel />);
+    // Before the page has loaded, another document opens: a shared one.
+    act(() => {
+      share();
+      usePersistenceStore.setState({ currentDocumentId: 'doc-b' });
+      useRichTextPagesStore.getState().setActivePage('two');
+    });
+    expect((await act(() => next))!.getText()).toBe('two in the shared document');
   });
 
   it('is gone with the panel', async () => {
