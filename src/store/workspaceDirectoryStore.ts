@@ -121,34 +121,25 @@ export const useWorkspaceDirectory = create<
  *
  *   1. the roster's display name
  *   2. the roster's email — a real identifier when the name is blank
- *   3. `stored`, the name carried on the record, **unless it is the id itself**
+ *   3. `stored`, the name carried on the record
  *   4. {@link UNKNOWN_PERSON}
  *
- * Step 4 is the point. The obvious last resort — "fall back to the id" — is a
- * no-op against the data we actually have: when the stored name *is* the id,
- * falling back to the id renders the identical UUID. A raw account id tells a
- * reader nothing, so it is never the label. Callers that need it for support can
- * put it in a `title`.
+ * None of them counts when it is **the id itself**, which is what a roster or a
+ * record holds for someone it couldn't look up. A raw account id tells a reader
+ * nothing, so it is never the label. Callers that need it for support can put it
+ * in a `title`.
  */
 export function resolvePersonName(userId: string | undefined, stored?: string): string {
-  if (!userId) return stored?.trim() || UNKNOWN_PERSON;
-  const member = useWorkspaceDirectory.getState().members[userId];
-  const fromRoster = member?.displayName?.trim() || member?.email?.trim();
-  if (fromRoster) return fromRoster;
-  const trimmed = stored?.trim();
-  if (trimmed && trimmed !== userId) return trimmed;
-  return UNKNOWN_PERSON;
+  return personName(useWorkspaceDirectory.getState().members, userId, stored);
+}
+
+function personName(members: Record<string, WorkspaceMember>, userId: string | undefined, stored?: string): string {
+  const member = userId ? members[userId] : undefined;
+  const names = [member?.displayName, member?.email, stored].map((name) => name?.trim());
+  return names.find((name) => name && name !== userId) ?? UNKNOWN_PERSON;
 }
 
 /** Reactive form of {@link resolvePersonName} for React components. */
 export function usePersonName(userId: string | undefined, stored?: string): string {
-  return useWorkspaceDirectory((s) => {
-    if (!userId) return stored?.trim() || UNKNOWN_PERSON;
-    const member = s.members[userId];
-    const fromRoster = member?.displayName?.trim() || member?.email?.trim();
-    if (fromRoster) return fromRoster;
-    const trimmed = stored?.trim();
-    if (trimmed && trimmed !== userId) return trimmed;
-    return UNKNOWN_PERSON;
-  });
+  return useWorkspaceDirectory((s) => personName(s.members, userId, stored));
 }

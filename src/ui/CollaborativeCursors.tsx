@@ -12,19 +12,8 @@ import { useMemo } from 'react';
 import { useCollaborationStore } from '../collaboration';
 import { usePresenceStore, type RemotePresence } from '../store/presenceStore';
 import { useSessionStore } from '../store/sessionStore';
+import { personColor } from '../utils/personColor';
 import './CollaborativeCursors.css';
-
-/**
- * Generate a consistent color from a user ID.
- */
-function getUserColor(userId: string): string {
-  let hash = 0;
-  for (let i = 0; i < userId.length; i++) {
-    hash = userId.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  const hue = Math.abs(hash) % 360;
-  return `hsl(${hue}, 70%, 50%)`;
-}
 
 interface CursorProps {
   user: RemotePresence;
@@ -38,7 +27,7 @@ interface CursorProps {
 function Cursor({ user, cameraX, cameraY, cameraZoom, containerWidth, containerHeight }: CursorProps) {
   if (!user.cursor) return null;
 
-  const color = user.color || getUserColor(user.userId);
+  const color = user.color || personColor(user.userId);
 
   // Transform world → screen. Must mirror Camera.worldToScreen exactly (the
   // inverse of the screenToWorld used to capture the cursor): screen = viewport
