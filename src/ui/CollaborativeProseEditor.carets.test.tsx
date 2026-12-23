@@ -2,7 +2,7 @@
  * Other people's carets in the writing, in the editor people actually open:
  * a real shared document and the awareness messages another browser would send.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { absolutePositionToRelativePosition, ySyncPluginKey } from 'y-prosemirror';
@@ -23,6 +23,8 @@ async function open() {
   ydoc.getXmlFragment('prose:p-1').insert(0, [paragraph]);
   const awareness = new Awareness(ydoc);
   awareness.setLocalStateField('user', ANA);
+  const [on, off] = [vi.spyOn(awareness, 'on'), vi.spyOn(awareness, 'off')];
+  const changes = (spy: typeof on) => () => spy.mock.calls.filter(([event]) => event === 'change').map(([, call]) => call);
   let editor: Editor | null = null;
   const view = render(
     <CollaborativeProseEditor
@@ -47,7 +49,7 @@ async function open() {
   };
   await benSays(BEN);
   const caret = () => view.container.querySelector<HTMLElement>('.collaboration-cursor__caret');
-  return { awareness, view, caret, benSays };
+  return { awareness, view, caret, benSays, heard: { on: changes(on), off: changes(off) } };
 }
 
 afterEach(cleanup);
@@ -71,12 +73,11 @@ describe('carets in the writing', () => {
     expect(drawn.style.getPropertyValue('--person-color')).toBe('#b4460f');
   });
 
-  it('are left alone once the editor has closed', async () => {
-    const { caret, benSays, view } = await open();
-    const drawn = caret()!;
+  it('stop listening when the editor closes', async () => {
+    const { heard, view } = await open();
+    expect(heard.on()).not.toHaveLength(0);
     view.unmount();
     await settle();
-    await benSays({ ...BEN, name: 'Ben Okafor' });
-    expect(drawn.textContent).toBe('Unknown user');
+    expect(heard.off()).toEqual(expect.arrayContaining(heard.on()));
   });
 });
