@@ -278,6 +278,11 @@ describe('the way to the diagram itself', () => {
     fireEvent.pointerDown(button);
     fireEvent.click(button, { detail: 1 });
     expect([...useSessionStore.getState().selectedIds]).toEqual(['g']);
+
+    // That press was for that click only.
+    useSessionStore.getState().clearSelection();
+    fireEvent.click(button, { detail: 1 });
+    expect([...useSessionStore.getState().selectedIds]).toEqual([]);
   });
 
   it('is a double-click too', async () => {
