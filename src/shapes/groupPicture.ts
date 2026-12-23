@@ -6,6 +6,9 @@
 import type { ExportData } from '../utils/exportUtils';
 import { isGroup, type ConnectorShape, type GroupShape, type Shape } from './Shape';
 
+/** Room around the shapes. A label outside its group is inside the picture's bounds already. */
+export const GROUP_PICTURE_PADDING = 12;
+
 export function groupPicture(
   groupId: string,
   shapes: Record<string, Shape>,

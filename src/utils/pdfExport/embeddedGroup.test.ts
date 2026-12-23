@@ -17,11 +17,15 @@ vi.mock('../exportUtils', async (original) => ({
 import '../../shapes/Rectangle';
 import '../../shapes/Group';
 import '../../shapes/Connector';
+import { GROUP_PICTURE_PADDING } from '../../shapes/groupPicture';
 import { DEFAULT_CONNECTOR, type Shape } from '../../shapes/Shape';
+import { findGroup } from '../../store/diagramSources';
 import { useDocumentStore } from '../../store/documentStore';
 import { usePageStore } from '../../store/pageStore';
 import { DEFAULT_PDF_OPTIONS } from '../../types/PDFExport';
+import { getExportBounds } from '../exportUtils';
 import { MeasureDoc } from './doc';
+import { MM_PER_CSS_PX } from './images';
 import { layOut } from './layout';
 
 /** A jsPDF stand-in that draws: it keeps every image it's given. */
@@ -76,6 +80,12 @@ describe('a diagram in the writing, printed', () => {
   it('is there whichever canvas page is open, with the connectors that join its shapes', async () => {
     expect(await print()).toHaveLength(1);
     expect(drawn).toEqual([['ab', 'g']]);
+  });
+
+  it('is the size the writing shows it at, so its labels match the text beside them', async () => {
+    const [picture] = await print();
+    const bounds = getExportBounds(findGroup('g')!, 'selection')!;
+    expect(picture!.width).toBeCloseTo((bounds.width + 2 * GROUP_PICTURE_PADDING) * MM_PER_CSS_PX, 6);
   });
 
   it('is left out once its group is gone', async () => {

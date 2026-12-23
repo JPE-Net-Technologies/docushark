@@ -8,6 +8,7 @@ import { PDFDiagramEmbed } from '../../types/PDFExport';
 import { exportPixelSize, exportToPng, getExportBounds, type ExportData } from '../exportUtils';
 import { useDocumentStore } from '../../store/documentStore';
 import { findGroup } from '../../store/diagramSources';
+import { GROUP_PICTURE_PADDING } from '../../shapes/groupPicture';
 import type { Shape } from '../../shapes/Shape';
 import { normalizeAutoColorsForExport } from '../../engine/ContrastResolver';
 import { checkPageBreak, newPage, type PDFCanvasPage, type PDFRenderContext } from './context';
@@ -20,10 +21,6 @@ import { shapeRegistry } from '../../shapes/ShapeRegistry';
 
 /** Room around a diagram's shapes in its picture. */
 const DIAGRAM_PADDING = 20;
-/** Room around an embedded group, for group labels outside its bounds. */
-const GROUP_PADDING = 40;
-/** The scale embedded groups have always been placed at. */
-const GROUP_BASE_SCALE = 2;
 
 /**
  * Shapes placed in the PDF (DSK-42, DSK-44): the box they fill, as their
@@ -275,15 +272,15 @@ export async function renderEmbeddedGroup(ctx: PDFRenderContext, node: JSONConte
 
     const exportData: ExportData = { ...source, shapes: normalizeAutoColorsForExport(source.shapes) };
 
-    // Placed at its pixels at 2x, as always; drawn for the export's DPI (DSK-42).
+    // Placed at its own size, as the writing shows it, so its labels match the
+    // text beside them; drawn for the export's DPI (DSK-42).
     const footerSpace = ctx.showPageNumbers ? PDF_STYLE.pageNumberFooterHeight : 0;
     const maxHeight = ctx.pageHeight - ctx.marginTop - ctx.marginBottom - footerSpace - 20;
     const picture = await placeShapes(
       ctx,
       exportData,
       'selection',
-      // Larger padding for group labels that may sit outside its bounds.
-      { baseScale: GROUP_BASE_SCALE, padding: GROUP_PADDING, background: '#ffffff', filename: 'group' },
+      { baseScale: 1, padding: GROUP_PICTURE_PADDING, background: '#ffffff', filename: 'group' },
       ctx.contentWidth,
       maxHeight,
     );

@@ -7,6 +7,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { usePaperModeActive } from '../paper/usePaperMode';
+import { GROUP_PICTURE_PADDING } from '../shapes/groupPicture';
 import { findGroup, samePicture, watchDiagrams, type GroupSource } from '../store/diagramSources';
 import { useThemeStore } from '../store/themeStore';
 import { exportPixelSize, exportToPng, getExportBounds } from '../utils/exportUtils';
@@ -16,8 +17,6 @@ const PICTURE_SCALE = 2;
 /** ...unless that takes more than these: a phone refuses a canvas over about 16 million pixels. */
 const PICTURE_MAX_PIXELS = 8_000_000;
 const PICTURE_MAX_SIDE = 8192;
-/** Room around the shapes. Labels outside a group are inside its bounds already. */
-const PICTURE_PADDING = 12;
 /** How long a group must be missing before it counts as gone: a document still loading hasn't lost it. */
 export const GONE_AFTER_MS = 1500;
 
@@ -63,7 +62,7 @@ function drawInTurn(source: GroupSource, scale: number, onDark: boolean, wanted:
           // The writing shows through, whatever its colour or gradient.
           background: null,
           autoInk: onDark ? 'white' : 'black',
-          padding: PICTURE_PADDING,
+          padding: GROUP_PICTURE_PADDING,
           filename: 'group',
         })
       : null;
@@ -87,7 +86,7 @@ export function useGroupImage(source: GroupSource | null): GroupImage {
   const onDark = useThemeStore((state) => state.resolvedTheme === 'dark') && !paper;
   const { width, height } = useMemo(() => {
     const bounds = source && getExportBounds(source, 'selection');
-    return bounds ? exportPixelSize(bounds, PICTURE_PADDING, 1) : { width: 0, height: 0 };
+    return bounds ? exportPixelSize(bounds, GROUP_PICTURE_PADDING, 1) : { width: 0, height: 0 };
   }, [source]);
   const [drawn, setDrawn] = useState<{ url: string | null; failed: boolean }>({ url: null, failed: false });
 
