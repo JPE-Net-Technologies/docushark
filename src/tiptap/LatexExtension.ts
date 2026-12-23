@@ -1,14 +1,13 @@
 /**
  * LaTeX/Math extension for Tiptap.
  *
- * Supports both inline and block math equations using KaTeX.
- * - Inline: $equation$ or wrap selection
- * - Block: $$equation$$ on its own line
+ * Supports both inline and block math equations using KaTeX. `mathTyping.ts`
+ * makes them from what's typed: `$equation$` in a line, `$$equation$$` on its own.
  */
 
 import { Node, mergeAttributes } from '@tiptap/core';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
 import katex from 'katex';
+import { mathTyping } from './mathTyping';
 
 export interface MathOptions {
   HTMLAttributes: Record<string, unknown>;
@@ -156,7 +155,7 @@ export const MathInline = Node.create<MathOptions>({
   },
 
   addProseMirrorPlugins() {
-    return [MathInputRules];
+    return [mathTyping()];
   },
 });
 
@@ -249,58 +248,5 @@ export const MathBlock = Node.create<MathOptions>({
           });
         },
     };
-  },
-});
-
-/**
- * Input rule plugin to convert $...$ and $$...$$ to math nodes.
- */
-export const MathInputRules = new Plugin({
-  key: new PluginKey('mathInputRules'),
-  props: {
-    handleTextInput(view, from, to, text) {
-      // Only trigger on $ input
-      if (text !== '$') return false;
-
-      const { state } = view;
-      const $from = state.doc.resolve(from);
-      const textBefore = $from.parent.textContent.slice(0, $from.parentOffset);
-
-      // Check for block math: $$...$
-      const blockMatch = textBefore.match(/\$\$([^$]+)$/);
-      if (blockMatch) {
-        const latex = blockMatch[1] ?? '';
-        const start = from - latex.length - 2; // Account for $$
-
-        view.dispatch(
-          state.tr
-            .delete(start, to)
-            .insert(
-              start,
-              state.schema.nodes['mathBlock']!.create({ latex })
-            )
-        );
-        return true;
-      }
-
-      // Check for inline math: $...$
-      const inlineMatch = textBefore.match(/\$([^$]+)$/);
-      if (inlineMatch) {
-        const latex = inlineMatch[1] ?? '';
-        const start = from - latex.length - 1; // Account for $
-
-        view.dispatch(
-          state.tr
-            .delete(start, to)
-            .insert(
-              start,
-              state.schema.nodes['mathInline']!.create({ latex })
-            )
-        );
-        return true;
-      }
-
-      return false;
-    },
   },
 });
