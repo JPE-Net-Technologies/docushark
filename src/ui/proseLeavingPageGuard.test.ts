@@ -26,8 +26,8 @@ describe('shouldFlushMountedPage (DSK-199)', () => {
   const ok = {
     editorPageId: 'rt-page-1',
     shownPageId: 'rt-page-1',
-    panelDocId: 'doc-a',
-    openDocId: 'doc-a',
+    shownLoad: 3,
+    storeLoad: 3,
     loading: false,
     editable: true,
     relay: false,
@@ -37,15 +37,11 @@ describe('shouldFlushMountedPage (DSK-199)', () => {
     expect(shouldFlushMountedPage(ok)).toBe(true);
   });
 
-  it('flushes a new document before its first save gives it an id', () => {
-    expect(shouldFlushMountedPage({ ...ok, panelDocId: null, openDocId: null })).toBe(true);
-  });
-
   it('never writes the previous document’s prose into the newly opened one', () => {
     // Doc B is open in the stores, but the panel's editor still holds doc A's
-    // rt-page-1 — the same page id, so only the document check stops it.
-    expect(shouldFlushMountedPage({ ...ok, openDocId: 'doc-b' })).toBe(false);
-    expect(shouldFlushMountedPage({ ...ok, panelDocId: 'doc-a', openDocId: null })).toBe(false);
+    // rt-page-1 — the same page id, so only the load check stops it.
+    expect(shouldFlushMountedPage({ ...ok, storeLoad: 4 })).toBe(false);
+    expect(shouldFlushMountedPage({ ...ok, shownLoad: null })).toBe(false);
   });
 
   it('skips while a page load is in flight', () => {
