@@ -73,7 +73,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  max-height: 320px;
+  max-height: 224px;
   overflow-y: auto;
 }
 .group-picker-item {
@@ -92,11 +92,9 @@
   font: inherit;
   font-size: 0.85rem;
 }
-.group-picker-item:hover,
-.group-picker-item:focus-visible {
+.group-picker-item[aria-selected='true'] {
   background: var(--bg-primary);
   border-color: var(--color-primary);
-  outline: none;
 }
 .group-picker-color {
   flex: none;
@@ -105,9 +103,34 @@
   border-radius: 2px;
 }
 .group-picker-name {
+  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.group-picker-page {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The one it's on, drawn: most groups have no name to tell them apart by. */
+.group-picker-preview {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 180px;
+  padding: 8px;
+  box-sizing: border-box;
+  border-radius: 4px;
+  background: var(--bg-secondary);
+}
+.group-picker-preview img {
+  max-width: 100%;
+  max-height: 100%;
 }
 .group-picker-empty,
 .group-picker-noresults {

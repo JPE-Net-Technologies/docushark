@@ -1,21 +1,23 @@
 /**
  * What a phone does with a selection (DSK-223). A tap only selects, so a stray tap
  * costs nothing and a selected shape can be dragged. A small bar then offers its
- * properties and Delete.
+ * properties, Insert in writing for a diagram, and Delete.
  *
  * Properties rises over the lower part of the screen, with no scrim: the shape
  * stays in view above it, changes show as you make them, and tapping the canvas
  * selects another shape or deselects. Done puts it away and keeps the selection.
  */
 import { useEffect, useState } from 'react';
-import { Trash2 } from 'lucide-react';
+import { BookImage, Trash2 } from 'lucide-react';
 import { getAllCommands } from '../../engine/CommandRegistry';
 import { cameraToRevealAbove, glideCamera } from '../../engine/canvasZoom';
 import { calculateCombinedBounds } from '../../shapes/utils/bounds';
 import { isGroup, type Shape } from '../../shapes/Shape';
 import { shapeRegistry } from '../../shapes/ShapeRegistry';
 import { useActiveDocReadOnly } from '../../store/documentRegistry';
+import { useDocumentStore } from '../../store/documentStore';
 import { getSelectedShapes, useSessionStore } from '../../store/sessionStore';
+import { canInsertInWriting, insertInWriting } from '../insertInWriting';
 import { isCanvasHidden, paneBand } from '../layout/modes';
 import { useActiveLayoutMode } from '../layout/useLayout';
 import { useBreakpoint } from '../layout/useBreakpoint';
@@ -28,7 +30,7 @@ import './MobileSelection.css';
 function describe(shapes: Shape[]): string {
   const [only] = shapes;
   if (shapes.length !== 1 || !only) return `${shapes.length} shapes`;
-  if (isGroup(only)) return `Group (${only.childIds.length})`;
+  if (isGroup(only)) return only.name || `Group (${only.childIds.length})`;
   return shapeRegistry.getMetadata(only.type)?.name ?? only.type.charAt(0).toUpperCase() + only.type.slice(1);
 }
 
@@ -48,8 +50,9 @@ export function MobileSelection() {
   const focus = useSessionStore((state) => state.relaxedFocus);
   const band = paneBand(useBreakpoint());
   const selectionCount = useSessionStore((state) => state.selectedIds.size);
-  // Subscribed so the name follows the selection.
-  useSessionStore((state) => state.selectedIds);
+  // Subscribed so the name follows the selection, and a group's own name.
+  const selectedIds = useSessionStore((state) => state.selectedIds);
+  useDocumentStore((state) => (selectedIds.size === 1 ? state.shapes[[...selectedIds][0]!] : undefined));
   const readOnly = useActiveDocReadOnly();
   const [sheetOpen, setSheetOpen] = useState(false);
 
@@ -78,6 +81,16 @@ export function MobileSelection() {
       >
         Properties
       </button>
+      {!readOnly && canInsertInWriting() && (
+        <button
+          type="button"
+          className="mobile-selection-insert"
+          aria-label="Insert in writing"
+          onClick={(event) => event.detail < 2 && void insertInWriting()}
+        >
+          <Icon icon={BookImage} aria-hidden="true" />
+        </button>
+      )}
       {!readOnly && (
         <button
           type="button"

@@ -6,10 +6,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, act, within } from '@testing-library/react';
 
-const h = vi.hoisted(() => ({ phone: false, readOnly: false }));
+const h = vi.hoisted(() => ({ phone: false, readOnly: false, insert: vi.fn() }));
 
 vi.mock('../layout/useMobileAdaptation', () => ({ useMobileAdaptation: () => ({ mobileActive: h.phone }) }));
-vi.mock('../layout/useBreakpoint', () => ({ useBreakpoint: () => ({ band: 'wide' }) }));
+vi.mock('../layout/useBreakpoint', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../layout/useBreakpoint')>()),
+  useBreakpoint: () => ({ band: 'wide' }),
+}));
+vi.mock('../insertInWriting', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../insertInWriting')>()),
+  insertInWriting: h.insert,
+}));
 vi.mock('../../store/documentRegistry', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../store/documentRegistry')>();
   return { ...actual, useActiveDocReadOnly: () => h.readOnly };
@@ -523,7 +530,107 @@ describe('the colours on the bar', () => {
     show();
     expect(screen.queryByRole('button', { name: 'Fill' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Stroke' })).toBeNull();
-    expect(bar()!.querySelectorAll('.selection-bar-divider')).toHaveLength(1);
+    // Before the grouping tools, and before More.
+    expect(bar()!.querySelectorAll('.selection-bar-divider')).toHaveLength(2);
+  });
+});
+
+describe('a diagram', () => {
+  const button = (name: string) => screen.queryByRole('button', { name });
+  const field = () => screen.getByRole<HTMLInputElement>('textbox', { name: 'Group name' });
+  const selectedId = () => useSessionStore.getState().getSelectedIds()[0]!;
+  const groupName = () => (shape(selectedId()) as { name?: string }).name;
+  const type = (text: string) => fireEvent.change(field(), { target: { value: text } });
+
+  beforeEach(() => {
+    add('b', { x: 200 });
+    add('c', { x: 400 });
+    h.insert.mockClear();
+  });
+
+  it('has nothing extra for one plain shape', () => {
+    select('a');
+    show();
+    for (const name of ['Group', 'Ungroup', 'Insert in writing']) expect(button(name)).toBeNull();
+  });
+
+  it('is grouped from the bar, and ungrouped again', () => {
+    select('a', 'b');
+    show();
+    expect(button('Ungroup')).toBeNull();
+    fireEvent.click(button('Group')!);
+    expect(shape(selectedId())).toMatchObject({ type: 'group', childIds: ['a', 'b'] });
+    expect(button('Group')).toBeNull();
+    fireEvent.click(button('Ungroup')!);
+    expect(useSessionStore.getState().getSelectedIds()).toEqual(['a', 'b']);
+    expect(button('Group')).not.toBeNull();
+  });
+
+  it('is inserted in the writing, once for a double-click', () => {
+    select('a', 'b');
+    show();
+    fireEvent.click(button('Insert in writing')!, { detail: 1 });
+    fireEvent.click(button('Insert in writing')!, { detail: 2 });
+    expect(h.insert).toHaveBeenCalledTimes(1);
+  });
+
+  describe('named', () => {
+    let release: () => void;
+    const canvas = vi.fn();
+    beforeEach(() => {
+      canvas.mockClear();
+      release = registerCanvasFocus(canvas);
+      useDocumentStore.getState().groupShapes(['a', 'b'], 'g');
+      select('g');
+      show();
+      fireEvent.click(button('Name this group')!);
+    });
+    afterEach(() => release());
+
+    it('takes a name on Enter, in one step, and hands the keyboard back to the canvas', () => {
+      expect(document.activeElement).toBe(field());
+      type('Order steps');
+      fireEvent.keyDown(field(), { key: 'Enter' });
+      expect(groupName()).toBe('Order steps');
+      expect(button('Order steps')).not.toBeNull();
+      expect(canvas).toHaveBeenCalled();
+      undo();
+      expect(groupName()).toBeUndefined();
+    });
+
+    it('keeps the old one on Escape', () => {
+      type('Not this');
+      fireEvent.keyDown(field(), { key: 'Escape' });
+      expect(groupName()).toBeUndefined();
+      expect(button('Name this group')).not.toBeNull();
+    });
+
+    it.each([
+      ['clicking away', () => fireEvent.blur(field())],
+      ['selecting something else', () => select('c')],
+    ])('is saved by %s', (_how, leave) => {
+      type('Order steps');
+      leave();
+      select('g');
+      expect(groupName()).toBe('Order steps');
+    });
+
+    it('isn’t changed by looking: a name someone else gives it meanwhile stays', () => {
+      act(() => useDocumentStore.getState().updateShape('g', { name: 'Ben’s name' } as Partial<Shape>));
+      fireEvent.keyDown(field(), { key: 'Enter' });
+      expect(groupName()).toBe('Ben’s name');
+    });
+
+    it('keeps what’s typed from the app’s shortcuts, and Enter from a word being composed', () => {
+      const app = vi.fn();
+      window.addEventListener('keydown', app);
+      type('Ord');
+      fireEvent.keyDown(field(), { key: 'g' });
+      fireEvent.keyDown(field(), { key: 'Enter', isComposing: true });
+      window.removeEventListener('keydown', app);
+      expect(app).not.toHaveBeenCalled();
+      expect(field().value).toBe('Ord');
+    });
   });
 });
 

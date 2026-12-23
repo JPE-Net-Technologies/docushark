@@ -1,8 +1,8 @@
 /**
  * EmbeddedGroupExtension - Tiptap extension for embedding canvas groups in the rich text editor.
  *
- * This extension creates a custom node that can display a rendered preview of a canvas group.
- * The group is stored by ID and rendered as a PNG image on demand.
+ * The document keeps the group's id (and its name when inserted, for copies as
+ * text); the picture is drawn from the shapes in each window (useGroupImage).
  */
 
 import { Node, mergeAttributes } from '@tiptap/core';
@@ -17,8 +17,6 @@ export interface EmbeddedGroupAttrs {
   groupId: string;
   /** Optional display name for the group (for accessibility) */
   groupName?: string;
-  /** Cached PNG data URL for rendering (updated when group changes) */
-  cachedImageUrl?: string;
 }
 
 /**
@@ -59,12 +57,6 @@ export const EmbeddedGroup = Node.create({
           }
           return { 'data-group-name': attributes['groupName'] };
         },
-      },
-      cachedImageUrl: {
-        default: null,
-        // Don't persist to HTML - this is runtime-only
-        parseHTML: () => null,
-        renderHTML: () => ({}),
       },
     };
   },

@@ -7,7 +7,8 @@ import type { JSONContent } from '@tiptap/core';
 import { PDFDiagramEmbed } from '../../types/PDFExport';
 import { exportPixelSize, exportToPng, getExportBounds, type ExportData } from '../exportUtils';
 import { useDocumentStore } from '../../store/documentStore';
-import { isGroup, type GroupShape, type Shape, type ConnectorShape } from '../../shapes/Shape';
+import { findGroup } from '../../store/diagramSources';
+import type { Shape } from '../../shapes/Shape';
 import { normalizeAutoColorsForExport } from '../../engine/ContrastResolver';
 import { checkPageBreak, newPage, type PDFCanvasPage, type PDFRenderContext } from './context';
 import type { BreakAt } from './pager';
@@ -256,58 +257,6 @@ async function renderDiagramToPdf(
 }
 
 /**
- * Get all shape IDs within a group (recursive for nested groups).
- *
- * Also includes connectors whose endpoints are both attached to shapes in the
- * group, even if the connector itself isn't listed in `childIds`. Connectors
- * routed between grouped shapes are visually part of the group; without this
- * pass they'd be silently dropped from the embedded-group render and show as
- * gaps against the page background.
- */
-function getGroupShapeIds(groupId: string, shapes: Record<string, unknown>): string[] {
-  const group = shapes[groupId] as GroupShape | undefined;
-  if (!group || !isGroup(group)) return [];
-
-  const ids: string[] = [];
-  const collected = new Set<string>();
-
-  const walk = (gid: string): void => {
-    const g = shapes[gid] as GroupShape | undefined;
-    if (!g || !isGroup(g)) return;
-    for (const childId of g.childIds) {
-      if (collected.has(childId)) continue;
-      ids.push(childId);
-      collected.add(childId);
-      const child = shapes[childId];
-      if (child && isGroup(child as GroupShape)) {
-        walk(childId);
-      }
-    }
-  };
-  walk(groupId);
-
-  // Sweep connectors whose endpoints both attach to shapes already collected.
-  const memberSet = new Set<string>([groupId, ...ids]);
-  for (const id in shapes) {
-    if (memberSet.has(id)) continue;
-    const shape = shapes[id] as Shape | undefined;
-    if (!shape || shape.type !== 'connector') continue;
-    const conn = shape as ConnectorShape;
-    if (
-      conn.startShapeId &&
-      conn.endShapeId &&
-      memberSet.has(conn.startShapeId) &&
-      memberSet.has(conn.endShapeId)
-    ) {
-      ids.push(id);
-      memberSet.add(id);
-    }
-  }
-
-  return ids;
-}
-
-/**
  * Render an embedded group node to PDF.
  */
 export async function renderEmbeddedGroup(ctx: PDFRenderContext, node: JSONContent): Promise<void> {
@@ -318,34 +267,13 @@ export async function renderEmbeddedGroup(ctx: PDFRenderContext, node: JSONConte
   }
 
   try {
-    // Get shapes from documentStore
-    const { shapes, shapeOrder } = useDocumentStore.getState();
-
-    const group = shapes[groupId];
-    if (!group || !isGroup(group)) {
+    const source = findGroup(groupId);
+    if (!source) {
       console.warn('[PDF Export] Group not found:', groupId);
       return;
     }
 
-    // Get all shapes within this group (including nested)
-    const groupShapeIds = new Set([groupId, ...getGroupShapeIds(groupId, shapes)]);
-
-    // Filter shapes to only include those in this group
-    const groupShapes: Record<string, Shape> = {};
-    for (const id of groupShapeIds) {
-      if (shapes[id]) {
-        groupShapes[id] = shapes[id];
-      }
-    }
-
-    // Order shapes according to shapeOrder (maintain z-order)
-    const groupShapeOrder = shapeOrder.filter((id) => groupShapeIds.has(id));
-
-    const exportData: ExportData = {
-      shapes: normalizeAutoColorsForExport(groupShapes),
-      shapeOrder: groupShapeOrder,
-      selectedIds: [groupId],
-    };
+    const exportData: ExportData = { ...source, shapes: normalizeAutoColorsForExport(source.shapes) };
 
     // Placed at its pixels at 2x, as always; drawn for the export's DPI (DSK-42).
     const footerSpace = ctx.showPageNumbers ? PDF_STYLE.pageNumberFooterHeight : 0;

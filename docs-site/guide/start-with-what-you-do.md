@@ -23,7 +23,7 @@ Walk through it end to end: [A research notebook](/tutorials/research-project).
 
 For design docs, architecture and data models: the explanation and the diagram side by side, so neither goes stale.
 
-1. **Write the doc and draw the system together.** Use **Split** to keep both in view, and put a picture of a diagram group in the text where it helps. See [Write → Diagrams in your writing](./write#diagrams).
+1. **Write the doc and draw the system together.** Use **Split** to keep both in view, and show a diagram in the text where it helps: it changes there when you change it on the canvas. See [Write → Diagrams in your writing](./write#diagrams).
 2. **Draw fast.** Connectors route themselves around shapes; the libraries hold flowchart, UML, ERD and sequence-diagram shapes, plus cloud and technology icons; and `Ctrl+Shift+L` lays a diagram out for you. See [Draw](./draw).
 3. **Bring in what you have.** Import Mermaid, draw.io or Excalidraw diagrams as editable shapes. See [Export and import → Import](./export-import#import).
 4. **Keep names and versions in one place** with fields, so a rename is one edit. See [Write → Fields](./write#fields).

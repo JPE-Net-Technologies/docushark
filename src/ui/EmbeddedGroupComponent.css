@@ -1,164 +1,137 @@
-/**
- * Styles for EmbeddedGroupComponent in Tiptap editor.
- */
+/* A diagram in the writing. At rest it is only the drawing, on the page's own
+   background, as it prints; an outline and its bar show on hover and selection. */
 
 .embedded-group-wrapper {
   margin: 1rem 0;
   max-width: 100%;
-  overflow: hidden;
 }
 
 .embedded-group {
   position: relative;
-  display: block;
+  width: fit-content;
   max-width: 100%;
-  overflow: hidden;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
+  margin: 0 auto;
   border-radius: 8px;
-  padding: 8px;
-  transition: border-color 0.15s ease;
-  box-sizing: border-box;
+  outline: 1px solid transparent;
+  transition: outline-color 0.15s ease;
 }
 
 .embedded-group:hover {
-  border-color: var(--color-primary);
+  outline-color: var(--border-color);
 }
 
-.embedded-group-selected {
-  border-color: var(--color-primary);
-  box-shadow: 0 0 0 2px var(--color-primary-light);
+.embedded-group-selected,
+.embedded-group-selected:hover {
+  outline: 2px solid var(--color-primary);
 }
 
-/* Group name label */
-.embedded-group-name {
-  font-size: 0.75rem;
-  font-weight: 500;
-  color: var(--text-secondary);
-  padding: 4px 8px;
-  background: var(--bg-tertiary);
-  border-radius: 4px 4px 0 0;
-  margin: -8px -8px 8px -8px;
-  border-bottom: 1px solid var(--border-color);
-}
-
-/* Main image container */
-.embedded-group-image-container {
-  max-height: 500px;
-  overflow: auto;
-}
-
-/* Main image */
+/* The whole drawing, always: shrunk to fit the text's width and a screen's
+   height, never cut. */
 .embedded-group-image {
   display: block;
   max-width: 100%;
-  width: 100%;
   height: auto;
-  border-radius: 4px;
-  object-fit: contain;
+  border-radius: 8px;
 }
 
-/* Refresh button */
-.embedded-group-refresh-btn {
+/* On the picture's top edge, so it hides next to nothing of a small one. */
+.embedded-group-bar {
   position: absolute;
-  top: 8px;
+  top: 0;
   right: 8px;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: var(--bg-primary);
-  color: var(--text-secondary);
-  font-size: 14px;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.15s ease, background-color 0.15s ease;
+  transform: translateY(-50%);
   display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 8px;
+  max-width: calc(100% - 16px);
+  padding: 3px 3px 3px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-primary);
+  box-shadow: var(--shadow-md);
+  opacity: 0;
+  transition: opacity 0.15s ease;
 }
 
-.embedded-group:hover .embedded-group-refresh-btn {
+.embedded-group:hover .embedded-group-bar,
+.embedded-group:focus-within .embedded-group-bar,
+.embedded-group-selected .embedded-group-bar {
   opacity: 1;
 }
 
-.embedded-group-refresh-btn:hover {
-  background: var(--bg-secondary);
-  color: var(--color-primary);
+.embedded-group-name {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* Loading state */
-.embedded-group-loading {
+.embedded-group-action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.embedded-group-action:hover {
+  background: var(--bg-hover);
+}
+
+.embedded-group-action:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+.embedded-group-notice {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   gap: 8px;
-  padding: 32px;
-  color: var(--text-muted);
+  width: 100%;
+  padding: 20px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  text-align: center;
+  outline: 1px dashed var(--border-color);
 }
 
-.embedded-group-spinner {
-  width: 24px;
-  height: 24px;
-  border: 2px solid var(--border-color);
-  border-top-color: var(--color-primary);
-  border-radius: 50%;
-  animation: embedded-group-spin 0.8s linear infinite;
+.embedded-group-waiting {
+  width: 100%;
+  min-height: 120px;
 }
 
-@keyframes embedded-group-spin {
-  to {
-    transform: rotate(360deg);
+.embedded-group-notice p {
+  max-width: 28rem;
+  margin: 0;
+}
+
+.embedded-group-notice .embedded-group-action {
+  border: 1px solid var(--border-color);
+}
+
+@media (pointer: coarse) {
+  .embedded-group-action {
+    min-height: var(--control-height-lg);
   }
 }
 
-/* Error state */
-.embedded-group-error {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 24px;
-  color: var(--text-muted);
-  background: var(--bg-tertiary);
-}
+/* On paper the drawing stands alone. */
+@media print {
+  .embedded-group {
+    outline: none;
+  }
 
-.embedded-group-error-icon {
-  font-size: 24px;
-  color: var(--warning);
-}
-
-.embedded-group-retry-btn {
-  padding: 4px 12px;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  font-size: 0.875rem;
-  cursor: pointer;
-  transition: background-color 0.15s ease;
-}
-
-.embedded-group-retry-btn:hover {
-  background: var(--bg-secondary);
-}
-
-/* Dark mode adjustments */
-[data-theme="dark"] .embedded-group {
-  background: var(--bg-secondary);
-}
-
-[data-theme="dark"] .embedded-group-name {
-  background: var(--bg-tertiary);
-}
-
-[data-theme="dark"] .embedded-group-refresh-btn {
-  background: var(--bg-tertiary);
-}
-
-[data-theme="dark"] .embedded-group-refresh-btn:hover {
-  background: var(--bg-secondary);
+  .embedded-group-bar {
+    display: none;
+  }
 }

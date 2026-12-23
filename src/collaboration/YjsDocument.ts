@@ -292,6 +292,19 @@ export class YjsDocument {
   }
 
   /**
+   * A page's shapes as the shared document has them now, without binding it.
+   * Null when the document has no such surface (a page it hasn't received yet),
+   * which is not the same as a page someone emptied.
+   */
+  readPageShapes(pageId: string): { shapes: Record<string, Shape>; order: string[] } | null {
+    if (!this.doc.share.has(`shapes:${pageId}`)) return null;
+    return {
+      shapes: Object.fromEntries(this.shapesMapFor(pageId).entries()),
+      order: this.shapeOrderArrFor(pageId).toArray(),
+    };
+  }
+
+  /**
    * Bind the active page's shape surface (`shapes:<pageId>`/`shapeOrder:<pageId>`)
    * as the one this wrapper's mutators/readers/observers act on — re-binding from
    * the previous page (unobserve old → observe new), like the prose editor

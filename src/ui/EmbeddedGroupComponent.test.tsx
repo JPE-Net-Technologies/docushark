@@ -1,0 +1,259 @@
+/**
+ * A diagram in the writing, in a real editor over the real stores. jsdom draws
+ * nothing, so the export is a stand-in that records what it was asked to draw.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { Editor } from '@tiptap/core';
+import { EditorContent } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import type { ExportData, ExportOptions } from '../utils/exportUtils';
+
+const h = vi.hoisted(() => ({
+  draw: vi.fn<(data: ExportData, options: ExportOptions) => Promise<Blob>>(),
+  paper: false,
+}));
+vi.mock('../utils/exportUtils', async (original) => ({
+  ...(await original<typeof import('../utils/exportUtils')>()),
+  exportToPng: h.draw,
+}));
+vi.mock('../paper/usePaperMode', async (original) => ({
+  ...(await original<typeof import('../paper/usePaperMode')>()),
+  usePaperModeActive: () => h.paper,
+}));
+
+import '../shapes/Rectangle';
+import '../shapes/Group';
+import { EmbeddedGroup } from '../tiptap/EmbeddedGroupExtension';
+import { DIAGRAMS_SETTLE_MS } from '../store/diagramSources';
+import { useDocumentStore } from '../store/documentStore';
+import { usePageStore } from '../store/pageStore';
+import { useSessionStore } from '../store/sessionStore';
+import { useThemeStore } from '../store/themeStore';
+import type { Shape } from '../shapes/Shape';
+import { GONE_AFTER_MS } from './useGroupImage';
+
+const base = { rotation: 0, opacity: 1, locked: false, visible: true };
+const rect = (id: string, extra: object = {}) =>
+  ({ ...base, id, type: 'rectangle', x: 100, y: 50, width: 200, height: 100, fill: '#ffffff', stroke: '#000000', strokeWidth: 2, ...extra }) as unknown as Shape;
+const group = (extra: object = {}) => ({ ...base, id: 'g', type: 'group', x: 0, y: 0, childIds: ['a'], name: 'Order steps', ...extra }) as unknown as Shape;
+
+function draw(...shapes: Shape[]) {
+  useDocumentStore.setState({
+    shapes: Object.fromEntries(shapes.map((shape) => [shape.id, shape])),
+    shapeOrder: shapes.map((shape) => shape.id).filter((id) => id !== 'a'),
+  });
+}
+
+let editor: Editor;
+let edits: number;
+let urls: string[];
+let released: string[];
+
+function open(html = '<p>Before</p><div data-type="embedded-group" data-group-id="g" data-group-name="Its old name"></div><p>After</p>') {
+  editor = new Editor({ extensions: [StarterKit, EmbeddedGroup], content: html });
+  edits = 0;
+  editor.on('transaction', ({ transaction }) => {
+    if (transaction.docChanged) edits++;
+  });
+  return render(<EditorContent editor={editor} />);
+}
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+const picture = () => screen.queryByRole<HTMLImageElement>('img');
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  h.paper = false;
+  h.draw.mockReset().mockImplementation(async () => new Blob(['png']));
+  urls = [];
+  released = [];
+  vi.stubGlobal('URL', Object.assign(URL, {
+    createObjectURL: () => urls[urls.push(`blob:${urls.length + 1}`) - 1],
+    revokeObjectURL: (url: string) => released.push(url),
+  }));
+  usePageStore.setState({ pages: {}, pageOrder: [], activePageId: null });
+  const page = usePageStore.getState().createPage('Canvas');
+  usePageStore.getState().setActivePage(page);
+  draw(rect('a'), rect('other'), group());
+});
+
+afterEach(() => {
+  cleanup();
+  editor.destroy();
+  useThemeStore.setState({ resolvedTheme: 'light' });
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('a diagram in the writing', () => {
+  it('is a picture of the whole group, by name, at its own size', async () => {
+    open();
+    await pass(0);
+    expect(picture()!.src).toBe('blob:1');
+    expect(picture()!.alt).toBe('Diagram: Order steps');
+    // 200 by 100, its 2px outline, and 12 of room on each side.
+    expect(picture()!.style.aspectRatio).toMatch(/^2\d\d \/ 1\d\d$/);
+    const [data, options] = h.draw.mock.calls[0]!;
+    expect(Object.keys(data.shapes).sort()).toEqual(['a', 'g']);
+    expect(options).toMatchObject({ scope: 'selection', scale: 2, background: null, autoInk: 'black' });
+  });
+
+  it('changes when the diagram does, and shows the last picture until then', async () => {
+    open();
+    await pass(0);
+    let finish!: (blob: Blob) => void;
+    h.draw.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    act(() => useDocumentStore.getState().updateShape('a', { width: 300 } as Partial<Shape>));
+    await pass(DIAGRAMS_SETTLE_MS);
+    expect(h.draw).toHaveBeenCalledTimes(2);
+    expect(picture()!.src).toBe('blob:1');
+    expect(released).toEqual([]);
+
+    await act(async () => finish(new Blob(['png'])));
+    expect(picture()!.src).toBe('blob:2');
+    expect(released).toEqual(['blob:1']);
+  });
+
+  it('isn’t drawn again for a change somewhere else', async () => {
+    open();
+    await pass(0);
+    act(() => useDocumentStore.getState().updateShape('other', { x: 900 } as Partial<Shape>));
+    await pass(DIAGRAMS_SETTLE_MS);
+    expect(h.draw).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips a drawing nobody wants by the time its turn comes', async () => {
+    let finish!: (blob: Blob) => void;
+    h.draw.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    open();
+    await pass(0);
+    for (const width of [300, 400, 500]) {
+      act(() => useDocumentStore.getState().updateShape('a', { width } as Partial<Shape>));
+      await pass(DIAGRAMS_SETTLE_MS);
+    }
+    expect(h.draw).toHaveBeenCalledTimes(1);
+    await act(async () => finish(new Blob(['png'])));
+    await pass(0);
+    expect(h.draw).toHaveBeenCalledTimes(2);
+    expect(h.draw.mock.calls[1]![0].shapes['a']).toMatchObject({ width: 500 });
+  });
+
+  it('never edits the document: opening one, or a change to its diagram, writes nothing', async () => {
+    open();
+    await pass(0);
+    act(() => useDocumentStore.getState().updateShape('a', { width: 300 } as Partial<Shape>));
+    await pass(DIAGRAMS_SETTLE_MS);
+    expect(picture()!.src).toBe('blob:2');
+    expect(edits).toBe(0);
+    expect(editor.getHTML()).not.toContain('blob:');
+  });
+
+  it('uses light ink on the dark theme, and dark ink on paper whatever the theme', async () => {
+    useThemeStore.setState({ resolvedTheme: 'dark' });
+    const view = open();
+    await pass(0);
+    expect(h.draw.mock.lastCall![1].autoInk).toBe('white');
+    view.unmount();
+    h.paper = true;
+    open();
+    await pass(0);
+    expect(h.draw.mock.lastCall![1].autoInk).toBe('black');
+  });
+
+  it('is drawn with fewer pixels when it’s very large', async () => {
+    draw(rect('a', { width: 6000, height: 4000 }), group());
+    open();
+    await pass(0);
+    const { scale } = h.draw.mock.calls[0]![1];
+    expect(6000 * 4000 * scale * scale).toBeLessThanOrEqual(8_000_000);
+    expect(scale).toBeGreaterThan(0.5);
+  });
+
+  it('lets its picture go when the writing closes', async () => {
+    const view = open();
+    await pass(0);
+    view.unmount();
+    editor.destroy();
+    await pass(0);
+    expect(released).toEqual(['blob:1']);
+  });
+});
+
+describe('the way to the diagram itself', () => {
+  it('opens the canvas page it’s on, and selects it there', async () => {
+    const second = usePageStore.getState().createPage('Canvas p.2');
+    act(() => usePageStore.getState().setActivePage(second));
+    expect(useDocumentStore.getState().shapes['g']).toBeUndefined();
+    open();
+    await pass(0);
+    expect(picture()).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open diagram' }));
+    await pass(50);
+    expect(useDocumentStore.getState().shapes['g']).toBeDefined();
+    expect(usePageStore.getState().activePageId).not.toBe(second);
+    expect([...useSessionStore.getState().selectedIds]).toEqual(['g']);
+  });
+
+  it('is a double-click too', async () => {
+    open();
+    await pass(0);
+    fireEvent.doubleClick(picture()!);
+    expect([...useSessionStore.getState().selectedIds]).toEqual(['g']);
+  });
+});
+
+describe('when there is no picture to show', () => {
+  it('says the group is gone, once it surely is, and shows it again after an undo', async () => {
+    open();
+    await pass(0);
+    const { shapes, shapeOrder } = useDocumentStore.getState();
+    act(() => useDocumentStore.getState().ungroupShape('g'));
+    await pass(DIAGRAMS_SETTLE_MS);
+    expect(screen.queryByText(/no longer a group/)).toBeNull();
+    await pass(GONE_AFTER_MS);
+    // By the name the writing kept: the group's own went with it.
+    expect(screen.getByText(/^Its old name is no longer a group on the canvas/)).toBeTruthy();
+    expect(edits).toBe(0);
+
+    act(() => useDocumentStore.setState({ shapes, shapeOrder }));
+    await pass(DIAGRAMS_SETTLE_MS);
+    expect(screen.queryByText(/no longer a group/)).toBeNull();
+    expect(picture()).not.toBeNull();
+  });
+
+  it('offers to take it out of the writing, where the writing can be edited', async () => {
+    draw(rect('a'));
+    open();
+    await pass(0);
+    editor.setEditable(false);
+    await pass(GONE_AFTER_MS);
+    expect(screen.getByText(/no longer a group/)).toBeTruthy();
+    const remove = () => screen.queryByRole('button', { name: 'Remove it from the writing' });
+    expect(remove()).toBeNull();
+    act(() => editor.setEditable(true));
+    await pass(GONE_AFTER_MS);
+    fireEvent.click(remove()!);
+    expect(editor.getHTML()).toBe('<p>Before</p><p>After</p>');
+  });
+
+  it('says so when the group is hidden on the canvas', async () => {
+    draw(rect('a'), group({ visible: false }));
+    open();
+    await pass(0);
+    expect(screen.getByText('Order steps is hidden on the canvas, so there’s nothing to show here.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open diagram' })).toBeTruthy();
+  });
+
+  it('says so when it couldn’t be drawn, and tries again when it changes', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    h.draw.mockRejectedValueOnce(new Error('no canvas'));
+    open();
+    await pass(0);
+    expect(screen.getByText('Order steps couldn’t be drawn.')).toBeTruthy();
+    act(() => useDocumentStore.getState().updateShape('a', { width: 300 } as Partial<Shape>));
+    await pass(DIAGRAMS_SETTLE_MS);
+    expect(picture()!.src).toMatch(/^blob:/);
+    quiet.mockRestore();
+  });
+});

@@ -29,7 +29,7 @@ import { useKeyboardInset } from './mobile/useKeyboardInset';
 import { TiptapEditor } from './TiptapEditor';
 import { resolveBlobImagesIn } from './proseBlobImages';
 import { TiptapEditorProvider } from './TiptapEditorContext';
-import { getActiveProseEditor, setActiveProseEditor } from './formatPalette';
+import { setActiveProseEditor } from './activeProseEditor';
 import { useRichTextPagesStore, initializeRichTextPages } from '../store/richTextPagesStore';
 import { usePendingSyncPages } from '../store/pendingSyncPages';
 import { useRichTextStore } from '../store/richTextStore';
@@ -214,6 +214,8 @@ export function DocumentEditorPanel({
   // page-switch save below verify the editor actually belongs to the page being
   // left, instead of cross-writing a read-only page's slot (JP-334).
   const editorPageIdRef = useRef<string | null>(null);
+  /** The editor as mounted now, ahead of the `editor` state a render behind it. */
+  const mountedEditorRef = useRef<Editor | null>(null);
   const isLoadingRef = useRef(false);
   /** Set while we're programmatically setting scrollTop (so the scroll listener
    *  doesn't persist transient values to the wrong page key). */
@@ -221,13 +223,10 @@ export function DocumentEditorPanel({
   const pendingLoadRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
 
-  // The palette's format commands act on this editor (DSK-255).
-  useEffect(() => {
-    setActiveProseEditor(editor);
-    return () => {
-      if (getActiveProseEditor() === editor) setActiveProseEditor(null);
-    };
-  }, [editor]);
+  // What acts on the writing from outside it (the palette's format commands,
+  // DSK-255; a diagram from the canvas) loses this editor as it closes. The
+  // page-switch effect below sets it, once it holds the page.
+  useEffect(() => () => setActiveProseEditor(null), [editor]);
 
   // Paper Mode (DSK-48): the prose as the PDF's pages, in the reading column.
   const paperMode = usePaperModeActive() && presentation === 'reading';
@@ -293,6 +292,7 @@ export function DocumentEditorPanel({
     // Track which page this editor edits, so the page-switch save can't pair the
     // incoming editor with the (read-only) page being left (JP-334).
     editorPageIdRef.current = ed ? pageId : null;
+    mountedEditorRef.current = ed;
     // Also keep window global for PDFExportDialog (non-component context)
     if (ed) {
       (window as unknown as { __tiptapEditor?: Editor }).__tiptapEditor = ed;
@@ -316,8 +316,18 @@ export function DocumentEditorPanel({
       lastActivePageRef.current = null;
     }
 
-    // Same page — nothing to do
-    if (lastActivePageRef.current === activePageId) return;
+    // The editor the panel has now, which for a relay document can already be
+    // the next page's while `editor` is still this render's.
+    const markLoaded = () => {
+      if (mountedEditorRef.current === editor) setActiveProseEditor(editor);
+    };
+
+    // Same page — nothing to load
+    if (lastActivePageRef.current === activePageId) {
+      if (pendingLoadRef.current === null) markLoaded();
+      return;
+    }
+    setActiveProseEditor(null);
 
     // Cancel any in-flight load from a previous (now-superseded) switch
     if (pendingLoadRef.current !== null) {
@@ -356,6 +366,7 @@ export function DocumentEditorPanel({
     if (isRelayDoc) {
       isLoadingRef.current = false;
       restoreInProgressRef.current = false;
+      markLoaded();
       return;
     }
 
@@ -402,6 +413,7 @@ export function DocumentEditorPanel({
         }
       }
       isLoadingRef.current = false;
+      markLoaded();
     }, 0);
     // `pages` is intentionally excluded from deps — it is read imperatively
     // inside the timeout to avoid stale closures and spurious re-runs.
