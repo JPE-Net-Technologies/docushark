@@ -12,6 +12,7 @@ import { create } from 'zustand';
 import type { Notification, NotificationOptions } from './notificationStore';
 import { rememberWorkspaceId } from './activeWorkspace';
 import { workspaceIdFromRelayToken } from '../api/relayTokenUser';
+import type { WorkspaceFull } from '../collaboration/workspaceFull';
 
 // ============ Types ============
 
@@ -73,6 +74,11 @@ interface ConnectionState {
   tokenExpiresAt: number | null;
   /** Error message (if status is 'error') */
   error: string | null;
+  /**
+   * Set while the workspace has no room for this connection and the provider
+   * keeps trying. It stays through each try, until one ends some other way.
+   */
+  workspaceFull: WorkspaceFull | null;
   /** Number of reconnection attempts */
   reconnectAttempts: number;
   /** Timestamp of last successful connection */
@@ -85,8 +91,8 @@ interface ConnectionState {
 
 /** Connection actions */
 interface ConnectionActions {
-  /** Set connection status */
-  setStatus: (status: ConnectionStatus, error?: string) => void;
+  /** Set connection status; `workspaceFull` when an error means there's no room */
+  setStatus: (status: ConnectionStatus, error?: string, workspaceFull?: WorkspaceFull) => void;
   /** Set host info (on connect attempt) */
   setHost: (host: HostInfo | null) => void;
   /** Set authentication method */
@@ -119,6 +125,7 @@ const initialState: ConnectionState = {
   token: null,
   tokenExpiresAt: null,
   error: null,
+  workspaceFull: null,
   reconnectAttempts: 0,
   lastConnectedAt: null,
   autoReconnect: true,
@@ -134,13 +141,18 @@ export const useConnectionStore = create<ConnectionState & ConnectionActions>()(
   (set, get) => ({
     ...initialState,
 
-    setStatus: (status, error) => {
+    setStatus: (status, error, workspaceFull) => {
       const updates: Partial<ConnectionState> = { status };
 
       if (error !== undefined) {
         updates.error = error;
       } else if (status !== 'error') {
         updates.error = null;
+      }
+
+      // Only the end of a try says whether there's room.
+      if (status === 'authenticated' || status === 'error' || status === 'disconnected') {
+        updates.workspaceFull = workspaceFull ?? null;
       }
 
       // Track last successful connection
@@ -486,6 +498,11 @@ function dismissReconnectToast(): void {
   reconnectToastId = null;
 }
 
+function dismissSignInErrorToast(): void {
+  if (signInErrorToastId) connectionNotif?.dismiss(signInErrorToastId);
+  signInErrorToastId = null;
+}
+
 /**
  * The user cancelled reconnecting (Cancel on the toast). Stop showing the toast
  * and go `offline` so the banner takes over. Latched until a successful reconnect
@@ -543,6 +560,17 @@ export function initConnectionNotifications(): () => void {
     previousStatus = status;
 
     const { setReconnectPhase } = useConnectionStore.getState();
+
+    // No room in the workspace isn't an outage: the banner says so, and the
+    // provider keeps trying. Any toast about a lost connection is out of date.
+    if (state.workspaceFull) {
+      dismissReconnectToast();
+      dismissSignInErrorToast();
+      reconnectTerminal = false;
+      setReconnectPhase('online');
+      return;
+    }
+
     const muted = Date.now() < connectionToastMuteUntil;
     const gaveUp = status === 'error' && !!error && /max reconnect/i.test(error);
 
@@ -555,10 +583,7 @@ export function initConnectionNotifications(): () => void {
         setTimeout(() => connectionNotif?.dismiss(id), RECONNECTED_TOAST_MS);
       }
       // Clear any first-connect error toast — we're authenticated now.
-      if (signInErrorToastId) {
-        connectionNotif?.dismiss(signInErrorToastId);
-        signInErrorToastId = null;
-      }
+      dismissSignInErrorToast();
       reconnectTerminal = false;
       everAuthenticated = true;
       if (muted) connectionToastMuteUntil = 0;

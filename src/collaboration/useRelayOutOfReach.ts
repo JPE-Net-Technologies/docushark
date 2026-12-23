@@ -49,7 +49,8 @@ export function useRelayOutOfReach(waiting: boolean, session: number): boolean {
         });
       }
     };
-    if (!navigator.onLine) giveUp();
+    // The attempt may have failed already, while this device's sync data loaded.
+    if (!navigator.onLine || useConnectionStore.getState().status === 'error') giveUp();
     const timer = setTimeout(giveUp, RELAY_WAIT_MS);
     window.addEventListener('offline', giveUp);
     const unsubscribe = useConnectionStore.subscribe((state, before) => {

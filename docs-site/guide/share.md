@@ -27,6 +27,8 @@ Edits merge on their own, even when two people change the same thing at once, so
 
 **When the connection drops,** keep working. Your changes wait on this device, even if you close the app, and sync when the connection returns. While the connection is down, the status bar shows **Offline**, or **Reconnecting…** while it tries again; for documents you need on a trip, see [Offline](./organize#offline).
 
+**When the workspace is full,** too many people and devices are connected at once, or too many people are editing, and the status bar shows **Workspace full**. Keep working in the same way: DocuShark tries again about every half minute, and your changes sync once there's room. Every tab and device with a workspace document open takes a place, so closing the ones you aren't using helps.
+
 If changes aren't syncing, check the status bar, make sure the document is in your workspace (local documents don't sync), and if all else fails, sign out and back in. A large document takes a moment to arrive the first time you open it; after that, changes are quick.
 
 ## Share a document {#share-a-document}

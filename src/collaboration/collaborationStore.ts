@@ -694,6 +694,16 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
         token: config.token,
         onStatusChange: (status, error) => {
           get()._setConnectionStatus(status);
+
+          // The relay took the token and only has no room for a live
+          // connection. Everything over REST still works, so the workspace
+          // stays signed in while the provider waits, and through each try.
+          if (useConnectionStore.getState().workspaceFull) {
+            const relayDocs = useRelayDocumentStore.getState();
+            if (!relayDocs.authenticated) relayDocs.setAuthenticated(true);
+            return;
+          }
+
           if (error) {
             get()._setError(error);
           }
@@ -853,6 +863,8 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
       // while a session is active. `attemptTokenRefresh` is a no-op until a
       // refresher is registered; the expiry warning toast is wired regardless.
       startTokenExpirationMonitor({
+        // Also while there's no room: a lapsed token can't be renewed.
+        isActive: () => isRelayAuthenticated() || useConnectionStore.getState().workspaceFull !== null,
         onTokenExpiring: () => {
           void attemptTokenRefresh();
         },
