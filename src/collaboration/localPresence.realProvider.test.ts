@@ -40,7 +40,7 @@ class Onlooker {
   /** The one other person in the document, as shown to this one. */
   sees(): AwarenessUserState | undefined {
     const others = [...this.awareness.getStates()].filter(([id]) => id !== this.awareness.clientID);
-    return others.at(-1)?.[1]['user'] as AwarenessUserState | undefined;
+    return others[others.length - 1]?.[1]['user'] as AwarenessUserState | undefined;
   }
 }
 let onlooker = new Onlooker();
