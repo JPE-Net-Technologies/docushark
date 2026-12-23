@@ -12,7 +12,7 @@ import type { GroupShape } from '../shapes/Shape';
 import { useNotificationStore } from '../store/notificationStore';
 import { useRichTextPagesStore } from '../store/richTextPagesStore';
 import { findGroup } from '../store/diagramSources';
-import { isEmptyLine, leaveCaret, placeDiagram } from '../tiptap/EmbeddedGroupExtension';
+import { isEmptyLine, leaveCaret, placeDiagram } from '../tiptap/diagramPlace';
 import { isCaretPlaced, whenProseEditorActive } from './activeProseEditor';
 import { embedAttributes } from './embeddedGroups';
 import { showWriting } from './pages/openPage';

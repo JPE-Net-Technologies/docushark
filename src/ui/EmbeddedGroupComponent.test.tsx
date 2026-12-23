@@ -348,6 +348,8 @@ describe('when there is no picture to show', () => {
       await pass(0);
       await pass(GONE_AFTER_MS);
       act(before);
+      // The page stays where it is, wherever the caret is.
+      editor.on('transaction', ({ transaction }) => expect(transaction.scrolledIntoView).toBe(false));
       fireEvent.click(screen.getByRole('button', { name: 'Remove it from the writing' }));
       act(() => editor.view.dispatch(editor.state.tr.insertText('x')));
       await pass(50);

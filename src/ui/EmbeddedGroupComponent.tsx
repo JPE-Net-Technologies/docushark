@@ -9,7 +9,7 @@ import { NodeViewWrapper } from '@tiptap/react';
 import type { NodeViewProps } from '@tiptap/react';
 import { PencilRuler } from 'lucide-react';
 import { device } from '../platform/device';
-import { leaveCaret } from '../tiptap/EmbeddedGroupExtension';
+import { leaveCaret } from '../tiptap/diagramPlace';
 import { groupDisplayName } from './embeddedGroups';
 import { Icon } from './icons';
 import { showGroup } from './pages/showShape';
