@@ -760,6 +760,11 @@ struct RecentRestore {
 #[cfg(test)]
 type WindowHook = Arc<dyn Fn(&str, &DocHandle) + Send + Sync>;
 
+/// How many times closing a document flushes it while edits keep landing on it
+/// between the flush and the close, before it is left open for the sweeper to
+/// save ([`ServerState::close_if_unused`]).
+const CLOSE_FLUSHES: usize = 3;
+
 /// A snapshot's hold on its document: one snapshot of a document at a time,
 /// from taking its dirty flag to the last write (DSK-311). A snapshot that
 /// panics having taken the flag puts it back as it unwinds, before the hold
@@ -921,6 +926,7 @@ impl ServerState {
         // background worker when the s3 backend is active. The sender is also
         // stored on `ServerState` so it can be shared into the MCP store and used
         // by the shutdown drain. Filesystem backend → no sink (volume-only).
+        let sync_registry = Arc::new(DocRegistry::new());
         let (doc_store, doc_mirror_tx) = {
             let mut ds = DocumentStore::new(app_data_dir);
             // JP-185: recovery-ring depth, set pre-`Arc` like the mirror sink.
@@ -929,6 +935,9 @@ impl ServerState {
             // DSK-271: the blob store hears every change to a version ring, so
             // it keeps the images and files a kept version refers to.
             ds.set_version_observer(blob_store.clone());
+            // A delete closes the deleted document's live state, holding its
+            // save lock, whichever surface deletes it.
+            ds.set_live_documents(sync_registry.clone());
             match &s3 {
                 Some(s3) => {
                     // Nothing more of a closed workspace is written to storage,
@@ -990,7 +999,7 @@ impl ServerState {
             tenancy,
             workspace_client_counts: RwLock::new(HashMap::new()),
             write_limiter,
-            sync_registry: Arc::new(DocRegistry::new()),
+            sync_registry,
             panic_count,
             rate_limit_rejections,
             state_request_limiter,
@@ -1943,12 +1952,49 @@ impl ServerState {
         &self.sync_registry
     }
 
-    /// Whether a connected client is joined to `(ws, doc_id)`.
+    /// Whether a connected client is joined to `(ws, doc_id)`. A join is in
+    /// the client map, joined to the document, before it opens it.
     async fn doc_in_use(&self, ws: &WorkspaceId, doc_id: &DocId) -> bool {
         let clients = self.clients.read().await;
         clients
             .values()
             .any(|c| &c.current_workspace_id == ws && c.current_doc_id.as_ref() == Some(doc_id))
+    }
+
+    /// The client map, read, when no client is joined to `(ws, doc_id)`: what
+    /// a close holds as it closes the document
+    /// ([`DocRegistry::close_if_unchanged`]). A join is in the map, joined to
+    /// the document, before it opens it, so one that comes in meanwhile waits
+    /// for the close, and then opens the document afresh. None while the map
+    /// is being changed, and, when `after_restores` says so, while a restore
+    /// of the document runs: the close leaves the document open, for the
+    /// sweeper.
+    fn unused_now(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        after_restores: bool,
+    ) -> Option<tokio::sync::RwLockReadGuard<'_, HashMap<u64, ClientState>>> {
+        if after_restores && self.restore_in_flight(ws, doc_id) {
+            return None;
+        }
+        let clients = self.clients.try_read().ok()?;
+        let joined = clients
+            .values()
+            .any(|c| &c.current_workspace_id == ws && c.current_doc_id.as_ref() == Some(doc_id));
+        (!joined).then_some(clients)
+    }
+
+    /// The documents connected clients are joined to, read without waiting
+    /// for the client map: `None` while it is being changed.
+    fn docs_in_use_now(&self) -> Option<HashSet<(WorkspaceId, DocId)>> {
+        let clients = self.clients.try_read().ok()?;
+        Some(
+            clients
+                .values()
+                .filter_map(|c| c.current_doc_id.clone().map(|doc_id| (c.current_workspace_id.clone(), doc_id)))
+                .collect(),
+        )
     }
 
     /// Send a framed sync update to the clients joined to `(ws, doc_id)`:
@@ -2036,11 +2082,55 @@ impl ServerState {
     /// meanwhile keeps the handle. The restore calls this while it still holds
     /// the document's restore slot.
     pub(crate) async fn evict_restored_if_unused(&self, ws: &WorkspaceId, doc_id: &DocId) {
-        if !self.doc_in_use(ws, doc_id).await {
-            if let Some(handle) = self.sync_registry.get(ws, doc_id) {
-                self.snapshot_doc(ws, doc_id, &handle);
+        self.close_if_unused(ws, doc_id, false, false).await;
+    }
+
+    /// Flush the open document and close it if no client is joined to it:
+    /// closed only once it is unchanged since its last written snapshot,
+    /// decided holding its turn in the registry with the client map read
+    /// ([`DocRegistry::close_if_unchanged`], [`Self::unused_now`]). An edit
+    /// landing between a flush and the close (an agent's tool writing to it)
+    /// is flushed with another round. One still changing after
+    /// [`CLOSE_FLUSHES`] rounds is left open, and the sweeper saves and
+    /// closes it ([`Self::sweep_snapshots`]). `session_end` keeps the state
+    /// flushed last as a version, once, whether the document was closed or
+    /// left open, and `after_restores` first waits for a restore of the
+    /// document to end.
+    async fn close_if_unused(&self, ws: &WorkspaceId, doc_id: &DocId, session_end: bool, after_restores: bool) {
+        let mut flushed = false;
+        let mut closing = None;
+        for _ in 0..CLOSE_FLUSHES {
+            if after_restores {
+                self.wait_for_restore(ws, doc_id).await;
             }
-            self.sync_registry.evict(ws, doc_id);
+            if self.doc_in_use(ws, doc_id).await {
+                break;
+            }
+            let Some(handle) = self.sync_registry.get(ws, doc_id) else {
+                break;
+            };
+            // JP-36: flush any unsaved edits to JSON before the handle drops.
+            self.snapshot_doc(ws, doc_id, &handle);
+            flushed = true;
+            let closed =
+                self.sync_registry.close_if_unchanged(ws, doc_id, &handle, || self.unused_now(ws, doc_id, after_restores));
+            closing = Some(closed);
+            if closed != crate::sync::Closing::Changed {
+                break;
+            }
+        }
+        if session_end && flushed {
+            // JP-185: session boundary — the last participant left, so the
+            // just-flushed sidecar is a natural version. Dedupe makes this
+            // a no-op when the session changed nothing.
+            self.capture_version_point(ws, doc_id, "session-end");
+        }
+        if closing == Some(crate::sync::Closing::Changed) {
+            log::warn!(
+                "{}/{} kept changing as it was being closed; left open for the sweeper to save and close",
+                ws.as_str(),
+                doc_id.as_str()
+            );
         }
     }
 
@@ -2110,16 +2200,22 @@ impl ServerState {
         if !self.binary_persistence || handle.state_vector() == *kept {
             return;
         }
-        // Like any write of the sidecar, not alongside a snapshot.
+        // Like any write of the sidecar, not alongside a snapshot, and only of
+        // the document's live state (see [`Self::write_snapshot`]).
         let _snapshotting = handle.snapshot_guard();
-        if let Err(e) = self.doc_store.persist_ydoc_binary(ws, doc_id, &handle.encode_binary(version)) {
-            log::warn!(
-                "restore: keeping edits made during it failed for {}/{}: {}",
-                ws.as_str(),
-                doc_id.as_str(),
-                e
-            );
-            return;
+        let live = || self.sync_registry.is_current(ws, doc_id, handle);
+        match self.doc_store.persist_snapshot_sidecar(ws, doc_id, &handle.encode_binary(version), &live) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                log::warn!(
+                    "restore: keeping edits made during it failed for {}/{}: {}",
+                    ws.as_str(),
+                    doc_id.as_str(),
+                    e
+                );
+                return;
+            }
         }
         self.capture_version_point(ws, doc_id, "before-restore");
     }
@@ -2151,19 +2247,24 @@ impl ServerState {
 
     /// The document's live handle: the one resident, or one hydrated from its
     /// stored body and sidecar, read holding the document's turn in the
-    /// registry ([`DocRegistry::ensure_loaded`]). A delete removes them before
-    /// it evicts the handle ([`Self::after_doc_deleted`]), so no handle of a
-    /// deleted document is left for a later one with its id.
+    /// registry ([`DocRegistry::ensure_loaded`]). A delete removes them, then
+    /// closes the live state holding the document's save lock
+    /// ([`DocumentStore::delete_document`]), which waits for an opening under
+    /// way: no handle of a deleted document is left for a later one with its
+    /// id.
     pub(crate) fn open_doc(&self, ws: &WorkspaceId, doc_id: &DocId) -> Result<Arc<DocHandle>, String> {
         self.sync_registry.ensure_loaded(ws, doc_id, self.poison_guard, || {
             let body = self.doc_store.get_document(ws, doc_id)?;
+            // Where a test lands a delete between the read and the opening.
+            self.doc_store.at_window("body-read-to-open");
             let sidecar = if self.binary_persistence { self.doc_store.load_ydoc_binary(ws, doc_id) } else { None };
             Ok((body, sidecar))
         })
     }
 
     /// Evict the authoritative Y.Doc for `(ws, doc_id)` if no currently
-    /// connected client is still joined to it. Called from the disconnect
+    /// connected client is still joined to it, once it is unchanged since its
+    /// flush ([`Self::close_if_unused`]). Called from the disconnect
     /// path and on a doc switch, so a doc's handle is dropped as soon as its
     /// last participant leaves. A restore of the document finishes first
     /// (DSK-311): evicted in the middle, the restore would carry on with a
@@ -2171,18 +2272,7 @@ impl ServerState {
     /// from before the restore, never get its overlay, and put that state
     /// back over the restore on its next flush.
     async fn evict_doc_if_unused(&self, ws: &WorkspaceId, doc_id: &DocId) {
-        self.wait_for_restore(ws, doc_id).await;
-        if !self.doc_in_use(ws, doc_id).await {
-            // JP-36: flush any unsaved edits to JSON before the handle drops.
-            if let Some(handle) = self.sync_registry.get(ws, doc_id) {
-                self.snapshot_doc(ws, doc_id, &handle);
-                // JP-185: session boundary — the last participant left, so the
-                // just-flushed sidecar is a natural version. Dedupe makes this
-                // a no-op when the session changed nothing.
-                self.capture_version_point(ws, doc_id, "session-end");
-            }
-            self.sync_registry.evict(ws, doc_id);
-        }
+        self.close_if_unused(ws, doc_id, true, true).await;
     }
 
     /// The connections joined to `(ws, doc_id)` that may no longer read it
@@ -2479,6 +2569,16 @@ impl ServerState {
         if self.doc_store.closures().check(ws).is_err() {
             return false;
         }
+        // Nor a handle that is no longer the document's live state: one a
+        // sweep listed before the document was deleted, and maybe restored
+        // over its id since. Its state is the deleted document's. Each write
+        // below checks again, holding the document's save lock, which the
+        // delete holds as it closes the live state, and a restore as it stores
+        // the document.
+        let live = || self.sync_registry.is_current(ws, doc_id, handle);
+        if !live() {
+            return false;
+        }
 
         // What is stored now: what the guard measures from, and what the writes
         // below are compared with. The index's version first: a save landing
@@ -2563,6 +2663,8 @@ impl ServerState {
                 }
             }
 
+            // Where a test lands a write before the backup below.
+            self.at_window("before-backup", handle);
             if let Some(reason) = reason {
                 self.snapshot_zeroing_reports.fetch_add(1, Ordering::Relaxed);
                 // One Sentry issue per kind of wipe, whichever document (DSK-306).
@@ -2582,7 +2684,7 @@ impl ServerState {
                         )
                     },
                 );
-                let kept = self.back_up_before_wipe(ws, doc_id, prior_json.as_ref());
+                let kept = self.back_up_before_wipe(ws, doc_id, prior_json.as_ref(), &live);
                 self.version_points.fetch_add(kept, Ordering::Relaxed);
             } else if let Some(prior) = fresh_wipe {
                 self.snapshot_quiet_wipes.fetch_add(1, Ordering::Relaxed);
@@ -2593,7 +2695,7 @@ impl ServerState {
                     doc_id.as_str(),
                     FRESH_SHAPE_WINDOW.as_secs() / 60,
                 );
-                let kept = self.back_up_before_wipe(ws, doc_id, prior_json.as_ref());
+                let kept = self.back_up_before_wipe(ws, doc_id, prior_json.as_ref(), &live);
                 self.version_points.fetch_add(kept, Ordering::Relaxed);
             }
         }
@@ -2615,7 +2717,8 @@ impl ServerState {
                 .and_then(|m| m.server_version)
                 .unwrap_or(0);
             let bytes = handle.encode_binary(version);
-            let written = self.doc_store.persist_ydoc_binary(ws, doc_id, &bytes);
+            self.at_window("before-sidecar-write", handle);
+            let written = self.doc_store.persist_snapshot_sidecar(ws, doc_id, &bytes, &live);
             if let Err(e) = &written {
                 handle.mark_dirty();
                 log::warn!(
@@ -2624,6 +2727,10 @@ impl ServerState {
                     doc_id.as_str(),
                     e
                 );
+            } else if written == Ok(false) {
+                // Deleted, or no longer the document's live state, since the
+                // checks above: nothing of this handle is written.
+                return false;
             } else if self.version_interval_secs > 0 {
                 // JP-185: periodic version capture. The doc was dirty (we're
                 // past `take_dirty`) and the sidecar just persisted, so copy it
@@ -2722,8 +2829,12 @@ impl ServerState {
             }
             json["modifiedAt"] = stored["modifiedAt"].clone();
         }
-        match self.doc_store.persist_snapshot(ws, json) {
-            Ok(written_size) => {
+        match self.doc_store.persist_snapshot(ws, json, &live) {
+            // Deleted, or no longer the document's live state, since the
+            // checks above: nothing more is written, and a delete removed a
+            // sidecar written before it.
+            Ok(None) => false,
+            Ok(Some(written_size)) => {
                 // JP-443: a collaborative flush is NEVER refused (the edits are
                 // already CRDT-merged) — but a doc growing past the configured
                 // per-document ceiling is worth observing. Config-only check:
@@ -2761,8 +2872,16 @@ impl ServerState {
     /// sidecar; one can also be corrupt, poisoned (the hydrate rejected it),
     /// behind a JSON write it never saw, or fail to be kept. Each time, before,
     /// nothing restorable of the body was kept, and the flatten then overwrote
-    /// it. Returns how many versions were kept.
-    fn back_up_before_wipe(&self, ws: &WorkspaceId, doc_id: &DocId, prior_json: Option<&serde_json::Value>) -> u64 {
+    /// it. Returns how many versions were kept. Each is kept holding the
+    /// document's save lock, only while `live` says the snapshot's handle is
+    /// still the document's live state, as the snapshot's writes are.
+    fn back_up_before_wipe(
+        &self,
+        ws: &WorkspaceId,
+        doc_id: &DocId,
+        prior_json: Option<&serde_json::Value>,
+        live: &dyn Fn() -> bool,
+    ) -> u64 {
         let sidecar = self.doc_store.load_ydoc_binary(ws, doc_id);
         let holds_body = sidecar
             .as_deref()
@@ -2771,7 +2890,7 @@ impl ServerState {
         // The sidecar, from the bytes just judged, unless it doesn't read back
         // as a document: a version of that would only fail to restore.
         if let (Some(bytes), Some(_)) = (sidecar.as_deref(), holds_body) {
-            if self.doc_store.push_recovery_point_bytes(ws, doc_id, bytes) {
+            if self.doc_store.push_snapshot_recovery_point(ws, doc_id, bytes, live) {
                 kept += 1;
             }
         }
@@ -2790,7 +2909,7 @@ impl ServerState {
             .unwrap_or(0);
         if self
             .doc_store
-            .push_recovery_point_bytes(ws, doc_id, &crate::sync::sidecar_from_body(body, version))
+            .push_snapshot_recovery_point(ws, doc_id, &crate::sync::sidecar_from_body(body, version), live)
         {
             kept += 1;
         }
@@ -2830,6 +2949,12 @@ impl ServerState {
     /// half-restored document with the stored body and report a wipe.
     pub(crate) fn sweep_snapshots(&self, tick: std::time::Duration) {
         let cap = backoff_cap(tick);
+        // The documents clients are joined to, read once for the pass. An open
+        // one no client is joined to, with nothing left unsaved once it's
+        // flushed, is closed (one a leave left open while it kept changing, or
+        // after a flush that failed), decided as a leave's close is. While the
+        // map is being changed, each is left to that decision.
+        let in_use = self.docs_in_use_now();
         for ((ws, doc_id), handle) in self.sync_registry.entries() {
             if self.restore_in_flight(&ws, &doc_id) {
                 continue;
@@ -2859,6 +2984,8 @@ impl ServerState {
                 } else {
                     log::warn!("snapshot of {ws}/{doc} panicked again, {failures} in a row; left for {left_for} sweeps: {panic}");
                 }
+            } else if in_use.as_ref().is_none_or(|used| !used.contains(&(ws.clone(), doc_id.clone()))) {
+                self.sync_registry.close_if_unchanged(&ws, &doc_id, &handle, || self.unused_now(&ws, &doc_id, true));
             }
         }
     }
@@ -3114,15 +3241,15 @@ impl ServerState {
         Ok(removed)
     }
 
-    /// Shared post-delete side effects (JP-350): drop the doc's live handle,
-    /// tear down its public projection (JP-470 — a deleted document's
-    /// published artifact must stop serving no matter which surface deleted
-    /// it), broadcast a `Deleted` doc event (so connected clients leave/Trash
-    /// the doc), and release the doc's blob references for GC (JP-120). The
-    /// store delete itself is the caller's responsibility — this runs the
-    /// identical follow-up for the REST `delete_doc_handler`, the MCP
-    /// `delete_document` tool, and the recovery-restore retirement so the
-    /// paths can't drift.
+    /// Shared post-delete side effects (JP-350): tear down the doc's public
+    /// projection (JP-470 — a deleted document's published artifact must stop
+    /// serving no matter which surface deleted it), broadcast a `Deleted` doc
+    /// event (so connected clients leave/Trash the doc), and release the doc's
+    /// blob references for GC (JP-120). The store delete itself is the
+    /// caller's responsibility, and closes the live handle as it deletes
+    /// ([`DocumentStore::delete_document`]) — this runs the identical
+    /// follow-up for the REST `delete_doc_handler`, the MCP `delete_document`
+    /// tool, and the recovery-restore retirement so the paths can't drift.
     pub(crate) async fn after_doc_deleted(
         &self,
         ws: &WorkspaceId,
@@ -3130,12 +3257,6 @@ impl ServerState {
         user_id: Option<String>,
         former: Option<DocumentMetadata>,
     ) {
-        // The live handle goes, unsaved, as the MCP delete drops it: a
-        // connection still joined keeps the document open, and a document
-        // restored over its id would open the handle left, the deleted one's
-        // state and all. The store removed the body first, so no hydration
-        // puts a handle of it back ([`Self::open_doc`]).
-        self.sync_registry.evict(ws, doc_id);
         if let Err(e) = self.teardown_publish(ws, doc_id).await {
             // Deliberately non-fatal: the document is already gone from the
             // store, so a dangling registry entry only overstates the meter
@@ -7229,6 +7350,20 @@ mod tests {
         assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "closed again");
     }
 
+    /// A restore closes the document it opened before it lets go of its slot,
+    /// as the route holds it: a restore in flight keeps a document open only
+    /// from other closes.
+    #[tokio::test]
+    async fn a_restore_holding_its_slot_closes_the_document_it_opened() {
+        let state = test_server_state_with(TenancyConfig::default(), false).await;
+        let (ws, doc_id, point) = closed_doc_with_a_version(&state, "closed-doc", &["s-old"]).await;
+        let slot = state.begin_restore(&ws, &doc_id).expect("the restore slot");
+
+        assert_eq!(restore_point(&state, &ws, &doc_id, &point).await, axum::http::StatusCode::OK);
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "closed again, its slot still held");
+        drop(slot);
+    }
+
     /// 2. The interval sweeper leaves a document being restored to the
     /// restore: it stays dirty, and is swept again once the restore is done.
     #[tokio::test]
@@ -8107,10 +8242,13 @@ mod tests {
     /// that goes through clears that: its next failure is left for one sweep
     /// again. Before, it was tried at every sweep: each panic reported twice
     /// and, once past its sidecar's write, the sidecar rewritten and uploaded.
+    /// A client keeps the document open, as one in use: a sweep closes one
+    /// nobody uses once it's saved.
     #[tokio::test]
     async fn a_snapshot_that_keeps_panicking_is_tried_less_and_less_often() {
         let state = test_server_state_with(TenancyConfig::default(), false).await;
-        let (_, _, handle) = resident_doc_with(&state, "failing-doc", &["s1"]).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "failing-doc", &["s1"]).await;
+        let _user = client_joined_to(&state, &ws, Some(&doc_id)).await;
         handle.mark_dirty();
         let (failing, sweep) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
         let tried = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -8254,15 +8392,19 @@ mod tests {
         }
     }
 
-    /// A snapshot that writes nothing (here, its document deleted meanwhile)
+    /// A snapshot that writes nothing (here, its workspace closed meanwhile)
     /// leaves the sweeper's backoff as it was: a document whose snapshot
     /// panicked is left for twice as long after its next failure. Before, any
     /// try of the sweep's that didn't panic cleared the backoff, whether it
-    /// wrote the document or not.
+    /// wrote the document or not. (A delete would close the document's live
+    /// state, and the sweep wouldn't reach it again.) A client keeps the
+    /// document open, as one in use: a sweep closes one nobody uses once
+    /// nothing is left to save.
     #[tokio::test]
     async fn a_snapshot_that_writes_nothing_leaves_the_backoff() {
         let state = test_server_state_with(TenancyConfig::default(), false).await;
-        let (ws, doc_id, handle) = resident_doc_with(&state, "deleted-doc", &["s1"]).await;
+        let (ws, doc_id, handle) = resident_doc_with(&state, "closed-doc", &["s1"]).await;
+        let _user = client_joined_to(&state, &ws, Some(&doc_id)).await;
         handle.mark_dirty();
         let (failing, sweep) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
         let tried = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -8278,11 +8420,11 @@ mod tests {
         for n in 1..=7 {
             sweep.store(n, Ordering::SeqCst);
             match n {
-                // The third sweep's try goes through, and finds the document
-                // deleted: it writes nothing.
+                // The third sweep's try goes through, and finds the workspace
+                // closed: it writes nothing.
                 3 => {
                     failing.store(false, Ordering::SeqCst);
-                    assert!(state.doc_store().delete_document(&ws, &doc_id).unwrap());
+                    state.doc_store().closures().mark_closed(&ws);
                 }
                 // Edited since, and its snapshot fails again.
                 4 => {
@@ -9871,6 +10013,627 @@ mod tests {
         let eff = state2.resolve_limits(ClaimLimits::default());
         assert_eq!(eff.quota_bytes, None);
         assert_eq!(eff.editor_limit, None);
+    }
+
+    /// One canvas page holding one shape, `s{gen}`, with `gen` in the
+    /// settings: what tells one document under an id from another.
+    fn generation_body(id: &str, gen: u64) -> serde_json::Value {
+        let shape = format!("s{gen}");
+        serde_json::json!({
+            "id": id, "name": "D", "pageOrder": ["p1"], "activePageId": "p1", "settings": { "gen": gen },
+            "pages": { "p1": { "id": "p1", "shapes": { shape.clone(): shape_json(&shape) }, "shapeOrder": [shape] } }
+        })
+    }
+
+    /// Alice's save; a restore when `restore` is set.
+    fn alices(restore: bool) -> crate::server::documents::ClientSave<'static> {
+        crate::server::documents::ClientSave { caller: "alice", role: crate::auth::WorkspaceRole::Member, enforce: true, restore }
+    }
+
+    /// The shapes on page p1 of `body`.
+    fn page_shapes(body: &serde_json::Value) -> Vec<String> {
+        body["pages"]["p1"]["shapes"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default()
+    }
+
+    /// The shapes a client opening the document now gets on page p1: the
+    /// stored body with the live state flattened into it.
+    fn opened_shapes(state: &ServerState, ws: &WorkspaceId, doc_id: &DocId) -> Vec<String> {
+        let handle = state.open_doc(ws, doc_id).unwrap();
+        let mut body = state.doc_store().get_document(ws, doc_id).unwrap();
+        assert!(handle.flatten_into(&mut body));
+        page_shapes(&body)
+    }
+
+    /// A directory where the workspace's index goes, so writing it fails;
+    /// removed by the returned closure.
+    fn block_index(state: &ServerState, ws: &WorkspaceId) -> impl FnOnce() {
+        let index = state.doc_store().documents_dir().join("workspaces").join(ws.as_str()).join("index.json");
+        std::fs::remove_file(&index).unwrap();
+        std::fs::create_dir_all(index.join("blocker")).unwrap();
+        move || std::fs::remove_dir_all(&index).unwrap()
+    }
+
+    /// A delete closes the document's live state as it deletes it, whoever
+    /// deletes it, and also when it fails once the body is removed (here the
+    /// index can't be written).
+    #[test]
+    fn a_delete_closes_the_live_document_even_when_it_fails_part_way() {
+        let state = test_server_state_sidecars(true);
+        let ws = WorkspaceId::single_tenant();
+        let store = state.doc_store();
+        for (id, fails) in [("doc-deleted", false), ("doc-failed", true)] {
+            let doc_id = DocId::from_http_path(id.to_string()).unwrap();
+            store.save_client_document(&ws, generation_body(id, 1), None, None, alices(false)).unwrap();
+            state.open_doc(&ws, &doc_id).unwrap();
+            let unblock = fails.then(|| block_index(&state, &ws));
+            let deleted = store.delete_document(&ws, &doc_id);
+            if let Some(unblock) = unblock {
+                unblock();
+            }
+            assert_eq!(deleted.is_err(), fails, "{id}: {deleted:?}");
+            assert!(store.is_deleted(&ws, &doc_id), "{id}: deleted");
+            assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "{id}: its live state is closed");
+        }
+    }
+
+    /// A sweep lists the open documents' handles, then snapshots each. One it
+    /// holds across its document's delete and a restore over the id is no
+    /// longer the document's live state, and writes nothing: not the stored
+    /// body, nor a sidecar a later opening would read, nor a version. Its
+    /// page was emptied, so its snapshot would also have kept the restored
+    /// body as a version (the empty-page guard's).
+    #[test]
+    fn a_handle_held_across_a_delete_and_a_restore_writes_nothing() {
+        let state = test_server_state_sidecars(true);
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc-held".to_string()).unwrap();
+        let store = state.doc_store();
+        store.save_client_document(&ws, generation_body("doc-held", 1), None, None, alices(false)).unwrap();
+        let deleted_ones = state.open_doc(&ws, &doc_id).unwrap();
+        deleted_ones.clear_shapes("p1");
+        deleted_ones.mark_dirty();
+        let held = state.sync_registry().entries();
+
+        assert!(store.delete_document(&ws, &doc_id).unwrap());
+        let restored = store.save_client_document(&ws, generation_body("doc-held", 2), None, None, alices(true));
+        assert!(matches!(restored, Ok(crate::server::documents::SaveOutcome::Created { .. })), "{restored:?}");
+        for ((ws, doc_id), handle) in &held {
+            state.snapshot_doc_inner(ws, doc_id, handle, ProseBaseline::Sidecar, true);
+        }
+
+        assert_eq!(page_shapes(&store.get_document(&ws, &doc_id).unwrap()), ["s2"], "the restored body stays");
+        assert!(store.list_recovery_points(&ws, &doc_id).is_empty(), "no version is kept");
+        assert_eq!(opened_shapes(&state, &ws, &doc_id), ["s2"], "it opens from its own body");
+    }
+
+    /// A sidecar left under a deleted document's id (a snapshot's write that
+    /// raced the delete, in an older build) isn't a document restored over
+    /// the id: the restore removes it, and the document opens from its body.
+    #[test]
+    fn a_document_restored_over_a_leftover_sidecar_opens_from_its_own_body() {
+        let state = test_server_state_sidecars(true);
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc-left".to_string()).unwrap();
+        let store = state.doc_store();
+        store.save_client_document(&ws, generation_body("doc-left", 1), None, None, alices(false)).unwrap();
+        let deleted_ones = state.open_doc(&ws, &doc_id).unwrap();
+        deleted_ones.mark_dirty();
+        state.snapshot_doc(&ws, &doc_id, &deleted_ones);
+        let sidecar = store.load_ydoc_binary(&ws, &doc_id).expect("a sidecar");
+        // Its session ends, and it's deleted; the racing write puts its
+        // sidecar back.
+        state.sync_registry().evict(&ws, &doc_id);
+        assert!(store.delete_document(&ws, &doc_id).unwrap());
+        store.persist_ydoc_binary(&ws, &doc_id, &sidecar).unwrap();
+
+        let restored = store.save_client_document(&ws, generation_body("doc-left", 2), None, None, alices(true));
+        assert!(matches!(restored, Ok(crate::server::documents::SaveOutcome::Created { .. })), "{restored:?}");
+        assert_eq!(opened_shapes(&state, &ws, &doc_id), ["s2"]);
+    }
+
+    /// A delete and a restore over the id landing inside a snapshot, once it
+    /// has checked its handle: after the sidecar's write, the snapshot
+    /// doesn't write the body; before it, it writes neither. Each write
+    /// checks, holding the document's save lock, that its handle is still
+    /// the document's live state.
+    #[test]
+    fn a_delete_and_a_restore_inside_a_snapshot_keep_its_writes_out() {
+        for at in ["after-sidecar-write", "before-sidecar-write"] {
+            let state = test_server_state_sidecars(true);
+            let ws = WorkspaceId::single_tenant();
+            let doc_id = DocId::from_http_path("doc-raced".to_string()).unwrap();
+            let store = state.doc_store();
+            store.save_client_document(&ws, generation_body("doc-raced", 1), None, None, alices(false)).unwrap();
+            let deleted_ones = state.open_doc(&ws, &doc_id).unwrap();
+            deleted_ones.mark_dirty();
+            let (meanwhile, ws2, id2, point) = (state.clone(), ws.clone(), doc_id.clone(), at);
+            *state.window_hook.lock().unwrap() = Some(Arc::new(move |now: &str, _: &DocHandle| {
+                if now == point {
+                    let store = meanwhile.doc_store();
+                    assert!(store.delete_document(&ws2, &id2).unwrap());
+                    store.save_client_document(&ws2, generation_body("doc-raced", 2), None, None, alices(true)).unwrap();
+                }
+            }));
+            state.snapshot_doc(&ws, &doc_id, &deleted_ones);
+            *state.window_hook.lock().unwrap() = None;
+
+            assert_eq!(page_shapes(&store.get_document(&ws, &doc_id).unwrap()), ["s2"], "{at}: the restored body stays");
+            assert_eq!(opened_shapes(&state, &ws, &doc_id), ["s2"], "{at}: it opens from its own body");
+        }
+    }
+
+    /// A restore keeps a client's edits made since its version by writing the
+    /// live state's sidecar. From a handle that is no longer the document's
+    /// live state (its document deleted, and restored over the id, since),
+    /// nothing is written.
+    #[test]
+    fn keeping_edits_from_a_handle_no_longer_live_writes_nothing() {
+        let state = test_server_state_sidecars(true);
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc-kept".to_string()).unwrap();
+        let store = state.doc_store();
+        store.save_client_document(&ws, generation_body("doc-kept", 1), None, None, alices(false)).unwrap();
+        let deleted_ones = state.open_doc(&ws, &doc_id).unwrap();
+        assert!(store.delete_document(&ws, &doc_id).unwrap());
+        store.save_client_document(&ws, generation_body("doc-kept", 2), None, None, alices(true)).unwrap();
+
+        state.keep_edits_since(&ws, &doc_id, &deleted_ones, &yrs::StateVector::default(), 1);
+        assert!(store.load_ydoc_binary(&ws, &doc_id).is_none(), "no sidecar is written");
+        assert!(store.list_recovery_points(&ws, &doc_id).is_empty(), "nor a version");
+        assert_eq!(opened_shapes(&state, &ws, &doc_id), ["s2"]);
+    }
+
+    /// The shapes stored on page p1 once `close` has flushed and closed a
+    /// document that an edit lands on just after the flush (a client joining
+    /// meanwhile, an agent's tool writing to it), and whether it is closed.
+    async fn stored_after_a_late_edit(close: impl AsyncFnOnce(&ServerState, &WorkspaceId, &DocId)) -> (Vec<String>, bool) {
+        let state = test_server_state_sidecars(true);
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc-closing".to_string()).unwrap();
+        state.doc_store().save_client_document(&ws, generation_body("doc-closing", 1), None, None, alices(false)).unwrap();
+        let handle = state.open_doc(&ws, &doc_id).unwrap();
+        handle.insert_shapes("p1", &[("early".to_string(), shape_json("early"))]).unwrap();
+        handle.mark_dirty();
+        let edited = Arc::new(AtomicBool::new(false));
+        let once = edited.clone();
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, h: &DocHandle| {
+            if at == "snapshot-let-go" && !once.swap(true, Ordering::SeqCst) {
+                h.insert_shapes("p1", &[("late".to_string(), shape_json("late"))]).unwrap();
+                h.mark_dirty();
+            }
+        }));
+        close(&state, &ws, &doc_id).await;
+        *state.window_hook.lock().unwrap() = None;
+        assert!(edited.load(Ordering::SeqCst), "the edit landed after the flush");
+        let mut stored = page_shapes(&state.doc_store().get_document(&ws, &doc_id).unwrap());
+        stored.sort();
+        (stored, state.sync_registry().get(&ws, &doc_id).is_none())
+    }
+
+    /// A document is closed once its last client leaves only when it is
+    /// unchanged since its last written snapshot: an edit landing between the
+    /// flush and the close is flushed with another round, then it closes.
+    /// The same for the close a restore makes of a document nobody had open.
+    #[tokio::test]
+    async fn an_edit_between_a_flush_and_the_close_is_saved() {
+        let left = stored_after_a_late_edit(async |state: &ServerState, ws: &WorkspaceId, doc_id: &DocId| {
+            state.evict_doc_if_unused(ws, doc_id).await
+        })
+        .await;
+        assert_eq!(left, (vec!["early".to_string(), "late".to_string(), "s1".to_string()], true), "a leave");
+        let restored = stored_after_a_late_edit(async |state: &ServerState, ws: &WorkspaceId, doc_id: &DocId| {
+            state.evict_restored_if_unused(ws, doc_id).await
+        })
+        .await;
+        assert_eq!(restored, (vec!["early".to_string(), "late".to_string(), "s1".to_string()], true), "a restore's");
+    }
+
+    /// A sweep's snapshot under way when a leave decides to close the
+    /// document (one that took the dirty flag of an edit landing just after
+    /// the leave's flush) is waited for: the close is decided holding the
+    /// handle's snapshot lock, so the edit is written before it closes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_close_waits_for_a_sweeps_snapshot_under_way() {
+        let state = test_server_state_sidecars(true);
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc-swept".to_string()).unwrap();
+        state.doc_store().save_client_document(&ws, generation_body("doc-swept", 1), None, None, alices(false)).unwrap();
+        let handle = state.open_doc(&ws, &doc_id).unwrap();
+        handle.mark_dirty();
+        let (taken_tx, taken_rx) = std::sync::mpsc::channel::<()>();
+        let taken_rx = std::sync::Mutex::new(taken_rx);
+        let sweep = Arc::new(std::sync::Mutex::new(None));
+        let (sweeper, swept, once) = (state.clone(), sweep.clone(), Arc::new(AtomicBool::new(false)));
+        let live = handle.clone();
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            let sweeping = std::thread::current().name() == Some("sweep");
+            if sweeping && at == "after-take-dirty" {
+                let _ = taken_tx.send(());
+                // A long write: the close comes meanwhile.
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            } else if !sweeping && at == "snapshot-let-go" && !once.swap(true, Ordering::SeqCst) {
+                // The leave's flush is done. An edit lands, and a sweep takes it.
+                live.insert_shapes("p1", &[("late".to_string(), shape_json("late"))]).unwrap();
+                live.mark_dirty();
+                let sweeper = sweeper.clone();
+                let thread = std::thread::Builder::new()
+                    .name("sweep".to_string())
+                    .spawn(move || sweeper.sweep_snapshots(SWEEP_TICK))
+                    .unwrap();
+                *swept.lock().unwrap() = Some(thread);
+                taken_rx.lock().unwrap().recv_timeout(std::time::Duration::from_secs(5)).expect("the sweep took the edit");
+            }
+        }));
+        state.evict_doc_if_unused(&ws, &doc_id).await;
+        sweep.lock().unwrap().take().expect("a sweep ran").join().unwrap();
+        *state.window_hook.lock().unwrap() = None;
+
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "the document is closed");
+        let mut stored = page_shapes(&state.doc_store().get_document(&ws, &doc_id).unwrap());
+        stored.sort();
+        assert_eq!(stored, ["late", "s1"], "with the edit the sweep took");
+    }
+
+    /// A client's record, joined to `doc_id` (or to none) as a join leaves
+    /// it; with the receiving end of its queue.
+    fn client_record(state: &ServerState, ws: &WorkspaceId, doc_id: Option<&DocId>) -> (u64, ClientState, mpsc::Receiver<Vec<u8>>) {
+        let (tx, rx) = mpsc::channel(16);
+        let id = state.next_client_id();
+        let client = ClientState {
+            id,
+            user_id: Some("user-1".to_string()),
+            username: None,
+            role: Some(WorkspaceRole::Member),
+            current_doc_id: doc_id.cloned(),
+            current_workspace_id: ws.clone(),
+            authenticated: true,
+            jti: None,
+            token_exp: None,
+            tx,
+            reassembly: chunk::ChunkReassembler::default(),
+        };
+        (id, client, rx)
+    }
+
+    /// [`client_record`], in the client map.
+    async fn client_joined_to(state: &ServerState, ws: &WorkspaceId, doc_id: Option<&DocId>) -> (u64, mpsc::Receiver<Vec<u8>>) {
+        let (id, client, rx) = client_record(state, ws, doc_id);
+        state.clients.write().await.insert(id, client);
+        (id, rx)
+    }
+
+    /// An open document that an edit lands on after each of its first `edits`
+    /// flushes, and the hook making them; the edits stop once `edits` is 0.
+    fn edited_after_each_flush(state: &Arc<ServerState>, id: &str, edits: usize) -> (WorkspaceId, DocId, Arc<AtomicU64>) {
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path(id.to_string()).unwrap();
+        state.doc_store().save_client_document(&ws, generation_body(id, 1), None, None, alices(false)).unwrap();
+        let handle = state.open_doc(&ws, &doc_id).unwrap();
+        handle.insert_shapes("p1", &[("e0".to_string(), shape_json("e0"))]).unwrap();
+        handle.mark_dirty();
+        let left = Arc::new(AtomicU64::new(edits as u64));
+        let (to_make, made) = (left.clone(), Arc::new(AtomicU64::new(0)));
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, h: &DocHandle| {
+            if at == "snapshot-let-go" && to_make.load(Ordering::SeqCst) > 0 {
+                to_make.fetch_sub(1, Ordering::SeqCst);
+                let shape = format!("e{}", made.fetch_add(1, Ordering::SeqCst) + 1);
+                h.insert_shapes("p1", &[(shape.clone(), shape_json(&shape))]).unwrap();
+                h.mark_dirty();
+            }
+        }));
+        (ws, doc_id, left)
+    }
+
+    /// A leave that flushes its document more than once (edits landing after
+    /// its first two flushes) keeps one version, of the state it closes.
+    #[tokio::test]
+    async fn a_leave_keeps_one_version_of_the_state_it_closes() {
+        let state = test_server_state_sidecars(true);
+        let (ws, doc_id, _) = edited_after_each_flush(&state, "doc-left", 2);
+        state.evict_doc_if_unused(&ws, &doc_id).await;
+        *state.window_hook.lock().unwrap() = None;
+
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "closed");
+        let versions = state.doc_store().list_recovery_points(&ws, &doc_id);
+        assert_eq!(versions.len(), 1, "one version: {versions:?}");
+        let mut stored = page_shapes(&state.doc_store().get_document(&ws, &doc_id).unwrap());
+        stored.sort();
+        assert_eq!(stored, ["e0", "e1", "e2", "s1"]);
+    }
+
+    /// A document a close left open, still changing after its flushes, is
+    /// closed by the next sweep once nothing is left unsaved and no client
+    /// uses it. The leave kept one version of it as it left it open.
+    #[tokio::test]
+    async fn a_document_a_close_left_open_is_closed_by_the_next_sweep() {
+        let state = test_server_state_sidecars(true);
+        let (ws, doc_id, left) = edited_after_each_flush(&state, "doc-busy", usize::MAX);
+        state.evict_doc_if_unused(&ws, &doc_id).await;
+        assert!(state.sync_registry().get(&ws, &doc_id).is_some(), "left open while it kept changing");
+
+        left.store(0, Ordering::SeqCst);
+        state.sweep_snapshots(SWEEP_TICK);
+        *state.window_hook.lock().unwrap() = None;
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "the sweep closed it");
+        let stored = page_shapes(&state.doc_store().get_document(&ws, &doc_id).unwrap());
+        assert_eq!(stored.len(), 2 + CLOSE_FLUSHES, "with every edit saved: {stored:?}");
+        assert_eq!(state.doc_store().list_recovery_points(&ws, &doc_id).len(), 1, "and one version, the leave's");
+    }
+
+    /// A leave keeps its version when another close closes the document
+    /// after the leave's flush (a sweep's, which keeps none).
+    #[tokio::test]
+    async fn a_leave_keeps_its_version_when_another_close_closes_the_document_first() {
+        let state = test_server_state_sidecars(true);
+        let (ws, doc_id, _) = edited_after_each_flush(&state, "doc-shut", 0);
+        let (closing, shut_ws, shut_doc) = (Arc::downgrade(&state), ws.clone(), doc_id.clone());
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            if let (true, Some(state)) = (at == "snapshot-let-go", closing.upgrade()) {
+                state.sync_registry().evict(&shut_ws, &shut_doc);
+            }
+        }));
+        state.evict_doc_if_unused(&ws, &doc_id).await;
+        *state.window_hook.lock().unwrap() = None;
+
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "closed");
+        assert_eq!(state.doc_store().list_recovery_points(&ws, &doc_id).len(), 1, "with the leave's version");
+    }
+
+    /// How a document is put to use as a close flushes it.
+    #[derive(Clone, Copy, Debug)]
+    enum PutToUse {
+        /// A client joins it.
+        Join,
+        /// A restore of it starts.
+        Restore,
+    }
+
+    /// An open document with an edit to save, put to use (`how`) as the next
+    /// snapshot of it has taken the edit: after a close looked for its users,
+    /// and before it decides. Returns the slot of the restore started.
+    fn put_to_use_as_it_flushes(
+        state: &Arc<ServerState>,
+        id: &str,
+        how: PutToUse,
+    ) -> (WorkspaceId, DocId, Arc<std::sync::Mutex<Option<RestoreSlot>>>) {
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path(id.to_string()).unwrap();
+        state.doc_store().save_client_document(&ws, generation_body(id, 1), None, None, alices(false)).unwrap();
+        let handle = state.open_doc(&ws, &doc_id).unwrap();
+        handle.insert_shapes("p1", &[("e0".to_string(), shape_json("e0"))]).unwrap();
+        handle.mark_dirty();
+        let (client_id, client, _queue) = client_record(state, &ws, Some(&doc_id));
+        let client = std::sync::Mutex::new(Some(client));
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let (using, keeping, using_ws, using_doc) = (Arc::downgrade(state), slot.clone(), ws.clone(), doc_id.clone());
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            let (true, Some(state)) = (at == "after-take-dirty", using.upgrade()) else {
+                return;
+            };
+            match how {
+                PutToUse::Join => {
+                    if let Some(client) = client.lock().unwrap().take() {
+                        state.clients.try_write().expect("the client map is free").insert(client_id, client);
+                    }
+                }
+                PutToUse::Restore => {
+                    let mut kept = keeping.lock().unwrap();
+                    if kept.is_none() {
+                        *kept = state.begin_restore(&using_ws, &using_doc);
+                    }
+                }
+            }
+        }));
+        (ws, doc_id, slot)
+    }
+
+    /// A close leaves open a document put to use as it flushes it, after it
+    /// looked for users: one a client joins, as the last leave or a sweep
+    /// flushes it, or one a restore of starts as a sweep does. The close
+    /// decides again holding the document's turn. The leave keeps its
+    /// version all the same.
+    #[tokio::test]
+    async fn a_close_leaves_open_a_document_put_to_use_as_it_closes() {
+        for (how, leave) in [(PutToUse::Join, true), (PutToUse::Join, false), (PutToUse::Restore, false)] {
+            let case = format!("{how:?} as {}", if leave { "a leave closes" } else { "a sweep closes" });
+            let state = test_server_state_sidecars(true);
+            let (ws, doc_id, slot) = put_to_use_as_it_flushes(&state, "doc-taken", how);
+            if leave {
+                state.evict_doc_if_unused(&ws, &doc_id).await;
+            } else {
+                state.sweep_snapshots(SWEEP_TICK);
+            }
+            *state.window_hook.lock().unwrap() = None;
+
+            assert!(state.sync_registry().get(&ws, &doc_id).is_some(), "{case}: left open");
+            let stored = page_shapes(&state.doc_store().get_document(&ws, &doc_id).unwrap());
+            assert!(stored.iter().any(|shape| shape == "e0"), "{case}: with its edit saved: {stored:?}");
+            if leave {
+                assert_eq!(state.doc_store().list_recovery_points(&ws, &doc_id).len(), 1, "{case}: and its version");
+            }
+            drop(slot.lock().unwrap().take());
+        }
+    }
+
+    /// A join waits while a close decides: the close holds the client map,
+    /// read, from finding no client joined until the handle is gone, so no
+    /// client joins in between and is handed the closing handle.
+    #[tokio::test]
+    async fn a_join_waits_while_a_close_decides() {
+        let state = test_server_state_sidecars(true);
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc-closing".to_string()).unwrap();
+        state.doc_store().save_client_document(&ws, generation_body("doc-closing", 1), None, None, alices(false)).unwrap();
+        state.open_doc(&ws, &doc_id).unwrap();
+        let joinable = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (watching, seen) = (Arc::downgrade(&state), joinable.clone());
+        state.sync_registry().set_hook(move |at, _| {
+            if let (true, Some(state)) = (at == "closing", watching.upgrade()) {
+                seen.lock().unwrap().push(state.clients.try_write().is_ok());
+            }
+        });
+        state.evict_doc_if_unused(&ws, &doc_id).await;
+        state.sync_registry().set_hook(|_, _| {});
+
+        assert_eq!(*joinable.lock().unwrap(), [false], "no join while the close decided");
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "and it closed");
+    }
+
+    /// A sweep closes only a document no client uses: one a client is joined
+    /// to stays open, however long it has nothing unsaved.
+    #[tokio::test]
+    async fn a_sweep_leaves_open_a_document_a_client_is_joined_to() {
+        let state = test_server_state_sidecars(true);
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc-joined".to_string()).unwrap();
+        state.doc_store().save_client_document(&ws, generation_body("doc-joined", 1), None, None, alices(false)).unwrap();
+        let (_client, _rx) = client_joined_to(&state, &ws, Some(&doc_id)).await;
+        state.open_doc(&ws, &doc_id).unwrap();
+        for _ in 0..2 {
+            state.sweep_snapshots(SWEEP_TICK);
+        }
+        assert!(state.sync_registry().get(&ws, &doc_id).is_some(), "the joined client's document stays open");
+    }
+
+    /// A join counts as using its document from before it opens it: it is in
+    /// the client map, joined to the document, when the document's body is
+    /// read to open it. So a close (a leave's or a sweep's) deciding as the
+    /// join opens the document finds it in use.
+    #[tokio::test]
+    async fn a_join_counts_as_using_its_document_before_it_opens_it() {
+        let state = test_server_state_sidecars(true);
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc-joining".to_string()).unwrap();
+        state.doc_store().save_client_document(&ws, generation_body("doc-joining", 1), None, None, alices(false)).unwrap();
+        let (client, _rx) = client_joined_to(&state, &ws, None).await;
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let (watching, slot, wanted) = (state.clone(), seen.clone(), doc_id.clone());
+        state.doc_store().set_window_hook(Some(Arc::new(move |_: &DocumentStore, at: &str| {
+            if at == "body-read-to-open" {
+                let in_use = watching.clients.try_read().ok().map(|clients| {
+                    clients.values().any(|c| c.current_doc_id.as_ref() == Some(&wanted))
+                });
+                *slot.lock().unwrap() = Some(in_use);
+            }
+        })));
+        let frame = encode_message(MESSAGE_JOIN_DOC, &JoinDocRequest { doc_id: doc_id.clone() }).unwrap();
+        handle_join_doc(client, &frame, &state).await;
+        state.doc_store().set_window_hook(None);
+
+        assert_eq!(*seen.lock().unwrap(), Some(Some(true)), "joined when its body was read");
+        assert!(state.sync_registry().get(&ws, &doc_id).is_some(), "and opened");
+    }
+
+    /// The empty-page guard keeps the state a snapshot is about to empty as a
+    /// version holding the save lock, and only from the document's live
+    /// state: a delete and a restore over the id landing just before leave
+    /// the restored document with no version of the deleted one's.
+    #[test]
+    fn the_empty_page_guard_keeps_no_version_from_a_handle_no_longer_live() {
+        let state = test_server_state_sidecars(true);
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc-emptied".to_string()).unwrap();
+        let store = state.doc_store();
+        store.save_client_document(&ws, generation_body("doc-emptied", 1), None, None, alices(false)).unwrap();
+        let deleted_ones = state.open_doc(&ws, &doc_id).unwrap();
+        deleted_ones.clear_shapes("p1");
+        deleted_ones.mark_dirty();
+        let (meanwhile, ws2, id2) = (state.clone(), ws.clone(), doc_id.clone());
+        *state.window_hook.lock().unwrap() = Some(Arc::new(move |at: &str, _: &DocHandle| {
+            if at == "before-backup" {
+                let store = meanwhile.doc_store();
+                assert!(store.delete_document(&ws2, &id2).unwrap());
+                store.save_client_document(&ws2, generation_body("doc-emptied", 2), None, None, alices(true)).unwrap();
+            }
+        }));
+        state.snapshot_doc(&ws, &doc_id, &deleted_ones);
+        *state.window_hook.lock().unwrap() = None;
+
+        assert!(store.list_recovery_points(&ws, &doc_id).is_empty(), "no version of the deleted document's");
+        assert_eq!(opened_shapes(&state, &ws, &doc_id), ["s2"]);
+    }
+
+    /// Snapshots, openings and flushes racing a document's delete and its
+    /// restore, round after round: no sidecar of a deleted document is left
+    /// after its delete, and each restored document opens from its own body.
+    #[test]
+    fn snapshots_racing_deletes_and_restores_leave_nothing_of_a_deleted_document() {
+        use std::sync::atomic::AtomicBool;
+        let state = test_server_state_sidecars(true);
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc-raced".to_string()).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let racers: Vec<_> = (0..4)
+            .map(|n| {
+                let (state, ws, doc_id, stop) = (state.clone(), ws.clone(), doc_id.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        if n == 3 {
+                            let _ = state.flush_for_version(&ws, &doc_id);
+                        } else if let Ok(handle) = state.open_doc(&ws, &doc_id) {
+                            handle.mark_dirty();
+                            state.snapshot_doc(&ws, &doc_id, &handle);
+                        }
+                    }
+                })
+            })
+            .collect();
+        let store = state.doc_store();
+        let (mut left, mut stale) = (Vec::new(), Vec::new());
+        for gen in 1..=30u64 {
+            let restored = store.save_client_document(&ws, generation_body("doc-raced", gen), None, None, alices(true));
+            assert!(matches!(restored, Ok(crate::server::documents::SaveOutcome::Created { .. })), "{restored:?}");
+            std::thread::sleep(std::time::Duration::from_micros(gen * 37 % 300));
+            if opened_shapes(&state, &ws, &doc_id) != [format!("s{gen}")] {
+                stale.push(gen);
+            }
+            assert!(store.delete_document(&ws, &doc_id).unwrap());
+            if store.load_ydoc_binary(&ws, &doc_id).is_some() {
+                left.push(gen);
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        for racer in racers {
+            racer.join().unwrap();
+        }
+        assert!(left.is_empty(), "a sidecar was left after the delete of generations {left:?}");
+        assert!(stale.is_empty(), "generations {stale:?} opened with another's state");
+    }
+
+    /// A document opened while it's deleted isn't left open: its body is read
+    /// holding its turn in the registry, which the delete's close of the live
+    /// state waits for, and what the opening put in is then dropped. Read
+    /// before the turn, the body would go in after the close, the deleted
+    /// document's state open for a document restored over its id.
+    #[test]
+    fn a_document_opened_while_it_is_deleted_is_not_left_open() {
+        let state = test_server_state_sidecars(true);
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc-opening".to_string()).unwrap();
+        state.doc_store().save_client_document(&ws, generation_body("doc-opening", 1), None, None, alices(false)).unwrap();
+        let deleted = Arc::new(std::sync::Mutex::new(None));
+        let (meanwhile, ws2, id2, slot) = (state.clone(), ws.clone(), doc_id.clone(), deleted.clone());
+        state.doc_store().set_window_hook(Some(Arc::new(move |_: &DocumentStore, at: &str| {
+            if at != "body-read-to-open" {
+                return;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (state, ws, doc_id) = (meanwhile.clone(), ws2.clone(), id2.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(state.doc_store().delete_document(&ws, &doc_id));
+            });
+            // Long enough for a delete that doesn't wait for this opening.
+            let ended = rx.recv_timeout(std::time::Duration::from_millis(300)).ok();
+            *slot.lock().unwrap() = Some((ended, rx));
+        })));
+        let opened = state.open_doc(&ws, &doc_id);
+        state.doc_store().set_window_hook(None);
+
+        let (ended, rx) = deleted.lock().unwrap().take().expect("the body was read to open it");
+        assert!(ended.is_none(), "the delete waited for the opening");
+        assert_eq!(rx.recv().unwrap(), Ok(true));
+        assert!(opened.is_ok(), "it was opened from the body read before the delete");
+        assert!(state.sync_registry().get(&ws, &doc_id).is_none(), "and isn't left open");
     }
 
 }

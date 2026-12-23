@@ -211,6 +211,12 @@ paths:
           description: |
             The document was deleted already, and is no longer listed. Unlike
             404, this is definite: a client may keep its copy in Trash.
+        '500':
+          description: |
+            The delete failed. One that fails once the document's body is
+            removed has deleted the document all the same: it is no longer
+            served, and only a restore takes its id. A retry answers 410, or
+            finishes the delete.
 
   /api/docs/{id}/share:
     parameters:

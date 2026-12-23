@@ -7,6 +7,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { renderHook } from '@testing-library/react';
 import type { WorkspaceMember } from '../api/webClient';
 
 const h = vi.hoisted(() => ({
@@ -24,6 +25,7 @@ vi.mock('./activeWorkspace', () => ({
 import {
   useWorkspaceDirectory,
   resolvePersonName,
+  usePersonName,
   UNKNOWN_PERSON,
 } from './workspaceDirectoryStore';
 
@@ -54,6 +56,17 @@ describe('resolvePersonName', () => {
     // rendered a UUID. A UUID tells a reader nothing.
     const id = 'c6df1e26-508b-447e-8fc8-3ac529b58b53';
     expect(resolvePersonName(id, id)).toBe(UNKNOWN_PERSON);
+  });
+
+  it('passes over an id the roster holds in place of a name', async () => {
+    h.getWorkspaceMembers.mockResolvedValue([
+      { ...PRIYA, displayName: 'u-priya', email: 'priya@example.com' },
+      { ...NAMELESS, displayName: 'u-nameless', email: null },
+    ]);
+    await useWorkspaceDirectory.getState().ensureLoaded();
+    expect(resolvePersonName('u-priya')).toBe('priya@example.com');
+    expect(resolvePersonName('u-nameless')).toBe(UNKNOWN_PERSON);
+    expect(renderHook(() => usePersonName('u-nameless')).result.current).toBe(UNKNOWN_PERSON);
   });
 
   it('prefers the roster display name over whatever the record stored', async () => {
