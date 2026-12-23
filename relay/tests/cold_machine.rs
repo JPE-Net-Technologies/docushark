@@ -2617,6 +2617,11 @@ async fn a_finalize_records_only_what_storage_checked() {
         assert_eq!(relay.recorded_file_bytes().await, before, "{checksum:?}: nothing recorded");
         assert_eq!(relay.head_and_get("dana", photo).await, NOT_READ, "{checksum:?}");
     }
+    // Nor other bytes put in the place of a file that's recorded.
+    assert_eq!(relay.put_on(&minted, photo).await, StatusCode::OK);
+    assert_eq!(relay.finalize_as("dana", photo).await.0, StatusCode::OK);
+    relay.plant(&minted, b"other bytes", None, true);
+    assert_eq!(relay.finalize_as("dana", photo).await.0, StatusCode::CONFLICT, "recorded already");
     // Storage that doesn't answer isn't storage without the file: the editor
     // tries again rather than sending it again.
     relay.fake.down.store(true, Ordering::SeqCst);
