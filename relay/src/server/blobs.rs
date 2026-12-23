@@ -209,28 +209,6 @@ impl std::fmt::Display for SaveBlobError {
 /// uploads its files first and writes the documents that show them after.
 pub const POSSESSION_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// The most bound upload links remembered at once. Past it, the oldest is
-/// forgotten first, and its upload finalizes without possession.
-pub const MINTED_UPLOADS_IN_ALL: usize = 100_000;
-
-/// The upload links minted bound to their file, by nonce: for whom, for
-/// which file, and until when. In memory only: after a restart, an upload
-/// under way still finalizes, without possession.
-#[derive(Default)]
-struct MintedUploads {
-    by_nonce: HashMap<String, MintedUpload>,
-    /// Nonces by when they lapse, oldest first. A used one stays until it
-    /// reaches the front.
-    lapsing: std::collections::VecDeque<(u64, String)>,
-}
-
-struct MintedUpload {
-    ws: WorkspaceId,
-    user: String,
-    hash: String,
-    lapses_at: u64,
-}
-
 /// The most sends [`RecentSends`] keeps for one caller in one workspace. An
 /// import sends one page's files and then writes that page, so the sends it
 /// still needs are its newest: the files that one write names. A prose write
@@ -484,8 +462,6 @@ pub struct BlobStore {
     ledger_mirror_tx: Option<UnboundedSender<WorkspaceId>>,
     /// Who sent which blob's bytes, and when ([`Self::record_possession`]).
     possession: RecentSends,
-    /// The bound upload links minted and not yet used ([`Self::remember_upload_link`]).
-    minted_uploads: std::sync::Mutex<MintedUploads>,
 }
 
 /// The blobs each document refers to, and the reverse: the documents that
@@ -604,7 +580,6 @@ impl BlobStore {
             provenance: RwLock::new(HashMap::new()),
             ledger_mirror_tx: None,
             possession: RecentSends::default(),
-            minted_uploads: std::sync::Mutex::new(MintedUploads::default()),
         };
 
         // Load existing index + ACLs + per-doc references + provenance.
@@ -870,8 +845,9 @@ impl BlobStore {
     /// [`POSSESSION_TTL_MS`] they may then name the blob in a document, as a
     /// write that sends the bytes in the same call may: they have the file, so
     /// the document reveals nothing to them. Bytes put on an upload URL go
-    /// straight to object storage, so the relay never sees who sent them, and
-    /// a finalize records nothing here.
+    /// straight to object storage, so the relay never sees who sent them: a
+    /// finalize records it only when the URL was bound and storage kept the
+    /// caller's own nonce.
     pub fn record_possession(&self, ws: &WorkspaceId, user: &str, hash: &str) {
         self.record_possession_at(ws, user, hash, epoch_ms());
     }
@@ -879,57 +855,6 @@ impl BlobStore {
     /// [`Self::record_possession`] at `at_ms`, in milliseconds since the epoch.
     pub(crate) fn record_possession_at(&self, ws: &WorkspaceId, user: &str, hash: &str, at_ms: u64) {
         self.possession.record(ws, user, hash, at_ms);
-    }
-
-    /// Remember that the bound upload link with `nonce` was minted for
-    /// `user`'s upload of `hash` to `ws`, until `lapses_at` (ms since the
-    /// epoch), the link's own lapse.
-    pub fn remember_upload_link(&self, nonce: &str, ws: &WorkspaceId, user: &str, hash: &str, lapses_at: u64) {
-        self.remember_upload_link_at(nonce, ws, user, hash, lapses_at, epoch_ms());
-    }
-
-    /// [`Self::remember_upload_link`] at `now_ms`.
-    pub(crate) fn remember_upload_link_at(&self, nonce: &str, ws: &WorkspaceId, user: &str, hash: &str, lapses_at: u64, now_ms: u64) {
-        let Ok(mut minted) = self.minted_uploads.lock() else {
-            return;
-        };
-        let MintedUploads { by_nonce, lapsing } = &mut *minted;
-        while let Some((at, _)) = lapsing.front() {
-            let full = by_nonce.len() >= MINTED_UPLOADS_IN_ALL || lapsing.len() >= 2 * MINTED_UPLOADS_IN_ALL;
-            if *at > now_ms && !full {
-                break;
-            }
-            let Some((at, old)) = lapsing.pop_front() else {
-                break;
-            };
-            if by_nonce.get(&old).is_some_and(|m| m.lapses_at == at) {
-                by_nonce.remove(&old);
-            }
-        }
-        let upload = MintedUpload { ws: ws.clone(), user: user.to_string(), hash: hash.to_string(), lapses_at };
-        by_nonce.insert(nonce.to_string(), upload);
-        lapsing.push_back((lapses_at, nonce.to_string()));
-    }
-
-    /// Whether `nonce` is that of a bound link minted for `user`'s upload of
-    /// `hash` to `ws` that hasn't lapsed. A match is used up.
-    pub fn take_upload_link(&self, nonce: &str, ws: &WorkspaceId, user: &str, hash: &str) -> bool {
-        self.take_upload_link_at(nonce, ws, user, hash, epoch_ms())
-    }
-
-    /// [`Self::take_upload_link`] at `now_ms`.
-    pub(crate) fn take_upload_link_at(&self, nonce: &str, ws: &WorkspaceId, user: &str, hash: &str, now_ms: u64) -> bool {
-        let Ok(mut minted) = self.minted_uploads.lock() else {
-            return false;
-        };
-        let matches = minted
-            .by_nonce
-            .get(nonce)
-            .is_some_and(|m| m.lapses_at > now_ms && m.ws == *ws && m.user == user && m.hash == hash);
-        if matches {
-            minted.by_nonce.remove(nonce);
-        }
-        matches
     }
 
     /// Whether `user` sent `hash`'s bytes to `ws` within
@@ -2566,45 +2491,6 @@ impl VersionRingObserver for BlobStore {
 mod tests {
     use super::*;
     use tempfile::tempdir;
-
-    /// A bound upload link counts once, for whom and for what it was minted,
-    /// until it lapses with its link.
-    #[test]
-    fn an_upload_link_counts_once_for_whom_and_what_it_was_minted() {
-        let dir = tempdir().unwrap();
-        let store = BlobStore::new(dir.path().to_path_buf());
-        let (ws, other) = (WorkspaceId::single_tenant(), WorkspaceId::from_configured("other").unwrap());
-        store.remember_upload_link_at("n1", &ws, "dana", "h1", 2_000, 1_000);
-        assert!(!store.take_upload_link_at("n1", &ws, "bob", "h1", 1_500), "another caller");
-        assert!(!store.take_upload_link_at("n1", &ws, "dana", "h2", 1_500), "another file");
-        assert!(!store.take_upload_link_at("n1", &other, "dana", "h1", 1_500), "another workspace");
-        assert!(!store.take_upload_link_at("n2", &ws, "dana", "h1", 1_500), "another link");
-        assert!(store.take_upload_link_at("n1", &ws, "dana", "h1", 1_500));
-        assert!(!store.take_upload_link_at("n1", &ws, "dana", "h1", 1_500), "used up");
-        store.remember_upload_link_at("n3", &ws, "dana", "h1", 2_000, 1_000);
-        assert!(store.take_upload_link_at("n3", &ws, "dana", "h1", 1_999), "until its link lapses");
-        store.remember_upload_link_at("n4", &ws, "dana", "h1", 2_000, 1_000);
-        assert!(!store.take_upload_link_at("n4", &ws, "dana", "h1", 2_000), "and not after");
-    }
-
-    /// The links remembered are bounded: past the bound the oldest goes
-    /// first, and lapsed ones go as new ones come.
-    #[test]
-    fn the_upload_links_remembered_are_bounded() {
-        let dir = tempdir().unwrap();
-        let store = BlobStore::new(dir.path().to_path_buf());
-        let ws = WorkspaceId::single_tenant();
-        for n in 0..=MINTED_UPLOADS_IN_ALL {
-            store.remember_upload_link_at(&format!("n{n}"), &ws, "dana", "h", 10_000_000, 1_000);
-        }
-        assert_eq!(store.minted_uploads.lock().unwrap().by_nonce.len(), MINTED_UPLOADS_IN_ALL);
-        assert!(!store.take_upload_link_at("n0", &ws, "dana", "h", 2_000), "the oldest is forgotten first");
-        assert!(store.take_upload_link_at("n1", &ws, "dana", "h", 2_000));
-        assert!(store.take_upload_link_at(&format!("n{MINTED_UPLOADS_IN_ALL}"), &ws, "dana", "h", 2_000));
-        store.remember_upload_link_at("late", &ws, "dana", "h", 20_000_000, 10_000_001);
-        let minted = store.minted_uploads.lock().unwrap();
-        assert_eq!((minted.by_nonce.len(), minted.lapsing.len()), (1, 1), "every earlier link had lapsed");
-    }
 
     // JP-370 (C1): the reverse lookup powering the blob read gate — which docs
     // in a workspace reference a given hash, scoped to that workspace.

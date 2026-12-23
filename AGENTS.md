@@ -376,7 +376,8 @@ or who can read a document that refers to the file
 `get_file` are the reference pattern. `HEAD /api/blobs/:hash` still tells any
 member whether the workspace stores a file: editors send a file again when it
 says no. With bound uploads (`[storage.s3] bind_uploads`), a finished upload
-counts as sending the file, so HEAD asks the rule too.
+counts as sending the file, so HEAD asks the rule too, and so does `finalize`
+for a file the caller's own link didn't store.
 
 **When extending the DSL adapter** (`relay/src/mcp/adapter.rs`), keep field
 names and defaults in sync with the TS handlers in `src/shapes/*.ts`

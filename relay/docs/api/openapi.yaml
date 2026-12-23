@@ -966,7 +966,9 @@ paths:
         the blob's hash. An object with another checksum, or none, is refused
         with 409 `upload_unverified`, and nothing is recorded. The caller
         counts as having sent the bytes, for 24 hours, when the object came
-        through an upload minted for them and for this blob.
+        through an upload minted for them and for this blob. A caller who
+        neither sent the blob nor may read it gets the 404 of a blob that
+        isn't stored.
       security:
         - bearerAuth: []
       requestBody:
@@ -994,7 +996,7 @@ paths:
                     type: integer
                     format: int64
         '404':
-          description: No uploaded object found for this hash (the PUT never landed).
+          description: No uploaded object found for this hash (the PUT never landed; with bound uploads, or not the caller's and not readable to them).
         '409':
           description: |
             A filesystem backend (`presign_unsupported`), or, with bound

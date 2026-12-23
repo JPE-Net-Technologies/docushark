@@ -324,8 +324,9 @@ pub(crate) fn normalize_stored_mime(mime: &str) -> String {
 /// enforcement on, an orphan blob (no referencing doc) is readable only by
 /// whoever sent its bytes; not by a workspace owner or admin either. Every read
 /// by hash asks this: `GET /api/blobs/:hash`, `download-url` and the upload
-/// shortcut (MCP `get_file` asks [`blob_read_allowed`]). `HEAD` tells any
-/// member whether the workspace stores the blob.
+/// shortcut (MCP `get_file` asks [`blob_read_allowed`]). With upload links
+/// bound, so do `HEAD` and `finalize`; without, `HEAD` tells any member
+/// whether the workspace stores the blob.
 pub(crate) fn caller_can_read_blob(
     state: &Arc<ServerState>,
     ws: &WorkspaceId,
@@ -1180,12 +1181,7 @@ async fn blob_upload_url_handler(
         return unavailable(WorkspaceUnavailable::Unreadable);
     }
     let mint = if s3.binds_uploads() {
-        let nonce = s3.new_upload_nonce();
-        let mint = s3.presign_put_bound(&ws, &hash, &mime, &nonce);
-        state
-            .blob_store()
-            .remember_upload_link(&nonce, &ws, &claims.sub, &hash, mint.expires_at);
-        mint
+        s3.presign_put_bound(&ws, &claims.sub, &hash, &mime)
     } else {
         s3.presign_put(&ws, &hash, &mime)
     };
@@ -1222,7 +1218,7 @@ async fn blob_finalize_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, _role, limits) = match resolve_workspace(&state, &claims).await {
+    let (ws, role, limits) = match resolve_workspace(&state, &claims).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -1238,26 +1234,43 @@ async fn blob_finalize_handler(
     };
 
     // Authoritative size from the object store; absent = the PUT never landed.
-    // With upload links bound, also the checksum storage checked the bytes
-    // against, which must be the file's, and the nonce of the link that
-    // stored them. Bytes storage didn't check are refused, and nothing is
-    // recorded.
-    let (size, nonce) = if s3.binds_uploads() {
+    // With upload links bound, also the nonce of the link that stored the
+    // bytes, which says whether the caller sent them, and the checksum storage
+    // checked them against, which must be the file's. Bytes storage didn't
+    // check are refused, and nothing is recorded.
+    let (size, sent) = if s3.binds_uploads() {
         match s3.head_object_checked(&ws, &hash).await {
-            Ok(Some(object)) if object.checksum_matches(&hash) => (object.size, object.nonce),
             Ok(Some(object)) => {
-                log::warn!(
-                    "finalize refused for {}/{}: {}",
-                    ws.as_str(),
-                    hash,
-                    if object.checksum_sha256.is_none() {
-                        "storage kept no SHA-256 checksum for the object: stored another way, or by storage \
-                         that doesn't check one on a presigned upload ([storage.s3] bind_uploads needs it)"
-                    } else {
-                        "the object's SHA-256 checksum isn't the file's"
+                let sent = s3.stored_through_link_of(&object, &ws, &claims.sub, &hash);
+                // A file the caller neither sent nor may read is answered as
+                // one that isn't stored: its hash alone would tell them it is,
+                // and a finalize would bring back one deleted a moment ago.
+                if !sent && !caller_can_read_blob(&state, &ws, &hash, &claims.sub, role) {
+                    if object.nonce.is_none() {
+                        log::warn!(
+                            "finalize refused for {}/{}: storage kept no upload nonce for the object: stored another \
+                             way, or by storage that keeps no user metadata ([storage.s3] bind_uploads needs it)",
+                            ws.as_str(),
+                            hash
+                        );
                     }
-                );
-                return (StatusCode::CONFLICT, ApiError::body("upload_unverified")).into_response();
+                    return (StatusCode::NOT_FOUND, ApiError::body("object_not_uploaded")).into_response();
+                }
+                if !object.checksum_matches(&hash) {
+                    log::warn!(
+                        "finalize refused for {}/{}: {}",
+                        ws.as_str(),
+                        hash,
+                        if object.checksum_sha256.is_none() {
+                            "storage kept no SHA-256 checksum for the object: stored another way, or by storage \
+                             that doesn't check one on a presigned upload ([storage.s3] bind_uploads needs it)"
+                        } else {
+                            "the object's SHA-256 checksum isn't the file's"
+                        }
+                    );
+                    return (StatusCode::CONFLICT, ApiError::body("upload_unverified")).into_response();
+                }
+                (object.size, sent)
             }
             Ok(None) => {
                 return (StatusCode::NOT_FOUND, ApiError::body("object_not_uploaded")).into_response();
@@ -1282,7 +1295,7 @@ async fn blob_finalize_handler(
                     .into_response();
             }
         };
-        (size, None)
+        (size, false)
     };
 
     // Re-run the quota against the *real* size; a new grant that would exceed
@@ -1318,12 +1331,10 @@ async fn blob_finalize_handler(
         .record_finalized_blob(&ws, &hash, size, &mime, &claims.sub)
     {
         // The bytes went straight to storage, so the relay never saw who sent
-        // them. With upload links bound, the nonce storage kept says which link
-        // stored them: when it is that of a link minted for this caller and
-        // this file, the caller sent them. Otherwise a finalize records no one
-        // as having the file (`BlobStore::record_possession`).
+        // them: only a bound link's nonce says so. Otherwise a finalize
+        // records no one as having the file (`BlobStore::record_possession`).
         Ok(meta) => {
-            if nonce.is_some_and(|n| state.blob_store().take_upload_link(&n, &ws, &claims.sub, &hash)) {
+            if sent {
                 state.blob_store().record_possession(&ws, &claims.sub, &hash);
             }
             (
