@@ -25,11 +25,6 @@ const DIAGRAM_PADDING = 20;
 /** How long a PDF waits, over all its diagrams, for icons and file previews that aren't loaded yet. */
 const PDF_IMAGES_LIMIT_MS = 10_000;
 
-function imagesLimitMs(ctx: PDFRenderContext): number {
-  ctx.imagesUntil ??= Date.now() + PDF_IMAGES_LIMIT_MS;
-  return Math.max(0, ctx.imagesUntil - Date.now());
-}
-
 /**
  * Shapes placed in the PDF (DSK-42, DSK-44): the box they fill, as their
  * pixels at `baseScale` have always placed them (96 to the inch, shrunk to
@@ -51,6 +46,7 @@ async function placeShapes(
 ): Promise<{ width: number; height: number; draw: (x: number, y: number) => Promise<void> } | null> {
   const bounds = getExportBounds(exportData, scope);
   if (!bounds) return null;
+  const imagesWait = (ctx.imagesWait ??= { leftMs: PDF_IMAGES_LIMIT_MS });
   const laid = exportPixelSize(bounds, picture.padding, picture.baseScale);
   const size = calculateScaledDimensions(laid.width, laid.height, maxWidth, maxHeight);
 
@@ -70,7 +66,7 @@ async function placeShapes(
       background: picture.background,
       padding: picture.padding,
       filename: picture.filename,
-      imagesLimitMs: imagesLimitMs(ctx),
+      imagesWait,
     });
     ctx.doc.addImage({
       imageData: await blobToDataUrl(blob),
@@ -99,7 +95,7 @@ async function placeShapes(
             padding: picture.padding,
             background: picture.background,
             filename: picture.filename,
-            imagesLimitMs: imagesLimitMs(ctx),
+            imagesWait,
           },
           bounds,
         );

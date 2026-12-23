@@ -20,6 +20,11 @@ export interface MissingImage {
 /** How long an export waits for them, before it goes without. */
 const IMAGES_LIMIT_MS = 5000;
 
+/** Time left to wait for images, for one drawing or shared by several. Drawing takes none of it. */
+export interface ImagesWait {
+  leftMs: number;
+}
+
 let missing: MissingImage[] | null = null;
 
 /** Called where a shape is drawn without an image it asked for. */
@@ -39,8 +44,9 @@ export function missingFrom(draw: () => void): MissingImage[] {
   return images;
 }
 
-/** Wait while any of them is on its way, for up to `limitMs`. */
-export async function imagesArrive(images: readonly MissingImage[], limitMs = IMAGES_LIMIT_MS): Promise<void> {
-  const until = Date.now() + limitMs;
-  while (images.some((image) => image.loading()) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 20));
+/** Wait while any of them is on its way, for as long as `wait` has left. */
+export async function imagesArrive(images: readonly MissingImage[], wait: ImagesWait = { leftMs: IMAGES_LIMIT_MS }): Promise<void> {
+  const from = Date.now();
+  while (images.some((image) => image.loading()) && Date.now() - from < wait.leftMs) await new Promise((resolve) => setTimeout(resolve, 20));
+  wait.leftMs -= Date.now() - from;
 }

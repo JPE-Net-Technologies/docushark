@@ -4,12 +4,12 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-/** Files that are on this device, by hash. */
-const h = vi.hoisted(() => ({ here: new Set<string>() }));
+/** Files that are on this device, by hash, and those asked for. */
+const h = vi.hoisted(() => ({ here: new Set<string>(), asked: [] as string[] }));
 vi.mock('../storage/blobResolver', async (original) => ({
   ...(await original<typeof import('../storage/blobResolver')>()),
   peekBlobObjectUrl: (hash: string) => (h.here.has(hash) ? `blob:${hash}` : undefined),
-  requestBlobThumbnail: () => {},
+  requestBlobThumbnail: (hash: string) => void h.asked.push(hash),
 }));
 
 import { resetFileThumbnailCaches } from '../shapes/FileShape';
@@ -61,6 +61,7 @@ beforeEach(() => {
   vi.stubGlobal('Image', LateImage);
   LateImage.waiting = [];
   h.here.clear();
+  h.asked = [];
   clearAllIconCache();
   resetFileThumbnailCaches();
   onCanvas = [];
@@ -101,12 +102,19 @@ describe('an export', () => {
 
   it('goes without one that takes too long, and doesn’t wait for one that failed', async () => {
     const late = vi.fn();
-    void exportToPng(dataOf(file()), { ...options, imagesLimitMs: 100 }).then(late);
+    const wait = { leftMs: 100 };
+    void exportToPng(dataOf(file()), { ...options, imagesWait: wait }).then(late);
     await pass(99);
     expect(late).not.toHaveBeenCalled();
     await pass(21);
     expect(late).toHaveBeenCalled();
     expect(inPicture).toEqual([]);
+
+    // Another that shares the wait has none left.
+    const shares = vi.fn();
+    void exportToPng(dataOf(file()), { ...options, imagesWait: wait }).then(shares);
+    await pass(0);
+    expect(shares).toHaveBeenCalled();
 
     fail();
     const next = vi.fn();
@@ -178,8 +186,11 @@ describe('what an export waits for', () => {
     await pass(0);
     expect(run.done).toBe(true);
     expect(run.missing).toHaveLength(1);
+    h.asked = [];
     expect(run.missing[0]!.ready()).toBe(false);
     expect(run.missing[0]!.loading()).toBe(false);
+    // Looking isn't asking: a file that fails tells everyone waiting, and they look again.
+    expect(h.asked).toEqual([]);
     h.here.add('gone');
     expect(run.missing[0]!.ready()).toBe(false);
     arrive();

@@ -79,7 +79,7 @@ function drawInTurn(source: GroupSource, scale: number, onDark: boolean, wanted:
       autoInk: onDark ? 'white' : 'black',
       padding: GROUP_PICTURE_PADDING,
       filename: 'group',
-      imagesLimitMs: IMAGES_WAIT_MS,
+      imagesWait: { leftMs: IMAGES_WAIT_MS },
       onImagesMissing: (images) => (missing = images),
     });
     return { blob, missing };

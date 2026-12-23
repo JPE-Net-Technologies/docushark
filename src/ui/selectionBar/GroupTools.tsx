@@ -53,8 +53,11 @@ export function GroupTools({ selected }: { selected: Shape[] }) {
         <button
           type="button"
           className="selection-bar-more selection-bar-insert"
-          // A double-click is one diagram, not two.
-          onClick={(event) => event.detail < 2 && void insertInWriting()}
+          onClick={(event) => {
+            // A double-click is one diagram, not two; nor does Space, pressed next, add another.
+            if (event.detail < 2) void insertInWriting();
+            focusCanvas();
+          }}
           {...tip('Insert in writing', undefined, 'Show this diagram in the text. It changes there when you change it here.')}
         >
           <BookImage size={16} aria-hidden="true" /> Insert in writing

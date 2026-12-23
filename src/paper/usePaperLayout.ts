@@ -117,8 +117,6 @@ export function usePaperLayout(editor: Editor | null, active: boolean, options: 
     let again = false;
     let diagrams: string[] = [];
     let sizes = '';
-    /** A diagram changed size, so what comes after it moves, wherever the text was edited last. */
-    let resized = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let frame: number | undefined;
 
@@ -137,13 +135,13 @@ export function usePaperLayout(editor: Editor | null, active: boolean, options: 
         return;
       }
       running = true;
-      if (resized) laid = null;
-      resized = false;
       try {
         const { paginate, relayoutFrom } = await import('../utils/pdfExport/paginate');
         const doc = editor.state.doc;
         const pageId = useRichTextPagesStore.getState().activePageId ?? undefined;
         const pages = collectPdfPages(editor, cache);
+        // A diagram that changed size moves what comes after it, wherever the text was edited last.
+        if (diagramSizes(diagrams) !== sizes) laid = null;
         diagrams = diagramsIn(pages);
         sizes = diagramSizes(diagrams);
         const index = Math.max(0, pages.findIndex((page) => page.id === pageId));
@@ -215,9 +213,7 @@ export function usePaperLayout(editor: Editor | null, active: boolean, options: 
     const stopZoom = scroller ? watchPaperZoom(column, scroller, paperWidthPx(options), zoomed) : () => {};
     const stopFonts = onFontLoad(refit);
     const stopDiagrams = watchDiagrams(() => {
-      if (diagramSizes(diagrams) === sizes) return;
-      resized = true;
-      schedule();
+      if (diagramSizes(diagrams) !== sizes) schedule();
     });
     void layOut();
 

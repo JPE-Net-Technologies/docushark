@@ -3,10 +3,13 @@
  * kept as the shapes are. Selecting it (or resting the pointer on it) offers
  * the way to the diagram itself, and so does a double-click.
  */
-import type { ReactNode } from 'react';
+import { useRef, type MouseEvent, type ReactNode } from 'react';
+import { Selection, TextSelection } from '@tiptap/pm/state';
 import { NodeViewWrapper } from '@tiptap/react';
 import type { NodeViewProps } from '@tiptap/react';
 import { PencilRuler } from 'lucide-react';
+import { device } from '../platform/device';
+import { leaveCaret } from '../tiptap/EmbeddedGroupExtension';
 import { groupDisplayName } from './embeddedGroups';
 import { Icon } from './icons';
 import { showGroup } from './pages/showShape';
@@ -23,26 +26,33 @@ export function EmbeddedGroupComponent(props: NodeViewProps) {
   );
 }
 
-function EmbeddedGroup({ node, selected, editor, deleteNode }: NodeViewProps) {
+function EmbeddedGroup({ node, selected, editor, getPos }: NodeViewProps) {
   const { source, gone } = useGroupSource(node.attrs['groupId'] as string | null);
   const { url, width, height, failed } = useGroupImage(source);
   const editable = useEditorEditable(editor);
   const className = `embedded-group${selected ? ' embedded-group-selected' : ''}`;
+  const pressedOpen = useRef(false);
 
   if (gone) {
+    const remove = () => {
+      const at = getPos();
+      if (at === undefined) return;
+      const { tr } = editor.state;
+      tr.delete(at, at + node.nodeSize);
+      // Removed while selected, it would leave the next diagram selected instead, for the next letter typed to replace.
+      if (!(tr.selection instanceof TextSelection)) {
+        const place = tr.doc.resolve(at);
+        leaveCaret(tr, at, Selection.findFrom(place, -1, true) ?? Selection.findFrom(place, 1, true));
+      }
+      editor.view.dispatch(tr);
+      // This button had the focus, and goes with it: undo works from the writing. On a touch screen that would bring up the keyboard.
+      if (!device.isTouch()) editor.commands.focus(null, { scrollIntoView: false });
+    };
     const name = (node.attrs['groupName'] as string | null) || 'This diagram';
     return (
       <Notice className={className} text={`${name} is no longer a group on the canvas: it was deleted or ungrouped. Undoing that brings it back.`}>
         {editable && (
-          <button
-            type="button"
-            className="embedded-group-action"
-            onClick={() => {
-              deleteNode();
-              // This button had the focus, and goes with it: undo works from the writing.
-              editor.commands.focus();
-            }}
-          >
+          <button type="button" className="embedded-group-action" onClick={remove}>
             Remove it from the writing
           </button>
         )}
@@ -52,8 +62,19 @@ function EmbeddedGroup({ node, selected, editor, deleteNode }: NodeViewProps) {
   if (!source) return <div className={`${className} embedded-group-waiting`} contentEditable={false} />;
 
   const open = () => showGroup(source.pageId, source.group.id);
+  /**
+   * A tap shows the bar as it ends, so its click can land on this button though
+   * the finger came down on the picture. That tap selects it, as any other does.
+   */
+  const clickOpen = (event: MouseEvent) => {
+    const meant = pressedOpen.current || event.detail === 0;
+    pressedOpen.current = false;
+    const at = getPos();
+    if (meant || at === undefined) open();
+    else editor.commands.setNodeSelection(at);
+  };
   const openButton = (
-    <button type="button" className="embedded-group-action" onClick={open}>
+    <button type="button" className="embedded-group-action" onPointerDown={() => (pressedOpen.current = true)} onClick={clickOpen}>
       <Icon icon={PencilRuler} size={14} /> Open diagram
     </button>
   );

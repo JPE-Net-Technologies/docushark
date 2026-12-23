@@ -28,7 +28,7 @@ import { EmbeddedGroup } from '../tiptap/EmbeddedGroupExtension';
 import { PaperModeExtension } from '../tiptap/PaperModeExtension';
 import { DEFAULT_PDF_OPTIONS } from '../types/PDFExport';
 import type { Shape } from '../shapes/Shape';
-import { usePaperLayout } from './usePaperLayout';
+import { PAPER_LAYOUT_DELAY_MS, usePaperLayout } from './usePaperLayout';
 
 const base = { rotation: 0, opacity: 1, locked: false, visible: true, x: 0, y: 0 };
 const rect = (id: string) => ({ ...base, id, type: 'rectangle', width: 100, height: 50, strokeWidth: 2 }) as unknown as Shape;
@@ -99,6 +99,14 @@ it('and when it’s hidden, or its group is gone', async () => {
   act(() => useDocumentStore.getState().ungroupShape('g'));
   await pass(LAID_OUT_MS);
   expect(h.whole).toHaveBeenCalledTimes(4);
+});
+
+it('and when it grows between a letter typed and the layout for it', async () => {
+  act(() => void editor.commands.insertContentAt(editor.state.doc.content.size - 1, 'x'));
+  await pass(PAPER_LAYOUT_DELAY_MS / 2);
+  change('a', { height: 400 });
+  await pass(LAID_OUT_MS);
+  expect(h.whole).toHaveBeenCalledTimes(2);
 });
 
 it('doesn’t for a change elsewhere on the canvas, or one that keeps its size', async () => {

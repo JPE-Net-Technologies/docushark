@@ -578,12 +578,17 @@ describe('a diagram', () => {
     expect(button('Group')).not.toBeNull();
   });
 
-  it('is inserted in the writing, once for a double-click', () => {
+  it('is inserted in the writing, once for a double-click, and leaves the canvas the keyboard', () => {
+    const canvas = vi.fn();
+    const release = registerCanvasFocus(canvas);
     select('a', 'b');
     show();
     fireEvent.click(button('Insert in writing')!, { detail: 1 });
+    expect(canvas).toHaveBeenCalledTimes(1);
     fireEvent.click(button('Insert in writing')!, { detail: 2 });
     expect(h.insert).toHaveBeenCalledTimes(1);
+    expect(canvas).toHaveBeenCalledTimes(2);
+    release();
   });
 
   describe('named', () => {

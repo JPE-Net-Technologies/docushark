@@ -99,14 +99,19 @@ function getThumbnailImage(shape: FileShape): HTMLImageElement | null {
   return img;
 }
 
-/** A file's preview, for a drawing that goes without it: it may come later, even once it was missing. */
+/**
+ * A file's preview, for a drawing that goes without it: it may come later, even
+ * once it was missing. These only look. Asking again for a file that can't be
+ * had tells everyone waiting that it failed, and they'd look again, for ever.
+ */
 function missingThumbnail(shape: FileShape): MissingImage {
-  const hash = blobHashFromRef(shape.preview?.thumbnail) ?? '';
+  const hash = blobHashFromRef(shape.preview?.thumbnail);
+  const image = () => (hash === null || peekBlobObjectUrl(hash) ? getThumbnailImage(shape) : null);
   return {
-    ready: () => isDrawable(getThumbnailImage(shape)),
+    ready: () => isDrawable(image()),
     loading: () => {
-      const image = getThumbnailImage(shape);
-      return image ? !image.complete : !isBlobMissing(hash);
+      const now = image();
+      return now ? !now.complete : hash !== null && !isBlobMissing(hash);
     },
   };
 }

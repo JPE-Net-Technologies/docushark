@@ -15,7 +15,7 @@ import { withPathRecording } from '../shapes/path/RecordedPath';
 import { svgCanvasContext } from './svgExport/svgCanvas';
 import { fontsOf } from '../fonts/canvasFont';
 import { fontsReady } from '../fonts/fontLoader';
-import { imagesArrive, missingFrom, type MissingImage } from './drawnImages';
+import { imagesArrive, missingFrom, type ImagesWait, type MissingImage } from './drawnImages';
 import type { GroupLabelPosition } from '../shapes/GroupStyles';
 
 /**
@@ -46,7 +46,7 @@ export interface ExportOptions {
    */
   autoInk?: 'auto' | 'black' | 'white';
   /** How long to wait for icons and file previews that aren't loaded yet. Default: 5 seconds. */
-  imagesLimitMs?: number;
+  imagesWait?: ImagesWait;
   /** Told which icons and file previews the picture went without. */
   onImagesMissing?: (images: MissingImage[]) => void;
 }
@@ -328,7 +328,7 @@ export async function exportToPng(
     let missing = missingFrom(draw);
     // If any icon or preview it shows wasn't here yet, wait for it, and draw again.
     if (missing.some((image) => image.loading())) {
-      await imagesArrive(missing, options.imagesLimitMs);
+      await imagesArrive(missing, options.imagesWait);
       missing = missingFrom(draw);
     }
     options.onImagesMissing?.(missing);
@@ -440,7 +440,7 @@ export async function imagesForDrawing(data: ExportData, options: ExportOptions,
   const ctx = document.createElement('canvas').getContext('2d');
   if (!ctx) return;
   const missing = missingFrom(() => drawExport(ctx, data, options, bounds, { width: bounds.width, height: bounds.height }));
-  await imagesArrive(missing, options.imagesLimitMs);
+  await imagesArrive(missing, options.imagesWait);
 }
 
 /**

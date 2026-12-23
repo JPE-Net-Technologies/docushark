@@ -32,6 +32,7 @@ import { usePageStore } from '../store/pageStore';
 import { useSessionStore } from '../store/sessionStore';
 import { useThemeStore } from '../store/themeStore';
 import type { Shape } from '../shapes/Shape';
+import { device } from '../platform/device';
 import { notifyBlobLoad } from '../storage/blobResolver';
 import { GONE_AFTER_MS } from './useGroupImage';
 
@@ -80,6 +81,7 @@ beforeEach(() => {
   const page = usePageStore.getState().createPage('Canvas');
   usePageStore.getState().setActivePage(page);
   draw(rect('a'), rect('other'), group());
+  useSessionStore.getState().clearSelection();
 });
 
 afterEach(() => {
@@ -264,6 +266,20 @@ describe('the way to the diagram itself', () => {
     expect([...useSessionStore.getState().selectedIds]).toEqual(['g']);
   });
 
+  it('isn’t a tap on the picture whose click lands on the button it brings up: that selects it', async () => {
+    open();
+    await pass(0);
+    const button = screen.getByRole('button', { name: 'Open diagram' });
+    fireEvent.pointerDown(picture()!);
+    fireEvent.click(button, { detail: 1 });
+    expect([...useSessionStore.getState().selectedIds]).toEqual([]);
+    expect(editor.state.selection.toJSON()).toMatchObject({ type: 'node' });
+
+    fireEvent.pointerDown(button);
+    fireEvent.click(button, { detail: 1 });
+    expect([...useSessionStore.getState().selectedIds]).toEqual(['g']);
+  });
+
   it('is a double-click too', async () => {
     open();
     await pass(0);
@@ -322,6 +338,42 @@ describe('when there is no picture to show', () => {
     // The button had the focus. Undo is the writing's now.
     await pass(50);
     expect(document.activeElement).toBe(editor.view.dom);
+  });
+
+  describe('taken out', () => {
+    const diagram = (id: string) => `<div data-type="embedded-group" data-group-id="${id}"></div>`;
+    /** Take out the one that's gone, then type a letter. What the writing holds: text, and the diagrams by id. */
+    async function removeAndType(html: string, before = () => {}) {
+      open(html);
+      await pass(0);
+      await pass(GONE_AFTER_MS);
+      act(before);
+      fireEvent.click(screen.getByRole('button', { name: 'Remove it from the writing' }));
+      act(() => editor.view.dispatch(editor.state.tr.insertText('x')));
+      await pass(50);
+      return editor.getJSON().content!.map((node) => node.attrs?.['groupId'] ?? node.content?.[0]?.text ?? '');
+    }
+
+    it('leaves the next diagram alone', async () => {
+      const select = (at: number) => () => void editor.commands.setNodeSelection(at);
+      expect(await removeAndType(`<p>Before</p>${diagram('gone')}${diagram('g')}<p>After</p>`, select(8))).toEqual(['Beforex', 'g', 'After']);
+      cleanup();
+      editor.destroy();
+      // With no text to type in, it gets a line.
+      expect(await removeAndType(`${diagram('gone')}${diagram('g')}`, select(0))).toEqual(['x', 'g']);
+    });
+
+    it('leaves the caret in the text it was in', async () => {
+      const caret = () => void editor.commands.setTextSelection(3);
+      expect(await removeAndType(`<p>Before</p><p>Then</p>${diagram('gone')}<p>After</p>`, caret)).toEqual(['Bexfore', 'Then', 'After']);
+    });
+
+    it('brings up no keyboard on a touch screen', async () => {
+      const touch = vi.spyOn(device, 'isTouch').mockReturnValue(true);
+      await removeAndType(`<p>Before</p>${diagram('gone')}<p>After</p>`);
+      expect(document.activeElement).not.toBe(editor.view.dom);
+      touch.mockRestore();
+    });
   });
 
   it('says so when the group is hidden on the canvas', async () => {

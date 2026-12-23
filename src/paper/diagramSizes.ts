@@ -20,13 +20,17 @@ export function diagramsIn(pages: readonly PDFRichTextPage[]): string[] {
   return [...ids];
 }
 
-/** How big each group prints now, as one string to compare. A group that's gone or hidden has no size. */
+/**
+ * How big each group prints now, as one string to compare. A group that's gone
+ * or hidden has no size. To a tenth of a pixel: moving a shape can change its
+ * size in the last decimal places.
+ */
 export function diagramSizes(groupIds: readonly string[]): string {
   return groupIds
     .map((id) => {
       const source = findGroup(id);
       const bounds = source && getExportBounds(source, 'selection');
-      return bounds ? `${bounds.width}×${bounds.height}` : '';
+      return bounds ? `${bounds.width.toFixed(1)}×${bounds.height.toFixed(1)}` : '';
     })
     .join(' ');
 }
