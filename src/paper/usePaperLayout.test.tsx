@@ -84,6 +84,10 @@ it('lays out again, from the start, when a diagram in the writing grows', async 
   change('a', { fill: '#ff0000' });
   await pass(LAID_OUT_MS);
   expect(h.whole).toHaveBeenCalledTimes(2);
+  // And the next edit goes on from where the text changed, as before.
+  act(() => void editor.commands.insertContentAt(1, 'x'));
+  await pass(LAID_OUT_MS);
+  expect([h.whole.mock.calls.length, h.resumed.mock.calls.length]).toEqual([2, 1]);
 });
 
 it('and when it’s hidden, or its group is gone', async () => {
