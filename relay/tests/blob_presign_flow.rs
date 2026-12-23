@@ -48,6 +48,8 @@ fn s3_storage_from_env() -> Option<StorageConfig> {
             key_prefix: String::new(),
             put_ttl_secs: 900,
             get_ttl_secs: 900,
+            // `RELAY_TEST_S3_BIND_UPLOADS=1` runs the flow with upload links bound.
+            bind_uploads: std::env::var("RELAY_TEST_S3_BIND_UPLOADS").is_ok_and(|v| v == "1" || v == "true"),
         }),
     })
 }
