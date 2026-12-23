@@ -270,8 +270,11 @@ pub struct S3StorageConfig {
     /// finalize checks the checksum storage kept. It also makes `HEAD
     /// /api/blobs/:hash` ask the read rule. Needs storage that checks the
     /// checksum on a presigned PUT and returns it on a HEAD with checksum mode
-    /// on, as R2 and S3 do: with storage that doesn't, finalize refuses every
-    /// upload rather than record bytes it couldn't check. Off by default.
+    /// on, as R2 and S3 do. With storage that doesn't, leave it off: a member's
+    /// link could overwrite a file someone else stored, although finalize
+    /// refuses to record it. The live check in `s3.rs`
+    /// (`bound_upload_link_against_live_endpoint`) says whether it does. Off by
+    /// default.
     pub bind_uploads: bool,
 }
 

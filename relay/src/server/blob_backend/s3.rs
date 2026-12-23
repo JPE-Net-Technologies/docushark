@@ -2161,7 +2161,7 @@ mod tests {
         assert!(counts(&nonce, &ws, "dana", &h1, made + UPLOAD_NONCE_TTL_MS - 1), "an upload that outlasts its link");
         assert!(!counts(&nonce, &ws, "dana", &h1, made + UPLOAD_NONCE_TTL_MS), "and not a day later");
         assert!(counts(&nonce, &ws, "dana", &h1, made - 5_000), "after a restart on a machine whose clock is behind");
-        assert!(UPLOAD_NONCE_TTL_MS > 900 * 1000, "longer than a link lasts");
+        assert_eq!(UPLOAD_NONCE_TTL_MS, 24 * 60 * 60 * 1000, "a day");
 
         assert!(backend("secret").upload_nonce_is_for(&nonce, &ws, "dana", &h1, made + 1), "after a restart");
         assert!(!backend("another").upload_nonce_is_for(&nonce, &ws, "dana", &h1, made + 1), "another storage key");

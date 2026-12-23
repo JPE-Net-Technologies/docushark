@@ -1160,8 +1160,11 @@ async fn blob_upload_url_handler(
     // Projected per-workspace quota — re-checked authoritatively at finalize.
     // JP-443: gate against the quota remaining after recorded document bytes,
     // so blobs + docs share the single storage meter.
+    // With upload links bound, the file may be stored and counted already, sent
+    // by someone else, and the caller can't be told. So only a file larger than
+    // the whole quota is refused here, and finalize decides the rest.
     if let Some(quota) = state.blob_quota_remaining(&ws, limits) {
-        let used = state.blob_store().get_workspace_size(&ws);
+        let used = if s3.binds_uploads() { 0 } else { state.blob_store().get_workspace_size(&ws) };
         if used.saturating_add(req.size) > quota {
             return (
                 StatusCode::INSUFFICIENT_STORAGE,
@@ -1237,7 +1240,9 @@ async fn blob_finalize_handler(
     // With upload links bound, also the nonce of the link that stored the
     // bytes, which says whether the caller sent them, and the checksum storage
     // checked them against, which must be the file's. Bytes storage didn't
-    // check are refused, and nothing is recorded.
+    // check are refused, and nothing is recorded. A reader's finalize of a file
+    // that is recorded already changes nothing, so it asks for no checksum: the
+    // relay's own uploads have none.
     let (size, sent) = if s3.binds_uploads() {
         match s3.head_object_checked(&ws, &hash).await {
             Ok(Some(object)) => {
@@ -1256,7 +1261,7 @@ async fn blob_finalize_handler(
                     }
                     return (StatusCode::NOT_FOUND, ApiError::body("object_not_uploaded")).into_response();
                 }
-                if !object.checksum_matches(&hash) {
+                if !object.checksum_matches(&hash) && (sent || !state.blob_store().exists(&ws, &hash)) {
                     log::warn!(
                         "finalize refused for {}/{}: {}",
                         ws.as_str(),

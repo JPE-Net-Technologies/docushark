@@ -2469,10 +2469,15 @@ impl Relay {
 
     /// What `upload-url` answers `sub`, a member, for the file `bytes`.
     async fn mint(&self, sub: &str, bytes: &[u8]) -> (StatusCode, Value) {
+        self.mint_with(self.member(sub), bytes).await
+    }
+
+    /// What `upload-url` answers the holder of `token` for the file `bytes`.
+    async fn mint_with(&self, token: String, bytes: &[u8]) -> (StatusCode, Value) {
         let hash = BlobStore::compute_hash(bytes);
         let answer = reqwest::Client::new()
             .post(format!("{}/api/v1/blobs/{hash}/upload-url", self.base))
-            .bearer_auth(self.member(sub))
+            .bearer_auth(token)
             .json(&json!({ "size": bytes.len(), "mimeType": "image/png" }))
             .send()
             .await
@@ -2492,10 +2497,15 @@ impl Relay {
 
     /// What finalize answers `sub`, a member, for the file `bytes`.
     async fn finalize_as(&self, sub: &str, bytes: &[u8]) -> (StatusCode, Value) {
+        self.finalize_with(self.member(sub), bytes).await
+    }
+
+    /// What finalize answers the holder of `token` for the file `bytes`.
+    async fn finalize_with(&self, token: String, bytes: &[u8]) -> (StatusCode, Value) {
         let hash = BlobStore::compute_hash(bytes);
         let answer = reqwest::Client::new()
             .post(format!("{}/api/v1/blobs/{hash}/finalize", self.base))
-            .bearer_auth(self.member(sub))
+            .bearer_auth(token)
             .json(&json!({ "mimeType": "image/png" }))
             .send()
             .await
@@ -2718,4 +2728,93 @@ async fn a_finalize_by_someone_else_doesnt_bring_back_a_deleted_file() {
     assert_eq!(relay.finalize_as("bob", photo).await.0, StatusCode::NOT_FOUND);
     assert_eq!(relay.recorded_file_bytes().await, before, "nothing recorded again");
     assert_eq!(relay.head_and_get("bob", photo).await, NOT_READ);
+}
+
+/// The relay's own uploads carry no checksum and no nonce. A finalize of one
+/// tells a stranger what they are told of a file that isn't stored, and a
+/// reader what they were told before.
+#[tokio::test]
+async fn a_finalize_of_a_file_the_relay_stored_asks_the_read_rule_first() {
+    let relay = Relay::running_bound().await;
+    let photo = b"dana's photo, sent through the relay".as_slice();
+    let (status, hash) = relay.send_file_as("dana", photo).await;
+    assert_eq!(status, StatusCode::OK);
+    let not_stored = relay.finalize_as("bob", b"a photo nobody sent").await;
+    assert_eq!(relay.finalize_as("bob", photo).await, not_stored);
+    relay.doc_with_file("dana", "photos", &hash).await;
+    relay.share("dana", "photos", "erin", "view").await;
+    assert_eq!(relay.finalize_as("erin", photo).await.0, StatusCode::OK, "a reader, of a file recorded already");
+}
+
+/// A reader's finalize isn't sending the file: she reads it through the
+/// document, and no longer than that.
+#[tokio::test]
+async fn a_readers_finalize_doesnt_count_as_sending() {
+    let relay = Relay::running_bound().await;
+    let photo = b"dana's photo, shared and unshared".as_slice();
+    let (_, minted) = relay.mint("dana", photo).await;
+    assert_eq!(relay.put_on(&minted, photo).await, StatusCode::OK);
+    assert_eq!(relay.finalize_as("dana", photo).await.0, StatusCode::OK);
+    relay.doc_with_file("dana", "photos", &BlobStore::compute_hash(photo)).await;
+    relay.share("dana", "photos", "erin", "view").await;
+    assert_eq!(relay.finalize_as("erin", photo).await.0, StatusCode::OK);
+    relay.share("dana", "photos", "erin", "none").await;
+    assert_eq!(relay.head_and_get("erin", photo).await, NOT_READ, "she never sent it");
+}
+
+/// Bytes storage didn't check aren't recorded for a reader either: her
+/// document names a file whose upload isn't finished.
+#[tokio::test]
+async fn a_readers_finalize_records_only_what_storage_checked() {
+    let relay = Relay::running_bound().await;
+    let photo = b"a photo a document names before it is stored".as_slice();
+    let (_, minted) = relay.mint("dana", photo).await;
+    relay.doc_with_file("dana", "photos", &BlobStore::compute_hash(photo)).await;
+    relay.share("dana", "photos", "erin", "edit").await;
+    let before = relay.recorded_file_bytes().await;
+    relay.plant(&minted, b"other bytes", None, false);
+    assert_eq!(relay.finalize_as("erin", photo).await, (StatusCode::CONFLICT, json!({ "error": "upload_unverified" })));
+    assert_eq!(relay.recorded_file_bytes().await, before);
+}
+
+/// Over the quota, a finalize deletes only the caller's own upload: someone
+/// else's, under way, stays.
+#[tokio::test]
+async fn over_the_quota_a_stranger_deletes_no_ones_upload() {
+    let relay = Relay::running_bound().await;
+    let photo = b"dana's photo, not finalized yet".as_slice();
+    let (_, minted) = relay.mint("dana", photo).await;
+    assert_eq!(relay.put_on(&minted, photo).await, StatusCode::OK);
+    let bob = relay.issuer.mint_with_limits("bob", WS, WorkspaceRole::Member, Some(1), None);
+    assert_eq!(relay.finalize_with(bob, photo).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(relay.finalize_as("dana", photo).await.0, StatusCode::OK, "still there");
+}
+
+/// Two people send one file at the same moment into a workspace with room for
+/// one of it. Storage holds Bob's, so Dana's editor sends hers again: it's
+/// counted already, and takes no more room. A file there is no room for is
+/// refused at finalize, and one larger than the whole quota before it's sent.
+#[tokio::test]
+async fn a_file_counted_already_needs_no_more_room() {
+    let relay = Relay::running_bound().await;
+    let photo = [7u8; 60_000].as_slice();
+    let token = |sub: &str| relay.issuer.mint_with_limits(sub, WS, WorkspaceRole::Member, Some(100_000), None);
+    let (_, danas) = relay.mint_with(token("dana"), photo).await;
+    let (_, bobs) = relay.mint_with(token("bob"), photo).await;
+    assert_eq!(relay.put_on(&danas, photo).await, StatusCode::OK);
+    assert_eq!(relay.put_on(&bobs, photo).await, StatusCode::OK);
+    assert_eq!(relay.finalize_with(token("dana"), photo).await.0, StatusCode::NOT_FOUND, "storage holds his");
+    assert_eq!(relay.finalize_with(token("bob"), photo).await.0, StatusCode::OK);
+    let (status, again) = relay.mint_with(token("dana"), photo).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(relay.put_on(&again, photo).await, StatusCode::OK);
+    assert_eq!(relay.finalize_with(token("dana"), photo).await.0, StatusCode::OK);
+    assert_eq!(relay.recorded_file_bytes().await, photo.len() as u64, "counted once");
+
+    let other = [8u8; 60_000].as_slice();
+    let (_, link) = relay.mint_with(token("dana"), other).await;
+    assert_eq!(relay.put_on(&link, other).await, StatusCode::OK);
+    assert_eq!(relay.finalize_with(token("dana"), other).await.0, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(relay.finalize_with(token("dana"), other).await.0, StatusCode::NOT_FOUND, "and not kept");
+    assert_eq!(relay.mint_with(token("dana"), &[9u8; 100_001]).await.0, StatusCode::INSUFFICIENT_STORAGE);
 }
