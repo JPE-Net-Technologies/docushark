@@ -11,7 +11,8 @@ import { groupableSelection, groupSelection, selectedGroup } from '../engine/gro
 import type { GroupShape } from '../shapes/Shape';
 import { useNotificationStore } from '../store/notificationStore';
 import { useRichTextPagesStore } from '../store/richTextPagesStore';
-import { isEmptyLine, placeDiagram } from '../tiptap/EmbeddedGroupExtension';
+import { findGroup } from '../store/diagramSources';
+import { isEmptyLine, leaveCaret, placeDiagram } from '../tiptap/EmbeddedGroupExtension';
 import { isCaretPlaced, whenProseEditorActive } from './activeProseEditor';
 import { embedAttributes } from './embeddedGroups';
 import { showWriting } from './pages/openPage';
@@ -31,6 +32,8 @@ export async function insertInWriting(): Promise<void> {
 
   showWriting();
   const editor = await whenProseEditorActive(WRITING_OPENS_MS);
+  // Another document opened meanwhile, or the diagram was deleted.
+  if (!findGroup(group.id)) return;
   const pageId = useRichTextPagesStore.getState().activePageId;
   const page = pageId ? `“${readPageLabel('prose', pageId)}”` : 'the writing';
   const notify = useNotificationStore.getState();
@@ -52,11 +55,10 @@ export function insertDiagram(editor: Editor, group: GroupShape): void {
   const { tr } = editor.state;
   const { from, to } = insertionPoint(editor);
   const last = to === tr.doc.content.size;
-  placeDiagram(tr, { from, to }, embedAttributes(group));
+  const after = placeDiagram(tr, { from, to }, embedAttributes(group));
   // In place of the empty line it was on, the caret goes to the text before, so the next diagram lands after this one.
   if (from < to && !last) {
-    const caret = Selection.findFrom(tr.doc.resolve(from), -1, true);
-    if (caret) tr.setSelection(caret);
+    leaveCaret(tr, after, Selection.findFrom(tr.doc.resolve(from), -1, true) ?? Selection.findFrom(tr.doc.resolve(after), 1, true));
   }
   editor.view.dispatch(tr);
   // Once it has its height, and a panel that was hidden has laid out.

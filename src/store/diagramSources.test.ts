@@ -10,7 +10,7 @@ const h = vi.hoisted(() => ({ session: null as YjsDocumentType | null, isOpen: t
 vi.mock('../collaboration/collaborationStore', async () => {
   const { create } = await import('zustand');
   return {
-    useCollaborationStore: create(() => ({ isActive: false, sessionEpoch: 0, getYjsDocument: () => h.session })),
+    useCollaborationStore: create(() => ({ isActive: false, isAdopted: true, sessionEpoch: 0, getYjsDocument: () => h.session })),
     isOpenSessionDoc: () => h.isOpen,
   };
 });
@@ -109,6 +109,17 @@ describe('a group on a canvas page that isn’t open', () => {
     addClosedPage('second', [rect('a'), group('g', 'a')]);
     h.session = new YjsDocument();
     h.session.getDoc().getMap('shapes:second');
+    expect(findGroup('g')).toBeNull();
+  });
+
+  it('is the saved copy until the shared document’s content has arrived', () => {
+    addClosedPage('second', [rect('a'), group('g', 'a')]);
+    h.session = new YjsDocument();
+    // Empty because nothing has come yet, not because someone emptied it.
+    h.session.getDoc().getMap('shapes:second');
+    useCollaborationStore.setState({ isAdopted: false });
+    expect(findGroup('g')).not.toBeNull();
+    useCollaborationStore.setState({ isAdopted: true });
     expect(findGroup('g')).toBeNull();
   });
 

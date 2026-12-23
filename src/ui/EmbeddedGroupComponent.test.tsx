@@ -7,14 +7,12 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { Editor } from '@tiptap/core';
 import { EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import type { ExportData, ExportOptions } from '../utils/exportUtils';
+import { getExportBounds, type ExportData, type ExportOptions } from '../utils/exportUtils';
 
 const h = vi.hoisted(() => ({
   draw: vi.fn<(data: ExportData, options: ExportOptions) => Promise<Blob>>(),
   paper: false,
-  imagesLoading: false,
 }));
-vi.mock('../utils/drawnImages', () => ({ imagesLoading: () => h.imagesLoading, imagesLoaded: async () => {} }));
 vi.mock('../utils/exportUtils', async (original) => ({
   ...(await original<typeof import('../utils/exportUtils')>()),
   exportToPng: h.draw,
@@ -34,6 +32,7 @@ import { usePageStore } from '../store/pageStore';
 import { useSessionStore } from '../store/sessionStore';
 import { useThemeStore } from '../store/themeStore';
 import type { Shape } from '../shapes/Shape';
+import { notifyBlobLoad } from '../storage/blobResolver';
 import { GONE_AFTER_MS } from './useGroupImage';
 
 const base = { rotation: 0, opacity: 1, locked: false, visible: true };
@@ -67,8 +66,10 @@ const picture = () => screen.queryByRole<HTMLImageElement>('img');
 beforeEach(() => {
   vi.useFakeTimers();
   h.paper = false;
-  h.imagesLoading = false;
-  h.draw.mockReset().mockImplementation(async () => new Blob(['png']));
+  h.draw.mockReset().mockImplementation(async (data, options) => {
+    if (!getExportBounds(data, options.scope)) throw new Error('No shapes to export');
+    return new Blob(['png']);
+  });
   urls = [];
   released = [];
   vi.stubGlobal('URL', Object.assign(URL, {
@@ -194,18 +195,37 @@ describe('a diagram in the writing', () => {
     expect(picture()!.src).toBe('blob:2');
   });
 
-  it('is drawn again when an icon or a file’s preview comes late', async () => {
-    h.imagesLoading = true;
+  it('is drawn again when an icon or a file’s preview it went without comes, even one that was missing', async () => {
+    let here = false;
+    h.draw.mockImplementationOnce(async (_data, options) => {
+      options.onImagesMissing!([{ ready: () => here, loading: () => false }]);
+      return new Blob(['png']);
+    });
     open();
     await pass(0);
     expect(picture()!.src).toBe('blob:1');
+    // Somebody else's.
+    act(notifyBlobLoad);
     await pass(5000);
     expect(h.draw).toHaveBeenCalledTimes(1);
-    h.imagesLoading = false;
-    await pass(500);
+    here = true;
+    act(notifyBlobLoad);
+    await pass(0);
     expect(picture()!.src).toBe('blob:2');
+    act(notifyBlobLoad);
     await pass(5000);
     expect(h.draw).toHaveBeenCalledTimes(2);
+  });
+
+  it('is drawn again at once when what it went without came while it was being drawn', async () => {
+    h.draw.mockImplementationOnce(async (_data, options) => {
+      options.onImagesMissing!([{ ready: () => true, loading: () => false }]);
+      return new Blob(['png']);
+    });
+    open();
+    await pass(0);
+    await pass(0);
+    expect(picture()!.src).toBe('blob:2');
   });
 
   it('doesn’t keep the next one waiting for a drawing that never ends', async () => {
@@ -299,6 +319,9 @@ describe('when there is no picture to show', () => {
     await pass(GONE_AFTER_MS);
     fireEvent.click(remove()!);
     expect(editor.getHTML()).toBe('<p>Before</p><p>After</p>');
+    // The button had the focus. Undo is the writing's now.
+    await pass(50);
+    expect(document.activeElement).toBe(editor.view.dom);
   });
 
   it('says so when the group is hidden on the canvas', async () => {
@@ -307,6 +330,10 @@ describe('when there is no picture to show', () => {
     await pass(0);
     expect(screen.getByText('Order steps is hidden on the canvas, so there’s nothing to show here.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Open diagram' })).toBeTruthy();
+    expect(h.draw).not.toHaveBeenCalled();
+    act(() => useDocumentStore.getState().updateShape('g', { visible: true } as Partial<Shape>));
+    await pass(DIAGRAMS_SETTLE_MS);
+    expect(picture()!.src).toBe('blob:1');
   });
 
   it('says so when it couldn’t be drawn, and tries again when it changes', async () => {

@@ -10,8 +10,10 @@ import { usePaperModeActive } from '../paper/usePaperMode';
 import { GROUP_PICTURE_PADDING } from '../shapes/groupPicture';
 import { findGroup, samePicture, watchDiagrams, type GroupSource } from '../store/diagramSources';
 import { useThemeStore } from '../store/themeStore';
-import { imagesLoading } from '../utils/drawnImages';
+import { onBlobLoad } from '../storage/blobResolver';
+import type { MissingImage } from '../utils/drawnImages';
 import { exportPixelSize, exportToPng, getExportBounds } from '../utils/exportUtils';
+import { onIconLoad } from '../utils/iconCache';
 
 /** Drawn at twice its size, so it stays sharp on a dense screen... */
 const PICTURE_SCALE = 2;
@@ -57,26 +59,52 @@ const TURN_MS = 5000;
 /** One at a time: a document that opens on many diagrams draws them in turn. */
 let lastDrawing: Promise<unknown> = Promise.resolve();
 
+interface Drawing {
+  blob: Blob;
+  /** The icons and previews it went without. */
+  missing: MissingImage[];
+}
+
 /** Draw when its turn comes; null if nobody wants it by then. */
-function drawInTurn(source: GroupSource, scale: number, onDark: boolean, wanted: () => boolean): Promise<Blob | null> {
-  const draw = () =>
-    wanted()
-      ? exportToPng(source, {
-          format: 'png',
-          scope: 'selection',
-          scale,
-          // The writing shows through, whatever its colour or gradient.
-          background: null,
-          autoInk: onDark ? 'white' : 'black',
-          padding: GROUP_PICTURE_PADDING,
-          filename: 'group',
-          imagesLimitMs: IMAGES_WAIT_MS,
-        })
-      : null;
+function drawInTurn(source: GroupSource, scale: number, onDark: boolean, wanted: () => boolean): Promise<Drawing | null> {
+  const draw = async () => {
+    if (!wanted()) return null;
+    let missing: MissingImage[] = [];
+    const blob = await exportToPng(source, {
+      format: 'png',
+      scope: 'selection',
+      scale,
+      // The writing shows through, whatever its colour or gradient.
+      background: null,
+      autoInk: onDark ? 'white' : 'black',
+      padding: GROUP_PICTURE_PADDING,
+      filename: 'group',
+      imagesLimitMs: IMAGES_WAIT_MS,
+      onImagesMissing: (images) => (missing = images),
+    });
+    return { blob, missing };
+  };
   const drawing = lastDrawing.then(draw);
   const turnOver = new Promise((resolve) => setTimeout(resolve, TURN_MS));
   lastDrawing = Promise.race([drawing, turnOver]).catch(() => {});
   return drawing;
+}
+
+/** Hear once when any of `images` can be drawn after all. */
+function whenOneArrives(images: readonly MissingImage[], then: () => void): () => void {
+  const look = () => {
+    if (!images.some((image) => image.ready())) return;
+    stop();
+    then();
+  };
+  const offIcons = onIconLoad(look);
+  const offPreviews = onBlobLoad(look);
+  const stop = () => {
+    offIcons();
+    offPreviews();
+  };
+  look();
+  return stop;
 }
 
 export interface GroupImage {
@@ -88,9 +116,10 @@ export interface GroupImage {
   failed: boolean;
 }
 
-export function useGroupImage(source: GroupSource | null): GroupImage {
+/** `on`: the page of writing it's shown on, or the app's own surface (the picker). */
+export function useGroupImage(source: GroupSource | null, on: 'page' | 'app' = 'page'): GroupImage {
   // Paper Mode is the printed page: light, whatever the theme.
-  const paper = usePaperModeActive();
+  const paper = usePaperModeActive() && on === 'page';
   const onDark = useThemeStore((state) => state.resolvedTheme === 'dark') && !paper;
   const { width, height } = useMemo(() => {
     const bounds = source && getExportBounds(source, 'selection');
@@ -100,24 +129,21 @@ export function useGroupImage(source: GroupSource | null): GroupImage {
   const [imagesArrived, setImagesArrived] = useState(0);
 
   useEffect(() => {
-    if (!source) return;
+    // Hidden, it has no size, and nothing to draw.
+    if (!source || width === 0) return;
     let wanted = true;
-    let late: ReturnType<typeof setInterval> | undefined;
+    let stopWaiting = () => {};
     const scale = Math.min(
       PICTURE_SCALE,
       Math.sqrt(PICTURE_MAX_PIXELS / (width * height)),
       PICTURE_MAX_SIDE / Math.max(width, height),
     );
     drawInTurn(source, scale, onDark, () => wanted).then(
-      (blob) => {
-        if (!wanted || !blob) return;
-        setDrawn({ url: URL.createObjectURL(blob), failed: false });
-        if (!imagesLoading(source.shapes)) return;
-        late = setInterval(() => {
-          if (imagesLoading(source.shapes)) return;
-          clearInterval(late);
-          setImagesArrived((times) => times + 1);
-        }, IMAGES_WAIT_MS);
+      (drawing) => {
+        if (!wanted || !drawing) return;
+        setDrawn({ url: URL.createObjectURL(drawing.blob), failed: false });
+        if (drawing.missing.length === 0) return;
+        stopWaiting = whenOneArrives(drawing.missing, () => setImagesArrived((times) => times + 1));
       },
       (error) => {
         console.error('[diagram] Failed to draw a group in the writing:', error);
@@ -126,7 +152,7 @@ export function useGroupImage(source: GroupSource | null): GroupImage {
     );
     return () => {
       wanted = false;
-      clearInterval(late);
+      stopWaiting();
     };
   }, [source, width, height, onDark, imagesArrived]);
 

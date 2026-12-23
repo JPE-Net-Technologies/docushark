@@ -47,6 +47,8 @@ describe('a diagram inserted from the text', () => {
     ['in the bullet the caret is in', '<ul><li><p>One|</p></li><li><p>Two</p></li></ul>', [[['One', '[g]', '*'], ['Two']]]],
     ['in an empty table cell, with a line after it', '<table><tr><td><p>|</p></td><td><p>B</p></td></tr></table>', [[[['[g]', '*'], ['B']]]]],
     ['before the next list, with the caret in it', '<p>|</p><ul><li><p>Two</p></li></ul>', ['[g]', [['*Two']]]],
+    ['before an older one, with a line between them', '<p>|</p><div data-type="embedded-group" data-group-id="old"></div>', ['[g]', '*', '[old]']],
+    ['before a rule, with a line between them', '<p>One|</p><hr>', ['One', '[g]', '*', '']],
   ])('goes %s, and is never what the next letter replaces', (_where, html, expected) => {
     expect(insertAt(html)).toEqual(expected);
   });

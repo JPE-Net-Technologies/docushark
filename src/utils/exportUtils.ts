@@ -15,7 +15,7 @@ import { withPathRecording } from '../shapes/path/RecordedPath';
 import { svgCanvasContext } from './svgExport/svgCanvas';
 import { fontsOf } from '../fonts/canvasFont';
 import { fontsReady } from '../fonts/fontLoader';
-import { imagesLoaded, imagesLoading } from './drawnImages';
+import { imagesArrive, missingFrom, type MissingImage } from './drawnImages';
 import type { GroupLabelPosition } from '../shapes/GroupStyles';
 
 /**
@@ -47,6 +47,8 @@ export interface ExportOptions {
   autoInk?: 'auto' | 'black' | 'white';
   /** How long to wait for icons and file previews that aren't loaded yet. Default: 5 seconds. */
   imagesLimitMs?: number;
+  /** Told which icons and file previews the picture went without. */
+  onImagesMissing?: (images: MissingImage[]) => void;
 }
 
 /**
@@ -323,12 +325,13 @@ export async function exportToPng(
       ctx.clearRect(0, 0, extent.width, extent.height);
       drawExport(ctx, data, options, bounds, extent);
     };
-    draw();
-    // Drawing asks for the icons and previews it shows. If any wasn't here yet, wait, and draw again.
-    if (imagesLoading(data.shapes)) {
-      await imagesLoaded(data.shapes, options.imagesLimitMs);
-      draw();
+    let missing = missingFrom(draw);
+    // If any icon or preview it shows wasn't here yet, wait for it, and draw again.
+    if (missing.some((image) => image.loading())) {
+      await imagesArrive(missing, options.imagesLimitMs);
+      missing = missingFrom(draw);
     }
+    options.onImagesMissing?.(missing);
 
     // Convert to blob and cleanup
     return await new Promise((resolve, reject) => {
@@ -430,13 +433,14 @@ export function drawExport(
 }
 
 /**
- * Wait for the icons and previews a drawing shows, for a surface that can't be
- * wiped and drawn again (the PDF): they're asked for by drawing it out of sight.
+ * Wait for the icons and previews a drawing shows, for one that can't be wiped
+ * and drawn again (the PDF, an SVG): they're asked for by drawing it out of sight.
  */
 export async function imagesForDrawing(data: ExportData, options: ExportOptions, bounds: Box): Promise<void> {
   const ctx = document.createElement('canvas').getContext('2d');
-  if (ctx) drawExport(ctx, data, options, bounds, { width: bounds.width, height: bounds.height });
-  await imagesLoaded(data.shapes, options.imagesLimitMs);
+  if (!ctx) return;
+  const missing = missingFrom(() => drawExport(ctx, data, options, bounds, { width: bounds.width, height: bounds.height }));
+  await imagesArrive(missing, options.imagesLimitMs);
 }
 
 /**

@@ -142,6 +142,6 @@ export function GroupPickerDialog({ editor, onClose }: GroupPickerDialogProps) {
 }
 
 function Preview({ groupId }: { groupId: string }) {
-  const { url } = useGroupImage(useGroupSource(groupId).source);
+  const { url } = useGroupImage(useGroupSource(groupId).source, 'app');
   return <div className="group-picker-preview">{url && <img src={url} alt="" />}</div>;
 }

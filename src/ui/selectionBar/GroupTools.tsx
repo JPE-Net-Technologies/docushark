@@ -11,7 +11,11 @@ import { canInsertInWriting, insertInWriting } from '../insertInWriting';
 import { focusCanvas } from '../layout/focusRegions';
 import { tip } from '../TooltipLayer';
 
-const run = (id: string) => getAllCommands().find((command) => command.id === id)?.execute();
+/** Run a command whose button may go with it, and leave the canvas its shortcuts (undo, first of all). */
+function run(id: string) {
+  getAllCommands().find((command) => command.id === id)?.execute();
+  focusCanvas();
+}
 
 export function GroupTools({ selected }: { selected: Shape[] }) {
   const only = selected.length === 1 ? selected[0]! : null;

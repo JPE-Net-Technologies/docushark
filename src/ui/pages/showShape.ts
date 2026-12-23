@@ -7,24 +7,29 @@ import { shapeRegistry } from '../../shapes/ShapeRegistry';
 import { useDocumentStore } from '../../store/documentStore';
 import { usePageStore } from '../../store/pageStore';
 import { useSessionStore } from '../../store/sessionStore';
+import { focusCanvas, isRegionShown } from '../layout/focusRegions';
 import { openPage, showCanvas } from './openPage';
 
 /** How long to wait for a page's shapes: a shared document loads them once its view has followed. */
 const PAGE_LOAD_MS = 3000;
 
-/** Bring the open page's shape `id` into view, fitted, and select it. */
+/** Bring the open page's shape `id` into view, fitted, select it, and work on it from the keyboard. */
 export function showShape(id: string): void {
   const shape = useDocumentStore.getState().shapes[id];
   if (!shape || !shapeRegistry.hasHandler(shape.type)) return;
   const bounds = shapeRegistry.getHandler(shape.type).getBounds(shape);
-  const fit = () => useSessionStore.getState().setCamera(fitCameraTo(bounds));
-  // The fit measures the canvas pane: when the canvas isn't on screen yet
-  // (Write focus), wait for it to mount and lay out.
-  const onScreen = document.querySelector('.canvas-area-wrapper') !== null;
+  const arrive = () => {
+    useSessionStore.getState().setCamera(fitCameraTo(bounds));
+    // Left in the writing, the next key would replace the picture this came from.
+    focusCanvas();
+  };
+  // The fit measures the canvas pane, and a hidden one can't take the focus:
+  // when the canvas isn't on screen yet (Write), wait for it to lay out.
+  const onScreen = isRegionShown('canvas');
   showCanvas();
   useSessionStore.getState().select([id]);
-  if (onScreen) fit();
-  else requestAnimationFrame(() => requestAnimationFrame(fit));
+  if (onScreen) arrive();
+  else requestAnimationFrame(() => requestAnimationFrame(arrive));
 }
 
 /** Open the canvas page a group is on, and show it there. */

@@ -34,7 +34,15 @@ function EmbeddedGroup({ node, selected, editor, deleteNode }: NodeViewProps) {
     return (
       <Notice className={className} text={`${name} is no longer a group on the canvas: it was deleted or ungrouped. Undoing that brings it back.`}>
         {editable && (
-          <button type="button" className="embedded-group-action" onClick={() => deleteNode()}>
+          <button
+            type="button"
+            className="embedded-group-action"
+            onClick={() => {
+              deleteNode();
+              // This button had the focus, and goes with it: undo works from the writing.
+              editor.commands.focus();
+            }}
+          >
             Remove it from the writing
           </button>
         )}

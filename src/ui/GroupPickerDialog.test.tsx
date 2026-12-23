@@ -6,6 +6,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import type { Editor } from '@tiptap/core';
+import type { ExportOptions } from '../utils/exportUtils';
+
+const h = vi.hoisted(() => ({ draw: vi.fn<(data: unknown, options: ExportOptions) => Promise<Blob>>(async () => new Blob(['png'])) }));
+vi.mock('../utils/exportUtils', async (original) => ({
+  ...(await original<typeof import('../utils/exportUtils')>()),
+  exportToPng: h.draw,
+}));
+vi.mock('../paper/usePaperMode', async (original) => ({
+  ...(await original<typeof import('../paper/usePaperMode')>()),
+  usePaperModeActive: () => true,
+}));
+
+import '../shapes/Rectangle';
+import '../shapes/Group';
+import { useThemeStore } from '../store/themeStore';
 import { GroupPickerDialog } from './GroupPickerDialog';
 import { INSERT_COMMANDS, SLASH_COMMANDS, registerSlashUiHandler } from '../tiptap/slashCommands';
 import { DIAGRAMS_SETTLE_MS } from '../store/diagramSources';
@@ -61,6 +76,17 @@ afterEach(() => {
 });
 
 describe('the diagram picker', () => {
+  it('draws its preview for the app’s theme, though the page behind it is paper', async () => {
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:1', revokeObjectURL: () => {} }));
+    useThemeStore.setState({ resolvedTheme: 'dark' });
+    useDocumentStore.setState({ shapes: { a: rect('a'), g: group('g', { childIds: ['a'] }) }, shapeOrder: ['g'] });
+    render(<GroupPickerDialog editor={fakeEditor().editor} onClose={vi.fn()} />);
+    await vi.waitFor(() => expect(h.draw).toHaveBeenCalled());
+    expect(h.draw.mock.lastCall![1].autoInk).toBe('white');
+    useThemeStore.setState({ resolvedTheme: 'light' });
+    vi.unstubAllGlobals();
+  });
+
   it('lists the diagram’s groups by name, searches them, and inserts the one chosen', () => {
     const { editor, insertEmbeddedGroup } = fakeEditor();
     const onClose = vi.fn();

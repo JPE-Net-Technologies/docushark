@@ -3,10 +3,20 @@
  * asked for them before. Images here arrive when a test says so.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+/** Files that are on this device, by hash. */
+const h = vi.hoisted(() => ({ here: new Set<string>() }));
+vi.mock('../storage/blobResolver', async (original) => ({
+  ...(await original<typeof import('../storage/blobResolver')>()),
+  peekBlobObjectUrl: (hash: string) => (h.here.has(hash) ? `blob:${hash}` : undefined),
+  requestBlobThumbnail: () => {},
+}));
+
 import { resetFileThumbnailCaches } from '../shapes/FileShape';
+import '../shapes/Rectangle';
 import { DEFAULT_FILE_SHAPE, type FileShape, type Shape } from '../shapes/Shape';
 import { markBlobMissing } from '../storage/blobResolver';
-import { imagesLoading } from './drawnImages';
+import type { MissingImage } from './drawnImages';
 import { exportToPng, getExportBounds, imagesForDrawing, type ExportOptions } from './exportUtils';
 import { clearAllIconCache } from './iconCache';
 
@@ -37,6 +47,7 @@ const file = (preview?: object): Record<string, Shape> => {
   const shape = { ...DEFAULT_FILE_SHAPE, id: 'f', type: 'file', x: 0, y: 0, rotation: 0, opacity: 1, locked: false, visible: true, fileName: 'manual.pdf', mimeType: 'application/pdf', fileSize: 1, fileCategory: 'pdf', blobRef: 'blob://file', preview };
   return { f: shape as unknown as FileShape };
 };
+const plain = { id: 'r', type: 'rectangle', x: 0, y: 0, width: 10, height: 10, rotation: 0, opacity: 1, locked: false, visible: true } as unknown as Shape;
 const options: ExportOptions = { format: 'png', scope: 'all', scale: 1, background: null, padding: 0, filename: 'x' };
 const dataOf = (shapes: Record<string, Shape>) => ({ shapes, shapeOrder: Object.keys(shapes), selectedIds: [] });
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -49,6 +60,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('Image', LateImage);
   LateImage.waiting = [];
+  h.here.clear();
   clearAllIconCache();
   resetFileThumbnailCaches();
   onCanvas = [];
@@ -115,17 +127,62 @@ describe('an export', () => {
   });
 });
 
-describe('a file’s preview', () => {
-  it('is on its way until it’s decoded', () => {
-    const shapes = file({ thumbnail: 'data:image/png;base64,AA==' });
-    expect(imagesLoading(shapes)).toBe(true);
+describe('what an export waits for', () => {
+  /** Export, and say when it's done and what it went without. */
+  function start(shapes: Record<string, Shape>, extra: Partial<ExportOptions> = {}, selectedIds: string[] = []) {
+    const run = { done: false, missing: [] as MissingImage[] };
+    const told = { onImagesMissing: (images: MissingImage[]) => (run.missing = images) };
+    void exportToPng({ ...dataOf(shapes), selectedIds }, { ...options, ...told, ...extra }).then(() => (run.done = true));
+    return run;
+  }
+
+  /** Have the icons it draws around the preview already. */
+  async function withIcons(shapes: Record<string, Shape>) {
+    start(shapes);
+    await pass(0);
     arrive();
-    expect(imagesLoading(shapes)).toBe(false);
+  }
+
+  it('includes a file’s preview, until it’s decoded', async () => {
+    await withIcons(file());
+    const run = start(file({ thumbnail: 'data:image/png;base64,AA==' }));
+    await pass(1000);
+    expect(run.done).toBe(false);
+    arrive();
+    await pass(20);
+    expect(run.done).toBe(true);
+    expect(run.missing).toEqual([]);
   });
 
-  it('isn’t, when there is none or its file is missing', () => {
-    expect(imagesLoading(file())).toBe(false);
+  it('is nothing it doesn’t show: another shape’s icon or preview is no concern of its own', async () => {
+    const shapes = { ...file({ thumbnail: 'data:image/png;base64,AA==' }), r: plain };
+    const run = start(shapes, { scope: 'selection' }, ['r']);
+    await pass(0);
+    expect(run.done).toBe(true);
+    // It didn't even ask for them.
+    expect(LateImage.waiting).toEqual([]);
+
+    // Nor when something else has asked, and they're on their way.
+    start(shapes);
+    await pass(0);
+    expect(LateImage.waiting).not.toEqual([]);
+    const next = start(shapes, { scope: 'selection' }, ['r']);
+    await pass(0);
+    expect(next.done).toBe(true);
+  });
+
+  it('is never a preview whose file is missing, which it says it went without, and which may come later', async () => {
     markBlobMissing('gone');
-    expect(imagesLoading(file({ thumbnail: 'blob://gone' }))).toBe(false);
+    await withIcons(file({ thumbnail: 'blob://gone' }));
+    const run = start(file({ thumbnail: 'blob://gone' }));
+    await pass(0);
+    expect(run.done).toBe(true);
+    expect(run.missing).toHaveLength(1);
+    expect(run.missing[0]!.ready()).toBe(false);
+    expect(run.missing[0]!.loading()).toBe(false);
+    h.here.add('gone');
+    expect(run.missing[0]!.ready()).toBe(false);
+    arrive();
+    expect(run.missing[0]!.ready()).toBe(true);
   });
 });

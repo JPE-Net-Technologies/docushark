@@ -554,6 +554,18 @@ describe('a diagram', () => {
     for (const name of ['Group', 'Ungroup', 'Insert in writing']) expect(button(name)).toBeNull();
   });
 
+  it('leaves the canvas the keyboard after Group and Ungroup, whose buttons go', () => {
+    const canvas = vi.fn();
+    const release = registerCanvasFocus(canvas);
+    select('a', 'b');
+    show();
+    fireEvent.click(button('Group')!);
+    expect(canvas).toHaveBeenCalledTimes(1);
+    fireEvent.click(button('Ungroup')!);
+    expect(canvas).toHaveBeenCalledTimes(2);
+    release();
+  });
+
   it('is grouped from the bar, and ungrouped again', () => {
     select('a', 'b');
     show();

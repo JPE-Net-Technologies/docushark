@@ -72,6 +72,7 @@ afterEach(() => {
 
 describe('where the diagram goes', () => {
   const one = '<p>One</p>', two = '<p>Two</p>', empty = '<p></p>';
+  const older = '<div data-type="embedded-group" data-group-id="h"></div>';
 
   it.each([
     ['after the paragraph the caret was left in, never inside it', one + two, 2, ['One', '[g]', 'Two']],
@@ -121,6 +122,8 @@ describe('where the diagram goes', () => {
     ['goes on after the diagram, from an empty last line', one + empty, 6, ['One', '[g]', '|']],
     ['goes to the text before, from an empty line between', one + empty + two, 6, ['One|', '[g]', 'Two']],
     ['goes to the text after, with none before', empty + two, 1, ['[g]', '|Two']],
+    ['passes an older diagram for the text after it', empty + older + two, 1, ['[g]', '[h]', '|Two']],
+    ['gets a line of its own, with no text before or after', empty + older, 1, ['[g]', '|', '[h]']],
   ])('leaves a caret that %s', async (_where, html, caret, expected) => {
     openWriting(html);
     placeCaret(caret);
@@ -213,6 +216,17 @@ describe('getting the writing on screen', () => {
     await insertInWriting();
     expect(page()).toEqual(['One']);
     expect(toast()).toMatchObject({ severity: 'warning', message: 'The diagram wasn’t added: “Orders” can’t be edited here.' });
+  });
+
+  it('adds nothing to another document opened meanwhile', async () => {
+    select('g');
+    const done = insertInWriting();
+    useDocumentStore.getState().clear();
+    usePageStore.getState().reset();
+    openWriting('<p>Another document</p>');
+    await done;
+    expect(page()).toEqual(['Another document']);
+    expect(toast()).toBeUndefined();
   });
 
   it('says so when no editor opens, and never adds it later', async () => {

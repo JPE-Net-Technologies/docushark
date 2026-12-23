@@ -50,13 +50,22 @@
   background: var(--bg-primary);
   box-shadow: var(--shadow-md);
   opacity: 0;
+  /* Until it shows, a tap there is a tap on the picture. */
+  pointer-events: none;
   transition: opacity 0.15s ease;
 }
 
-.embedded-group:hover .embedded-group-bar,
 .embedded-group:focus-within .embedded-group-bar,
 .embedded-group-selected .embedded-group-bar {
   opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .embedded-group:hover .embedded-group-bar {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .embedded-group-name {

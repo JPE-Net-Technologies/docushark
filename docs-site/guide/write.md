@@ -88,7 +88,7 @@ Shape labels on the canvas can be equations too; see [Draw](./draw#text-and-labe
 
 ## Diagrams in your writing {#diagrams}
 
-Select the shapes on the canvas and choose **Insert in writing**, on the bar above them or in their right-click menu. The diagram appears after the paragraph you were last in, or at the end of the page. Several shapes are grouped first, so they stay together.
+Select the shapes on the canvas and choose **Insert in writing**, on the bar above them or in their right-click menu. The diagram appears after the paragraph you were last in (or the whole list, table or callout, if you were inside one), or at the end of the page. Several shapes are grouped first, so they stay together.
 
 You can also start from the writing: choose **Diagram** on the ribbon's **Insert** tab, type `/diagram`, or right-click and choose **Insert Diagram…**. The list has the groups on every canvas page, with a picture of the one you're on. Search, move with the arrow keys, and press `Enter`.
 

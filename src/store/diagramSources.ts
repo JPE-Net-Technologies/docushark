@@ -27,8 +27,10 @@ function* canvasPagesNow(): Generator<CanvasPageNow> {
   const { shapes, shapeOrder } = useDocumentStore.getState();
   yield { id: activePageId ?? '', shapes, shapeOrder };
 
-  const shared = useCollaborationStore.getState().getYjsDocument();
-  const live = shared && isOpenSessionDoc(shared.getDoc()) ? shared : null;
+  // Until its content has arrived, the shared document has nothing to read, and the page store has the saved copy.
+  const { getYjsDocument, isAdopted } = useCollaborationStore.getState();
+  const shared = getYjsDocument();
+  const live = isAdopted && shared && isOpenSessionDoc(shared.getDoc()) ? shared : null;
   for (const id of pageOrder) {
     const page = pages[id];
     if (!page || id === activePageId) continue;

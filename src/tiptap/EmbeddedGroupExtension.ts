@@ -7,7 +7,7 @@
 
 import { Node, mergeAttributes } from '@tiptap/core';
 import type { Node as ProseMirrorNode, NodeType, ResolvedPos } from '@tiptap/pm/model';
-import { Selection, type Transaction } from '@tiptap/pm/state';
+import { Selection, TextSelection, type Transaction } from '@tiptap/pm/state';
 import { ReactNodeViewRenderer } from '@tiptap/react';
 import { EmbeddedGroupComponent } from '../ui/EmbeddedGroupComponent';
 
@@ -54,6 +54,16 @@ export function placeDiagram(tr: Transaction, { from, to }: { from: number; to: 
   const after = from + diagram.nodeSize;
   if (!tr.doc.resolve(after).nodeAfter) tr.insert(after, paragraph!.create());
   return after;
+}
+
+/**
+ * Leave the caret on `text`, or, where there's no text to put it on, on a new
+ * line after the diagram that ends at `after`. A diagram, a rule or an image
+ * left selected is replaced by the next letter typed.
+ */
+export function leaveCaret(tr: Transaction, after: number, text: Selection | null): void {
+  if (!text) tr.insert(after, tr.doc.type.schema.nodes['paragraph']!.create());
+  tr.setSelection(text ?? TextSelection.create(tr.doc, after + 1));
 }
 
 /**
@@ -126,9 +136,7 @@ export const EmbeddedGroup = Node.create({
           if (!place) return false;
           if (dispatch) {
             const after = placeDiagram(tr, place, attrs);
-            // On the text after it. A diagram left selected is replaced by the next letter typed.
-            const caret = Selection.findFrom(tr.doc.resolve(after), 1, true);
-            if (caret) tr.setSelection(caret);
+            leaveCaret(tr, after, Selection.findFrom(tr.doc.resolve(after), 1, true));
             tr.scrollIntoView();
           }
           return true;
