@@ -11,7 +11,7 @@ function contrastWithWhite(hex: string): number {
 }
 
 describe('personColor', () => {
-  it('gives every member of a team their own colour until the colours run out', () => {
+  it('gives every member of a workspace their own colour until the colours run out', () => {
     const members = PERSON_COLORS.map((_, i) => `member-${i}`);
     expect(new Set(members.map((id) => personColor(id, members))).size).toBe(PERSON_COLORS.length);
   });

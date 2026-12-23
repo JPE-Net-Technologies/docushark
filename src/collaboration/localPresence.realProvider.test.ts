@@ -13,10 +13,10 @@ import { Doc } from 'yjs';
 vi.mock('../platform/relayFetch', () => ({
   relayFetch: () => Promise.reject(new Error('no network in this test')),
 }));
-const roster = vi.hoisted(() => ({ load: async (): Promise<unknown[]> => [] }));
+const directory = vi.hoisted(() => ({ load: async (): Promise<unknown[]> => [] }));
 vi.mock('../api/webClient', async (original) => ({
   ...(await original<typeof import('../api/webClient')>()),
-  webClient: { getWorkspaceMembers: () => roster.load() },
+  webClient: { getWorkspaceMembers: () => directory.load() },
 }));
 
 import { useCollaborationStore } from './collaborationStore';
@@ -81,7 +81,7 @@ class FakeWebSocket {
 const ANA = '5f0c9b0e-ana';
 const BEN = '91d2c7aa-ben';
 const member = (userId: string, displayName: string) => ({ userId, displayName, email: null, role: 'member' as const });
-const TEAM = [member(BEN, 'Ben Okafor'), member(ANA, 'Ana Duarte')];
+const ROSTER = [member(BEN, 'Ben Okafor'), member(ANA, 'Ana Duarte')];
 const token = (sub: string) => `h.${btoa(JSON.stringify({ sub, wsp: [{ id: 'ws-1', role: 'owner' }] }))}.s`;
 const PLACEHOLDER = { id: 'pending', name: 'You', color: '#4a90d9' };
 
@@ -99,7 +99,7 @@ function start(sub = ANA) {
 beforeEach(() => {
   vi.stubGlobal('WebSocket', FakeWebSocket);
   onlooker = new Onlooker();
-  roster.load = async () => [];
+  directory.load = async () => [];
   useWorkspaceDirectory.getState().clear();
 });
 afterEach(() => {
@@ -111,7 +111,7 @@ afterEach(() => {
 
 describe('who the others see', () => {
   it('is you by name, once the workspace directory has loaded', async () => {
-    roster.load = async () => TEAM;
+    directory.load = async () => ROSTER;
     start();
     FakeWebSocket.last.connect(ANA);
     await vi.waitFor(() => expect(onlooker.sees()?.name).toBe('Ana Duarte'));
@@ -132,7 +132,7 @@ describe('who the others see', () => {
   });
 
   it('is still you after you switch documents', async () => {
-    useWorkspaceDirectory.getState().setMembers(TEAM, 'ws-1');
+    useWorkspaceDirectory.getState().setMembers(ROSTER, 'ws-1');
     start();
     FakeWebSocket.last.connect(ANA);
     onlooker = new Onlooker();
@@ -146,7 +146,7 @@ describe('who the others see', () => {
     FakeWebSocket.last.connect(ANA);
     useCollaborationStore.getState().updateCursor(120, 80);
     useCollaborationStore.getState().updateSelection(['shape-1']);
-    useWorkspaceDirectory.getState().setMembers(TEAM, 'ws-1');
+    useWorkspaceDirectory.getState().setMembers(ROSTER, 'ws-1');
     expect(onlooker.sees()).toMatchObject({ name: 'Ana Duarte', cursor: { x: 120, y: 80 }, selection: ['shape-1'] });
   });
 
@@ -158,17 +158,17 @@ describe('who the others see', () => {
       user: { ...PLACEHOLDER },
     });
     // Already loaded, so nothing but the relay's answer can say who this is.
-    useWorkspaceDirectory.getState().setMembers(TEAM, activeWorkspaceId());
+    useWorkspaceDirectory.getState().setMembers(ROSTER, activeWorkspaceId());
     FakeWebSocket.last.connect(ANA);
     expect(onlooker.sees()).toMatchObject({ id: ANA, name: 'Ana Duarte' });
   });
 
   it('gives two people two colours', () => {
-    useWorkspaceDirectory.getState().setMembers(TEAM, 'ws-1');
+    useWorkspaceDirectory.getState().setMembers(ROSTER, 'ws-1');
     const colorOf = (sub: string) => {
       onlooker = new Onlooker();
       start(sub);
-      useWorkspaceDirectory.getState().setMembers(TEAM, 'ws-1');
+      useWorkspaceDirectory.getState().setMembers(ROSTER, 'ws-1');
       FakeWebSocket.last.connect(sub);
       return onlooker.sees()?.color;
     };
@@ -181,7 +181,7 @@ describe('who the others see', () => {
     start();
     FakeWebSocket.last.connect(ANA);
     useCollaborationStore.getState().leaveDocument();
-    useWorkspaceDirectory.getState().setMembers(TEAM, 'ws-1');
+    useWorkspaceDirectory.getState().setMembers(ROSTER, 'ws-1');
     expect(usePresenceStore.getState().localUser).toBeNull();
   });
 });
