@@ -871,7 +871,11 @@ paths:
         '413':
           description: Asserted size exceeds the per-blob limit.
         '507':
-          description: Projected per-workspace storage quota exceeded.
+          description: |
+            Projected per-workspace storage quota exceeded. With bound uploads,
+            only a blob larger than the whole quota is refused here: the blob
+            may be stored and counted already, sent by someone else, so
+            `finalize` decides the rest.
 
   /api/v1/blobs/ingest-from-url:
     post:
@@ -964,7 +968,8 @@ paths:
         With bound uploads (`[storage.s3] bind_uploads`), the relay also reads
         the SHA-256 checksum storage checked the bytes against, which must be
         the blob's hash. An object with another checksum, or none, is refused
-        with 409 `upload_unverified`, and nothing is recorded. The caller
+        with 409 `upload_unverified`, and nothing is recorded; a reader's
+        finalize of a blob that is recorded already asks for none. The caller
         counts as having sent the bytes, for 24 hours, when the object came
         through an upload minted for them and for this blob. A caller who
         neither sent the blob nor may read it gets the 404 of a blob that
