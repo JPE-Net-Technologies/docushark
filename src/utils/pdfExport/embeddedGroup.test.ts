@@ -7,7 +7,7 @@ import { jsPDF, type ImageOptions } from 'jspdf';
 
 const drawn = vi.hoisted(() => [] as string[][]);
 const steps = vi.hoisted(() => [] as string[]);
-vi.mock('../drawnImages', () => ({ imagesLoading: () => false, imagesLoaded: async () => void steps.push('icons and previews are here') }));
+vi.mock('../drawnImages', () => ({ imagesLoading: () => false, imagesLoaded: () => new Promise<void>((resolve) => setTimeout(() => resolve(void steps.push('icons and previews are here')))) }));
 vi.mock('./diagramVectors', async (original) => ({
   ...(await original<typeof import('./diagramVectors')>()),
   prepareVectorFonts: async () => [],

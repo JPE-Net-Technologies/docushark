@@ -277,6 +277,7 @@ describe('when there is no picture to show', () => {
     useCollaborationStore.setState({ isActive: true, isAdopted: false });
     draw();
     open();
+    await pass(0);
     await pass(10 * GONE_AFTER_MS);
     expect(screen.queryByText(/no longer a group/)).toBeNull();
     act(() => useCollaborationStore.setState({ isAdopted: true }));

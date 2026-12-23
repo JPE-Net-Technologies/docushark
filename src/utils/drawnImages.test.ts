@@ -104,7 +104,7 @@ describe('an export', () => {
   });
 
   it('that can’t draw twice asks for what it shows before it draws', async () => {
-    const shapes = file({ thumbnail: 'data:image/png;base64,AA==' });
+    const shapes = file();
     const ready = vi.fn();
     void imagesForDrawing(dataOf(shapes), options, getExportBounds(dataOf(shapes), 'all')!).then(ready);
     await pass(1000);
