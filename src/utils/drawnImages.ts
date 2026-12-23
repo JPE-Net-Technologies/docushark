@@ -29,15 +29,14 @@ export function noteMissingImage(image: MissingImage): void {
 
 /** Draw, and return the images it went without. */
 export function missingFrom(draw: () => void): MissingImage[] {
-  const outer = missing;
-  const mine: MissingImage[] = [];
-  missing = mine;
+  const images: MissingImage[] = [];
+  missing = images;
   try {
     draw();
   } finally {
-    missing = outer;
+    missing = null;
   }
-  return mine;
+  return images;
 }
 
 /** Wait while any of them is on its way, for up to `limitMs`. */
