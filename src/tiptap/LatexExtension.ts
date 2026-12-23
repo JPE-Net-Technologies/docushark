@@ -7,6 +7,7 @@
 
 import { Node, mergeAttributes } from '@tiptap/core';
 import katex from 'katex';
+import { KATEX_SETTINGS } from '../utils/equationPicture';
 import { mathTyping } from './mathTyping';
 
 export interface MathOptions {
@@ -27,13 +28,7 @@ declare module '@tiptap/core' {
  */
 function renderLatex(latex: string, displayMode: boolean): string {
   try {
-    return katex.renderToString(latex, {
-      displayMode,
-      throwOnError: false,
-      errorColor: '#cc0000',
-      trust: false,
-      strict: false,
-    });
+    return katex.renderToString(latex, { ...KATEX_SETTINGS, displayMode });
   } catch {
     return `<span class="math-error">Invalid equation</span>`;
   }

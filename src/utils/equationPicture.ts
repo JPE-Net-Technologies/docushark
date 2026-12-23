@@ -1,0 +1,423 @@
+/**
+ * An equation as a picture, for what can't show HTML: shape labels on the
+ * canvas, and the PNG, SVG and PDF exports.
+ *
+ * The picture is an SVG holding KaTeX's own HTML, its stylesheet and the fonts
+ * that equation uses. Nothing outside an SVG image reaches into it, so it
+ * carries them all. It's a `data:` URL: once a canvas has drawn such a picture
+ * from a `blob:` URL, Chromium and WebKit refuse to read that canvas back, and
+ * nothing on it can be exported.
+ *
+ * It's set once, at `EM` pixels to the em, and scaled to the size it's shown at.
+ * Its measurements are in ems, so they hold at any size. They're taken with the
+ * very styles it's drawn with, out of the page's reach.
+ *
+ * KaTeX, its stylesheet and its fonts load the first time an equation needs
+ * them. The service worker precaches them with the app.
+ */
+
+import { fontSet, loadFontBytes } from '../fonts/fontLoader';
+
+/** KaTeX's settings wherever an equation shows: the writing, shape labels, exports. */
+export const KATEX_SETTINGS = {
+  // What KaTeX can't read shows as its source, in this red.
+  throwOnError: false,
+  errorColor: '#cc0000',
+  trust: false,
+  strict: false,
+} as const;
+
+/** How long an equation waits for KaTeX or a font before it's shown as its source. */
+const LOAD_LIMIT_MS = 5000;
+
+/**
+ * CSS pixels to the em in a picture. A browser rounds a border down to a whole
+ * pixel, and KaTeX draws fraction bars as borders 0.04em thick: at this size
+ * that is 6 pixels, so nothing is lost.
+ */
+const EM = 124;
+
+/** The least room around an equation in its picture, in ems, for ink that leans out of its box, and past text that does. */
+const ROOM = 0.3;
+const SLACK = 0.1;
+
+/** Between an equation and its number, in ems. */
+const TAG_GAP = 2;
+
+/** One of KaTeX's font files, as its stylesheet declares it. */
+export interface EquationFace {
+  family: string;
+  weight: string;
+  style: string;
+  url: string;
+}
+
+/** An equation's size on its line, in ems of the text around it. */
+export interface EquationSize {
+  width: number;
+  /** Above the baseline. */
+  ascent: number;
+  /** Below the baseline. */
+  depth: number;
+}
+
+/** An equation set in type: its size, and what its picture is made of. */
+export interface SetEquation extends EquationSize {
+  html: string;
+  /** Room at each side, and above and below, for ink outside the equation's box. In ems. */
+  aside: number;
+  over: number;
+  /** Where the equation starts in the box KaTeX's HTML makes, and that box's width. In ems. */
+  left: number;
+  baseline: number;
+  box: number;
+  /** How many rows KaTeX numbers by itself (`align`, `gather`). */
+  numbers: number;
+  rules: string;
+  faces: ReadonlyArray<{ face: EquationFace; data: string }>;
+}
+
+export interface EquationPicture extends EquationSize {
+  image: HTMLImageElement;
+  /** The picture's own size, and the equation's baseline and left edge in it. In ems. */
+  pictureWidth: number;
+  pictureHeight: number;
+  aside: number;
+  baseline: number;
+}
+
+// ─── KaTeX's stylesheet ─────────────────────────────────────────────────────
+
+/**
+ * KaTeX's stylesheet as its rules and its fonts. The fonts get names of our
+ * own, so that measuring never depends on whether the page's copies have
+ * loaded (they come with the writing editor).
+ */
+export function readStylesheet(css: string): { rules: string; faces: EquationFace[] } {
+  const own = (text: string) => text.replace(/KaTeX_/g, 'Equation_');
+  const faces: EquationFace[] = [];
+  const rules = css.replace(/@font-face\s*\{([^}]*)\}/g, (_, block: string) => {
+    const value = (name: string) => new RegExp(`${name}\\s*:\\s*["']?([\\w-]+)`).exec(block)?.[1];
+    const url = /url\(\s*["']?([^"')]+)["']?\s*\)\s*format\(\s*["']?woff2["']?\s*\)/.exec(block)?.[1];
+    const family = value('font-family');
+    if (url && family) faces.push({ family: own(family), weight: value('font-weight') ?? '400', style: value('font-style') ?? 'normal', url });
+    return '';
+  });
+  return { rules: own(rules), faces };
+}
+
+/** The face text in `style` is drawn in, as a browser picks it: the slant first, then the weight. */
+export function faceFor(
+  faces: readonly EquationFace[],
+  style: { fontFamily: string; fontWeight: string; fontStyle: string },
+): EquationFace | undefined {
+  const family = style.fontFamily.split(',')[0]!.trim().replace(/^["']|["']$/g, '');
+  const bold = (weight: string) => weight === 'bold' || Number(weight) >= 600;
+  const match = (face: EquationFace) =>
+    (face.style === style.fontStyle ? 2 : 0) + (bold(face.weight) === bold(style.fontWeight) ? 1 : 0);
+  return faces.filter((face) => face.family === family).sort((a, b) => match(b) - match(a))[0];
+}
+
+/** Ours, on top of KaTeX's: no style from outside, one line, no margins. */
+const OWN_RULES =
+  '.equation{all:initial;display:block;position:absolute;direction:ltr;text-align:left;white-space:nowrap;-webkit-text-size-adjust:none;text-size-adjust:none}' +
+  '.equation .katex{text-rendering:geometricPrecision}' +
+  '.equation .katex-display{margin:0}' +
+  '.equation .equation-baseline{display:inline-block;width:0;height:0}' +
+  // Firefox snaps lines to whole pixels, so a picture drawn small lost its
+  // fraction bars. It doesn't snap what is turned, however little.
+  '@supports (-moz-appearance:none){.equation{transform:rotate(.001deg)}}';
+
+// ─── Loading ────────────────────────────────────────────────────────────────
+
+interface Kit {
+  katex: { renderToString(latex: string, options: object): string };
+  rules: string;
+  faces: EquationFace[];
+}
+
+let kit: Promise<Kit> | null = null;
+
+function loadKit(): Promise<Kit> {
+  if (!kit) {
+    const loading = Promise.all([import('katex'), import('katex/dist/katex.min.css?inline')]).then(([katex, css]) => ({
+      katex: katex.default,
+      ...readStylesheet(css.default),
+    }));
+    kit = loading;
+    // A failed load isn't kept: the next equation tries again.
+    loading.catch(() => {
+      kit = null;
+    });
+  }
+  return kit;
+}
+
+const loadedFaces = new Map<EquationFace, Promise<string>>();
+
+/** Load a font for measuring with. Its file comes back as a `data:` URL, for the pictures. */
+function loadFace(face: EquationFace): Promise<string> {
+  const known = loadedFaces.get(face);
+  if (known) return known;
+  const loading = (async () => {
+    const fonts = fontSet();
+    if (!fonts) throw new Error('No fonts can be loaded here');
+    // A small file is already a `data:` URL in a build.
+    const data = face.url.startsWith('data:') ? face.url : await dataUrlOf(await loadFontBytes(face.url));
+    const { weight, style } = face;
+    fonts.add(await new FontFace(face.family, `url(${data})`, { weight, style }).load());
+    return data;
+  })();
+  loadedFaces.set(face, loading);
+  loading.catch(() => loadedFaces.delete(face));
+  return loading;
+}
+
+function dataUrlOf(bytes: ArrayBuffer): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error ?? new Error('A font could not be read'));
+    reader.readAsDataURL(new Blob([bytes], { type: 'font/woff2' }));
+  });
+}
+
+/** `promise`, or a rejection once `ms` have passed. */
+function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('An equation took too long to load')), ms);
+    promise.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
+// ─── Setting and measuring ──────────────────────────────────────────────────
+
+let stage: ShadowRoot | null = null;
+
+/** Where equations are measured: laid out but never seen, and out of reach of the page's own styles. */
+function measuringRoot(rules: string): ShadowRoot {
+  if (stage?.host.isConnected) return stage;
+  const host = document.createElement('div');
+  host.setAttribute('aria-hidden', 'true');
+  host.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;overflow:hidden;contain:strict;pointer-events:none';
+  stage = host.attachShadow({ mode: 'open' });
+  const style = document.createElement('style');
+  style.textContent = OWN_RULES + rules;
+  stage.append(style);
+  document.body.append(host);
+  return stage;
+}
+
+/** KaTeX's HTML for the picture's box. `numbered` rows were numbered before this equation's. */
+function boxOf(html: string, numbered: number): HTMLElement {
+  const box = document.createElement('div');
+  box.className = 'equation';
+  box.style.fontSize = `${EM}px`;
+  // KaTeX numbers rows with a counter that its stylesheet starts on `body`.
+  box.style.setProperty('counter-reset', `katexEqnNo ${numbered}`);
+  box.innerHTML = html;
+  return box;
+}
+
+const SET_LIMIT = 500;
+/** What has been set, least recently asked for first. */
+const setEquations = new Map<string, { promise: Promise<SetEquation | null>; set?: SetEquation | null }>();
+
+const keyOf = (latex: string, display: boolean): string => `${display ? 'D' : 'I'}${latex}`;
+
+/**
+ * Set an equation in type and measure it: null when KaTeX can't read it at
+ * all. Rejects when KaTeX or a font can't be loaded in time.
+ */
+export function setEquation(latex: string, display: boolean): Promise<SetEquation | null> {
+  const key = keyOf(latex, display);
+  const known = setEquations.get(key);
+  if (known) {
+    setEquations.delete(key);
+    setEquations.set(key, known);
+    return known.promise;
+  }
+  const entry: { promise: Promise<SetEquation | null>; set?: SetEquation | null } = { promise: compose(latex, display) };
+  setEquations.set(key, entry);
+  entry.promise.then(
+    (set) => {
+      entry.set = set;
+    },
+    () => setEquations.delete(key),
+  );
+  if (setEquations.size > SET_LIMIT) setEquations.delete(setEquations.keys().next().value!);
+  return entry.promise;
+}
+
+/** An equation's size if it has been set already, without asking for it. */
+export function knownSize(latex: string, display: boolean): EquationSize | undefined {
+  return setEquations.get(keyOf(latex, display))?.set ?? undefined;
+}
+
+async function compose(latex: string, display: boolean): Promise<SetEquation | null> {
+  const { katex, rules, faces } = await within(loadKit(), LOAD_LIMIT_MS);
+  let html: string;
+  try {
+    html = katex.renderToString(latex, { ...KATEX_SETTINGS, displayMode: display, output: 'html' });
+  } catch {
+    return null;
+  }
+  const box = boxOf(html, 0);
+  const line = box.querySelector<HTMLElement>('.katex-html');
+  if (!line) return null;
+  // Its lower edge sits on the baseline. It stays in the picture, to keep the two alike.
+  const mark = document.createElement('span');
+  mark.className = 'equation-baseline';
+  line.prepend(mark);
+  measuringRoot(rules).append(box);
+  try {
+    const used = new Set<EquationFace>();
+    for (const element of drawnElements(box)) {
+      const face = faceFor(faces, getComputedStyle(element));
+      if (face) used.add(face);
+    }
+    const loaded = await within(Promise.all([...used].map(async (face) => ({ face, data: await loadFace(face) }))), LOAD_LIMIT_MS);
+    return { html: box.innerHTML, rules, faces: loaded, ...measure(box, line, mark) };
+  } finally {
+    box.remove();
+  }
+}
+
+/** Text that draws nothing: the zero-width spaces KaTeX props its boxes with. */
+const BLANK = /^[​\s]*$/;
+
+function textNodes(box: Element): Text[] {
+  const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  const found: Text[] = [];
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    if (!BLANK.test(node.data)) found.push(node);
+  }
+  return found;
+}
+
+/** The elements whose own text shows, the numbers KaTeX's stylesheet writes included. */
+function drawnElements(box: Element): Element[] {
+  return [...textNodes(box).map((node) => node.parentElement!), ...box.querySelectorAll('.eqn-num')];
+}
+
+interface Edges {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+function around(rects: Iterable<Edges>): Edges {
+  const edges = { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity };
+  for (const rect of rects) {
+    edges.left = Math.min(edges.left, rect.left);
+    edges.right = Math.max(edges.right, rect.right);
+    edges.top = Math.min(edges.top, rect.top);
+    edges.bottom = Math.max(edges.bottom, rect.bottom);
+  }
+  return edges;
+}
+
+const rectOf = (element: Element): DOMRect => element.getBoundingClientRect();
+
+/** Measure a laid-out equation, in ems. KaTeX gives each unbreakable piece a strut as tall and as deep as it is. */
+function measure(box: HTMLElement, line: HTMLElement, mark: HTMLElement): Omit<SetEquation, 'html' | 'rules' | 'faces'> {
+  // Even an empty equation has a line's height, where there is any layout.
+  if (!(rectOf(box).height > 0)) throw new Error('There is no layout here to measure an equation with');
+  const numbers = box.querySelectorAll('.eqn-num').length;
+  const pieces = [...line.children].filter((child) => child.classList.contains('katex-base'));
+  if (pieces.length === 0) return { width: 0, ascent: 0, depth: 0, aside: 0, over: 0, left: 0, baseline: 0, box: 0, numbers };
+
+  const tag = [...line.children].find((child) => child.classList.contains('katex-tag'));
+  if (tag) {
+    // An equation's number sits at the box's right edge: make room for it on both sides, so the equation stays centred.
+    const { left, right } = around(pieces.map(rectOf));
+    box.style.width = `${right - left + 2 * (rectOf(tag).width + TAG_GAP * EM)}px`;
+  }
+  const outer = rectOf(box);
+  const { left, right } = tag ? outer : around(pieces.map(rectOf));
+  const { top, bottom } = around([...line.querySelectorAll('.katex-strut')].map(rectOf));
+  const baseline = rectOf(mark).bottom;
+
+  const range = document.createRange();
+  const ink = around(
+    textNodes(box).map((node) => {
+      range.selectNodeContents(node);
+      return range.getBoundingClientRect();
+    }),
+  );
+  return {
+    width: (right - left) / EM,
+    ascent: (baseline - top) / EM,
+    depth: (bottom - baseline) / EM,
+    aside: Math.max(ROOM, SLACK + Math.max(left - ink.left, ink.right - right) / EM),
+    over: Math.max(ROOM, SLACK + Math.max(top - ink.top, ink.bottom - bottom) / EM),
+    left: (left - outer.left) / EM,
+    baseline: (baseline - outer.top) / EM,
+    box: outer.width / EM,
+    numbers,
+  };
+}
+
+// ─── The picture ────────────────────────────────────────────────────────────
+
+const escapeXml = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+
+/** The picture of `set` in `color`, as a `data:` URL that needs nothing else, and its size in pixels. */
+export function pictureSource(set: SetEquation, color: string, numbered = 0): { src: string; width: number; height: number } {
+  const width = Math.max(1, Math.ceil((set.width + 2 * set.aside) * EM));
+  const height = Math.max(1, Math.ceil((set.ascent + set.depth + 2 * set.over) * EM));
+  const box = boxOf(set.html, numbered);
+  // Through the style object, which takes a colour and nothing else.
+  box.style.color = color;
+  box.style.left = `${(set.aside - set.left) * EM}px`;
+  box.style.top = `${(set.over + set.ascent - set.baseline) * EM}px`;
+  box.style.width = `${set.box * EM}px`;
+  const fonts = set.faces
+    .map(({ face, data }) => `@font-face{font-family:${face.family};font-weight:${face.weight};font-style:${face.style};src:url(${data}) format("woff2")}`)
+    .join('');
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
+    `<style>${escapeXml(OWN_RULES + set.rules + fonts)}</style>` +
+    `<foreignObject width="${width}" height="${height}">${new XMLSerializer().serializeToString(box)}</foreignObject></svg>`;
+  return { src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`, width, height };
+}
+
+/** Whether an image's source is an equation's picture. */
+export function isEquationSource(src: string): boolean {
+  return src.startsWith('data:image/svg+xml') && src.includes('equation-baseline');
+}
+
+/** `set` as a picture ready to draw. `numbered`: the rows numbered before it. */
+export async function equationPicture(set: SetEquation, color: string, numbered = 0): Promise<EquationPicture> {
+  const { src, width, height } = pictureSource(set, color, numbered);
+  const image = new Image();
+  await new Promise<void>((resolve, reject) => {
+    image.onload = () => resolve();
+    image.onerror = () => reject(new Error('An equation could not be drawn'));
+    image.src = src;
+  });
+  return {
+    image,
+    width: set.width,
+    ascent: set.ascent,
+    depth: set.depth,
+    pictureWidth: width / EM,
+    pictureHeight: height / EM,
+    aside: set.aside,
+    baseline: set.over + set.ascent,
+  };
+}
+
+/** Draw a picture with its left edge at `x` and its baseline at `y`, `em` units to the em. */
+export function drawPicture(ctx: CanvasRenderingContext2D, picture: EquationPicture, x: number, y: number, em: number): void {
+  if (!(picture.width > 0)) return;
+  ctx.drawImage(
+    picture.image,
+    x - picture.aside * em,
+    y - picture.baseline * em,
+    picture.pictureWidth * em,
+    picture.pictureHeight * em,
+  );
+}

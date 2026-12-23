@@ -19,7 +19,7 @@
  *   narrows it. Fonts are named, not embedded: a viewer without them uses its
  *   own, as with any SVG.
  * - An image whose source is a data URL is embedded as it is (an SVG icon
- *   stays vector); any other is drawn as a PNG.
+ *   stays vector); any other is drawn as a PNG, and so is an equation.
  * - Shadows and filters are skipped, as in the PDF.
  *
  * Measuring needs the browser: without a canvas (tests), text is measured at
@@ -27,7 +27,12 @@
  */
 
 import { RecordedPath, replayPath, withPathRecording, type PathTarget, type ReplayOptions } from '../../shapes/path/RecordedPath';
+import { isEquationSource } from '../equationPicture';
 import { parseColor } from '../patternUtils';
+
+/** The largest canvas every browser draws on (iOS Safari's limits are the smallest). */
+const MAX_SIDE = 8192;
+const MAX_PIXELS = 16_000_000;
 
 /** A transform, in the canvas's order: a b c d e f. */
 type Matrix = [number, number, number, number, number, number];
@@ -487,14 +492,20 @@ export function svgCanvasContext(): SvgCanvasContext {
     out(`<text${attrs}${look} xml:space="preserve"${matrixAttr(state.transform)}>${escapeXml(str)}</text>`);
   };
 
-  /** An image source as a URL the SVG can keep: a data URL as it is, anything else as a PNG. */
+  /**
+   * An image source as a URL the SVG can keep: a data URL as it is, anything
+   * else as a PNG. An equation's picture is a PNG too: it's HTML inside an SVG,
+   * which browsers show and drawing programs leave out.
+   */
   const hrefOf = (source: unknown, width: number, height: number): string | null => {
     const src = (source as { src?: unknown }).src;
-    if (typeof src === 'string' && src.startsWith('data:')) return src;
+    if (typeof src === 'string' && src.startsWith('data:') && !isEquationSource(src)) return src;
     if (typeof document === 'undefined') return null;
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.ceil(width));
-    canvas.height = Math.max(1, Math.ceil(height));
+    // Past a browser's canvas limits it would draw nothing.
+    const fit = Math.min(1, MAX_SIDE / Math.max(width, height), Math.sqrt(MAX_PIXELS / (width * height)));
+    canvas.width = Math.max(1, Math.ceil(width * fit));
+    canvas.height = Math.max(1, Math.ceil(height * fit));
     const draw = canvas.getContext('2d');
     if (!draw) return null;
     draw.drawImage(source as CanvasImageSource, 0, 0, canvas.width, canvas.height);

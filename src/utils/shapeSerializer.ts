@@ -19,6 +19,7 @@ import { calculateConnectorWaypoints } from '../engine/OrthogonalRouter';
 import { normalizeAutoColorsForExport, preResolveAutoColors } from '../engine/ContrastResolver';
 import type { SerializedShapeData } from '../storage/ShapeLibraryTypes';
 import { dropProvenance } from '../shapes/provenance';
+import { whenEquationsReady } from './equationLabel';
 
 /**
  * Deep clone a shape object. A library shape is a person's, so the copy drops
@@ -296,7 +297,7 @@ export function deserializeShapes(
  * @param shapes - Shapes to render
  * @param allShapes - Map of all shapes (for group children)
  * @param size - Thumbnail size in pixels (square)
- * @returns Base64 data URL of the thumbnail
+ * @returns Base64 data URL of the thumbnail, or '' when there's none to show
  */
 export function generateThumbnail(
   shapes: Shape[],
@@ -377,8 +378,33 @@ export function generateThumbnail(
     }
   }
 
-  // Return as data URL
-  return canvas.toDataURL('image/png');
+  // Return as data URL. A canvas can't be read back once it has drawn a picture
+  // from another site (or, in some browsers, HTML from a blob): no preview then.
+  try {
+    return canvas.toDataURL('image/png');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * `generateThumbnail`, once the equations the shapes are labelled with are
+ * ready to draw. Never rejects: a preview isn't worth failing a save for.
+ */
+export async function generateReadyThumbnail(
+  shapes: Shape[],
+  allShapes: Record<string, Shape>,
+  size?: number
+): Promise<string> {
+  let thumbnail = '';
+  try {
+    await whenEquationsReady(() => {
+      thumbnail = generateThumbnail(shapes, allShapes, size);
+    });
+  } catch (error) {
+    console.warn('No preview could be drawn', error);
+  }
+  return thumbnail;
 }
 
 /**

@@ -20,7 +20,7 @@ import { useDocumentRegistry } from '../../store/documentRegistry';
 import { loadDocumentFromStorage } from '../../store/persistenceStore';
 import { RelayDocumentCache } from '../../storage/RelayDocumentCache';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
-import { exportToSvg } from '../../utils/exportUtils';
+import { equationsReady, exportToSvg, type ExportOptions } from '../../utils/exportUtils';
 
 export interface RecentPreview {
   /** SVG data URI of the canvas thumbnail, or null when not renderable. */
@@ -52,7 +52,7 @@ async function contentFor(record: DocumentRecord): Promise<DiagramDocument | nul
   }
 }
 
-function toPreview(doc: DiagramDocument, theme: PreviewTheme): RecentPreview {
+async function toPreview(doc: DiagramDocument, theme: PreviewTheme): Promise<RecentPreview> {
   const pageId = doc.pages[doc.activePageId] ? doc.activePageId : doc.pageOrder[0];
   const page = pageId ? doc.pages[pageId] : undefined;
   const order = (page?.shapeOrder ?? []).filter((id) => page?.shapes[id]).slice(0, MAX_SHAPES);
@@ -63,21 +63,21 @@ function toPreview(doc: DiagramDocument, theme: PreviewTheme): RecentPreview {
   const shapes: Record<string, Shape> = {};
   for (const id of order) shapes[id] = page.shapes[id]!;
   try {
-    const svg = exportToSvg(
-      { shapes, shapeOrder: order, selectedIds: [] },
-      {
-        format: 'svg',
-        scope: 'all',
-        scale: 1,
-        background: null,
-        padding: 24,
-        filename: 'thumbnail',
-        // Transparent background defaults AUTO shapes to black ink — pin the
-        // ink to the theme instead, so auto-coloured connectors/labels stay
-        // visible on the dark preview surface.
-        autoInk: theme === 'dark' ? 'white' : 'black',
-      }
-    );
+    const data = { shapes, shapeOrder: order, selectedIds: [] };
+    const options: ExportOptions = {
+      format: 'svg',
+      scope: 'all',
+      scale: 1,
+      background: null,
+      padding: 24,
+      filename: 'thumbnail',
+      // Transparent background defaults AUTO shapes to black ink — pin the
+      // ink to the theme instead, so auto-coloured connectors/labels stay
+      // visible on the dark preview surface.
+      autoInk: theme === 'dark' ? 'white' : 'black',
+    };
+    await equationsReady(data, options);
+    const svg = exportToSvg(data, options);
     return {
       uri: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
       kind: 'canvas',
@@ -95,7 +95,7 @@ export async function getRecentPreview(
   const hit = cache.get(key);
   if (hit) return hit;
   const doc = await contentFor(record);
-  const preview: RecentPreview = doc ? toPreview(doc, theme) : { uri: null, kind: 'unknown' };
+  const preview: RecentPreview = doc ? await toPreview(doc, theme) : { uri: null, kind: 'unknown' };
   if (cache.size >= MAX_CACHE) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);

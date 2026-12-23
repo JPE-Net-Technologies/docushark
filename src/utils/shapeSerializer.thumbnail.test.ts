@@ -49,3 +49,16 @@ describe('library thumbnails resolve Automatic colours (DSK-30)', () => {
     expect(drawn(shape)).toEqual(shape);
   });
 });
+
+describe('a canvas that can’t be read back', () => {
+  it('gives no preview, and doesn’t throw', () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      { scale: () => {}, clearRect: () => {}, translate: () => {} } as unknown as CanvasRenderingContext2D,
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(() => {
+      throw new DOMException('The operation is insecure.', 'SecurityError');
+    });
+    vi.spyOn(rectangleHandler, 'render').mockImplementation(() => {});
+    expect(generateThumbnail([rect({})], { r: rect({}) as Shape }, 64)).toBe('');
+  });
+});

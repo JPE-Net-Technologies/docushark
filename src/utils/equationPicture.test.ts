@@ -1,0 +1,240 @@
+/**
+ * An equation's picture, with the real KaTeX, stylesheet and fonts. jsdom has no
+ * layout, so the boxes come from the sizes KaTeX writes on its struts; what the
+ * pictures look like was checked in browsers.
+ */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const DIST = path.resolve(process.cwd(), 'node_modules/katex/dist');
+const SHEET = readFileSync(path.join(DIST, 'katex.min.css'), 'utf8').replace(/url\(fonts\//g, 'url(/node_modules/katex/dist/fonts/');
+vi.mock('katex/dist/katex.min.css?inline', () => ({ default: SHEET }));
+
+const PX = 124;
+const BASELINE = 500;
+
+/** The boxes a browser would lay out, near enough: each piece as wide as its text is long, struts as KaTeX sized them. */
+function fakeLayout(): void {
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const em = 1.21 * PX;
+    const style = (this as HTMLElement).style;
+    if (this.classList.contains('equation-baseline')) return new DOMRect(0, BASELINE, 0, 0);
+    if (this.classList.contains('katex-strut')) {
+      const height = parseFloat(style.height) * em;
+      const depth = -(parseFloat(style.verticalAlign) || 0) * em;
+      return new DOMRect(0, BASELINE + depth - height, 0, height);
+    }
+    if (this.classList.contains('katex-base') || this.classList.contains('katex-tag')) {
+      return new DOMRect(0, BASELINE - 100, (this.textContent ?? '').replace(/​/g, '').length * 60, 180);
+    }
+    return new DOMRect(0, 320, parseFloat(style.width) || 1000, 180);
+  });
+  const computed = window.getComputedStyle.bind(window);
+  vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+    if (!element.closest('.equation')) return computed(element, pseudo);
+    const math = element.closest('.mathnormal') !== null;
+    const bold = element.closest('.mathbf') !== null;
+    return { fontFamily: `${math ? 'Equation_Math' : 'Equation_Main'}, serif`, fontWeight: bold ? '700' : '400', fontStyle: math ? 'italic' : 'normal' } as CSSStyleDeclaration;
+  });
+}
+
+let added: string[] = [];
+let modules: typeof import('./equationPicture');
+
+beforeEach(async () => {
+  added = [];
+  vi.stubGlobal('FontFace', class {
+    constructor(readonly family: string, readonly source: string, readonly descriptors: { weight: string; style: string }) {}
+    load() {
+      return Promise.resolve(this);
+    }
+  });
+  Object.defineProperty(document, 'fonts', {
+    configurable: true,
+    value: { add: (face: { family: string; descriptors: { weight: string; style: string } }) => added.push(`${face.family} ${face.descriptors.weight} ${face.descriptors.style}`) },
+  });
+  fakeLayout();
+  vi.resetModules();
+  // The module's own copy of the font loader reads the files from disk, as the test setup's does.
+  const loader = await import('../fonts/fontLoader');
+  loader.setFontBytesSource(async (url) => {
+    const bytes = readFileSync(path.join(process.cwd(), url));
+    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  });
+  modules = await import('./equationPicture');
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  Reflect.deleteProperty(document, 'fonts');
+  document.body.replaceChildren();
+});
+
+const svgOf = (src: string): string => decodeURIComponent(src.slice(src.indexOf(',') + 1));
+
+describe('KaTeX’s stylesheet', () => {
+  it('splits into its rules and its fonts, under names of our own', () => {
+    const { rules, faces } = modules.readStylesheet(SHEET);
+    expect(faces.length).toBe(20);
+    expect(faces.every((face) => face.family.startsWith('Equation_') && face.url.endsWith('.woff2'))).toBe(true);
+    expect(rules).not.toContain('@font-face');
+    expect(rules).not.toContain('KaTeX_');
+    expect(rules).toContain('Equation_Math');
+  });
+
+  it('reads the forms a build writes: quotes, no spaces, and a small font as a data URL', () => {
+    const css =
+      '@font-face{font-family:"KaTeX_Main";font-style:italic;font-weight:700;src:url("/assets/KaTeX_Main-BoldItalic-x1.woff2")format("woff2"),url(/assets/a.ttf)format("truetype")}' +
+      '@font-face{font-family:KaTeX_Size3;font-style:normal;font-weight:400;src:url(data:font/woff2;base64,d09GMg==)format("woff2"),url(/assets/b.woff)format("woff")}.a{color:red}';
+    expect(modules.readStylesheet(css)).toEqual({
+      rules: '.a{color:red}',
+      faces: [
+        { family: 'Equation_Main', weight: '700', style: 'italic', url: '/assets/KaTeX_Main-BoldItalic-x1.woff2' },
+        { family: 'Equation_Size3', weight: '400', style: 'normal', url: 'data:font/woff2;base64,d09GMg==' },
+      ],
+    });
+  });
+
+  it('finds the face text is drawn in as a browser does: the slant before the weight', () => {
+    const { faces } = modules.readStylesheet(SHEET);
+    const file = (fontFamily: string, fontWeight: string, fontStyle: string) =>
+      modules.faceFor(faces, { fontFamily, fontWeight, fontStyle })?.url.replace(/^.*\/|\.woff2$/g, '');
+    expect(file('Equation_Main, "Times New Roman", serif', '400', 'normal')).toBe('KaTeX_Main-Regular');
+    expect(file('"Equation_Main"', '700', 'italic')).toBe('KaTeX_Main-BoldItalic');
+    // There's no bold italic of this one: the browser slants before it thickens.
+    expect(file('Equation_SansSerif', '700', 'italic')).toBe('KaTeX_SansSerif-Italic');
+    expect(file('Equation_Size4', 'bold', 'normal')).toBe('KaTeX_Size4-Regular');
+    expect(file('serif', '400', 'normal')).toBeUndefined();
+  });
+});
+
+describe('setting an equation', () => {
+  it('measures it from KaTeX’s own struts, in ems', async () => {
+    const set = (await modules.setEquation('\\frac{a}{b}', false))!;
+    // A fraction in a line: 1.04em tall, 0.345em of it below the baseline, at KaTeX's 1.21em.
+    expect(set.ascent).toBeCloseTo((1.0404 - 0.345) * 1.21, 2);
+    expect(set.depth).toBeCloseTo(0.345 * 1.21, 2);
+    expect(set.width).toBeCloseTo((2 * 60) / PX, 5);
+  });
+
+  it('is null when KaTeX can’t read it, and draws what it can when only a word is wrong', async () => {
+    expect(await modules.setEquation('\\frac{a', false)).toBeNull();
+    expect((await modules.setEquation('\\nonsense x', false))!.html).toContain('#cc0000');
+  });
+
+  it('loads only the fonts it uses, once each', async () => {
+    await modules.setEquation('x', false);
+    expect(added).toEqual(['Equation_Math 400 italic']);
+    await modules.setEquation('x + 1', false);
+    await modules.setEquation('y + 2', true);
+    expect(added).toEqual(['Equation_Math 400 italic', 'Equation_Main 400 normal']);
+  });
+
+  it('gives a numbered equation room on both sides, so it stays centred', async () => {
+    const bare = (await modules.setEquation('x', true))!;
+    const numbered = (await modules.setEquation('x \\tag{7}', true))!;
+    // `(7)` is three characters, and there are two ems between.
+    expect(numbered.width).toBeCloseTo(bare.width + 2 * ((3 * 60) / PX + 2), 5);
+  });
+
+  it('counts the rows KaTeX numbers by itself', async () => {
+    expect((await modules.setEquation('\\begin{align}a&=b\\\\c&=d\\end{align}', true))!.numbers).toBe(2);
+    expect((await modules.setEquation('\\begin{align*}a&=b\\end{align*}', true))!.numbers).toBe(0);
+  });
+
+  it('sets the same equation once, and leaves nothing on the page', async () => {
+    const [one, two] = await Promise.all([modules.setEquation('x', true), modules.setEquation('x', true)]);
+    expect(one).toBe(two);
+    const stage = document.querySelector('[aria-hidden="true"]')!.shadowRoot!;
+    expect(stage.querySelectorAll('.equation').length).toBe(0);
+    expect(modules.knownSize('x', true)).toBe(one);
+    expect(modules.knownSize('x', false), 'an equation in a line is another').toBeUndefined();
+  });
+
+  it('rejects when a font can’t be loaded, and tries again the next time', async () => {
+    const loader = await import('../fonts/fontLoader');
+    loader.setFontBytesSource(() => Promise.reject(new Error('offline')));
+    await expect(modules.setEquation('x', false)).rejects.toThrow('offline');
+    loader.setFontBytesSource(async () => new ArrayBuffer(8));
+    expect(await modules.setEquation('x', false)).not.toBeNull();
+  });
+
+  it('gives up on a load that hangs, after a while', async () => {
+    const loader = await import('../fonts/fontLoader');
+    await modules.setEquation('1', false);
+    loader.setFontBytesSource(() => new Promise(() => {}));
+    vi.useFakeTimers();
+    try {
+      const hung = modules.setEquation('x', false);
+      const settled = expect(hung).rejects.toThrow('too long');
+      await vi.advanceTimersByTimeAsync(5000);
+      await settled;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('the picture', () => {
+  it('needs nothing from outside: a data URL holding its styles and only the fonts it uses', async () => {
+    const set = (await modules.setEquation('E = mc^2', true))!;
+    const { src } = modules.pictureSource(set, '#123456');
+    expect(src.startsWith('data:image/svg+xml')).toBe(true);
+    expect(modules.isEquationSource(src)).toBe(true);
+    const svg = svgOf(src);
+    expect(svg.match(/@font-face/g)?.length).toBe(2);
+    expect(svg).toContain('font-family:Equation_Main;');
+    expect(svg).toContain('font-family:Equation_Math;');
+    const urls = [...svg.matchAll(/url\(([^)]*)\)/g)].map((m) => m[1]!.slice(0, 17));
+    expect(urls).toEqual(['data:font/woff2;b', 'data:font/woff2;b']);
+    expect(svg).toContain('.katex-base');
+    expect(svg).toContain('color: rgb(18, 52, 86)');
+  });
+
+  it('is well-formed for every kind of source', async () => {
+    for (const latex of ['a < b & c', '\\text{"quoted" <tag> & \'more\'}', '\\sqrt{x}', '\\nonsense', '\\text{é 中 😀}', '\\begin{align}a&=b\\end{align}']) {
+      const set = await modules.setEquation(latex, true);
+      if (!set) continue;
+      const parsed = new DOMParser().parseFromString(svgOf(modules.pictureSource(set, 'red').src), 'image/svg+xml');
+      expect(parsed.querySelector('parsererror'), latex).toBeNull();
+      expect(parsed.querySelector('foreignObject .katex'), latex).not.toBeNull();
+    }
+  });
+
+  it('takes a colour as a colour, and no other style with it', async () => {
+    const set = (await modules.setEquation('x', true))!;
+    const svg = svgOf(modules.pictureSource(set, 'red;position:fixed;background:url(https://example.com/x)').src);
+    expect(svg).not.toContain('example.com');
+    expect(svg).not.toContain('position:fixed');
+  });
+
+  it('numbers its rows after the ones before it', async () => {
+    const set = (await modules.setEquation('\\begin{align}a&=b\\end{align}', true))!;
+    const reset = (src: string) => /counter-reset:\s*katexEqnNo (\d+)/.exec(svgOf(src))?.[1];
+    expect(reset(modules.pictureSource(set, 'red').src)).toBe('0');
+    expect(reset(modules.pictureSource(set, 'red', 4).src)).toBe('4');
+  });
+
+  it('is drawn with its baseline and left edge where they’re asked for', async () => {
+    vi.stubGlobal('Image', class {
+      onload: (() => void) | null = null;
+      set src(_: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    });
+    const set = (await modules.setEquation('\\frac{a}{b}', false))!;
+    const picture = await modules.equationPicture(set, 'red');
+    const drawImage = vi.fn();
+    modules.drawPicture({ drawImage } as unknown as CanvasRenderingContext2D, picture, 100, 200, 10);
+    const [image, x, y, width, height] = drawImage.mock.calls[0]! as [unknown, number, number, number, number];
+    expect(image).toBe(picture.image);
+    expect(x + set.aside * 10).toBeCloseTo(100, 5);
+    expect(y + (set.over + set.ascent) * 10).toBeCloseTo(200, 5);
+    // The picture is rounded up to whole pixels, never down.
+    expect(width).toBeGreaterThanOrEqual((set.width + 2 * set.aside) * 10);
+    expect(height).toBeGreaterThanOrEqual((set.ascent + set.depth + 2 * set.over) * 10);
+    expect(width).toBeLessThan((set.width + 2 * set.aside) * 10 + 0.1);
+  });
+});

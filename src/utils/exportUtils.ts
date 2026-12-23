@@ -15,6 +15,8 @@ import { withPathRecording } from '../shapes/path/RecordedPath';
 import { svgCanvasContext } from './svgExport/svgCanvas';
 import { fontsOf } from '../fonts/canvasFont';
 import { fontsReady } from '../fonts/fontLoader';
+import { whenEquationsReady } from './equationLabel';
+import { isLatexText } from './textUtils';
 import type { GroupLabelPosition } from '../shapes/GroupStyles';
 
 /**
@@ -281,6 +283,33 @@ export function exportPixelSize(bounds: Box, padding: number, scale: number): { 
   };
 }
 
+/** Whether any text in `value`, however deep, may be an equation. */
+function mayHoldEquation(value: unknown): boolean {
+  if (typeof value === 'string') return isLatexText(value);
+  return typeof value === 'object' && value !== null && Object.values(value).some(mayHoldEquation);
+}
+
+/**
+ * Wait for the equations the export's shapes are labelled with, as `fontsReady`
+ * does for fonts: an export draws once, and one that isn't ready is drawn as
+ * its source. Drawing is what asks for them, each in the colour it will have,
+ * so this draws the export out of sight. Returns whether they're all ready
+ * (`limitMs` is how long it waits).
+ */
+export async function equationsReady(data: ExportData, options: ExportOptions, limitMs?: number): Promise<boolean> {
+  if (!mayHoldEquation(data.shapes)) return true;
+  const bounds = getExportBounds(data, options.scope);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext('2d');
+  if (!bounds || !ctx) return true;
+  return whenEquationsReady(() => {
+    ctx.save();
+    drawExport(ctx, data, options, bounds, { width: 0, height: 0 });
+    ctx.restore();
+  }, limitMs);
+}
+
 /**
  * Export shapes to PNG.
  */
@@ -313,6 +342,7 @@ export async function exportToPng(
     // Text draws only in fonts that have arrived (DSK-246): wait for the ones
     // these shapes use, or the image would hold their fallbacks.
     await fontsReady(fontsOf(Object.values(data.shapes)));
+    await equationsReady(data, options);
 
     // Apply scale
     ctx.scale(scale, scale);
@@ -528,6 +558,7 @@ function resolveAutoColorsForExport(data: ExportData, options: ExportOptions): R
 /**
  * Export shapes as an SVG (DSK-44): drawn by the shapes' own handlers, as the
  * canvas, the PNG and the PDF are, through a canvas context that writes SVG.
+ * It draws at once: await `equationsReady` first.
  */
 export function exportToSvg(data: ExportData, options: ExportOptions): string {
   const bounds = getExportBounds(data, options.scope);
