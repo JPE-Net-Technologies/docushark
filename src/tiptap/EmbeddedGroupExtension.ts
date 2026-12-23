@@ -6,6 +6,8 @@
  */
 
 import { Node, mergeAttributes } from '@tiptap/core';
+import type { Node as ProseMirrorNode, NodeType, ResolvedPos } from '@tiptap/pm/model';
+import { Selection, type Transaction } from '@tiptap/pm/state';
 import { ReactNodeViewRenderer } from '@tiptap/react';
 import { EmbeddedGroupComponent } from '../ui/EmbeddedGroupComponent';
 
@@ -17,6 +19,41 @@ export interface EmbeddedGroupAttrs {
   groupId: string;
   /** Optional display name for the group (for accessibility) */
   groupName?: string;
+}
+
+export const isEmptyLine = (node: ProseMirrorNode | null | undefined): boolean =>
+  node?.type.name === 'paragraph' && node.content.size === 0;
+
+/**
+ * Where a diagram goes when the caret is at `$at`: in place of an empty line,
+ * or after the paragraph it's in, at that paragraph's own level (so inside a
+ * callout or a table cell). Never inside a sentence.
+ */
+function diagramPlace($at: ResolvedPos, type: NodeType): { from: number; to: number } | null {
+  const here = $at.index();
+  if (!$at.parent.inlineContent && $at.parent.canReplaceWith(here, here, type)) return { from: $at.pos, to: $at.pos };
+  for (let depth = $at.depth; depth > 0; depth--) {
+    const container = $at.node(depth - 1);
+    const index = $at.index(depth - 1);
+    const to = $at.after(depth);
+    if (isEmptyLine($at.node(depth)) && container.canReplaceWith(index, index + 1, type)) return { from: $at.before(depth), to };
+    if (container.canReplaceWith(index + 1, index + 1, type)) return { from: to, to };
+  }
+  return null;
+}
+
+/**
+ * Put a diagram in place of what's between two positions, with a line after it
+ * to go on writing on when nothing else follows it there. Returns the position
+ * after the diagram.
+ */
+export function placeDiagram(tr: Transaction, { from, to }: { from: number; to: number }, attrs: EmbeddedGroupAttrs): number {
+  const { embeddedGroup, paragraph } = tr.doc.type.schema.nodes;
+  const diagram = embeddedGroup!.create(attrs);
+  tr.replaceWith(from, to, diagram);
+  const after = from + diagram.nodeSize;
+  if (!tr.doc.resolve(after).nodeAfter) tr.insert(after, paragraph!.create());
+  return after;
 }
 
 /**
@@ -84,11 +121,17 @@ export const EmbeddedGroup = Node.create({
     return {
       insertEmbeddedGroup:
         (attrs: { groupId: string; groupName?: string }) =>
-        ({ commands }) => {
-          return commands.insertContent({
-            type: this.name,
-            attrs,
-          });
+        ({ tr, dispatch }) => {
+          const place = diagramPlace(tr.selection.$to, this.type);
+          if (!place) return false;
+          if (dispatch) {
+            const after = placeDiagram(tr, place, attrs);
+            // On the text after it. A diagram left selected is replaced by the next letter typed.
+            const caret = Selection.findFrom(tr.doc.resolve(after), 1, true);
+            if (caret) tr.setSelection(caret);
+            tr.scrollIntoView();
+          }
+          return true;
         },
     };
   },
@@ -100,9 +143,7 @@ export const EmbeddedGroup = Node.create({
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
     embeddedGroup: {
-      /**
-       * Insert an embedded group at the current cursor position.
-       */
+      /** Insert a diagram where the caret is, and leave the caret on the text after it. */
       insertEmbeddedGroup: (attrs: {
         groupId: string;
         groupName?: string;

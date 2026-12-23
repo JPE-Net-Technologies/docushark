@@ -6,10 +6,12 @@
  * sentence.
  */
 import type { Editor } from '@tiptap/core';
+import { Selection } from '@tiptap/pm/state';
 import { groupableSelection, groupSelection, selectedGroup } from '../engine/groupCommands';
 import type { GroupShape } from '../shapes/Shape';
 import { useNotificationStore } from '../store/notificationStore';
 import { useRichTextPagesStore } from '../store/richTextPagesStore';
+import { isEmptyLine, placeDiagram } from '../tiptap/EmbeddedGroupExtension';
 import { isCaretPlaced, whenProseEditorActive } from './activeProseEditor';
 import { embedAttributes } from './embeddedGroups';
 import { showWriting } from './pages/openPage';
@@ -40,17 +42,23 @@ export async function insertInWriting(): Promise<void> {
   notify.success(already ? `Added to ${page}.` : `Grouped, and added to ${page}.`);
 }
 
-/** Put a picture of `group` into the writing, select it and bring it into view. */
+/**
+ * Put a picture of `group` into the writing and bring it into view. The caret
+ * stays where it was left. Moved while the text hasn't got focus, it can't be
+ * put back by clicking the same place, which ProseMirror takes as no change,
+ * and what's typed next would go wherever the caret really is.
+ */
 export function insertDiagram(editor: Editor, group: GroupShape): void {
-  const diagram = { type: 'embeddedGroup', attrs: embedAttributes(group) };
+  const { tr } = editor.state;
   const { from, to } = insertionPoint(editor);
-  const last = to === editor.state.doc.content.size;
-  editor
-    .chain()
-    // At the end of the page, with a line after it to go on writing on.
-    .insertContentAt({ from, to }, last ? [diagram, { type: 'paragraph' }] : diagram)
-    .setNodeSelection(from)
-    .run();
+  const last = to === tr.doc.content.size;
+  placeDiagram(tr, { from, to }, embedAttributes(group));
+  // In place of the empty line it was on, the caret goes to the text before, so the next diagram lands after this one.
+  if (from < to && !last) {
+    const caret = Selection.findFrom(tr.doc.resolve(from), -1, true);
+    if (caret) tr.setSelection(caret);
+  }
+  editor.view.dispatch(tr);
   // Once it has its height, and a panel that was hidden has laid out.
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
@@ -61,13 +69,16 @@ export function insertDiagram(editor: Editor, group: GroupShape): void {
   );
 }
 
-/** Where a diagram goes: after a block, or in place of an empty paragraph. */
+/** Where a diagram goes: after a block, or in place of an empty line. */
 function insertionPoint(editor: Editor): { from: number; to: number } {
   const { doc, selection } = editor.state;
-  const end = doc.content.size;
-  let after = end;
+  let after = doc.content.size;
   if (isCaretPlaced()) after = selection.$to.depth > 0 ? selection.$to.after(1) : selection.to;
   const block = doc.resolve(after).nodeBefore;
-  const empty = block?.type.name === 'paragraph' && block.content.size === 0;
-  return { from: empty ? after - block.nodeSize : after, to: after };
+  if (block && isEmptyLine(block)) return { from: after - block.nodeSize, to: after };
+  // After the diagrams there already, so several go in the order they're added.
+  for (let next = doc.resolve(after).nodeAfter; next?.type.name === 'embeddedGroup'; next = doc.resolve(after).nodeAfter) {
+    after += next.nodeSize;
+  }
+  return { from: after, to: after };
 }

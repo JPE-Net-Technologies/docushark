@@ -6,7 +6,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
-import { NodeSelection } from '@tiptap/pm/state';
 
 import '../shapes/Rectangle';
 import '../shapes/Group';
@@ -100,25 +99,43 @@ describe('where the diagram goes', () => {
     expect(page()).toEqual(expected);
   });
 
-  it('is after the last one, when several go in a row', async () => {
-    openWriting(one + two);
-    placeCaret(2);
+  it.each([
+    ['from a paragraph', one + two, 2, ['One', '[g]', '[outer]', 'Two']],
+    ['from an empty line', one + empty + two, 6, ['One', '[g]', '[outer]', 'Two']],
+    ['from an empty last line', one + empty, 6, ['One', '[g]', '[outer]', '']],
+    ['from the last paragraph', one, 2, ['One', '[g]', '[outer]', '']],
+  ])('is after the last one, when several go in a row %s', async (_where, html, caret, expected) => {
+    openWriting(html);
+    placeCaret(caret);
     select('g');
     await insertInWriting();
     select('c', 'g');
     await insertInWriting();
     const [outer] = useSessionStore.getState().getSelectedIds();
-    expect(page()).toEqual(['One', '[g]', `[${outer}]`, 'Two']);
+    expect(page()).toEqual(expected.map((block) => (block === '[outer]' ? `[${outer}]` : block)));
   });
 
-  it('is selected there, and is one step to undo', async () => {
+  // The diagram itself is never left selected: the next letter typed would replace it.
+  it.each([
+    ['stays where it was', one + two, 2, ['O|ne', '[g]', 'Two']],
+    ['goes on after the diagram, from an empty last line', one + empty, 6, ['One', '[g]', '|']],
+    ['goes to the text before, from an empty line between', one + empty + two, 6, ['One|', '[g]', 'Two']],
+    ['goes to the text after, with none before', empty + two, 1, ['[g]', '|Two']],
+  ])('leaves a caret that %s', async (_where, html, caret, expected) => {
+    openWriting(html);
+    placeCaret(caret);
+    select('g');
+    await insertInWriting();
+    expect(editor.state.selection.empty).toBe(true);
+    editor.view.dispatch(editor.state.tr.insertText('|'));
+    expect(page()).toEqual(expected);
+  });
+
+  it('is one step to undo', async () => {
     openWriting(one + two);
     placeCaret(2);
     select('g');
     await insertInWriting();
-    const { selection } = editor.state;
-    expect(selection).toBeInstanceOf(NodeSelection);
-    expect((selection as NodeSelection).node.attrs).toMatchObject({ groupId: 'g' });
     editor.commands.undo();
     expect(page()).toEqual(['One', 'Two']);
   });
