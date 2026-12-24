@@ -398,6 +398,15 @@ describe('equations in a table', () => {
     expect(find('next').y).toBeGreaterThan(find('three').y + lineHeightOf(PDF_STYLE.tableFontSize));
   });
 
+  it.each(['bold', 'code'])('are as tall as %s text takes, which is wider than plain', async (mark) => {
+    // Plain, each of these takes a line less.
+    for (const n of [34, 44, 54]) {
+      const { surface, drawn } = await print([table([cell(p(text(words(n), mark)))], [cell(p(text('next')))])]);
+      const last = drawn.filter((d) => d.what.includes('word')).pop()!;
+      expect(last.bottom, `${n} words`).toBeLessThan(rows(surface)[1]![0]!.y);
+    }
+  });
+
   it('are each drawn once in a row that runs over pages', async () => {
     const many = Array.from({ length: 30 }, (_, i) => p(text(`${i}: `), eq(`w2a2d2 n${i}`)));
     const { surface, equations, ctx } = await print([table([cell(...many), cell(p(text('short')))])]);
