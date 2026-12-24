@@ -11,6 +11,7 @@ const base: ScreenInputs = {
   band: 'wide',
   documentVisible: true,
   fullscreen: false,
+  covered: false,
   last: null,
 };
 const at = (inputs: Partial<ScreenInputs>) => litPages({ ...base, ...inputs }, 'w1', 'd1');
