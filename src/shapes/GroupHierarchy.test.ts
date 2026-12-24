@@ -6,6 +6,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  withGroupContents,
   resolveDrawOrder,
   wouldCreateCycle,
   isDescendantOf,
@@ -323,5 +324,24 @@ describe('resolveDrawOrder', () => {
 
   it('frees the children of a group that has gone', () => {
     expect(resolveDrawOrder(shapes(a!, b!), ['a', 'b']).order).toEqual(['a', 'b']);
+  });
+});
+
+describe('withGroupContents', () => {
+  it('keeps what a group that stays holds too, until the last of them goes', () => {
+    // Pasting `g` once made `copy`, around the same shapes and the same inner group.
+    const shapes = Object.fromEntries(
+      [
+        createShape('a'),
+        createShape('b'),
+        createGroup('inner', ['b']),
+        createGroup('g', ['a', 'inner']),
+        createGroup('copy', ['a', 'inner']),
+      ].map((shape) => [shape.id, shape]),
+    );
+    expect(withGroupContents(['copy'], shapes)).toEqual(['copy']);
+    expect(withGroupContents(['copy', 'g'], shapes).sort()).toEqual(['a', 'b', 'copy', 'g', 'inner']);
+    // Asked for by name, a shape goes whoever holds it.
+    expect(withGroupContents(['copy', 'a'], shapes).sort()).toEqual(['a', 'copy']);
   });
 });

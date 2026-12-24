@@ -1066,7 +1066,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_delete_shape",
             hints: ToolHints::DESTRUCTIVE_IDEMPOTENT,
             description:
-                "Delete a shape by id. Connectors attached to it (start or end) are removed too, so no dangling connectors are left. Returns the ids actually deleted. Refuses local documents.",
+                "Delete a shape by id; a group goes with every shape in it. Connectors attached to a deleted shape (start or end) are removed too, so no dangling connectors are left. Returns the ids actually deleted. Refuses local documents.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1082,7 +1082,7 @@ pub fn descriptors() -> Vec<ToolDescriptor> {
             name: "docushark_delete_shapes",
             hints: ToolHints::DESTRUCTIVE_IDEMPOTENT,
             description:
-                "Delete several shapes in one write: all of them or, if any id isn't on the page, none (ERR_SHAPE_NOT_FOUND lists the missing ids). Connectors attached to a deleted shape are removed too, as with delete_shape. Returns the ids actually deleted. Use it to undo a generated diagram (its ids are in generate_diagram's result). Refuses local documents.",
+                "Delete several shapes in one write: all of them or, if any id isn't on the page, none (ERR_SHAPE_NOT_FOUND lists the missing ids). A group's shapes, and connectors attached to a deleted shape, are removed too, as with delete_shape. Returns the ids actually deleted. Use it to undo a generated diagram (its ids are in generate_diagram's result). Refuses local documents.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -7087,48 +7087,50 @@ fn update_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
     Ok(outcome)
 }
 
-/// All ids to remove when deleting `target`: the shape itself plus every
-/// connector whose `startShapeId`/`endShapeId` references it — so a delete never
-/// leaves a dangling connector pointing at a gone shape.
-/// `targets` plus every connector attached to one of them, each id once, in
-/// that order: the targets first.
-fn cascade_delete_ids_many(shapes: &serde_json::Map<String, Value>, targets: &[String]) -> Vec<String> {
-    let set: std::collections::HashSet<&str> = targets.iter().map(String::as_str).collect();
-    let mut ids: Vec<String> = Vec::with_capacity(targets.len());
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for t in targets {
-        if seen.insert(t.clone()) {
-            ids.push(t.clone());
-        }
+/// All that goes when `targets` do, each id once: the targets, what's in the
+/// groups among them (however deep), then every connector attached to any of
+/// those. So a delete leaves no connector pointing at a shape that's gone, and
+/// none of a group's shapes, which the editor would draw on their own.
+///
+/// A shape can be in two groups: pasting a group once made a second one around
+/// the same shapes. It goes with the last of them.
+fn cascade_delete_ids(shapes: &serde_json::Map<String, Value>, targets: &[String]) -> Vec<String> {
+    let field = |id: &str, name: &str| shapes.get(id).and_then(|shape| shape.get(name));
+    let is = |id: &str, kind: &str| field(id, "type").and_then(Value::as_str) == Some(kind);
+    let children = |id: &str| -> Vec<String> {
+        let held = field(id, "childIds").and_then(Value::as_array).filter(|_| is(id, "group"));
+        held.into_iter().flatten().filter_map(Value::as_str).map(String::from).collect()
+    };
+    let mut going = std::collections::HashSet::new();
+    let mut ids: Vec<String> = targets.iter().filter(|id| going.insert(id.to_string())).cloned().collect();
+    let asked = going.clone();
+    // Walked as it grows, so this reaches groups within groups, and ends for a
+    // damaged one that holds itself. The same goes for the groups that stay.
+    let mut at = 0;
+    while at < ids.len() {
+        let found = children(&ids[at]);
+        ids.extend(found.into_iter().filter(|child| shapes.contains_key(child) && going.insert(child.clone())));
+        at += 1;
     }
-    for (id, shape) in shapes {
-        if seen.contains(id) || shape.get("type").and_then(Value::as_str) != Some("connector") {
-            continue;
-        }
-        let start = shape.get("startShapeId").and_then(Value::as_str);
-        let end = shape.get("endShapeId").and_then(Value::as_str);
-        if start.is_some_and(|s| set.contains(s)) || end.is_some_and(|e| set.contains(e)) {
-            seen.insert(id.clone());
-            ids.push(id.clone());
-        }
+    let mut staying: Vec<String> = shapes.keys().filter(|id| !going.contains(*id)).cloned().collect();
+    let mut at = 0;
+    while at < staying.len() {
+        let kept = children(&staying[at]);
+        staying.extend(kept.into_iter().filter(|child| !asked.contains(child) && going.remove(child)));
+        at += 1;
     }
-    ids
-}
-
-fn cascade_delete_ids(shapes: &serde_json::Map<String, Value>, target: &str) -> Vec<String> {
-    let mut ids = vec![target.to_string()];
-    for (id, shape) in shapes {
-        if id == target {
-            continue;
-        }
-        if shape.get("type").and_then(Value::as_str) == Some("connector") {
-            let start = shape.get("startShapeId").and_then(Value::as_str);
-            let end = shape.get("endShapeId").and_then(Value::as_str);
-            if start == Some(target) || end == Some(target) {
-                ids.push(id.clone());
-            }
-        }
-    }
+    ids.retain(|id| going.contains(id));
+    let attached: Vec<String> = shapes
+        .keys()
+        .filter(|id| !going.contains(*id) && is(id, "connector"))
+        .filter(|id| {
+            ["startShapeId", "endShapeId"]
+                .iter()
+                .any(|end| field(id, end).and_then(Value::as_str).is_some_and(|shape| going.contains(shape)))
+        })
+        .cloned()
+        .collect();
+    ids.extend(attached);
     ids
 }
 
@@ -7158,7 +7160,7 @@ fn delete_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
                     parsed.id, parsed.page_id
                 ));
             }
-            let ids = cascade_delete_ids(&handle.shapes_json(page_id), &parsed.id);
+            let ids = cascade_delete_ids(&handle.shapes_json(page_id), std::slice::from_ref(&parsed.id));
             let framed = handle.delete_shapes(page_id, &ids)?;
             Ok((framed, json!({"deleted": ids})))
         },
@@ -7179,7 +7181,7 @@ fn delete_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
                     parsed.id, parsed.page_id
                 ));
             }
-            let ids = cascade_delete_ids(shapes, &parsed.id);
+            let ids = cascade_delete_ids(shapes, std::slice::from_ref(&parsed.id));
             if let Some(shapes_mut) = page.get_mut("shapes").and_then(|v| v.as_object_mut()) {
                 for did in &ids {
                     shapes_mut.remove(did);
@@ -7244,7 +7246,7 @@ fn delete_shapes(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String>
                 return Err(shapes_not_found(&missing, &parsed.page_id));
             }
             // One transaction and one broadcast for the lot.
-            let ids = cascade_delete_ids_many(&handle.shapes_json(page_id), &targets);
+            let ids = cascade_delete_ids(&handle.shapes_json(page_id), &targets);
             let framed = handle.delete_shapes(page_id, &ids)?;
             Ok((framed, json!({"deleted": ids})))
         },
@@ -7264,7 +7266,7 @@ fn delete_shapes(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String>
             if !missing.is_empty() {
                 return Err(shapes_not_found(&missing, &parsed.page_id));
             }
-            let ids = cascade_delete_ids_many(shapes, &targets);
+            let ids = cascade_delete_ids(shapes, &targets);
             if let Some(shapes_mut) = page.get_mut("shapes").and_then(|v| v.as_object_mut()) {
                 for did in &ids {
                     shapes_mut.remove(did);
@@ -7818,17 +7820,41 @@ mod tests {
         }))
         .unwrap();
 
-        let mut ids = cascade_delete_ids(&shapes, "s1");
+        let mut ids = cascade_delete_ids(&shapes, &["s1".into()]);
         ids.sort();
         assert_eq!(ids, vec!["c1".to_string(), "s1".to_string()]);
 
         // s2 is referenced by both connectors.
-        let mut ids2 = cascade_delete_ids(&shapes, "s2");
+        let mut ids2 = cascade_delete_ids(&shapes, &["s2".into()]);
         ids2.sort();
         assert_eq!(ids2, vec!["c1".to_string(), "c2".to_string(), "s2".to_string()]);
 
         // A shape no connector touches deletes alone.
-        assert_eq!(cascade_delete_ids(&shapes, "s9"), vec!["s9".to_string()]);
+        assert_eq!(cascade_delete_ids(&shapes, &["s9".into()]), vec!["s9".to_string()]);
+    }
+
+    #[test]
+    fn a_shape_in_two_groups_goes_with_the_last_of_them() {
+        // Pasting `g` once made `copy`, around the same shapes and the same inner group.
+        let shapes: serde_json::Map<String, Value> = serde_json::from_value(json!({
+            "a": {"id": "a", "type": "rectangle"},
+            "b": {"id": "b", "type": "rectangle"},
+            "c": {"id": "c", "type": "connector", "startShapeId": "a", "endShapeId": "b"},
+            "inner": {"id": "inner", "type": "group", "childIds": ["b"]},
+            "g": {"id": "g", "type": "group", "childIds": ["a", "inner"]},
+            "copy": {"id": "copy", "type": "group", "childIds": ["a", "inner"]}
+        }))
+        .unwrap();
+        let going = |targets: &[&str]| {
+            let targets: Vec<String> = targets.iter().map(|id| id.to_string()).collect();
+            let mut ids = cascade_delete_ids(&shapes, &targets);
+            ids.sort();
+            ids
+        };
+        assert_eq!(going(&["copy"]), ["copy"]);
+        assert_eq!(going(&["copy", "g"]), ["a", "b", "c", "copy", "g", "inner"]);
+        // Asked for by name, a shape goes whoever holds it, and its connectors with it.
+        assert_eq!(going(&["copy", "a"]), ["a", "c", "copy"]);
     }
 
     #[test]
@@ -7932,6 +7958,64 @@ mod tests {
         assert_eq!(handle.shape_order("p1"), vec!["s2"]);
         assert_eq!(f.broadcasts().len(), before + 1, "one write for the lot");
         assert!(out.changed_doc_id.is_none(), "live path");
+    }
+
+    /// `g` holds `s1` and the group `inner`, which holds `s2` and, damaged, `g`
+    /// itself. `s3` is on its own, with a connector from `s2`.
+    fn with_groups(f: &Fixture) {
+        three_linked(f);
+        let ws = WorkspaceId::single_tenant();
+        let doc_id = DocId::from_http_path("doc1".to_string()).unwrap();
+        let mut doc = f.relay.get_document(&ws, &doc_id).unwrap();
+        let page = &mut doc["pages"]["p1"];
+        for (id, children) in [("inner", json!(["s2", "g", "gone"])), ("g", json!(["s1", "inner"]))] {
+            page["shapes"][id] = json!({"id": id, "type": "group", "x": 0, "y": 0, "childIds": children});
+        }
+        page["shapeOrder"] = json!(["g", "s3", "c12", "c23"]);
+        f.relay.save_document(&ws, doc).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_group_deletes_all_thats_in_it() {
+        for (tool, target) in
+            [("docushark_delete_shape", json!({"id": "g"})), ("docushark_delete_shapes", json!({"ids": ["g"]}))]
+        {
+            for live in [false, true] {
+                let dir = TempDir::new().unwrap();
+                let f = seed(&dir.path().to_path_buf());
+                with_groups(&f);
+                let handle = live.then(|| f.make_resident("doc1"));
+                let mut args = json!({"docId": "doc1", "pageId": "p1"});
+                args.as_object_mut().unwrap().extend(target.as_object().unwrap().clone());
+
+                let out = dispatch(&f.ctx(true), tool, &args).unwrap();
+                assert_eq!(
+                    out.result["deleted"],
+                    json!(["g", "s1", "inner", "s2", "c12", "c23"]),
+                    "{tool}, live {live}: the group, what's in it, and the connectors attached to that",
+                );
+                let (shapes, order) = match &handle {
+                    Some(h) => (h.shapes_json("p1").keys().cloned().collect(), h.shape_order("p1")),
+                    None => stored_ids(&f, "p1"),
+                };
+                assert_eq!((shapes, order), (vec!["s3".to_string()], vec!["s3".to_string()]), "{tool}, live {live}");
+            }
+        }
+    }
+
+    #[test]
+    fn deleting_a_shape_in_a_group_leaves_the_rest_of_it() {
+        let dir = TempDir::new().unwrap();
+        let f = seed(&dir.path().to_path_buf());
+        with_groups(&f);
+        let out = dispatch(
+            &f.ctx(true),
+            "docushark_delete_shape",
+            &json!({"docId": "doc1", "pageId": "p1", "id": "s1"}),
+        )
+        .unwrap();
+        assert_eq!(out.result["deleted"], json!(["s1", "c12"]));
+        assert_eq!(stored_ids(&f, "p1").0, vec!["c23", "g", "inner", "s2", "s3"]);
     }
 
     #[test]
