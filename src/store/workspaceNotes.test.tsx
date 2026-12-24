@@ -308,8 +308,7 @@ describe('a note deleted on one device, and still in the other’s copy', () => 
     saveDocumentToStorage({ ...loadDocumentFromStorage('x')!, whiteboard: document('x', 1, [], { 'b/n': Date.now() }).whiteboard! });
     await vi.advanceTimersByTimeAsync(10);
     withAutoSaveSuppressed(meanwhile);
-    publish('x', later());
-    useRelayDocumentStore.setState({ documentCache: {} });
+    // Nothing newer in the workspace: this tab's own copy, from before the other's.
     usePersistenceStore.getState().loadRemoteDocument(await useRelayDocumentStore.getState().loadRelayDocument('x'));
     expect(shown()).toEqual(expected);
     expect(saved('x')).toEqual(expected);
