@@ -198,7 +198,7 @@ describe('typing an equation in a line: $…$', () => {
     'It costs US$5-$10.',
     'It costs $5 ($10 for two), or $7($12).',
     'It costs $5 (A$7), $5-$10, or US$5-$10.',
-    'It costs $5/mo–$10/mo.',
+    'It costs $5/kg–$10/kg.',
     'It costs $1,000–$2,500, or $20k–$30k.',
     'Pay $5, $10, or $5/$10.',
     'It costs US$5 or US$10, A$7 or A$8.',
