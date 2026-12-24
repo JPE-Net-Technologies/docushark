@@ -105,7 +105,8 @@ export async function renderFigure(ctx: PDFRenderContext, node: JSONContent): Pr
   const segments = captionNode ? captionSegments(captionNode) : [];
   if (segments.some((seg) => seg.equation)) {
     renderCaptionWithEquations(ctx, segments);
-    ctx.y += 3;
+    // One may reach the very bottom of its line, so it's kept as clear of the text below as one on its own line.
+    ctx.y += PDF_STYLE.mathBlockSpaceAfter;
   } else if (caption) {
     ctx.doc.setFont(ctx.textFont, 'italic');
     ctx.doc.setFontSize(PDF_STYLE.captionFontSize);

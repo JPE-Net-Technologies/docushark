@@ -445,10 +445,8 @@ export function layoutLines(
     for (let n = w + 1; n < words.length && words[n]!.text !== '\n' && !mayBreakBetween(words[n - 1]!, words[n]!); n++) {
       together += widthOf(words[n]!);
     }
-    const previous = currentLine[currentLine.length - 1];
-    const attached = previous !== undefined && !mayBreakBetween(previous, word);
-    // Too wide for any line, it breaks where it must.
-    const needed = together > availableWidth || attached ? wordWidth : together;
+    // Too wide for any line, they break where they must.
+    const needed = together > availableWidth ? wordWidth : together;
 
     if (currentLineWidth + needed > availableWidth && currentLine.length > 0) {
       endLine();

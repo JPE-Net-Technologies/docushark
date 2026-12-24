@@ -13,14 +13,16 @@ import type { JSONContent } from '@tiptap/core';
 import type { SetEquation } from '../equationPicture';
 
 const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-const h = vi.hoisted(() => ({ realPng: false, asked: [] as string[], drawn: [] as Array<{ latex: string; color: string; numbered: number; across: number | undefined }>, fails: new Set<string>() }));
+const h = vi.hoisted(() => ({ realPng: false, asked: [] as string[], limits: [] as Array<number | undefined>, scales: [] as number[], slow: new Set<string>(), drawn: [] as Array<{ latex: string; color: string; numbered: number; across: number | undefined }>, fails: new Set<string>() }));
 
 vi.mock('../equationPicture', async (original) => {
   const real = await original<typeof import('../equationPicture')>();
   return {
     ...real,
-    setEquation: async (latex: string): Promise<SetEquation | null> => {
+    setEquation: async (latex: string, _display: boolean, limitMs?: number): Promise<SetEquation | null> => {
       h.asked.push(latex);
+      h.limits.push(limitMs);
+      if (h.slow.has(latex)) throw new real.EquationTimeout('too slow');
       if (h.fails.has(latex)) throw new Error('offline');
       if (latex.startsWith('\\bad')) return null;
       const size = /w([\d.]+)a([\d.]+)d([\d.]+)(?:t([\d.]+))?(?:n(\d+))?/.exec(latex);
@@ -35,7 +37,8 @@ vi.mock('../equationPicture', async (original) => {
 });
 vi.mock('./images', async (original) => ({
   ...(await original<typeof import('./images')>()),
-  convertSvgToPng: async (src: string) => {
+  convertSvgToPng: async (src: string, scale: number) => {
+    h.scales.push(scale);
     if (src.includes('noPicture')) throw new Error('no canvas');
     return h.realPng ? PIXEL : `${PIXEL}#${src}`;
   },
@@ -49,6 +52,7 @@ const { FallbackDoc, faceInfoOf } = await import('./fallbackDoc');
 const { leftOutNotice } = await import('./fallbackFonts');
 const { pdfFontFor, registerPDFFonts } = await import('./fonts');
 const { layOut } = await import('./layout');
+const { PICTURE_EM } = await import('../equationPicture');
 const { PDF_STYLE } = await import('./style');
 const { lineHeightOf } = await import('./text');
 
@@ -59,6 +63,9 @@ class DrawingDoc extends MeasureDoc {
   readonly drawn: Drawn[] = [];
   readonly boxes: Array<{ page: number; x: number; y: number; width: number; height: number; style: string }> = [];
   readonly bullets: Array<{ page: number; y: number }> = [];
+  readonly links: Array<{ x: number; y: number; w: number; h: number }> = [];
+  readonly rules: Array<{ from: number; to: number }> = [];
+  readonly names: string[] = [];
   private page = 1;
   private color = '';
   constructor(private readonly pdf: jsPDF) {
@@ -77,7 +84,8 @@ class DrawingDoc extends MeasureDoc {
     this.drawn.push({ page: this.page, what: line, x, y, width: this.getTextWidth(line), top: y - 0.75 * em, bottom: y + 0.22 * em, color: this.color });
   }
   /** An equation's picture is drawn at its very box here, `ascent` above its baseline. */
-  override addImage({ imageData, x, y, width, height }: ImageOptions): void {
+  override addImage({ imageData, x, y, width, height, alias }: ImageOptions): void {
+    this.names.push(alias!);
     const latex = String(imageData).split('#')[1]!;
     const size = /a([\d.]+)d([\d.]+)/.exec(latex);
     const [a, d] = size ? [Number(size[1]), Number(size[2])] : [0.5, 0.1];
@@ -88,6 +96,12 @@ class DrawingDoc extends MeasureDoc {
   }
   override circle(_x: number, y: number): void {
     this.bullets.push({ page: this.page, y });
+  }
+  override link(x: number, y: number, w: number, h: number): void {
+    this.links.push({ x, y, w, h });
+  }
+  override line(from: number, _y: number, to: number): void {
+    this.rules.push({ from, to });
   }
 }
 
@@ -104,11 +118,12 @@ const cell = (...content: JSONContent[]): JSONContent => ({ type: 'tableCell', c
 const table = (...rows: JSONContent[][]): JSONContent => ({ type: 'table', content: rows.map((content) => ({ type: 'tableRow', content })) });
 const words = (n: number): string => Array.from({ length: n }, (_, i) => `word${i}`).join(' ');
 
-async function print(...pages: JSONContent[][]) {
+async function print(first: JSONContent[], second: JSONContent[] = [], changed: Partial<typeof options> = {}) {
+  const pages = second.length > 0 ? [first, second] : [first];
   const surface = new DrawingDoc(pdf);
   const doc = new FallbackDoc(surface, faceInfoOf(pdf));
   const richTextPages = pages.map((content, i) => ({ id: `p${i}`, name: `P${i}`, content: { content: { type: 'doc', content }, version: 1 } }));
-  const ctx = await layOut(doc, textFont, { options, richTextContent: richTextPages[0]!.content, themeBackground: undefined, richTextPages, canvasPages: [] });
+  const ctx = await layOut(doc, textFont, { options: { ...options, ...changed }, richTextContent: richTextPages[0]!.content, themeBackground: undefined, richTextPages, canvasPages: [] });
   const equations = surface.drawn.filter((d) => d.what.startsWith('<'));
   return { surface, ctx, drawn: surface.drawn, equations, leftOut: doc.leftOut(), find: (what: string) => surface.drawn.find((d) => d.what.includes(what))! };
 }
@@ -120,9 +135,9 @@ const em = PDF_STYLE.bodyFontSize * 0.352778;
 const line = lineHeightOf(PDF_STYLE.bodyFontSize);
 
 beforeEach(() => {
-  h.asked.length = 0;
-  h.drawn.length = 0;
+  for (const list of [h.asked, h.limits, h.scales, h.drawn]) list.length = 0;
   h.fails.clear();
+  h.slow.clear();
   h.realPng = false;
   vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
@@ -217,10 +232,63 @@ describe('an equation in a line of text', () => {
     expect(equations[0]!.bottom).toBeLessThan(ctx.pageHeight - ctx.marginBottom);
   });
 
-  it('is shrunk to the line only when it’s wider than all of it', async () => {
-    const { ctx, equations } = await print([p(text('a '), eq('w100a1d0'), text(' b'))]);
+  it('takes its line to the next page when only the text of it fits', async () => {
+    const filler = Array.from({ length: 27 }, (_, i) => p(text(`Line ${i}`)));
+    const { ctx, equations, find } = await print([...filler, p(text('Beside '), eq('w2a5d5'))]);
+    expect([find('Line 26').page, find('Beside').page, equations[0]!.page]).toEqual([1, 2, 2]);
+    expect(equations[0]!.top).toBeCloseTo(ctx.marginTop - PDF_STYLE.lineAscent * line, 5);
+  });
+
+  it('is shrunk only when it’s wider than its line, or taller than half a page', async () => {
+    const { ctx, equations } = await print([p(text('a '), eq('w100a1d0'), text(' b')), p(eq('w2a60d60'))]);
     expect(equations[0]!.width).toBeCloseTo(ctx.contentWidth, 5);
     expect(equations[0]!.x).toBeCloseTo(ctx.marginLeft, 5);
+    expect(equations[1]!.bottom - equations[1]!.top).toBeCloseTo((ctx.pageHeight - ctx.marginTop - ctx.marginBottom - PDF_STYLE.pageNumberFooterHeight) / 2, 5);
+  });
+
+  it('has its highlight and its link behind all of it, and no line under or through it', async () => {
+    const mark = { type: 'highlight', attrs: { color: '#ffff00' } } as JSONContent;
+    const link = { type: 'link', attrs: { href: 'https://example.com' } } as JSONContent;
+    const underline = { type: 'underline' } as JSONContent;
+    const strike = { type: 'strike' } as JSONContent;
+    const { surface, equations } = await print([p(eq('w2a3d2', mark, link, underline, strike)), p(text('a word', underline))]);
+    const [equation] = equations as [Drawn];
+    const highlight = surface.boxes.find((b) => b.style === 'F')!;
+    for (const box of [highlight, { ...surface.links[0]!, width: surface.links[0]!.w, height: surface.links[0]!.h }]) {
+      expect([box.x, box.y, box.width, box.height]).toEqual([equation.x, equation.top, equation.width, equation.bottom - equation.top].map((n) => expect.closeTo(n, 5)));
+    }
+    expect(surface.rules.filter((rule) => Math.abs(rule.to - rule.from - equation.width) < 0.01)).toEqual([]);
+    expect(surface.rules.length, 'the word has its line').toBeGreaterThan(0);
+  });
+
+  it('keeps a heading with the text after it, however tall it makes the heading', async () => {
+    let alone = 0;
+    let moved = 0;
+    for (let n = 10; n < 30; n++) {
+      const filler = Array.from({ length: n }, (_, i) => p(text(`Line ${i}`)));
+      const { find, equations } = await print([...filler, { type: 'heading', attrs: { level: 2 }, content: [eq('w2a4d4')] }, p(text('Under it'))]);
+      if (equations[0]!.page !== find('Under it').page) alone++;
+      if (equations[0]!.page > find(`Line ${n - 1}`).page) moved++;
+    }
+    expect([alone, moved > 0]).toEqual([0, true]);
+  });
+
+  it('stays clear of its callout’s label, and on its page', async () => {
+    const callout = { type: 'callout', attrs: { variant: 'tip' }, content: [p(eq('w2a4d4'))] };
+    for (let n = 14; n < 30; n++) {
+      const { equations, find } = await print([...Array.from({ length: n }, (_, i) => p(text(`Line ${i}`))), callout]);
+      const label = find('TIP');
+      expect(equations[0]!.page, `after ${n} lines`).toBe(label.page);
+      expect(equations[0]!.top).toBeGreaterThan(label.bottom);
+    }
+  });
+
+  it('is centred in a caption, clear of what follows', async () => {
+    const { ctx, equations, find } = await print([{ type: 'figure', content: [{ type: 'figcaption', content: [eq('w5a3d3')] }] }, p(text('After'))]);
+    const [equation] = equations as [Drawn];
+    expect(equation.x + equation.width / 2).toBeCloseTo(ctx.marginLeft + ctx.contentWidth / 2, 5);
+    expect(equation.top).toBeGreaterThanOrEqual(ctx.marginTop - 0.001);
+    expect(find('After').top).toBeGreaterThan(equation.bottom);
   });
 });
 
@@ -339,6 +407,14 @@ describe('an equation that can’t be drawn', () => {
     expect(leftOut).toEqual(['equations']);
   });
 
+  it('is waited for once: after one that takes too long, what hasn’t loaded isn’t', async () => {
+    h.slow.add('w1a1d0 n0');
+    const { drawn } = await print(Array.from({ length: 30 }, (_, i) => p(eq(`w1a1d0 n${i}`))));
+    // 20 at a time: the second lot starts after the first has been waited for.
+    expect([...new Set(h.limits.slice(0, 20)), ...new Set(h.limits.slice(20))]).toEqual([undefined, 0]);
+    expect(drawn.map((d) => d.what).slice(0, 2)).toEqual(['w1a1d0 n0', '<w1a1d0 n1>']);
+  });
+
   it('is nothing at all when it’s empty', async () => {
     const { drawn } = await print([p(text('a '), eq('  '), text('b')), display('')]);
     expect(drawn.map((d) => d.what)).toEqual(['a b']);
@@ -346,11 +422,24 @@ describe('an equation that can’t be drawn', () => {
   });
 });
 
-it('sets each equation once, and makes one picture for each colour', async () => {
+it('sets each equation once, and makes one picture for each colour, for its largest text', async () => {
   const red = { type: 'textStyle', attrs: { color: 'red' } } as JSONContent;
-  await print([p(eq('w1a1d0 x'), text(' '), eq('w1a1d0 x'), text(' '), eq('w1a1d0 x', red)), { type: 'heading', attrs: { level: 1 }, content: [eq('w1a1d0 x')] }]);
-  expect(h.asked).toEqual(['w1a1d0 x']);
+  const latex = 'w4a0.9d0.1';
+  const { surface } = await print([p(eq(latex), text(' '), eq(latex), text(' '), eq(latex, red)), { type: 'heading', attrs: { level: 1 }, content: [eq(latex)] }]);
+  expect(h.asked).toEqual([latex]);
   expect(h.drawn.map((d) => d.color).sort()).toEqual(['rgb(0, 0, 0)', 'rgb(255, 0, 0)']);
+  // jsPDF writes one copy for each name.
+  const [first, second, other, heading] = surface.names;
+  expect([second, heading]).toEqual([first, first]);
+  expect(other).not.toBe(first);
+  // 4 ems at 24 points are 4/3 of an inch, and at 12 points 2/3.
+  expect(h.scales.map((scale) => scale * 4 * PICTURE_EM).sort((a, b) => a - b)).toEqual([expect.closeTo((400 * 2) / 3, 3), expect.closeTo((400 * 4) / 3, 3)]);
+});
+
+it('draws them finer than photos, up to 400 pixels to the inch', async () => {
+  const inch = 6; // ems, at 12 points
+  for (const quality of ['standard', 'high', 'print'] as const) await print([p(eq(`w${inch}a1d0`))], [], { quality });
+  expect(h.scales.map((scale) => Math.round(scale * inch * PICTURE_EM))).toEqual([300, 400, 400]);
 });
 
 describe('Paper Mode', () => {
@@ -369,8 +458,10 @@ describe('Paper Mode', () => {
     h.realPng = true;
     const pages = page(writing(true));
     const { layout } = await exportToPdfWithLayout(options, pages[0]!.content, undefined, pages);
+    h.drawn.length = 0;
     const paper = await paginate(options, pages[0]!.content, undefined, pages);
     expect(paper.breaks).toEqual(layout.breaks);
+    expect(h.drawn, 'it only measures').toEqual([]);
     expect(paper.breaks.length).toBeGreaterThan(3);
     // The equations decide them: small ones leave other breaks.
     const small = page(writing(false));
