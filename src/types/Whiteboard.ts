@@ -202,6 +202,13 @@ export function mergeNotes(theirs: WhiteboardState | undefined, mine: Whiteboard
   return { ...merged, ...deletionsToStore(deleted) };
 }
 
+/** Whether another copy of the document has a note that was deleted from this one: on its own, it would bring it back. */
+export function bringsBackNotes(theirs: WhiteboardState | undefined, mine: WhiteboardState | undefined): boolean {
+  if (!theirs || !mine) return false;
+  const { deletedNotes = {} } = withBoards(mine);
+  return notesOn(withBoards(theirs).boards).some(({ note, key }) => isDeleted(note, deletedNotes[key]));
+}
+
 /**
  * Default dimensions for new notes.
  */

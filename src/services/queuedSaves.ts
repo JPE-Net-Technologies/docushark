@@ -27,7 +27,7 @@ import { getDocProvider } from '../store/relayDocumentStore';
 import { getTrashItem } from '../storage/TrashStorage';
 import { asPersonalCopy } from '../store/trashStore';
 import type { DiagramDocument } from '../types/Document';
-import { hasWhiteboardNotes, isThere, notesOf } from './offlineCopies';
+import { isThere, notesOf } from './offlineCopies';
 import { openDocumentById } from './openDocument';
 
 /** A node without the ids its blocks are given. */
@@ -119,7 +119,7 @@ function workIn(doc: DiagramDocument, schema: Schema | null): object {
     ),
     references: doc.references?.items ?? {},
     fields: doc.fields?.fields ?? {},
-    notes: hasWhiteboardNotes(doc) ? notesOf(doc) : {},
+    notes: notesOf(doc),
   };
 }
 

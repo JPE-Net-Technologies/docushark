@@ -95,6 +95,20 @@ describe('a queued save', () => {
     expect(said()).toEqual([]);
   });
 
+  it('that remembers deleting a whiteboard note the workspace doesn’t have either is the same work', async () => {
+    workspaceHas(async () => plan([shape('old')], '<p>Text</p>', { modifiedAt: 9 }));
+    const mine = plan([shape('old')], '<p>Text</p>', { whiteboard: { boards: { b: { notes: {} } }, deletedNotes: { 'b/n': 5 } } });
+    expect(await keepQueuedWorkApart(mine)).toBe(true);
+    expect(personal()).toEqual([]);
+  });
+
+  it('with a whiteboard note deleted that the workspace has is kept', async () => {
+    workspaceHas(async () => plan([shape('old')], '<p>Text</p>', { whiteboard: { boards: { b: { notes: { n: { id: 'n' } } } } } }));
+    const mine = plan([shape('old')], '<p>Text</p>', { whiteboard: { boards: { b: { notes: {} } }, deletedNotes: { 'b/n': 5 } } });
+    expect(await keepQueuedWorkApart(mine)).toBe(true);
+    expect(personal()).toHaveLength(1);
+  });
+
   it('with a box ticked is kept', async () => {
     const box = (ticked: boolean) =>
       `<ul data-type="taskList"><li data-type="taskItem" data-checked="${ticked}"><p>Text</p></li></ul>`;

@@ -143,7 +143,7 @@ describe('the copies kept here', () => {
     ['files', 'may be full'],
     ['unreachable', "can't be reached"],
     ['gone', 'may be the only one'],
-    ['notes', 'whiteboard notes'],
+    ['notes', 'changes to its whiteboard notes'],
   ] as const)('says why a copy stays, and leaves focus on its button: %s', async (why, text) => {
     mocks.remove.mockResolvedValue(why);
     const onRemoved = vi.fn();

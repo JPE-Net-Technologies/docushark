@@ -66,7 +66,7 @@ export function whyCopyStays(why: Exclude<CopyStays, 'settings'>, name: string):
     case 'gone':
       return `“${name}” isn't in your workspace any more, or isn't shared with you. Its copy may be the only one, so it stays.`;
     case 'notes':
-      return `“${name}” has whiteboard notes, which are only on this device, so its copy stays.`;
+      return `“${name}” has changes to its whiteboard notes that are only on this device, so its copy stays.`;
   }
 }
 

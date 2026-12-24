@@ -82,6 +82,13 @@ const plan = (extra: Partial<DiagramDocument> = {}): DiagramDocument => ({
 const PHOTO = 'a1'.repeat(32);
 const OLD_PHOTO = 'b2'.repeat(32);
 const NOTES = { boards: { b1: { id: 'b1', name: 'B', notes: { n1: {} } } } } as never;
+/** A whiteboard with one board, whose note was changed at `changed` or isn't there, and was deleted at `deleted`. */
+const board = (changed?: number, deleted?: number) =>
+  ({
+    boards: { b1: { id: 'b1', name: 'B', notes: changed ? { n1: { id: 'n1', modifiedAt: changed } } : {}, noteOrder: changed ? ['n1'] : [] } },
+    boardOrder: ['b1'],
+    ...(deleted && { deletedNotes: { 'b1/n1': deleted } }),
+  }) as never;
 const SETTINGS = { pdfSettings: { paper: 'a4', margins: { top: 10, left: 20 } } as never };
 
 /** What the relay has, and a copy of it here. */
@@ -129,6 +136,14 @@ const STAYS: [string, CopyStays, () => void][] = [
     () => void mocks.getDocument.mockRejectedValue(new RelayError(status, '/api/docs/plan', 'no')),
   ]),
   ['it has whiteboard notes', 'notes', () => cached({ whiteboard: NOTES })],
+  [
+    'a whiteboard note was deleted here that the workspace still has',
+    'notes',
+    () => {
+      mocks.getDocument.mockResolvedValue(plan({ whiteboard: board(1) }));
+      cached({ whiteboard: board(undefined, 5) });
+    },
+  ],
   ['its PDF settings are nowhere else', 'settings', () => cached(SETTINGS)],
   [
     "a file it uses can't be sent",
@@ -194,6 +209,17 @@ describe('removing an offline copy (DSK-310)', () => {
     );
     // Which board is open, and that it shows, is no one's work.
     cached({ whiteboard: { ...(NOTES as object), activeBoardId: 'b1', isVisible: true } as never, ...SETTINGS });
+    expect(await removeOfflineCopy('plan')).toBeNull();
+  });
+
+  it.each([
+    ['the workspace doesn’t have either', board()],
+    ['was changed in the workspace since', board(9)],
+    ['the workspace has as deleted too', board(undefined, 5)],
+    ['the workspace, with no whiteboard, never had', undefined],
+  ])('removes a copy that remembers deleting a note %s', async (_, there) => {
+    mocks.getDocument.mockResolvedValue(plan(there && { whiteboard: there }));
+    cached({ whiteboard: board(undefined, 5) });
     expect(await removeOfflineCopy('plan')).toBeNull();
   });
 

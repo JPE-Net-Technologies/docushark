@@ -18,7 +18,8 @@
  * - not with a save queued in this tab, or a page made offline that is still
  *   to be sent from any tab. Another tab's queued save is in its queue and the
  *   offline cache, so its copy isn't all there is;
- * - not with whiteboard notes or PDF settings, which don't sync.
+ * - not with whiteboard notes, a list of deleted ones, or PDF settings, which
+ *   don't sync.
  *
  * The workspace has the rest, and the offline cache (IndexedDB) keeps the
  * document meanwhile; the next opening stores it again. If the write doesn't
@@ -50,12 +51,21 @@ export function isStorageFull(error: unknown): boolean {
   return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED' || code === 22 || code === 1014;
 }
 
-/** Whether a document has whiteboard notes: they're kept on this device only. */
-export function hasWhiteboardNotes(doc: DiagramDocument | null): boolean {
+/** Whether a document has a note on any of its boards. */
+export function hasNotes(doc: DiagramDocument | null): boolean {
   const whiteboard = doc?.whiteboard as { boards?: Record<string, { notes?: object }>; notes?: object } | undefined;
   // `notes` on its own is the single-board format older documents have.
   const boards = [...Object.values(whiteboard?.boards ?? {}), { notes: whiteboard?.notes }];
   return boards.some((board) => Object.keys(board.notes ?? {}).length > 0);
+}
+
+/**
+ * Whether a document has whiteboard notes, or remembers which were deleted:
+ * both are kept on this device only. Without the second, the workspace's copy
+ * would bring the deleted ones back.
+ */
+export function hasWhiteboardNotes(doc: DiagramDocument | null): boolean {
+  return hasNotes(doc) || Object.keys(doc?.whiteboard?.deletedNotes ?? {}).length > 0;
 }
 
 interface Copy {

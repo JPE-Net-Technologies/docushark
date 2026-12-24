@@ -13,7 +13,8 @@
  * - not with an edit in the sync database that the workspace lacks;
  * - not with a file the workspace lacks: it's sent first;
  * - not with whiteboard notes, which don't sync, unless the workspace has the
- *   same ones. PDF settings don't either: the person is asked first.
+ *   same ones, nor when it still has one that was deleted here. PDF settings
+ *   don't sync either: the person is asked first.
  */
 
 import { restUrlToWsUrl } from '../api/completeCloudSignIn';
@@ -30,11 +31,12 @@ import { useDeviceStorageStore } from '../store/deviceStorageStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { pendingPagesForDoc, usePendingSyncPages } from '../store/pendingSyncPages';
 import { deleteDocumentFromStorage, loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
-import { forgetKeptFiles, hasWhiteboardNotes, keptFilesOf } from '../store/storageRoom';
+import { forgetKeptFiles, hasNotes, keptFilesOf } from '../store/storageRoom';
 import { holdsRefusedSave } from '../store/refusedSaves';
 import { getDocProvider, useRelayDocumentStore } from '../store/relayDocumentStore';
 import { reclaimOrphanedBlobs } from '../store/trashStore';
 import { STORAGE_KEYS, type DiagramDocument } from '../types/Document';
+import { bringsBackNotes } from '../types/Whiteboard';
 
 export interface OfflineCopy {
   id: string;
@@ -63,12 +65,10 @@ function openedHere(docId: string): DiagramDocument | null {
   return doc?.isRelayDocument ? doc : null;
 }
 
-export { hasWhiteboardNotes };
-
-/** The boards and their notes, without which board is open and whether they show. */
-export function notesOf(doc: DiagramDocument): unknown {
+/** The boards and their notes, without which board is open and whether they show. Nothing when there are no notes. */
+export function notesOf(doc: DiagramDocument): object {
   const { boards, notes } = (doc.whiteboard ?? {}) as { boards?: unknown; notes?: unknown };
-  return { boards, notes };
+  return hasNotes(doc) ? { boards, notes } : {};
 }
 
 /** Whether all of a part of the copy is in the workspace's, whatever order the keys are in. */
@@ -116,7 +116,7 @@ export async function removeOfflineCopy(docId: string, { settings = false } = {}
     // Throws unless the workspace has the document.
     const answer = await provider.getDocument(docId);
     const there = 'document' in answer ? answer.document : answer;
-    if (copies.some((copy) => hasWhiteboardNotes(copy) && !isThere(notesOf(copy), notesOf(there)))) return 'notes';
+    if (copies.some((copy) => !isThere(notesOf(copy), notesOf(there)) || bringsBackNotes(there.whiteboard, copy.whiteboard))) return 'notes';
     if (!settings && copies.some((copy) => copy.pdfSettings && !isThere(copy.pdfSettings, there.pdfSettings))) return 'settings';
 
     const sidecar = await provider.getYdoc(docId);
