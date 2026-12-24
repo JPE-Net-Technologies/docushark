@@ -214,7 +214,8 @@ export async function renderMathBlock(ctx: PDFRenderContext, node: JSONContent, 
     em *= Math.min(
       1,
       availableWidth / ((set.width - set.tag) * em),
-      (pageContentHeight(ctx) - after) / ((set.ascent + set.depth) * em),
+      // A hair less than a page: rounding mustn't make it miss one it fills.
+      (pageContentHeight(ctx) - after - 0.01) / ((set.ascent + set.depth) * em),
     );
     if (set.tag > 0) across = availableWidth / em;
     await ctx.equations.makePicture(node, color, fontSize, across);
