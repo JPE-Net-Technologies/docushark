@@ -7091,33 +7091,42 @@ fn update_shape(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> 
 /// groups among them (however deep), then every connector attached to any of
 /// those. So a delete leaves no connector pointing at a shape that's gone, and
 /// none of a group's shapes, which the editor would draw on their own.
+///
+/// A shape can be in two groups: pasting a group once made a second one around
+/// the same shapes. It goes with the last of them.
 fn cascade_delete_ids(shapes: &serde_json::Map<String, Value>, targets: &[String]) -> Vec<String> {
     let field = |id: &str, name: &str| shapes.get(id).and_then(|shape| shape.get(name));
     let is = |id: &str, kind: &str| field(id, "type").and_then(Value::as_str) == Some(kind);
-    let mut seen = std::collections::HashSet::new();
-    let mut ids: Vec<String> = targets.iter().filter(|id| seen.insert(id.to_string())).cloned().collect();
+    let children = |id: &str| -> Vec<String> {
+        let held = field(id, "childIds").and_then(Value::as_array).filter(|_| is(id, "group"));
+        held.into_iter().flatten().filter_map(Value::as_str).map(String::from).collect()
+    };
+    let mut going = std::collections::HashSet::new();
+    let mut ids: Vec<String> = targets.iter().filter(|id| going.insert(id.to_string())).cloned().collect();
+    let asked = going.clone();
     // Walked as it grows, so this reaches groups within groups, and ends for a
-    // damaged one that holds itself.
+    // damaged one that holds itself. The same goes for the groups that stay.
     let mut at = 0;
     while at < ids.len() {
-        if is(&ids[at], "group") {
-            let children = field(&ids[at], "childIds").and_then(Value::as_array).into_iter().flatten();
-            let found: Vec<String> = children
-                .filter_map(Value::as_str)
-                .filter(|child| shapes.contains_key(*child) && seen.insert(child.to_string()))
-                .map(String::from)
-                .collect();
-            ids.extend(found);
-        }
+        let found = children(&ids[at]);
+        ids.extend(found.into_iter().filter(|child| shapes.contains_key(child) && going.insert(child.clone())));
         at += 1;
     }
+    let mut staying: Vec<String> = shapes.keys().filter(|id| !going.contains(*id)).cloned().collect();
+    let mut at = 0;
+    while at < staying.len() {
+        let kept = children(&staying[at]);
+        staying.extend(kept.into_iter().filter(|child| !asked.contains(child) && going.remove(child)));
+        at += 1;
+    }
+    ids.retain(|id| going.contains(id));
     let attached: Vec<String> = shapes
         .keys()
-        .filter(|id| !seen.contains(*id) && is(id, "connector"))
+        .filter(|id| !going.contains(*id) && is(id, "connector"))
         .filter(|id| {
             ["startShapeId", "endShapeId"]
                 .iter()
-                .any(|end| field(id, end).and_then(Value::as_str).is_some_and(|shape| seen.contains(shape)))
+                .any(|end| field(id, end).and_then(Value::as_str).is_some_and(|shape| going.contains(shape)))
         })
         .cloned()
         .collect();
@@ -7822,6 +7831,30 @@ mod tests {
 
         // A shape no connector touches deletes alone.
         assert_eq!(cascade_delete_ids(&shapes, &["s9".into()]), vec!["s9".to_string()]);
+    }
+
+    #[test]
+    fn a_shape_in_two_groups_goes_with_the_last_of_them() {
+        // Pasting `g` once made `copy`, around the same shapes and the same inner group.
+        let shapes: serde_json::Map<String, Value> = serde_json::from_value(json!({
+            "a": {"id": "a", "type": "rectangle"},
+            "b": {"id": "b", "type": "rectangle"},
+            "c": {"id": "c", "type": "connector", "startShapeId": "a", "endShapeId": "b"},
+            "inner": {"id": "inner", "type": "group", "childIds": ["b"]},
+            "g": {"id": "g", "type": "group", "childIds": ["a", "inner"]},
+            "copy": {"id": "copy", "type": "group", "childIds": ["a", "inner"]}
+        }))
+        .unwrap();
+        let going = |targets: &[&str]| {
+            let targets: Vec<String> = targets.iter().map(|id| id.to_string()).collect();
+            let mut ids = cascade_delete_ids(&shapes, &targets);
+            ids.sort();
+            ids
+        };
+        assert_eq!(going(&["copy"]), ["copy"]);
+        assert_eq!(going(&["copy", "g"]), ["a", "b", "c", "copy", "g", "inner"]);
+        // Asked for by name, a shape goes whoever holds it, and its connectors with it.
+        assert_eq!(going(&["copy", "a"]), ["a", "c", "copy"]);
     }
 
     #[test]

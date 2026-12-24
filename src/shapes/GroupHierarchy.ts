@@ -186,17 +186,31 @@ export function getAllDescendants(
 }
 
 /**
- * `ids` and, for each group among them, all that's in it, however deep. Each
- * once, so it ends even for a damaged group that holds itself.
+ * What goes when `ids` are deleted: `ids` and, for each group among them, all
+ * that's in it, however deep. Each once, so it ends even for a damaged group
+ * that holds itself.
+ *
+ * A shape can be in two groups: pasting a group once made a second one around
+ * the same shapes. It goes with the last of them.
  */
 export function withGroupContents(ids: readonly string[], shapes: Record<string, Shape>): string[] {
-  const all = new Set(ids);
-  // A Set is walked to its end as it grows, so this reaches groups within groups.
-  for (const id of all) {
+  const childrenOf = (id: string): string[] => {
     const shape = shapes[id];
-    if (shape && isGroup(shape)) shape.childIds.forEach((child) => all.add(child));
+    return shape && isGroup(shape) ? shape.childIds : [];
+  };
+  const going = new Set(ids);
+  // A Set, like an array, is walked to its end as it grows, so each of these
+  // walks reaches groups within groups.
+  for (const id of going) childrenOf(id).forEach((child) => going.add(child));
+
+  const asked = new Set(ids);
+  const staying = Object.keys(shapes).filter((id) => !going.has(id));
+  for (const id of staying) {
+    for (const child of childrenOf(id)) {
+      if (!asked.has(child) && going.delete(child)) staying.push(child);
+    }
   }
-  return [...all];
+  return [...going];
 }
 
 /**
