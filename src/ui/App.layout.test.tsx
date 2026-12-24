@@ -33,7 +33,7 @@ vi.mock('./NavigatorPanel', () => ({
 vi.mock('./UnifiedToolbar', () => ({ UnifiedToolbar: () => null }));
 vi.mock('./CanvasToolbar', () => ({ CanvasToolbar: () => null }));
 vi.mock('./StatusBar', () => ({ StatusBar: () => null }));
-vi.mock('./FileViewerHost', () => ({ FileViewerHost: () => null }));
+vi.mock('./FileViewerContent', () => ({ FileViewerContent: () => <div data-testid="file" /> }));
 vi.mock('./home/DocumentsHome', () => ({ DocumentsHome: () => null }));
 vi.mock('./SettingsModal', () => ({ SettingsModal: () => null }));
 vi.mock('./CommandPalette', () => ({ CommandPalette: () => null }));
@@ -58,6 +58,7 @@ vi.mock('../services/relayListAutoRefresh', () => ({ registerRelayListAutoRefres
 
 import App from './App';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
+import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
 
 const initialPreferences = useUIPreferencesStore.getState();
@@ -251,5 +252,78 @@ describe('the Pages sidebar docked (DSK-301)', () => {
     expect(sidebar).not.toBeNull();
     expect(sidebar!.getAttribute('data-docked')).toBe('true');
     expect(sidebar!.closest('.docked-panel')).not.toBeNull();
+  });
+
+  describe('a docked file', () => {
+    const manual = { blobRef: 'blob://a', fileName: 'manual.pdf', mimeType: 'application/pdf', label: '' } as never;
+    const openFrom = async (surface: 'prose' | 'canvas') => {
+      if (surface === 'prose') act(() => useSessionStore.getState().openFileViewerFor(manual));
+      else {
+        useDocumentStore.setState({ shapes: { f1: { ...manual as object, id: 'f1', type: 'file' } as never } });
+        act(() => useSessionStore.getState().openFileViewer('f1'));
+      }
+      await act(async () => {});
+    };
+    const canvas = (page: HTMLElement) => page.querySelector('.canvas-area-wrapper')!;
+    afterEach(() => useDocumentStore.setState({ shapes: {} }));
+
+    it('is a pane beside the writing in Write', async () => {
+      const page = await renderIn('relaxed', { focus: 'write' });
+      await openFrom('prose');
+      expect(page.querySelector('.app-main > .file-pane [data-testid="file"]')).not.toBeNull();
+      expect(order(page).slice(-1)).toEqual(['file']);
+      expect(page.querySelector('.document-area-wrapper')!.className).toContain('document-area-wrapper--split');
+      expect(page.querySelector('.document-area-wrapper')!.className).not.toContain('is-collapsed');
+    });
+
+    it('takes the canvas’s place in Split, and gives it back as it was', async () => {
+      const page = await renderIn('relaxed', { focus: 'split' });
+      const engine = page.querySelector('[data-testid="canvas"]');
+      await openFrom('prose');
+      expect(canvas(page).className).toContain('is-collapsed');
+      expect(page.querySelector('[data-testid="canvas"]'), 'still mounted').toBe(engine);
+      expect(page.querySelector('.file-pane')).not.toBeNull();
+
+      act(() => useSessionStore.getState().closeFileViewer());
+      expect(canvas(page).className).not.toContain('is-collapsed');
+      expect(canvas(page).className).toContain('canvas-area-wrapper--secondary');
+      expect(page.querySelector('[data-testid="canvas"]')).toBe(engine);
+    });
+
+    it('sits beside the canvas it was opened from', async () => {
+      const page = await renderIn('relaxed', { focus: 'diagram' });
+      await openFrom('canvas');
+      expect(canvas(page).className).not.toContain('is-collapsed');
+      expect(canvas(page).className).toContain('canvas-area-wrapper--secondary');
+      expect(page.querySelector('.file-pane')).not.toBeNull();
+    });
+
+    it('takes the canvas’s place beside the docked writing, whose handle resizes both', async () => {
+      const page = await renderIn('technician');
+      await openFrom('prose');
+      expect(canvas(page).className).toContain('is-collapsed');
+      const pane = page.querySelector('.file-pane')!;
+      expect(pane.previousElementSibling!.className).not.toContain('relaxed-split-gutter');
+    });
+
+    it('moves beside the canvas when the canvas is asked for alone', async () => {
+      const page = await renderIn('relaxed', { focus: 'split' });
+      await openFrom('prose');
+      act(() => useSessionStore.getState().setRelaxedFocus('diagram'));
+      expect(page.querySelector('.file-pane')).not.toBeNull();
+      expect(canvas(page).className).not.toContain('is-collapsed');
+    });
+
+    it.each<[string, () => void]>([
+      ['Split', () => useSessionStore.getState().setRelaxedFocus('split')],
+      ['a layout with both', () => useUIPreferencesStore.getState().setDefaultLayout('technician')],
+    ])('closes when %s is asked for, rather than cover its canvas', async (_view, ask) => {
+      const page = await renderIn('relaxed', { focus: 'write' });
+      await openFrom('prose');
+      expect(page.querySelector('.file-pane')).not.toBeNull();
+      await act(async () => ask());
+      expect(page.querySelector('.file-pane')).toBeNull();
+      expect(canvas(page).className).not.toContain('is-collapsed');
+    });
   });
 });

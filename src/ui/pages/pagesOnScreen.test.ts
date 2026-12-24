@@ -45,6 +45,11 @@ describe('litPages', () => {
     });
   });
 
+  it('shows no diagram while a docked file is in the canvas’s place', () => {
+    expect(viewsShown({ ...base, focus: 'split', covered: true })).toEqual({ prose: true, canvas: false });
+    expect(at({ mode: 'technician', covered: true, last: 'canvas' })).toMatchObject({ canvas: null, current: { kind: 'prose' } });
+  });
+
   it("falls back to the other kind's page when a kind has none open", () => {
     expect(litPages({ ...base, focus: 'diagram' }, 'w1', null).current).toEqual({ kind: 'prose', id: 'w1' });
     expect(litPages(base, null, null).current).toBeNull();
