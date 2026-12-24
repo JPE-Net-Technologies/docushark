@@ -445,43 +445,46 @@ const LOOK_EVERY_MS = 10;
 const LOOK_LIMIT_MS = 1000;
 /** The largest canvas to look at one on, whatever size its formula asks for (`\rule{400em}{400em}`). */
 const LOOK_SIDE = 4096;
-const LOOK_PIXELS = 4_000_000;
+const LOOK_PIXELS = 1_000_000;
+
+/** Whether a loaded picture has ink wherever its equation has text. */
+function hasItsText(image: HTMLImageElement, { texts, pictureWidth, pictureHeight }: PictureSource): boolean {
+  const em = Math.min(LOOK_EM, LOOK_SIDE / Math.max(pictureWidth, pictureHeight), Math.sqrt(LOOK_PIXELS / (pictureWidth * pictureHeight)));
+  const canvas = document.createElement('canvas');
+  const width = (canvas.width = Math.ceil(pictureWidth * em));
+  const height = (canvas.height = Math.ceil(pictureHeight * em));
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return true;
+  ctx.drawImage(image, 0, 0, width, height);
+  const all = texts.every((text) => {
+    const left = Math.max(0, Math.floor(text.x * em));
+    const top = Math.max(0, Math.floor(text.y * em));
+    const right = Math.min(width, Math.ceil((text.x + text.width) * em));
+    const bottom = Math.min(height, Math.ceil((text.y + text.height) * em));
+    if (right <= left || bottom <= top) return false;
+    const { data } = ctx.getImageData(left, top, right - left, bottom - top);
+    for (let alpha = 3; alpha < data.length; alpha += 4) if (data[alpha]! > 0) return true;
+    return false;
+  });
+  // Its memory goes now, not when the browser gets to it: a page may hold hundreds of equations.
+  canvas.width = 0;
+  canvas.height = 0;
+  return all;
+}
 
 /**
  * Load a picture, ready to draw. WebKit says an SVG has loaded before the fonts
  * inside it have, and draws it without its text until then. Nothing says when,
  * so this looks: there must be ink wherever the equation has text.
  */
-export async function loadPicture({ src, texts, pictureWidth, pictureHeight }: PictureSource): Promise<HTMLImageElement> {
+export async function loadPicture(source: PictureSource): Promise<HTMLImageElement> {
   const image = new Image();
   await new Promise<void>((resolve, reject) => {
     image.onload = () => resolve();
     image.onerror = () => reject(new Error('An equation could not be drawn'));
-    image.src = src;
+    image.src = source.src;
   });
-
-  const canvas = document.createElement('canvas');
-  const em = Math.min(LOOK_EM, LOOK_SIDE / Math.max(pictureWidth, pictureHeight), Math.sqrt(LOOK_PIXELS / (pictureWidth * pictureHeight)));
-  const width = (canvas.width = Math.ceil(pictureWidth * em));
-  const height = (canvas.height = Math.ceil(pictureHeight * em));
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return image;
-  const hasItsText = (): boolean => {
-    ctx.clearRect(0, 0, width, height);
-    ctx.drawImage(image, 0, 0, width, height);
-    const { data } = ctx.getImageData(0, 0, width, height);
-    return texts.every((text) => {
-      const right = Math.min(width, Math.ceil((text.x + text.width) * em));
-      const bottom = Math.min(height, Math.ceil((text.y + text.height) * em));
-      for (let y = Math.max(0, Math.floor(text.y * em)); y < bottom; y++) {
-        for (let x = Math.max(0, Math.floor(text.x * em)); x < right; x++) {
-          if (data[(y * width + x) * 4 + 3]! > 0) return true;
-        }
-      }
-      return false;
-    });
-  };
-  for (const from = Date.now(); !hasItsText() && Date.now() - from < LOOK_LIMIT_MS; ) {
+  for (const from = Date.now(); !hasItsText(image, source) && Date.now() - from < LOOK_LIMIT_MS; ) {
     await new Promise((resolve) => setTimeout(resolve, LOOK_EVERY_MS));
   }
   return image;

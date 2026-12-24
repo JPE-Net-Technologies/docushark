@@ -283,8 +283,8 @@ describe('loading a picture', () => {
   let source: typeof plain;
   /** The middles, in ems, of what the picture shows by now. */
   let shown: Array<[number, number]>;
-  /** The canvases it was looked at on: their width and height. */
-  let looks: Array<[number, number]>;
+  /** The canvases it was looked at on, the size each had then, and the pixels read from each. */
+  let looks: Array<{ canvas: HTMLCanvasElement; width: number; height: number; read: number }>;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -297,22 +297,23 @@ describe('loading a picture', () => {
         queueMicrotask(() => this.onload?.());
       }
     });
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
-      () =>
-        ({
-          clearRect: () => {},
-          drawImage: () => {},
-          getImageData: (_x: number, _y: number, width: number, height: number) => {
-            looks.push([width, height]);
-            const data = new Uint8ClampedArray(width * height * 4);
-            for (const [x, y] of shown) {
-              const row = Math.floor((y / source.pictureHeight) * height);
-              data[(row * width + Math.floor((x / source.pictureWidth) * width)) * 4 + 3] = 255;
-            }
-            return { data };
-          },
-        }) as unknown as null,
-    );
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+      const look = { canvas: this, width: this.width, height: this.height, read: 0 };
+      looks.push(look);
+      return {
+        drawImage: () => {},
+        getImageData: (left: number, top: number, width: number, height: number) => {
+          look.read += width * height;
+          const data = new Uint8ClampedArray(width * height * 4);
+          for (const [x, y] of shown) {
+            const column = Math.floor((x / source.pictureWidth) * look.width) - left;
+            const row = Math.floor((y / source.pictureHeight) * look.height) - top;
+            if (column >= 0 && column < width && row >= 0 && row < height) data[(row * width + column) * 4 + 3] = 255;
+          }
+          return { data };
+        },
+      } as unknown as null;
+    });
   });
   afterEach(() => vi.useRealTimers());
 
@@ -328,6 +329,7 @@ describe('loading a picture', () => {
     const run = start();
     await vi.advanceTimersByTimeAsync(0);
     expect(run.done).toBe(true);
+    expect(looks, '16 pixels to the em').toMatchObject([{ width: 80, height: 32 }]);
   });
 
   it('waits for text that isn’t: WebKit has it loaded before the fonts inside it', async () => {
@@ -351,13 +353,6 @@ describe('loading a picture', () => {
     expect(run.done).toBe(true);
   });
 
-  it('looks at an ordinary one with 16 pixels to the em', async () => {
-    shown = [[1, 1], [3.5, 1]];
-    start();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(looks).toEqual([[80, 32]]);
-  });
-
   for (const [pictureWidth, pictureHeight] of [[400, 400], [30_000, 2], [2, 30_000]] as const) {
     it(`looks at one ${pictureWidth} by ${pictureHeight} em on a canvas any browser can take, and finds its text`, async () => {
       // A piece of text in the first corner and one in the last.
@@ -371,11 +366,22 @@ describe('loading a picture', () => {
       shown.push([pictureWidth - 0.6, pictureHeight - 0.6]);
       await vi.advanceTimersByTimeAsync(10);
       expect(run.done).toBe(true);
-      const [width, height] = looks[0]!;
+      const { width, height } = looks[0]!;
       expect(Math.max(width, height)).toBeLessThanOrEqual(4097);
-      expect(width * height).toBeLessThanOrEqual(4_010_000);
+      expect(width * height).toBeLessThanOrEqual(1_010_000);
     });
   }
+
+  it('reads only where the text is, and lets go of each canvas once it has looked', async () => {
+    source = { ...plain, pictureWidth: 400, pictureHeight: 400 };
+    start();
+    await vi.advanceTimersByTimeAsync(30);
+    expect(looks.length).toBeGreaterThan(1);
+    for (const { canvas, read } of looks) {
+      expect([canvas.width, canvas.height]).toEqual([0, 0]);
+      expect(read).toBeLessThan(100);
+    }
+  });
 
   it('doesn’t take what stands beside a text or below it for the text, at any scale', async () => {
     source = { ...plain, texts: [{ x: 0.1, y: 0.1, width: 1, height: 1 }], pictureWidth: 400, pictureHeight: 400 };
