@@ -54,9 +54,10 @@ export function useGroupSource(groupId: string | null): { source: GroupSource | 
 
 /**
  * How long a picture waits for its icons, file previews and equations. One that
- * comes later has it drawn again, and each time it waits four times as long:
- * the equations made for it may be let go once it's drawn, so with too little
- * time to make them all it would be drawn for ever and never have them.
+ * comes later has it drawn again. Each time it went without an equation, it
+ * waits four times as long: those made for it may be let go once it's drawn, so
+ * with too little time to make them all it would be drawn for ever and never
+ * have them.
  */
 const IMAGES_WAIT_MS = 500;
 /** How long a drawing keeps the next waiting, if it never ends. */
@@ -134,7 +135,7 @@ export function useGroupImage(source: GroupSource | null, on: 'page' | 'app' = '
     return bounds ? exportPixelSize(bounds, GROUP_PICTURE_PADDING, 1) : { width: 0, height: 0 };
   }, [source]);
   const [drawn, setDrawn] = useState<{ url: string | null; failed: boolean }>({ url: null, failed: false });
-  /** How often in a row a source has been drawn again for an image that came late. */
+  /** An image came late, so its source is drawn again. How often that source was drawn without all its equations. */
   const [late, setLate] = useState<{ source: GroupSource | null; times: number }>({ source: null, times: 0 });
 
   useEffect(() => {
@@ -153,7 +154,8 @@ export function useGroupImage(source: GroupSource | null, on: 'page' | 'app' = '
         if (!wanted || !drawing) return;
         setDrawn({ url: URL.createObjectURL(drawing.blob), failed: false });
         if (drawing.missing.length === 0) return;
-        stopWaiting = whenOneArrives(drawing.missing, () => setLate({ source, times: times + 1 }));
+        const again = { source, times: drawing.missing.some((image) => image.equation) ? times + 1 : times };
+        stopWaiting = whenOneArrives(drawing.missing, () => setLate(again));
       },
       (error) => {
         console.error('[diagram] Failed to draw a group in the writing:', error);
