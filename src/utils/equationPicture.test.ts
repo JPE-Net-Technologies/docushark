@@ -154,6 +154,22 @@ describe('setting an equation', () => {
     expect(modules.knownSize('x', false), 'an equation in a line is another').toBeUndefined();
   });
 
+  it('has no other on the page while it looks at one, however many are asked for at once', async () => {
+    const onPage = { style: new Set<number>(), size: new Set<number>() };
+    const count = (element: Element) => (element.getRootNode() as ShadowRoot).querySelectorAll('.equation').length;
+    const styleOf = window.getComputedStyle;
+    vi.stubGlobal('getComputedStyle', (element: Element) => (onPage.style.add(count(element)), styleOf(element)));
+    const measured = vi.spyOn(Element.prototype, 'getBoundingClientRect');
+    const size = measured.getMockImplementation()!;
+    measured.mockImplementation(function (this: Element) {
+      onPage.size.add(count(this));
+      return size.call(this);
+    });
+    const sets = await Promise.all(Array.from({ length: 20 }, (_, i) => modules.setEquation(`x_{${i}}`, false)));
+    expect(sets.every((set) => set!.width > 0)).toBe(true);
+    expect([[...onPage.style], [...onPage.size]]).toEqual([[1], [1]]);
+  });
+
   it('rejects when a font can’t be loaded, and tries again the next time', async () => {
     const loader = await import('../fonts/fontLoader');
     loader.setFontBytesSource(() => Promise.reject(new Error('offline')));
@@ -179,6 +195,7 @@ describe('setting an equation', () => {
     expect(await modules.setEquation('x', false)).toBeNull();
     vi.restoreAllMocks();
     await expect(modules.setEquation('y', false)).rejects.toThrow('no layout');
+    expect(document.querySelector('[aria-hidden="true"]')!.shadowRoot!.querySelector('.equation')).toBeNull();
   });
 
   it('is forgotten when two thousand others have been asked for since', async () => {

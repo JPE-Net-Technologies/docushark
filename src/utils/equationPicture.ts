@@ -237,6 +237,20 @@ function measuringRoot(rules: string): ShadowRoot {
   return stage;
 }
 
+/**
+ * What `look` sees of `box`, laid out. It's on the page for just that long:
+ * with all of a document's equations there at once, each look would have the
+ * browser lay out every one of them.
+ */
+function laidOut<T>(box: HTMLElement, rules: string, look: () => T): T {
+  measuringRoot(rules).append(box);
+  try {
+    return look();
+  } finally {
+    box.remove();
+  }
+}
+
 /** KaTeX's HTML for the picture's box. `numbered` rows were numbered before this equation's. */
 function boxOf(html: string, numbered: number): HTMLElement {
   const box = document.createElement('div');
@@ -300,18 +314,15 @@ async function compose(latex: string, display: boolean, limitMs: number): Promis
   const mark = document.createElement('span');
   mark.className = 'equation-baseline';
   line.prepend(mark);
-  measuringRoot(rules).append(box);
-  try {
-    const used = new Set<EquationFace>();
+  const used = new Set<EquationFace>();
+  laidOut(box, rules, () => {
     for (const element of drawnElements(box)) {
       const face = faceFor(faces, getComputedStyle(element));
       if (face) used.add(face);
     }
-    const loaded = await within(Promise.all([...used].map(async (face) => ({ face, data: await loadFace(face) }))), limitMs);
-    return { html: box.innerHTML, rules, faces: loaded, ...measure(box, line, mark) };
-  } finally {
-    box.remove();
-  }
+  });
+  const loaded = await within(Promise.all([...used].map(async (face) => ({ face, data: await loadFace(face) }))), limitMs);
+  return laidOut(box, rules, () => ({ html: box.innerHTML, rules, faces: loaded, ...measure(box, line, mark) }));
 }
 
 /** Text that draws nothing: the zero-width spaces KaTeX props its boxes with. */
