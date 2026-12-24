@@ -1,7 +1,6 @@
 /** Notes from two copies of a document, put together: whiteboard notes don't sync. */
 import { describe, expect, it } from 'vitest';
 import {
-  bringsBackNotes,
   createNote,
   deletionsToStore,
   MAX_DELETED_NOTES,
@@ -231,24 +230,5 @@ describe('a whiteboard with parts missing, from a file written by hand or by ano
 
   it('that has all its parts is taken as it is', () => {
     expect(withBoards(structuredClone(whole))).toEqual({ ...whole, deletedNotes: {} });
-  });
-});
-
-describe('bringsBackNotes', () => {
-  const mine = boards({ a: [note('1', 1)] }, { [noteKey('a', '2')]: 5, [noteKey('b', '1')]: 5 });
-  it.each([
-    ['has a note deleted here', true, boards({ a: [note('1', 1), note('2', 4)] })],
-    ['has one deleted here with its board', true, boards({ b: [note('1', 4)] })],
-    ['has one of that id on another board', false, boards({ a: [note('1', 1)], c: [note('2', 4)] })],
-    ['has it as it was changed since', false, boards({ a: [note('2', 6)] })],
-    ['hasn’t got it', false, boards({ a: [note('1', 1)] })],
-  ])('a copy that %s: %s', (_, expected, theirs) => {
-    expect(bringsBackNotes(theirs, mine)).toBe(expected);
-  });
-
-  it('takes two copies, one of them with deletions', () => {
-    expect(bringsBackNotes(undefined, mine)).toBe(false);
-    expect(bringsBackNotes(mine, undefined)).toBe(false);
-    expect(bringsBackNotes(mine, boards({ a: [] }))).toBe(false);
   });
 });

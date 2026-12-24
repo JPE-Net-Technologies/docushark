@@ -5,7 +5,7 @@
  */
 
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { listOfflineCopies, removeOfflineCopy, type CopyStays, type OfflineCopy } from '../../services/offlineCopies';
+import { listOfflineCopies, removeOfflineCopy, type AskedFirst, type CopyStays, type OfflineCopy } from '../../services/offlineCopies';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
 import { useConnectionStore } from '../../store/connectionStore';
 import { useDocumentRegistry } from '../../store/documentRegistry';
@@ -52,8 +52,17 @@ export function LargestDocuments({ onOpen }: { onOpen?: ((id: string) => void) |
   );
 }
 
+/** What happens to work that doesn't sync, for the person to agree to before a copy is removed. */
+const GOES_WITH_IT: Record<AskedFirst, string> = {
+  notes: 'Its whiteboard goes back to how it is in your workspace: notes written or changed here are lost, and any deleted here come back.',
+  whiteboard: 'Its whiteboard goes back to how it is in your workspace: no note is lost, and any deleted here come back.',
+  settings: 'Its PDF settings are only on this device, and go with it.',
+};
+
+const isAskedFirst = (why: CopyStays | null): why is AskedFirst => why !== null && why in GOES_WITH_IT;
+
 /** Why a copy stayed, for the person who asked to remove it. */
-export function whyCopyStays(why: Exclude<CopyStays, 'settings'>, name: string): string {
+export function whyCopyStays(why: Exclude<CopyStays, AskedFirst>, name: string): string {
   switch (why) {
     case 'open':
       return `“${name}” is open, so its copy stays.`;
@@ -65,8 +74,6 @@ export function whyCopyStays(why: Exclude<CopyStays, 'settings'>, name: string):
       return `Your workspace can't be reached, so the copy of “${name}” stays: until then, it's how you open it here.`;
     case 'gone':
       return `“${name}” isn't in your workspace any more, or isn't shared with you. Its copy may be the only one, so it stays.`;
-    case 'notes':
-      return `“${name}” has changes to its whiteboard notes that are only on this device, so its copy stays.`;
   }
 }
 
@@ -108,17 +115,20 @@ function WorkspaceCopies({ onRemoved }: OfflineCopiesProps) {
       let removed = false;
       try {
         let why = await removeOfflineCopy(id);
-        if (why === 'settings') {
+        let agreed: Partial<Record<AskedFirst, boolean>> = {};
+        while (isAskedFirst(why)) {
           const sure = await confirmDialog({
             title: `Remove the offline copy of “${name}”?`,
-            message: 'Its PDF settings are only on this device, and go with it.',
+            message: GOES_WITH_IT[why],
             details: 'The document stays in your workspace.',
             confirmLabel: 'Remove copy',
           });
-          if (sure) why = await removeOfflineCopy(id, { settings: true });
+          if (!sure) break;
+          agreed = { ...agreed, [why]: true };
+          why = await removeOfflineCopy(id, agreed);
         }
         removed = why === null;
-        if (why !== 'settings') said = why ? whyCopyStays(why, name) : `Removed the offline copy of “${name}”.`;
+        if (!isAskedFirst(why)) said = why ? whyCopyStays(why, name) : `Removed the offline copy of “${name}”.`;
       } catch (error) {
         console.error('Failed to remove an offline copy:', id, error);
         said = `The offline copy of “${name}” couldn't be removed.`;

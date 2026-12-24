@@ -65,6 +65,7 @@ import { RelayError } from '../api/relayClient';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { usePendingSyncPages } from '../store/pendingSyncPages';
 import { loadDocumentFromStorage, saveDocumentToStorage, usePersistenceStore } from '../store/persistenceStore';
+import { createBoard, createNote, withBoards, type WhiteboardState } from '../types/Whiteboard';
 
 /** Frame an update as the relay's sidecar is. */
 function sidecar(update: Uint8Array): Uint8Array {
@@ -89,6 +90,20 @@ const board = (changed?: number, deleted?: number) =>
     boardOrder: ['b1'],
     ...(deleted && { deletedNotes: { 'b1/n1': deleted } }),
   }) as never;
+/** A whiteboard whose boards, by name, have these notes in this order: `n1` says “n1”, and `n1: new text` says that. */
+const whiteboard = (boards: Record<string, string[]>, extra: object = {}) =>
+  ({
+    boards: Object.fromEntries(
+      Object.entries(boards).map(([name, notes], i) => {
+        const written = notes.map((note) => note.split(': ')).map(([id, content = id]) => ({ ...createNote(id!, 0, 0), content, modifiedAt: 1 }));
+        return [`b${i}`, { ...createBoard(`b${i}`, name), notes: Object.fromEntries(written.map((note) => [note.id, note])), noteOrder: written.map((note) => note.id) }];
+      }),
+    ),
+    boardOrder: Object.keys(boards).map((_, i) => `b${i}`),
+    ...extra,
+  }) as unknown as WhiteboardState;
+/** The format from before there were several boards. */
+const oneBoard = () => ({ notes: { n1: { ...createNote('n1', 0, 0), modifiedAt: 1 } }, noteOrder: ['n1'] }) as unknown as WhiteboardState;
 const SETTINGS = { pdfSettings: { paper: 'a4', margins: { top: 10, left: 20 } } as never };
 
 /** What the relay has, and a copy of it here. */
@@ -136,14 +151,6 @@ const STAYS: [string, CopyStays, () => void][] = [
     () => void mocks.getDocument.mockRejectedValue(new RelayError(status, '/api/docs/plan', 'no')),
   ]),
   ['it has whiteboard notes', 'notes', () => cached({ whiteboard: NOTES })],
-  [
-    'a whiteboard note was deleted here that the workspace still has',
-    'notes',
-    () => {
-      mocks.getDocument.mockResolvedValue(plan({ whiteboard: board(1) }));
-      cached({ whiteboard: board(undefined, 5) });
-    },
-  ],
   ['its PDF settings are nowhere else', 'settings', () => cached(SETTINGS)],
   [
     "a file it uses can't be sent",
@@ -221,6 +228,66 @@ describe('removing an offline copy (DSK-310)', () => {
     mocks.getDocument.mockResolvedValue(plan(there && { whiteboard: there }));
     cached({ whiteboard: board(undefined, 5) });
     expect(await removeOfflineCopy('plan')).toBeNull();
+  });
+
+  describe('with a whiteboard that differs from the workspace’s, which doesn’t sync', () => {
+    const THERE = whiteboard({ Plans: ['n1', 'n2'] });
+    /** `n1` changed at this time, in this copy. */
+    const changed = (at: number, content: string) => {
+      const copy = whiteboard({ Plans: [`n1: ${content}`, 'n2'] });
+      copy.boards['b0']!.notes['n1']!.modifiedAt = at;
+      return copy;
+    };
+
+    it.each<[string, CopyStays, WhiteboardState]>([
+      ['a note is only here', 'notes', whiteboard({ Plans: ['n1', 'n2', 'n3'] })],
+      ['a note is only here, on a board of its own', 'notes', whiteboard({ Plans: ['n1', 'n2'], Mine: ['n3'] })],
+      ['a note was changed here', 'notes', changed(5, 'mine')],
+      ['a note was changed here, and another deleted', 'notes', { ...changed(5, 'mine'), deletedNotes: { 'b0/n2': 5 } }],
+      ['a note was deleted here that the workspace has', 'whiteboard', whiteboard({ Plans: ['n1'] }, { deletedNotes: { 'b0/n2': 5 } })],
+      ['all its notes were deleted here', 'whiteboard', whiteboard({ Plans: [] }, { deletedNotes: { 'b0/n1': 5, 'b0/n2': 5 } })],
+      ['a board has another name', 'whiteboard', whiteboard({ Ideas: ['n1', 'n2'] })],
+      ['a board without notes is only here', 'whiteboard', whiteboard({ Plans: ['n1', 'n2'], Mine: [] })],
+      ['its notes are in another order', 'whiteboard', whiteboard({ Plans: ['n2', 'n1'] })],
+    ])('asks first, and then removes it: %s', async (_, asks, mine) => {
+      mocks.getDocument.mockResolvedValue(plan({ whiteboard: THERE }));
+      cached({ whiteboard: mine });
+      expect(await removeOfflineCopy('plan')).toBe(asks);
+      expect(here()).toEqual(EVERYTHING);
+      expect(await removeOfflineCopy('plan', { [asks]: true })).toBeNull();
+      expect(here()).toEqual({ cached: false, stored: false, listed: false, room: false });
+    });
+
+    it.each<[string, WhiteboardState, WhiteboardState]>([
+      ['changed a note since', whiteboard({ Plans: ['n1', 'n2'] }), changed(5, 'theirs')],
+      ['deleted a note since', whiteboard({ Plans: ['n1', 'n2'] }), whiteboard({ Plans: ['n2'] }, { deletedNotes: { 'b0/n1': 5 } })],
+      ['added a note since', whiteboard({ Plans: ['n1'] }), whiteboard({ Plans: ['n1', 'n2'] })],
+      ['has it in the format with one board', withBoards(oneBoard()), oneBoard()],
+    ])('doesn’t ask when the workspace only %s: opened here, it shows the same', async (_, mine, there) => {
+      mocks.getDocument.mockResolvedValue(plan({ whiteboard: there }));
+      cached({ whiteboard: mine });
+      expect(await removeOfflineCopy('plan')).toBeNull();
+    });
+
+    it('goes by both copies kept here: the later change to a note counts', async () => {
+      mocks.getDocument.mockResolvedValue(plan({ whiteboard: THERE }));
+      cached({ whiteboard: changed(5, 'mine') });
+      // The other one is older.
+      void RelayDocumentCache.put(plan({ whiteboard: THERE }), 'relay.example', 'ws1');
+      expect(await removeOfflineCopy('plan')).toBe('notes');
+      saveDocumentToStorage(plan({ whiteboard: THERE }));
+      void RelayDocumentCache.put(plan({ whiteboard: changed(5, 'mine') }), 'relay.example', 'ws1');
+      expect(await removeOfflineCopy('plan')).toBe('notes');
+    });
+
+    it('asks about each thing that goes: a yes to one isn’t a yes to another', async () => {
+      mocks.getDocument.mockResolvedValue(plan({ whiteboard: THERE }));
+      cached({ whiteboard: changed(5, 'mine'), ...SETTINGS });
+      expect(await removeOfflineCopy('plan', { whiteboard: true, settings: true })).toBe('notes');
+      expect(await removeOfflineCopy('plan', { notes: true })).toBe('settings');
+      expect(here()).toEqual(EVERYTHING);
+      expect(await removeOfflineCopy('plan', { notes: true, settings: true })).toBeNull();
+    });
   });
 
   it('removes PDF settings when told to', async () => {

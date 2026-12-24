@@ -1,13 +1,13 @@
 /** What uses the space on the Storage page (DSK-310): the largest documents, and the copies kept here. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import type { CopyStays, OfflineCopy } from '../../services/offlineCopies';
+import type { AskedFirst, CopyStays, OfflineCopy } from '../../services/offlineCopies';
 
 const mocks = vi.hoisted(() => ({
   workspace: 'ws1',
   copies: [] as OfflineCopy[],
   confirm: vi.fn<(options: { message?: string }) => Promise<boolean>>(),
-  remove: vi.fn<(id: string, options?: { settings?: boolean }) => Promise<CopyStays | null>>(),
+  remove: vi.fn<(id: string, agreed?: Partial<Record<AskedFirst, boolean>>) => Promise<CopyStays | null>>(),
 }));
 vi.mock('../../services/offlineCopies', () => ({
   listOfflineCopies: () => [...mocks.copies],
@@ -143,7 +143,6 @@ describe('the copies kept here', () => {
     ['files', 'may be full'],
     ['unreachable', "can't be reached"],
     ['gone', 'may be the only one'],
-    ['notes', 'changes to its whiteboard notes'],
   ] as const)('says why a copy stays, and leaves focus on its button: %s', async (why, text) => {
     mocks.remove.mockResolvedValue(why);
     const onRemoved = vi.fn();
@@ -164,17 +163,48 @@ describe('the copies kept here', () => {
   });
 
   it.each([
-    [false, [['plan']], ''],
-    [true, [['plan'], ['plan', { settings: true }]], 'Removed the offline copy of “Plan”.'],
-  ])('asks before PDF settings go with it, and does as told: %s', async (sure, calls, said) => {
-    mocks.remove.mockResolvedValueOnce('settings');
-    mocks.confirm.mockResolvedValue(sure);
+    ['settings', /^Its PDF settings .* go with it\.$/],
+    ['notes', /^Its whiteboard .* notes written or changed here are lost, and any deleted here come back\.$/],
+    ['whiteboard', /^Its whiteboard .* no note is lost, and any deleted here come back\.$/],
+  ] as const)('asks before %s go with it, says what happens, and does as told', async (what, message) => {
+    render(<OfflineCopies />);
+    mocks.remove.mockResolvedValueOnce(what);
+    mocks.confirm.mockResolvedValueOnce(false);
+    await removePlan();
+    expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: expect.stringMatching(message) }));
+    expect(mocks.remove.mock.calls).toEqual([['plan']]);
+    // They know: they've just said no.
+    expect(screen.getByRole('status').textContent).toBe('');
+    expect(names(screen.getByRole('list'))).toEqual(['Plan', 'Notes']);
+
+    mocks.remove.mockClear().mockResolvedValueOnce(what);
+    mocks.confirm.mockResolvedValueOnce(true);
+    await removePlan();
+    expect(mocks.remove.mock.calls).toEqual([['plan'], ['plan', { [what]: true }]]);
+    expect(screen.getByRole('status').textContent).toBe('Removed the offline copy of “Plan”.');
+    expect(names(screen.getByRole('list'))).toEqual(['Notes']);
+  });
+
+  it.each([
+    [true, 'Removed the offline copy of “Plan”.'],
+    [false, ''],
+  ])('asks about notes and then about PDF settings, and removes nothing on one no: %s', async (sure, said) => {
+    mocks.remove.mockResolvedValueOnce('notes').mockResolvedValueOnce('settings');
+    mocks.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(sure);
+    render(<OfflineCopies />);
+    await removePlan();
+    expect(mocks.confirm.mock.calls.map(([asked]) => asked.message)).toEqual([expect.stringContaining('notes'), expect.stringContaining('PDF settings')]);
+    expect(mocks.remove.mock.calls).toEqual([['plan'], ['plan', { notes: true }], ...(sure ? [['plan', { notes: true, settings: true }]] : [])]);
+    expect(screen.getByRole('status').textContent).toBe(said);
+  });
+
+  it('says why it stays after all, when that’s the answer to a yes', async () => {
+    mocks.remove.mockResolvedValueOnce('notes').mockResolvedValueOnce('open');
+    mocks.confirm.mockResolvedValue(true);
     render(<OfflineCopies />);
     await removePlan();
     expect(mocks.confirm).toHaveBeenCalledOnce();
-    expect(mocks.confirm.mock.calls[0]![0].message).toContain('PDF settings');
-    expect(mocks.remove.mock.calls).toEqual(calls);
-    expect(screen.getByRole('status').textContent).toBe(said);
+    expect(screen.getByRole('status').textContent).toContain('is open');
   });
 
   it('removes one at a time', async () => {

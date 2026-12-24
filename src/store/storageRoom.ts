@@ -33,7 +33,7 @@
 
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { STORAGE_KEYS, type DiagramDocument } from '../types/Document';
-import { noteKeys } from '../types/Whiteboard';
+import { notesByKey } from '../types/Whiteboard';
 import { pendingPagesForDoc, usePendingSyncPages } from './pendingSyncPages';
 import { useRelayDocumentStore } from './relayDocumentStore';
 import { forgetKeptFiles, readKeptFiles, writeKeptFiles } from './keptFiles';
@@ -54,7 +54,7 @@ export function isStorageFull(error: unknown): boolean {
 
 /** Whether a document has a note on any of its boards. */
 export function hasNotes(doc: DiagramDocument | null): boolean {
-  return noteKeys(doc?.whiteboard).length > 0;
+  return Object.keys(notesByKey(doc?.whiteboard)).length > 0;
 }
 
 /**

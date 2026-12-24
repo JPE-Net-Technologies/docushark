@@ -177,7 +177,7 @@ function inOrder(order: unknown, items: object): string[] {
 function wholeNote(id: string, stored: Partial<WhiteboardNote>): WhiteboardNote {
   const { createdAt: _created, modifiedAt: _modified, ...usual } = createNote(id, 0, 0);
   const missing = Object.entries(usual).filter(([key, value]) => typeof stored[key as keyof WhiteboardNote] !== typeof value);
-  return { ...stored, ...Object.fromEntries(missing) } as WhiteboardNote;
+  return { ...stored, ...Object.fromEntries(missing), id } as WhiteboardNote;
 }
 
 /** A board with a name for its tab, and all its notes in its order. `position`: where it comes, for one without a name. */
@@ -209,9 +209,9 @@ export function withBoards(snapshot: WhiteboardState | LegacyWhiteboardSnapshot)
   return { ...modern, boards, boardOrder, activeBoardId, isVisible: modern.isVisible === true, deletedNotes };
 }
 
-/** The notes of a whiteboard, on any of its boards, by {@link noteKey}. */
-export const noteKeys = (whiteboard: WhiteboardState | undefined): string[] =>
-  whiteboard ? notesOn(withBoards(whiteboard).boards).map(({ key }) => key) : [];
+/** The notes on all of a whiteboard's boards, by {@link noteKey}. */
+export const notesByKey = (whiteboard: WhiteboardState | undefined): Record<string, WhiteboardNote> =>
+  Object.fromEntries(whiteboard ? notesOn(withBoards(whiteboard).boards).map(({ key, note }) => [key, note]) : []);
 
 /**
  * This device's notes and those in another copy of the document, put together.
@@ -249,13 +249,6 @@ export function mergeNotes(theirs: WhiteboardState | undefined, mine: Whiteboard
     }
   }
   return { ...merged, ...withDeletions(deleted) };
-}
-
-/** Whether another copy of the document has a note that was deleted from this one: on its own, it would bring it back. */
-export function bringsBackNotes(theirs: WhiteboardState | undefined, mine: WhiteboardState | undefined): boolean {
-  if (!theirs || !mine) return false;
-  const { deletedNotes = {} } = withBoards(mine);
-  return notesOn(withBoards(theirs).boards).some(({ note, key }) => isDeleted(note, deletedNotes[key]));
 }
 
 /**

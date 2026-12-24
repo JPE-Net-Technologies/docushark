@@ -24,10 +24,11 @@ import { useNotificationStore } from '../store/notificationStore';
 import { ensureDocBlobsLocal } from '../store/offlineAvailability';
 import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { getDocProvider } from '../store/relayDocumentStore';
+import { hasNotes } from '../store/storageRoom';
 import { getTrashItem } from '../storage/TrashStorage';
 import { asPersonalCopy } from '../store/trashStore';
 import type { DiagramDocument } from '../types/Document';
-import { isThere, notesOf } from './offlineCopies';
+import { isThere } from './offlineCopies';
 import { openDocumentById } from './openDocument';
 
 /** A node without the ids its blocks are given. */
@@ -107,6 +108,12 @@ function reading(html: string, schema: Schema | null): JSONContent | { markup: s
 /** Whether a document has any writing to compare. */
 function hasWriting(doc: DiagramDocument): boolean {
   return Object.values(doc.richTextPages?.pages ?? {}).some((page) => Boolean(page.content?.trim()));
+}
+
+/** The boards and their notes, without which board is open and whether they show. Nothing when there are no notes. */
+function notesOf(doc: DiagramDocument): object {
+  const { boards, notes } = (doc.whiteboard ?? {}) as { boards?: unknown; notes?: unknown };
+  return hasNotes(doc) ? { boards, notes } : {};
 }
 
 /** What people put into a document, without its dates and its order. */

@@ -6,14 +6,14 @@
  * copy. This module imports nothing from the store layer, so any store can use it.
  */
 import type { DiagramDocument } from '../types/Document';
-import { noteKeys } from '../types/Whiteboard';
+import { notesByKey } from '../types/Whiteboard';
 
 /** By document, once this session has seen the workspace's copy. */
 const seen = new Map<string, Set<string>>();
 
 /** The workspace's copy of a document, just fetched. */
 export function sawWorkspaceCopy(doc: DiagramDocument): void {
-  seen.set(doc.id, new Set(noteKeys(doc.whiteboard)));
+  seen.set(doc.id, new Set(Object.keys(notesByKey(doc.whiteboard))));
 }
 
 /**
@@ -22,7 +22,7 @@ export function sawWorkspaceCopy(doc: DiagramDocument): void {
  */
 export function sawCopy(doc: DiagramDocument): void {
   const notes = seen.get(doc.id);
-  if (notes) noteKeys(doc.whiteboard).forEach((key) => notes.add(key));
+  if (notes) Object.keys(notesByKey(doc.whiteboard)).forEach((key) => notes.add(key));
 }
 
 /** Whether another copy may have a note. Until the workspace's has been seen, it may have any. */
