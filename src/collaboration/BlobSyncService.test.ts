@@ -157,6 +157,28 @@ describe('BlobSyncService', () => {
       expect(transport.finalizeBlob).toHaveBeenCalledTimes(1);
     });
 
+    it('sends the file once more when finalize does not find the upload', async () => {
+      const finalizeBlob = vi.fn(async () => {
+        if (finalizeBlob.mock.calls.length === 1) throw httpError(404, 'object_not_uploaded');
+      });
+      const transport = makeTransport({ finalizeBlob });
+      const svc = new BlobSyncService({ transport, ...fast });
+      await svc.uploadBlob('abc', new Blob(['x']));
+      expect(transport.mintBlobPutUrl).toHaveBeenCalledTimes(2);
+      expect(transport.putBlobToUrl).toHaveBeenCalledTimes(2);
+      expect(finalizeBlob).toHaveBeenCalledTimes(2);
+    });
+
+    it('gives up when finalize never finds the upload', async () => {
+      const finalizeBlob = vi.fn(async () => {
+        throw httpError(404, 'object_not_uploaded');
+      });
+      const transport = makeTransport({ finalizeBlob });
+      const svc = new BlobSyncService({ transport, ...fast });
+      await expect(svc.uploadBlob('abc', new Blob(['x']))).rejects.toThrow('object_not_uploaded');
+      expect(transport.putBlobToUrl).toHaveBeenCalledTimes(2);
+    });
+
     it('propagates a non-retryable finalize error (4xx) without retrying', async () => {
       const finalizeBlob = vi.fn(async () => {
         throw httpError(400, 'bad finalize');

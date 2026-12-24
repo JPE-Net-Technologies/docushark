@@ -30,6 +30,7 @@ import { useResolveBlobImages } from './useProseBlobImages';
 import { followProseLink, useProseLinkClicks } from './useProseLinkClicks';
 import { readMobileActive } from './layout/useMobileAdaptation';
 import { isMenuKey } from './pages/menuAnchor';
+import { useEditorEditable } from './useEditorEditable';
 
 /** Select the image whose node view holds `dom` (a long-press on a phone). */
 function selectImageNode(editor: Editor, dom: Element): void {
@@ -96,22 +97,8 @@ export function useProseEditorChrome(
   });
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
 
-  // Live editability, mirrored into state so the effects below re-run when a
-  // permission flip lands mid-session (JP-370 `setEditable` — which emits
-  // `update` — never remounts the editor, so a plain `editor.isEditable` read
-  // in an effect would be one flip stale).
-  const [editable, setEditableState] = useState(() => editor?.isEditable ?? false);
-  useEffect(() => {
-    if (!editor) return;
-    const sync = () => setEditableState(editor.isEditable);
-    sync();
-    editor.on('update', sync);
-    editor.on('create', sync);
-    return () => {
-      editor.off('update', sync);
-      editor.off('create', sync);
-    };
-  }, [editor]);
+  // State, so the effects below run again when it flips.
+  const editable = useEditorEditable(editor);
 
   // When Shift+F10 or the Menu key was last pressed in the editor: the
   // `contextmenu` event that follows is the keyboard's, not a Shift+right-click.

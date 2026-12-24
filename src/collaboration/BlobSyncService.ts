@@ -165,13 +165,14 @@ export class BlobSyncService {
    * presigned PUT, stream the bytes straight to R2 (never through the relay),
    * then finalize. Falls back to the relay-proxied `uploadBlob` when the relay
    * is filesystem-backed (`unsupported`). The whole sequence is retried with
-   * backoff; a presigned URL that expires mid-flight (403) is re-minted once.
+   * backoff. The file is sent once more when a presigned URL expires
+   * mid-flight (403), or when finalize doesn't find our upload (404).
    */
   async uploadBlob(hash: string, blob: Blob): Promise<void> {
     await this.withRetry(() => this.uploadOnce(hash, blob));
   }
 
-  private async uploadOnce(hash: string, blob: Blob, allowRemint = true): Promise<void> {
+  private async uploadOnce(hash: string, blob: Blob, mayResend = true): Promise<void> {
     const mimeType = blob.type || 'application/octet-stream';
     const mint = await this.transport.mintBlobPutUrl(hash, { size: blob.size, mimeType });
 
@@ -194,12 +195,22 @@ export class BlobSyncService {
     } catch (error) {
       // A 403 on the PUT usually means the presigned URL lapsed mid-upload;
       // re-mint a fresh one and retry the transfer once.
-      if (allowRemint && (error as { status?: unknown })?.status === 403) {
+      if (mayResend && (error as { status?: unknown })?.status === 403) {
         return this.uploadOnce(hash, blob, false);
       }
       throw error;
     }
-    await this.transport.finalizeBlob(hash, { mimeType });
+    try {
+      await this.transport.finalizeBlob(hash, { mimeType });
+    } catch (error) {
+      // A 404 after our PUT: someone else sent the same file at the same
+      // moment, and storage holds theirs. The relay answers as if the file
+      // weren't there, and our next upload settles it.
+      if (mayResend && (error as { status?: unknown })?.status === 404) {
+        return this.uploadOnce(hash, blob, false);
+      }
+      throw error;
+    }
   }
 
   /**

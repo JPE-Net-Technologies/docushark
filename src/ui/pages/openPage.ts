@@ -46,6 +46,19 @@ export function showCanvas(): void {
   if (!relaxedShowsCanvas(session.relaxedFocus)) session.setRelaxedFocus('diagram');
 }
 
+/**
+ * Bring the writing on screen, with the canvas still beside it where both fit:
+ * the document panel when it's hidden, and in Relaxed, Split.
+ */
+export function showWriting(): void {
+  const prefs = useUIPreferencesStore.getState();
+  const mode = prefs.layout.defaultMode;
+  const documentPanel = resolvePanelState(mode, 'document', prefs.layout.modeOverrides[mode]?.document);
+  if (!documentPanel.visible) prefs.setPanelVisibleFor(mode, 'document', true);
+  const session = useSessionStore.getState();
+  if (mode === 'relaxed' && session.relaxedFocus === 'diagram') session.setRelaxedFocus('split');
+}
+
 /** Show a page, bringing its view on screen when it isn't. */
 export function openPage(kind: PageKind, id: string): void {
   if (kind === 'prose') useRichTextPagesStore.getState().setActivePage(id);

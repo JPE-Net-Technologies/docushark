@@ -185,8 +185,8 @@ export class Camera {
 
   /**
    * Pan the camera by a screen delta.
-   * Moving the mouse right while panning should move the view right,
-   * which means the camera position moves left in world space.
+   * The drawing moves by it: drag right and the drawing goes right, which
+   * means the camera moves left in world space.
    *
    * @param deltaScreen - Movement in screen pixels
    */

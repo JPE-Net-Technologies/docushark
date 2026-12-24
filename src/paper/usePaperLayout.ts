@@ -26,11 +26,13 @@ import { createInitialPDFOptions } from '../store/pdfExportStore';
 import { loadDocumentPdfSettings, usePersistenceStore } from '../store/persistenceStore';
 import { useRichTextPagesStore } from '../store/richTextPagesStore';
 import { useRichTextStore } from '../store/richTextStore';
+import { watchDiagrams } from '../store/diagramSources';
 import { setPaperPages } from '../tiptap/PaperModeExtension';
 import type { PDFExportOptions } from '../types/PDFExport';
 import type { PdfLayout } from '../utils/pdfExport/paginate';
 import type { PDFRichTextPage } from '../utils/pdfExportUtils';
 import { collectPdfPages, type PageJsonCache } from './collectPdfPages';
+import { diagramsIn, diagramSizes } from './diagramSizes';
 import { resolvePageSetup, usePageSetting } from './pageSetup';
 import {
   firstChangedBlock,
@@ -113,6 +115,8 @@ export function usePaperLayout(editor: Editor | null, active: boolean, options: 
     let disposed = false;
     let running = false;
     let again = false;
+    let diagrams: string[] = [];
+    let sizes = '';
     let timer: ReturnType<typeof setTimeout> | undefined;
     let frame: number | undefined;
 
@@ -136,6 +140,10 @@ export function usePaperLayout(editor: Editor | null, active: boolean, options: 
         const doc = editor.state.doc;
         const pageId = useRichTextPagesStore.getState().activePageId ?? undefined;
         const pages = collectPdfPages(editor, cache);
+        // A diagram that changed size moves what comes after it, wherever the text was edited last.
+        if (diagramSizes(diagrams) !== sizes) laid = null;
+        diagrams = diagramsIn(pages);
+        sizes = diagramSizes(diagrams);
         const index = Math.max(0, pages.findIndex((page) => page.id === pageId));
         const others = othersOf(pages, pageId);
         const content = useRichTextStore.getState().content;
@@ -204,6 +212,9 @@ export function usePaperLayout(editor: Editor | null, active: boolean, options: 
     };
     const stopZoom = scroller ? watchPaperZoom(column, scroller, paperWidthPx(options), zoomed) : () => {};
     const stopFonts = onFontLoad(refit);
+    const stopDiagrams = watchDiagrams(() => {
+      if (diagramSizes(diagrams) !== sizes) schedule();
+    });
     void layOut();
 
     return () => {
@@ -215,6 +226,7 @@ export function usePaperLayout(editor: Editor | null, active: boolean, options: 
       resize?.disconnect();
       stopZoom();
       stopFonts();
+      stopDiagrams();
       overlay.remove();
       clearPaperVariables(column);
       if (!editor.isDestroyed) setPaperPages(view, { ends: [], lastFooter: null });

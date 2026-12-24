@@ -11,6 +11,7 @@ import {
 } from './Shape';
 import { ShapeMetadata, createStandardProperties } from './ShapeMetadata';
 import { formatFileSize } from '../utils/byteSize';
+import { noteMissingImage, type MissingImage } from '../utils/drawnImages';
 import { drawFileTypeIcon, drawWarningIcon } from '../utils/fileTypeIcons';
 import {
   blobHashFromRef,
@@ -97,6 +98,26 @@ function getThumbnailImage(shape: FileShape): HTMLImageElement | null {
   thumbnailCache.set(key, img);
   return img;
 }
+
+/**
+ * A file's preview, for a drawing that goes without it: it may come later, even
+ * once it was missing. These only look. Asking again for a file that can't be
+ * had tells everyone waiting that it failed, and they'd look again, for ever.
+ */
+function missingThumbnail(shape: FileShape): MissingImage {
+  const hash = blobHashFromRef(shape.preview?.thumbnail);
+  const image = () => (hash === null || peekBlobObjectUrl(hash) ? getThumbnailImage(shape) : null);
+  return {
+    ready: () => isDrawable(image()),
+    loading: () => {
+      const now = image();
+      return now ? !now.complete : hash !== null && !isBlobMissing(hash);
+    },
+  };
+}
+
+const isDrawable = (image: HTMLImageElement | null): image is HTMLImageElement =>
+  image !== null && image.complete && image.naturalWidth > 0;
 
 /**
  * Get the four corners of a file shape in local space (before rotation).
@@ -221,7 +242,7 @@ export const fileShapeHandler: ShapeHandler<FileShape> = {
 
     // --- Thumbnail area ---
     const thumbImg = getThumbnailImage(shape);
-    if (thumbImg && thumbImg.complete && thumbImg.naturalWidth > 0) {
+    if (isDrawable(thumbImg)) {
       // Scale image to fit within thumbnail area, preserving aspect ratio
       const padding = 8;
       const availW = width - padding * 2;
@@ -250,6 +271,7 @@ export const fileShapeHandler: ShapeHandler<FileShape> = {
       ctx.drawImage(thumbImg, drawX, drawY, drawW, drawH);
       ctx.restore();
     } else {
+      if (shape.preview?.thumbnail) noteMissingImage(missingThumbnail(shape));
       // No thumbnail (or it hasn't resolved yet) — draw the lucide file-type
       // glyph on a soft rounded tile so the fallback reads as a deliberate file
       // icon rather than a bare floating glyph.

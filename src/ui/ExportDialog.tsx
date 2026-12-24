@@ -4,7 +4,7 @@
 
 import { useState, useCallback } from 'react';
 import { useBackdropDismiss } from './components/useBackdropDismiss';
-import { equationsReady, exportToPng, exportToSvg, getExportBounds, ExportOptions, ExportData } from '../utils/exportUtils';
+import { equationsReady, exportToPng, exportToSvg, imagesForDrawing, getExportBounds, ExportOptions, ExportData } from '../utils/exportUtils';
 import { downloadBlob, downloadSvg } from '../utils/downloadUtils';
 import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
@@ -75,6 +75,7 @@ export function ExportDialog({ isOpen, onClose, scope, defaultFilename = 'diagra
         downloadBlob(blob, exportFilename);
       } else {
         await equationsReady(data, options);
+        await imagesForDrawing(data, options, bounds);
         const svgString = exportToSvg(data, options);
         downloadSvg(svgString, exportFilename);
       }

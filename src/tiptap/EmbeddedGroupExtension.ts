@@ -1,25 +1,15 @@
 /**
  * EmbeddedGroupExtension - Tiptap extension for embedding canvas groups in the rich text editor.
  *
- * This extension creates a custom node that can display a rendered preview of a canvas group.
- * The group is stored by ID and rendered as a PNG image on demand.
+ * The document keeps the group's id (and its name when inserted, for copies as
+ * text); the picture is drawn from the shapes in each window (useGroupImage).
  */
 
 import { Node, mergeAttributes } from '@tiptap/core';
+import { Selection } from '@tiptap/pm/state';
 import { ReactNodeViewRenderer } from '@tiptap/react';
 import { EmbeddedGroupComponent } from '../ui/EmbeddedGroupComponent';
-
-/**
- * Attributes stored on embedded group nodes.
- */
-export interface EmbeddedGroupAttrs {
-  /** The group ID referencing a GroupShape in documentStore */
-  groupId: string;
-  /** Optional display name for the group (for accessibility) */
-  groupName?: string;
-  /** Cached PNG data URL for rendering (updated when group changes) */
-  cachedImageUrl?: string;
-}
+import { diagramPlace, leaveCaret, placeDiagram } from './diagramPlace';
 
 /**
  * EmbeddedGroup Tiptap extension.
@@ -60,12 +50,6 @@ export const EmbeddedGroup = Node.create({
           return { 'data-group-name': attributes['groupName'] };
         },
       },
-      cachedImageUrl: {
-        default: null,
-        // Don't persist to HTML - this is runtime-only
-        parseHTML: () => null,
-        renderHTML: () => ({}),
-      },
     };
   },
 
@@ -92,11 +76,15 @@ export const EmbeddedGroup = Node.create({
     return {
       insertEmbeddedGroup:
         (attrs: { groupId: string; groupName?: string }) =>
-        ({ commands }) => {
-          return commands.insertContent({
-            type: this.name,
-            attrs,
-          });
+        ({ tr, dispatch }) => {
+          const place = diagramPlace(tr.selection.$to, this.type);
+          if (!place) return false;
+          if (dispatch) {
+            const after = placeDiagram(tr, place, attrs);
+            leaveCaret(tr, after, Selection.findFrom(tr.doc.resolve(after), 1, true));
+            tr.scrollIntoView();
+          }
+          return true;
         },
     };
   },
@@ -108,9 +96,7 @@ export const EmbeddedGroup = Node.create({
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
     embeddedGroup: {
-      /**
-       * Insert an embedded group at the current cursor position.
-       */
+      /** Insert a diagram where the caret is, and leave the caret on the text after it. */
       insertEmbeddedGroup: (attrs: {
         groupId: string;
         groupName?: string;
