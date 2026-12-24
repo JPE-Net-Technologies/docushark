@@ -196,7 +196,7 @@ describe('an equation in a line of text', () => {
   });
 
   it('goes to the next line with the punctuation after it, when only the equation fits', async () => {
-    const before = `${words(18)} `;
+    const before = `${words(10)} `;
     const [first] = (await print([p(text(before))])).drawn as [Drawn];
     const room = (await print([])).ctx.contentWidth - first.width;
     expect(room, 'there is room for an equation').toBeGreaterThan(2 * em);
