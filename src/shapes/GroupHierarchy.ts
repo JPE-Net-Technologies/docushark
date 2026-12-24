@@ -186,6 +186,20 @@ export function getAllDescendants(
 }
 
 /**
+ * `ids` and, for each group among them, all that's in it, however deep. Each
+ * once, so it ends even for a damaged group that holds itself.
+ */
+export function withGroupContents(ids: readonly string[], shapes: Record<string, Shape>): string[] {
+  const all = new Set(ids);
+  // A Set is walked to its end as it grows, so this reaches groups within groups.
+  for (const id of all) {
+    const shape = shapes[id];
+    if (shape && isGroup(shape)) shape.childIds.forEach((child) => all.add(child));
+  }
+  return [...all];
+}
+
+/**
  * Validate group hierarchy integrity.
  * Checks for cycles, orphaned references, and other inconsistencies.
  *
