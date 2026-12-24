@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { takeKeyboard } from './takeKeyboard';
 import './TextViewer.css';
 
 export interface TextViewerProps {
@@ -42,6 +43,8 @@ export function TextViewer({ blobUrl, fileName: _fileName }: TextViewerProps) {
       cancelled = true;
     };
   }, [blobUrl]);
+
+  useEffect(() => takeKeyboard(contentRef.current), [loading]);
 
   // Sync scroll between gutter and content
   const handleContentScroll = useCallback(() => {
@@ -99,6 +102,7 @@ export function TextViewer({ blobUrl, fileName: _fileName }: TextViewerProps) {
           ref={contentRef}
           className={`text-viewer-content${wordWrap ? ' wrap' : ''}`}
           onScroll={handleContentScroll}
+          tabIndex={0}
         >
           {content}
         </pre>

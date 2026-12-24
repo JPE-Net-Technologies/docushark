@@ -39,6 +39,7 @@ import { exportPdfPageAsPngFile } from './pdf/exportPageImage';
 import { importFilesAtViewportCenter } from '../../services/canvasImportSeam';
 import { useNotificationStore } from '../../store/notificationStore';
 import { useSessionStore } from '../../store/sessionStore';
+import { takeKeyboard } from './takeKeyboard';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './pdf/PdfReader.css';
 
@@ -187,19 +188,15 @@ export function PdfViewer({
   // Reader chrome state + keyboard
   // ---------------------------------------------------------------------------
 
-  // Focus the reader so keyboard scrolling and shortcuts work immediately,
-  // unless the keyboard has left the file while the reader was loading.
-  useEffect(() => {
-    const root = rootRef.current;
-    const file = root?.closest('.file-viewer-content');
-    if (!file || file.contains(document.activeElement)) root?.focus();
-  }, []);
+  // The pages take the keyboard, so scrolling and the shortcuts work at once.
+  const pagesRef = controller.containerRef;
+  useEffect(() => takeKeyboard(pagesRef.current), [pagesRef]);
 
   const closeFindBar = useCallback(() => {
     setShowFind(false);
     controller.closeFind();
-    rootRef.current?.focus();
-  }, [controller]);
+    pagesRef.current?.focus({ preventScroll: true });
+  }, [controller, pagesRef]);
 
   const toggleFindBar = useCallback(() => {
     if (showFind) closeFindBar();
@@ -290,7 +287,7 @@ export function PdfViewer({
           {/* pdf.js container contract: absolutely-positioned scroll container
               with a `.pdfViewer` child. Always mounted — the controller binds
               on mount; loading/error panels overlay it. */}
-          <div className="pdf-reader__container" ref={controller.containerRef}>
+          <div className="pdf-reader__container" ref={controller.containerRef} tabIndex={0}>
             <div className="pdfViewer" ref={controller.viewerRef} />
           </div>
 

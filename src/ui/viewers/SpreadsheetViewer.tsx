@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { takeKeyboard } from './takeKeyboard';
 import './SpreadsheetViewer.css';
 
 export interface SpreadsheetViewerProps {
@@ -120,6 +121,10 @@ export function SpreadsheetViewer({ blobUrl, fileName: _fileName }: SpreadsheetV
     }
   }, []);
 
+  // The grid is there once it has rows, a render after the loading ends.
+  const hasRows = data.length > 0;
+  useEffect(() => takeKeyboard(containerRef.current), [hasRows]);
+
   // Track container size with ResizeObserver
   useEffect(() => {
     const el = containerRef.current;
@@ -135,7 +140,7 @@ export function SpreadsheetViewer({ blobUrl, fileName: _fileName }: SpreadsheetV
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [loading]);
+  }, [hasRows]);
 
   // Virtual scroll calculations
   const totalHeight = data.length * ROW_HEIGHT;
@@ -211,6 +216,7 @@ export function SpreadsheetViewer({ blobUrl, fileName: _fileName }: SpreadsheetV
         className="spreadsheet-scroll-container"
         ref={containerRef}
         onScroll={handleScroll}
+        tabIndex={0}
       >
         <div style={{ height: totalHeight, position: 'relative' }}>
           <table className="spreadsheet-table">
