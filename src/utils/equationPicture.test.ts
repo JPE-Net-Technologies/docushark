@@ -279,13 +279,18 @@ describe('the picture', () => {
 
 describe('loading a picture', () => {
   const texts = [{ x: 0.5, y: 0.5, width: 1, height: 1 }, { x: 3, y: 0.5, width: 1, height: 1 }];
-  const source = { src: 'data:image/svg+xml,x', texts, pictureWidth: 5, pictureHeight: 2, aside: 0.3, baseline: 1.3 };
+  const plain = { src: 'data:image/svg+xml,x', texts, pictureWidth: 5, pictureHeight: 2, aside: 0.3, baseline: 1.3 };
+  let source: typeof plain;
   /** The middles, in ems, of what the picture shows by now. */
-  let shown: number[];
+  let shown: Array<[number, number]>;
+  /** The canvases it was looked at on: their width and height. */
+  let looks: Array<[number, number]>;
 
   beforeEach(() => {
     vi.useFakeTimers();
+    source = plain;
     shown = [];
+    looks = [];
     vi.stubGlobal('Image', class {
       onload: (() => void) | null = null;
       set src(_: string) {
@@ -298,8 +303,12 @@ describe('loading a picture', () => {
           clearRect: () => {},
           drawImage: () => {},
           getImageData: (_x: number, _y: number, width: number, height: number) => {
+            looks.push([width, height]);
             const data = new Uint8ClampedArray(width * height * 4);
-            for (const x of shown) data[(Math.floor(height / 2) * width + Math.floor((x / source.pictureWidth) * width)) * 4 + 3] = 255;
+            for (const [x, y] of shown) {
+              const row = Math.floor((y / source.pictureHeight) * height);
+              data[(row * width + Math.floor((x / source.pictureWidth) * width)) * 4 + 3] = 255;
+            }
             return { data };
           },
         }) as unknown as null,
@@ -315,7 +324,7 @@ describe('loading a picture', () => {
   }
 
   it('is done at once when all its text is there', async () => {
-    shown = [1, 3.5];
+    shown = [[1, 1], [3.5, 1]];
     const run = start();
     await vi.advanceTimersByTimeAsync(0);
     expect(run.done).toBe(true);
@@ -326,10 +335,10 @@ describe('loading a picture', () => {
     await vi.advanceTimersByTimeAsync(30);
     expect(run.done).toBe(false);
     // A fraction's bar, or text in a font that came sooner, isn't all of it.
-    shown = [1, 2.5];
+    shown = [[1, 1], [2.5, 1]];
     await vi.advanceTimersByTimeAsync(30);
     expect(run.done).toBe(false);
-    shown = [1, 3.5];
+    shown = [[1, 1], [3.5, 1]];
     await vi.advanceTimersByTimeAsync(10);
     expect(run.done).toBe(true);
   });
@@ -341,6 +350,32 @@ describe('loading a picture', () => {
     await vi.advanceTimersByTimeAsync(20);
     expect(run.done).toBe(true);
   });
+
+  it('looks at an ordinary one with 16 pixels to the em', async () => {
+    shown = [[1, 1], [3.5, 1]];
+    start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(looks).toEqual([[80, 32]]);
+  });
+
+  for (const [pictureWidth, pictureHeight] of [[400, 400], [30_000, 2], [2, 30_000]] as const) {
+    it(`looks at one ${pictureWidth} by ${pictureHeight} em on a canvas any browser can take, and finds its text`, async () => {
+      // A piece of text in the first corner and one in the last.
+      const first = { x: 0.1, y: 0.1, width: 1, height: 1 };
+      const last = { x: pictureWidth - 1.1, y: pictureHeight - 1.1, width: 1, height: 1 };
+      source = { ...plain, texts: [first, last], pictureWidth, pictureHeight };
+      shown = [[0.6, 0.6]];
+      const run = start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(run.done, 'the last piece is missing').toBe(false);
+      shown.push([pictureWidth - 0.6, pictureHeight - 0.6]);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(run.done).toBe(true);
+      const [width, height] = looks[0]!;
+      expect(Math.max(width, height)).toBeLessThanOrEqual(4097);
+      expect(width * height).toBeLessThanOrEqual(4_010_000);
+    });
+  }
 });
 
 describe('where a picture has text', () => {

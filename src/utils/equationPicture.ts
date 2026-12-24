@@ -443,6 +443,9 @@ export function pictureSource(set: SetEquation, color: string, numbered = 0, acr
 const LOOK_EM = 16;
 const LOOK_EVERY_MS = 10;
 const LOOK_LIMIT_MS = 1000;
+/** The largest canvas to look at one on, whatever size its formula asks for (`\rule{400em}{400em}`). */
+const LOOK_SIDE = 4096;
+const LOOK_PIXELS = 4_000_000;
 
 /**
  * Load a picture, ready to draw. WebKit says an SVG has loaded before the fonts
@@ -458,8 +461,9 @@ export async function loadPicture({ src, texts, pictureWidth, pictureHeight }: P
   });
 
   const canvas = document.createElement('canvas');
-  const width = (canvas.width = Math.ceil(pictureWidth * LOOK_EM));
-  const height = (canvas.height = Math.ceil(pictureHeight * LOOK_EM));
+  const em = Math.min(LOOK_EM, LOOK_SIDE / Math.max(pictureWidth, pictureHeight), Math.sqrt(LOOK_PIXELS / (pictureWidth * pictureHeight)));
+  const width = (canvas.width = Math.ceil(pictureWidth * em));
+  const height = (canvas.height = Math.ceil(pictureHeight * em));
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return image;
   const hasItsText = (): boolean => {
@@ -467,10 +471,10 @@ export async function loadPicture({ src, texts, pictureWidth, pictureHeight }: P
     ctx.drawImage(image, 0, 0, width, height);
     const { data } = ctx.getImageData(0, 0, width, height);
     return texts.every((text) => {
-      const right = Math.min(width, Math.ceil((text.x + text.width) * LOOK_EM));
-      const bottom = Math.min(height, Math.ceil((text.y + text.height) * LOOK_EM));
-      for (let y = Math.max(0, Math.floor(text.y * LOOK_EM)); y < bottom; y++) {
-        for (let x = Math.max(0, Math.floor(text.x * LOOK_EM)); x < right; x++) {
+      const right = Math.min(width, Math.ceil((text.x + text.width) * em));
+      const bottom = Math.min(height, Math.ceil((text.y + text.height) * em));
+      for (let y = Math.max(0, Math.floor(text.y * em)); y < bottom; y++) {
+        for (let x = Math.max(0, Math.floor(text.x * em)); x < right; x++) {
           if (data[(y * width + x) * 4 + 3]! > 0) return true;
         }
       }
