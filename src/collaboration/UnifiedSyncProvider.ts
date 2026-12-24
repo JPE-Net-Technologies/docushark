@@ -934,11 +934,14 @@ export class UnifiedSyncProvider {
    * `navigator.onLine`). Closing routes through `handleClose` → `disconnected`
    * → `scheduleReconnect`, so the UI reflects offline immediately and reconnect
    * resumes when the network returns (or via `retryNow` on the `online` event).
-   * No-op if there's no live socket.
+   * Waiting for room in a full workspace there's no socket to drop, but the
+   * network is what's missing now.
    */
   dropForReconnect(): void {
     if (this.ws) {
       this.ws.close(4001, 'network offline');
+    } else if (useConnectionStore.getState().workspaceFull) {
+      this.setStatus('disconnected');
     }
   }
 

@@ -151,6 +151,7 @@ export function DocumentsHome({
     hasSelection,
     newDocumentTarget,
     canCreateInWorkspace,
+    workspaceFull,
     handleNewDocument,
     handleNewWorkspaceDocument,
     handleNewLocalDocument,
@@ -490,7 +491,9 @@ export function DocumentsHome({
   const newEntries: DropdownMenuEntry[] = [
     menuAction({
       id: 'new-workspace',
-      label: canCreateInWorkspace ? 'New workspace document' : 'New workspace document (sign in or go online)',
+      label: canCreateInWorkspace
+        ? 'New workspace document'
+        : `New workspace document (${workspaceFull ? 'your workspace is full' : 'sign in or go online'})`,
       icon: <Cloud size={16} aria-hidden="true" />,
       disabled: !canCreateInWorkspace,
       checked: newDocumentTarget === 'workspace',

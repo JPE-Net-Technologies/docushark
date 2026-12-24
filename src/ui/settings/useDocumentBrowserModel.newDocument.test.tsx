@@ -23,6 +23,7 @@ vi.mock('../../store/connectionStore', async (importOriginal) => {
 import { useDocumentBrowserModel } from './useDocumentBrowserModel';
 import { usePersistenceStore } from '../../store/persistenceStore';
 import { useNotificationStore } from '../../store/notificationStore';
+import { useConnectionStore } from '../../store/connectionStore';
 
 type NewWorkspaceResult = Awaited<ReturnType<ReturnType<typeof usePersistenceStore.getState>['newWorkspaceDocument']>>;
 
@@ -41,6 +42,7 @@ describe('New in the document browser (DSK-195)', () => {
     cleanup();
     h.signedIn = true;
     h.usable = true;
+    useConnectionStore.setState({ workspaceFull: null });
     useNotificationStore.getState().dismissAll();
     newDocument = vi.fn<(name?: string) => void>();
     newWorkspaceDocument = vi.fn<() => Promise<NewWorkspaceResult>>().mockResolvedValue({ ok: true, docId: 'doc-new' });
@@ -80,6 +82,19 @@ describe('New in the document browser (DSK-195)', () => {
 
     expect(newDocument).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(toastMessages().some((m) => /offline, so this is a local document/.test(m))).toBe(true));
+  });
+
+  it('creates a local document while the workspace is full, and says so', async () => {
+    // Made in the workspace, it couldn't be worked on: nothing would keep what's typed.
+    useConnectionStore.setState({ workspaceFull: 'connections' });
+    const { result } = renderHook(() => useDocumentBrowserModel());
+    expect(result.current.canCreateInWorkspace).toBe(false);
+
+    act(() => result.current.handleNewDocument());
+
+    expect(newDocument).toHaveBeenCalledTimes(1);
+    expect(newWorkspaceDocument).not.toHaveBeenCalled();
+    await waitFor(() => expect(toastMessages()).toEqual([expect.stringMatching(/workspace is full.*local document/)]));
   });
 
   it('respects the Local filter', () => {

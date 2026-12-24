@@ -10,6 +10,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { YjsDocument } from '../collaboration/YjsDocument';
 import { registerProseSchema, __resetProseSchemaForTests } from '../collaboration/proseSchema';
 import { useRichTextPagesStore } from '../store/richTextPagesStore';
+import { useConnectionStore } from '../store/connectionStore';
 import { usePersistenceStore } from '../store/persistenceStore';
 import { useCollaborationStore, type CollaborationConfig } from '../collaboration/collaborationStore';
 import type { FetchedMirrorContent } from '../api/webClient';
@@ -395,6 +396,19 @@ describe('mirror writes follow the open document (DSK-192)', () => {
       const { pageId } = await importAsNewDocument('notion', 'p-1', {}, { fetchResource: async () => fetched() });
 
       expect(useRichTextPagesStore.getState().pageOrder).toEqual([pageId, typed, stored]);
+    });
+
+    it('makes nothing while the workspace is full: the page could not be written into the document', async () => {
+      const { create } = newDocumentOpens('doc-new');
+      const fetchResource = vi.fn(async () => fetched());
+      useConnectionStore.setState({ workspaceFull: 'connections' });
+      try {
+        await expect(importAsNewDocument('notion', 'p-1', {}, { fetchResource })).rejects.toThrow(/workspace is full/);
+      } finally {
+        useConnectionStore.setState({ workspaceFull: null });
+      }
+      expect(create).not.toHaveBeenCalled();
+      expect(fetchResource).not.toHaveBeenCalled();
     });
 
     it('waits for the new session to adopt before writing into it', async () => {

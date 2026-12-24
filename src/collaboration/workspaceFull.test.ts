@@ -168,6 +168,19 @@ describe.each([
 });
 
 describe('while the workspace is full', () => {
+  it('says so when the network goes, and tries at once when it comes back', () => {
+    startSession();
+    refuse(FULL);
+    expect(useConnectionStore.getState().workspaceFull).toBe('connections');
+
+    useCollaborationStore.getState().handleNetworkOffline();
+    expect(useConnectionStore.getState()).toMatchObject({ status: 'disconnected', workspaceFull: null });
+
+    const before = sockets().length;
+    useCollaborationStore.getState().handleNetworkOnline();
+    expect(sockets()).toHaveLength(before + 1);
+  });
+
   it('each try leaves the sign-in alone, and lists the documents no more than once', async () => {
     startSession();
     refuse(FULL);
