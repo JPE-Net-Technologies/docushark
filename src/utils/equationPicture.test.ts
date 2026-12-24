@@ -182,7 +182,8 @@ describe('setting an equation', () => {
 
   it('is forgotten when two thousand others have been asked for since', async () => {
     const katex = (await import('katex')).default;
-    const render = vi.spyOn(katex, 'renderToString').mockReturnValue('<span class="katex"><span class="katex-html"></span></span>');
+    // Unreadable ones are remembered too, and need no layout: two thousand of those are quick.
+    const render = vi.spyOn(katex, 'renderToString').mockReturnValue('');
     const ask = (from: number, to: number) => Promise.all(Array.from({ length: to - from }, (_, i) => modules.setEquation(`x_{${from + i}}`, false)));
     await ask(0, 2000);
     await ask(0, 1);
