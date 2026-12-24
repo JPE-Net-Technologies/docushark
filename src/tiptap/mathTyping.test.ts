@@ -203,6 +203,7 @@ describe('typing an equation in a line: $…$', () => {
     'Pay $5, $10, or $5/$10.',
     'It costs US$5 or US$10, A$7 or A$8.',
     'It costs US$5 (or \\$7) or US$10.',
+    'It costs A$5, \\$7 or A$9.',
     'It costs 5$ and then 10$.',
     'It costs 5$/10$, or 5$-10$.',
     'He has $ 5 and she has $ 6 .',
