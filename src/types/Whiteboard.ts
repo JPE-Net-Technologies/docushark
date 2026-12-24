@@ -92,10 +92,10 @@ export interface WhiteboardState {
   /** Whether the whiteboard overlay is visible */
   isVisible: boolean;
   /**
-   * The notes deleted on this device, as {@link noteKey}s: notes don't sync, so
-   * a copy of the document from elsewhere can still have them.
+   * The notes that were deleted, by {@link noteKey}, and when: notes don't
+   * sync, so another copy of the document can still have them.
    */
-  deletedNotes?: string[];
+  deletedNotes?: Record<string, number>;
 }
 
 /**
@@ -111,11 +111,52 @@ export interface LegacyWhiteboardSnapshot {
 /** A note among all the boards': a duplicated board's notes keep their ids. */
 export const noteKey = (boardId: string, noteId: string): string => `${boardId}/${noteId}`;
 
-/** What a document has stored, in the multi-board format. */
+/** Every note on the boards. */
+const notesOn = (boards: WhiteboardState['boards']) =>
+  Object.entries(boards).flatMap(([boardId, board]) =>
+    Object.entries(board?.notes ?? {}).map(([id, note]) => ({ board, id, note, key: noteKey(boardId, id) })),
+  );
+
+/** When a note was last changed. One that doesn't say comes before any that does. */
+const changedAt = (note: WhiteboardNote | undefined): number => (note && Number.isFinite(note.modifiedAt) ? note.modifiedAt : 0);
+
+/**
+ * The time of a change to a note, or of its deletion, made now. It's always
+ * after the note's last change, which may be from a device whose clock is ahead.
+ */
+export const timeAfter = (note: WhiteboardNote | undefined): number => Math.max(Date.now(), changedAt(note) + 1);
+
+/** Whether a note was deleted after its last change. One changed on another device at that very moment is kept. */
+const isDeleted = (note: WhiteboardNote, deletedAt: number | undefined): boolean => deletedAt !== undefined && deletedAt > changedAt(note);
+
+/** The deletions in all of these, each at its latest time. What isn't a time is left out. */
+function joinDeletions(...records: WhiteboardState['deletedNotes'][]): Record<string, number> {
+  const joined = new Map<string, number>();
+  for (const [key, at] of records.flatMap((record) => Object.entries(record ?? {}))) {
+    if (Number.isFinite(at)) joined.set(key, Math.max(at, joined.get(key) ?? at));
+  }
+  return Object.fromEntries(joined);
+}
+
+/**
+ * The most deletions a document stores, so that they don't add up for as long
+ * as it's used. A copy with a note deleted before those can bring it back.
+ */
+export const MAX_DELETED_NOTES = 1000;
+
+/** Deletions as a document stores them: the latest, or nothing at all when there are none. */
+export function deletionsToStore(deleted: Record<string, number> = {}): Pick<WhiteboardState, 'deletedNotes'> {
+  const latest = Object.entries(deleted).sort(([, a], [, b]) => b - a).slice(0, MAX_DELETED_NOTES);
+  return latest.length > 0 ? { deletedNotes: Object.fromEntries(latest) } : {};
+}
+
+/** What a document has stored, in the multi-board format. A note it still has isn't deleted, whatever it says. */
 export function withBoards(snapshot: WhiteboardState | LegacyWhiteboardSnapshot): WhiteboardState {
   const modern = snapshot as WhiteboardState;
   if (modern.boards && modern.boardOrder) {
-    return { ...modern, activeBoardId: modern.activeBoardId ?? modern.boardOrder[0] ?? null, isVisible: modern.isVisible ?? false };
+    const deletedNotes = joinDeletions(modern.deletedNotes);
+    for (const { key } of notesOn(modern.boards)) delete deletedNotes[key];
+    return { ...modern, activeBoardId: modern.activeBoardId ?? modern.boardOrder[0] ?? null, isVisible: modern.isVisible ?? false, deletedNotes };
   }
   const legacy = snapshot as LegacyWhiteboardSnapshot;
   if (legacy.notes === undefined && legacy.noteOrder === undefined) return createEmptyWhiteboardState();
@@ -124,31 +165,41 @@ export function withBoards(snapshot: WhiteboardState | LegacyWhiteboardSnapshot)
 }
 
 /**
- * This device's notes, and those in another copy of the document that weren't
- * deleted here. Where both have a note, the one changed last is kept.
+ * This device's notes and those in another copy of the document, put together.
+ * Where both have a note, the one changed last is kept. One deleted in either
+ * after its last change is gone, and stays on the list of deleted notes for the
+ * next copy; one changed since is kept, and leaves that list.
  */
 export function mergeNotes(theirs: WhiteboardState | undefined, mine: WhiteboardState | undefined): WhiteboardState | undefined {
   if (!theirs || !mine) return mine ?? theirs;
   const from = withBoards(theirs);
-  const merged = withBoards(JSON.parse(JSON.stringify(mine)));
-  const deleted = new Set(merged.deletedNotes);
+  const { deletedNotes, ...merged } = withBoards(JSON.parse(JSON.stringify(mine)));
+  const deleted = joinDeletions(from.deletedNotes, deletedNotes);
   for (const boardId of from.boardOrder) {
     const { notes = {}, noteOrder = [], ...board } = from.boards[boardId] ?? {};
     for (const id of noteOrder) {
       const note = notes[id];
-      if (!note || deleted.has(noteKey(boardId, id))) continue;
+      if (!note || isDeleted(note, deleted[noteKey(boardId, id)])) continue;
       if (!merged.boards[boardId]) {
         merged.boards[boardId] = { ...(board as WhiteboardBoard), notes: {}, noteOrder: [] };
         merged.boardOrder.push(boardId);
       }
       const into = merged.boards[boardId];
       const here = into.notes[id];
-      if (here && here.modifiedAt >= note.modifiedAt) continue;
+      if (here && changedAt(here) >= changedAt(note)) continue;
       if (!here) into.noteOrder.push(id);
       into.notes[id] = note;
     }
   }
-  return merged;
+  for (const { board, id, note, key } of notesOn(merged.boards)) {
+    if (isDeleted(note, deleted[key])) {
+      delete board.notes[id];
+      board.noteOrder = board.noteOrder.filter((other) => other !== id);
+    } else {
+      delete deleted[key];
+    }
+  }
+  return { ...merged, ...deletionsToStore(deleted) };
 }
 
 /**

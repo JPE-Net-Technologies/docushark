@@ -30,6 +30,7 @@ import { useAutoSave } from '../hooks/useAutoSave';
 import { openDocumentById } from '../services/openDocument';
 import type { DiagramDocument } from '../types/Document';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
+import { withAutoSaveSuppressed } from './autoSaveGuard';
 import { useDocumentRegistry } from './documentRegistry';
 import { loadDocumentFromStorage, reattachAwaitingRelayDocument, saveDocumentToStorage, usePersistenceStore } from './persistenceStore';
 import { useRelayDocumentStore, type DocumentProvider } from './relayDocumentStore';
@@ -43,7 +44,9 @@ let arrival: Promise<void>;
 
 /** The notes a document moved to the workspace with, each as it was at that time. */
 type Sent = [id: string, content: string, writtenAt: number][];
-const document = (id: string, modifiedAt: number, sent: Sent): DiagramDocument =>
+/** The notes deleted before it moved there, and when. */
+type Deleted = Record<string, number>;
+const document = (id: string, modifiedAt: number, sent: Sent, deletedNotes?: Deleted): DiagramDocument =>
   ({
     id, name: id, version: 1, createdAt: 1, modifiedAt, isRelayDocument: true, activePageId: 'p1', pageOrder: ['p1'],
     pages: { p1: { id: 'p1', name: 'P1', shapes: {}, shapeOrder: [], createdAt: 0, modifiedAt } },
@@ -54,13 +57,13 @@ const document = (id: string, modifiedAt: number, sent: Sent): DiagramDocument =
           notes: Object.fromEntries(sent.map(([note, content, at]) => [note, { id: note, content, x: 0, y: 0, width: 1, height: 1, color: '#fff', zIndex: 1, createdAt: at, modifiedAt: at }])),
         },
       },
-      boardOrder: ['b'], activeBoardId: 'b', isVisible: false,
+      boardOrder: ['b'], activeBoardId: 'b', isVisible: false, ...(deletedNotes && { deletedNotes }),
     },
   }) as unknown as DiagramDocument;
 
 /** What the workspace holds: the notes a document had when it moved there, whatever is written since. */
-function publish(id: string, modifiedAt: number, sent: Sent = [['n', SENT, 1]]): void {
-  workspace.set(id, document(id, modifiedAt, sent));
+function publish(id: string, modifiedAt: number, sent: Sent = [['n', SENT, 1]], deleted?: Deleted): void {
+  workspace.set(id, document(id, modifiedAt, sent, deleted));
   const listed = [...workspace.values()];
   useRelayDocumentStore.setState({
     relayDocuments: Object.fromEntries(listed.map((d) => [d.id, { id: d.id, name: d.name, modifiedAt: d.modifiedAt } as never])),
@@ -247,6 +250,70 @@ it.each([
   publish('x', Date.now() + 120_000);
   await openDocumentById('x');
   expect(shown()).toEqual([]);
+});
+
+describe('a note deleted on one device, and still in the other’s copy', () => {
+  const later = () => Date.now() + 60_000;
+  const deletedNotes = (id: string) => loadDocumentFromStorage(id)!.whiteboard!.deletedNotes;
+
+  it('comes back when it was changed there after it was deleted here, and isn’t taken as deleted again', async () => {
+    await openDocumentById('x');
+    useWhiteboardStore.getState().deleteNote('n');
+    await autosave();
+    expect(deletedNotes('x')).toEqual({ 'b/n': expect.any(Number) });
+    await openDocumentById('y');
+    publish('x', later(), [['n', 'worked on there since', Date.now()]]);
+    await openDocumentById('x');
+    await autosave();
+    expect(shown()).toEqual(['worked on there since']);
+    expect(saved('x')).toEqual(['worked on there since']);
+    expect(deletedNotes('x')).toBeUndefined();
+  });
+
+  it('goes here too when it was deleted there', async () => {
+    await writeAndLeave();
+    publish('x', later(), [], { 'b/n': Date.now() });
+    await openDocumentById('x');
+    await autosave();
+    expect(shown()).toEqual(['written here']);
+    expect(saved('x')).toEqual(['written here']);
+    // It's in the copies that go on from here.
+    expect(deletedNotes('x')).toEqual({ 'b/n': expect.any(Number) });
+  });
+
+  it('stays here when it was changed here after it was deleted there', async () => {
+    await openDocumentById('x');
+    const deletedThere = Date.now();
+    await vi.advanceTimersByTimeAsync(1000);
+    useWhiteboardStore.getState().setNoteContent('n', 'worked on here since');
+    await autosave();
+    await openDocumentById('y');
+    publish('x', later(), [], { 'b/n': deletedThere });
+    await openDocumentById('x');
+    expect(shown()).toEqual(['worked on here since']);
+  });
+
+  it('isn’t brought back by an old backup on this device', async () => {
+    saveDocumentToStorage({ ...document('x', 50, [['n', SENT, 1], ['m', 'also backed up', 1]]), isRelayDocument: false });
+    publish('x', 100, [['m', 'also backed up', 1]], { 'b/n': 60 });
+    await openDocumentById('x');
+    expect(shown()).toEqual(['also backed up']);
+  });
+
+  it.each([
+    ['goes from the screen when another tab deleted it', () => {}, []],
+    ['stays on the screen when it was changed there after another tab deleted it', () => useWhiteboardStore.getState().setNoteContent('n', 'still at it'), ['still at it']],
+  ])('%s, and this one loads the document again', async (_case, meanwhile, expected) => {
+    await openDocumentById('x');
+    saveDocumentToStorage({ ...loadDocumentFromStorage('x')!, whiteboard: document('x', 1, [], { 'b/n': Date.now() }).whiteboard! });
+    await vi.advanceTimersByTimeAsync(10);
+    withAutoSaveSuppressed(meanwhile);
+    publish('x', later());
+    useRelayDocumentStore.setState({ documentCache: {} });
+    usePersistenceStore.getState().loadRemoteDocument(await useRelayDocumentStore.getState().loadRelayDocument('x'));
+    expect(shown()).toEqual(expected);
+    expect(saved('x')).toEqual(expected);
+  });
 });
 
 it('keeps this device’s notes in the copy that goes to Trash', async () => {
