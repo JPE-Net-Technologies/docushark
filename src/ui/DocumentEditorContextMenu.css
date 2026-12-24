@@ -72,19 +72,6 @@
   color: var(--text-muted);
 }
 
-.doc-editor-context-menu-hint {
-  font-size: 0.75rem;
-  color: var(--text-muted);
-  font-style: italic;
-}
-
-.doc-editor-context-menu-color {
-  width: 12px;
-  height: 12px;
-  border-radius: 3px;
-  flex-shrink: 0;
-}
-
 .doc-editor-context-menu-divider {
   height: 1px;
   background: var(--border-color);
@@ -107,39 +94,6 @@
   font-size: 0.875rem;
   display: flex;
   flex-direction: column;
-}
-
-/* Submenu search */
-.doc-editor-submenu-search {
-  padding: 4px;
-  border-bottom: 1px solid var(--border-color);
-  margin-bottom: 4px;
-}
-
-.doc-editor-submenu-search-input {
-  width: 100%;
-  padding: 6px 10px;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  font-size: 0.8125rem;
-  outline: none;
-  transition: border-color 0.15s ease;
-}
-
-.doc-editor-submenu-search-input:focus {
-  border-color: var(--color-primary);
-}
-
-.doc-editor-submenu-search-input::placeholder {
-  color: var(--text-muted);
-}
-
-/* Submenu list */
-.doc-editor-submenu-list {
-  max-height: 240px;
-  overflow-y: auto;
 }
 
 /* Active menu item */
@@ -177,15 +131,6 @@
 
 [data-theme="dark"] .doc-editor-context-menu-item:hover {
   background: var(--bg-tertiary);
-}
-
-[data-theme="dark"] .doc-editor-submenu-search-input {
-  background: var(--bg-tertiary);
-  border-color: var(--border-color);
-}
-
-[data-theme="dark"] .doc-editor-submenu-search-input:focus {
-  border-color: var(--color-primary);
 }
 
 /* A misspelled word's suggestions (DSK-213): bold, as the fixes they are. */

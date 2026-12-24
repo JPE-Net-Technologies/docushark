@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, useEffect, useMemo, useLayoutEffect } from 'react';
 import { commandShortcut } from '../engine/CommandRegistry';
+import { groupSelection, renameGroup } from '../engine/groupCommands';
 import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
 import { usePageStore } from '../store/pageStore';
@@ -8,7 +9,6 @@ import { useHistoryStore } from '../store/historyStore';
 import { useLayerViewStore, getMatchingShapeIds } from '../store/layerViewStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { Shape, isGroup, GroupShape } from '../shapes/Shape';
-import { nanoid } from 'nanoid';
 import { LayerViewManager } from './LayerViewManager';
 import { clampToViewport } from './contextMenuUtils';
 import { ChevronDown, Eye, EyeOff, Crosshair, Lock, LockOpen, ArrowUp, ArrowDown, Group, Settings } from 'lucide-react';
@@ -192,7 +192,6 @@ export function LayerPanel({ embedded = false, heading = false, onShowProperties
   const shapeOrder = useDocumentStore((state) => state.shapeOrder);
   const reorderShapes = useDocumentStore((state) => state.reorderShapes);
   const updateShape = useDocumentStore((state) => state.updateShape);
-  const groupShapes = useDocumentStore((state) => state.groupShapes);
   const ungroupShape = useDocumentStore((state) => state.ungroupShape);
   const deleteShapes = useDocumentStore((state) => state.deleteShapes);
   const moveShapeInHierarchy = useDocumentStore((state) => state.moveShapeInHierarchy);
@@ -614,15 +613,9 @@ export function LayerPanel({ embedded = false, heading = false, onShowProperties
 
   // Group selected shapes
   const handleGroupSelected = useCallback(() => {
-    const selectedArray = Array.from(selectedIds);
-    if (selectedArray.length >= 2) {
-      push('Group shapes');
-      const groupId = nanoid();
-      groupShapes(selectedArray, groupId);
-      select([groupId]);
-    }
+    groupSelection();
     setContextMenu(null);
-  }, [selectedIds, push, groupShapes, select]);
+  }, []);
 
   // Add the shapes to a group (DSK-25), in one undo step. Appended in their
   // stacking order, so they keep it inside the group.
@@ -674,12 +667,11 @@ export function LayerPanel({ embedded = false, heading = false, onShowProperties
   // Finish renaming a group
   const handleFinishRename = useCallback(() => {
     if (renamingGroupId) {
-      push('Rename group');
-      updateShape(renamingGroupId, { name: renameValue.trim() || undefined } as Partial<Shape>);
+      renameGroup(renamingGroupId, renameValue);
       setRenamingGroupId(null);
       setRenameValue('');
     }
-  }, [renamingGroupId, renameValue, push, updateShape]);
+  }, [renamingGroupId, renameValue]);
 
   // Cancel renaming
   const handleCancelRename = useCallback(() => {

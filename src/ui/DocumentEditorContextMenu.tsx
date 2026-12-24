@@ -11,7 +11,7 @@
  * - Insert: what "/" inserts, from the slash registry (DSK-213)
  * - Block quote
  * - Table operations (when in table)
- * - Inserting embedded groups from the canvas
+ * - Inserting a diagram from the canvas
  */
 
 import { Fragment, useEffect, useCallback, useState, useRef, useMemo, useLayoutEffect, type CSSProperties } from 'react';
@@ -76,7 +76,6 @@ import {
   Unlink,
   SquarePlus,
 } from 'lucide-react';
-import { useDocumentStore } from '../store/documentStore';
 import { Icon } from './icons';
 import { IMAGE_FILE_ACCEPT } from './proseImageUpload';
 import { replaceSelectedImageWithFile, selectedImage } from './proseImageActions';
@@ -85,8 +84,7 @@ import { useNotificationStore } from '../store/notificationStore';
 import * as cmd from './editorCommands';
 import { SpellcheckService } from '../services/SpellcheckService';
 import { addToDictionary, replaceMisspelling } from './proseSpelling';
-import { INSERT_COMMANDS, INSERT_GROUPS } from '../tiptap/slashCommands';
-import { availableGroups, groupDisplayName, matchGroups } from './embeddedGroups';
+import { INSERT_COMMANDS, INSERT_GROUPS, runSlashUi } from '../tiptap/slashCommands';
 import './DocumentEditorContextMenu.css';
 
 /** Suggestions offered for a misspelled word, best first. */
@@ -141,23 +139,16 @@ export function DocumentEditorContextMenu({
 }: DocumentEditorContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const submenuRef = useRef<HTMLDivElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [activeSubmenu, setActiveSubmenu] = useState<'copyAs' | 'format' | 'heading' | 'list' | 'insert' | 'table' | 'group' | null>(null);
+  const [activeSubmenu, setActiveSubmenu] = useState<'copyAs' | 'format' | 'heading' | 'list' | 'insert' | 'table' | null>(null);
   // JP-421: self-aligning submenu placement (viewport coords + height cap), and
   // how far the root menu slides left to make room for the open submenu.
   const [submenuPlacement, setSubmenuPlacement] = useState({ x: 0, y: 0, maxHeight: 0 });
   const [parentShift, setParentShift] = useState(0);
   const submenuAnchorRef = useRef<DOMRect | null>(null);
   const [rootPos, setRootPos] = useState({ x, y });
-  const [searchQuery, setSearchQuery] = useState('');
-
-  // Get groups from document store
-  const shapes = useDocumentStore((state) => state.shapes);
-  const shapeOrder = useDocumentStore((state) => state.shapeOrder);
-  const groups = availableGroups(shapes, shapeOrder);
 
   // Check if cursor is in a table
   const isInTable = editor?.isActive('table') ?? false;
@@ -197,10 +188,6 @@ export function DocumentEditorContextMenu({
     [editor, onClose],
   );
 
-  // Get group display name
-  // Filter groups based on search query
-  const filteredGroups = useMemo(() => matchGroups(groups, searchQuery), [groups, searchQuery]);
-
   // Close on click outside
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -217,7 +204,6 @@ export function DocumentEditorContextMenu({
       if (e.key === 'Escape') {
         if (activeSubmenu) {
           setActiveSubmenu(null);
-          setSearchQuery('');
         } else {
           onClose();
         }
@@ -241,15 +227,6 @@ export function DocumentEditorContextMenu({
       }
     };
   }, []);
-
-  // Focus search input when group submenu opens
-  useEffect(() => {
-    if (activeSubmenu === 'group' && searchInputRef.current) {
-      requestAnimationFrame(() => {
-        searchInputRef.current?.focus();
-      });
-    }
-  }, [activeSubmenu]);
 
   // Clamp the root menu to the viewport using its measured size (shared helper).
   useLayoutEffect(() => {
@@ -286,22 +263,6 @@ export function DocumentEditorContextMenu({
     maxHeight: submenuPlacement.maxHeight || undefined,
     overflowY: 'auto',
   };
-
-  // Handle inserting an embedded group
-  const handleInsertGroup = useCallback(
-    (groupId: string, groupName: string | undefined) => {
-      if (!editor) return;
-
-      // Only pass groupName if it's defined
-      const attrs: { groupId: string; groupName?: string } = { groupId };
-      if (groupName !== undefined) {
-        attrs.groupName = groupName;
-      }
-      editor.chain().focus().insertEmbeddedGroup(attrs).run();
-      onClose();
-    },
-    [editor, onClose]
-  );
 
   // Replace image: open the file picker (keeps the menu mounted so the hidden
   // input survives until the file is chosen). The image NodeSelection persists
@@ -347,7 +308,6 @@ export function DocumentEditorContextMenu({
   const handleMenuItemLeave = useCallback(() => {
     hoverTimeoutRef.current = setTimeout(() => {
       setActiveSubmenu(null);
-      setSearchQuery('');
     }, 150);
   }, []);
 
@@ -361,7 +321,6 @@ export function DocumentEditorContextMenu({
   const handleSubmenuLeave = useCallback(() => {
     hoverTimeoutRef.current = setTimeout(() => {
       setActiveSubmenu(null);
-      setSearchQuery('');
     }, 150);
   }, []);
 
@@ -641,18 +600,16 @@ export function DocumentEditorContextMenu({
 
         <div className="doc-editor-context-menu-divider" />
 
-        {/* Insert Group option with submenu */}
+        {/* The diagram picker, a step nearer than "/" and Insert keep it (DSK-206) */}
         <div
-          className={`doc-editor-context-menu-item ${groups.length === 0 ? 'disabled' : 'has-submenu'}`}
-          onMouseEnter={(e) => groups.length > 0 && handleSubmenuEnter('group', e)}
-          onMouseLeave={handleMenuItemLeave}
+          className="doc-editor-context-menu-item"
+          onClick={() => {
+            onClose();
+            runSlashUi('group');
+          }}
         >
           <span className="doc-editor-context-menu-icon"><Icon icon={Shapes} /></span>
-          <span className="doc-editor-context-menu-label">Insert Group</span>
-          {groups.length > 0 && <SubmenuArrow />}
-          {groups.length === 0 && (
-            <span className="doc-editor-context-menu-hint">No groups</span>
-          )}
+          <span className="doc-editor-context-menu-label">Insert Diagram…</span>
         </div>
       </div>
 
@@ -687,7 +644,7 @@ export function DocumentEditorContextMenu({
           {INSERT_GROUPS.map((group, index) => (
             <Fragment key={group}>
               {index > 0 && <div className="doc-editor-context-menu-divider" />}
-              {/* This menu lists the groups in its own Insert Group (DSK-206). */}
+              {/* This menu has Insert Diagram of its own. */}
               {INSERT_COMMANDS.filter((command) => command.group === group && command.id !== 'group').map((command) => (
                 <div
                   key={command.id}
@@ -1003,54 +960,6 @@ export function DocumentEditorContextMenu({
           >
             <span className="doc-editor-context-menu-icon"><Icon icon={Trash2} /></span>
             <span className="doc-editor-context-menu-label">Delete Table</span>
-          </div>
-        </div>
-      )}
-
-      {/* Group submenu */}
-      {activeSubmenu === 'group' && groups.length > 0 && (
-        <div
-          ref={submenuRef}
-          className="doc-editor-context-submenu"
-          style={submenuStyle}
-          onMouseEnter={handleSubmenuHover}
-          onMouseLeave={handleSubmenuLeave}
-        >
-          <div className="doc-editor-submenu-search">
-            <input
-              ref={searchInputRef}
-              type="text"
-              className="doc-editor-submenu-search-input"
-              placeholder="Search groups..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onClick={(e) => e.stopPropagation()}
-            />
-          </div>
-          <div className="doc-editor-submenu-list">
-            {filteredGroups.length === 0 ? (
-              <div className="doc-editor-context-menu-item disabled">
-                <span className="doc-editor-context-menu-label">No matching groups</span>
-              </div>
-            ) : (
-              filteredGroups.map((group) => (
-                <div
-                  key={group.id}
-                  className="doc-editor-context-menu-item"
-                  onClick={() => handleInsertGroup(group.id, group.name || group.label)}
-                >
-                  {group.layerColor && (
-                    <span
-                      className="doc-editor-context-menu-color"
-                      style={{ backgroundColor: group.layerColor }}
-                    />
-                  )}
-                  <span className="doc-editor-context-menu-label">
-                    {groupDisplayName(group)}
-                  </span>
-                </div>
-              ))
-            )}
           </div>
         </div>
       )}

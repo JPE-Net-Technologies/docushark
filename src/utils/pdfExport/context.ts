@@ -8,6 +8,7 @@ import type { JSONContent } from '@tiptap/core';
 import type { ImageCompression } from 'jspdf';
 import type { RichTextContent } from '../../types/RichText';
 import type { Shape } from '../../shapes/Shape';
+import type { ImagesWait } from '../drawnImages';
 import type { PdfDoc } from './doc';
 import { type BreakAt, type Pager, withBlockId } from './pager';
 import { PDF_STYLE } from './style';
@@ -90,6 +91,8 @@ export interface PDFRenderContext {
   imageCompression: ImageCompression;
   /** Pixels to the inch for what the export draws as pictures (DSK-42): the quality's DPI. */
   imageDpi: number;
+  /** What's left of the time its diagrams may wait for icons and file previews, set by the first of them. */
+  imagesWait?: ImagesWait;
   /** Map from rich-text page ID to PDF page number (for internal link resolution) */
   pageIdToPdfPage: Record<string, number>;
   /** Headings collected during render for ToC + outline */

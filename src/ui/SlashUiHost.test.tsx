@@ -100,7 +100,7 @@ describe('SlashUiHost, with no ribbon mounted', () => {
   it.each([
     ['citation', 'Insert citation'],
     ['field', 'Manage fields'],
-    ['group', 'Insert a diagram group'],
+    ['group', 'Insert a diagram'],
   ])('opens and closes the dialog for /%s', (id, name) => {
     render(<Panel />);
     expect(dialog(name)).toBeNull();
