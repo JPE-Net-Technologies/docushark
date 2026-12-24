@@ -6,10 +6,8 @@ import { ToolType } from '../../store/sessionStore';
 /**
  * Pan tool for navigating the canvas.
  *
- * Features:
- * - Click and drag to pan the canvas
- * - Also handles middle-click drag from any tool
- * - Spacebar + drag for temporary pan mode (handled by ToolManager)
+ * Drag to pan the canvas: what's drawn goes with the pointer. (The middle
+ * button pans too, with the Select tool, which handles that itself.)
  *
  * States:
  * - Idle: Waiting for interaction
@@ -50,9 +48,9 @@ export class PanTool extends BaseTool {
     const deltaX = event.screenPoint.x - this.lastScreenPoint.x;
     const deltaY = event.screenPoint.y - this.lastScreenPoint.y;
 
-    // Pan the camera
-    // Note: pan() takes screen delta and applies 1/zoom internally
-    ctx.camera.pan(new Vec2(-deltaX, -deltaY));
+    // The drawing follows the pointer. pan() takes the movement on screen and
+    // moves the camera the other way itself.
+    ctx.camera.pan(new Vec2(deltaX, deltaY));
 
     this.lastScreenPoint = event.screenPoint;
     ctx.requestRender();
@@ -119,7 +117,7 @@ export class MiddleClickPanHandler {
     const deltaX = event.screenPoint.x - this.lastScreenPoint.x;
     const deltaY = event.screenPoint.y - this.lastScreenPoint.y;
 
-    ctx.camera.pan(new Vec2(-deltaX, -deltaY));
+    ctx.camera.pan(new Vec2(deltaX, deltaY));
 
     this.lastScreenPoint = event.screenPoint;
     ctx.requestRender();
