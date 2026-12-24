@@ -13,7 +13,7 @@ import type { JSONContent } from '@tiptap/core';
 import type { SetEquation } from '../equationPicture';
 
 const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-const h = vi.hoisted(() => ({ asked: [] as string[], drawn: [] as Array<{ latex: string; color: string; numbered: number; across: number | undefined }>, fails: new Set<string>() }));
+const h = vi.hoisted(() => ({ realPng: false, asked: [] as string[], drawn: [] as Array<{ latex: string; color: string; numbered: number; across: number | undefined }>, fails: new Set<string>() }));
 
 vi.mock('../equationPicture', async (original) => {
   const real = await original<typeof import('../equationPicture')>();
@@ -37,11 +37,13 @@ vi.mock('./images', async (original) => ({
   ...(await original<typeof import('./images')>()),
   convertSvgToPng: async (src: string) => {
     if (src.includes('noPicture')) throw new Error('no canvas');
-    return `${PIXEL}#${src}`;
+    return h.realPng ? PIXEL : `${PIXEL}#${src}`;
   },
 }));
 
 const { DEFAULT_PDF_OPTIONS } = await import('../../types/PDFExport');
+const { exportToPdfWithLayout } = await import('../pdfExportUtils');
+const { paginate, relayoutFrom } = await import('./paginate');
 const { MeasureDoc } = await import('./doc');
 const { FallbackDoc, faceInfoOf } = await import('./fallbackDoc');
 const { leftOutNotice } = await import('./fallbackFonts');
@@ -121,6 +123,7 @@ beforeEach(() => {
   h.asked.length = 0;
   h.drawn.length = 0;
   h.fails.clear();
+  h.realPng = false;
   vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
@@ -348,4 +351,37 @@ it('sets each equation once, and makes one picture for each colour', async () =>
   await print([p(eq('w1a1d0 x'), text(' '), eq('w1a1d0 x'), text(' '), eq('w1a1d0 x', red)), { type: 'heading', attrs: { level: 1 }, content: [eq('w1a1d0 x')] }]);
   expect(h.asked).toEqual(['w1a1d0 x']);
   expect(h.drawn.map((d) => d.color).sort()).toEqual(['rgb(0, 0, 0)', 'rgb(255, 0, 0)']);
+});
+
+describe('Paper Mode', () => {
+  /** Lines, lists, tables and equations of their own, tall enough to move every page break. */
+  const writing = (tall: boolean): JSONContent[] =>
+    Array.from({ length: 40 }, (_, i) => {
+      const equation = eq(tall ? `w3a${1 + (i % 3)}d1.5` : 'w3a0.5d0.1');
+      if (i % 7 === 3) return display(tall ? 'w9a3d2' : 'w9a0.5d0.1');
+      if (i % 7 === 5) return table([cell(p(text(words(9)), equation)), cell(p(text('short')))]);
+      if (i % 7 === 6) return { type: 'bulletList', content: [{ type: 'listItem', content: [p(equation, text(` ${words(25)}`))] }] };
+      return { type: 'paragraph', attrs: { id: `b${i}` }, content: [text(`${words(12)} `), equation, text(` ${words(20)}`)] };
+    });
+  const page = (content: JSONContent[]) => [{ id: 'p', name: 'P', content: { content: { type: 'doc', content }, version: 1 as const } }];
+
+  it('breaks its pages where the PDF’s break, after an edit too', async () => {
+    h.realPng = true;
+    const pages = page(writing(true));
+    const { layout } = await exportToPdfWithLayout(options, pages[0]!.content, undefined, pages);
+    const paper = await paginate(options, pages[0]!.content, undefined, pages);
+    expect(paper.breaks).toEqual(layout.breaks);
+    expect(paper.breaks.length).toBeGreaterThan(3);
+    // The equations decide them: small ones leave other breaks.
+    const small = page(writing(false));
+    expect((await paginate(options, small[0]!.content, undefined, small)).breaks).not.toEqual(paper.breaks);
+
+    // Half-way through, one line's equation grows: only what follows is laid out again.
+    const edited = writing(true);
+    edited[22] = p(text(`${words(12)} `), eq('w3a6d6'), text(` ${words(20)}`));
+    const after = page(edited);
+    const full = await paginate(options, after[0]!.content, undefined, after);
+    expect(full.breaks).not.toEqual(paper.breaks);
+    expect(await relayoutFrom(paper, { pageId: 'p', block: 22 }, options, after[0]!.content, undefined, after)).toEqual(full);
+  });
 });
