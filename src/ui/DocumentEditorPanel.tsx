@@ -204,11 +204,17 @@ export function DocumentEditorPanel({
   const useCollabEditor = isRelayDoc && proseEditable && !!collabYdoc && !!proseField;
 
   const lastActivePageRef = useRef<string | null>(null);
-  // Which document lastActivePageRef belongs to. Page ids survive copies and
-  // restores (a "vcs testing (Restored …)" copy keeps rt-page-1), so a doc
-  // switch can land on an UNCHANGED activePageId — the page-switch effect must
-  // detect the document boundary itself, not infer it from the page id (JP-428).
-  const lastDocIdRef = useRef<string | null>(null);
+  // Which load of the pages store lastActivePageRef belongs to. Page ids
+  // survive copies and restores (a "vcs testing (Restored …)" copy keeps
+  // rt-page-1), so a doc switch can land on an UNCHANGED activePageId — the
+  // page-switch effect must detect the document boundary itself, not infer it
+  // from the page id (JP-428). Nor from the document's id: a new document's
+  // first save gives it one, and reloading then lost what had just been typed,
+  // the caret and the undo history.
+  const proseLoads = useRichTextPagesStore((s) => s.loads);
+  const shownLoadRef = useRef<number | null>(null);
+  /** The local editor whose pages those are. A workspace document has another for each page. */
+  const loadedEditorRef = useRef<Editor | null>(null);
   // The prose page id the currently-mounted `editor` is bound to (null when the
   // active page is read-only `ProsePreview`, which mounts no editor). Lets the
   // page-switch save below verify the editor actually belongs to the page being
@@ -311,8 +317,12 @@ export function DocumentEditorPanel({
     // doc's prose into the new doc's same-id page slot), and the active page
     // must load even when its id is unchanged — otherwise a copy that keeps
     // its source's page ids opens blank (or on whatever the editor last held).
-    if (lastDocIdRef.current !== currentDocId) {
-      lastDocIdRef.current = currentDocId;
+    // And so must it in a local editor that has just taken a shared one's
+    // place, as Save as does to a workspace document: it starts with whatever
+    // the last local page left behind.
+    if (shownLoadRef.current !== proseLoads || (!isRelayDoc && loadedEditorRef.current !== editor)) {
+      shownLoadRef.current = proseLoads;
+      loadedEditorRef.current = editor;
       lastActivePageRef.current = null;
     }
 
@@ -405,7 +415,7 @@ export function DocumentEditorPanel({
     }, 0);
     // `pages` is intentionally excluded from deps — it is read imperatively
     // inside the timeout to avoid stale closures and spurious re-runs.
-  }, [activePageId, updatePageContent, editor, isRelayDoc, currentDocId]);
+  }, [activePageId, updatePageContent, editor, isRelayDoc, proseLoads]);
 
   // Relay docs: the collab editor is keyed per page (`docId:pageId:sessionEpoch`)
   // so a page-switch remounts it and scroll resets to 0. The page-switch effect
@@ -479,8 +489,8 @@ export function DocumentEditorPanel({
     const flush = shouldFlushMountedPage({
       editorPageId: editorPageIdRef.current,
       shownPageId: pageId,
-      panelDocId: lastDocIdRef.current,
-      openDocId: usePersistenceStore.getState().currentDocumentId,
+      shownLoad: shownLoadRef.current,
+      storeLoad: useRichTextPagesStore.getState().loads,
       loading: isLoadingRef.current,
       editable: ed.isEditable,
       relay: isRelayDocRef.current,
@@ -515,7 +525,7 @@ export function DocumentEditorPanel({
       // into the new page's slot).
       // And never into another document's page with the same id (DSK-230).
       const pageId = lastActivePageRef.current;
-      const sameDocument = lastDocIdRef.current === usePersistenceStore.getState().currentDocumentId;
+      const sameDocument = shownLoadRef.current === useRichTextPagesStore.getState().loads;
       if (editorRef.current && pageId && !isLoadingRef.current && sameDocument) {
         const content = editorRef.current.getHTML();
         updatePageContent(pageId, content);
