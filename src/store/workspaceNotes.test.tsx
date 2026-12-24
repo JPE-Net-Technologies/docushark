@@ -34,7 +34,7 @@ import { withAutoSaveSuppressed } from './autoSaveGuard';
 import { useConnectionStore } from './connectionStore';
 import { useDocumentRegistry } from './documentRegistry';
 import { loadDocumentFromStorage, reattachAwaitingRelayDocument, saveDocumentToStorage, usePersistenceStore } from './persistenceStore';
-import { useRelayDocumentStore, type DocumentProvider } from './relayDocumentStore';
+import { strandRefusedWork, useRelayDocumentStore, type DocumentProvider } from './relayDocumentStore';
 import { useWhiteboardStore } from './whiteboardStore';
 import { MAX_DELETED_NOTES, mergeNotes } from '../types/Whiteboard';
 import { DocumentTransferService } from '../services/DocumentTransferService';
@@ -499,6 +499,44 @@ it('keeps this device’s notes in the copy that goes to Trash', async () => {
   useRelayDocumentStore.getState().strandOrDemoteDeletedDoc('x', 'a-colleague');
   await vi.advanceTimersByTimeAsync(100);
   expect(contents(recoverFromTrash('x').document!.whiteboard!.boards as Boards)).toEqual([SENT, 'written here']);
+});
+
+describe('the copy that goes to Trash has the notes written here, when the copy it’s made from doesn’t', () => {
+  const { strandOrDemoteDeletedDoc, trashRelayDocument } = useRelayDocumentStore.getState();
+  const deletedByColleague = async () => strandOrDemoteDeletedDoc('x', 'a-colleague');
+  const movedToTrash = async () => {
+    useRelayDocumentStore.getState().setProvider({ deleteDocument: async () => {} } as unknown as DocumentProvider);
+    await trashRelayDocument('x');
+  };
+  /** The copy in memory, as it came from the workspace, says it's later than the save here. */
+  const clockBehind = async () => {
+    publish('x', Date.now() + 60_000);
+    await writeAndLeave();
+  };
+  const openAgain = async () => {
+    await writeAndLeave();
+    await openDocumentById('x');
+  };
+  /** An older version kept only the workspace's notes in the offline copy. */
+  const oldOfflineCopy = async () => {
+    await writeAndLeave();
+    offline.set('x', JSON.stringify(document('x', Date.now() + 60_000, [['n', SENT, 1]])));
+  };
+
+  it.each<[string, () => Promise<void>, () => Promise<unknown>]>([
+    ['a colleague deletes the document, and this device’s clock is behind', clockBehind, deletedByColleague],
+    ['a colleague deletes the document, open here for the second time', openAgain, deletedByColleague],
+    ['it’s moved to Trash here, and this device’s clock is behind', clockBehind, movedToTrash],
+    ['it’s moved to Trash here, open for the second time', openAgain, movedToTrash],
+    ['the workspace refuses its unsent work, and an older version made its offline copy', oldOfflineCopy, () => strandRefusedWork('x')],
+  ])('%s', async (_, before, toTrash) => {
+    await before();
+    await toTrash();
+    await vi.advanceTimersByTimeAsync(100);
+    // Trash has the only copy.
+    expect(loadDocumentFromStorage('x')).toBeNull();
+    expect(contents(recoverFromTrash('x').document!.whiteboard!.boards as Boards)).toEqual([SENT, 'written here']);
+  });
 });
 
 it('keeps a note another tab saved when this one loads the document again', async () => {

@@ -250,6 +250,16 @@ function strandWriter(docId: string): (key: string, value: string) => boolean {
 }
 
 /**
+ * Put a workspace document's copy in Trash, with the whiteboard notes this
+ * device has for it. They don't sync, so a copy from elsewhere can be without
+ * them, and the stored copy that has them goes next (`dropStoredCopy`). False
+ * when Trash has no room.
+ */
+function strandCopy(copy: DiagramDocument, origin: TrashOrigin, ...options: [{ pending: boolean }?]): boolean {
+  return useTrashStore.getState().trashStranded(withNotesFromHere(copy), origin, strandWriter(copy.id), ...options);
+}
+
+/**
  * The stored copy, when it holds a save the workspace refused for good
  * (`refusedSaves.ts`): it is the one to keep in Trash, whatever a copy from
  * elsewhere's time, since no other copy has that work. Only a mark that can be
@@ -493,7 +503,7 @@ export async function strandRefusedWork(
   const origin: TrashOrigin = { relayId: useConnectionStore.getState().host?.address ?? 'unknown' };
   if (meta?.ownerId) origin.ownerId = meta.ownerId;
   if (meta?.modifiedAt) origin.lastSyncedAt = meta.modifiedAt;
-  if (!useTrashStore.getState().trashStranded(copy, origin, strandWriter(docId))) {
+  if (!strandCopy(copy, origin)) {
     // The work stays where it is, queued, cached and stored, and the next
     // refusal tries again: losing access isn't a reason to lose it (DSK-315).
     reportNoRoomInTrash(copy.name);
@@ -1454,7 +1464,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // refused it (DSK-315). The move stays pending until the delete: no older
         // item leaves Trash to make room, and the document keeps its collection.
         const hadTrashEntry = getTrashItem(docId) !== undefined;
-        if (copy && !useTrashStore.getState().trashStranded(copy, origin, strandWriter(docId), { pending: true })) {
+        if (copy && !strandCopy(copy, origin, { pending: true })) {
           throw new NoRoomInTrashError(copy.name);
         }
         // Which entry is this move's: a strand meanwhile replaces it.
@@ -1682,7 +1692,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // there's genuinely no copy to snapshot. trashStranded captures the bytes,
       // so the offline cache entry is then safe to drop.
       const strandToTrash = (doc: DiagramDocument): void => {
-        if (!useTrashStore.getState().trashStranded(doc, origin, strandWriter(docId))) {
+        if (!strandCopy(doc, origin)) {
           keepWithoutTrash(doc);
           return;
         }
