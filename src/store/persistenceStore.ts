@@ -1616,9 +1616,10 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         }
       },
 
-      // Mark document as dirty
+      // Mark document as dirty. Once: every `set` writes the whole document
+      // index to localStorage, and a drag calls this at each of its steps.
       markDirty: () => {
-        set({ isDirty: true });
+        if (!get().isDirty) set({ isDirty: true });
       },
 
       // Set auto-save

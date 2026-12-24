@@ -8,9 +8,10 @@ import { cleanup, render } from '@testing-library/react';
 import { withAutoSaveSuppressed } from '../store/autoSaveGuard';
 import { useFieldStore } from '../store/fieldStore';
 import { useDocumentSettingsStore } from '../store/documentSettingsStore';
-import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
+import { AUTO_SAVE_DEBOUNCE, loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { useReferenceStore } from '../store/referenceStore';
 import { useWhiteboardStore } from '../store/whiteboardStore';
+import { STORAGE_KEYS } from '../types/Document';
 import { useAutoSave } from './useAutoSave';
 
 function Harness() {
@@ -41,6 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 it.each<[string, () => void]>([
@@ -82,6 +84,61 @@ it('isn’t changed by opening the whiteboard or another board, or by opening a 
   expect(unsaved()).toBe(false);
   usePersistenceStore.getState().loadDocument(saved);
   expect(notes()).toHaveLength(1);
+  expect(unsaved()).toBe(false);
+});
+
+/** The saved document's one note, as it was saved. */
+const savedNote = () => {
+  const { boards, activeBoardId } = loadDocumentFromStorage(usePersistenceStore.getState().currentDocumentId!)!.whiteboard!;
+  return Object.values(boards[activeBoardId!]!.notes)[0]!;
+};
+
+it('writes the list of documents once as a note is dragged, not at every step', () => {
+  const writes = vi.spyOn(Storage.prototype, 'setItem');
+  for (let step = 1; step <= 100; step++) board().moveNote(notes()[0]!.id, step, step);
+  expect(writes.mock.calls.filter(([key]) => key === STORAGE_KEYS.DOCUMENT_INDEX)).toHaveLength(1);
+  vi.advanceTimersByTime(60_000);
+  expect(savedNote()).toMatchObject({ x: 100, y: 100 });
+});
+
+/** Storage refuses the document until the function this gives is called. */
+function fullStorage(): () => void {
+  const real = Storage.prototype.setItem;
+  const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (key.startsWith(STORAGE_KEYS.DOCUMENT_PREFIX)) throw new DOMException('full', 'QuotaExceededError');
+    real.call(this, key, value);
+  });
+  return () => full.mockRestore();
+}
+
+// The first change marks the document as unsaved. The second finds it marked,
+// or not, and is saved either way.
+it.each<[string, (change: () => void) => void]>([
+  ['made while the first waits to be saved', (change) => {
+    vi.advanceTimersByTime(AUTO_SAVE_DEBOUNCE - 1);
+    expect(unsaved()).toBe(true);
+    change();
+  }],
+  ['made shortly after the first was saved', (change) => {
+    vi.advanceTimersByTime(AUTO_SAVE_DEBOUNCE + 1);
+    expect(unsaved()).toBe(false);
+    change();
+    expect(unsaved()).toBe(true);
+  }],
+  ['made after the first couldn’t be saved', (change) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const empty = fullStorage();
+    vi.advanceTimersByTime(AUTO_SAVE_DEBOUNCE + 1);
+    expect(unsaved()).toBe(true);
+    empty();
+    change();
+  }],
+])('saves a second change to a note %s', (_, second) => {
+  const { id } = notes()[0]!;
+  board().setNoteContent(id, 'first');
+  second(() => board().setNoteContent(id, 'second'));
+  vi.advanceTimersByTime(60_000);
+  expect(savedNote().content).toBe('second');
   expect(unsaved()).toBe(false);
 });
 

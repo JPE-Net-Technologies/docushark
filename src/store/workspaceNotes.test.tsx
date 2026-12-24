@@ -31,6 +31,7 @@ import { openDocumentById } from '../services/openDocument';
 import type { DiagramDocument } from '../types/Document';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { withAutoSaveSuppressed } from './autoSaveGuard';
+import { useConnectionStore } from './connectionStore';
 import { useDocumentRegistry } from './documentRegistry';
 import { loadDocumentFromStorage, reattachAwaitingRelayDocument, saveDocumentToStorage, usePersistenceStore } from './persistenceStore';
 import { useRelayDocumentStore, type DocumentProvider } from './relayDocumentStore';
@@ -105,6 +106,7 @@ beforeEach(() => {
   };
   useRelayDocumentStore.getState().setProvider({ getDocument } as unknown as DocumentProvider);
   useCollaborationStore.setState({ isActive: false, config: null } as never);
+  useConnectionStore.setState({ status: 'disconnected', host: null } as never);
   publish('x', 100);
   publish('y', 100);
   render(<Autosave />);
@@ -166,6 +168,32 @@ it.each([
   await autosave();
   expect(shown()).toEqual([SENT, 'written meanwhile']);
   expect(saved('x')).toEqual([SENT, 'written meanwhile']);
+});
+
+it('saves and sends a note that was changed while the save before it was on its way', async () => {
+  await openDocumentById('x');
+  await autosave();
+  // Without a live session the whole document is sent, and the answer takes a while.
+  useCollaborationStore.setState({ isActive: false, config: null } as never);
+  useConnectionStore.setState({ status: 'authenticated', host: { address: 'r' } } as never);
+  const sent: string[][] = [];
+  const answers: (() => void)[] = [];
+  const saveDocument = async (doc: DiagramDocument) => {
+    sent.push(contents(doc.whiteboard!.boards as Boards));
+    await new Promise<void>((resolve) => answers.push(resolve));
+    return { newVersion: sent.length + 1 };
+  };
+  useRelayDocumentStore.getState().setProvider({ saveDocument } as unknown as DocumentProvider);
+
+  write('first');
+  await autosave();
+  expect(sent).toEqual([[SENT, 'first']]);
+  write('second');
+  answers[0]!();
+  await autosave();
+  expect(sent).toEqual([[SENT, 'first'], [SENT, 'first', 'second']]);
+  expect(saved('x')).toEqual([SENT, 'first', 'second']);
+  expect(usePersistenceStore.getState().isDirty).toBe(false);
 });
 
 it('takes the notes the document was sent with where there are none here', async () => {
