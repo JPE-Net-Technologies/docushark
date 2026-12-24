@@ -1126,6 +1126,9 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // fails this gate and persists). `state.currentDocumentId` — not the
         // freshly-minted `docId` — is the "never saved" signal.
         if (isPristineUntitled(state.currentDocumentId, doc)) {
+          // Nothing to keep, so nothing unsaved: a citation style picked in an
+          // empty document isn't worth asking about on the way out.
+          set({ isDirty: false });
           return;
         }
 
@@ -1948,10 +1951,20 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         if (!reloading) runBeforeDocumentSwitch();
         flushAutoSaveNow();
 
+        // Whiteboard notes don't sync, so the ones to keep are on this device:
+        // on screen while the document is open, in its stored copy otherwise.
+        // The copy that came can be older than they are, wherever it's from.
+        const onScreen = reloading && !get().relayDocContentPending;
+        const stored = onScreen ? null : loadDocumentFromStorage(doc.id);
+        const whiteboard = onScreen
+          ? useWhiteboardStore.getState().getSnapshot()
+          : stored?.isRelayDocument && stored.whiteboard;
+
         // Ensure relay document flag is set for documents loaded from host
         const docWithRelayFlag = {
           ...doc,
           isRelayDocument: true,
+          ...(whiteboard && { whiteboard }),
         };
 
         // Refusals first, before anything moves: the version gate (JP-347,

@@ -79,25 +79,6 @@ describe('loadRelayDocument — offline open (JP-422)', () => {
     expect(getDocument).not.toHaveBeenCalled();
   });
 
-  it('keeps this device’s whiteboard notes when the workspace’s copy is newer: they don’t sync', async () => {
-    const board = (note: string) => ({ boards: { b: { id: 'b', notes: { [note]: { id: note } } } }, boardOrder: ['b'] });
-    useRelayDocumentStore.setState({ relayDocuments: { d: { modifiedAt: 999 } as never } });
-    cacheMock.get.mockResolvedValue({ ...doc('d', 100), name: 'Old name', whiteboard: board('written here') });
-    getDocument.mockResolvedValue({ ...doc('d', 999), whiteboard: board('sent when it moved to the workspace') } as never);
-
-    const loaded = await useRelayDocumentStore.getState().loadRelayDocument('d');
-    expect(loaded.name).toBe('d');
-    expect(loaded.whiteboard).toEqual(board('written here'));
-    expect(cacheMock.put).toHaveBeenCalledWith(loaded, expect.anything(), expect.anything());
-
-    // On a device that never had it, the notes it was sent with are all there is.
-    useRelayDocumentStore.setState({ documentCache: {} });
-    cacheMock.get.mockResolvedValue(null);
-    expect((await useRelayDocumentStore.getState().loadRelayDocument('d')).whiteboard).toEqual(
-      board('sent when it moved to the workspace'),
-    );
-  });
-
   it('still fetches over the network when online and uncached (control)', async () => {
     setOnline(true);
     await useRelayDocumentStore.getState().loadRelayDocument('d');

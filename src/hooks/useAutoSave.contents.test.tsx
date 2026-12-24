@@ -83,3 +83,12 @@ it('isn’t changed by opening the whiteboard or another board, or by opening a 
   expect(notes()).toHaveLength(1);
   expect(unsaved()).toBe(false);
 });
+
+it('doesn’t leave an empty untitled document unsaved for good: there is nothing in it to keep', () => {
+  usePersistenceStore.getState().newDocument();
+  references().setStyle('mla');
+  expect(unsaved()).toBe(true);
+  vi.advanceTimersByTime(5000);
+  expect(unsaved()).toBe(false);
+  expect(usePersistenceStore.getState().currentDocumentId).toBeNull();
+});
