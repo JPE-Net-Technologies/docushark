@@ -23,7 +23,7 @@ import { registerCanvasFocus } from './layout/focusRegions';
 import { nanoid } from 'nanoid';
 import type { ImportContext } from '../services/FileImportService';
 import { canImportIntoDocument, importFiles } from '../services/FileImportService';
-import { routeImportFiles, importDiagramText } from '../services/importPipeline';
+import { DIAGRAM_EXTENSIONS, routeImportFiles, importDiagramText } from '../services/importPipeline';
 import { registerViewportImporter } from '../services/canvasImportSeam';
 import { dialog } from '../platform/dialog';
 import { getMimeType } from '../utils/fileUtils';
@@ -440,7 +440,7 @@ function CanvasContainerView({
     const handleImportDiagram = () => {
       const ctx = getImportContext();
       if (!ctx) return;
-      void dialog.openFiles({ accept: ['.excalidraw'], multiple: true }).then((files) => {
+      void dialog.openFiles({ accept: DIAGRAM_EXTENSIONS, multiple: true }).then((files) => {
         if (files.length === 0) return;
         const center = ctx.engine.camera.getViewportCenter();
         void routeImportFiles(files, center, ctx);
