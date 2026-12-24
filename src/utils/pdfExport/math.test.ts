@@ -396,11 +396,11 @@ describe('equations in a table', () => {
   });
 
   it('start such a row on the next page when its first line has no room', async () => {
-    const filler = Array.from({ length: 24 }, (_, i) => p(text(`Line ${i}`)));
+    const filler = Array.from({ length: 26 }, (_, i) => p(text(`Line ${i}`)));
     const tall = cell(p(eq('w2a6d6')), ...Array.from({ length: 50 }, (_, i) => p(text(`${i}`))));
-    const { surface, equations, find } = await print([...filler, table([tall])]);
-    expect([find('Line 23').page, equations[0]!.page]).toEqual([1, 2]);
-    expect(surface.boxes.filter((b) => b.style === 'S').map((b) => b.page), 'no empty frame is left behind').toEqual([2, 3]);
+    const { surface, equations, find } = await print([...filler, table([cell(p(text('First row')))], [tall])]);
+    expect([find('First row').page, equations[0]!.page]).toEqual([1, 2]);
+    expect(surface.boxes.filter((b) => b.style === 'S').map((b) => b.page), 'no empty frame is left behind').toEqual([1, 2, 3]);
   });
 });
 
