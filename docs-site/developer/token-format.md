@@ -200,7 +200,7 @@ Each open connection costs the relay a task, a send queue and a share of every b
 
 It is never below the editor limit, or editors could not reach theirs: with an `editor_limit` of 40 and a connection limit of 25, the relay lets 40 connect. Viewers count towards it too, so set it above `editor_limit` to leave room for them.
 
-A refusal on either limit says nothing against the token. Keep it, close the connection, and try again later at an easy pace: there is room as soon as somebody leaves. Limits are checked at sign-in only, so a token minted with a lower one closes nothing that is already open.
+A refusal on either limit says nothing against the token. Keep it, close the connection, and try again later at an easy pace. A place comes free when a connection closes, or when the token of one that went silent expires. Limits are checked at sign-in only, so a token minted with a lower one closes nothing that is already open.
 
 ## Usage endpoint
 
