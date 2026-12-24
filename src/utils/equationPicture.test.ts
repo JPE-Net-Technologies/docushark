@@ -376,6 +376,17 @@ describe('loading a picture', () => {
       expect(width * height).toBeLessThanOrEqual(4_010_000);
     });
   }
+
+  it('doesn’t take what stands beside a text or below it for the text, at any scale', async () => {
+    source = { ...plain, texts: [{ x: 0.1, y: 0.1, width: 1, height: 1 }], pictureWidth: 400, pictureHeight: 400 };
+    shown = [[2.5, 0.6], [0.6, 2.5]];
+    const run = start();
+    await vi.advanceTimersByTimeAsync(30);
+    expect(run.done).toBe(false);
+    shown.push([0.6, 0.6]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(run.done).toBe(true);
+  });
 });
 
 describe('where a picture has text', () => {
