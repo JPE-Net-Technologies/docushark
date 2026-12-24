@@ -204,6 +204,7 @@ describe('a whiteboard with parts missing, from a file written by hand or by ano
     ['nothing for a note', board({ notes: { gone: null, ...notes }, noteOrder: ['gone', '1'] }), one],
     ['one board’s notes, without an order', { notes }, [['migrated-board', '1 at 1']]],
     ['one board’s notes, with nothing for their order', { notes, noteOrder: null }, [['migrated-board', '1 at 1']]],
+    ['one board’s notes beside an empty list of boards', { boards: {}, notes, noteOrder: ['1'] }, [['migrated-board', '1 at 1']]],
     ['nothing for its boards', { ...whole, boards: null }, [['board-1']]],
     ['no boards', { boards: {}, boardOrder: [] }, [['board-1']]],
     ['text', 'a', [['board-1']]],
@@ -223,7 +224,7 @@ describe('a whiteboard with parts missing, from a file written by hand or by ano
   });
 
   it('fills in what it takes to show a note, and no time of a change it doesn’t say', () => {
-    const { notes: read } = withBoards(board({ notes: { 1: { content: 'by hand', color: null, x: 7 } } }) as WhiteboardState).boards['a']!;
+    const { notes: read } = withBoards(board({ notes: { 1: { id: 'another', content: 'by hand', color: null, x: 7 } } }) as WhiteboardState).boards['a']!;
     const { createdAt: _c, modifiedAt: _m, ...usual } = createNote('1', 7, 0);
     expect(read).toEqual({ 1: { ...usual, content: 'by hand' } });
   });

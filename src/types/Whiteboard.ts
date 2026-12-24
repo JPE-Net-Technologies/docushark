@@ -195,8 +195,8 @@ function wholeBoard(id: string, stored: Partial<WhiteboardBoard>, position: numb
  */
 export function withBoards(snapshot: WhiteboardState | LegacyWhiteboardSnapshot): WhiteboardState {
   const { notes, noteOrder, ...modern } = asObject(snapshot) as Partial<WhiteboardState & LegacyWhiteboardSnapshot>;
-  const hasOneBoard = !modern.boards && (notes !== undefined || noteOrder !== undefined);
-  const stored = storedIn<WhiteboardBoard>(hasOneBoard ? { 'migrated-board': { notes, noteOrder } } : modern.boards);
+  const several = storedIn<WhiteboardBoard>(modern.boards);
+  const stored = several.length > 0 || !notes ? several : storedIn<WhiteboardBoard>({ 'migrated-board': { notes, noteOrder } });
   // There's always a board to write on.
   const boards =
     stored.length > 0

@@ -95,7 +95,7 @@ const whiteboard = (boards: Record<string, string[]>, extra: object = {}) =>
   ({
     boards: Object.fromEntries(
       Object.entries(boards).map(([name, notes], i) => {
-        const written = notes.map((note) => note.split(': ')).map(([id, content = id]) => ({ ...createNote(id!, 0, 0), content, modifiedAt: 1 }));
+        const written = notes.map((note) => note.split(': ')).map(([id, content = id], at) => ({ ...createNote(id!, 0, 0), content, zIndex: at + 1, modifiedAt: 1 }));
         return [`b${i}`, { ...createBoard(`b${i}`, name), notes: Object.fromEntries(written.map((note) => [note.id, note])), noteOrder: written.map((note) => note.id) }];
       }),
     ),
@@ -263,21 +263,22 @@ describe('removing an offline copy (DSK-310)', () => {
       ['deleted a note since', whiteboard({ Plans: ['n1', 'n2'] }), whiteboard({ Plans: ['n2'] }, { deletedNotes: { 'b0/n1': 5 } })],
       ['added a note since', whiteboard({ Plans: ['n1'] }), whiteboard({ Plans: ['n1', 'n2'] })],
       ['has it in the format with one board', withBoards(oneBoard()), oneBoard()],
+      ['has an earlier time for a note, changed here and changed back', changed(5, 'n1'), THERE],
     ])('doesn’t ask when the workspace only %s: opened here, it shows the same', async (_, mine, there) => {
       mocks.getDocument.mockResolvedValue(plan({ whiteboard: there }));
       cached({ whiteboard: mine });
       expect(await removeOfflineCopy('plan')).toBeNull();
     });
 
-    it('goes by both copies kept here: the later change to a note counts', async () => {
+    it.each<[string, CopyStays, WhiteboardState, WhiteboardState]>([
+      ['a note changed in the one opened here', 'notes', changed(5, 'mine'), THERE],
+      ['a note changed in the other', 'notes', THERE, changed(5, 'mine')],
+      ['a board’s name in the one opened here, as opening it shows', 'whiteboard', whiteboard({ Ideas: ['n1', 'n2'] }), THERE],
+    ])('goes by both copies kept here: %s', async (_, asks, openedHere, other) => {
       mocks.getDocument.mockResolvedValue(plan({ whiteboard: THERE }));
-      cached({ whiteboard: changed(5, 'mine') });
-      // The other one is older.
-      void RelayDocumentCache.put(plan({ whiteboard: THERE }), 'relay.example', 'ws1');
-      expect(await removeOfflineCopy('plan')).toBe('notes');
-      saveDocumentToStorage(plan({ whiteboard: THERE }));
-      void RelayDocumentCache.put(plan({ whiteboard: changed(5, 'mine') }), 'relay.example', 'ws1');
-      expect(await removeOfflineCopy('plan')).toBe('notes');
+      cached({ whiteboard: openedHere });
+      void RelayDocumentCache.put(plan({ whiteboard: other }), 'relay.example', 'ws1');
+      expect(await removeOfflineCopy('plan')).toBe(asks);
     });
 
     it('asks about each thing that goes: a yes to one isn’t a yes to another', async () => {
