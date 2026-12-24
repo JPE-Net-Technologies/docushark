@@ -53,7 +53,7 @@ const label = (text: string) => screen.queryByText(text, { selector: '.context-m
 
 /** What changes the document, from the menu on a selection. */
 const EDITING = [
-  'Group', 'Add to Group', 'Remove from Group', 'Auto-layout', 'Bring to Front', 'Send to Back',
+  'Group', 'Insert in writing', 'Add to Group', 'Remove from Group', 'Auto-layout', 'Bring to Front', 'Send to Back',
   'Paste here', 'Paste style', 'Routing', 'Lock', 'Delete',
 ];
 

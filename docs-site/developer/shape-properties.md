@@ -151,7 +151,7 @@ Some library shapes (UML classes, ERD entities) expose extra anchors on their in
 | Property | Type | Description |
 |----------|------|-------------|
 | `childIds` | string[] | Array of child shape IDs |
-| `name` | string | The group's name, shown in Layers |
+| `name` | string | The group's name, shown in Layers and when choosing a diagram for the writing (not drawn on the canvas) |
 | `layerColor` | string | A colour badge in Layers (not drawn on the canvas) |
 | `showBackground` | boolean | Draw a background behind the children |
 | `backgroundColor` | string | Group background color |

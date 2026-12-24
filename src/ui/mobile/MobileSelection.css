@@ -33,6 +33,7 @@
 }
 
 .mobile-selection-properties,
+.mobile-selection-insert,
 .mobile-selection-delete {
   flex: 0 0 auto;
   min-height: 44px;
@@ -49,6 +50,7 @@
   border: none;
 }
 
+.mobile-selection-insert,
 .mobile-selection-delete {
   width: 44px;
   display: flex;

@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, act, within } from '@testing-library/react';
 
-const h = vi.hoisted(() => ({ phone: true, readOnly: false, inset: 0, glide: vi.fn() }));
+const h = vi.hoisted(() => ({ phone: true, readOnly: false, inset: 0, glide: vi.fn(), insert: vi.fn() }));
 
 vi.mock('../layout/useMobileAdaptation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../layout/useMobileAdaptation')>()),
@@ -20,6 +20,10 @@ vi.mock('../../store/documentRegistry', async (importOriginal) => ({
   useActiveDocReadOnly: () => h.readOnly,
 }));
 vi.mock('./useKeyboardInset', () => ({ useKeyboardInset: () => h.inset }));
+vi.mock('../insertInWriting', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../insertInWriting')>()),
+  insertInWriting: h.insert,
+}));
 vi.mock('../../engine/canvasZoom', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../engine/canvasZoom')>()),
   glideCamera: h.glide,
@@ -31,7 +35,7 @@ import { MobileSelection } from './MobileSelection';
 import { PROPERTY_SHEET_TOP } from './MobilePropertySheet';
 import { useDocumentStore } from '../../store/documentStore';
 import { useSessionStore } from '../../store/sessionStore';
-import type { RectangleShape } from '../../shapes/Shape';
+import type { RectangleShape, Shape } from '../../shapes/Shape';
 
 function rect(id: string, y = 0): void {
   const shape: RectangleShape = {
@@ -67,6 +71,7 @@ beforeEach(() => {
   h.readOnly = false;
   h.inset = 0;
   h.glide.mockClear();
+  h.insert.mockClear();
   useDocumentStore.getState().clear();
   act(() => {
     useSessionStore.getState().clearSelection();
@@ -118,6 +123,30 @@ describe('a tap on a phone', () => {
     render(<MobileSelection />);
     select('g');
     expect(within(bar()!).getByText('Group (2)')).toBeTruthy();
+    act(() => useDocumentStore.getState().updateShape('g', { name: 'Order steps' } as Partial<Shape>));
+    expect(within(bar()!).getByText('Order steps')).toBeTruthy();
+  });
+
+  it('puts a diagram in the writing, and offers that for nothing else', () => {
+    rect('a');
+    rect('b');
+    render(<MobileSelection />);
+    const insert = () => within(bar()!).queryByRole('button', { name: 'Insert in writing' });
+    select('a');
+    expect(insert()).toBeNull();
+    select('a', 'b');
+    fireEvent.click(insert()!, { detail: 1 });
+    fireEvent.click(insert()!, { detail: 2 });
+    expect(h.insert).toHaveBeenCalledTimes(1);
+  });
+
+  it('puts nothing in the writing of a document you can only read', () => {
+    h.readOnly = true;
+    rect('a');
+    rect('b');
+    render(<MobileSelection />);
+    select('a', 'b');
+    expect(within(bar()!).queryByRole('button', { name: 'Insert in writing' })).toBeNull();
   });
 
   it('starts with the bar when it mounts on a selection, as when the layout changes', () => {
