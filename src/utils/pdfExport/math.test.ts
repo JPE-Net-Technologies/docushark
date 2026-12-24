@@ -31,13 +31,14 @@ vi.mock('../equationPicture', async (original) => {
     },
     pictureSource: (set: SetEquation, color: string, numbered = 0, across?: number) => {
       h.drawn.push({ latex: set.html, color, numbered, across });
-      return { src: set.html, pictureWidth: across ?? set.width, pictureHeight: set.ascent + set.depth, aside: 0, baseline: set.ascent };
+      return { src: set.html, texts: [], pictureWidth: across ?? set.width, pictureHeight: set.ascent + set.depth, aside: 0, baseline: set.ascent };
     },
+    loadPicture: async ({ src }: { src: string }) => ({ src }),
   };
 });
 vi.mock('./images', async (original) => ({
   ...(await original<typeof import('./images')>()),
-  convertSvgToPng: async (src: string, scale: number) => {
+  imageToPng: ({ src }: HTMLImageElement, scale: number) => {
     h.scales.push(scale);
     if (src.includes('noPicture')) throw new Error('no canvas');
     return h.realPng ? PIXEL : `${PIXEL}#${src}`;

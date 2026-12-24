@@ -62,6 +62,14 @@ export interface EquationSize {
   depth: number;
 }
 
+/** A piece of an equation's text, in ems. */
+interface TextBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /** An equation set in type: its size, and what its picture is made of. */
 export interface SetEquation extends EquationSize {
   /**
@@ -80,6 +88,8 @@ export interface SetEquation extends EquationSize {
   box: number;
   /** How many rows KaTeX numbers by itself (`align`, `gather`). */
   numbers: number;
+  /** Where its text is, its number's aside, from its left edge and its baseline. */
+  texts: readonly TextBox[];
   rules: string;
   faces: ReadonlyArray<{ face: EquationFace; data: string }>;
 }
@@ -90,6 +100,12 @@ export interface PictureFrame {
   pictureHeight: number;
   aside: number;
   baseline: number;
+}
+
+/** A picture as a `data:` URL, and where in it the equation's text is. */
+export interface PictureSource extends PictureFrame {
+  src: string;
+  texts: readonly TextBox[];
 }
 
 export interface EquationPicture extends EquationSize, PictureFrame {
@@ -342,7 +358,7 @@ function measure(box: HTMLElement, line: HTMLElement, mark: HTMLElement): Omit<S
   if (!(rectOf(box).height > 0)) throw new Error('There is no layout here to measure an equation with');
   const numbers = box.querySelectorAll('.eqn-num').length;
   const pieces = [...line.children].filter((child) => child.classList.contains('katex-base'));
-  if (pieces.length === 0) return { width: 0, ascent: 0, depth: 0, tag: 0, aside: 0, over: 0, left: 0, baseline: 0, box: 0, numbers };
+  if (pieces.length === 0) return { width: 0, ascent: 0, depth: 0, tag: 0, aside: 0, over: 0, left: 0, baseline: 0, box: 0, numbers, texts: [] };
 
   // Its number sits at the box's right edge, whatever the box's width.
   const number = [...line.children].find((child) => child.classList.contains('katex-tag'));
@@ -357,12 +373,11 @@ function measure(box: HTMLElement, line: HTMLElement, mark: HTMLElement): Omit<S
   const baseline = rectOf(mark).bottom;
 
   const range = document.createRange();
-  const ink = around(
-    textNodes(box).map((node) => {
-      range.selectNodeContents(node);
-      return range.getBoundingClientRect();
-    }),
-  );
+  const texts = textNodes(box).map((node) => {
+    range.selectNodeContents(node);
+    return { element: node.parentElement!, rect: range.getBoundingClientRect() };
+  });
+  const ink = around(texts.map(({ rect }) => rect));
   return {
     width: (right - left) / EM,
     ascent: (baseline - top) / EM,
@@ -374,8 +389,19 @@ function measure(box: HTMLElement, line: HTMLElement, mark: HTMLElement): Omit<S
     baseline: (baseline - outer.top) / EM,
     box: outer.width / EM,
     numbers,
+    texts: texts
+      // `\phantom` takes room and shows nothing.
+      .filter(({ element, rect }) => rect.width > 0 && !number?.contains(element) && !isTransparent(getComputedStyle(element).color))
+      .map(({ rect }) => ({
+        x: (rect.left - left) / EM,
+        y: (rect.top - baseline) / EM,
+        width: rect.width / EM,
+        height: rect.height / EM,
+      })),
   };
 }
+
+const isTransparent = (color: string): boolean => color === 'transparent' || /^rgba\(.*, 0\)$/.test(color);
 
 // ─── The picture ────────────────────────────────────────────────────────────
 
@@ -388,7 +414,7 @@ const escapeXml = (text: string): string => text.replace(/&/g, '&amp;').replace(
  * @param across the width to set a numbered equation in, in ems: its number
  *   goes at the right edge. Below `set.width` the equation moves aside for it.
  */
-export function pictureSource(set: SetEquation, color: string, numbered = 0, across = set.width): PictureFrame & { src: string } {
+export function pictureSource(set: SetEquation, color: string, numbered = 0, across = set.width): PictureSource {
   const width = Math.max(1, Math.ceil((across + 2 * set.aside) * EM));
   const height = Math.max(1, Math.ceil((set.ascent + set.depth + 2 * set.over) * EM));
   const baseline = set.over + set.ascent;
@@ -407,7 +433,54 @@ export function pictureSource(set: SetEquation, color: string, numbered = 0, acr
     `<style>${escapeXml(OWN_RULES + set.rules + fonts)}</style>` +
     `<foreignObject width="${width}" height="${height}">${new XMLSerializer().serializeToString(box)}</foreignObject></svg>`;
   const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-  return { src, pictureWidth: width / EM, pictureHeight: height / EM, aside: set.aside, baseline };
+  // A wider box keeps the equation in its middle; a narrower one takes the room from its left.
+  const moved = set.aside + (across - set.width) / (across > set.width ? 2 : 1);
+  const texts = set.texts.map((text) => ({ ...text, x: text.x + moved, y: text.y + baseline }));
+  return { src, texts, pictureWidth: width / EM, pictureHeight: height / EM, aside: set.aside, baseline };
+}
+
+/** Pixels to the em when looking at a picture, how often to look, and for how long at most. */
+const LOOK_EM = 16;
+const LOOK_EVERY_MS = 10;
+const LOOK_LIMIT_MS = 1000;
+
+/**
+ * Load a picture, ready to draw. WebKit says an SVG has loaded before the fonts
+ * inside it have, and draws it without its text until then. Nothing says when,
+ * so this looks: there must be ink wherever the equation has text.
+ */
+export async function loadPicture({ src, texts, pictureWidth, pictureHeight }: PictureSource): Promise<HTMLImageElement> {
+  const image = new Image();
+  await new Promise<void>((resolve, reject) => {
+    image.onload = () => resolve();
+    image.onerror = () => reject(new Error('An equation could not be drawn'));
+    image.src = src;
+  });
+
+  const canvas = document.createElement('canvas');
+  const width = (canvas.width = Math.ceil(pictureWidth * LOOK_EM));
+  const height = (canvas.height = Math.ceil(pictureHeight * LOOK_EM));
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return image;
+  const hasItsText = (): boolean => {
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(image, 0, 0, width, height);
+    const { data } = ctx.getImageData(0, 0, width, height);
+    return texts.every((text) => {
+      const right = Math.min(width, Math.ceil((text.x + text.width) * LOOK_EM));
+      const bottom = Math.min(height, Math.ceil((text.y + text.height) * LOOK_EM));
+      for (let y = Math.max(0, Math.floor(text.y * LOOK_EM)); y < bottom; y++) {
+        for (let x = Math.max(0, Math.floor(text.x * LOOK_EM)); x < right; x++) {
+          if (data[(y * width + x) * 4 + 3]! > 0) return true;
+        }
+      }
+      return false;
+    });
+  };
+  for (const from = Date.now(); !hasItsText() && Date.now() - from < LOOK_LIMIT_MS; ) {
+    await new Promise((resolve) => setTimeout(resolve, LOOK_EVERY_MS));
+  }
+  return image;
 }
 
 /** Whether an image's source is an equation's picture. */
@@ -417,14 +490,14 @@ export function isEquationSource(src: string): boolean {
 
 /** `set` as a picture ready to draw on a canvas. */
 export async function equationPicture(set: SetEquation, color: string): Promise<EquationPicture> {
-  const { src, ...frame } = pictureSource(set, color);
-  const image = new Image();
-  await new Promise<void>((resolve, reject) => {
-    image.onload = () => resolve();
-    image.onerror = () => reject(new Error('An equation could not be drawn'));
-    image.src = src;
-  });
-  return { image, width: set.width, ascent: set.ascent, depth: set.depth, ...frame };
+  const source = pictureSource(set, color);
+  const image = await loadPicture(source);
+  return { image, width: set.width, ascent: set.ascent, depth: set.depth, ...frameOf(source) };
+}
+
+/** A picture's frame alone, to keep without its source. */
+export function frameOf({ pictureWidth, pictureHeight, aside, baseline }: PictureFrame): PictureFrame {
+  return { pictureWidth, pictureHeight, aside, baseline };
 }
 
 /** Where a picture goes so that its equation's left edge is at `x` and its baseline at `y`, `em` units to the em. */

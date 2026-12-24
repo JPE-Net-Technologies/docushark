@@ -35,7 +35,8 @@ function fakeLayout(): void {
     if (!element.closest('.equation')) return computed(element, pseudo);
     const math = element.closest('.mathnormal') !== null;
     const bold = element.closest('.mathbf') !== null;
-    return { fontFamily: `${math ? 'Equation_Math' : 'Equation_Main'}, serif`, fontWeight: bold ? '700' : '400', fontStyle: math ? 'italic' : 'normal' } as CSSStyleDeclaration;
+    const color = element.closest('[style*="transparent"]') ? 'rgba(0, 0, 0, 0)' : 'rgb(0, 0, 0)';
+    return { fontFamily: `${math ? 'Equation_Math' : 'Equation_Main'}, serif`, fontWeight: bold ? '700' : '400', fontStyle: math ? 'italic' : 'normal', color } as CSSStyleDeclaration;
   });
 }
 
@@ -273,5 +274,98 @@ describe('the picture', () => {
     expect(width).toBeGreaterThanOrEqual((set.width + 2 * set.aside) * 10);
     expect(height).toBeGreaterThanOrEqual((set.ascent + set.depth + 2 * set.over) * 10);
     expect(width).toBeLessThan((set.width + 2 * set.aside) * 10 + 0.1);
+  });
+});
+
+describe('loading a picture', () => {
+  const texts = [{ x: 0.5, y: 0.5, width: 1, height: 1 }, { x: 3, y: 0.5, width: 1, height: 1 }];
+  const source = { src: 'data:image/svg+xml,x', texts, pictureWidth: 5, pictureHeight: 2, aside: 0.3, baseline: 1.3 };
+  /** The middles, in ems, of what the picture shows by now. */
+  let shown: number[];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    shown = [];
+    vi.stubGlobal('Image', class {
+      onload: (() => void) | null = null;
+      set src(_: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+      () =>
+        ({
+          clearRect: () => {},
+          drawImage: () => {},
+          getImageData: (_x: number, _y: number, width: number, height: number) => {
+            const data = new Uint8ClampedArray(width * height * 4);
+            for (const x of shown) data[(Math.floor(height / 2) * width + Math.floor((x / source.pictureWidth) * width)) * 4 + 3] = 255;
+            return { data };
+          },
+        }) as unknown as null,
+    );
+  });
+  afterEach(() => vi.useRealTimers());
+
+  /** Start loading, and say whether it's done. */
+  function start() {
+    const run = { done: false };
+    void modules.loadPicture(source).then(() => (run.done = true));
+    return run;
+  }
+
+  it('is done at once when all its text is there', async () => {
+    shown = [1, 3.5];
+    const run = start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run.done).toBe(true);
+  });
+
+  it('waits for text that isn’t: WebKit has it loaded before the fonts inside it', async () => {
+    const run = start();
+    await vi.advanceTimersByTimeAsync(30);
+    expect(run.done).toBe(false);
+    // A fraction's bar, or text in a font that came sooner, isn't all of it.
+    shown = [1, 2.5];
+    await vi.advanceTimersByTimeAsync(30);
+    expect(run.done).toBe(false);
+    shown = [1, 3.5];
+    await vi.advanceTimersByTimeAsync(10);
+    expect(run.done).toBe(true);
+  });
+
+  it('goes ahead after a second, whatever is there', async () => {
+    const run = start();
+    await vi.advanceTimersByTimeAsync(990);
+    expect(run.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(run.done).toBe(true);
+  });
+});
+
+describe('where a picture has text', () => {
+  /** Every piece of text half an em wide and one tall, from the first on. */
+  const layTextOut = () => {
+    let left = 0;
+    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect((left += PX) - PX, BASELINE - PX, PX / 2, PX));
+  };
+
+  it('is where the equation has it, from the picture’s corner, but for what shows nothing', async () => {
+    layTextOut();
+    const set = (await modules.setEquation('a\\phantom{b}c', false))!;
+    expect(set.texts).toEqual([{ x: 0, y: -1, width: 0.5, height: 1 }, { x: 2, y: -1, width: 0.5, height: 1 }]);
+    const { texts, aside, baseline } = modules.pictureSource(set, 'red');
+    expect(texts[1]).toEqual({ x: 2 + aside, y: baseline - 1, width: 0.5, height: 1 });
+  });
+
+  it('moves with an equation that makes room for its number, and leaves the number out', async () => {
+    layTextOut();
+    const set = (await modules.setEquation('x \\tag{1}', true))!;
+    expect(set.texts).toHaveLength(1);
+    const at = (across: number) => modules.pictureSource(set, 'red', 0, across).texts[0]!.x - set.aside - set.texts[0]!.x;
+    expect(at(set.width)).toBeCloseTo(0, 9);
+    // In the middle of a wider picture; in a narrower one, as far to the left as it's narrower.
+    expect(at(set.width + 4)).toBeCloseTo(2, 9);
+    expect(at(set.width - 1)).toBeCloseTo(-1, 9);
   });
 });

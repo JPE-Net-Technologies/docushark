@@ -16,6 +16,8 @@ import type { JSONContent } from '@tiptap/core';
 import {
   EquationTimeout,
   PICTURE_EM,
+  frameOf,
+  loadPicture,
   pictureBox,
   pictureSource,
   setEquation,
@@ -24,7 +26,7 @@ import {
 } from '../equationPicture';
 import { checkPageBreak, pageContentHeight, type PDFRenderContext } from './context';
 import { EQUATIONS } from './fallbackFonts';
-import { convertSvgToPng, rasterScale } from './images';
+import { imageToPng, rasterScale } from './images';
 import { PDF_STYLE } from './style';
 import {
   captionSegments,
@@ -101,10 +103,10 @@ export class PdfEquations {
     const key = this.pictureKey(node, color, across);
     if (this.pictures.has(key)) return;
     try {
-      const { src, ...frame } = pictureSource(set, color, this.numbered.get(node), across);
-      const { width, height } = pictureBox(frame, 0, 0, PICTURE_EM);
-      const scale = rasterScale(width, height, frame.pictureWidth * size * 0.352778, this.dpi, 0);
-      this.pictures.set(key, { data: await convertSvgToPng(src, scale), frame });
+      const source = pictureSource(set, color, this.numbered.get(node), across);
+      const { width, height } = pictureBox(source, 0, 0, PICTURE_EM);
+      const scale = rasterScale(width, height, source.pictureWidth * size * 0.352778, this.dpi, 0);
+      this.pictures.set(key, { data: imageToPng(await loadPicture(source), scale), frame: frameOf(source) });
     } catch (error) {
       console.warn('[PDF Export] An equation prints as its LaTeX:', latexOf(node), error);
       this.sets.delete(keyOf(node));
