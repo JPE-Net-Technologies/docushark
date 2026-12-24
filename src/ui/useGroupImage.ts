@@ -52,7 +52,12 @@ export function useGroupSource(groupId: string | null): { source: GroupSource | 
   return { source, gone };
 }
 
-/** How long a picture waits for its icons, file previews and equations. One that comes later has it drawn again. */
+/**
+ * How long a picture waits for its icons, file previews and equations. One that
+ * comes later has it drawn again, and each time it waits four times as long:
+ * the equations made for it may be let go once it's drawn, so with too little
+ * time to make them all it would be drawn for ever and never have them.
+ */
 const IMAGES_WAIT_MS = 500;
 /** How long a drawing keeps the next waiting, if it never ends. */
 const TURN_MS = 5000;
@@ -67,7 +72,7 @@ interface Drawing {
 }
 
 /** Draw when its turn comes; null if nobody wants it by then. */
-function drawInTurn(source: GroupSource, scale: number, onDark: boolean, wanted: () => boolean): Promise<Drawing | null> {
+function drawInTurn(source: GroupSource, scale: number, onDark: boolean, waitMs: number, wanted: () => boolean): Promise<Drawing | null> {
   const draw = async () => {
     if (!wanted()) return null;
     let missing: MissingImage[] = [];
@@ -80,7 +85,7 @@ function drawInTurn(source: GroupSource, scale: number, onDark: boolean, wanted:
       autoInk: onDark ? 'white' : 'black',
       padding: GROUP_PICTURE_PADDING,
       filename: 'group',
-      imagesWait: { leftMs: IMAGES_WAIT_MS },
+      imagesWait: { leftMs: waitMs },
       onImagesMissing: (images) => (missing = images),
     });
     return { blob, missing };
@@ -129,7 +134,8 @@ export function useGroupImage(source: GroupSource | null, on: 'page' | 'app' = '
     return bounds ? exportPixelSize(bounds, GROUP_PICTURE_PADDING, 1) : { width: 0, height: 0 };
   }, [source]);
   const [drawn, setDrawn] = useState<{ url: string | null; failed: boolean }>({ url: null, failed: false });
-  const [imagesArrived, setImagesArrived] = useState(0);
+  /** How often in a row a source has been drawn again for an image that came late. */
+  const [late, setLate] = useState<{ source: GroupSource | null; times: number }>({ source: null, times: 0 });
 
   useEffect(() => {
     // Hidden, it has no size, and nothing to draw.
@@ -141,12 +147,13 @@ export function useGroupImage(source: GroupSource | null, on: 'page' | 'app' = '
       Math.sqrt(PICTURE_MAX_PIXELS / (width * height)),
       PICTURE_MAX_SIDE / Math.max(width, height),
     );
-    drawInTurn(source, scale, onDark, () => wanted).then(
+    const times = late.source === source ? late.times : 0;
+    drawInTurn(source, scale, onDark, IMAGES_WAIT_MS * 4 ** times, () => wanted).then(
       (drawing) => {
         if (!wanted || !drawing) return;
         setDrawn({ url: URL.createObjectURL(drawing.blob), failed: false });
         if (drawing.missing.length === 0) return;
-        stopWaiting = whenOneArrives(drawing.missing, () => setImagesArrived((times) => times + 1));
+        stopWaiting = whenOneArrives(drawing.missing, () => setLate({ source, times: times + 1 }));
       },
       (error) => {
         console.error('[diagram] Failed to draw a group in the writing:', error);
@@ -157,7 +164,7 @@ export function useGroupImage(source: GroupSource | null, on: 'page' | 'app' = '
       wanted = false;
       stopWaiting();
     };
-  }, [source, width, height, onDark, imagesArrived]);
+  }, [source, width, height, onDark, late]);
 
   // Each picture is let go when the next replaces it, or when the diagram closes.
   const { url } = drawn;
