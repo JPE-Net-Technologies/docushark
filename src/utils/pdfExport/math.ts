@@ -1,183 +1,240 @@
 /**
- * Math in PDF export: LaTeX rendered to images, inline and as blocks.
+ * Equations in PDF export.
+ *
+ * A layout needs an equation's size before it places anything, and drawing
+ * happens mid-line, where nothing can be waited for. So a layout first sets
+ * every equation of its pages (`prepareEquations`), and one that draws also
+ * makes their pictures, as the export does for emoji. Paper Mode lays out with
+ * the same sizes, so its pages break where the PDF's do.
+ *
+ * LaTeX that KaTeX can't read prints as it is, in red, as the editor shows it.
+ * An equation that couldn't be set or drawn (KaTeX or a font didn't load)
+ * prints as its LaTeX too, and the export says so.
  */
 
 import type { JSONContent } from '@tiptap/core';
-import { PDF_FONT_MONO } from './fonts';
-import { checkPageBreak, type PDFRenderContext } from './context';
-import { calculateScaledDimensions, convertSvgToPng, getImageDimensions } from './images';
+import {
+  EquationTimeout,
+  PICTURE_EM,
+  pictureBox,
+  pictureSource,
+  setEquation,
+  type PictureFrame,
+  type SetEquation,
+} from '../equationPicture';
+import { checkPageBreak, pageContentHeight, type PDFRenderContext } from './context';
+import { EQUATIONS } from './fallbackFonts';
+import { convertSvgToPng, rasterScale } from './images';
 import { PDF_STYLE } from './style';
+import {
+  captionSegments,
+  displaySegments,
+  equationColor,
+  extractSegments,
+  latexOf,
+  lineHeightOf,
+  renderSegmentedText,
+} from './text';
 
-/**
- * Render an inline math node (renders LaTeX formula as text fallback).
- * KaTeX → SVG → canvas → PNG would be ideal but requires DOM access;
- * we render the formula as styled monospace text in the PDF.
- */
-export async function renderMathInline(ctx: PDFRenderContext, node: JSONContent): Promise<void> {
-  const latex = (node.attrs?.['latex'] as string | undefined) || '';
-  if (!latex) return;
-
-  // Try rendering via KaTeX → SVG → PNG
-  const dataUrl = await renderLatexToImage(latex, false);
-  if (dataUrl) {
-    await renderMathImage(ctx, dataUrl, false);
-    return;
-  }
-
-  // Fallback: render as styled monospace text
-  ctx.doc.setFont(PDF_FONT_MONO, 'italic');
-  ctx.doc.setFontSize(PDF_STYLE.bodyFontSize);
-  ctx.doc.setTextColor(100, 0, 100);
-  ctx.doc.text(latex, ctx.marginLeft, ctx.y);
-  const lineH = PDF_STYLE.bodyFontSize * 0.352778 * PDF_STYLE.lineHeight;
-  ctx.y += lineH;
-  ctx.doc.setFont(ctx.textFont, 'normal');
-  ctx.doc.setTextColor(0, 0, 0);
+/** An equation as it will be printed. */
+interface Use {
+  node: JSONContent;
+  color: string;
+  /** Its text's size, in points. */
+  size: number;
+  /** Whether it's drawn in a line of text, so that its picture must be there first. */
+  inLine: boolean;
 }
 
-/**
- * Render a block math node (display-mode LaTeX equation).
- */
-export async function renderMathBlock(ctx: PDFRenderContext, node: JSONContent): Promise<void> {
-  const latex = (node.attrs?.['latex'] as string | undefined) || '';
-  if (!latex) return;
+const isDisplay = (node: JSONContent): boolean => node.type === 'mathBlock';
+const keyOf = (node: JSONContent): string => `${isDisplay(node) ? 'D' : 'I'}${latexOf(node)}`;
 
-  const dataUrl = await renderLatexToImage(latex, true);
-  if (dataUrl) {
-    await renderMathImage(ctx, dataUrl, true);
-    return;
+/** The equations of the pages being laid out. */
+export class PdfEquations {
+  /** By `keyOf`: null when KaTeX can't read it, missing when it couldn't be set. */
+  private readonly sets = new Map<string, SetEquation | null>();
+  /** How many rows KaTeX numbered by itself (`align`) before this equation on its page, as it counts them on screen. */
+  private readonly numbered = new Map<JSONContent, number>();
+  private readonly pictures = new Map<string, { data: string; frame: PictureFrame }>();
+
+  /** @param dpi pixels to the inch in the pictures, or null when only laying out */
+  constructor(private readonly dpi: number | null) {}
+
+  /** An equation, set: null when KaTeX can't read it, undefined when it couldn't be set. Its LaTeX prints instead. */
+  sizeOf(node: JSONContent): SetEquation | null | undefined {
+    return this.sets.get(keyOf(node));
   }
 
-  // Fallback: render as styled monospace block
-  checkPageBreak(ctx, PDF_STYLE.bodyFontSize * 0.352778 * PDF_STYLE.lineHeight + 8);
-  ctx.y += 4;
-  ctx.doc.setFont(PDF_FONT_MONO, 'italic');
-  ctx.doc.setFontSize(PDF_STYLE.bodyFontSize);
-  ctx.doc.setTextColor(100, 0, 100);
-  const lines = ctx.doc.splitTextToSize(latex, ctx.contentWidth - 20);
-  const centerX = ctx.marginLeft + ctx.contentWidth / 2;
-  ctx.doc.text(lines, centerX, ctx.y, { align: 'center' });
-  const lineH = PDF_STYLE.bodyFontSize * 0.352778 * PDF_STYLE.lineHeight;
-  ctx.y += lines.length * lineH + 4;
-  ctx.doc.setFont(ctx.textFont, 'normal');
-  ctx.doc.setTextColor(0, 0, 0);
-}
-
-/**
- * Render a LaTeX formula to a PNG data URL via KaTeX → SVG → canvas.
- * Returns null if KaTeX is not available or rendering fails.
- */
-async function renderLatexToImage(latex: string, displayMode: boolean): Promise<string | null> {
-  try {
-    // Dynamically import KaTeX (it's already bundled for the editor)
-    const katex = await import('katex');
-    const html = katex.default.renderToString(latex, {
-      displayMode,
-      throwOnError: false,
+  /** Set every equation of `pages`, each page's in order. */
+  async set(pages: readonly Use[][]): Promise<void> {
+    const distinct = new Map(pages.flat().map(({ node }) => [keyOf(node), node]));
+    let limitMs: number | undefined;
+    let error: unknown;
+    await inBatches([...distinct], 20, async ([key, node]) => {
+      try {
+        this.sets.set(key, await setEquation(latexOf(node), isDisplay(node), limitMs));
+      } catch (reason) {
+        error ??= reason;
+        // One wait is enough: what hasn't loaded by now isn't waited for again.
+        if (reason instanceof EquationTimeout) limitMs = 0;
+      }
     });
+    if (error) console.warn('[PDF Export] Some equations print as their LaTeX:', error);
 
-    // Create an offscreen container and render the KaTeX HTML
-    const container = document.createElement('div');
-    container.style.position = 'absolute';
-    container.style.left = '-9999px';
-    container.style.top = '0';
-    container.style.fontSize = displayMode ? PDF_STYLE.mathBlockFontSize : PDF_STYLE.mathInlineFontSize;
-    container.style.color = '#000000';
-    container.style.background = 'transparent';
-    container.innerHTML = html;
-    document.body.appendChild(container);
-
-    // Use html2canvas-like approach: render to SVG foreignObject → canvas
-    const width = container.offsetWidth + 8;
-    const height = container.offsetHeight + 4;
-    document.body.removeChild(container);
-
-    // Build an SVG with foreignObject containing the KaTeX output
-    const svgNS = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(svgNS, 'svg');
-    svg.setAttribute('width', String(width * 2));
-    svg.setAttribute('height', String(height * 2));
-    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-
-    const fo = document.createElementNS(svgNS, 'foreignObject');
-    fo.setAttribute('width', String(width));
-    fo.setAttribute('height', String(height));
-
-    const body = document.createElement('div');
-    body.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
-    body.style.fontSize = displayMode ? PDF_STYLE.mathBlockFontSize : PDF_STYLE.mathInlineFontSize;
-    body.style.color = '#000000';
-    body.style.fontFamily = 'KaTeX_Main, serif';
-    body.innerHTML = html;
-    fo.appendChild(body);
-    svg.appendChild(fo);
-
-    // Inline the KaTeX CSS for the SVG
-    const katexStyles = document.querySelectorAll('style, link[rel="stylesheet"]');
-    let cssText = '';
-    for (const el of Array.from(katexStyles)) {
-      if (el instanceof HTMLStyleElement) {
-        cssText += el.textContent || '';
+    for (const page of pages) {
+      let numbers = 0;
+      for (const { node } of page) {
+        this.numbered.set(node, numbers);
+        numbers += this.sizeOf(node)?.numbers ?? 0;
       }
     }
-    if (cssText) {
-      const style = document.createElementNS(svgNS, 'style');
-      style.textContent = cssText;
-      svg.insertBefore(style, svg.firstChild);
+  }
+
+  /**
+   * Make an equation's picture, for text of `size` points; `across` sets a
+   * numbered one that many ems wide. When it can't be made, the equation has
+   * no size from then on, so that its LaTeX prints.
+   */
+  async makePicture(node: JSONContent, color: string, size: number, across?: number): Promise<void> {
+    const set = this.sizeOf(node);
+    if (this.dpi === null || !set?.width) return;
+    const key = this.pictureKey(node, color, across);
+    if (this.pictures.has(key)) return;
+    try {
+      const { src, ...frame } = pictureSource(set, color, this.numbered.get(node), across);
+      const { width, height } = pictureBox(frame, 0, 0, PICTURE_EM);
+      const scale = rasterScale(width, height, frame.pictureWidth * size * 0.352778, this.dpi, 0);
+      this.pictures.set(key, { data: await convertSvgToPng(src, scale), frame });
+    } catch (error) {
+      console.warn('[PDF Export] An equation prints as its LaTeX:', latexOf(node), error);
+      this.sets.delete(keyOf(node));
     }
+  }
 
-    const svgData = new XMLSerializer().serializeToString(svg);
-    const svgDataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgData);
+  /** Make the pictures of the equations drawn in lines, each once, for the largest text it's in. */
+  async makePictures(uses: readonly Use[]): Promise<void> {
+    const largest = new Map<string, Use>();
+    for (const use of uses) {
+      const key = this.pictureKey(use.node, use.color);
+      if (use.inLine && use.size > (largest.get(key)?.size ?? 0)) largest.set(key, use);
+    }
+    await inBatches([...largest.values()], 8, ({ node, color, size }) => this.makePicture(node, color, size));
+  }
 
-    // Render SVG → canvas → PNG
-    const pngDataUrl = await convertSvgToPng(svgDataUrl, 2);
-    return pngDataUrl;
-  } catch (error) {
-    console.warn('[PDF Export] LaTeX rendering failed, using fallback:', error);
-    return null;
+  /** Draw an equation with its left edge at `x` and its baseline at `y`, `em` mm to the em. */
+  draw(ctx: PDFRenderContext, node: JSONContent, color: string, x: number, y: number, em: number, across?: number): void {
+    if (this.dpi === null || !this.sizeOf(node)?.width) return;
+    const key = this.pictureKey(node, color, across);
+    const picture = this.pictures.get(key);
+    if (!picture) {
+      ctx.doc.noteLeftOut?.(EQUATIONS);
+      return;
+    }
+    ctx.doc.addImage({
+      imageData: picture.data,
+      format: 'PNG',
+      ...pictureBox(picture.frame, x, y, em),
+      compression: ctx.imageCompression,
+      // One copy of each picture in the file, however often it's used.
+      alias: `equation:${key}`,
+    });
+  }
+
+  private pictureKey(node: JSONContent, color: string, across?: number): string {
+    const numbered = this.sizeOf(node)?.numbers ? this.numbered.get(node) : 0;
+    return `${color} ${numbered} ${across ?? ''} ${keyOf(node)}`;
   }
 }
 
-/**
- * Render a math formula image (from KaTeX) into the PDF.
- */
-async function renderMathImage(ctx: PDFRenderContext, dataUrl: string, isBlock: boolean): Promise<void> {
-  try {
-    const dimensions = await getImageDimensions(dataUrl);
-    const maxWidth = isBlock ? ctx.contentWidth * 0.8 : ctx.contentWidth * 0.3;
-    const maxHeight = isBlock ? PDF_STYLE.mathBlockMaxHeight : PDF_STYLE.mathInlineMaxHeight;
-
-    const scaled = calculateScaledDimensions(dimensions.width, dimensions.height, maxWidth, maxHeight);
-
-    if (isBlock) {
-      checkPageBreak(ctx, scaled.height + 8);
-      ctx.y += 2;
-      const x = ctx.marginLeft + (ctx.contentWidth - scaled.width) / 2;
-      ctx.doc.addImage({
-        imageData: dataUrl,
-        format: 'PNG',
-        x,
-        y: ctx.y,
-        width: scaled.width,
-        height: scaled.height,
-        compression: ctx.imageCompression,
-      });
-      ctx.y += scaled.height + 4;
-    } else {
-      // Inline: just place at current position (simplified — true inline would need cursor tracking)
-      checkPageBreak(ctx, scaled.height + 2);
-      ctx.doc.addImage({
-        imageData: dataUrl,
-        format: 'PNG',
-        x: ctx.marginLeft,
-        y: ctx.y - scaled.height * 0.7,
-        width: scaled.width,
-        height: scaled.height,
-        compression: ctx.imageCompression,
-      });
-      ctx.y += scaled.height * 0.3 + 2;
-    }
-  } catch (error) {
-    console.warn('[PDF Export] Failed to render math image:', error);
+/** Do `work` for each of `items`, `size` at a time, letting the page answer in between: a thesis holds thousands. */
+async function inBatches<T>(items: readonly T[], size: number, work: (item: T) => Promise<void>): Promise<void> {
+  let since = performance.now();
+  for (let i = 0; i < items.length; i += size) {
+    await Promise.all(items.slice(i, i + size).map(work));
+    if (performance.now() - since < 50) continue;
+    await new Promise((resolve) => setTimeout(resolve));
+    since = performance.now();
   }
+}
+
+/** Every equation in `node`, in order, in the colour and at the size its renderer prints it. */
+function usesIn(node: JSONContent, around: number, inTable = false, out: Use[] = []): Use[] {
+  if (isDisplay(node)) {
+    for (const seg of displaySegments(node)) out.push({ node, color: equationColor(seg), size: around, inLine: inTable });
+    return out;
+  }
+  const size =
+    node.type === 'heading' ? PDF_STYLE.headingSizes[Number(node.attrs?.['level'])] ?? around
+    : node.type === 'table' ? PDF_STYLE.tableFontSize
+    : node.type === 'figcaption' ? PDF_STYLE.captionFontSize
+    : around;
+  const children = node.content ?? [];
+  if (children.some((child) => child.type === 'mathInline')) {
+    const segments = node.type === 'figcaption' ? captionSegments(node) : extractSegments(node);
+    for (const seg of segments) {
+      if (seg.equation) out.push({ node: seg.equation, color: equationColor(seg), size: size * seg.fontSizeScale, inLine: true });
+    }
+  }
+  for (const child of children) usesIn(child, size, inTable || node.type === 'table', out);
+  return out;
+}
+
+/**
+ * Set every equation in `pages` (the prose pages' root nodes). With `dpi` (an
+ * export that draws), also make the pictures of those in lines of text.
+ */
+export async function prepareEquations(pages: readonly JSONContent[], dpi: number | null): Promise<PdfEquations> {
+  const equations = new PdfEquations(dpi);
+  const uses = pages.map((page) => usesIn(page, PDF_STYLE.bodyFontSize));
+  if (uses.every((page) => page.length === 0)) return equations;
+  await equations.set(uses);
+  if (dpi !== null) await equations.makePictures(uses.flat());
+  return equations;
+}
+
+/**
+ * Render an equation on its own line: centred, at the text's size, shrunk only
+ * when it's wider than the text or taller than the page. Its number, if it has
+ * one, goes at the text's right edge.
+ */
+export async function renderMathBlock(ctx: PDFRenderContext, node: JSONContent, listLevel: number): Promise<void> {
+  const segments = displaySegments(node);
+  if (segments.length === 0) return;
+  const fontSize = PDF_STYLE.bodyFontSize;
+  const color = equationColor(segments[0]!);
+  const indentMm = listLevel * PDF_STYLE.listIndent;
+  const startX = ctx.marginLeft + indentMm;
+  const availableWidth = ctx.contentWidth - indentMm;
+  const after = PDF_STYLE.mathBlockSpaceAfter;
+
+  let em = fontSize * 0.352778;
+  let across: number | undefined;
+  const set = ctx.equations.sizeOf(node);
+  if (set) {
+    em *= Math.min(
+      1,
+      availableWidth / ((set.width - set.tag) * em),
+      (pageContentHeight(ctx) - after) / ((set.ascent + set.depth) * em),
+    );
+    if (set.tag > 0) across = availableWidth / em;
+    await ctx.equations.makePicture(node, color, fontSize, across);
+  }
+  const size = ctx.equations.sizeOf(node);
+  if (!size) {
+    // Its LaTeX, which `layoutLines` puts in its place.
+    renderSegmentedText(ctx, segments, fontSize, 'normal', startX, availableWidth, 'center');
+    ctx.y += 2;
+    return;
+  }
+
+  const width = (across ?? size.width) * em;
+  const height = (size.ascent + size.depth) * em;
+  // None at the top of a page, which the check below may start.
+  const before = (): number => (ctx.y > ctx.marginTop ? PDF_STYLE.mathBlockSpaceBefore : 0);
+  checkPageBreak(ctx, before() + height + after);
+  ctx.y += before();
+  // `ctx.y` is the next line's baseline: the equation starts where that line's text would.
+  const top = ctx.y - PDF_STYLE.lineAscent * lineHeightOf(fontSize);
+  ctx.equations.draw(ctx, node, color, startX + (availableWidth - width) / 2, top + size.ascent * em, em, across);
+  ctx.y += height + after;
 }

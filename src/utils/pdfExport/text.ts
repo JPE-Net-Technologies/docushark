@@ -8,12 +8,16 @@ import { PDF_FONT_MONO } from './fonts';
 import { formatFileSize } from '../byteSize';
 import { parseHeadingHref } from '../headingLinks';
 import { NAMED_COLORS } from '../color';
-import { checkPageBreak, type PDFRenderContext, type TextSegment } from './context';
+import { KATEX_SETTINGS } from '../equationPicture';
+import { checkPageBreak, pageContentHeight, type PDFRenderContext, type TextSegment } from './context';
+import { EQUATIONS } from './fallbackFonts';
 import { type BreakAt, type InlinePosition, withBlockId } from './pager';
 import { PDF_STYLE } from './style';
-import { breakOversizedWord, breakTokens } from './lineBreaks';
+import { breakOversizedWord, breakTokens, breaksBesideEquation } from './lineBreaks';
 
 export { breakOversizedWord } from './lineBreaks';
+
+const LINK_BLUE: [number, number, number] = [37, 99, 235];
 
 /**
  * Extract styled text segments from a node's content.
@@ -26,11 +30,12 @@ export function extractSegments(node: JSONContent): TextSegment[] {
 
   for (let source = 0; source < node.content.length; source++) {
     const child = node.content[source]!;
-    if (child.type === 'text') {
+    if (child.type === 'text' || child.type === 'mathInline') {
+      const equation = child.type === 'mathInline';
       const marks = child.marks || [];
       const seg: TextSegment = {
         source,
-        text: child.text || '',
+        text: equation ? latexText(child) : child.text || '',
         bold: marks.some((m) => m.type === 'bold'),
         italic: marks.some((m) => m.type === 'italic'),
         underline: marks.some((m) => m.type === 'underline'),
@@ -65,6 +70,10 @@ export function extractSegments(node: JSONContent): TextSegment[] {
         seg.link = linkMark.attrs['href'] as string;
       }
 
+      if (equation) {
+        if (!seg.text) continue;
+        seg.equation = child;
+      }
       segments.push(seg);
     } else if (child.type === 'hardBreak') {
       segments.push({
@@ -112,10 +121,43 @@ export function extractSegments(node: JSONContent): TextSegment[] {
         color: null, highlight: null, fontSizeScale: 1, yOffset: 0,
       });
     }
-    // Skip other non-text inline nodes (mathInline handled separately at block level)
+    // Skip other non-text inline nodes
   }
 
   return segments;
+}
+
+/** An equation's LaTeX as KaTeX reads it. */
+export function latexOf(node: JSONContent): string {
+  const latex = node.attrs?.['latex'] as unknown;
+  return typeof latex === 'string' ? latex : '';
+}
+
+/** An equation's LaTeX as text: on one line, and '' when there's nothing to print. */
+export function latexText(node: JSONContent): string {
+  return latexOf(node).replace(/\s+/g, ' ').trim();
+}
+
+/** An equation on its own line, as a segment; none when it's empty. */
+export function displaySegments(node: JSONContent): TextSegment[] {
+  const text = latexText(node);
+  if (!text) return [];
+  return [{
+    text, equation: node,
+    bold: false, italic: false, underline: false, strike: false, code: false,
+    color: null, highlight: null, fontSizeScale: 1, yOffset: 0,
+  }];
+}
+
+/** A caption's segments, in the caption's grey where they have no colour of their own. */
+export function captionSegments(node: JSONContent): TextSegment[] {
+  return extractSegments(node).map((seg) => (seg.color || seg.link ? seg : { ...seg, color: PDF_STYLE.captionColor }));
+}
+
+/** The colour an equation is printed in: its text's, as CSS. */
+export function equationColor(seg: TextSegment): string {
+  const [r, g, b] = (seg.color ? parseColor(seg.color) : seg.link ? LINK_BLUE : null) ?? [0, 0, 0];
+  return `rgb(${r}, ${g}, ${b})`;
 }
 
 /**
@@ -243,15 +285,78 @@ export function renderSegmentedText(
   drawLines(ctx, lines, fontSize, defaultStyle, startX, availableWidth, textAlign, lineAt);
 }
 
-/** A word (or a run of spaces) of a laid-out line, and where in its segment it starts. */
-interface WordChunk { text: string; seg: TextSegment; offset: number; }
+/** An equation in a line, at the size it's printed: in mm, from its baseline. */
+interface LineEquation {
+  node: JSONContent;
+  em: number;
+  width: number;
+  ascent: number;
+  depth: number;
+}
 
-/** One laid-out line: its words and its width. */
-export interface TextLine { chunks: WordChunk[]; width: number; }
+/** A word (or a run of spaces, or an equation) of a laid-out line, and where in its segment it starts. */
+interface WordChunk { text: string; seg: TextSegment; offset: number; equation?: LineEquation; }
+
+/** One laid-out line: its words, its width, and the room its equations need above and below a line of text. */
+export interface TextLine { chunks: WordChunk[]; width: number; above: number; below: number; }
 
 /** The height of one line of text at `fontSize` (pt), in mm. */
 export function lineHeightOf(fontSize: number): number {
   return fontSize * 0.352778 * PDF_STYLE.lineHeight;
+}
+
+/** The height of `lines`, or of those from `from` to `to`, in mm. */
+export function heightOfLines(lines: readonly TextLine[], fontSize: number, from = 0, to = lines.length): number {
+  let extra = 0;
+  for (let i = from; i < to; i++) extra += lines[i]!.above + lines[i]!.below;
+  return (to - from) * lineHeightOf(fontSize) + extra;
+}
+
+/**
+ * `segments` with their LaTeX in place of the equations that can't be drawn:
+ * in red when KaTeX can't read it, as the editor shows it, and reported when
+ * what draws it didn't load.
+ */
+function withSources(ctx: PDFRenderContext, segments: TextSegment[]): TextSegment[] {
+  if (!segments.some((seg) => seg.equation)) return segments;
+  return segments.map((seg) => {
+    const { equation, ...source } = seg;
+    const size = equation && ctx.equations.sizeOf(equation);
+    if (!equation || size) return seg;
+    if (size === null) return { ...source, color: KATEX_SETTINGS.errorColor };
+    ctx.doc.noteLeftOut?.(EQUATIONS);
+    return source;
+  });
+}
+
+/** An equation at its text's size, shrunk only if it's wider than the line or taller than half a page. */
+function inLine(ctx: PDFRenderContext, node: JSONContent, seg: TextSegment, fontSize: number, availableWidth: number): LineEquation {
+  const size = ctx.equations.sizeOf(node)!;
+  const em = fontSize * seg.fontSizeScale * 0.352778;
+  const height = (size.ascent + size.depth) * em;
+  const scale = Math.min(1, Math.max(1, availableWidth) / (size.width * em), pageContentHeight(ctx) / 2 / height);
+  return { node, em: em * scale, width: size.width * em * scale, ascent: size.ascent * em * scale, depth: size.depth * em * scale };
+}
+
+/** The room a line of `chunks` needs above and below a line of text. */
+function roomFor(chunks: WordChunk[], fontSize: number): { above: number; below: number } {
+  let above = 0;
+  let below = 0;
+  for (const { equation, seg } of chunks) {
+    if (!equation) continue;
+    const space = equation.node.type === 'mathBlock' ? PDF_STYLE.mathClearance : 0;
+    above = Math.max(above, space + equation.ascent - seg.yOffset - PDF_STYLE.lineAscent * lineHeightOf(fontSize));
+    below = Math.max(below, space + equation.depth + seg.yOffset - PDF_STYLE.lineDescent * lineHeightOf(fontSize));
+  }
+  return { above, below };
+}
+
+/** Whether a line may break between two neighbouring words. */
+function mayBreakBetween(a: WordChunk, b: WordChunk): boolean {
+  if (a.equation && b.equation) return true;
+  if (a.equation) return breaksBesideEquation(b.text, 'after');
+  if (b.equation) return breaksBesideEquation(a.text, 'before');
+  return true;
 }
 
 /**
@@ -268,9 +373,13 @@ export function layoutLines(
   // Break segments into words, preserving which segment each word belongs to,
   // and where in it the word starts (for page-break positions, DSK-252)
   const words: WordChunk[] = [];
-  for (const seg of segments) {
+  for (const seg of withSources(ctx, segments)) {
     if (seg.text === '\n') {
       words.push({ text: '\n', seg, offset: 0 });
+      continue;
+    }
+    if (seg.equation) {
+      words.push({ text: seg.text, seg, offset: 0, equation: inLine(ctx, seg.equation, seg, fontSize, availableWidth) });
       continue;
     }
     // Split on word boundaries but keep leading/trailing spaces with the word,
@@ -289,26 +398,29 @@ export function layoutLines(
   const lines: TextLine[] = [];
   let currentLine: WordChunk[] = [];
   let currentLineWidth = 0;
+  const endLine = (): void => {
+    lines.push({ chunks: currentLine, width: currentLineWidth, ...roomFor(currentLine, fontSize) });
+    currentLine = [];
+    currentLineWidth = 0;
+  };
+  const widthOf = (word: WordChunk): number =>
+    word.equation ? word.equation.width : measureTextWidth(ctx, word.seg, word.text, fontSize, defaultStyle);
 
-  for (const word of words) {
+  for (let w = 0; w < words.length; w++) {
+    const word = words[w]!;
     if (word.text === '\n') {
-      lines.push({ chunks: currentLine, width: currentLineWidth });
-      currentLine = [];
-      currentLineWidth = 0;
+      endLine();
       continue;
     }
 
-    const wordWidth = measureTextWidth(ctx, word.seg, word.text, fontSize, defaultStyle);
+    const wordWidth = widthOf(word);
 
     // Single token wider than the entire line — fall back to character-level
     // breaking so the text can't overflow the column / page. Whitespace-only
-    // tokens skip this path; they collapse naturally at line boundaries.
-    if (wordWidth > availableWidth && !/^ +$/.test(word.text)) {
-      if (currentLine.length > 0) {
-        lines.push({ chunks: currentLine, width: currentLineWidth });
-        currentLine = [];
-        currentLineWidth = 0;
-      }
+    // tokens skip this path; they collapse naturally at line boundaries. An
+    // equation never is: it's shrunk to the line.
+    if (wordWidth > availableWidth && !word.equation && !/^ +$/.test(word.text)) {
+      if (currentLine.length > 0) endLine();
       applySegmentFont(ctx, word.seg, fontSize, defaultStyle);
       const pieces = breakOversizedWord(
         word.text,
@@ -319,7 +431,7 @@ export function layoutLines(
       for (let i = 0; i < pieces.length - 1; i++) {
         const pieceText = pieces[i]!;
         const pieceWidth = measureTextWidth(ctx, word.seg, pieceText, fontSize, defaultStyle);
-        lines.push({ chunks: [{ text: pieceText, seg: word.seg, offset: pieceOffset }], width: pieceWidth });
+        lines.push({ chunks: [{ text: pieceText, seg: word.seg, offset: pieceOffset }], width: pieceWidth, above: 0, below: 0 });
         pieceOffset += pieceText.length;
       }
       const lastPiece = pieces[pieces.length - 1]!;
@@ -328,10 +440,18 @@ export function layoutLines(
       continue;
     }
 
-    if (currentLineWidth + wordWidth > availableWidth && currentLine.length > 0) {
-      lines.push({ chunks: currentLine, width: currentLineWidth });
-      currentLine = [];
-      currentLineWidth = 0;
+    // What must stay with this word: an equation and the text touching it.
+    let together = wordWidth;
+    for (let n = w + 1; n < words.length && words[n]!.text !== '\n' && !mayBreakBetween(words[n - 1]!, words[n]!); n++) {
+      together += widthOf(words[n]!);
+    }
+    const previous = currentLine[currentLine.length - 1];
+    const attached = previous !== undefined && !mayBreakBetween(previous, word);
+    // Too wide for any line, it breaks where it must.
+    const needed = together > availableWidth || attached ? wordWidth : together;
+
+    if (currentLineWidth + needed > availableWidth && currentLine.length > 0) {
+      endLine();
       // A space that doesn't fit ends the line instead of opening the next.
       // CJK text, filling lines a character at a time, meets this all the time
       // (DSK-247).
@@ -341,15 +461,14 @@ export function layoutLines(
     currentLine.push(word);
     currentLineWidth += wordWidth;
   }
-  if (currentLine.length > 0) {
-    lines.push({ chunks: currentLine, width: currentLineWidth });
-  }
+  if (currentLine.length > 0) endLine();
   return lines;
 }
 
 /**
- * Draw laid-out lines from `ctx.y`, one line height apart, breaking the page
- * before any line that doesn't fit. `from` and `to` draw part of them.
+ * Draw laid-out lines from `ctx.y`, one line height apart (and further where
+ * an equation needs the room), breaking the page before any line that doesn't
+ * fit. `from` and `to` draw part of them.
  */
 export function drawLines(
   ctx: PDFRenderContext,
@@ -372,11 +491,12 @@ export function drawLines(
     const inline = first && first.seg.source !== undefined
       ? { child: first.seg.source, offset: first.offset }
       : undefined;
-    checkPageBreak(ctx, lineHeightMm, lineAt(lineIndex, inline));
+    checkPageBreak(ctx, line.above + lineHeightMm + line.below, lineAt(lineIndex, inline));
+    ctx.y += line.above;
 
     // Calculate x offset for alignment
     let lineX = startX;
-    if (textAlign === 'center') {
+    if (textAlign === 'center' || first?.equation?.node.type === 'mathBlock') {
       lineX = startX + (availableWidth - line.width) / 2;
     } else if (textAlign === 'right') {
       lineX = startX + availableWidth - line.width;
@@ -385,10 +505,11 @@ export function drawLines(
     // Neighbouring words with the same style go out as one text run (DSK-252):
     // one font change, one colour and one text operator instead of one per
     // word and space. jsPDF doesn't kern, so the glyphs land where they did.
-    const runs: Array<{ text: string; seg: TextSegment }> = [];
+    const runs: Array<{ text: string; seg: TextSegment; equation?: LineEquation }> = [];
     for (const chunk of line.chunks) {
       const last = runs[runs.length - 1];
-      if (last && sameRunStyle(last.seg, chunk.seg)) last.text += chunk.text;
+      if (chunk.equation) runs.push({ text: chunk.text, seg: chunk.seg, equation: chunk.equation });
+      else if (last && !last.equation && sameRunStyle(last.seg, chunk.seg)) last.text += chunk.text;
       else runs.push({ text: chunk.text, seg: chunk.seg });
     }
 
@@ -402,27 +523,34 @@ export function drawLines(
         const rgb = parseColor(seg.color);
         if (rgb) ctx.doc.setTextColor(rgb[0], rgb[1], rgb[2]);
       } else if (seg.link) {
-        ctx.doc.setTextColor(37, 99, 235); // link blue
+        ctx.doc.setTextColor(...LINK_BLUE);
       } else {
         ctx.doc.setTextColor(0, 0, 0);
       }
 
-      const chunkWidth = ctx.doc.getTextWidth(chunk.text);
+      const equation = chunk.equation;
+      const chunkWidth = equation ? equation.width : ctx.doc.getTextWidth(chunk.text);
       const yPos = ctx.y + seg.yOffset;
+      // What a highlight, a code background and a link cover: the text's
+      // height, or all of a taller equation.
+      const boxTop = yPos - Math.max(lineHeightMm * 0.7, equation?.ascent ?? 0);
+      const boxHeight = equation
+        ? yPos + Math.max(lineHeightMm * 0.2, equation.depth) - boxTop
+        : lineHeightMm * 0.9;
 
       // Render highlight background
       if (seg.highlight) {
         const rgb = parseColor(seg.highlight);
         if (rgb) {
           ctx.doc.setFillColor(rgb[0], rgb[1], rgb[2]);
-          ctx.doc.rect(cursorX, yPos - lineHeightMm * 0.7, chunkWidth, lineHeightMm * 0.9, 'F');
+          ctx.doc.rect(cursorX, boxTop, chunkWidth, boxHeight, 'F');
         }
       }
 
       // Render inline code background
       if (seg.code) {
         ctx.doc.setFillColor(PDF_STYLE.codeBlockBg);
-        ctx.doc.rect(cursorX - 0.5, yPos - lineHeightMm * 0.7, chunkWidth + 1, lineHeightMm * 0.9, 'F');
+        ctx.doc.rect(cursorX - 0.5, boxTop, chunkWidth + 1, boxHeight, 'F');
         // Reset text color after fill
         if (seg.color) {
           const rgb = parseColor(seg.color);
@@ -433,12 +561,11 @@ export function drawLines(
       }
 
       // Draw text
-      ctx.doc.text(chunk.text, cursorX, yPos);
+      if (equation) ctx.equations.draw(ctx, equation.node, equationColor(seg), cursorX, yPos, equation.em);
+      else ctx.doc.text(chunk.text, cursorX, yPos);
 
       // Hyperlink + auto-underline for links
       if (seg.link) {
-        const linkY = yPos - lineHeightMm * 0.7;
-        const linkH = lineHeightMm * 0.9;
         const headingLink = parseHeadingHref(seg.link);
         if (headingLink) {
           // Defer — we don't know the target's PDF page until the whole doc
@@ -446,9 +573,9 @@ export function drawLines(
           ctx.deferredHeadingLinks.push({
             pdfPage: ctx.pageNumber,
             x: cursorX,
-            y: linkY,
+            y: boxTop,
             w: chunkWidth,
-            h: linkH,
+            h: boxHeight,
             targetPageId: headingLink.pageId,
             targetHeadingIndex: headingLink.index,
             targetHeadingId: headingLink.blockId,
@@ -458,21 +585,21 @@ export function drawLines(
           const targetId = seg.link.slice('docushark://page/'.length);
           const targetPage = ctx.pageIdToPdfPage[targetId];
           if (targetPage !== undefined) {
-            ctx.doc.link(cursorX, linkY, chunkWidth, linkH, { pageNumber: targetPage });
+            ctx.doc.link(cursorX, boxTop, chunkWidth, boxHeight, { pageNumber: targetPage });
           }
         } else {
-          ctx.doc.link(cursorX, linkY, chunkWidth, linkH, { url: seg.link });
+          ctx.doc.link(cursorX, boxTop, chunkWidth, boxHeight, { url: seg.link });
         }
-        if (!seg.underline) {
+        if (!seg.underline && !equation) {
           const underY = yPos + 1;
-          ctx.doc.setDrawColor(37, 99, 235);
+          ctx.doc.setDrawColor(...LINK_BLUE);
           ctx.doc.setLineWidth(0.2);
           ctx.doc.line(cursorX, underY, cursorX + chunkWidth, underY);
         }
       }
 
-      // Draw underline
-      if (seg.underline) {
+      // Draw underline (on screen, no line goes under or through an equation)
+      if (seg.underline && !equation) {
         const underY = yPos + 1;
         ctx.doc.setDrawColor(seg.color ? (parseColor(seg.color) || [0, 0, 0])[0] : 0,
                              seg.color ? (parseColor(seg.color) || [0, 0, 0])[1] : 0,
@@ -482,7 +609,7 @@ export function drawLines(
       }
 
       // Draw strikethrough
-      if (seg.strike) {
+      if (seg.strike && !equation) {
         const strikeY = yPos - lineHeightMm * 0.25;
         ctx.doc.setDrawColor(seg.color ? (parseColor(seg.color) || [0, 0, 0])[0] : 0,
                              seg.color ? (parseColor(seg.color) || [0, 0, 0])[1] : 0,
@@ -494,7 +621,7 @@ export function drawLines(
       cursorX += chunkWidth;
     }
 
-    ctx.y += lineHeightMm;
+    ctx.y += lineHeightMm + line.below;
   }
 
   // Reset defaults
@@ -518,6 +645,7 @@ export function extractSegmentsDeep(node: JSONContent): TextSegment[] {
   if (node.type === 'text') {
     return extractSegments({ type: 'paragraph', content: [node] });
   }
+  if (node.type === 'mathBlock') return displaySegments(node);
 
   // If this node has inline text (or inline citation / field) children directly, extract them
   if (
@@ -525,6 +653,7 @@ export function extractSegmentsDeep(node: JSONContent): TextSegment[] {
     node.content.some(
       (c) =>
         c.type === 'text' ||
+        c.type === 'mathInline' ||
         c.type === 'citationInline' ||
         c.type === 'fieldRef' ||
         // A paragraph holding ONLY a file chip still has content to render;
@@ -553,12 +682,14 @@ export function extractSegmentsDeep(node: JSONContent): TextSegment[] {
 }
 
 /**
- * Extract plain text from a node (recursive).
+ * Extract plain text from a node (recursive), an equation as its LaTeX: the
+ * contents and the outline can't show a picture.
  */
 export function extractText(node: JSONContent): string {
   if (node.type === 'text') {
     return node.text || '';
   }
+  if (node.type === 'mathInline') return latexText(node);
 
   if (!node.content) {
     return '';

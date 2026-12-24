@@ -5,12 +5,13 @@
 
 import type { JSONContent } from '@tiptap/core';
 import { PDFDiagramEmbed } from '../../types/PDFExport';
-import { exportPixelSize, exportToPng, getExportBounds, type ExportData } from '../exportUtils';
+import { equationsReady, exportPixelSize, exportToPng, getExportBounds, type ExportData, type ExportOptions } from '../exportUtils';
 import { useDocumentStore } from '../../store/documentStore';
 import { isGroup, type GroupShape, type Shape, type ConnectorShape } from '../../shapes/Shape';
 import { normalizeAutoColorsForExport } from '../../engine/ContrastResolver';
 import { checkPageBreak, newPage, type PDFCanvasPage, type PDFRenderContext } from './context';
 import type { BreakAt } from './pager';
+import { EQUATIONS } from './fallbackFonts';
 import { blobToDataUrl, calculateScaledDimensions, rasterScale } from './images';
 import { PDF_STYLE } from './style';
 import { drawShapesAsVectors, prepareVectorFonts } from './diagramVectors';
@@ -48,6 +49,13 @@ async function placeShapes(
   const laid = exportPixelSize(bounds, picture.padding, picture.baseScale);
   const size = calculateScaledDimensions(laid.width, laid.height, maxWidth, maxHeight);
 
+  /** Wait for the equations the shapes are labelled with; one that doesn't load is drawn as its LaTeX. */
+  const waitForEquations = async (): Promise<void> => {
+    const { background, padding, filename } = picture;
+    const options: ExportOptions = { format: 'png', scope, scale: 1, background, padding, filename };
+    if (!(await equationsReady(exportData, options))) ctx.doc.noteLeftOut?.(EQUATIONS);
+  };
+
   const asPicture = async (x: number, y: number): Promise<void> => {
     if (ctx.doc.measuring) return;
     const scale = rasterScale(
@@ -81,6 +89,7 @@ async function placeShapes(
   return {
     ...size,
     draw: async (x, y) => {
+      await waitForEquations();
       try {
         const fontFaces = await prepareVectorFonts(vectors, Object.values(exportData.shapes));
         drawShapesAsVectors(

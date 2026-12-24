@@ -15,6 +15,7 @@ import { newPage, type PDFCanvasPage, type PDFRenderContext, type PDFRichTextPag
 import type { PdfDoc } from './doc';
 import { renderCoverPage, tableOfContentsLayout } from './furniture';
 import { loadBlobAsDataUrl, loadEmbeddedImages } from './images';
+import { prepareEquations } from './math';
 import { type BlockStart, Pager, type PageBreak } from './pager';
 import { renderChild } from './registry';
 // Registers a renderer for every node type.
@@ -85,6 +86,13 @@ export async function layOut(doc: PdfDoc, textFont: string, input: LayoutInput, 
     }
   }
 
+  // Set the pages' equations, which the layout needs the sizes of. They're as
+  // fine as text, so their pictures get at least a printer's 300 DPI.
+  const equations = await prepareEquations(
+    pagesToRender.slice(firstPage).map((page) => page.content.content),
+    doc.measuring ? null : Math.max(300, 2 * PDF_QUALITY_DPI[options.quality]),
+  );
+
   // Load cover page logo if needed
   let logoDataUrl: string | null = null;
   if (options.coverPage.enabled && options.coverPage.logoBlobId) {
@@ -115,6 +123,7 @@ export async function layOut(doc: PdfDoc, textFont: string, input: LayoutInput, 
     showPageNumbers: options.showPageNumbers,
     pageNumberFormat: options.pageNumberFormat,
     images,
+    equations,
     imageCompression: QUALITY_TO_COMPRESSION[options.quality],
     imageDpi: PDF_QUALITY_DPI[options.quality],
     pageIdToPdfPage: {},

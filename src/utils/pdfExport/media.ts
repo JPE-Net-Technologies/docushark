@@ -3,7 +3,7 @@
  */
 
 import type { JSONContent } from '@tiptap/core';
-import { checkPageBreak, type PDFRenderContext } from './context';
+import { blockAt, checkPageBreak, type PDFRenderContext, type TextSegment } from './context';
 import {
   calculateScaledDimensions,
   getImageDimensions,
@@ -14,7 +14,15 @@ import {
   svgToPdfImage,
 } from './images';
 import { PDF_STYLE } from './style';
-import { extractText, renderCenteredText } from './text';
+import {
+  captionSegments,
+  drawLines,
+  extractText,
+  heightOfLines,
+  layoutLines,
+  lineHeightOf,
+  renderCenteredText,
+} from './text';
 
 /**
  * Render an image.
@@ -94,15 +102,31 @@ export async function renderFigure(ctx: PDFRenderContext, node: JSONContent): Pr
   const captionNode = node.content.find((c) => c.type === 'figcaption');
   if (imageNode) await renderImage(ctx, imageNode);
   const caption = captionNode ? extractText(captionNode).trim() : '';
-  if (caption) {
+  const segments = captionNode ? captionSegments(captionNode) : [];
+  if (segments.some((seg) => seg.equation)) {
+    renderCaptionWithEquations(ctx, segments);
+    ctx.y += 3;
+  } else if (caption) {
     ctx.doc.setFont(ctx.textFont, 'italic');
-    ctx.doc.setFontSize(9);
+    ctx.doc.setFontSize(PDF_STYLE.captionFontSize);
     ctx.doc.setTextColor(120, 120, 120);
-    renderCenteredText(ctx, caption, 9);
+    renderCenteredText(ctx, caption, PDF_STYLE.captionFontSize);
     ctx.doc.setTextColor(0, 0, 0);
     ctx.doc.setFont(ctx.textFont, 'normal');
     ctx.y += 3;
   }
+}
+
+/** A caption with equations in it: laid out as a paragraph's text is, in the caption's type. */
+function renderCaptionWithEquations(ctx: PDFRenderContext, segments: TextSegment[]): void {
+  const fontSize = PDF_STYLE.captionFontSize;
+  const lines = layoutLines(ctx, segments, fontSize, 'italic', ctx.contentWidth);
+  // Below the picture, `ctx.y` is the caption's top, and lines are drawn from their baseline.
+  const ascent = PDF_STYLE.lineAscent * lineHeightOf(fontSize);
+  checkPageBreak(ctx, ascent + heightOfLines(lines, fontSize));
+  ctx.y += ascent;
+  drawLines(ctx, lines, fontSize, 'italic', ctx.marginLeft, ctx.contentWidth, 'center', () => blockAt(ctx));
+  ctx.y -= ascent;
 }
 
 /** Gallery — images in a grid (the row layout is normalised to a grid for print). */

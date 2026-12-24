@@ -120,10 +120,14 @@ function listOf(items: readonly string[]): string {
   return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
 }
 
+/** The label for equations that print as their LaTeX because what draws them didn't load. */
+export const EQUATIONS = 'equations';
+
 /**
  * The export's notice for what its PDF left out (`FallbackDoc.leftOut`), or
  * null when it left nothing out. A fallback font that didn't load is a matter
- * of being online, so `temporary`; the rest, exports can't draw yet.
+ * of being online, so `temporary`, and so are equations; the rest, exports
+ * can't draw yet.
  */
 export function leftOutNotice(
   leftOut: readonly string[],
@@ -131,7 +135,8 @@ export function leftOutNotice(
 ): { message: string; temporary: boolean } | null {
   const fontLabels = new Set(fonts.map((font) => font.label));
   const unloaded = leftOut.filter((label) => fontLabels.has(label));
-  const unsupported = leftOut.filter((label) => !fontLabels.has(label));
+  const equations = leftOut.includes(EQUATIONS);
+  const unsupported = leftOut.filter((label) => !fontLabels.has(label) && label !== EQUATIONS);
   const parts: string[] = [];
   if (unloaded.length > 0) {
     const its = unloaded.length === 1 ? 'its font' : 'their fonts';
@@ -140,7 +145,10 @@ export function leftOutNotice(
   if (unsupported.length > 0) {
     parts.push(`${unloaded.length > 0 ? 'It also leaves' : 'This PDF leaves'} out ${listOf(unsupported)}, which PDF exports can't include yet.`);
   }
-  return parts.length > 0 ? { message: parts.join(' '), temporary: unloaded.length > 0 } : null;
+  if (equations) {
+    parts.push(`${parts.length > 0 ? 'It also shows' : 'This PDF shows'} equations as LaTeX: their fonts couldn't be downloaded. Export again when you're online.`);
+  }
+  return parts.length > 0 ? { message: parts.join(' '), temporary: unloaded.length > 0 || equations } : null;
 }
 
 /**
