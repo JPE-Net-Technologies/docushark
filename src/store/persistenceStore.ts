@@ -1954,11 +1954,10 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // Whiteboard notes don't sync, so the ones to keep are on this device:
         // on screen while the document is open, in its stored copy otherwise.
         // The copy that came can be older than they are, wherever it's from.
-        const onScreen = reloading && !get().relayDocContentPending;
-        const stored = onScreen ? null : loadDocumentFromStorage(doc.id);
-        const whiteboard = onScreen
-          ? useWhiteboardStore.getState().getSnapshot()
-          : stored?.isRelayDocument && stored.whiteboard;
+        const whiteboard =
+          reloading && !get().relayDocContentPending
+            ? useWhiteboardStore.getState().getSnapshot()
+            : loadDocumentFromStorage(doc.id)?.whiteboard;
 
         // Ensure relay document flag is set for documents loaded from host
         const docWithRelayFlag = {

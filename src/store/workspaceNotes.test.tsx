@@ -127,9 +127,13 @@ it.each([
   expect(saved('x')).toEqual([SENT, 'written here']);
 });
 
-it('keeps a note written while a newer copy is on its way', async () => {
+it.each([
+  ['saved', true],
+  ['not saved, as autosave is off', false],
+])('keeps a note written while a newer copy is on its way: %s', async (_case, autoSaveEnabled) => {
   await openDocumentById('x');
   await autosave();
+  usePersistenceStore.setState({ autoSaveEnabled });
   // The app starts again on the stored copy, and fetches the newer one.
   useRelayDocumentStore.setState({ documentCache: {} });
   publish('x', Date.now() + 60_000);
