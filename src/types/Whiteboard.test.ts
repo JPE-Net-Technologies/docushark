@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   bringsBackNotes,
   createNote,
+  deletionsToStore,
   MAX_DELETED_NOTES,
   mergeNotes,
   noteKey,
@@ -112,16 +113,40 @@ describe('a note deleted in one copy', () => {
     }
   });
 
-  it('is remembered among the latest deletions only, so the list can’t grow without end', () => {
-    const from = (first: number) => Object.fromEntries(Array.from({ length: MAX_DELETED_NOTES }, (_, i) => [noteKey('a', `n${first + i}`), first + i]));
-    for (const merged of eitherWay(boards({ a: [] }, from(1)), boards({ a: [] }, from(101)))) {
-      expect(merged.deletedNotes).toEqual(from(101));
-    }
-    // One too old to be remembered from here on still counts between these two.
-    for (const merged of eitherWay(boards({ a: [note('1', 1)] }, from(101)), boards({ a: [] }, { [key]: 2 }))) {
+  it('stays on the list however many others there are: only a save shortens it', () => {
+    const others = (first: number) => Object.fromEntries(Array.from({ length: MAX_DELETED_NOTES }, (_, i) => [noteKey('a', `n${first + i}`), first + i]));
+    for (const merged of eitherWay(boards({ a: [note('1', 1)] }, others(1001)), boards({ a: [] }, { [key]: 2, ...others(3) }))) {
       expect(shown(merged)).toEqual([['a']]);
-      expect(merged.deletedNotes).toEqual(from(101));
+      expect(merged.deletedNotes).toEqual({ [key]: 2, ...others(3), ...others(1001) });
     }
+  });
+});
+
+describe('deletionsToStore', () => {
+  /** Deleted one after the other: `n1` first. */
+  const deleted = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`n${i + 1}`, i + 1]));
+  const stored = (count: number, mayBeElsewhere: (key: string) => boolean) => Object.keys(deletionsToStore(deleted(count), mayBeElsewhere).deletedNotes ?? {});
+
+  it('stores the latest deletions of notes that no other copy has, so the list can’t grow without end', () => {
+    const latest = stored(MAX_DELETED_NOTES + 2, () => false);
+    expect(latest).toHaveLength(MAX_DELETED_NOTES);
+    expect(latest).toContain(`n${MAX_DELETED_NOTES + 2}`);
+    expect(latest).toContain('n3');
+    expect(latest).not.toContain('n2');
+  });
+
+  it('stores every deletion of a note that another copy may have, and as many of the rest as without them', () => {
+    const old = ['n1', 'n2', 'n3'];
+    const kept = stored(MAX_DELETED_NOTES + 5, (key) => old.includes(key));
+    expect(kept).toHaveLength(MAX_DELETED_NOTES + 3);
+    expect(kept).toEqual(expect.arrayContaining(old));
+    expect(kept).not.toContain('n5');
+    expect(stored(MAX_DELETED_NOTES + 5, () => true)).toHaveLength(MAX_DELETED_NOTES + 5);
+  });
+
+  it('stores no list when nothing was deleted', () => {
+    expect(deletionsToStore({}, () => true)).toEqual({});
+    expect(deletionsToStore(undefined, () => true)).toEqual({});
   });
 });
 

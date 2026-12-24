@@ -56,7 +56,8 @@ import { isRemoteDocument, isCachedDocument, isSyncedDocument } from '../types/D
 import { isCollabContentDoc, ensureCollabSessionForDoc, useCollaborationStore } from '../collaboration';
 import { registerOpenDocumentIdSource } from '../collaboration/openDocumentSource';
 import { useWhiteboardStore } from './whiteboardStore';
-import { mergeNotes, type WhiteboardState } from '../types/Whiteboard';
+import { mayBeElsewhere, sawCopy } from './notesElsewhere';
+import { deletionsToStore, mergeNotes, type WhiteboardState } from '../types/Whiteboard';
 import { blobStorage } from '../storage/BlobStorage';
 import { collectBlobReferences, deriveBlobReferences } from '../storage/AssetBundler';
 import {
@@ -528,14 +529,6 @@ export function loadDocumentFromStorage(id: string): DiagramDocument | null {
 }
 
 /**
- * A whiteboard as a document stores it: closed. Whether it's open is the
- * screen's, not the document's, and older versions open it when this says so.
- */
-function whiteboardToStore(whiteboard: WhiteboardState): WhiteboardState {
-  return { ...whiteboard, isVisible: false };
-}
-
-/**
  * A workspace document with this device's whiteboard notes. They don't sync:
  * the workspace's copy has the notes it was sent with, when it moved there from
  * this device or another. `onScreen`: those of the document while it's open,
@@ -543,7 +536,7 @@ function whiteboardToStore(whiteboard: WhiteboardState): WhiteboardState {
  */
 export function withNotesFromHere(doc: DiagramDocument, onScreen?: WhiteboardState): DiagramDocument {
   const whiteboard = mergeNotes(mergeNotes(doc.whiteboard, loadDocumentFromStorage(doc.id)?.whiteboard), onScreen);
-  return whiteboard ? { ...doc, whiteboard: whiteboardToStore(whiteboard) } : doc;
+  return whiteboard ? { ...doc, whiteboard: { ...whiteboard, isVisible: false } } : doc;
 }
 
 /**
@@ -807,6 +800,9 @@ export function createDocumentFromPageStore(
   const richTextPages = useRichTextPagesStore.getState().serialize();
   const references = useReferenceStore.getState().serialize();
   const fields = useFieldStore.getState().serialize();
+  const { deletedNotes, ...whiteboard } = useWhiteboardStore.getState().getSnapshot();
+  // A personal document has no other copy.
+  const hasOtherCopies = isRelayDocId(id);
 
   const doc: DiagramDocument = {
     id,
@@ -821,7 +817,13 @@ export function createDocumentFromPageStore(
     richTextPages,
     references,
     fields,
-    whiteboard: whiteboardToStore(useWhiteboardStore.getState().getSnapshot()),
+    whiteboard: {
+      ...whiteboard,
+      // Whether it's open is the screen's, not the document's: older versions
+      // open it when a document says so.
+      isVisible: false,
+      ...deletionsToStore(deletedNotes, (key) => hasOtherCopies && mayBeElsewhere(id, key)),
+    },
   };
 
   // Preserve PDF export settings — these are owned by the document, not
@@ -1968,6 +1970,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         flushAutoSaveNow();
 
         const onScreen = reloading && !get().relayDocContentPending;
+        sawCopy(doc);
 
         // Ensure relay document flag is set for documents loaded from host
         const docWithRelayFlag = {

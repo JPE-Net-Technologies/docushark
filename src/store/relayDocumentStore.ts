@@ -61,6 +61,7 @@ import type {
 import { useUploadStatusStore } from './uploadStatusStore';
 import { setMovingToTrash } from './movingToTrash';
 import { forgetKeptFiles } from './keptFiles';
+import { sawCopy, sawWorkspaceCopy } from './notesElsewhere';
 import { forgetRefusedSaves, hasRefusedSaveMark, holdsRefusedSave } from './refusedSaves';
 
 /**
@@ -1121,6 +1122,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // warms with whatever the user actually views. `docProvider.downloadBlobs`
         // stays — the resolver's downloader seam calls it per-blob.
 
+        sawWorkspaceCopy(doc);
         // The offline copy is the one that goes to Trash if the document is
         // deleted, so it has this device's notes as well.
         doc = withNotesFromHere(doc);
@@ -1245,6 +1247,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // The upload above can take minutes, and a personal document on its way
         // to a workspace belongs to none yet.
         if (tokenWorkspaceId() !== workspaceId) throw new Error('The workspace was switched during the save');
+        sawCopy(doc);
         const saveResult = await docProvider.saveDocument(
           serializeDocForRest(docToSave),
           expectedVersion,

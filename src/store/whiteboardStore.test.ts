@@ -408,17 +408,13 @@ describe('WhiteboardStore', () => {
       expect(Object.keys(store.getSnapshot().deletedNotes!)).toEqual([noteKey('board-1', 'n')]);
     });
 
-    it('remembers the latest deletions only, so the list can’t grow without end', () => {
+    it('remembers every deletion: how many a document stores is decided when it’s saved', () => {
       const long = Object.fromEntries(Array.from({ length: MAX_DELETED_NOTES }, (_, i) => [noteKey('board-1', `old${i}`), i + 1]));
       const store = useWhiteboardStore.getState();
       store.loadSnapshot({ ...createEmptyWhiteboardState(), deletedNotes: long });
       const added = store.addNote(0, 0);
       store.deleteNote(added);
-      const remembered = Object.keys(store.getSnapshot().deletedNotes!);
-      expect(remembered).toHaveLength(MAX_DELETED_NOTES);
-      expect(remembered).toContain(noteKey('board-1', added));
-      expect(remembered).not.toContain(noteKey('board-1', 'old0'));
-      expect(remembered).toContain(noteKey('board-1', 'old1'));
+      expect(Object.keys(store.getSnapshot().deletedNotes!).sort()).toEqual([...Object.keys(long), noteKey('board-1', added)].sort());
     });
 
     it('loads legacy snapshot (auto-migration)', () => {

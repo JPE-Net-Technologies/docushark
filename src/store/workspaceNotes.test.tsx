@@ -36,6 +36,7 @@ import { useDocumentRegistry } from './documentRegistry';
 import { loadDocumentFromStorage, reattachAwaitingRelayDocument, saveDocumentToStorage, usePersistenceStore } from './persistenceStore';
 import { useRelayDocumentStore, type DocumentProvider } from './relayDocumentStore';
 import { useWhiteboardStore } from './whiteboardStore';
+import { MAX_DELETED_NOTES, mergeNotes } from '../types/Whiteboard';
 import { DocumentTransferService } from '../services/DocumentTransferService';
 import { recoverFromTrash } from '../storage/TrashStorage';
 
@@ -363,6 +364,87 @@ it.each<[string, object, boolean]>([
   await openDocumentById('x');
   expect(usePersistenceStore.getState().currentDocumentId).toBe('x');
   expect(shown()).toEqual([...(hasNotes ? [SENT] : []), 'written there']);
+});
+
+describe('a note deleted here that the workspace still has, with more deleted since than a document remembers', () => {
+  const later = () => Date.now() + 60_000;
+  const remembered = (id: string) => Object.keys(loadDocumentFromStorage(id)!.whiteboard!.deletedNotes!);
+  /** Notes written and deleted here, one after the other, each at its own time. */
+  const writeAndDelete = (count: number) => {
+    for (let i = 0; i < count; i++) {
+      vi.advanceTimersByTime(1);
+      const { addNote, deleteNote } = useWhiteboardStore.getState();
+      deleteNote(addNote(0, 0));
+    }
+  };
+
+  it('doesn’t come back when the others were deleted elsewhere', async () => {
+    await openDocumentById('x');
+    useWhiteboardStore.getState().deleteNote('n');
+    await autosave();
+    const theirs = Object.fromEntries(Array.from({ length: MAX_DELETED_NOTES }, (_, i) => [`b/there${i}`, Date.now() + i]));
+    // Each opening is from a newer copy, which has the note as well.
+    for (let opening = 0; opening < 3; opening++) {
+      await openDocumentById('y');
+      publish('x', later() + opening, [['n', SENT, 1]], theirs);
+      await openDocumentById('x');
+      expect(shown()).toEqual([]);
+    }
+  });
+
+  it('doesn’t come back when the others were written and deleted here, of which only the latest are remembered', async () => {
+    await openDocumentById('x');
+    useWhiteboardStore.getState().deleteNote('n');
+    writeAndDelete(MAX_DELETED_NOTES + 5);
+    await autosave();
+    expect(remembered('x')).toHaveLength(MAX_DELETED_NOTES + 1);
+    expect(remembered('x')).toContain('b/n');
+    await openDocumentById('y');
+    publish('x', later());
+    await openDocumentById('x');
+    expect(shown()).toEqual([]);
+    expect(remembered('x')).toHaveLength(MAX_DELETED_NOTES + 1);
+  });
+
+  it('doesn’t come back when the document was sent there with it, after this device last looked', async () => {
+    await openDocumentById('x');
+    write('sent later');
+    await autosave();
+    // As moving a document to the workspace does it.
+    const sent = loadDocumentFromStorage('x')!;
+    useRelayDocumentStore.getState().setProvider({ saveDocument: async () => ({ newVersion: 2 }) } as unknown as DocumentProvider);
+    await useRelayDocumentStore.getState().saveToHost(sent);
+    useWhiteboardStore.getState().clear();
+    writeAndDelete(MAX_DELETED_NOTES + 5);
+    await autosave();
+    expect(mergeNotes(sent.whiteboard, loadDocumentFromStorage('x')!.whiteboard)!.boards['b']!.notes).toEqual({});
+  });
+
+  it('doesn’t come back from the copy this device opens the document from, where only this device had it', async () => {
+    await writeAndLeave();
+    publish('x', later(), []);
+    await openDocumentById('x');
+    expect(shown()).toEqual([SENT, 'written here']);
+    useWhiteboardStore.getState().clear();
+    writeAndDelete(MAX_DELETED_NOTES + 5);
+    await openDocumentById('y');
+    // Nothing newer in the workspace: this is the copy made at the last opening.
+    await openDocumentById('x');
+    expect(shown()).toEqual([]);
+  });
+
+  it('is remembered with all the others while this session hasn’t seen which the workspace has', async () => {
+    // Opened from the copies on this device, as at a start without a connection.
+    const copy = document('never-fetched', later(), [['n', SENT, 1]]);
+    saveDocumentToStorage(copy);
+    offline.set(copy.id, JSON.stringify(copy));
+    publish(copy.id, 100);
+    await openDocumentById(copy.id);
+    useWhiteboardStore.getState().deleteNote('n');
+    writeAndDelete(MAX_DELETED_NOTES + 5);
+    await autosave();
+    expect(remembered(copy.id)).toHaveLength(MAX_DELETED_NOTES + 6);
+  });
 });
 
 describe('whether the whiteboard is open', () => {

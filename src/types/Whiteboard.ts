@@ -138,16 +138,25 @@ function joinDeletions(...records: WhiteboardState['deletedNotes'][]): Record<st
   return Object.fromEntries(joined);
 }
 
+/** A whiteboard's list of deleted notes: nothing at all when there are none. */
+export const withDeletions = (deletedNotes: Record<string, number>): Pick<WhiteboardState, 'deletedNotes'> =>
+  Object.keys(deletedNotes).length > 0 ? { deletedNotes } : {};
+
 /**
- * The most deletions a document stores, so that they don't add up for as long
- * as it's used. A copy with a note deleted before those can bring it back.
+ * The most deletions a document stores of notes that no other copy is known to
+ * have, so that they don't add up for as long as it's used. A copy that hasn't
+ * been seen can still bring back a note deleted before those.
  */
 export const MAX_DELETED_NOTES = 1000;
 
-/** Deletions as a document stores them: the latest, or nothing at all when there are none. */
-export function deletionsToStore(deleted: Record<string, number> = {}): Pick<WhiteboardState, 'deletedNotes'> {
-  const latest = Object.entries(deleted).sort(([, a], [, b]) => b - a).slice(0, MAX_DELETED_NOTES);
-  return latest.length > 0 ? { deletedNotes: Object.fromEntries(latest) } : {};
+/** The deletions a document stores: all those of notes that another copy may have, and the latest of the rest. */
+export function deletionsToStore(
+  deleted: Record<string, number> | undefined,
+  mayBeElsewhere: (key: string) => boolean,
+): Pick<WhiteboardState, 'deletedNotes'> {
+  let rest = 0;
+  const latestFirst = Object.entries(deleted ?? {}).sort(([, a], [, b]) => b - a);
+  return withDeletions(Object.fromEntries(latestFirst.filter(([key]) => mayBeElsewhere(key) || ++rest <= MAX_DELETED_NOTES)));
 }
 
 /** What's stored there, when it's an object, and an empty one otherwise. */
@@ -239,7 +248,7 @@ export function mergeNotes(theirs: WhiteboardState | undefined, mine: Whiteboard
       delete deleted[key];
     }
   }
-  return { ...merged, ...deletionsToStore(deleted) };
+  return { ...merged, ...withDeletions(deleted) };
 }
 
 /** Whether another copy of the document has a note that was deleted from this one: on its own, it would bring it back. */

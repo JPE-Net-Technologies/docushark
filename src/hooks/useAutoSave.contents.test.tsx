@@ -12,7 +12,7 @@ import { AUTO_SAVE_DEBOUNCE, initializePersistence, loadDocumentFromStorage, sav
 import { useReferenceStore } from '../store/referenceStore';
 import { useWhiteboardStore } from '../store/whiteboardStore';
 import { STORAGE_KEYS } from '../types/Document';
-import type { WhiteboardState } from '../types/Whiteboard';
+import { MAX_DELETED_NOTES, noteKey, type WhiteboardState } from '../types/Whiteboard';
 import { useAutoSave } from './useAutoSave';
 
 function Harness() {
@@ -86,6 +86,24 @@ it('isn’t changed by opening the whiteboard or another board, or by opening a 
   usePersistenceStore.getState().loadDocument(saved);
   expect(notes()).toHaveLength(1);
   expect(unsaved()).toBe(false);
+});
+
+it('remembers the latest deleted notes only, so that they don’t add up for as long as the document is used', () => {
+  const first = notes()[0]!.id;
+  board().deleteNote(first);
+  let last = '';
+  for (let i = 0; i < MAX_DELETED_NOTES; i++) {
+    vi.advanceTimersByTime(1);
+    last = board().addNote(0, 0);
+    board().deleteNote(last);
+  }
+  vi.advanceTimersByTime(60_000);
+  // A personal document: no workspace has a copy that could bring one back.
+  const { deletedNotes } = loadDocumentFromStorage(usePersistenceStore.getState().currentDocumentId!)!.whiteboard!;
+  const remembered = Object.keys(deletedNotes!);
+  expect(remembered).toHaveLength(MAX_DELETED_NOTES);
+  expect(remembered).toContain(noteKey(board().activeBoardId!, last));
+  expect(remembered).not.toContain(noteKey(board().activeBoardId!, first));
 });
 
 describe('whether the whiteboard is open isn’t part of the document', () => {

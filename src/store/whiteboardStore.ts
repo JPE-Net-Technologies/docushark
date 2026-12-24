@@ -17,10 +17,10 @@ import {
   createEmptyWhiteboardState,
   createNote,
   createBoard,
-  deletionsToStore,
   noteKey,
   timeAfter,
   withBoards,
+  withDeletions,
   MIN_NOTE_WIDTH,
   MIN_NOTE_HEIGHT,
   DEFAULT_NOTE_COLOR,
@@ -316,7 +316,7 @@ export const useWhiteboardStore = create<WhiteboardStore>()(
         boardOrder: [...state.boardOrder],
         activeBoardId: state.activeBoardId,
         isVisible: state.isVisible,
-        ...deletionsToStore(state.deletedNotes),
+        ...withDeletions({ ...state.deletedNotes }),
       };
     },
 
