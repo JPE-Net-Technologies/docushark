@@ -172,13 +172,30 @@ describe('typing an equation in a line: $…$', () => {
     expect(shown(editor)).toBe('p"(<x>) is <5> or <10,000>"');
   });
 
+  for (const [typed, made] of [
+    ['CO$_2$ and H$_2$O', 'CO<_2> and H<_2>O'],
+    ['m$^2$, 10$^{-3}$ and the n$^{th}$', 'm<^2>, 10<^{-3}> and the n<^{th}>'],
+    ['5$\\times$3, 25$^\\circ$C and a p$K_a$ of 4', '5<\\times>3, 25<^\\circ>C and a p<K_a> of 4'],
+    ['p$<$0.05, n$=$24', 'p<<>0.05, n<=>24'],
+  ] as const) {
+    it(`makes one that touches the word before it: ${typed}`, () => {
+      const editor = mount('local');
+      type(editor, typed);
+      expect(shown(editor)).toBe(`p"${made}"`);
+    });
+  }
+
   for (const prices of [
     'It costs $5 and then $10 more.',
+    'It costs $5 and $10.',
     'It costs $5-$10.',
+    'It costs US$5-$10.',
     'It costs $1,000–$2,500, or $20k–$30k.',
     'Pay $5, $10, or $5/$10.',
     'It costs US$5 or US$10, A$7 or A$8.',
+    'It costs US$5 (or \\$7) or US$10.',
     'It costs 5$ and then 10$.',
+    'It costs 5$/10$, or 5$-10$.',
     'He has $ 5 and she has $ 6 .',
     'Set $HOME/$USER and $PATH:$HOME.',
     'Write \\$x\\$ for it.',

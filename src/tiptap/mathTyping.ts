@@ -4,6 +4,8 @@
  * - `$…$` is an equation when no space touches either dollar sign from the
  *   inside, so prices stay text: "$5 and then $10". So do an amount in another
  *   dollar (US$5), a range ($5-$10) and a path ($HOME/$USER).
+ * - An equation may touch the word before it, as in CO$_2$, 5$\times$3 and
+ *   p$<$0.05, when it can't be a price or part of a name.
  * - `$$…$$` needs both closing dollar signs. With one, the line stays as typed
  *   until the second comes.
  * - `\$` is a dollar sign, not the start or end of an equation.
@@ -46,6 +48,9 @@ function dollarSigns(before: string): number[] | null {
 /** A price or a path, cut off by the next one: `5-`, `20k–`, `5,`, `HOME/`. */
 const CUT_OFF = /^\d[\w.,]*[-–—+=,;]$|[/:]$/;
 
+/** Signs of an equation, whatever it touches: a command (`\$` is a dollar sign), a superscript, a subscript, or symbols alone. */
+const SURELY_MATHS = /\\[^$]|[\^_]|^[^\p{L}\p{N}]+$/u;
+
 /** The equation a `$` typed after `before` completes, or null. */
 export function equationTyped(before: string): TypedEquation | null {
   const signs = dollarSigns(before);
@@ -64,7 +69,8 @@ export function equationTyped(before: string): TypedEquation | null {
   if (second === last - 1) return null;
   const latex = before.slice(last + 1);
   if (/^\s|\s$/.test(latex) || CUT_OFF.test(latex)) return null;
-  if (last > 0 && /[\p{Script=Latin}\d]/u.test(before[last - 1]!)) return null;
+  // After a letter or a digit, the dollar sign may be a price's: US$5, 5$/10$.
+  if (last > 0 && /[\p{Script=Latin}\d]/u.test(before[last - 1]!) && !SURELY_MATHS.test(latex)) return null;
   return { latex, display: false, from: last };
 }
 
