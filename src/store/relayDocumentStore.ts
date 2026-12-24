@@ -1120,6 +1120,10 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // warms with whatever the user actually views. `docProvider.downloadBlobs`
         // stays — the resolver's downloader seam calls it per-blob.
 
+        // Whiteboard notes don't sync: the ones to keep are in this device's copy.
+        const notes = (persistentCached ?? registryCached ?? memoryCached)?.whiteboard;
+        if (notes) doc = { ...doc, whiteboard: notes };
+
         // Cache the document in memory
         set((state) => {
           const loadingDocs = new Set(state.loadingDocs);
