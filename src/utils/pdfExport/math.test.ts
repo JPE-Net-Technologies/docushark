@@ -195,6 +195,15 @@ describe('an equation in a line of text', () => {
     expect(drawn.filter((d) => Math.abs(d.y - equation.y) < 1e-6).map((d) => d.what)).toEqual(['(', '<w9a0.5d0>', '), and on']);
   });
 
+  it('goes to the next line with the punctuation after it, when only the equation fits', async () => {
+    const before = `${words(18)} `;
+    const [first] = (await print([p(text(before))])).drawn as [Drawn];
+    const room = (await print([])).ctx.contentWidth - first.width;
+    expect(room, 'there is room for an equation').toBeGreaterThan(2 * em);
+    const { drawn } = await print([p(text(before), eq(`w${room / em - 0.05}a0.5d0`), text('), and on'))]);
+    expect(drawn.map((d) => d.y)).toEqual([first.y, first.y + line, first.y + line].map((y) => expect.closeTo(y, 5)));
+  });
+
   it('makes room for a tall one, so that nothing overlaps', async () => {
     const { drawn, equations } = await print([p(text(`${words(17)} `), eq('w3a3d2'), text(` ${words(30)}`))]);
     const [tall] = equations as [Drawn];
@@ -251,8 +260,8 @@ describe('an equation in a line of text', () => {
     const link = { type: 'link', attrs: { href: 'https://example.com' } } as JSONContent;
     const underline = { type: 'underline' } as JSONContent;
     const strike = { type: 'strike' } as JSONContent;
-    const { surface, equations } = await print([p(eq('w2a3d2', mark, link, underline, strike)), p(text('a word', underline))]);
-    const [equation] = equations as [Drawn];
+    const { surface, equations } = await print([p(eq('w2a3d2', mark, link, underline, strike), text(' '), eq('w2a3d2', link)), p(text('a word', underline))]);
+    const [equation] = equations as [Drawn, Drawn];
     const highlight = surface.boxes.find((b) => b.style === 'F')!;
     for (const box of [highlight, { ...surface.links[0]!, width: surface.links[0]!.w, height: surface.links[0]!.h }]) {
       expect([box.x, box.y, box.width, box.height]).toEqual([equation.x, equation.top, equation.width, equation.bottom - equation.top].map((n) => expect.closeTo(n, 5)));
@@ -273,13 +282,15 @@ describe('an equation in a line of text', () => {
     expect([alone, moved > 0]).toEqual([0, true]);
   });
 
-  it('stays clear of its callout’s label, and on its page', async () => {
+  it('stays clear of its callout’s label, as text does, and on its page', async () => {
     const callout = { type: 'callout', attrs: { variant: 'tip' }, content: [p(eq('w2a4d4'))] };
+    const plain = await print([{ ...callout, content: [p(text('Text'))] }]);
+    const clear = plain.find('Text').top - plain.find('TIP').bottom;
     for (let n = 14; n < 30; n++) {
       const { equations, find } = await print([...Array.from({ length: n }, (_, i) => p(text(`Line ${i}`))), callout]);
       const label = find('TIP');
       expect(equations[0]!.page, `after ${n} lines`).toBe(label.page);
-      expect(equations[0]!.top).toBeGreaterThan(label.bottom);
+      expect(equations[0]!.top - label.bottom).toBeGreaterThan(clear - 0.5);
     }
   });
 
@@ -342,7 +353,7 @@ describe('equations in a table', () => {
   /** The frames of each row's cells, from the top. */
   const rows = (surface: DrawingDoc) => {
     const frames = surface.boxes.filter((b) => b.style === 'S');
-    return [...new Set(frames.map((b) => b.y))].map((y) => frames.filter((b) => b.y === y));
+    return [...new Set(frames.map((b) => `${b.page} ${b.y}`))].map((at) => frames.filter((b) => `${b.page} ${b.y}` === at));
   };
 
   it('make their row as tall as what’s drawn in it', async () => {
@@ -369,13 +380,27 @@ describe('equations in a table', () => {
 
   it('are each drawn once in a row that runs over pages', async () => {
     const many = Array.from({ length: 30 }, (_, i) => p(text(`${i}: `), eq(`w2a2d2 n${i}`)));
-    const { equations, ctx } = await print([table([cell(...many), cell(p(text('short')))])]);
+    const { surface, equations, ctx } = await print([table([cell(...many), cell(p(text('short')))])]);
     expect(equations.map((e) => e.what)).toEqual(many.map((_, i) => `<w2a2d2 n${i}>`));
     expect(new Set(equations.map((e) => e.page)).size).toBeGreaterThan(1);
     for (const e of equations) expect(e.bottom).toBeLessThan(ctx.pageHeight - ctx.marginBottom - PDF_STYLE.pageNumberFooterHeight + 0.01);
     equations.slice(1).forEach((e, i) => {
       if (e.page === equations[i]!.page) expect(e.top).toBeGreaterThan(equations[i]!.bottom);
     });
+    // Each page's part of the row has its own frame around what's in it.
+    for (const e of equations) {
+      const frame = rows(surface).flat().find((b) => b.page === e.page && b.x < e.x && e.x < b.x + b.width)!;
+      expect(e.top, e.what).toBeGreaterThan(frame.y);
+      expect(e.bottom, e.what).toBeLessThan(frame.y + frame.height);
+    }
+  });
+
+  it('start such a row on the next page when its first line has no room', async () => {
+    const filler = Array.from({ length: 24 }, (_, i) => p(text(`Line ${i}`)));
+    const tall = cell(p(eq('w2a6d6')), ...Array.from({ length: 50 }, (_, i) => p(text(`${i}`))));
+    const { surface, equations, find } = await print([...filler, table([tall])]);
+    expect([find('Line 23').page, equations[0]!.page]).toEqual([1, 2]);
+    expect(surface.boxes.filter((b) => b.style === 'S').map((b) => b.page), 'no empty frame is left behind').toEqual([2, 3]);
   });
 });
 
