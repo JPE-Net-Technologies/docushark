@@ -161,6 +161,40 @@ describe('setting an equation', () => {
     expect(await modules.setEquation('x', false)).not.toBeNull();
   });
 
+  it('tries again after KaTeX itself couldn’t be loaded', async () => {
+    vi.doMock('katex', () => {
+      throw new Error('offline');
+    });
+    await expect(modules.setEquation('x', false)).rejects.toThrow();
+    vi.doUnmock('katex');
+    expect((await modules.setEquation('x', false))!.width).toBeGreaterThan(0);
+  });
+
+  it('is null when KaTeX fails on it, and rejects where nothing is laid out', async () => {
+    const katex = (await import('katex')).default;
+    vi.spyOn(katex, 'renderToString').mockImplementationOnce(() => {
+      throw new TypeError('KaTeX gave up');
+    });
+    expect(await modules.setEquation('x', false)).toBeNull();
+    vi.restoreAllMocks();
+    await expect(modules.setEquation('y', false)).rejects.toThrow('no layout');
+  });
+
+  it('is forgotten when two thousand others have been asked for since', async () => {
+    const katex = (await import('katex')).default;
+    const render = vi.spyOn(katex, 'renderToString').mockReturnValue('<span class="katex"><span class="katex-html"></span></span>');
+    const ask = (from: number, to: number) => Promise.all(Array.from({ length: to - from }, (_, i) => modules.setEquation(`x_{${from + i}}`, false)));
+    await ask(0, 2000);
+    await ask(0, 1);
+    expect(render).toHaveBeenCalledTimes(2000);
+    await ask(2000, 2001);
+    // The first was asked for again since, so the second goes.
+    await ask(0, 1);
+    expect(render).toHaveBeenCalledTimes(2001);
+    await ask(1, 2);
+    expect(render).toHaveBeenCalledTimes(2002);
+  });
+
   it('gives up on a load that hangs, after a while', async () => {
     const loader = await import('../fonts/fontLoader');
     await modules.setEquation('1', false);
@@ -201,6 +235,8 @@ describe('the picture', () => {
       expect(parsed.querySelector('parsererror'), latex).toBeNull();
       expect(parsed.querySelector('foreignObject .katex'), latex).not.toBeNull();
     }
+    const set = { ...(await modules.setEquation('x', true))!, rules: '.a>b::before{content:"<&"}' };
+    expect(new DOMParser().parseFromString(svgOf(modules.pictureSource(set, 'red').src), 'image/svg+xml').querySelector('parsererror')).toBeNull();
   });
 
   it('takes a colour as a colour, and no other style with it', async () => {

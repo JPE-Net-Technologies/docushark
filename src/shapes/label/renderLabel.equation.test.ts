@@ -54,6 +54,18 @@ describe('an equation label', () => {
     expect(ctx.save.mock.calls.length).toBe(ctx.restore.mock.calls.length);
   });
 
+  it('goes to the side its label is aligned to', () => {
+    const { w = 1, h = 1 } = RECT_LABEL_SPEC.insetRatio ?? {};
+    const [right, bottom] = [(200 * w) / 2, (100 * h) / 2];
+    const at = (align: 'left' | 'center' | 'right', verticalAlign: 'top' | 'middle' | 'bottom') => {
+      const ctx = makeCtx();
+      draw(ctx, { spec: { ...RECT_LABEL_SPEC, align, verticalAlign } });
+      return placed(ctx);
+    };
+    expect(at('left', 'top')).toEqual([-right, -bottom, -right + 50, -bottom + 15]);
+    expect(at('right', 'bottom')).toEqual([right - 50, bottom - 15, right, bottom]);
+  });
+
   it('shows its source until the picture is ready, laid out as any label', () => {
     labelEquation.mockReturnValue({ state: 'loading', picture: null });
     const ctx = makeCtx();

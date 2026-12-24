@@ -95,11 +95,14 @@ describe('typing an equation on its own line: $$…$$', () => {
   });
 
   it('keeps the text after the caret, in a paragraph below', () => {
-    const editor = mount('local', '<p>Before after</p>');
+    const editor = mount('local', '<p id="blk-1">Before after</p>');
     editor.commands.setTextSelection(8);
     type(editor, '$$x$$');
     expect(shown(editor)).toBe('p"Before " [[x]] p"after"');
     expect(caretLine(editor)).toBe('|after');
+    const [before, , after] = editor.getJSON().content!.map((block) => block.attrs?.['id'] as string);
+    expect(before).toBe('blk-1');
+    expect(after, 'the second half is a block of its own').toMatch(/^blk-(?!1$)/);
   });
 
   it('takes spaces and escaped dollar signs inside', () => {
@@ -179,6 +182,7 @@ describe('typing an equation in a line: $…$', () => {
     'He has $ 5 and she has $ 6 .',
     'Set $HOME/$USER and $PATH:$HOME.',
     'Write \\$x\\$ for it.',
+    'Write $x\\$ here.',
   ]) {
     it(`keeps as text: ${prices}`, () => {
       const editor = mount('local');
@@ -191,6 +195,12 @@ describe('typing an equation in a line: $…$', () => {
     const editor = mount('local', `<p>Say <span data-math-inline data-latex="a"></span> per ${CITATION}: </p>`);
     type(editor, 'then $b$ ends');
     expect(shown(editor)).toBe('p"Say <a> per @: then <b> ends"');
+  });
+
+  it('knows code from what comes after it, past citations earlier in the paragraph', () => {
+    const editor = mount('local', `<p>${CITATION}${CITATION}<code>ab</code> </p>`);
+    type(editor, '$x$');
+    expect(shown(editor)).toBe('p"@@ab <x>"');
   });
 
   it('never swallows a citation between the dollar signs', () => {

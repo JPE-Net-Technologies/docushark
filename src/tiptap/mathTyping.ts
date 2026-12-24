@@ -95,8 +95,8 @@ function setOnItsOwn(state: EditorState, start: number, end: number, latex: stri
   const equation = state.schema.nodes['mathBlock']!.create({ latex });
   const below: PMNode[] = [];
   if (after.size > 0) {
-    // One of the two halves keeps the block's id.
-    below.push(before.size > 0 ? block.type.create({ ...block.attrs, id: null }, after) : block.copy(after));
+    // `BlockIdExtension` gives the second of two halves an id of its own.
+    below.push(block.copy(after));
   } else {
     const next = holder.maybeChild(index + 1);
     if (!(next?.type.name === 'paragraph' && next.content.size === 0)) below.push(state.schema.nodes['paragraph']!.create());

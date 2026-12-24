@@ -13,7 +13,13 @@ import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
 import { blobStorage } from '../storage/BlobStorage';
 import type { RectangleShape } from '../shapes/Shape';
+import { generateReadyThumbnail } from '../utils/shapeSerializer';
 import '../shapes/Rectangle';
+
+vi.mock('../utils/shapeSerializer', async (original) => {
+  const real = await original<typeof import('../utils/shapeSerializer')>();
+  return { ...real, generateReadyThumbnail: vi.fn(real.generateReadyThumbnail) };
+});
 
 const PREVIEW = 'data:image/png;base64,UFJFVklFVw==';
 const rect: RectangleShape = {
@@ -70,6 +76,16 @@ describe('the Save to library preview', () => {
     readBack.mockClear();
     nudge(70);
     expect(readBack).not.toHaveBeenCalled();
+  });
+
+  it('never goes back to how the shape was, when that preview takes longer', async () => {
+    let finish!: (preview: string) => void;
+    vi.mocked(generateReadyThumbnail).mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const { container } = render(<SaveToLibraryDialog isOpen onClose={() => {}} />);
+    nudge(60);
+    await waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toBe(PREVIEW));
+    await act(async () => finish(`${PREVIEW}#before`));
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(PREVIEW);
   });
 
   it('gives way to an icon when the canvas can’t be read, and the shape still saves', async () => {

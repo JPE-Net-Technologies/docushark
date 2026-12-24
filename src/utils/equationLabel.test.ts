@@ -119,6 +119,13 @@ describe('a drawing that waits for its equations', () => {
     expect(states).toEqual(['loading loading', 'ready ready']);
   });
 
+  it('is drawn once when there’s nothing to wait for', async () => {
+    await images.drawWithImages(draw('a'));
+    const again = vi.fn(draw('a'));
+    await images.drawWithImages(again);
+    expect(again).toHaveBeenCalledTimes(1);
+  });
+
   it('waits for the colour it asked for, not for another’s that stands in', async () => {
     await images.drawWithImages(draw('a'));
     const drawn: unknown[] = [];

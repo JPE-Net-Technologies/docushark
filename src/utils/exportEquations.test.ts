@@ -89,11 +89,32 @@ describe('an export of shapes labelled with equations', () => {
 
   it('SVG: has the equation as pixels, which every program that opens an SVG can show', async () => {
     const data = dataOf(rect('a', '=z^2'));
-    await waitFor(data);
+    expect(await waitFor(data)).toEqual([]);
     const svg = exportToSvg(data, options);
     expect(svg).toContain('href="data:image/png;base64,UE5H"');
     expect(svg).not.toContain('equation-baseline');
     expect(svg).not.toContain('<text');
+  });
+
+  it.each([[20_000, 1500], [8000, 4000]])('SVG: keeps a picture of %i by %i pixels within what a browser’s canvas can hold', async (naturalWidth, naturalHeight) => {
+    equationPicture.mockImplementation(async () => {
+      const image = document.createElement('img');
+      Object.defineProperties(image, { src: { value: SOURCE }, naturalWidth: { value: naturalWidth }, naturalHeight: { value: naturalHeight } });
+      return { image, width: 5, ascent: 1, depth: 0.5, pictureWidth: 5.6, pictureHeight: 2.1, aside: 0.3, baseline: 1.3 };
+    });
+    const made: number[][] = [];
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(function (this: HTMLCanvasElement) {
+      made.push([this.width, this.height]);
+      return 'data:image/png;base64,UE5H';
+    });
+    const data = dataOf(rect('a', `=x_{${naturalWidth}}`));
+    await waitFor(data);
+    exportToSvg(data, options);
+    const [[width, height]] = made as [[number, number]];
+    expect(width / height, 'in proportion').toBeCloseTo(naturalWidth / naturalHeight, 1);
+    expect(width).toBeLessThanOrEqual(8192);
+    expect(width * height).toBeLessThanOrEqual(16_010_000);
+    expect(Math.max(width / 8192, (width * height) / 16_000_000), 'and no smaller than it must be').toBeGreaterThan(0.99);
   });
 
   it('goes ahead with the source when an equation doesn’t arrive in time, and says so', async () => {
