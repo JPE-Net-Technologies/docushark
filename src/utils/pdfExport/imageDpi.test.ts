@@ -154,9 +154,11 @@ describe('SVG images in the PDF', () => {
   const SVG = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"></svg>');
   const OriginalImage = globalThis.Image;
   let canvases: Array<{ width: number; height: number }>;
+  let drawnOn: HTMLCanvasElement[];
 
   beforeEach(() => {
     canvases = [];
+    drawnOn = [];
     // Images report the size an SVG declares, or the size a stub canvas wrote.
     class FakeImage {
       naturalWidth = 0;
@@ -181,6 +183,7 @@ describe('SVG images in the PDF', () => {
     );
     vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(function (this: HTMLCanvasElement) {
       canvases.push({ width: this.width, height: this.height });
+      drawnOn.push(this);
       return 'data:image/png;base64,' + btoa(`${this.width}x${this.height}`);
     });
   });
@@ -202,6 +205,11 @@ describe('SVG images in the PDF', () => {
     expect(doc.images[0]!.width).toBeCloseTo(placedMm, 6);
     expect(canvases).toEqual([{ width: 625, height: 313 }]);
     expect(doc.images[0]!.imageData).toBe('data:image/png;base64,' + btoa('625x313'));
+  });
+
+  it('leave no canvas behind in memory', async () => {
+    await layOut(new DrawingDoc(metrics()), 'helvetica', input('print', {}, page()));
+    expect(drawnOn.map(({ width, height }) => [width, height])).toEqual([[0, 0]]);
   });
 
   it('are placed but not drawn while only measuring', async () => {

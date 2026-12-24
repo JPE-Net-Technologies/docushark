@@ -174,7 +174,11 @@ export function imageToPng(img: HTMLImageElement, scale: number): string {
   if (!ctx) throw new Error('Failed to get canvas context');
   ctx.scale(scale, scale);
   ctx.drawImage(img, 0, 0);
-  return canvas.toDataURL('image/png');
+  const png = canvas.toDataURL('image/png');
+  // Its memory goes now, not when the browser gets to it: an export draws many.
+  canvas.width = 0;
+  canvas.height = 0;
+  return png;
 }
 
 /**
