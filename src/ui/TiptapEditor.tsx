@@ -16,7 +16,7 @@
  */
 
 import { PaperModeExtension } from '../tiptap/PaperModeExtension';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { getSchema } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
@@ -410,6 +410,9 @@ export function TiptapEditor({ className, onEditorReady }: TiptapEditorProps) {
   const docReadOnly = useActiveDocReadOnly();
   const activeMirror = useActivePageMirror();
   const readOnly = docReadOnly || activeMirror !== null;
+  // Edits made here that the store hasn't got yet. Until it has, what it holds
+  // is older than the editor, and isn't put back in it.
+  const unsent = useRef(0);
 
   const editor = useEditor({
     // Paper Mode's page breaks are view-only decorations, so they stay out of
@@ -434,7 +437,11 @@ export function TiptapEditor({ className, onEditorReady }: TiptapEditorProps) {
       // suppression) is what keeps it silent.
       const silent = isProjectionTransaction(transaction);
       const json = editor.getJSON();
-      queueMicrotask(() => (silent ? setContentSilently(json) : setContent(json)));
+      unsent.current += 1;
+      queueMicrotask(() => {
+        unsent.current -= 1;
+        (silent ? setContentSilently : setContent)(json);
+      });
     },
     editorProps: sharedProseEditorProps,
   });
@@ -451,7 +458,7 @@ export function TiptapEditor({ className, onEditorReady }: TiptapEditorProps) {
   // warning. Defer the whole swap to a microtask so the dispatch happens
   // after React's commit.
   useEffect(() => {
-    if (!editor || !content.content) return;
+    if (!editor || !content.content || unsent.current > 0) return;
     const newContent = content.content;
     const currentContent = JSON.stringify(editor.getJSON());
     if (currentContent === JSON.stringify(newContent)) return;
