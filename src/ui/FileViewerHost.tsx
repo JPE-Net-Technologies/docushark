@@ -11,7 +11,8 @@
  * it portals to `document.body`; the modal renders in place and would not.)
  */
 
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
+import { useActiveDocumentId } from '../store/documentRegistry';
 import { useSessionStore } from '../store/sessionStore';
 import { useActiveLayoutMode } from './layout/useLayout';
 import { useReturnFocus } from './layout/useReturnFocus';
@@ -25,15 +26,25 @@ export function FileViewerHost() {
   // Here, since a file can change the way it shows before it closes.
   useReturnFocus(view !== null);
 
-  // Another layout, or Split, asks to see the canvas: a file in its place gives it back.
+  // What closes a file besides its own buttons. A layout effect: the file is
+  // gone before the frame in which it would show where it no longer belongs.
+  const documentId = useActiveDocumentId();
   const layout = useActiveLayoutMode();
   const focus = useSessionStore((s) => s.relaxedFocus);
-  const shown = useRef({ layout, focus });
-  useEffect(() => {
-    const before = shown.current;
-    shown.current = { layout, focus };
-    if ((before.layout !== layout || before.focus !== focus) && view?.placement === 'instead-of-canvas') close();
-  }, [layout, focus, view?.placement, close]);
+  const fullscreen = useSessionStore((s) => s.editorFullscreen);
+  const placement = view?.placement ?? null;
+  const last = useRef({ documentId, layout, focus, fullscreen, placement });
+  useLayoutEffect(() => {
+    const before = last.current;
+    last.current = { documentId, layout, focus, fullscreen, placement };
+    // Another document has its own files. (A new one gets its id when it's first saved.)
+    const leftItsDocument = before.documentId !== null && before.documentId !== documentId;
+    // Another layout, or Split, asks to see the canvas the file is standing in for.
+    const canvasAskedFor = (before.layout !== layout || before.focus !== focus) && placement === 'instead-of-canvas';
+    // The writing's full screen asks for the writing alone, without the file beside it.
+    const writingAskedFor = fullscreen && !before.fullscreen && before.placement !== null;
+    if (leftItsDocument || canvasAskedFor || writingAskedFor) close();
+  }, [documentId, layout, focus, fullscreen, placement, close]);
 
   if (!view || view.mode === 'docked') return null;
   const Viewer = view.mode === 'floating' ? FloatingFileViewer : FileViewerModal;

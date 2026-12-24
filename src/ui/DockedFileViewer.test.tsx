@@ -20,6 +20,7 @@ import type { FileViewerMode } from './fileViewerMode';
 import { FileViewerHost } from './FileViewerHost';
 import { useFileView } from './useFileView';
 import { cycleFocusRegion } from './layout/focusRegions';
+import { useDocumentRegistry } from '../store/documentRegistry';
 import { useSessionStore } from '../store/sessionStore';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 
@@ -100,7 +101,34 @@ describe('an open file and the keyboard', () => {
   });
 });
 
+describe('an open file and its document', () => {
+  const openDocument = (id: string | null) => act(() => useDocumentRegistry.setState({ activeDocumentId: id }));
+  afterEach(() => openDocument(null));
+
+  it.each<FileViewerMode>(['docked', 'floating', 'modal'])('closes with it: %s', (mode) => {
+    openDocument('d1');
+    showAs(mode);
+    openFromWriting();
+    openDocument('d2');
+    expect(content()).toBeNull();
+  });
+
+  it('stays when a new document is saved for the first time', () => {
+    openFromWriting();
+    openDocument('d1');
+    expect(pane()).not.toBeNull();
+  });
+});
+
 describe('a docked file', () => {
+  it('closes when the writing is put in full screen, and one opened there fills the screen', () => {
+    openFromWriting();
+    act(() => useSessionStore.getState().setEditorFullscreen(true));
+    expect(content()).toBeNull();
+    open();
+    expect(document.querySelector('.file-viewer-modal .file-viewer-content')).not.toBeNull();
+  });
+
   it('closes with Escape from inside, and with nothing else hearing it', () => {
     openFromWriting();
     const heard = vi.fn();
