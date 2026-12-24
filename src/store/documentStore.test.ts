@@ -4,7 +4,7 @@ import {
   getShapesByIds,
   shapeExists,
 } from './documentStore';
-import { getProvenance } from './writeProvenance';
+import { getProvenance, runWithProvenance } from './writeProvenance';
 import { RectangleShape, type Shape, type ConnectorShape, type AnchorPosition, DEFAULT_CONNECTOR } from '../shapes/Shape';
 import '../shapes/Rectangle'; // registers the handler computeAutoLayout reads for sizing
 
@@ -35,6 +35,49 @@ describe('Document Store', () => {
   beforeEach(() => {
     // Clear the store before each test
     useDocumentStore.getState().clear();
+  });
+
+  describe('deleting a group', () => {
+    const group = (id: string, childIds: string[]) => ({ ...createTestRect({ id }), type: 'group', childIds }) as unknown as Shape;
+    const store = () => useDocumentStore.getState();
+    /** A page of `a`, `z` and the group `outer`, which holds `b` and the group `inner` of `c`. */
+    beforeEach(() => {
+      const shapes = [...['a', 'b', 'c', 'z'].map((id) => createTestRect({ id })), group('inner', ['c']), group('outer', ['b', 'inner'])];
+      store().loadSnapshot({ shapes: Object.fromEntries(shapes.map((s) => [s.id, s])), shapeOrder: ['a', 'outer', 'z'], version: 1 });
+    });
+
+    it.each([
+      ['deleteShapes', () => store().deleteShapes(['outer'])],
+      ['deleteShape', () => store().deleteShape('outer')],
+    ])('%s takes all that’s in it, however deep, and nothing else', (_, remove) => {
+      remove();
+      expect(Object.keys(store().shapes).sort()).toEqual(['a', 'z']);
+      expect(store().shapeOrder).toEqual(['a', 'z']);
+    });
+
+    it('leaves nothing to come back when the page is opened again', () => {
+      store().deleteShapes(['outer']);
+      store().loadSnapshot(store().getSnapshot());
+      expect(store().shapeOrder).toEqual(['a', 'z']);
+      expect(store().getLastSnapshotIntegrity().unorderedShapes).toEqual([]);
+    });
+
+    it('leaves the group alone when only a shape in it goes', () => {
+      store().deleteShapes(['c']);
+      expect(Object.keys(store().shapes).sort()).toEqual(['a', 'b', 'inner', 'outer', 'z']);
+      expect(store().shapeOrder).toEqual(['a', 'outer', 'z']);
+    });
+
+    it('ends for a damaged group that holds itself', () => {
+      store().updateShape('inner', { childIds: ['c', 'outer'] } as Partial<Shape>);
+      store().deleteShapes(['inner']);
+      expect(Object.keys(store().shapes).sort()).toEqual(['a', 'z']);
+    });
+
+    it('takes a colleague’s delete as it is: it names every shape that went', () => {
+      runWithProvenance('remote-apply', () => store().deleteShapes(['outer']));
+      expect(Object.keys(store().shapes).sort()).toEqual(['a', 'b', 'c', 'inner', 'z']);
+    });
   });
 
   describe('write provenance (JP-178/JP-192)', () => {

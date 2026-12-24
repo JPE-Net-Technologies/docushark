@@ -101,12 +101,12 @@ function getThumbnailImage(shape: FileShape): HTMLImageElement | null {
 
 /**
  * A file's preview, for a drawing that goes without it: it may come later, even
- * once it was missing. These only look. Asking again for a file that can't be
- * had tells everyone waiting that it failed, and they'd look again, for ever.
+ * once it was missing. Looking asks for it again, as drawing the shape does: on
+ * a canvas page nobody has opened, nothing else would.
  */
 function missingThumbnail(shape: FileShape): MissingImage {
   const hash = blobHashFromRef(shape.preview?.thumbnail);
-  const image = () => (hash === null || peekBlobObjectUrl(hash) ? getThumbnailImage(shape) : null);
+  const image = () => getThumbnailImage(shape);
   return {
     ready: () => isDrawable(image()),
     loading: () => {

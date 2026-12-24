@@ -6,6 +6,7 @@ import {
   peekBlobObjectUrl,
   requestBlobThumbnail,
   registerBlobDownloader,
+  evictBlob,
   resetBlobCache,
   setMaxTransientBytes,
   isBlobMissing,
@@ -189,6 +190,83 @@ describe('blobResolver', () => {
       expect(pinnedUrl).not.toBeNull();
       expect(peekBlobObjectUrl(HASH_A)).toBe(pinnedUrl); // survives
       expect(peekBlobObjectUrl(HASH_B)).toBeDefined();
+    });
+  });
+
+  describe('a thumbnail that can’t be had', () => {
+    let download: ReturnType<typeof vi.fn<(hash: string) => Promise<boolean>>>;
+    let stopDrawing: () => void;
+    /** Draw as the canvas does: ask for the thumbnail, now and whenever a blob has come or failed. */
+    const draw = () => requestBlobThumbnail(HASH_A, { allowDownload: true });
+    /** How often it has been asked for once `ms` more have passed. */
+    const askedAfter = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      return download.mock.calls.length;
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      loadBlobSpy = vi.spyOn(blobStorage, 'loadBlob').mockResolvedValue(null);
+      download = vi.fn(async () => false);
+      registerBlobDownloader(download);
+      stopDrawing = onBlobLoad(draw);
+    });
+    afterEach(() => {
+      stopDrawing();
+      resetBlobCache();
+      vi.useRealTimers();
+    });
+
+    it('is asked for again after a rest, which grows to a minute', async () => {
+      draw();
+      expect(await askedAfter(1999)).toBe(1);
+      expect(await askedAfter(1)).toBe(2);
+      expect(await askedAfter(3999)).toBe(2);
+      expect(await askedAfter(1)).toBe(3);
+      const later = await askedAfter(10 * 60_000);
+      expect(await askedAfter(10 * 60_000)).toBe(later + 10);
+    });
+
+    it('turns up by itself once it can be', async () => {
+      draw();
+      await askedAfter(0);
+      loadBlobSpy.mockResolvedValue(pngBlob());
+      expect(peekBlobObjectUrl(HASH_A)).toBeUndefined();
+      await askedAfter(2000);
+      expect(peekBlobObjectUrl(HASH_A)).toBe('blob:mock-0');
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('doesn’t keep anyone from opening the file, and has the thumbnail as soon as that does', async () => {
+      draw();
+      await askedAfter(0);
+      loadBlobSpy.mockResolvedValue(pngBlob());
+      expect(await resolveBlobObjectUrl(HASH_A)).toBe('blob:mock-0');
+      expect(vi.getTimerCount()).toBe(0);
+      // Lost again, it starts over: asked for at once, and after the shortest rest.
+      evictBlob(HASH_A);
+      loadBlobSpy.mockResolvedValue(null);
+      const before = download.mock.calls.length;
+      draw();
+      expect(await askedAfter(2000)).toBe(before + 2);
+    });
+
+    it('is asked for at once in another document, and the one before it says nothing', async () => {
+      let answer!: (had: boolean) => void;
+      download.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      stopDrawing();
+      draw();
+      await askedAfter(0);
+      resetBlobCache();
+      answer(false);
+      await askedAfter(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      draw();
+      expect(await askedAfter(0)).toBe(2);
+      expect(vi.getTimerCount()).toBe(1);
+      resetBlobCache();
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 
