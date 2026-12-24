@@ -1,7 +1,6 @@
 /**
- * Equations in the PDF's writing. One in a line of text used to be skipped, so
- * sentences printed with a hole in them, and one on its own line printed twice
- * in a production build.
+ * Equations in the PDF's writing: in a line of text, on a line of their own,
+ * and in tables.
  *
  * jsdom lays nothing out, so each equation here has the size its LaTeX names
  * ("w5a1d2" is 5 ems wide, 1 above its baseline and 2 below). The document

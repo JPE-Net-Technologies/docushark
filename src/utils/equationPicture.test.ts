@@ -1,7 +1,7 @@
 /**
  * An equation's picture, with the real KaTeX, stylesheet and fonts. jsdom has no
- * layout, so the boxes come from the sizes KaTeX writes on its struts; what the
- * pictures look like was checked in browsers.
+ * layout, so the boxes come from the sizes KaTeX writes on its struts. What the
+ * pictures look like takes a browser to see.
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';

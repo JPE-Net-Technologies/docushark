@@ -150,8 +150,8 @@ const OWN_RULES =
   '.equation .katex{text-rendering:geometricPrecision}' +
   '.equation .katex-display{margin:0}' +
   '.equation .equation-baseline{display:inline-block;width:0;height:0}' +
-  // Firefox snaps lines to whole pixels, so a picture drawn small lost its
-  // fraction bars. It doesn't snap what is turned, however little.
+  // Firefox snaps lines to whole pixels, which takes the fraction bars out of a
+  // picture drawn small. It doesn't snap what is turned, however little.
   '@supports (-moz-appearance:none){.equation{transform:rotate(.001deg)}}';
 
 // ─── Loading ────────────────────────────────────────────────────────────────

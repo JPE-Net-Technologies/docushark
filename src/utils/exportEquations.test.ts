@@ -1,7 +1,6 @@
 /**
  * Exports of shapes labelled with equations. A picture isn't there yet the
- * first time a label asks for it, and an export draws only once: it drew
- * "Loading..." where the equation goes.
+ * first time a label asks for it, and an export draws only once, so it waits.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorShape, RectangleShape, Shape } from '../shapes/Shape';

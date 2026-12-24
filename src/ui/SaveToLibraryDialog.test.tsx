@@ -1,9 +1,7 @@
 /**
- * The Save to library dialog sits beside the canvas all the time, closed. It
- * drew its preview there too, while rendering, on every change to a selected
- * shape. A browser that wouldn't let the canvas be read back threw, and the
- * throw took the whole app down: selecting a shape labelled with an equation
- * was enough.
+ * The Save to library dialog sits beside the canvas all the time, closed, and
+ * follows every change to the selection. It draws its preview only while it's
+ * open, and a canvas the browser won't read back costs it only that preview.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
