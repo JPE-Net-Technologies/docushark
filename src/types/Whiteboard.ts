@@ -114,7 +114,7 @@ export const noteKey = (boardId: string, noteId: string): string => `${boardId}/
 /** Every note on the boards. */
 const notesOn = (boards: WhiteboardState['boards']) =>
   Object.entries(boards).flatMap(([boardId, board]) =>
-    Object.entries(board?.notes ?? {}).map(([id, note]) => ({ board, id, note, key: noteKey(boardId, id) })),
+    Object.entries(board.notes).map(([id, note]) => ({ board, id, note, key: noteKey(boardId, id) })),
   );
 
 /** When a note was last changed. One that doesn't say comes before any that does. */
@@ -150,19 +150,59 @@ export function deletionsToStore(deleted: Record<string, number> = {}): Pick<Whi
   return latest.length > 0 ? { deletedNotes: Object.fromEntries(latest) } : {};
 }
 
-/** What a document has stored, in the multi-board format. A note it still has isn't deleted, whatever it says. */
-export function withBoards(snapshot: WhiteboardState | LegacyWhiteboardSnapshot): WhiteboardState {
-  const modern = snapshot as WhiteboardState;
-  if (modern.boards && modern.boardOrder) {
-    const deletedNotes = joinDeletions(modern.deletedNotes);
-    for (const { key } of notesOn(modern.boards)) delete deletedNotes[key];
-    return { ...modern, activeBoardId: modern.activeBoardId ?? modern.boardOrder[0] ?? null, isVisible: modern.isVisible ?? false, deletedNotes };
-  }
-  const legacy = snapshot as LegacyWhiteboardSnapshot;
-  if (legacy.notes === undefined && legacy.noteOrder === undefined) return createEmptyWhiteboardState();
-  const board = { ...createBoard('migrated-board', 'Board 1'), notes: legacy.notes ?? {}, noteOrder: legacy.noteOrder ?? [] };
-  return { boards: { [board.id]: board }, boardOrder: [board.id], activeBoardId: board.id, isVisible: legacy.isVisible ?? false };
+/** What's stored there, when it's an object, and an empty one otherwise. */
+const asObject = (stored: unknown): object => (typeof stored === 'object' && stored !== null ? stored : {});
+
+/** The objects stored by id, without anything else that's stored among them. */
+const storedIn = <T>(stored: unknown): [id: string, item: Partial<T>][] =>
+  Object.entries(asObject(stored)).filter(([, item]) => typeof item === 'object' && item !== null);
+
+/** The ids of these in their stored order, each once, and after them any that the order leaves out. */
+function inOrder(order: unknown, items: object): string[] {
+  const ids = new Set(Object.keys(items));
+  const listed = Array.isArray(order) ? order.filter((id) => ids.has(id)) : [];
+  return [...new Set([...listed, ...ids])];
 }
+
+/** A note with all it takes to show it. A time it doesn't have stays out: it would say it was changed just now. */
+function wholeNote(id: string, stored: Partial<WhiteboardNote>): WhiteboardNote {
+  const { createdAt: _created, modifiedAt: _modified, ...usual } = createNote(id, 0, 0);
+  const missing = Object.entries(usual).filter(([key, value]) => typeof stored[key as keyof WhiteboardNote] !== typeof value);
+  return { ...stored, ...Object.fromEntries(missing) } as WhiteboardNote;
+}
+
+/** A board with a name for its tab, and all its notes in its order. `position`: where it comes, for one without a name. */
+function wholeBoard(id: string, stored: Partial<WhiteboardBoard>, position: number): WhiteboardBoard {
+  const name = typeof stored.name === 'string' && stored.name ? stored.name : `Board ${position}`;
+  const notes = Object.fromEntries(storedIn<WhiteboardNote>(stored.notes).map(([noteId, note]) => [noteId, wholeNote(noteId, note)]));
+  return { ...createBoard(id, name), ...stored, id, name, notes, noteOrder: inOrder(stored.noteOrder, notes) };
+}
+
+/**
+ * What a document has stored, in the multi-board format, with what's missing
+ * from it filled in: a file written by hand or by another program can leave
+ * out an order, a board's notes or a note's colour, and such a document still
+ * opens. A note it still has isn't deleted, whatever it says.
+ */
+export function withBoards(snapshot: WhiteboardState | LegacyWhiteboardSnapshot): WhiteboardState {
+  const { notes, noteOrder, ...modern } = asObject(snapshot) as Partial<WhiteboardState & LegacyWhiteboardSnapshot>;
+  const hasOneBoard = !modern.boards && (notes !== undefined || noteOrder !== undefined);
+  const stored = storedIn<WhiteboardBoard>(hasOneBoard ? { 'migrated-board': { notes, noteOrder } } : modern.boards);
+  // There's always a board to write on.
+  const boards =
+    stored.length > 0
+      ? Object.fromEntries(stored.map(([id, board], index) => [id, wholeBoard(id, board, index + 1)]))
+      : createEmptyWhiteboardState().boards;
+  const boardOrder = inOrder(modern.boardOrder, boards);
+  const activeBoardId = boardOrder.find((id) => id === modern.activeBoardId) ?? boardOrder[0] ?? null;
+  const deletedNotes = joinDeletions(modern.deletedNotes);
+  for (const { key } of notesOn(boards)) delete deletedNotes[key];
+  return { ...modern, boards, boardOrder, activeBoardId, isVisible: modern.isVisible === true, deletedNotes };
+}
+
+/** The notes of a whiteboard, on any of its boards, by {@link noteKey}. */
+export const noteKeys = (whiteboard: WhiteboardState | undefined): string[] =>
+  whiteboard ? notesOn(withBoards(whiteboard).boards).map(({ key }) => key) : [];
 
 /**
  * This device's notes and those in another copy of the document, put together.
@@ -173,15 +213,15 @@ export function withBoards(snapshot: WhiteboardState | LegacyWhiteboardSnapshot)
 export function mergeNotes(theirs: WhiteboardState | undefined, mine: WhiteboardState | undefined): WhiteboardState | undefined {
   if (!theirs || !mine) return mine ?? theirs;
   const from = withBoards(theirs);
-  const { deletedNotes, ...merged } = withBoards(JSON.parse(JSON.stringify(mine)));
+  const { deletedNotes, ...merged } = withBoards(mine);
   const deleted = joinDeletions(from.deletedNotes, deletedNotes);
   for (const boardId of from.boardOrder) {
-    const { notes = {}, noteOrder = [], ...board } = from.boards[boardId] ?? {};
+    const { notes, noteOrder, ...board } = from.boards[boardId]!;
     for (const id of noteOrder) {
-      const note = notes[id];
-      if (!note || isDeleted(note, deleted[noteKey(boardId, id)])) continue;
+      const note = notes[id]!;
+      if (isDeleted(note, deleted[noteKey(boardId, id)])) continue;
       if (!merged.boards[boardId]) {
-        merged.boards[boardId] = { ...(board as WhiteboardBoard), notes: {}, noteOrder: [] };
+        merged.boards[boardId] = { ...board, notes: {}, noteOrder: [] };
         merged.boardOrder.push(boardId);
       }
       const into = merged.boards[boardId];

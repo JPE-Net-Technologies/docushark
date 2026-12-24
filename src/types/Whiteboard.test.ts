@@ -6,6 +6,7 @@ import {
   MAX_DELETED_NOTES,
   mergeNotes,
   noteKey,
+  withBoards,
   type LegacyWhiteboardSnapshot,
   type WhiteboardNote,
   type WhiteboardState,
@@ -148,6 +149,63 @@ describe('a copy that isn’t as this app writes it', () => {
       expect(shown(merged)).toEqual([['a', '1 at 1', '2 at 1']]);
       expect(merged.deletedNotes).toEqual({ [noteKey('a', '3')]: 5 });
     }
+  });
+});
+
+describe('a whiteboard with parts missing, from a file written by hand or by another program', () => {
+  const whole = boards({ a: [note('1', 1)] });
+  const board = (extra: object) => ({ ...whole, boards: { a: { ...whole.boards['a'], ...extra } } });
+  const { notes } = whole.boards['a']!;
+  const one = [['a', '1 at 1']];
+
+  it.each<[string, unknown, string[][]]>([
+    ['no order for its boards', { boards: whole.boards }, one],
+    ['nothing for the order of its boards', { ...whole, boardOrder: null }, one],
+    ['text for the order of its boards', { ...whole, boardOrder: 'a' }, one],
+    ['an object for the order of its boards', { ...whole, boardOrder: { 0: 'a' } }, one],
+    ['a board its order leaves out', { ...whole, boardOrder: [] }, one],
+    ['a board twice in its order', { ...whole, boardOrder: ['a', 'a'] }, one],
+    ['a board in its order that isn’t there', { ...whole, boardOrder: ['gone', 'a'] }, one],
+    ['nothing for a board', { ...whole, boards: { b: null, ...whole.boards }, boardOrder: ['b', 'a'] }, one],
+    ['a board with nothing in it', { ...whole, boards: { ...whole.boards, b: {} }, boardOrder: ['b', 'a'] }, [['b'], ...one]],
+    ['a list of boards', { boards: [whole.boards['a']], boardOrder: ['0'] }, [['0', '1 at 1']]],
+    ['a board without notes', board({ notes: undefined }), [['a']]],
+    ['nothing for a board’s notes', board({ notes: null }), [['a']]],
+    ['a board without an order for its notes', board({ noteOrder: undefined }), one],
+    ['nothing for the order of a board’s notes', board({ noteOrder: null }), one],
+    ['an object for the order of a board’s notes', board({ noteOrder: { 0: '1' } }), one],
+    ['a note its order leaves out', board({ noteOrder: [] }), one],
+    ['a note twice in its order', board({ noteOrder: ['1', '1'] }), one],
+    ['a note in its order that isn’t there', board({ noteOrder: ['gone', '1'] }), one],
+    ['nothing for a note', board({ notes: { gone: null, ...notes }, noteOrder: ['gone', '1'] }), one],
+    ['one board’s notes, without an order', { notes }, [['migrated-board', '1 at 1']]],
+    ['one board’s notes, with nothing for their order', { notes, noteOrder: null }, [['migrated-board', '1 at 1']]],
+    ['nothing for its boards', { ...whole, boards: null }, [['board-1']]],
+    ['no boards', { boards: {}, boardOrder: [] }, [['board-1']]],
+    ['text', 'a', [['board-1']]],
+    ['a number', 9, [['board-1']]],
+    ['a list', [], [['board-1']]],
+  ])('that has %s: its notes are shown, and go together with another copy’s', (_, stored, expected) => {
+    const odd = () => structuredClone(stored) as WhiteboardState;
+    const read = withBoards(odd());
+    expect(shown(read)).toEqual(expected);
+    // Something to write on, where the store looks for it.
+    expect(read.boards[read.activeBoardId!]).toMatchObject({ id: read.activeBoardId, name: expect.stringMatching(/./) });
+
+    const ofItsOwn = expected.flatMap(([, ...own]) => own);
+    for (const merged of eitherWay(odd(), boards({ a: [note('2', 1)] }))) {
+      expect(shown(merged)!.flatMap(([, ...all]) => all).sort()).toEqual([...ofItsOwn, '2 at 1'].sort());
+    }
+  });
+
+  it('fills in what it takes to show a note, and no time of a change it doesn’t say', () => {
+    const { notes: read } = withBoards(board({ notes: { 1: { content: 'by hand', color: null, x: 7 } } }) as WhiteboardState).boards['a']!;
+    const { createdAt: _c, modifiedAt: _m, ...usual } = createNote('1', 7, 0);
+    expect(read).toEqual({ 1: { ...usual, content: 'by hand' } });
+  });
+
+  it('that has all its parts is taken as it is', () => {
+    expect(withBoards(structuredClone(whole))).toEqual({ ...whole, deletedNotes: {} });
   });
 });
 

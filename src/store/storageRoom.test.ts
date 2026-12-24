@@ -155,9 +155,12 @@ describe('making room (DSK-315)', () => {
     expect(localStorage.getItem(key('a'))).toBe(before);
   });
 
-  it('lets a copy go whose whiteboard is empty, with nothing deleted from it', () => {
+  it.each([
+    ['is empty, with nothing deleted from it', { boards: { b1: { notes: {} } }, deletedNotes: {} }],
+    ['has nothing for a board, or for its notes', { boards: { b1: null, b2: {}, b3: { notes: null }, b4: { notes: { n1: null } } }, boardOrder: null }],
+  ])('lets a copy go whose whiteboard %s', (_, whiteboard) => {
     fill();
-    store('a', 1, { whiteboard: { boards: { b1: { notes: {} } }, deletedNotes: {} } });
+    store('a', 1, { whiteboard });
     expect(room().gone).toEqual(['a']);
   });
 

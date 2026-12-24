@@ -315,6 +315,28 @@ describe('a note deleted on one device, and still in the other’s copy', () => 
   });
 });
 
+it.each<[string, object, boolean]>([
+  ['the order of a board’s notes', { noteOrder: null }, true],
+  ['a board’s notes', { notes: null }, false],
+])('opens a document with nothing stored for %s, as a file written by hand can have', async (_case, part, hasNotes) => {
+  await writeAndLeave();
+  publish('x', Date.now() + 60_000, [['m', 'written there', 1]]);
+  Object.assign(workspace.get('x')!.whiteboard!.boards['b']!, part);
+  await openDocumentById('x');
+  expect(usePersistenceStore.getState().currentDocumentId).toBe('x');
+  expect(shown()).toEqual([SENT, 'written here', ...(hasNotes ? ['written there'] : [])]);
+  await openDocumentById('y');
+
+  // Now it's this device's copy that has nothing there.
+  const stored = document('x', 1, [['n', SENT, 1]]);
+  Object.assign(stored.whiteboard!.boards['b']!, part);
+  saveDocumentToStorage(stored);
+  publish('x', Date.now() + 120_000, [['m', 'written there', 1]]);
+  await openDocumentById('x');
+  expect(usePersistenceStore.getState().currentDocumentId).toBe('x');
+  expect(shown()).toEqual([...(hasNotes ? [SENT] : []), 'written there']);
+});
+
 it('keeps this device’s notes in the copy that goes to Trash', async () => {
   await writeAndLeave();
   // The offline copy is refreshed from the workspace, then a colleague deletes the document.
