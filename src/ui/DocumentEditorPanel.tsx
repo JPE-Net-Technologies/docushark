@@ -213,6 +213,8 @@ export function DocumentEditorPanel({
   // the caret and the undo history.
   const proseLoads = useRichTextPagesStore((s) => s.loads);
   const shownLoadRef = useRef<number | null>(null);
+  /** The local editor whose pages those are. A workspace document has another for each page. */
+  const loadedEditorRef = useRef<Editor | null>(null);
   // The prose page id the currently-mounted `editor` is bound to (null when the
   // active page is read-only `ProsePreview`, which mounts no editor). Lets the
   // page-switch save below verify the editor actually belongs to the page being
@@ -315,8 +317,12 @@ export function DocumentEditorPanel({
     // doc's prose into the new doc's same-id page slot), and the active page
     // must load even when its id is unchanged — otherwise a copy that keeps
     // its source's page ids opens blank (or on whatever the editor last held).
-    if (shownLoadRef.current !== proseLoads) {
+    // And so must it in a local editor that has just taken a shared one's
+    // place, as Save as does to a workspace document: it starts with whatever
+    // the last local page left behind.
+    if (shownLoadRef.current !== proseLoads || (!isRelayDoc && loadedEditorRef.current !== editor)) {
       shownLoadRef.current = proseLoads;
+      loadedEditorRef.current = editor;
       lastActivePageRef.current = null;
     }
 

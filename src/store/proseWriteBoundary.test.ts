@@ -11,7 +11,7 @@
  * Detection (modeled on `src/platform/importBoundary.test.ts`):
  *  - the precise imperative vector `useRichText{Store,PagesStore}.getState().<write>(`
  *    and `.setState(` — how an external writer bypasses the mirror; and
- *  - the bespoke method names `loadContent`/`loadPages`/`updatePageContent` in any
+ *  - the bespoke method names `loadContent`/`loadPages`/`startOver`/`updatePageContent` in any
  *    form (incl. a variable holding `getState()`), since those names don't collide
  *    with editor commands.
  * `setContent`/`reset` via a variable-held `getState()` is the known residual gap
@@ -46,9 +46,9 @@ function listSourceFiles(dir: string): string[] {
 
 /** Imperative bypass: `useRichText*.getState().<write>(` or `useRichText*.setState(`. */
 const IMPERATIVE_RE =
-  /(?:useRichTextStore|useRichTextPagesStore)\s*\.\s*(?:getState\(\)\s*\.\s*(?:setContent|loadContent|reset|updatePageContent|loadPages)|setState)\s*\(/g;
+  /(?:useRichTextStore|useRichTextPagesStore)\s*\.\s*(?:getState\(\)\s*\.\s*(?:setContent|loadContent|reset|updatePageContent|loadPages|startOver)|setState)\s*\(/g;
 /** Bespoke content-write names that can't collide with editor commands. */
-const DISTINCTIVE_RE = /\.(?:loadContent|loadPages|updatePageContent)\s*\(/g;
+const DISTINCTIVE_RE = /\.(?:loadContent|loadPages|startOver|updatePageContent)\s*\(/g;
 const REFERENCES_PROSE_STORE = /useRichText(?:Store|PagesStore)/;
 
 /**
