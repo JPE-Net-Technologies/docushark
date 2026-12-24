@@ -1,24 +1,23 @@
 /**
- * A docked file is a pane, not a dialog: opening one leaves the keyboard where
- * it was, Escape closes it only from inside, and the keyboard then goes back to
- * where the file was opened from. Its header offers the other ways to show it.
+ * An open file and the keyboard. However it's shown, the file takes the
+ * keyboard when it opens and gives it back when it closes. Docked, it's a pane
+ * and not a dialog: the page beside it stays in reach, F6 goes there and back,
+ * and Escape closes it only from inside. Its header offers the other ways to
+ * show it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { ReactNode } from 'react';
-import type { FileDescriptor } from './fileDescriptor';
 
-vi.mock('./FileViewerContent', () => ({
-  FileViewerContent: ({ onClose, headerExtras }: { onClose: () => void; headerExtras?: ReactNode }) => (
-    <>
-      {headerExtras}
-      <button onClick={onClose}>Close</button>
-      <input aria-label="Find in the file" />
-    </>
-  ),
+// The file's bytes never arrive: what's tested is around it.
+vi.mock('../storage/blobResolver', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../storage/blobResolver')>()),
+  resolveBlobObjectUrl: () => new Promise(() => {}),
 }));
 
 import { DockedFileViewer } from './DockedFileViewer';
+import type { FileDescriptor } from './fileDescriptor';
+import type { FileViewerMode } from './fileViewerMode';
+import { FileViewerHost } from './FileViewerHost';
 import { useFileView } from './useFileView';
 import { cycleFocusRegion } from './layout/focusRegions';
 import { useSessionStore } from '../store/sessionStore';
@@ -26,9 +25,10 @@ import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 
 const initialPreferences = useUIPreferencesStore.getState();
 const initialSession = useSessionStore.getState();
-const manual = { blobRef: 'blob://a', fileName: 'manual.pdf', mimeType: 'application/pdf', label: '' } as unknown as FileDescriptor;
+const file = (name: string) =>
+  ({ blobRef: name, sourceId: name, fileName: name, mimeType: 'text/plain', fileSize: 1, fileCategory: 'text' }) as unknown as FileDescriptor;
 
-/** The writing, with the pane beside it as App renders it. */
+/** The writing, with the open file as App shows it. */
 function Page() {
   const view = useFileView();
   return (
@@ -37,12 +37,24 @@ function Page() {
         <button>In the writing</button>
       </div>
       {view?.placement && <DockedFileViewer file={view.file} fills={view.placement === 'instead-of-canvas'} />}
+      <FileViewerHost />
     </div>
   );
 }
 
-const pane = () => screen.queryByRole('region', { name: 'File: manual.pdf' });
-const open = () => act(() => useSessionStore.getState().openFileViewerFor(manual));
+const pane = () => screen.queryByRole('region', { name: 'File: manual.txt' });
+const writing = () => screen.getByText('In the writing');
+const content = () => document.querySelector('.file-viewer-content');
+const showAs = (mode: FileViewerMode) => act(() => useUIPreferencesStore.getState().setFileViewerMode(mode));
+const open = (name = 'manual.txt') => act(() => useSessionStore.getState().openFileViewerFor(file(name)));
+const close = () => act(() => useSessionStore.getState().closeFileViewer());
+
+/** Open it as the chip in the writing does: with the keyboard there. */
+function openFromWriting() {
+  render(<Page />);
+  writing().focus();
+  open();
+}
 
 beforeEach(() => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
@@ -60,72 +72,84 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('a docked file', () => {
-  it('opens without taking the keyboard, and has a name', () => {
-    render(<Page />);
-    screen.getByText('In the writing').focus();
-    open();
-    expect(pane()).not.toBeNull();
-    expect(document.activeElement).toBe(screen.getByText('In the writing'));
+describe('an open file and the keyboard', () => {
+  it.each<FileViewerMode>(['docked', 'floating', 'modal'])('takes it, and gives it back: %s', (mode) => {
+    showAs(mode);
+    openFromWriting();
+    expect(content()!.contains(document.activeElement)).toBe(true);
+    close();
+    expect(document.activeElement).toBe(writing());
   });
 
-  it('closes with Escape from inside, and gives the keyboard back', () => {
-    render(<Page />);
-    const writing = screen.getByText('In the writing');
-    writing.focus();
-    open();
+  it('gives it back after showing another way', () => {
+    openFromWriting();
+    fireEvent.click(screen.getByRole('button', { name: 'Float' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Full screen' }));
+    expect(content()!.contains(document.activeElement)).toBe(true);
+    close();
+    expect(document.activeElement).toBe(writing());
+  });
+
+  it('takes it for the next file, and doesn’t take it back from the page meanwhile', () => {
+    openFromWriting();
+    act(() => writing().focus());
+    act(() => useUIPreferencesStore.getState().setFilePaneWidth(500));
+    expect(document.activeElement).toBe(writing());
+    open('readings.csv');
+    expect(content()!.contains(document.activeElement)).toBe(true);
+  });
+});
+
+describe('a docked file', () => {
+  it('closes with Escape from inside, and with nothing else hearing it', () => {
+    openFromWriting();
     const heard = vi.fn();
     window.addEventListener('keydown', heard);
-    act(() => screen.getByLabelText('Find in the file').focus());
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     window.removeEventListener('keydown', heard);
     expect(pane()).toBeNull();
-    expect(heard, 'one Escape does one thing').not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(writing);
+    expect(heard).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(writing());
   });
 
   it('stays open when Escape is pressed elsewhere', () => {
-    render(<Page />);
-    open();
-    fireEvent.keyDown(screen.getByText('In the writing'), { key: 'Escape' });
+    openFromWriting();
+    fireEvent.keyDown(writing(), { key: 'Escape' });
     expect(pane()).not.toBeNull();
   });
 
-  it('is reached with F6, as the other regions are', () => {
-    render(<Page />);
-    open();
-    screen.getByText('In the writing').focus();
+  it('is one of the regions F6 goes round', () => {
+    openFromWriting();
+    act(() => cycleFocusRegion(1));
+    expect(document.activeElement).toBe(writing());
     act(() => cycleFocusRegion(1));
     expect(pane()!.contains(document.activeElement)).toBe(true);
-    act(() => cycleFocusRegion(1));
-    expect(document.activeElement).toBe(screen.getByText('In the writing'));
   });
 
   it('has a divider that sets its width, but not where it stands in for the canvas', () => {
-    render(<Page />);
-    open();
-    const divider = screen.getByRole('separator', { name: 'Resize the file' });
-    fireEvent.keyDown(divider, { key: 'ArrowLeft' });
+    openFromWriting();
+    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize the file' }), { key: 'ArrowLeft' });
     const width = useUIPreferencesStore.getState().filePaneWidth;
     expect(width).toBeGreaterThan(0);
     expect(pane()!.style.flex).toBe(`0 0 ${width}px`);
 
+    close();
     act(() => useUIPreferencesStore.getState().setDefaultLayout('technician'));
+    open();
     expect(pane()!.style.flex).toBe('');
     expect(screen.queryByRole('separator', { name: 'Resize the file' })).toBeNull();
   });
 
   it('can float or fill the screen instead, and the choice holds for the next file', () => {
-    render(<Page />);
-    open();
+    openFromWriting();
     expect(screen.queryByRole('button', { name: 'Dock' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Full screen' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Float' }));
     expect(pane()).toBeNull();
-    act(() => useSessionStore.getState().closeFileViewer());
+    close();
     open();
     expect(pane()).toBeNull();
-    act(() => useUIPreferencesStore.getState().setFileViewerMode('docked'));
+    fireEvent.click(screen.getByRole('button', { name: 'Dock' }));
     expect(pane()).not.toBeNull();
   });
 });

@@ -3,9 +3,8 @@
  * beside the writing or the diagram it belongs to. App says where it goes
  * (`filePanePlacement`); the canvas it stands in for stays mounted, hidden.
  *
- * It isn't a dialog: opening a file leaves the keyboard where it was, F6
- * reaches the pane as it does the others, and Escape closes it only from
- * inside. The keyboard then goes back to where the file was opened from.
+ * It isn't a dialog: the rest of the page stays in reach, F6 goes to the pane
+ * and past it as it does the others, and Escape closes it only from inside.
  */
 
 import { useRef, type KeyboardEvent } from 'react';
@@ -16,7 +15,6 @@ import { FileViewButtons } from './FileViewButtons';
 import { FileViewerContent } from './FileViewerContent';
 import { roomInRow } from './layout/DockedPanel';
 import { SplitHandle } from './layout/RelaxedSplitHandle';
-import { useReturnFocus } from './layout/useReturnFocus';
 import './DockedFileViewer.css';
 
 /** Narrower than this, a page can't be read and the buttons don't fit. */
@@ -34,7 +32,6 @@ export function DockedFileViewer({ file, fills }: DockedFileViewerProps) {
   const width = useUIPreferencesStore((s) => s.filePaneWidth);
   const setWidth = useUIPreferencesStore((s) => s.setFilePaneWidth);
   const paneRef = useRef<HTMLElement>(null);
-  useReturnFocus(true);
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== 'Escape') return;

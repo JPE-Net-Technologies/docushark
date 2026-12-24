@@ -187,9 +187,12 @@ export function PdfViewer({
   // Reader chrome state + keyboard
   // ---------------------------------------------------------------------------
 
-  // Focus the reader so keyboard scrolling and shortcuts work immediately.
+  // Focus the reader so keyboard scrolling and shortcuts work immediately,
+  // unless the keyboard has left the file while the reader was loading.
   useEffect(() => {
-    rootRef.current?.focus();
+    const root = rootRef.current;
+    const file = root?.closest('.file-viewer-content');
+    if (!file || file.contains(document.activeElement)) root?.focus();
   }, []);
 
   const closeFindBar = useCallback(() => {

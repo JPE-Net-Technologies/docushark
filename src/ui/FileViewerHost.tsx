@@ -14,6 +14,7 @@
 import { useEffect, useRef } from 'react';
 import { useSessionStore } from '../store/sessionStore';
 import { useActiveLayoutMode } from './layout/useLayout';
+import { useReturnFocus } from './layout/useReturnFocus';
 import { useFileView } from './useFileView';
 import { FileViewerModal } from './FileViewerModal';
 import { FloatingFileViewer } from './FloatingFileViewer';
@@ -21,6 +22,8 @@ import { FloatingFileViewer } from './FloatingFileViewer';
 export function FileViewerHost() {
   const view = useFileView();
   const close = useSessionStore((s) => s.closeFileViewer);
+  // Here, since a file can change the way it shows before it closes.
+  useReturnFocus(view !== null);
 
   // Another layout, or Split, asks to see the canvas: a file in its place gives it back.
   const layout = useActiveLayoutMode();

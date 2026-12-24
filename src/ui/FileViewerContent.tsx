@@ -1,8 +1,14 @@
 /**
  * FileViewerContent — the host-independent core of the file viewer: blob
  * resolution, header (name/meta/actions/info), missing-blob recovery, and the
- * per-category viewer dispatch. Hosted by FileViewerModal (full-screen) and
- * FloatingFileViewer (side panel) — hosts own chrome, Escape, and placement.
+ * per-category viewer dispatch. Hosted by DockedFileViewer (a pane),
+ * FileViewerModal (full-screen) and FloatingFileViewer (a window): hosts own
+ * chrome, Escape, and placement.
+ *
+ * A file takes the keyboard when it opens: it's what someone asked to see, and
+ * Escape closes it. Left where it was, what's typed next would change the page
+ * it was opened from, behind the full screen as well. `FileViewerHost` gives
+ * the keyboard back when it closes.
  */
 
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
@@ -78,8 +84,15 @@ export function FileViewerContent({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recoveryInputRef = useRef<HTMLInputElement>(null);
 
+  const rootRef = useRef<HTMLDivElement>(null);
+
   const blobRef = descriptor.blobRef;
   const fileName = descriptor.fileName ?? '';
+
+  useEffect(() => {
+    rootRef.current?.focus({ preventScroll: true });
+  }, [descriptor.sourceId]);
+
   // The viewer opens on a read-only document to read: what would change the
   // document (Cite adds a reference; Replace and Re-upload write the file
   // shape) is not offered there, and goes if the document turns read-only
@@ -284,7 +297,7 @@ export function FileViewerContent({
   const FileIcon = getFileTypeLucideIcon(descriptor.fileCategory);
 
   return (
-    <div className="file-viewer-content">
+    <div className="file-viewer-content" ref={rootRef} tabIndex={-1}>
       {/* Header */}
       <div
         className="file-viewer-header"
