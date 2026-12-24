@@ -67,8 +67,9 @@ pub struct WorkspaceClaim {
     /// resolves tiers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_bytes: Option<u64>,
-    /// Per-workspace concurrent-editor hard cap (viewers are uncapped).
-    /// Same minting/fallback story as `quota_bytes`.
+    /// Per-workspace hard cap on the people editing at once, each counted once
+    /// by `sub` (viewers are uncapped). Same minting/fallback story as
+    /// `quota_bytes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor_limit: Option<u32>,
     /// Per-workspace cap on live connections, editors and viewers together: a

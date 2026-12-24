@@ -233,7 +233,7 @@ This table is the canonical inventory — a drift test
 | `RELAY_TENANCY_MODE` | `[tenancy].mode` (`shared`/`dedicated`) |
 | `RELAY_TENANCY_WORKSPACE` | `[tenancy].workspace_id` |
 | `RELAY_STORAGE_QUOTA_BYTES` | `[tenancy.limits].storage_quota_bytes` (fallback cap when a token omits the limit claim; `0` = unlimited) |
-| `RELAY_MAX_EDITORS_PER_WORKSPACE` | `[tenancy.limits].max_editors_per_workspace` (fallback cap; `0` = unlimited; a workspace's connection limit is never below its editor cap) |
+| `RELAY_MAX_EDITORS_PER_WORKSPACE` | `[tenancy.limits].max_editors_per_workspace` (fallback cap on the people editing at once; `0` = unlimited; a workspace's connection limit is never below it) |
 | `RELAY_MAX_BLOB_BYTES` | `[tenancy.limits].max_blob_bytes` (per-blob size ceiling) |
 | `RELAY_MAX_DOC_BYTES` | `[tenancy.limits].max_doc_bytes` (fallback per-document serialized-JSON size ceiling when a token omits the `max_doc_bytes` claim; enforced on REST/MCP document writes — 413 with `DOC_TOO_LARGE` on REST, `ERR_DOC_TOO_LARGE` on MCP; collab flushes are never refused, only counted; `0` = no ceiling; also raises the doc-route HTTP body limit above its 128 MiB floor) |
 | `RELAY_PUBLISH_MAX_BYTES` | `[tenancy.limits].publish_max_bytes` (ceiling on a document's public projection artifact, `POST /api/docs/:id/publish` — 413 / `PUBLISH_TOO_LARGE` with the cap echoed in the body; a refused republish never invalidates the previously published snapshot; `0` = no ceiling; default 10 MiB) |

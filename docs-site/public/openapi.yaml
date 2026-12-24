@@ -786,9 +786,12 @@ paths:
                     description: Per-document size ceiling; null = none.
                   activeEditors:
                     type: integer
+                    description: |
+                      People editing now, each counted once however many
+                      tabs and devices they use.
                   editorLimit:
                     type: [integer, 'null']
-                    description: Concurrent-editor cap; null = unlimited.
+                    description: Cap on the people editing at once; null = unlimited.
                   activeConnections:
                     type: integer
                     description: Live connections, editors and viewers together.
@@ -1004,9 +1007,9 @@ paths:
         with `error: "forbidden"`, and the socket stays open.
 
         A workspace with as many connections as it may have refuses AUTH with
-        `ERR_WORKSPACE_CONNECTION_LIMIT`, and one with as many editors refuses
-        an owner's or member's with `ERR_EDITOR_LIMIT`. The token is good: keep
-        it, close the socket and try again later.
+        `ERR_WORKSPACE_CONNECTION_LIMIT`. One with as many people editing as it
+        may have refuses another owner's or member's with `ERR_EDITOR_LIMIT`.
+        The token is good: keep it, close the socket and try again later.
 
         A JOIN_DOC frame is answered with an ERROR frame (the connection stays
         open) when the document is unknown (`ERR_UNKNOWN_DOC`) or deleted

@@ -369,15 +369,15 @@ impl WsClient {
 }
 
 /// The editor half of the single-meter model, end-to-end over a real WS:
-/// the Nth + 1 **editor** connection is refused with `ERR_EDITOR_LIMIT` on
+/// the Nth + 1 **person** to edit is refused with `ERR_EDITOR_LIMIT` on
 /// the `AUTH_RESPONSE`, while a **viewer** still joins even with the editor
-/// cap full. Limit rides on the JWT `wsp[].editor_limit` claim — the same
+/// cap full, and so does another device of somebody who is editing. Limit rides on the JWT `wsp[].editor_limit` claim — the same
 /// path DocuShark Cloud mints — so this also covers claim → effective-limit
 /// resolution for the editor axis. Complements the unit coverage of
 /// `try_register_workspace_connection` with the live socket handshake.
 #[tokio::test]
 async fn ws_editor_cap_refuses_third_editor_but_viewer_still_joins() {
-    let (_server, _http, ws_base, issuer, _tmp) = start_relay().await;
+    let (_server, http, ws_base, issuer, _tmp) = start_relay().await;
 
     // editor_limit: 2 minted onto the workspace claim. Owner + Member both
     // classify as editors (`is_editor = !matches!(role, Viewer)`).
@@ -405,9 +405,26 @@ async fn ws_editor_cap_refuses_third_editor_but_viewer_still_joins() {
     let joined = v.auth(&viewer).await;
     assert_eq!(joined["success"], json!(true), "viewer wrongly refused: {joined}");
 
-    // Hold the editor sockets open until here so their slots were occupied
-    // for the duration of the 3rd-editor + viewer probes.
-    drop((e1, e2, e3, v));
+    // So does the first editor's phone: they're one person, on two devices.
+    let mut phone = WsClient::connect(&ws_base).await;
+    let joined = phone.auth(&ed1).await;
+    assert_eq!(joined["success"], json!(true), "another device wrongly refused: {joined}");
+    let usage = get_usage(&http, &ed1).await;
+    assert_eq!((&usage["activeEditors"], &usage["activeConnections"]), (&json!(2), &json!(4)), "{usage}");
+
+    // Their laptop closing leaves them editing, so there's still no room.
+    drop((e1, e3));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while get_usage(&http, &ed1).await["activeConnections"] != json!(3) {
+        assert!(tokio::time::Instant::now() < deadline, "the closed laptop still counts as connected");
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let mut e3 = WsClient::connect(&ws_base).await;
+    let denied = e3.auth(&ed3).await;
+    assert_eq!(denied["error"], json!("ERR_EDITOR_LIMIT"), "a person on a second device lost their place: {denied}");
+
+    // Hold the rest open until here, so their places were taken throughout.
+    drop((e2, e3, v, phone));
 }
 
 // ---- The connection limit ----

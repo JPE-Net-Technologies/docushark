@@ -155,7 +155,7 @@ The relay keeps one connection from holding up the others:
   To sign in as someone else, or to another workspace, open a new connection.
 - **A workspace can be full.** `AUTH` is refused with
   `ERR_WORKSPACE_CONNECTION_LIMIT` when the workspace has as many connections as
-  it may, and with `ERR_EDITOR_LIMIT` when it has as many editors (see
+  it may, and with `ERR_EDITOR_LIMIT` when as many people are editing (see
   [Per-workspace limits](./token-format#per-workspace-limits)). The token is
   good: keep it, close the connection and try again later. The editor tries
   about every 30 seconds.

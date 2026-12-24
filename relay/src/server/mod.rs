@@ -511,25 +511,49 @@ pub(crate) enum WorkspaceLimitError {
     /// The workspace's connection limit (editors + viewers) is reached. Guards
     /// pure-viewer flooding.
     CapExceeded,
-    /// The per-workspace concurrent-**editor** cap (JP-81) is full. Viewers
-    /// are never rejected on this axis.
+    /// As many people are editing as the workspace's editor limit (JP-81)
+    /// allows, and this would be another. Viewers are never rejected on this
+    /// axis.
     EditorCapExceeded,
 }
 
-/// Per-workspace live connection counts, split by whether the connection
-/// can write. **Editor** connections (workspace role owner/member) drive
-/// CRDT merge + broadcast-fanout cost; **viewer** connections (read-only,
-/// e.g. share-token) only receive the broadcast stream. The split is a
-/// raw observability signal — the relay exposes the counts; any quota
-/// interpretation is the control plane's concern. The connection cap
-/// itself still applies to the *total* (editors + viewers).
-#[derive(Debug, Clone, Copy, Default)]
+/// One workspace's live connections, split by whether the connection can
+/// write. **Editor** connections (workspace role owner/member) drive CRDT
+/// merge + broadcast-fanout cost; **viewer** connections (read-only, e.g.
+/// share-token) only receive the broadcast stream. Editors are kept by person,
+/// because the editor limit counts people: another tab or device of somebody
+/// who is editing already takes no place.
+#[derive(Debug, Default)]
+struct WorkspaceConnections {
+    /// Editor connections by user (the token's `sub`), at least one each.
+    editors: HashMap<String, u32>,
+    viewers: u32,
+}
+
+impl WorkspaceConnections {
+    fn counts(&self) -> WorkspaceConnCounts {
+        WorkspaceConnCounts {
+            people_editing: self.editors.len() as u32,
+            editors: self.editors.values().sum(),
+            viewers: self.viewers,
+        }
+    }
+}
+
+/// How many are connected to a workspace. A raw observability signal: the
+/// relay exposes the counts, and any quota interpretation is the control
+/// plane's concern.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct WorkspaceConnCounts {
+    /// People with an editor connection, each once: what the editor limit counts.
+    pub people_editing: u32,
+    /// Editor connections, which one person can have several of.
     pub editors: u32,
     pub viewers: u32,
 }
 
 impl WorkspaceConnCounts {
+    /// What the connection limit counts.
     pub fn total(&self) -> u32 {
         self.editors.saturating_add(self.viewers)
     }
@@ -542,6 +566,7 @@ impl WorkspaceConnCounts {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct EffectiveLimits {
     pub quota_bytes: Option<u64>,
+    /// Cap on the people editing at once.
     pub editor_limit: Option<u32>,
     /// Cap on live connections, editors and viewers together. Never below
     /// `editor_limit`.
@@ -616,10 +641,10 @@ pub struct ServerState {
     relay_region: String,
     /// Tenancy mode + per-workspace limits. Phase 21.3 + 21.5.
     tenancy: TenancyConfig,
-    /// Per-workspace authenticated WS connection counts, split into
-    /// editor vs viewer. Enforces the workspace's connection limit on the
-    /// total and exposes the editor/viewer breakdown as a metering signal.
-    workspace_client_counts: RwLock<HashMap<WorkspaceId, WorkspaceConnCounts>>,
+    /// Each workspace's authenticated WS connections. Enforces its editor and
+    /// connection limits and exposes the editor/viewer breakdown as a metering
+    /// signal.
+    workspace_connections: RwLock<HashMap<WorkspaceId, WorkspaceConnections>>,
     /// Per-workspace token-bucket limiter for writes. Shared with the
     /// MCP server so a tenant's CRDT frames and MCP write tools draw
     /// from the same bucket. Phase 21.3.
@@ -998,7 +1023,7 @@ impl ServerState {
             revocation_push_bearer,
             relay_region,
             tenancy,
-            workspace_client_counts: RwLock::new(HashMap::new()),
+            workspace_connections: RwLock::new(HashMap::new()),
             write_limiter,
             sync_registry,
             panic_count,
@@ -1372,32 +1397,36 @@ impl ServerState {
     }
 
     /// Try to register a new authenticated WS connection for the
-    /// given workspace, within `limits` ([`Self::resolve_limits`]). Returns:
+    /// given workspace, within `limits` ([`Self::resolve_limits`]). `editor`
+    /// is the user it lets write, or `None` for a viewer. Returns:
     /// - `Err(CapExceeded)` if the workspace already has `connection_limit`
     ///   connections, editors + viewers;
-    /// - `Err(EditorCapExceeded)` if the connection is an **editor** and
-    ///   the per-workspace editor cap (`editor_limit`, JP-81) is full —
-    ///   viewers are never rejected on this axis;
+    /// - `Err(EditorCapExceeded)` if it would be one more **person** editing
+    ///   than `editor_limit` (JP-81). Somebody editing already can open
+    ///   another tab or device, and viewers are never rejected on this axis;
     /// both checks and the increment are atomic under the write lock.
     pub(crate) async fn try_register_workspace_connection(
         &self,
         ws: &WorkspaceId,
-        is_editor: bool,
+        editor: Option<&str>,
         limits: EffectiveLimits,
     ) -> Result<(), WorkspaceLimitError> {
-        let mut counts = self.workspace_client_counts.write().await;
-        let entry = counts.entry(ws.clone()).or_default();
-        if limits.connection_limit.is_some_and(|limit| entry.total() >= limit) {
+        let mut workspaces = self.workspace_connections.write().await;
+        let connections = workspaces.entry(ws.clone()).or_default();
+        let now = connections.counts();
+        if limits.connection_limit.is_some_and(|limit| now.total() >= limit) {
             return Err(WorkspaceLimitError::CapExceeded);
         }
-        if is_editor {
-            if limits.editor_limit.is_some_and(|limit| entry.editors >= limit) {
-                return Err(WorkspaceLimitError::EditorCapExceeded);
-            }
-            entry.editors += 1;
-        } else {
-            entry.viewers += 1;
+        let Some(user) = editor else {
+            connections.viewers += 1;
+            return Ok(());
+        };
+        if !connections.editors.contains_key(user)
+            && limits.editor_limit.is_some_and(|limit| now.people_editing >= limit)
+        {
+            return Err(WorkspaceLimitError::EditorCapExceeded);
         }
+        *connections.editors.entry(user.to_owned()).or_default() += 1;
         Ok(())
     }
 
@@ -1499,32 +1528,36 @@ impl ServerState {
             .map(|q| q.saturating_sub(split.non_blob_bytes()))
     }
 
-    /// Mirror of `try_register_workspace_connection` used on clean
-    /// disconnect. `is_editor` must match the value used at registration
-    /// so the editor/viewer split stays balanced.
-    pub(crate) async fn release_workspace_connection(&self, ws: &WorkspaceId, is_editor: bool) {
-        let mut counts = self.workspace_client_counts.write().await;
-        if let Some(entry) = counts.get_mut(ws) {
-            if is_editor {
-                entry.editors = entry.editors.saturating_sub(1);
-            } else {
-                entry.viewers = entry.viewers.saturating_sub(1);
+    /// Mirror of `try_register_workspace_connection`, when the connection
+    /// ends. `editor` must be what it was registered with, so the counts stay
+    /// balanced. A person stops counting as editing with their last one.
+    pub(crate) async fn release_workspace_connection(&self, ws: &WorkspaceId, editor: Option<&str>) {
+        let mut workspaces = self.workspace_connections.write().await;
+        let Some(connections) = workspaces.get_mut(ws) else { return };
+        let Some(user) = editor else {
+            connections.viewers = connections.viewers.saturating_sub(1);
+            return;
+        };
+        match connections.editors.get_mut(user) {
+            Some(held) if *held > 1 => *held -= 1,
+            _ => {
+                connections.editors.remove(user);
             }
         }
     }
 
     /// Pod-wide count of live **editor** connections across all
-    /// workspaces. Metering signal for the concurrency hard-cap axis.
+    /// workspaces: a cost signal, so tabs and devices rather than people.
     pub(crate) async fn active_editor_count(&self) -> u64 {
-        let counts = self.workspace_client_counts.read().await;
-        counts.values().map(|c| c.editors as u64).sum()
+        let workspaces = self.workspace_connections.read().await;
+        workspaces.values().map(|c| u64::from(c.counts().editors)).sum()
     }
 
     /// Pod-wide count of live **viewer** connections across all
     /// workspaces. Viewers are free + uncapped; tracked for observability.
     pub(crate) async fn active_viewer_count(&self) -> u64 {
-        let counts = self.workspace_client_counts.read().await;
-        counts.values().map(|c| c.viewers as u64).sum()
+        let workspaces = self.workspace_connections.read().await;
+        workspaces.values().map(|c| u64::from(c.viewers)).sum()
     }
 
     /// Increment the pod-wide handler-panic counter.
@@ -1628,7 +1661,8 @@ impl ServerState {
     /// Snapshot of per-workspace live connection counts (editor/viewer
     /// split), for the metering debug log.
     pub(crate) async fn workspace_conn_snapshot(&self) -> HashMap<WorkspaceId, WorkspaceConnCounts> {
-        self.workspace_client_counts.read().await.clone()
+        let workspaces = self.workspace_connections.read().await;
+        workspaces.iter().map(|(ws, connections)| (ws.clone(), connections.counts())).collect()
     }
 
     /// JP-120 startup step: seed the blob refcount from the documents
@@ -1868,11 +1902,11 @@ impl ServerState {
     /// workspace has no connections). Backs the `GET /api/v1/usage`
     /// `active_editors` field (JP-81).
     pub(crate) async fn workspace_conn_for(&self, ws: &WorkspaceId) -> WorkspaceConnCounts {
-        self.workspace_client_counts
+        self.workspace_connections
             .read()
             .await
             .get(ws)
-            .copied()
+            .map(WorkspaceConnections::counts)
             .unwrap_or_default()
     }
 
@@ -5348,11 +5382,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
     };
     if let Some(client) = removed {
         if client.authenticated {
-            // Classify from the stored role string so release balances the
-            // same editor/viewer bucket that registration incremented.
-            let is_editor = client.role != Some(WorkspaceRole::Viewer);
+            // From the stored role and user, which signing in set together, so
+            // this balances what registration counted.
+            let editor = client.user_id.as_deref().filter(|_| client.role != Some(WorkspaceRole::Viewer));
             state
-                .release_workspace_connection(&client.current_workspace_id, is_editor)
+                .release_workspace_connection(&client.current_workspace_id, editor)
                 .await;
         }
         // JP-34: drop the authoritative Y.Doc once its last participant has
@@ -5566,12 +5600,12 @@ async fn handle_auth(client_id: u64, data: &[u8], state: &Arc<ServerState>) -> O
     }
 
     // Editors (owner/member) can write and drive CRDT cost; viewers are
-    // read-only. The total-connection ceiling counts both; the editor cap
-    // (JP-81) bounds editors only — viewers stay free + uncapped.
-    let is_editor = !matches!(role, WorkspaceRole::Viewer);
+    // read-only. The connection limit counts both; the editor limit (JP-81)
+    // counts the people who can write, and viewers stay free of it.
+    let editor = (!matches!(role, WorkspaceRole::Viewer)).then_some(claims.sub.as_str());
     let limits = state.resolve_limits(claim_limits);
     match state
-        .try_register_workspace_connection(&claim_ws, is_editor, limits)
+        .try_register_workspace_connection(&claim_ws, editor, limits)
         .await
     {
         Ok(()) => {}
@@ -9861,19 +9895,19 @@ mod tests {
     /// — the Nth + 1 register call fails. Release decrements so a
     /// closed connection makes room for a new one.
     #[tokio::test]
-    async fn workspace_client_counts_respect_cap() {
+    async fn workspace_connections_respect_the_connection_limit() {
         let state = test_server_state(TenancyConfig::default()).await;
         let ws = WorkspaceId::single_tenant();
         let limits = EffectiveLimits { connection_limit: Some(2), ..EffectiveLimits::default() };
         // Cap applies to the total regardless of editor/viewer mix.
-        assert!(state.try_register_workspace_connection(&ws, true, limits).await.is_ok());
-        assert!(state.try_register_workspace_connection(&ws, false, limits).await.is_ok());
+        assert!(state.try_register_workspace_connection(&ws, Some("ana"), limits).await.is_ok());
+        assert!(state.try_register_workspace_connection(&ws, None, limits).await.is_ok());
         assert_eq!(
-            state.try_register_workspace_connection(&ws, true, limits).await,
+            state.try_register_workspace_connection(&ws, Some("ana"), limits).await,
             Err(WorkspaceLimitError::CapExceeded)
         );
-        state.release_workspace_connection(&ws, false).await;
-        assert!(state.try_register_workspace_connection(&ws, true, limits).await.is_ok());
+        state.release_workspace_connection(&ws, None).await;
+        assert!(state.try_register_workspace_connection(&ws, Some("ana"), limits).await.is_ok());
     }
 
     /// Checking a limit and taking a place are one step: of two connections
@@ -9890,11 +9924,12 @@ mod tests {
 
             // Held, the counts keep both waiting until both have asked. A check
             // under a lock of its own would then pass for both.
-            let held = state.workspace_client_counts.write().await;
-            let both: Vec<_> = (0..2)
-                .map(|_| {
+            let held = state.workspace_connections.write().await;
+            let both: Vec<_> = ["ana", "ben"]
+                .into_iter()
+                .map(|user| {
                     let (state, ws) = (state.clone(), ws.clone());
-                    tokio::spawn(async move { state.try_register_workspace_connection(&ws, true, limits).await })
+                    tokio::spawn(async move { state.try_register_workspace_connection(&ws, Some(user), limits).await })
                 })
                 .collect();
             for _ in 0..10 {
@@ -9919,20 +9954,20 @@ mod tests {
         let alpha = WorkspaceId::from_configured("alpha").unwrap();
         let beta = WorkspaceId::from_configured("beta").unwrap();
 
-        state.try_register_workspace_connection(&alpha, true, limits).await.unwrap();
-        state.try_register_workspace_connection(&alpha, true, limits).await.unwrap();
-        state.try_register_workspace_connection(&alpha, false, limits).await.unwrap();
-        state.try_register_workspace_connection(&beta, false, limits).await.unwrap();
+        state.try_register_workspace_connection(&alpha, Some("ana"), limits).await.unwrap();
+        state.try_register_workspace_connection(&alpha, Some("ben"), limits).await.unwrap();
+        state.try_register_workspace_connection(&alpha, None, limits).await.unwrap();
+        state.try_register_workspace_connection(&beta, None, limits).await.unwrap();
 
         assert_eq!(state.active_editor_count().await, 2);
         assert_eq!(state.active_viewer_count().await, 2);
 
         // Releasing a viewer leaves the editor count untouched.
-        state.release_workspace_connection(&alpha, false).await;
+        state.release_workspace_connection(&alpha, None).await;
         assert_eq!(state.active_editor_count().await, 2);
         assert_eq!(state.active_viewer_count().await, 1);
 
-        state.release_workspace_connection(&alpha, true).await;
+        state.release_workspace_connection(&alpha, Some("ana")).await;
         assert_eq!(state.active_editor_count().await, 1);
     }
 
@@ -9948,18 +9983,57 @@ mod tests {
             ..EffectiveLimits::default()
         };
 
-        assert!(state.try_register_workspace_connection(&ws, true, limits).await.is_ok());
-        assert!(state.try_register_workspace_connection(&ws, true, limits).await.is_ok());
+        assert!(state.try_register_workspace_connection(&ws, Some("ana"), limits).await.is_ok());
+        assert!(state.try_register_workspace_connection(&ws, Some("ben"), limits).await.is_ok());
         assert_eq!(
-            state.try_register_workspace_connection(&ws, true, limits).await,
+            state.try_register_workspace_connection(&ws, Some("cy"), limits).await,
             Err(WorkspaceLimitError::EditorCapExceeded)
         );
         // Viewers are never refused on the editor axis.
-        assert!(state.try_register_workspace_connection(&ws, false, limits).await.is_ok());
-        assert!(state.try_register_workspace_connection(&ws, false, limits).await.is_ok());
+        assert!(state.try_register_workspace_connection(&ws, None, limits).await.is_ok());
+        assert!(state.try_register_workspace_connection(&ws, None, limits).await.is_ok());
         // Releasing an editor makes room for one more.
-        state.release_workspace_connection(&ws, true).await;
-        assert!(state.try_register_workspace_connection(&ws, true, limits).await.is_ok());
+        state.release_workspace_connection(&ws, Some("ana")).await;
+        assert!(state.try_register_workspace_connection(&ws, Some("cy"), limits).await.is_ok());
+    }
+
+    /// The editor limit counts people. Whoever is editing can open more tabs
+    /// and devices when it's reached, up to the connection limit, and leaves
+    /// their place with the last of them.
+    #[tokio::test]
+    async fn editor_limit_counts_people_and_not_their_tabs() {
+        let state = test_server_state(TenancyConfig::default()).await;
+        let ws = WorkspaceId::single_tenant();
+        let limits = EffectiveLimits {
+            editor_limit: Some(2),
+            connection_limit: Some(6),
+            ..EffectiveLimits::default()
+        };
+        let full = Err(WorkspaceLimitError::EditorCapExceeded);
+        for user in ["ana", "ben", "ana", "ben", "ana"] {
+            state.try_register_workspace_connection(&ws, Some(user), limits).await.unwrap();
+        }
+        assert_eq!(state.try_register_workspace_connection(&ws, Some("cy"), limits).await, full);
+        assert_eq!(
+            state.workspace_conn_for(&ws).await,
+            WorkspaceConnCounts { people_editing: 2, editors: 5, viewers: 0 }
+        );
+
+        // Ben closes one of his two, and is still editing.
+        state.release_workspace_connection(&ws, Some("ben")).await;
+        assert_eq!(state.try_register_workspace_connection(&ws, Some("cy"), limits).await, full);
+        // With the other gone, there's room.
+        state.release_workspace_connection(&ws, Some("ben")).await;
+        state.try_register_workspace_connection(&ws, Some("cy"), limits).await.unwrap();
+
+        // Every tab counts towards the connection limit, whoever's it is.
+        for _ in 0..2 {
+            state.try_register_workspace_connection(&ws, Some("ana"), limits).await.unwrap();
+        }
+        assert_eq!(
+            state.try_register_workspace_connection(&ws, Some("ana"), limits).await,
+            Err(WorkspaceLimitError::CapExceeded)
+        );
     }
 
     /// `None` is no limit, for editors and for the total alike.
@@ -9967,8 +10041,8 @@ mod tests {
     async fn no_limit_lets_everyone_in() {
         let state = test_server_state(TenancyConfig::default()).await;
         let ws = WorkspaceId::single_tenant();
-        for _ in 0..30 {
-            state.try_register_workspace_connection(&ws, true, EffectiveLimits::default()).await.unwrap();
+        for user in 0..30 {
+            state.try_register_workspace_connection(&ws, Some(&format!("user-{user}")), EffectiveLimits::default()).await.unwrap();
         }
         assert_eq!(state.active_editor_count().await, 30);
     }

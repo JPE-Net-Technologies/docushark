@@ -519,9 +519,10 @@ pub struct LimitsConfig {
     /// Fallback per-workspace storage byte quota (JP-81), used when the
     /// JWT claim omits `quota_bytes`. `0` = unlimited.
     pub storage_quota_bytes: u64,
-    /// Fallback per-workspace concurrent-editor cap (JP-81), used when the
-    /// JWT claim omits `editor_limit`. `0` = unlimited. Viewers are never
-    /// counted here; the total-connection ceiling above still applies.
+    /// Fallback per-workspace cap on the people editing at once (JP-81), used
+    /// when the JWT claim omits `editor_limit`. `0` = unlimited. Each person
+    /// counts once, by the token's `sub`, and viewers never do; the
+    /// total-connection ceiling above still applies.
     pub max_editors_per_workspace: u32,
     /// Fallback per-document serialized-JSON size ceiling (JP-443), used when
     /// the JWT claim omits `max_doc_bytes`. `0` = no ceiling. Enforced on

@@ -85,8 +85,9 @@ The relay enforces the raw numbers in the claim and does not interpret them.
 
 - `quota_bytes` — integer storage-byte quota for the workspace. New blob
   uploads / growing document saves past this return **HTTP 507**.
-- `editor_limit` — integer cap on concurrent **editor** (role `owner`/`member`)
-  connections. Viewers are never counted against it.
+- `editor_limit` — integer cap on the people editing at once: those with an
+  **editor** (role `owner`/`member`) connection, each counted once by `sub`,
+  however many tabs and devices they use. Viewers are never counted against it.
 - `connection_limit` — integer cap on all live connections, editors and viewers
   together. One below the editor limit is raised to it.
 - `max_doc_bytes` — integer ceiling on a single document's serialized JSON
@@ -172,7 +173,7 @@ The `[tenancy.limits]` block configures per-workspace traffic limits, enforced f
 | `max_ws_connections_per_workspace` | Per-workspace cap on authenticated WS connections, editors and viewers together. `0` = unlimited; relays without the `connection_limit` claim refuse every connection at `0`. Fallback for the JWT `connection_limit` claim. |
 | `max_ws_payload_bytes` | Per-frame payload size cap. An over-cap frame gets `ERR_MESSAGE_TOO_LARGE` and the connection stays open; more than three drop it. Send large updates as `SYNC_CHUNK` frames. |
 | `storage_quota_bytes` | Per-workspace storage-byte quota. `0` = unlimited. Fallback for the JWT `quota_bytes` claim. |
-| `max_editors_per_workspace` | Per-workspace concurrent-**editor** cap. `0` = unlimited. Fallback for the JWT `editor_limit` claim. |
+| `max_editors_per_workspace` | Per-workspace cap on the people editing at once. `0` = unlimited. Fallback for the JWT `editor_limit` claim. |
 | `max_doc_bytes` | Per-document serialized-JSON size ceiling. `0` = no ceiling. Fallback for the JWT `max_doc_bytes` claim. Also raises the doc-route HTTP body limit (128 MiB floor + 25% slack over the configured cap) — a claim minted far above the pod's configured cap may hit the transport limit before the typed 413, so keep pod config ≥ the largest claim you mint. |
 
 The values shown are the defaults; self-hosters can override any field. `storage_quota_bytes` and `max_editors_per_workspace` default to `0` (unlimited) so a self-host deploy is unconstrained out of the box.
@@ -189,7 +190,9 @@ The document gate is **delta-aware**: only a save that *grows* the document and 
 
 ### Editor cap (`ERR_EDITOR_LIMIT`)
 
-When a workspace has an effective `editor_limit`, the Nth + 1 **editor** (role `owner`/`member`) WS connection is refused at auth with `ERR_EDITOR_LIMIT` on the `AUTH_RESPONSE`. **Viewers (role `viewer`) are never refused on this axis.** The connection limit below still applies to everyone.
+When a workspace has an effective `editor_limit`, the Nth + 1 **person** to connect as an editor (role `owner`/`member`) is refused at auth with `ERR_EDITOR_LIMIT` on the `AUTH_RESPONSE`. People are told apart by the token's `sub`: somebody who is editing already can open more tabs and devices, and gives up their place when the last of them closes. **Viewers (role `viewer`) are never refused on this axis.** The connection limit below still applies to everyone.
+
+Tokens that share a `sub` count as one person, so a relay that gives everyone the same one has only the connection limit.
 
 ### Connection limit (`ERR_WORKSPACE_CONNECTION_LIMIT`)
 
