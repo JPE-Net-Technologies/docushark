@@ -440,9 +440,10 @@ export function layoutLines(
       continue;
     }
 
-    // What must stay with this word: an equation and the text touching it.
+    // What must stay with this word: an equation and the text touching it, as far as a line goes.
     let together = wordWidth;
-    for (let n = w + 1; n < words.length && words[n]!.text !== '\n' && !mayBreakBetween(words[n - 1]!, words[n]!); n++) {
+    for (let n = w + 1; n < words.length && together <= availableWidth; n++) {
+      if (words[n]!.text === '\n' || mayBreakBetween(words[n - 1]!, words[n]!)) break;
       together += widthOf(words[n]!);
     }
     // Too wide for any line, they break where they must.
