@@ -56,6 +56,7 @@ import { isRemoteDocument, isCachedDocument, isSyncedDocument } from '../types/D
 import { isCollabContentDoc, ensureCollabSessionForDoc, useCollaborationStore } from '../collaboration';
 import { registerOpenDocumentIdSource } from '../collaboration/openDocumentSource';
 import { useWhiteboardStore } from './whiteboardStore';
+import { mergeNotes, type WhiteboardState } from '../types/Whiteboard';
 import { blobStorage } from '../storage/BlobStorage';
 import { collectBlobReferences, deriveBlobReferences } from '../storage/AssetBundler';
 import {
@@ -524,6 +525,17 @@ export function loadDocumentFromStorage(id: string): DiagramDocument | null {
     console.error('Failed to load document from localStorage:', error);
     return null;
   }
+}
+
+/**
+ * A workspace document with this device's whiteboard notes. They don't sync:
+ * the workspace's copy has the notes it was sent with, when it moved there from
+ * this device or another. `onScreen`: those of the document while it's open,
+ * which can be ahead of its stored copy.
+ */
+export function withNotesFromHere(doc: DiagramDocument, onScreen?: WhiteboardState): DiagramDocument {
+  const whiteboard = mergeNotes(mergeNotes(doc.whiteboard, loadDocumentFromStorage(doc.id)?.whiteboard), onScreen);
+  return whiteboard ? { ...doc, whiteboard } : doc;
 }
 
 /**
@@ -1126,9 +1138,6 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // fails this gate and persists). `state.currentDocumentId` — not the
         // freshly-minted `docId` — is the "never saved" signal.
         if (isPristineUntitled(state.currentDocumentId, doc)) {
-          // Nothing to keep, so nothing unsaved: a citation style picked in an
-          // empty document isn't worth asking about on the way out.
-          set({ isDirty: false });
           return;
         }
 
@@ -1951,19 +1960,12 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         if (!reloading) runBeforeDocumentSwitch();
         flushAutoSaveNow();
 
-        // Whiteboard notes don't sync, so the ones to keep are on this device:
-        // on screen while the document is open, in its stored copy otherwise.
-        // The copy that came can be older than they are, wherever it's from.
-        const whiteboard =
-          reloading && !get().relayDocContentPending
-            ? useWhiteboardStore.getState().getSnapshot()
-            : loadDocumentFromStorage(doc.id)?.whiteboard;
+        const onScreen = reloading && !get().relayDocContentPending;
 
         // Ensure relay document flag is set for documents loaded from host
         const docWithRelayFlag = {
-          ...doc,
+          ...withNotesFromHere(doc, onScreen ? useWhiteboardStore.getState().getSnapshot() : undefined),
           isRelayDocument: true,
-          ...(whiteboard && { whiteboard }),
         };
 
         // Refusals first, before anything moves: the version gate (JP-347,

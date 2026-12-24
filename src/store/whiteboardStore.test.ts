@@ -7,6 +7,7 @@ import { useWhiteboardStore } from './whiteboardStore';
 import {
   createEmptyWhiteboardState,
   createNote,
+  noteKey,
   DEFAULT_NOTE_WIDTH,
   DEFAULT_NOTE_HEIGHT,
   MIN_NOTE_WIDTH,
@@ -326,6 +327,29 @@ describe('WhiteboardStore', () => {
       expect(loadedBoard.notes[noteId]!.color).toBe('green');
       expect(loadedBoard.notes[noteId]!.content).toBe('Test content');
       expect(state.isVisible).toBe(true);
+    });
+
+    it('remembers the notes deleted here, in the document they were deleted from', () => {
+      const store = useWhiteboardStore.getState();
+      const first = store.boardOrder[0]!;
+      const kept = store.addNote(0, 0);
+      const deleted = store.addNote(0, 0);
+      expect(store.getSnapshot()).not.toHaveProperty('deletedNotes');
+      store.deleteNote(deleted);
+      const second = store.addBoard();
+      const alongWithIt = store.addNote(0, 0);
+      store.deleteBoard(second);
+      store.clear();
+      const snapshot = store.getSnapshot();
+      expect(snapshot.deletedNotes).toEqual([noteKey(first, deleted), noteKey(second, alongWithIt), noteKey(first, kept)]);
+
+      // Another document has none of its own.
+      store.reset();
+      expect(store.getSnapshot()).not.toHaveProperty('deletedNotes');
+      store.loadSnapshot(snapshot);
+      expect(store.getSnapshot()).toEqual(snapshot);
+      store.loadSnapshot(createEmptyWhiteboardState());
+      expect(store.getSnapshot()).not.toHaveProperty('deletedNotes');
     });
 
     it('loads legacy snapshot (auto-migration)', () => {

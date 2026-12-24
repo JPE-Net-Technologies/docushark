@@ -91,16 +91,64 @@ export interface WhiteboardState {
   activeBoardId: string | null;
   /** Whether the whiteboard overlay is visible */
   isVisible: boolean;
+  /**
+   * The notes deleted on this device, as {@link noteKey}s: notes don't sync, so
+   * a copy of the document from elsewhere can still have them.
+   */
+  deletedNotes?: string[];
 }
 
 /**
  * Legacy single-board snapshot format (pre-multi-board).
- * Used only for backwards-compatible migration in loadSnapshot.
+ * Used only for backwards-compatible migration in {@link withBoards}.
  */
 export interface LegacyWhiteboardSnapshot {
   notes?: Record<string, WhiteboardNote>;
   noteOrder?: string[];
   isVisible?: boolean;
+}
+
+/** A note among all the boards': a duplicated board's notes keep their ids. */
+export const noteKey = (boardId: string, noteId: string): string => `${boardId}/${noteId}`;
+
+/** What a document has stored, in the multi-board format. */
+export function withBoards(snapshot: WhiteboardState | LegacyWhiteboardSnapshot): WhiteboardState {
+  const modern = snapshot as WhiteboardState;
+  if (modern.boards && modern.boardOrder) {
+    return { ...modern, activeBoardId: modern.activeBoardId ?? modern.boardOrder[0] ?? null, isVisible: modern.isVisible ?? false };
+  }
+  const legacy = snapshot as LegacyWhiteboardSnapshot;
+  if (legacy.notes === undefined && legacy.noteOrder === undefined) return createEmptyWhiteboardState();
+  const board = { ...createBoard('migrated-board', 'Board 1'), notes: legacy.notes ?? {}, noteOrder: legacy.noteOrder ?? [] };
+  return { boards: { [board.id]: board }, boardOrder: [board.id], activeBoardId: board.id, isVisible: legacy.isVisible ?? false };
+}
+
+/**
+ * This device's notes, and those in another copy of the document that weren't
+ * deleted here. Where both have a note, the one changed last is kept.
+ */
+export function mergeNotes(theirs: WhiteboardState | undefined, mine: WhiteboardState | undefined): WhiteboardState | undefined {
+  if (!theirs || !mine) return mine ?? theirs;
+  const from = withBoards(theirs);
+  const merged = withBoards(JSON.parse(JSON.stringify(mine)));
+  const deleted = new Set(merged.deletedNotes);
+  for (const boardId of from.boardOrder) {
+    const { notes = {}, noteOrder = [], ...board } = from.boards[boardId] ?? {};
+    for (const id of noteOrder) {
+      const note = notes[id];
+      if (!note || deleted.has(noteKey(boardId, id))) continue;
+      if (!merged.boards[boardId]) {
+        merged.boards[boardId] = { ...(board as WhiteboardBoard), notes: {}, noteOrder: [] };
+        merged.boardOrder.push(boardId);
+      }
+      const into = merged.boards[boardId];
+      const here = into.notes[id];
+      if (here && here.modifiedAt >= note.modifiedAt) continue;
+      if (!here) into.noteOrder.push(id);
+      into.notes[id] = note;
+    }
+  }
+  return merged;
 }
 
 /**

@@ -41,6 +41,7 @@ import {
   deleteDocumentFromStorage,
   loadDocumentFromStorage,
   usePersistenceStore,
+  withNotesFromHere,
   writeMakingRoom,
 } from './persistenceStore';
 import { usePendingSyncPages } from './pendingSyncPages';
@@ -1119,6 +1120,10 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // through blobResolver's download-on-miss when shown. The offline cache
         // warms with whatever the user actually views. `docProvider.downloadBlobs`
         // stays — the resolver's downloader seam calls it per-blob.
+
+        // The offline copy is the one that goes to Trash if the document is
+        // deleted, so it has this device's notes as well.
+        doc = withNotesFromHere(doc);
 
         // Cache the document in memory
         set((state) => {

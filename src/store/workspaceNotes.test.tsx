@@ -4,7 +4,7 @@
  * real stores and the real autosave; the workspace, this device's offline
  * copies and the sync engine are stood in for.
  */
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
 
 const offline = vi.hoisted(() => new Map<string, string>());
@@ -31,22 +31,36 @@ import { openDocumentById } from '../services/openDocument';
 import type { DiagramDocument } from '../types/Document';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { useDocumentRegistry } from './documentRegistry';
-import { loadDocumentFromStorage, reattachAwaitingRelayDocument, usePersistenceStore } from './persistenceStore';
+import { loadDocumentFromStorage, reattachAwaitingRelayDocument, saveDocumentToStorage, usePersistenceStore } from './persistenceStore';
 import { useRelayDocumentStore, type DocumentProvider } from './relayDocumentStore';
 import { useWhiteboardStore } from './whiteboardStore';
+import { DocumentTransferService } from '../services/DocumentTransferService';
+import { recoverFromTrash } from '../storage/TrashStorage';
 
 const SENT = 'sent when it moved to the workspace';
 const workspace = new Map<string, DiagramDocument>();
 let arrival: Promise<void>;
 
-/** What the workspace holds: the notes a document had when it moved there, whatever is written since. */
-function publish(id: string, modifiedAt: number): void {
-  const note = { id: 'n', content: SENT, x: 0, y: 0, width: 1, height: 1, color: '#fff', zIndex: 1, createdAt: 1, modifiedAt: 1 };
-  workspace.set(id, {
+/** The notes a document moved to the workspace with, each as it was at that time. */
+type Sent = [id: string, content: string, writtenAt: number][];
+const document = (id: string, modifiedAt: number, sent: Sent): DiagramDocument =>
+  ({
     id, name: id, version: 1, createdAt: 1, modifiedAt, isRelayDocument: true, activePageId: 'p1', pageOrder: ['p1'],
     pages: { p1: { id: 'p1', name: 'P1', shapes: {}, shapeOrder: [], createdAt: 0, modifiedAt } },
-    whiteboard: { boards: { b: { id: 'b', name: 'Board 1', notes: { n: note }, noteOrder: ['n'], createdAt: 1 } }, boardOrder: ['b'], activeBoardId: 'b', isVisible: false },
-  } as unknown as DiagramDocument);
+    whiteboard: {
+      boards: {
+        b: {
+          id: 'b', name: 'Board 1', createdAt: 1, noteOrder: sent.map(([note]) => note),
+          notes: Object.fromEntries(sent.map(([note, content, at]) => [note, { id: note, content, x: 0, y: 0, width: 1, height: 1, color: '#fff', zIndex: 1, createdAt: at, modifiedAt: at }])),
+        },
+      },
+      boardOrder: ['b'], activeBoardId: 'b', isVisible: false,
+    },
+  }) as unknown as DiagramDocument;
+
+/** What the workspace holds: the notes a document had when it moved there, whatever is written since. */
+function publish(id: string, modifiedAt: number, sent: Sent = [['n', SENT, 1]]): void {
+  workspace.set(id, document(id, modifiedAt, sent));
   const listed = [...workspace.values()];
   useRelayDocumentStore.setState({
     relayDocuments: Object.fromEntries(listed.map((d) => [d.id, { id: d.id, name: d.name, modifiedAt: d.modifiedAt } as never])),
@@ -164,4 +178,94 @@ it('takes the notes the document was sent with where there are none here', async
   usePersistenceStore.setState({ currentDocumentId: 'x', isDirty: false, isAwaitingRelayLoad: true, relayDocContentPending: true });
   await reattachAwaitingRelayDocument();
   expect(shown()).toEqual([SENT]);
+});
+
+describe('notes sent by another device: the document went to Personal there, and back', () => {
+  const later = () => Date.now() + 60_000;
+
+  it('come in, beside those written here', async () => {
+    await writeAndLeave();
+    publish('x', later(), [['n', SENT, 1], ['m', 'written there', Date.now()]]);
+    await openDocumentById('x');
+    expect(shown()).toEqual([SENT, 'written here', 'written there']);
+  });
+
+  it('come in even when they were written before this device last saved the document', async () => {
+    const writtenAt = Date.now();
+    await vi.advanceTimersByTimeAsync(1000);
+    await writeAndLeave();
+    publish('x', later(), [['n', SENT, 1], ['m', 'written there', writtenAt]]);
+    await openDocumentById('x');
+    expect(shown()).toContain('written there');
+  });
+
+  it('are the ones to keep where they were changed last', async () => {
+    await openDocumentById('x');
+    await openDocumentById('y');
+    publish('x', later(), [['n', 'corrected there', Date.now()]]);
+    await openDocumentById('x');
+    expect(shown()).toEqual(['corrected there']);
+  });
+
+  it('go along when the document moves to Personal here, which deletes the workspace’s copy', async () => {
+    await writeAndLeave();
+    publish('x', later(), [['n', SENT, 1], ['m', 'written there', Date.now()]]);
+    const service = new DocumentTransferService({
+      loadDocument: loadDocumentFromStorage, saveDocument: saveDocumentToStorage, getCurrentUser: () => ({ id: 'u', displayName: 'U' }),
+      saveToHost: async () => {}, deleteFromHost: async () => {}, isAuthenticated: () => true, updateMetadata: () => {},
+    });
+    // As the Documents window does it.
+    usePersistenceStore.getState().loadRemoteDocument(await useRelayDocumentStore.getState().loadRelayDocument('x'));
+    const { document: personal } = await service.transferToPersonal('x');
+    expect(contents(personal!.whiteboard!.boards as Boards)).toEqual([SENT, 'written here', 'written there']);
+  });
+});
+
+it('takes the newer of two notes when this device’s copy is an old backup', async () => {
+  saveDocumentToStorage({ ...document('x', 50, [['n', 'as it was backed up', 50]]), isRelayDocument: false });
+  publish('x', 100, [['n', 'corrected, then moved', 90]]);
+  await openDocumentById('x');
+  expect(shown()).toEqual(['corrected, then moved']);
+});
+
+it.each([
+  ['a note', () => useWhiteboardStore.getState().deleteNote('n')],
+  ['every note', () => useWhiteboardStore.getState().clear()],
+])('doesn’t bring back %s deleted here', async (_case, remove) => {
+  await openDocumentById('x');
+  remove();
+  expect(shown()).toEqual([]);
+  await autosave();
+  await openDocumentById('y');
+  publish('x', Date.now() + 60_000);
+  await openDocumentById('x');
+  expect(shown()).toEqual([]);
+  // Nor when the app starts again in between.
+  useWhiteboardStore.getState().reset();
+  usePersistenceStore.setState({ currentDocumentId: null });
+  useRelayDocumentStore.setState({ documentCache: {} });
+  publish('x', Date.now() + 120_000);
+  await openDocumentById('x');
+  expect(shown()).toEqual([]);
+});
+
+it('keeps this device’s notes in the copy that goes to Trash', async () => {
+  await writeAndLeave();
+  // The offline copy is refreshed from the workspace, then a colleague deletes the document.
+  publish('x', Date.now() + 60_000);
+  useRelayDocumentStore.setState({ documentCache: {} });
+  await useRelayDocumentStore.getState().loadRelayDocument('x');
+  useRelayDocumentStore.getState().strandOrDemoteDeletedDoc('x', 'a-colleague');
+  await vi.advanceTimersByTimeAsync(100);
+  expect(contents(recoverFromTrash('x').document!.whiteboard!.boards as Boards)).toEqual([SENT, 'written here']);
+});
+
+it('keeps a note another tab saved when this one loads the document again', async () => {
+  await openDocumentById('x');
+  const stored = loadDocumentFromStorage('x')!;
+  saveDocumentToStorage({ ...stored, whiteboard: document('x', 1, [['n', SENT, 1], ['t', 'from the other tab', 5]]).whiteboard! });
+  publish('x', Date.now() + 60_000);
+  useRelayDocumentStore.setState({ documentCache: {} });
+  usePersistenceStore.getState().loadRemoteDocument(await useRelayDocumentStore.getState().loadRelayDocument('x'));
+  expect(saved('x')).toEqual([SENT, 'from the other tab']);
 });

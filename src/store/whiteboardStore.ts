@@ -17,6 +17,8 @@ import {
   createEmptyWhiteboardState,
   createNote,
   createBoard,
+  noteKey,
+  withBoards,
   MIN_NOTE_WIDTH,
   MIN_NOTE_HEIGHT,
   DEFAULT_NOTE_COLOR,
@@ -28,6 +30,11 @@ import {
 function getActiveBoard(state: WhiteboardState): WhiteboardBoard | undefined {
   if (!state.activeBoardId) return undefined;
   return state.boards[state.activeBoardId];
+}
+
+/** Remember these notes as deleted here, for when a copy of the document from elsewhere still has them. */
+function forgetNotes(state: WhiteboardState, board: WhiteboardBoard, ids: string[]): void {
+  state.deletedNotes = [...(state.deletedNotes ?? []), ...ids.map((id) => noteKey(board.id, id))];
 }
 
 /**
@@ -110,6 +117,8 @@ export const useWhiteboardStore = create<WhiteboardStore>()(
         const index = state.boardOrder.indexOf(id);
         if (index === -1) return;
 
+        const board = state.boards[id];
+        if (board) forgetNotes(state, board, board.noteOrder);
         delete state.boards[id];
         state.boardOrder.splice(index, 1);
 
@@ -198,6 +207,7 @@ export const useWhiteboardStore = create<WhiteboardStore>()(
       set((state) => {
         const board = getActiveBoard(state);
         if (!board) return;
+        if (board.notes[id]) forgetNotes(state, board, [id]);
         delete board.notes[id];
         board.noteOrder = board.noteOrder.filter((noteId) => noteId !== id);
       });
@@ -290,6 +300,7 @@ export const useWhiteboardStore = create<WhiteboardStore>()(
       set((state) => {
         const board = getActiveBoard(state);
         if (!board) return;
+        forgetNotes(state, board, board.noteOrder);
         board.notes = {};
         board.noteOrder = [];
       });
@@ -302,44 +313,17 @@ export const useWhiteboardStore = create<WhiteboardStore>()(
         boardOrder: [...state.boardOrder],
         activeBoardId: state.activeBoardId,
         isVisible: state.isVisible,
+        ...(state.deletedNotes?.length && { deletedNotes: [...state.deletedNotes] }),
       };
     },
 
     loadSnapshot: (snapshot: WhiteboardState | LegacyWhiteboardSnapshot) => {
-      set((state) => {
-        // Detect legacy single-board format (has root `notes`, no `boards`)
-        const legacy = snapshot as LegacyWhiteboardSnapshot;
-        const modern = snapshot as WhiteboardState;
-
-        if (modern.boards && modern.boardOrder) {
-          // Modern multi-board format
-          state.boards = modern.boards;
-          state.boardOrder = modern.boardOrder;
-          state.activeBoardId = modern.activeBoardId ?? modern.boardOrder[0] ?? null;
-          state.isVisible = modern.isVisible ?? false;
-        } else if (legacy.notes !== undefined || legacy.noteOrder !== undefined) {
-          // Legacy single-board format — migrate to a single board
-          const boardId = 'migrated-board';
-          const board = createBoard(boardId, 'Board 1');
-          board.notes = legacy.notes ?? {};
-          board.noteOrder = legacy.noteOrder ?? [];
-          state.boards = { [boardId]: board };
-          state.boardOrder = [boardId];
-          state.activeBoardId = boardId;
-          state.isVisible = legacy.isVisible ?? false;
-        } else {
-          // Empty/unknown — reset to defaults
-          const defaults = createEmptyWhiteboardState();
-          state.boards = defaults.boards;
-          state.boardOrder = defaults.boardOrder;
-          state.activeBoardId = defaults.activeBoardId;
-          state.isVisible = false;
-        }
-      });
+      const { boards, boardOrder, activeBoardId, isVisible, deletedNotes = [] } = withBoards(snapshot);
+      set(() => ({ boards, boardOrder, activeBoardId, isVisible, deletedNotes }));
     },
 
     reset: () => {
-      set(() => ({ ...createEmptyWhiteboardState() }));
+      set(() => ({ ...createEmptyWhiteboardState(), deletedNotes: [] }));
     },
   }))
 );

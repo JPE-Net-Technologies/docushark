@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
 import { withAutoSaveSuppressed } from '../store/autoSaveGuard';
 import { useFieldStore } from '../store/fieldStore';
+import { useDocumentSettingsStore } from '../store/documentSettingsStore';
 import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { useReferenceStore } from '../store/referenceStore';
 import { useWhiteboardStore } from '../store/whiteboardStore';
@@ -84,11 +85,13 @@ it('isn’t changed by opening the whiteboard or another board, or by opening a 
   expect(unsaved()).toBe(false);
 });
 
-it('doesn’t leave an empty untitled document unsaved for good: there is nothing in it to keep', () => {
+it.each([
+  ['citation style', () => references().setStyle('mla')],
+  ['font', () => useDocumentSettingsStore.getState().set('font', 'Georgia, serif')],
+])('doesn’t count an empty untitled document as saved, which isn’t kept, when its %s was chosen', (_, choose) => {
   usePersistenceStore.getState().newDocument();
-  references().setStyle('mla');
-  expect(unsaved()).toBe(true);
+  choose();
   vi.advanceTimersByTime(5000);
-  expect(unsaved()).toBe(false);
   expect(usePersistenceStore.getState().currentDocumentId).toBeNull();
+  expect(unsaved()).toBe(true);
 });
