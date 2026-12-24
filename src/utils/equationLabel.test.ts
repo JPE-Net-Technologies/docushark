@@ -10,12 +10,14 @@ const picture = (latex: string, color: string) => ({ latex, color }) as unknown 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 let labels: typeof import('./equationLabel');
+let images: typeof import('./drawnImages');
 
 beforeEach(async () => {
   vi.resetModules();
   setEquation.mockReset().mockImplementation(async (latex) => ({ html: latex }) as unknown as SetEquation);
   equationPicture.mockReset().mockImplementation(async (set, color) => picture(set.html, color));
   labels = await import('./equationLabel');
+  images = await import('./drawnImages');
 });
 
 afterEach(() => {
@@ -105,45 +107,70 @@ describe('the bound on pictures', () => {
   });
 });
 
-describe('waiting for a drawing’s equations', () => {
-  it('draws again until each is ready, and says so', async () => {
+describe('a drawing that waits for its equations', () => {
+  const draw = (...names: string[]) => () => names.forEach((name) => labels.labelEquation(name, '#000'));
+
+  it('is drawn again once they’re all ready', async () => {
     const states: string[] = [];
-    const ready = await labels.whenEquationsReady(() => {
+    const missing = await images.drawWithImages(() => {
       states.push(`${labels.labelEquation('a', '#000').state} ${labels.labelEquation('b', '#000').state}`);
     });
-    expect(ready).toBe(true);
+    expect(missing).toEqual([]);
     expect(states).toEqual(['loading loading', 'ready ready']);
   });
 
-  it('draws once when there are none to wait for', async () => {
-    const draw = vi.fn();
-    expect(await labels.whenEquationsReady(draw)).toBe(true);
-    expect(draw).toHaveBeenCalledTimes(1);
+  it('waits for the colour it asked for, not for another’s that stands in', async () => {
+    await images.drawWithImages(draw('a'));
+    const drawn: unknown[] = [];
+    await images.drawWithImages(() => drawn.push(labels.labelEquation('a', '#fff').picture));
+    expect(drawn).toEqual([picture('a', '#000'), picture('a', '#fff')]);
   });
 
-  it('stops at its limit, and says one is missing', async () => {
+  it('goes without one that takes too long, and can tell when it has come', async () => {
     vi.useFakeTimers();
-    setEquation.mockImplementation(() => new Promise(() => {}));
-    const result = labels.whenEquationsReady(() => labels.labelEquation('a', '#000'), 5000);
-    await vi.advanceTimersByTimeAsync(4999);
-    let done = false;
-    void result.then(() => (done = true));
+    let finish = () => {};
+    setEquation.mockImplementation((latex) => new Promise((resolve) => (finish = () => resolve({ html: latex } as unknown as SetEquation))));
+    const result = images.drawWithImages(draw('a'), { leftMs: 1000 });
+    await vi.advanceTimersByTimeAsync(1000);
+    const [late] = await result;
+    expect([late!.equation, late!.ready(), late!.loading()]).toEqual([true, false, true]);
+    finish();
     await vi.advanceTimersByTimeAsync(0);
-    expect(done).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(await result).toBe(false);
+    expect([late!.ready(), late!.loading()]).toEqual([true, false]);
   });
 
-  it('counts an unreadable one as ready, and a failed one as missing', async () => {
+  it('has an unreadable one as it is, and doesn’t wait for one that failed', async () => {
+    vi.useFakeTimers();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     setEquation.mockResolvedValueOnce(null);
-    expect(await labels.whenEquationsReady(() => labels.labelEquation('bad', '#000'))).toBe(true);
-    setEquation.mockRejectedValueOnce(new Error('offline'));
-    expect(await labels.whenEquationsReady(() => labels.labelEquation('gone', '#000'))).toBe(false);
-    expect(await labels.whenEquationsReady(() => labels.labelEquation('gone', '#000')), 'the next export tries again').toBe(true);
+    const bad = images.drawWithImages(draw('bad'));
+    await vi.advanceTimersByTimeAsync(20);
+    expect(await bad).toEqual([]);
+
+    setEquation.mockRejectedValue(new Error('offline'));
+    const result = images.drawWithImages(draw('gone'));
+    await vi.advanceTimersByTimeAsync(20);
+    const [gone] = await result;
+    await vi.advanceTimersByTimeAsync(0);
+    expect([gone!.ready(), gone!.loading()]).toEqual([false, false]);
+    // After a while it can be asked for again, and whoever went without it is told to look.
+    const look = vi.fn(() => gone!.ready());
+    labels.onEquationReady(look);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(look).toHaveLastReturnedWith(true);
   });
 
-  it('keeps an export’s equations while the canvas draws others', async () => {
+  it('gives one that failed before another try, which the canvas doesn’t', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    setEquation.mockRejectedValueOnce(new Error('offline'));
+    draw('x')();
+    await settle();
+    expect(labels.labelEquation('x', '#000').state).toBe('failed');
+    expect(await images.drawWithImages(draw('x'))).toEqual([]);
+    expect(setEquation).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps its equations while the canvas draws others', async () => {
     const crowd = Array.from({ length: 140 }, (_, i) => `x_${i}`);
     let release: () => void = () => {};
     const slow = new Promise<void>((resolve) => (release = resolve));
@@ -151,12 +178,12 @@ describe('waiting for a drawing’s equations', () => {
       if (latex === 'x_139') await slow;
       return { html: latex } as unknown as SetEquation;
     });
-    const ready = labels.whenEquationsReady(() => crowd.forEach((name) => labels.labelEquation(name, '#000')));
+    const result = images.drawWithImages(draw(...crowd));
     await settle();
     labels.labelEquation('on the canvas', '#000');
     await settle();
     release();
-    expect(await ready).toBe(true);
+    expect(await result).toEqual([]);
     expect(setEquation.mock.calls.filter(([latex]) => latex === 'x_0').length, 'none was dropped and made again').toBe(1);
   });
 });

@@ -19,7 +19,7 @@ import { calculateConnectorWaypoints } from '../engine/OrthogonalRouter';
 import { normalizeAutoColorsForExport, preResolveAutoColors } from '../engine/ContrastResolver';
 import type { SerializedShapeData } from '../storage/ShapeLibraryTypes';
 import { dropProvenance } from '../shapes/provenance';
-import { whenEquationsReady } from './equationLabel';
+import { drawWithImages } from './drawnImages';
 
 /**
  * Deep clone a shape object. A library shape is a person's, so the copy drops
@@ -388,8 +388,8 @@ export function generateThumbnail(
 }
 
 /**
- * `generateThumbnail`, once the equations the shapes are labelled with are
- * ready to draw. Never rejects: a preview isn't worth failing a save for.
+ * `generateThumbnail`, once the equations and icons on the shapes are ready to
+ * draw. Never rejects: a preview isn't worth failing a save for.
  */
 export async function generateReadyThumbnail(
   shapes: Shape[],
@@ -398,7 +398,7 @@ export async function generateReadyThumbnail(
 ): Promise<string> {
   let thumbnail = '';
   try {
-    await whenEquationsReady(() => {
+    await drawWithImages(() => {
       thumbnail = generateThumbnail(shapes, allShapes, size);
     });
   } catch (error) {

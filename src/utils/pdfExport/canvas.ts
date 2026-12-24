@@ -5,7 +5,7 @@
 
 import type { JSONContent } from '@tiptap/core';
 import { PDFDiagramEmbed } from '../../types/PDFExport';
-import { equationsReady, exportPixelSize, exportToPng, getExportBounds, imagesForDrawing, type ExportData, type ExportOptions } from '../exportUtils';
+import { exportPixelSize, exportToPng, getExportBounds, imagesForDrawing, type ExportData, type ExportOptions } from '../exportUtils';
 import { useDocumentStore } from '../../store/documentStore';
 import { findGroup } from '../../store/diagramSources';
 import { GROUP_PICTURE_PADDING } from '../../shapes/groupPicture';
@@ -23,7 +23,7 @@ import { shapeRegistry } from '../../shapes/ShapeRegistry';
 /** Room around a diagram's shapes in its picture. */
 const DIAGRAM_PADDING = 20;
 
-/** How long a PDF waits, over all its diagrams, for icons and file previews that aren't loaded yet. */
+/** How long a PDF waits, over all its diagrams, for icons, file previews and equations that aren't loaded yet. */
 const PDF_IMAGES_LIMIT_MS = 10_000;
 
 /**
@@ -47,16 +47,22 @@ async function placeShapes(
 ): Promise<{ width: number; height: number; draw: (x: number, y: number) => Promise<void> } | null> {
   const bounds = getExportBounds(exportData, scope);
   if (!bounds) return null;
-  const imagesWait = (ctx.imagesWait ??= { leftMs: PDF_IMAGES_LIMIT_MS });
+  const { background, padding, filename } = picture;
+  const options: ExportOptions = {
+    format: 'png',
+    scope,
+    scale: 1,
+    background,
+    padding,
+    filename,
+    imagesWait: (ctx.imagesWait ??= { leftMs: PDF_IMAGES_LIMIT_MS }),
+    // An equation that didn't load is drawn as its LaTeX.
+    onImagesMissing: (images) => {
+      if (images.some((image) => image.equation)) ctx.doc.noteLeftOut?.(EQUATIONS);
+    },
+  };
   const laid = exportPixelSize(bounds, picture.padding, picture.baseScale);
   const size = calculateScaledDimensions(laid.width, laid.height, maxWidth, maxHeight);
-
-  /** Wait for the equations the shapes are labelled with; one that doesn't load is drawn as its LaTeX. */
-  const waitForEquations = async (): Promise<void> => {
-    const { background, padding, filename } = picture;
-    const options: ExportOptions = { format: 'png', scope, scale: 1, background, padding, filename };
-    if (!(await equationsReady(exportData, options))) ctx.doc.noteLeftOut?.(EQUATIONS);
-  };
 
   const asPicture = async (x: number, y: number): Promise<void> => {
     if (ctx.doc.measuring) return;
@@ -67,15 +73,7 @@ async function placeShapes(
       ctx.imageDpi,
       picture.baseScale,
     );
-    const blob = await exportToPng(exportData, {
-      format: 'png',
-      scope,
-      scale,
-      background: picture.background,
-      padding: picture.padding,
-      filename: picture.filename,
-      imagesWait,
-    });
+    const blob = await exportToPng(exportData, { ...options, scale });
     ctx.doc.addImage({
       imageData: await blobToDataUrl(blob),
       format: 'PNG',
@@ -92,22 +90,9 @@ async function placeShapes(
   return {
     ...size,
     draw: async (x, y) => {
-      await waitForEquations();
       try {
         const fontFaces = await prepareVectorFonts(vectors, Object.values(exportData.shapes));
-        await imagesForDrawing(
-          exportData,
-          {
-            format: 'png',
-            scope,
-            scale: 1,
-            padding: picture.padding,
-            background: picture.background,
-            filename: picture.filename,
-            imagesWait,
-          },
-          bounds,
-        );
+        await imagesForDrawing(exportData, options, bounds);
         drawShapesAsVectors(
           vectors,
           exportData,

@@ -12,6 +12,7 @@ import { findGroup, samePicture, watchDiagrams, type GroupSource } from '../stor
 import { useThemeStore } from '../store/themeStore';
 import { onBlobLoad } from '../storage/blobResolver';
 import type { MissingImage } from '../utils/drawnImages';
+import { onEquationReady } from '../utils/equationLabel';
 import { exportPixelSize, exportToPng, getExportBounds } from '../utils/exportUtils';
 import { onIconLoad } from '../utils/iconCache';
 
@@ -51,7 +52,7 @@ export function useGroupSource(groupId: string | null): { source: GroupSource | 
   return { source, gone };
 }
 
-/** How long a picture waits for its icons and file previews. One that comes later has it drawn again. */
+/** How long a picture waits for its icons, file previews and equations. One that comes later has it drawn again. */
 const IMAGES_WAIT_MS = 500;
 /** How long a drawing keeps the next waiting, if it never ends. */
 const TURN_MS = 5000;
@@ -61,7 +62,7 @@ let lastDrawing: Promise<unknown> = Promise.resolve();
 
 interface Drawing {
   blob: Blob;
-  /** The icons and previews it went without. */
+  /** The icons, previews and equations it went without. */
   missing: MissingImage[];
 }
 
@@ -99,9 +100,11 @@ function whenOneArrives(images: readonly MissingImage[], then: () => void): () =
   };
   const offIcons = onIconLoad(look);
   const offPreviews = onBlobLoad(look);
+  const offEquations = onEquationReady(look);
   const stop = () => {
     offIcons();
     offPreviews();
+    offEquations();
   };
   look();
   return stop;

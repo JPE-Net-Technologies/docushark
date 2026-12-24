@@ -20,7 +20,7 @@ import { useDocumentRegistry } from '../../store/documentRegistry';
 import { loadDocumentFromStorage } from '../../store/persistenceStore';
 import { RelayDocumentCache } from '../../storage/RelayDocumentCache';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
-import { equationsReady, exportToSvg, type ExportOptions } from '../../utils/exportUtils';
+import { exportToSvg, getExportBounds, imagesForDrawing, type ExportOptions } from '../../utils/exportUtils';
 
 export interface RecentPreview {
   /** SVG data URI of the canvas thumbnail, or null when not renderable. */
@@ -37,6 +37,8 @@ export type PreviewTheme = 'light' | 'dark';
 const MAX_SHAPES = 40;
 /** Bounded memo keyed `id:modifiedAt` — an edit invalidates naturally. */
 const MAX_CACHE = 32;
+/** How long a card waits for its shapes' equations, icons and file previews. */
+const IMAGES_WAIT_MS = 2000;
 const cache = new Map<string, RecentPreview>();
 
 async function contentFor(record: DocumentRecord): Promise<DiagramDocument | null> {
@@ -75,8 +77,10 @@ async function toPreview(doc: DiagramDocument, theme: PreviewTheme): Promise<Rec
       // ink to the theme instead, so auto-coloured connectors/labels stay
       // visible on the dark preview surface.
       autoInk: theme === 'dark' ? 'white' : 'black',
+      imagesWait: { leftMs: IMAGES_WAIT_MS },
     };
-    await equationsReady(data, options);
+    const bounds = getExportBounds(data, 'all');
+    if (bounds) await imagesForDrawing(data, options, bounds);
     const svg = exportToSvg(data, options);
     return {
       uri: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,

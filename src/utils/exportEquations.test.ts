@@ -5,7 +5,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorShape, RectangleShape, Shape } from '../shapes/Shape';
+import type { MissingImage } from './drawnImages';
 import type { EquationPicture, SetEquation } from './equationPicture';
+import type { ExportData } from './exportUtils';
 
 const setEquation = vi.fn<(latex: string) => Promise<SetEquation | null>>();
 const equationPicture = vi.fn<(set: SetEquation, color: string) => Promise<EquationPicture>>();
@@ -17,7 +19,7 @@ vi.mock('./equationPicture', async (original) => ({
   knownSize: (latex: string) => sizes.get(latex),
 }));
 
-const { equationsReady, exportToPng, exportToSvg } = await import('./exportUtils');
+const { exportToPng, exportToSvg, getExportBounds, imagesForDrawing } = await import('./exportUtils');
 const { collectConnectorLabelGapBoxes } = await import('../shapes/Connector');
 await import('../shapes/Rectangle');
 
@@ -28,6 +30,13 @@ const rect = (id: string, label?: string, labelColor = '#112233'): RectangleShap
 });
 const dataOf = (...shapes: Shape[]) => ({ shapes: Object.fromEntries(shapes.map((s) => [s.id, s])), shapeOrder: shapes.map((s) => s.id), selectedIds: [] });
 const options = { format: 'png', scope: 'all', scale: 1, background: '#ffffff', padding: 0, filename: 'x' } as const;
+
+/** Wait for what an export that draws only once shows, and return what it will go without. */
+async function waitFor(data: ExportData, leftMs = 5000): Promise<MissingImage[]> {
+  let missing: MissingImage[] = [];
+  await imagesForDrawing(data, { ...options, imagesWait: { leftMs }, onImagesMissing: (images) => (missing = images) }, getExportBounds(data, 'all')!);
+  return missing;
+}
 
 /** What each canvas had drawn on it, in order: text as itself, a picture as `<latex colour>`. */
 let canvases: string[][];
@@ -52,6 +61,7 @@ beforeEach(() => {
     drawnOn.set(this, drawn);
     const target: Record<string, unknown> = {
       measureText: (text: string) => ({ width: text.length * 5 }),
+      clearRect: () => (drawn.length = 0),
       fillText: (text: string) => drawn.push(text),
       drawImage: (image: HTMLImageElement) => drawn.push(image.title),
     };
@@ -79,7 +89,7 @@ describe('an export of shapes labelled with equations', () => {
 
   it('SVG: has the equation as pixels, which every program that opens an SVG can show', async () => {
     const data = dataOf(rect('a', '=z^2'));
-    expect(await equationsReady(data, options)).toBe(true);
+    await waitFor(data);
     const svg = exportToSvg(data, options);
     expect(svg).toContain('href="data:image/png;base64,UE5H"');
     expect(svg).not.toContain('equation-baseline');
@@ -88,14 +98,9 @@ describe('an export of shapes labelled with equations', () => {
 
   it('goes ahead with the source when an equation doesn’t arrive in time, and says so', async () => {
     setEquation.mockReturnValue(new Promise(() => {}));
-    const data = dataOf(rect('a', '=slow'));
-    expect(await equationsReady(data, options, 20)).toBe(false);
+    const data = dataOf(rect('a', '=slow'), rect('b', 'text'));
+    expect(await waitFor(data, 20)).toEqual([expect.objectContaining({ equation: true })]);
     expect(exportToSvg(data, options)).toContain('>slow</text>');
-  });
-
-  it('draws nothing extra for shapes without one', async () => {
-    expect(await equationsReady(dataOf(rect('a', 'a = b'), rect('b')), options)).toBe(true);
-    expect(canvases).toEqual([]);
   });
 });
 
