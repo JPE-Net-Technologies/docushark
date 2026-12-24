@@ -31,6 +31,9 @@ const QUALITY_TO_COMPRESSION: Record<PDFQuality, ImageCompression> = {
   print: 'SLOW',      // Best compression for smallest files
 };
 
+/** Pixels to the inch in an equation's picture, at most. Its edges are smooth, so this prints sharp. */
+const MAX_EQUATION_DPI = 400;
+
 /** What to lay out: the same arguments `exportToPdf` takes. */
 export interface LayoutInput {
   options: PDFExportOptions;
@@ -86,11 +89,12 @@ export async function layOut(doc: PdfDoc, textFont: string, input: LayoutInput, 
     }
   }
 
-  // Set the pages' equations, which the layout needs the sizes of. They're as
-  // fine as text, so their pictures get at least a printer's 300 DPI.
+  // Set the pages' equations, which the layout needs the sizes of. Their lines
+  // are as fine as text's, so their pictures get more pixels than photos do, up
+  // to where more only makes the export slower: jsPDF works on each in turn.
   const equations = await prepareEquations(
     pagesToRender.slice(firstPage).map((page) => page.content.content),
-    doc.measuring ? null : Math.max(300, 2 * PDF_QUALITY_DPI[options.quality]),
+    doc.measuring ? null : Math.min(MAX_EQUATION_DPI, 2 * PDF_QUALITY_DPI[options.quality]),
   );
 
   // Load cover page logo if needed
