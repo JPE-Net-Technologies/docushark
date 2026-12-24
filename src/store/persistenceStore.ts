@@ -528,6 +528,14 @@ export function loadDocumentFromStorage(id: string): DiagramDocument | null {
 }
 
 /**
+ * A whiteboard as a document stores it: closed. Whether it's open is the
+ * screen's, not the document's, and older versions open it when this says so.
+ */
+function whiteboardToStore(whiteboard: WhiteboardState): WhiteboardState {
+  return { ...whiteboard, isVisible: false };
+}
+
+/**
  * A workspace document with this device's whiteboard notes. They don't sync:
  * the workspace's copy has the notes it was sent with, when it moved there from
  * this device or another. `onScreen`: those of the document while it's open,
@@ -535,7 +543,7 @@ export function loadDocumentFromStorage(id: string): DiagramDocument | null {
  */
 export function withNotesFromHere(doc: DiagramDocument, onScreen?: WhiteboardState): DiagramDocument {
   const whiteboard = mergeNotes(mergeNotes(doc.whiteboard, loadDocumentFromStorage(doc.id)?.whiteboard), onScreen);
-  return whiteboard ? { ...doc, whiteboard } : doc;
+  return whiteboard ? { ...doc, whiteboard: whiteboardToStore(whiteboard) } : doc;
 }
 
 /**
@@ -799,7 +807,6 @@ export function createDocumentFromPageStore(
   const richTextPages = useRichTextPagesStore.getState().serialize();
   const references = useReferenceStore.getState().serialize();
   const fields = useFieldStore.getState().serialize();
-  const whiteboardSnapshot = useWhiteboardStore.getState().getSnapshot();
 
   const doc: DiagramDocument = {
     id,
@@ -814,7 +821,7 @@ export function createDocumentFromPageStore(
     richTextPages,
     references,
     fields,
-    whiteboard: whiteboardSnapshot,
+    whiteboard: whiteboardToStore(useWhiteboardStore.getState().getSnapshot()),
   };
 
   // Preserve PDF export settings — these are owned by the document, not
@@ -954,12 +961,11 @@ function loadMigratedDocumentToPageStore(doc: DiagramDocument): void {
     // included. None when absent, so a prior document's never bleed in.
     useDocumentSettingsStore.getState().load(doc.settings, doc.id);
 
-    // Load whiteboard state (or initialize with defaults if not present)
-    if (doc.whiteboard) {
-      useWhiteboardStore.getState().loadSnapshot(doc.whiteboard);
-    } else {
-      useWhiteboardStore.getState().reset();
-    }
+    // Load whiteboard state (or initialize with defaults if not present).
+    // Whether it's open isn't the document's to say: the one on screen, loaded
+    // again, leaves it as it is, and any other starts with it closed.
+    const isVisible = useWhiteboardStore.getState().isVisible && usePersistenceStore.getState().currentDocumentId === doc.id;
+    useWhiteboardStore.getState().loadSnapshot({ ...doc.whiteboard, isVisible });
   });
 }
 

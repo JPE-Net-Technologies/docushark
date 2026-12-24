@@ -365,6 +365,49 @@ it.each<[string, object, boolean]>([
   expect(shown()).toEqual([...(hasNotes ? [SENT] : []), 'written there']);
 });
 
+describe('whether the whiteboard is open', () => {
+  const isOpen = () => useWhiteboardStore.getState().isVisible;
+  const says = (id: string, isVisible: boolean) => Object.assign(workspace.get(id)!.whiteboard!, { isVisible });
+  /** The connection comes back, with a newer copy in the workspace. */
+  const reattach = async (isVisible: boolean) => {
+    publish('x', Date.now() + 60_000);
+    says('x', isVisible);
+    useRelayDocumentStore.setState({ documentCache: {} });
+    usePersistenceStore.setState({ isAwaitingRelayLoad: true });
+    await reattachAwaitingRelayDocument();
+  };
+
+  it('isn’t taken from the workspace’s copy, and isn’t stored in the copies here', async () => {
+    says('x', true);
+    await openDocumentById('x');
+    expect(isOpen()).toBe(false);
+
+    useWhiteboardStore.getState().setVisibility(true);
+    const stored = () => [loadDocumentFromStorage('x'), JSON.parse(offline.get('x')!)].map((copy) => copy.whiteboard.isVisible);
+    await reattach(true);
+    expect(stored()).toEqual([false, false]);
+    write('written with it open');
+    await autosave();
+    expect(stored()).toEqual([false, false]);
+  });
+
+  it('stays as it is when the document on screen is loaded again', async () => {
+    await openDocumentById('x');
+    await reattach(true);
+    expect(isOpen()).toBe(false);
+    useWhiteboardStore.getState().setVisibility(true);
+    await reattach(false);
+    expect(isOpen()).toBe(true);
+  });
+
+  it('starts closed in another document', async () => {
+    await openDocumentById('x');
+    useWhiteboardStore.getState().setVisibility(true);
+    await openDocumentById('y');
+    expect(isOpen()).toBe(false);
+  });
+});
+
 it('keeps this device’s notes in the copy that goes to Trash', async () => {
   await writeAndLeave();
   // The offline copy is refreshed from the workspace, then a colleague deletes the document.

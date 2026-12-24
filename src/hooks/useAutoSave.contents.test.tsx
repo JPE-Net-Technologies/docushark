@@ -3,15 +3,16 @@
  * it: changing one saves the document, with nothing else changed. They used to
  * be lost with the tab, unless some other edit happened to save them.
  */
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
 import { withAutoSaveSuppressed } from '../store/autoSaveGuard';
 import { useFieldStore } from '../store/fieldStore';
 import { useDocumentSettingsStore } from '../store/documentSettingsStore';
-import { AUTO_SAVE_DEBOUNCE, loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
+import { AUTO_SAVE_DEBOUNCE, initializePersistence, loadDocumentFromStorage, saveDocumentToStorage, usePersistenceStore } from '../store/persistenceStore';
 import { useReferenceStore } from '../store/referenceStore';
 import { useWhiteboardStore } from '../store/whiteboardStore';
 import { STORAGE_KEYS } from '../types/Document';
+import type { WhiteboardState } from '../types/Whiteboard';
 import { useAutoSave } from './useAutoSave';
 
 function Harness() {
@@ -85,6 +86,39 @@ it('isn’t changed by opening the whiteboard or another board, or by opening a 
   usePersistenceStore.getState().loadDocument(saved);
   expect(notes()).toHaveLength(1);
   expect(unsaved()).toBe(false);
+});
+
+describe('whether the whiteboard is open isn’t part of the document', () => {
+  const open = () => usePersistenceStore.getState().currentDocumentId!;
+  const stored = () => loadDocumentFromStorage(open())!;
+  /** The app is closed and started again: what's stored stays. */
+  const startAgain = () => {
+    usePersistenceStore.setState({ currentDocumentId: null, isDirty: false });
+    board().reset();
+    initializePersistence();
+  };
+
+  it('so it’s closed at the next start, though a note was saved while it was open', () => {
+    board().setVisibility(true);
+    board().addNote(10, 10);
+    vi.advanceTimersByTime(60_000);
+    // Older versions open it when a document says so.
+    expect(stored().whiteboard!.isVisible).toBe(false);
+    board().setVisibility(false);
+    startAgain();
+    expect(notes()).toHaveLength(2);
+    expect(board().isVisible).toBe(false);
+  });
+
+  it.each<[string, (whiteboard: WhiteboardState) => object]>([
+    ['a document', (whiteboard) => whiteboard],
+    ['one in the format with one board', ({ boards, boardOrder }) => ({ notes: boards[boardOrder[0]!]!.notes, noteOrder: boards[boardOrder[0]!]!.noteOrder })],
+  ])('so it’s closed when %s is opened that an older version saved with it open', (_, as) => {
+    saveDocumentToStorage({ ...stored(), whiteboard: { ...as(stored().whiteboard!), isVisible: true } as WhiteboardState });
+    startAgain();
+    expect(notes()).toHaveLength(1);
+    expect(board().isVisible).toBe(false);
+  });
 });
 
 /** The saved document's one note, as it was saved. */

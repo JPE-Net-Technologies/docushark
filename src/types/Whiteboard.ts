@@ -89,7 +89,7 @@ export interface WhiteboardState {
   boardOrder: string[];
   /** Currently active board ID */
   activeBoardId: string | null;
-  /** Whether the whiteboard overlay is visible */
+  /** Whether the whiteboard overlay is visible. Not part of a document, which stores `false`. */
   isVisible: boolean;
   /**
    * The notes that were deleted, by {@link noteKey}, and when: notes don't
