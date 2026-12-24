@@ -205,6 +205,18 @@ describe('an equation in a line of text', () => {
     expect(drawn.map((d) => d.y)).toEqual([first.y, first.y + line, first.y + line].map((y) => expect.closeTo(y, 5)));
   });
 
+  it('fills its lines when what touches goes on for longer than a line', async () => {
+    const { ctx, drawn } = await print([p(...Array.from({ length: 60 }, (_, i) => [eq(`w2a0.5d0 n${i}`), text('x')]).flat())]);
+    const lines = drawn.reduce((sum, d) => sum + d.width, 0) / ctx.contentWidth;
+    expect(lines).toBeGreaterThan(3);
+    expect(baselinesOf(drawn).length).toBeLessThanOrEqual(Math.ceil(lines) + 1);
+  });
+
+  it('stays on its line when a line break follows, whatever comes after that', async () => {
+    const { drawn } = await print([p(text(`${words(10)} `), eq('w2a0.5d0'), { type: 'hardBreak' }, eq('w30a0.5d0'))]);
+    expect(drawn.map((d) => d.y)).toEqual([0, 0, line].map((down) => expect.closeTo(drawn[0]!.y + down, 5)));
+  });
+
   it('makes room for a tall one, so that nothing overlaps', async () => {
     const { drawn, equations } = await print([p(text(`${words(17)} `), eq('w3a3d2'), text(` ${words(30)}`))]);
     const [tall] = equations as [Drawn];
