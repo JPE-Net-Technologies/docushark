@@ -102,8 +102,6 @@ const RENDER_ONLY_ATTRS: Record<string, Set<string>> = {
   // `noopener noreferrer`) the editor re-applies at render; `target` isn't
   // settable via the link UI today. Relay stores href only (explicit decision).
   link: new Set(['target', 'rel', 'class']),
-  // Runtime PNG cache for the embed preview — deliberately not serialized.
-  embeddedGroup: new Set(['cachedImageUrl']),
 };
 
 /** Base ProseMirror nodes with no persisted content of their own. */

@@ -70,6 +70,11 @@ struct FakeS3 {
     writes: Arc<Mutex<Vec<String>>>,
     /// The next PUT of a key ending so is taken in once released.
     held_write: Arc<Mutex<Option<(String, Arc<tokio::sync::Notify>)>>>,
+    /// The SHA-256 each object's bytes were checked against when stored, as
+    /// the PUT sent it (`x-amz-checksum-sha256`).
+    checksums: Arc<Mutex<BTreeMap<String, String>>>,
+    /// Each object's user metadata (`x-amz-meta-*`).
+    metadata: Arc<Mutex<BTreeMap<String, Vec<(String, String)>>>>,
 }
 
 impl FakeS3 {
@@ -83,6 +88,7 @@ impl FakeS3 {
             method: Method,
             AxPath(path): AxPath<String>,
             Query(query): Query<HashMap<String, String>>,
+            headers: axum::http::HeaderMap,
             body: axum::body::Bytes,
         ) -> Response {
             // Object storage names objects in NFC (DSK-324): ids in two
@@ -138,17 +144,41 @@ impl FakeS3 {
             }
             match method {
                 Method::PUT => {
-                    s.upload(path, body.to_vec());
+                    // Storage checks a SHA-256 the PUT sends, and keeps it
+                    // with the object, beside its user metadata.
+                    let checksum = headers.get("x-amz-checksum-sha256").and_then(|v| v.to_str().ok()).map(str::to_string);
+                    if checksum.as_ref().is_some_and(|sent| *sent != base64_sha256(&body)) {
+                        return (Ax::BAD_REQUEST, "<Error><Code>BadDigest</Code></Error>").into_response();
+                    }
+                    let metadata = headers
+                        .iter()
+                        .filter(|(name, _)| name.as_str().starts_with("x-amz-meta-"))
+                        .filter_map(|(name, value)| Some((name.as_str().to_string(), value.to_str().ok()?.to_string())))
+                        .collect();
+                    s.upload_with(path, body.to_vec(), checksum, metadata);
                     Ax::OK.into_response()
                 }
                 Method::DELETE => {
                     s.objects.lock().unwrap().remove(&path);
+                    s.checksums.lock().unwrap().remove(&path);
+                    s.metadata.lock().unwrap().remove(&path);
                     Ax::NO_CONTENT.into_response()
                 }
-                _ => match s.objects.lock().unwrap().get(&path) {
-                    Some(bytes) => (Ax::OK, bytes.clone()).into_response(),
-                    None => Ax::NOT_FOUND.into_response(),
-                },
+                _ => {
+                    let Some(bytes) = s.objects.lock().unwrap().get(&path).cloned() else {
+                        return Ax::NOT_FOUND.into_response();
+                    };
+                    let mut answer = (Ax::OK, bytes).into_response();
+                    let checksum_mode = headers.get("x-amz-checksum-mode").is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"ENABLED"));
+                    if let Some(checksum) = s.checksums.lock().unwrap().get(&path).filter(|_| checksum_mode) {
+                        answer.headers_mut().insert("x-amz-checksum-sha256", checksum.parse().expect("a header value"));
+                    }
+                    for (name, value) in s.metadata.lock().unwrap().get(&path).into_iter().flatten() {
+                        let name = axum::http::HeaderName::from_bytes(name.as_bytes()).expect("a header name");
+                        answer.headers_mut().insert(name, value.parse().expect("a header value"));
+                    }
+                    answer
+                }
             }
         }
 
@@ -161,8 +191,19 @@ impl FakeS3 {
     }
 
     fn upload(&self, path: String, bytes: Vec<u8>) {
+        self.upload_with(path, bytes, None, Vec::new());
+    }
+
+    /// Store `bytes` at `path`, checked against `checksum` if one was sent,
+    /// with `metadata`. A PUT replaces both.
+    fn upload_with(&self, path: String, bytes: Vec<u8>, checksum: Option<String>, metadata: Vec<(String, String)>) {
         let now = self.clock.fetch_add(1, Ordering::SeqCst) + 1;
         self.uploaded.lock().unwrap().insert(path.clone(), now);
+        match checksum {
+            Some(checksum) => self.checksums.lock().unwrap().insert(path.clone(), checksum),
+            None => self.checksums.lock().unwrap().remove(&path),
+        };
+        self.metadata.lock().unwrap().insert(path.clone(), metadata);
         self.objects.lock().unwrap().insert(path, bytes);
     }
 
@@ -309,6 +350,8 @@ struct Relay {
     dir: TempDir,
     base: String,
     server: Arc<WebSocketServer>,
+    /// Whether the relay binds upload links to their file.
+    bind: bool,
 }
 
 impl Relay {
@@ -326,7 +369,7 @@ impl Relay {
         let issuer = OidcTestIssuer::new().await;
         let dir = tempfile::tempdir().expect("tempdir");
         let (base, server) = boot(dir.path(), &issuer, &endpoint).await;
-        let relay = Self { issuer, fake, endpoint, dir, base, server };
+        let relay = Self { issuer, fake, endpoint, dir, base, server, bind: false };
         for id in DOCS {
             let (status, _) = relay.as_owner(Method::PUT, &format!("/api/docs/{id}"), Some(body(id, "original"))).await;
             assert_eq!(status, StatusCode::OK, "seed {id}");
@@ -343,13 +386,13 @@ impl Relay {
     async fn replace(&mut self) {
         self.server.stop().await.expect("stop");
         self.dir = tempfile::tempdir().expect("tempdir");
-        (self.base, self.server) = boot(self.dir.path(), &self.issuer, &self.endpoint).await;
+        (self.base, self.server) = boot_as(self.dir.path(), &self.issuer, &self.endpoint, None, self.bind).await;
     }
 
     /// Stop the relay and start it again on the same volume.
     async fn restart(&mut self) {
         self.server.stop().await.expect("stop");
-        (self.base, self.server) = boot(self.dir.path(), &self.issuer, &self.endpoint).await;
+        (self.base, self.server) = boot_as(self.dir.path(), &self.issuer, &self.endpoint, None, self.bind).await;
     }
 
     /// [`Self::restart`], closing workspaces with a wait of `close_wait` for
@@ -556,6 +599,17 @@ async fn boot(dir: &Path, issuer: &OidcTestIssuer, endpoint: &str) -> (String, A
 
 /// [`boot`], with how long closing a workspace waits for the writes under way.
 async fn boot_with(dir: &Path, issuer: &OidcTestIssuer, endpoint: &str, close_wait: Option<Duration>) -> (String, Arc<WebSocketServer>) {
+    boot_as(dir, issuer, endpoint, close_wait, false).await
+}
+
+/// [`boot_with`], binding upload links to their file or not.
+async fn boot_as(
+    dir: &Path,
+    issuer: &OidcTestIssuer,
+    endpoint: &str,
+    close_wait: Option<Duration>,
+    bind_uploads: bool,
+) -> (String, Arc<WebSocketServer>) {
     let server = Arc::new(WebSocketServer::new());
     if let Some(wait) = close_wait {
         server.set_close_wait(wait).await;
@@ -573,6 +627,7 @@ async fn boot_with(dir: &Path, issuer: &OidcTestIssuer, endpoint: &str, close_wa
                 bucket: BUCKET.into(),
                 access_key_id: "test-access".into(),
                 secret_access_key: "test-secret".into(),
+                bind_uploads,
                 ..S3StorageConfig::default()
             }),
         })
@@ -612,7 +667,7 @@ async fn deleting_a_twin_in_another_form_keeps_the_others_stored_objects() {
             }
         }
         let (base, server) = boot(dir.path(), &issuer, &endpoint).await;
-        let relay = Relay { issuer, fake, endpoint, dir, base, server };
+        let relay = Relay { issuer, fake, endpoint, dir, base, server, bind: false };
         // The startup backfill uploads every document, then the index: once
         // the index is stored, the backfill is done. Then the Kelvin-sign id
         // is the one that wrote the shared objects last.
@@ -1222,7 +1277,7 @@ async fn a_machine_with_an_empty_workspace_carries_on_too() {
     let (fake, endpoint) = FakeS3::serve().await;
     let (issuer, dir) = (OidcTestIssuer::new().await, tempfile::tempdir().expect("tempdir"));
     let (base, server) = boot(dir.path(), &issuer, &endpoint).await;
-    let mut relay = Relay { issuer, fake, endpoint, dir, base, server };
+    let mut relay = Relay { issuer, fake, endpoint, dir, base, server, bind: false };
     assert!(relay.listed().await.is_empty(), "a new workspace");
     relay.fake.down.store(true, Ordering::SeqCst);
     relay.restart().await;
@@ -2379,4 +2434,392 @@ async fn reading_a_file_by_its_hash_requires_access_to_it_over_storage() {
     relay.fake.down.store(false, Ordering::SeqCst);
     assert_eq!(relay.reads(&relay.member("dana"), &hash).await, READS);
     assert_eq!(relay.reads(&relay.member("bob"), &hash).await, REFUSED);
+}
+
+// ───────────────────────────── bound upload links ───────────────────────────
+
+/// The `x-amz-checksum-sha256` of `bytes`: their SHA-256, base64.
+fn base64_sha256(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let digest = sha2::Sha256::digest(bytes);
+    let mut out = String::new();
+    for chunk in digest.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// HEAD and GET (a redirect not followed) for a file the caller may read...
+const READ: (StatusCode, StatusCode) = (StatusCode::NO_CONTENT, StatusCode::FOUND);
+/// ...and for one they may not, or that isn't stored.
+const NOT_READ: (StatusCode, StatusCode) = (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND);
+
+impl Relay {
+    /// The same workspace, on a machine that binds upload links to their file.
+    async fn running_bound() -> Self {
+        let mut relay = Self::running().await;
+        relay.bind = true;
+        relay.restart().await;
+        relay
+    }
+
+    /// What `upload-url` answers `sub`, a member, for the file `bytes`.
+    async fn mint(&self, sub: &str, bytes: &[u8]) -> (StatusCode, Value) {
+        self.mint_with(self.member(sub), bytes).await
+    }
+
+    /// What `upload-url` answers the holder of `token` for the file `bytes`.
+    async fn mint_with(&self, token: String, bytes: &[u8]) -> (StatusCode, Value) {
+        let hash = BlobStore::compute_hash(bytes);
+        let answer = reqwest::Client::new()
+            .post(format!("{}/api/v1/blobs/{hash}/upload-url", self.base))
+            .bearer_auth(token)
+            .json(&json!({ "size": bytes.len(), "mimeType": "image/png" }))
+            .send()
+            .await
+            .expect("upload-url");
+        (answer.status(), answer.json().await.unwrap_or_default())
+    }
+
+    /// What storage answers a PUT of `bytes` to a minted link, sent with the
+    /// headers the link came with, as the editor sends them.
+    async fn put_on(&self, minted: &Value, bytes: &[u8]) -> StatusCode {
+        let mut put = reqwest::Client::new().put(minted["url"].as_str().expect("an upload link"));
+        for (name, value) in minted["headers"].as_object().into_iter().flatten() {
+            put = put.header(name.as_str(), value.as_str().unwrap_or_default());
+        }
+        put.body(bytes.to_vec()).send().await.expect("put").status()
+    }
+
+    /// What finalize answers `sub`, a member, for the file `bytes`.
+    async fn finalize_as(&self, sub: &str, bytes: &[u8]) -> (StatusCode, Value) {
+        self.finalize_with(self.member(sub), bytes).await
+    }
+
+    /// What finalize answers the holder of `token` for the file `bytes`.
+    async fn finalize_with(&self, token: String, bytes: &[u8]) -> (StatusCode, Value) {
+        let hash = BlobStore::compute_hash(bytes);
+        let answer = reqwest::Client::new()
+            .post(format!("{}/api/v1/blobs/{hash}/finalize", self.base))
+            .bearer_auth(token)
+            .json(&json!({ "mimeType": "image/png" }))
+            .send()
+            .await
+            .expect("finalize");
+        (answer.status(), answer.json().await.unwrap_or_default())
+    }
+
+    /// What HEAD and GET answer `sub`, a member, for the file `bytes`.
+    async fn head_and_get(&self, sub: &str, bytes: &[u8]) -> (StatusCode, StatusCode) {
+        let hash = BlobStore::compute_hash(bytes);
+        let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("a client");
+        let url = format!("{}/api/blobs/{hash}", self.base);
+        let head = client.head(&url).bearer_auth(self.member(sub)).send().await.expect("HEAD").status();
+        let get = client.get(&url).bearer_auth(self.member(sub)).send().await.expect("GET").status();
+        (head, get)
+    }
+
+    /// How many bytes of files the workspace has recorded.
+    async fn recorded_file_bytes(&self) -> u64 {
+        let (status, usage) = self.request(self.member("dana"), Method::GET, "/api/v1/usage", None).await;
+        assert_eq!(status, StatusCode::OK, "{usage}");
+        usage["blobBytes"].as_u64().expect("blobBytes")
+    }
+
+    /// Put `bytes` where `minted` would store them, as stored another way:
+    /// with `checksum`, or none, and with the link's nonce or none.
+    fn plant(&self, minted: &Value, bytes: &[u8], checksum: Option<String>, with_nonce: bool) {
+        let key = minted["key"].as_str().expect("an object key");
+        let name = "x-amz-meta-upload-nonce";
+        let nonce = minted["headers"][name].as_str().expect("a nonce").to_string();
+        let metadata = if with_nonce { vec![(name.to_string(), nonce)] } else { Vec::new() };
+        self.fake.upload_with(format!("{BUCKET}/{key}"), bytes.to_vec(), checksum, metadata);
+    }
+}
+
+/// Without bound upload links, the default, every answer is as before. The
+/// link signs the content type only, a finalize records no one as having
+/// sent the file, HEAD tells any member that it is stored, and a member who
+/// can't read it is asked to send the bytes through the relay.
+#[tokio::test]
+async fn without_bound_upload_links_the_answers_stay_as_they_were() {
+    let relay = Relay::running().await;
+    let photo = b"dana's photo, on a link that isn't bound".as_slice();
+    let (status, minted) = relay.mint("dana", photo).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(minted["headers"], json!({ "content-type": "image/png" }));
+    assert!(minted["url"].as_str().unwrap().contains("X-Amz-SignedHeaders=content-type%3Bhost&"), "{minted}");
+    assert_eq!(relay.put_on(&minted, photo).await, StatusCode::OK);
+    assert_eq!(relay.finalize_as("dana", photo).await.0, StatusCode::OK);
+    let found_unread = (StatusCode::NO_CONTENT, StatusCode::NOT_FOUND);
+    assert_eq!(relay.head_and_get("dana", photo).await, found_unread, "a finalize records no one");
+    assert_eq!(relay.head_and_get("bob", photo).await, found_unread, "HEAD tells any member");
+    assert_eq!(relay.mint("bob", photo).await, (StatusCode::CONFLICT, json!({ "error": "presign_unsupported" })));
+}
+
+/// With upload links bound, the editor's own sequence (HEAD, upload-url,
+/// PUT, finalize, HEAD) ends with the file found: the upload counts as
+/// sending it, so the editor doesn't send it again. The link signs the
+/// file's checksum and a nonce of its own, and hands both back.
+#[tokio::test]
+async fn with_bound_upload_links_an_upload_counts_as_sending_the_file() {
+    let relay = Relay::running_bound().await;
+    let photo = b"dana's photo, on a bound link".as_slice();
+    assert_eq!(relay.head_and_get("dana", photo).await, NOT_READ, "not stored yet");
+    let (status, minted) = relay.mint("dana", photo).await;
+    assert_eq!(status, StatusCode::OK, "{minted}");
+    let headers = &minted["headers"];
+    assert_eq!(headers["content-type"], json!("image/png"));
+    assert_eq!(headers["x-amz-checksum-sha256"], json!(base64_sha256(photo)));
+    let nonce = headers["x-amz-meta-upload-nonce"].as_str().expect("a nonce").to_string();
+    let url = minted["url"].as_str().unwrap();
+    assert!(url.contains("X-Amz-SignedHeaders=content-type%3Bhost%3Bx-amz-checksum-sha256%3Bx-amz-meta-upload-nonce"), "{url}");
+    let bobs = relay.mint("bob", photo).await.1;
+    assert_ne!(bobs["headers"]["x-amz-meta-upload-nonce"], json!(nonce), "the nonce says whose link it is");
+
+    assert_eq!(relay.put_on(&minted, photo).await, StatusCode::OK);
+    assert_eq!(relay.finalize_as("dana", photo).await.0, StatusCode::OK);
+    assert_eq!(relay.head_and_get("dana", photo).await, READ, "her upload counts as sending it");
+    assert_eq!(relay.head_and_get("bob", photo).await, NOT_READ, "anyone else can't read it, HEAD included");
+}
+
+/// A bound link stores only its own file: storage refuses other bytes, and
+/// nothing is stored or recorded. The file's own bytes are taken.
+#[tokio::test]
+async fn a_bound_upload_link_stores_only_its_file() {
+    let relay = Relay::running_bound().await;
+    let photo = b"dana's photo, and nothing else".as_slice();
+    let (_, minted) = relay.mint("dana", photo).await;
+    let before = relay.recorded_file_bytes().await;
+    assert_eq!(relay.put_on(&minted, b"other bytes").await, StatusCode::BAD_REQUEST);
+    assert_eq!(relay.finalize_as("dana", photo).await, (StatusCode::NOT_FOUND, json!({ "error": "object_not_uploaded" })));
+    assert_eq!(relay.recorded_file_bytes().await, before);
+    assert_eq!(relay.put_on(&minted, photo).await, StatusCode::OK);
+}
+
+/// Finalize records only bytes storage checked against the file's SHA-256.
+/// An object stored with no checksum, or with another one, is refused even
+/// for whoever sent it, and nothing is recorded.
+#[tokio::test]
+async fn a_finalize_records_only_what_storage_checked() {
+    let relay = Relay::running_bound().await;
+    let photo = b"a photo storage didn't check".as_slice();
+    let (_, minted) = relay.mint("dana", photo).await;
+    let before = relay.recorded_file_bytes().await;
+    for checksum in [None, Some(base64_sha256(b"something else"))] {
+        relay.plant(&minted, photo, checksum.clone(), true);
+        let refused = relay.finalize_as("dana", photo).await;
+        assert_eq!(refused, (StatusCode::CONFLICT, json!({ "error": "upload_unverified" })), "{checksum:?}");
+        assert_eq!(relay.recorded_file_bytes().await, before, "{checksum:?}: nothing recorded");
+        assert_eq!(relay.head_and_get("dana", photo).await, NOT_READ, "{checksum:?}");
+    }
+    // Nor other bytes put in the place of a file that's recorded.
+    assert_eq!(relay.put_on(&minted, photo).await, StatusCode::OK);
+    assert_eq!(relay.finalize_as("dana", photo).await.0, StatusCode::OK);
+    relay.plant(&minted, b"other bytes", None, true);
+    assert_eq!(relay.finalize_as("dana", photo).await.0, StatusCode::CONFLICT, "recorded already");
+    // Storage that doesn't answer isn't storage without the file: the editor
+    // tries again rather than sending it again.
+    relay.fake.down.store(true, Ordering::SeqCst);
+    assert_eq!(relay.finalize_as("dana", photo).await.0, StatusCode::BAD_GATEWAY);
+    relay.fake.down.store(false, Ordering::SeqCst);
+}
+
+/// Only the caller whose own link stored the file is recorded as having sent
+/// it: not someone else who finalizes it, with no link or with a link that
+/// didn't store it. Each link counts for whoever it was minted for.
+#[tokio::test]
+async fn a_finalize_counts_as_sending_only_through_ones_own_link() {
+    let relay = Relay::running_bound().await;
+    let photo = b"dana's photo, finalized by others too".as_slice();
+    let not_stored = relay.finalize_as("bob", b"a photo nobody sent").await;
+    assert_eq!(not_stored, (StatusCode::NOT_FOUND, json!({ "error": "object_not_uploaded" })));
+    let (_, bobs) = relay.mint("bob", photo).await;
+    let (_, danas) = relay.mint("dana", photo).await;
+    assert_eq!(relay.put_on(&danas, photo).await, StatusCode::OK);
+    // Bob has a link that didn't store it, Carol has none. Neither learns that
+    // it's stored, before Dana finalizes it or after.
+    for stored in ["sent", "recorded"] {
+        for sub in ["bob", "carol"] {
+            assert_eq!(relay.finalize_as(sub, photo).await, not_stored, "{sub}, once it is {stored}");
+            assert_eq!(relay.head_and_get(sub, photo).await, NOT_READ, "{sub} didn't send it");
+        }
+        let recorded = if stored == "sent" { 0 } else { photo.len() as u64 };
+        assert_eq!(relay.recorded_file_bytes().await, recorded, "only Dana's finalize records it");
+        assert_eq!(relay.finalize_as("dana", photo).await.0, StatusCode::OK);
+        assert_eq!(relay.head_and_get("dana", photo).await, READ);
+    }
+    // One stored another way, with no nonce: the same answer.
+    let planted = b"a photo stored another way".as_slice();
+    let (_, link) = relay.mint("dana", planted).await;
+    relay.plant(&link, planted, Some(base64_sha256(planted)), false);
+    assert_eq!(relay.finalize_as("carol", planted).await, not_stored);
+
+    assert_eq!(relay.put_on(&bobs, photo).await, StatusCode::OK, "his own link, used now");
+    assert_eq!(relay.finalize_as("bob", photo).await.0, StatusCode::OK);
+    assert_eq!(relay.head_and_get("bob", photo).await, READ);
+}
+
+/// A link says whose it is by itself, so an upload under way while the relay
+/// restarts finalizes as it would have, and counts as sending the file.
+#[tokio::test]
+async fn after_a_restart_an_upload_under_way_still_finalizes() {
+    let mut relay = Relay::running_bound().await;
+    let photo = b"dana's photo, finalized after a restart".as_slice();
+    let (_, minted) = relay.mint("dana", photo).await;
+    assert_eq!(relay.put_on(&minted, photo).await, StatusCode::OK);
+    relay.restart().await;
+    assert_eq!(relay.finalize_as("bob", photo).await.0, StatusCode::NOT_FOUND, "still not his");
+    assert_eq!(relay.finalize_as("dana", photo).await.0, StatusCode::OK);
+    assert_eq!(relay.head_and_get("dana", photo).await, READ);
+}
+
+/// A member who can't read a stored file gets a bound link, as for a file
+/// that isn't stored, rather than a 409. Their PUT can only store the same
+/// bytes, and once they have sent them, they may read the file. A reader is
+/// told it is stored.
+#[tokio::test]
+async fn a_member_who_cant_read_a_stored_file_gets_a_bound_link() {
+    let mut relay = Relay::running_bound().await;
+    let photo = b"dana's private photo".as_slice();
+    let (_, minted) = relay.mint("dana", photo).await;
+    assert_eq!(relay.put_on(&minted, photo).await, StatusCode::OK);
+    assert_eq!(relay.finalize_as("dana", photo).await.0, StatusCode::OK);
+    relay.doc_with_file("dana", "photos", &BlobStore::compute_hash(photo)).await;
+
+    let fields = |answer: &Value| answer.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    let (status, bobs) = relay.mint("bob", photo).await;
+    let (unstored_status, unstored) = relay.mint("bob", b"a photo nobody sent").await;
+    assert_eq!((status, fields(&bobs)), (unstored_status, fields(&unstored)), "as for a file that isn't stored: {bobs}");
+    assert_eq!(bobs["headers"]["x-amz-checksum-sha256"], json!(base64_sha256(photo)));
+    assert_eq!(relay.put_on(&bobs, b"other bytes").await, StatusCode::BAD_REQUEST);
+    assert_eq!(relay.head_and_get("bob", photo).await, NOT_READ);
+    assert_eq!(relay.put_on(&bobs, photo).await, StatusCode::OK);
+    assert_eq!(relay.finalize_as("bob", photo).await.0, StatusCode::OK);
+    assert_eq!(relay.head_and_get("bob", photo).await, READ, "he sent its bytes");
+
+    relay.share("dana", "photos", "erin", "view").await;
+    assert_eq!(relay.mint("erin", photo).await, (StatusCode::OK, json!({ "exists": true })), "a reader");
+    // Reading it through a document is enough for HEAD too. After a restart
+    // no one counts as having sent it, and the document's owner still finds it.
+    assert_eq!(relay.head_and_get("erin", photo).await, READ, "a reader");
+    assert_eq!(relay.finalize_as("erin", photo).await.0, StatusCode::OK, "a reader may be told it is stored");
+    relay.restart().await;
+    assert_eq!(relay.head_and_get("dana", photo).await, READ, "its document's owner, after a restart");
+    assert_eq!(relay.head_and_get("erin", photo).await, READ, "a reader, after a restart");
+    assert_eq!(relay.head_and_get("bob", photo).await, NOT_READ, "he sent it, before the restart");
+}
+
+/// A finalize can't bring back a deleted file. The document that held it is
+/// gone and its bytes wait out their clean-up: a member with only the hash is
+/// told it isn't stored, and nothing is recorded again.
+#[tokio::test]
+async fn a_finalize_by_someone_else_doesnt_bring_back_a_deleted_file() {
+    let relay = Relay::running_bound().await;
+    let photo = b"dana's photo, deleted with its document".as_slice();
+    let (_, minted) = relay.mint("dana", photo).await;
+    assert_eq!(relay.put_on(&minted, photo).await, StatusCode::OK);
+    assert_eq!(relay.finalize_as("dana", photo).await.0, StatusCode::OK);
+    relay.doc_with_file("dana", "photos", &BlobStore::compute_hash(photo)).await;
+    assert_eq!(relay.recorded_file_bytes().await, photo.len() as u64);
+
+    let (status, _) = relay.request(relay.member("dana"), Method::DELETE, "/api/docs/photos", None).await;
+    assert!(status.is_success(), "{status}");
+    let before = relay.recorded_file_bytes().await;
+    assert_eq!(relay.finalize_as("bob", photo).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(relay.recorded_file_bytes().await, before, "nothing recorded again");
+    assert_eq!(relay.head_and_get("bob", photo).await, NOT_READ);
+}
+
+/// The relay's own uploads carry no checksum and no nonce. A finalize of one
+/// tells a stranger what they are told of a file that isn't stored, and a
+/// reader what they were told before.
+#[tokio::test]
+async fn a_finalize_of_a_file_the_relay_stored_asks_the_read_rule_first() {
+    let relay = Relay::running_bound().await;
+    let photo = b"dana's photo, sent through the relay".as_slice();
+    let (status, hash) = relay.send_file_as("dana", photo).await;
+    assert_eq!(status, StatusCode::OK);
+    let not_stored = relay.finalize_as("bob", b"a photo nobody sent").await;
+    assert_eq!(relay.finalize_as("bob", photo).await, not_stored);
+    relay.doc_with_file("dana", "photos", &hash).await;
+    relay.share("dana", "photos", "erin", "view").await;
+    assert_eq!(relay.finalize_as("erin", photo).await.0, StatusCode::OK, "a reader, of a file recorded already");
+}
+
+/// A reader's finalize isn't sending the file: she reads it through the
+/// document, and no longer than that.
+#[tokio::test]
+async fn a_readers_finalize_doesnt_count_as_sending() {
+    let relay = Relay::running_bound().await;
+    let photo = b"dana's photo, shared and unshared".as_slice();
+    let (_, minted) = relay.mint("dana", photo).await;
+    assert_eq!(relay.put_on(&minted, photo).await, StatusCode::OK);
+    assert_eq!(relay.finalize_as("dana", photo).await.0, StatusCode::OK);
+    relay.doc_with_file("dana", "photos", &BlobStore::compute_hash(photo)).await;
+    relay.share("dana", "photos", "erin", "view").await;
+    assert_eq!(relay.finalize_as("erin", photo).await.0, StatusCode::OK);
+    relay.share("dana", "photos", "erin", "none").await;
+    assert_eq!(relay.head_and_get("erin", photo).await, NOT_READ, "she never sent it");
+}
+
+/// Bytes storage didn't check aren't recorded for a reader either: her
+/// document names a file whose upload isn't finished.
+#[tokio::test]
+async fn a_readers_finalize_records_only_what_storage_checked() {
+    let relay = Relay::running_bound().await;
+    let photo = b"a photo a document names before it is stored".as_slice();
+    let (_, minted) = relay.mint("dana", photo).await;
+    relay.doc_with_file("dana", "photos", &BlobStore::compute_hash(photo)).await;
+    relay.share("dana", "photos", "erin", "edit").await;
+    let before = relay.recorded_file_bytes().await;
+    relay.plant(&minted, b"other bytes", None, false);
+    assert_eq!(relay.finalize_as("erin", photo).await, (StatusCode::CONFLICT, json!({ "error": "upload_unverified" })));
+    assert_eq!(relay.recorded_file_bytes().await, before);
+}
+
+/// Over the quota, a finalize deletes only the caller's own upload: someone
+/// else's, under way, stays.
+#[tokio::test]
+async fn over_the_quota_a_stranger_deletes_no_ones_upload() {
+    let relay = Relay::running_bound().await;
+    let photo = b"dana's photo, not finalized yet".as_slice();
+    let (_, minted) = relay.mint("dana", photo).await;
+    assert_eq!(relay.put_on(&minted, photo).await, StatusCode::OK);
+    let bob = relay.issuer.mint_with_limits("bob", WS, WorkspaceRole::Member, Some(1), None);
+    assert_eq!(relay.finalize_with(bob, photo).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(relay.finalize_as("dana", photo).await.0, StatusCode::OK, "still there");
+}
+
+/// Two people send one file at the same moment into a workspace with room for
+/// one of it. Storage holds Bob's, so Dana's editor sends hers again: it's
+/// counted already, and takes no more room. A file there is no room for is
+/// refused at finalize, and one larger than the whole quota before it's sent.
+#[tokio::test]
+async fn a_file_counted_already_needs_no_more_room() {
+    let relay = Relay::running_bound().await;
+    let photo = [7u8; 60_000].as_slice();
+    let token = |sub: &str| relay.issuer.mint_with_limits(sub, WS, WorkspaceRole::Member, Some(100_000), None);
+    let (_, danas) = relay.mint_with(token("dana"), photo).await;
+    let (_, bobs) = relay.mint_with(token("bob"), photo).await;
+    assert_eq!(relay.put_on(&danas, photo).await, StatusCode::OK);
+    assert_eq!(relay.put_on(&bobs, photo).await, StatusCode::OK);
+    assert_eq!(relay.finalize_with(token("dana"), photo).await.0, StatusCode::NOT_FOUND, "storage holds his");
+    assert_eq!(relay.finalize_with(token("bob"), photo).await.0, StatusCode::OK);
+    let (status, again) = relay.mint_with(token("dana"), photo).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(relay.put_on(&again, photo).await, StatusCode::OK);
+    assert_eq!(relay.finalize_with(token("dana"), photo).await.0, StatusCode::OK);
+    assert_eq!(relay.recorded_file_bytes().await, photo.len() as u64, "counted once");
+
+    let other = [8u8; 60_000].as_slice();
+    let (_, link) = relay.mint_with(token("dana"), other).await;
+    assert_eq!(relay.put_on(&link, other).await, StatusCode::OK);
+    assert_eq!(relay.finalize_with(token("dana"), other).await.0, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(relay.finalize_with(token("dana"), other).await.0, StatusCode::NOT_FOUND, "and not kept");
+    assert_eq!(relay.mint_with(token("dana"), &[9u8; 100_001]).await.0, StatusCode::INSUFFICIENT_STORAGE);
 }

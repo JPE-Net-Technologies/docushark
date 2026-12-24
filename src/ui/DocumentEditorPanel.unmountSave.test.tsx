@@ -31,11 +31,11 @@ import { useRichTextPagesStore } from '../store/richTextPagesStore';
 const PAGE = 'rt-page-1';
 
 function seedPage(content: string) {
-  useRichTextPagesStore.setState({
-    pages: { [PAGE]: { id: PAGE, name: 'Prose', content, createdAt: 0, modifiedAt: 0 } },
+  useRichTextPagesStore.getState().loadPages({
+    pages: { [PAGE]: { id: PAGE, name: 'Prose', content, order: 0, createdAt: 0, modifiedAt: 0 } },
     pageOrder: [PAGE],
     activePageId: PAGE,
-  } as never);
+  });
 }
 
 const page = () => useRichTextPagesStore.getState().pages[PAGE]?.content;

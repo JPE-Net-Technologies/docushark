@@ -64,9 +64,9 @@ Drag your data file, such as a CSV of scores or the stimulus list as a PDF, onto
 
 ## 7. Map the theory
 
-Sketch how the ideas connect on the canvas: four boxes, *Arousal → Attention → Encoding → Recall*, joined with connectors. Select all four and press `Ctrl+G` to group them. With the group selected, open **Properties** (**More** on the bar above it) and type `Theory` under **Label**.
+Sketch how the ideas connect on the canvas: four boxes, *Arousal → Attention → Encoding → Recall*, joined with connectors. Select all four and press `Ctrl+G` to group them. On the bar above the group, choose **Name this group** and type `Theory`.
 
-Now show it in the Discussion: right-click there, choose **Insert Group**, and pick **Theory**. A picture of the map appears in your text, and its refresh button updates it after you change the diagram. See [Diagrams in your writing](/guide/write#diagrams).
+Now show it in the Discussion: click where it belongs in the text, go back to the canvas, and choose **Insert in writing** on the same bar. The map appears after that paragraph, and changes when you change it on the canvas. See [Diagrams in your writing](/guide/write#diagrams).
 
 ## 8. Take it with you
 

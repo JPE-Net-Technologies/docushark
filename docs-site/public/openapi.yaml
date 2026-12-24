@@ -675,14 +675,17 @@ paths:
       summary: Check whether a blob exists
       description: |
         Whether the workspace stores the blob, for any member of it. Reading
-        the blob needs access to it (see `GET`).
+        the blob needs access to it (see `GET`). With bound uploads
+        (`[storage.s3] bind_uploads`), HEAD asks the same rule as `GET`: a
+        blob the caller may not read is not found, and a finished upload
+        counts as sending it.
       security:
         - bearerAuth: []
       responses:
         '204':
-          description: Blob present.
+          description: Blob present (with bound uploads, and readable to the caller).
         '404':
-          description: Blob not present.
+          description: Blob not present (with bound uploads, or not readable to the caller).
     get:
       tags: [blobs]
       summary: Download a blob
@@ -820,7 +823,15 @@ paths:
         the blob and the caller may read it, as `GET /api/blobs/{hash}` decides
         (skip upload + finalize). On a filesystem backend the relay cannot
         presign and returns 409 — clients then fall back to the proxy
-        `POST /api/blobs/{hash}`. A finalize doesn't count as sending the bytes.
+        `POST /api/blobs/{hash}`.
+
+        With bound uploads (`[storage.s3] bind_uploads`), the upload is bound
+        to the blob: the returned `headers` also carry `x-amz-checksum-sha256`
+        (the hash's bytes, base64) and `x-amz-meta-upload-nonce`, both signed,
+        so storage takes only the blob's own bytes. Send every returned header
+        on the PUT. A caller who may not read a stored blob gets such an
+        upload too, as for a blob that isn't stored. Without bound uploads, a
+        finalize doesn't count as sending the bytes.
       security:
         - bearerAuth: []
       requestBody:
@@ -865,12 +876,17 @@ paths:
                         type: string
         '409':
           description: |
-            No presigned upload: a filesystem backend, or a blob the caller
-            must send through the relay. Use the proxy upload.
+            No presigned upload: a filesystem backend, or, without bound
+            uploads, a blob the caller must send through the relay. Use the
+            proxy upload.
         '413':
           description: Asserted size exceeds the per-blob limit.
         '507':
-          description: Projected per-workspace storage quota exceeded.
+          description: |
+            Projected per-workspace storage quota exceeded. With bound uploads,
+            only a blob larger than the whole quota is refused here: the blob
+            may be stored and counted already, sent by someone else, so
+            `finalize` decides the rest.
 
   /api/v1/blobs/ingest-from-url:
     post:
@@ -959,6 +975,16 @@ paths:
         authoritative size, re-checks the workspace quota (reclaiming the object
         and returning 507 if over), then records the blob and grants the
         workspace ACL.
+
+        With bound uploads (`[storage.s3] bind_uploads`), the relay also reads
+        the SHA-256 checksum storage checked the bytes against, which must be
+        the blob's hash. An object with another checksum, or none, is refused
+        with 409 `upload_unverified`, and nothing is recorded; a reader's
+        finalize of a blob that is recorded already asks for none. The caller
+        counts as having sent the bytes, for 24 hours, when the object came
+        through an upload minted for them and for this blob. A caller who
+        neither sent the blob nor may read it gets the 404 of a blob that
+        isn't stored.
       security:
         - bearerAuth: []
       requestBody:
@@ -986,7 +1012,12 @@ paths:
                     type: integer
                     format: int64
         '404':
-          description: No uploaded object found for this hash (the PUT never landed).
+          description: No uploaded object found for this hash (the PUT never landed; with bound uploads, or not the caller's and not readable to them).
+        '409':
+          description: |
+            A filesystem backend (`presign_unsupported`), or, with bound
+            uploads, an object storage didn't check against the blob's hash
+            (`upload_unverified`). Nothing is recorded.
         '507':
           description: Storage quota exceeded at the authoritative size.
 

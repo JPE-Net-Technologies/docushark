@@ -56,6 +56,13 @@ interface RichTextPagesState {
   activePageId: string | null;
   /** Ordered list of page IDs */
   pageOrder: string[];
+  /**
+   * How many times another document's pages have replaced these: one opened, or
+   * a new one started. The editor loads its page again when this changes. A
+   * save never changes it, though the first save gives a document its id and
+   * Save as a new one: the pages are still the ones in the editor.
+   */
+  loads: number;
 }
 
 /** One page a duplicate adds (DSK-281). */
@@ -112,6 +119,8 @@ interface RichTextPagesActions {
   getActivePage: () => RichTextPage | null;
   /** Initialize with default page if empty */
   initializeDefaultPage: () => void;
+  /** Start over with one empty page: a new document, or one with no writing pages of its own. */
+  startOver: () => void;
   /** Load pages from serialized data */
   loadPages: (data: { pages: Record<string, RichTextPage>; pageOrder: string[]; activePageId: string | null }) => void;
   /** Adopt a remote prose page-LIST (JP-339): merge tab metadata
@@ -161,6 +170,7 @@ export const useRichTextPagesStore = create<RichTextPagesState & RichTextPagesAc
     pages: {},
     activePageId: null,
     pageOrder: [],
+    loads: 0,
 
     createPage: (name?: string, color?: string, id?: string, opts?: { index?: number; parentId?: string }) => {
       const pageId = id ?? generatePageId();
@@ -389,7 +399,18 @@ export const useRichTextPagesStore = create<RichTextPagesState & RichTextPagesAc
         draft.pages = data.pages;
         draft.pageOrder = data.pageOrder;
         draft.activePageId = data.activePageId;
+        draft.loads += 1;
       });
+    },
+
+    startOver: () => {
+      set((draft) => {
+        draft.pages = {};
+        draft.pageOrder = [];
+        draft.activePageId = null;
+        draft.loads += 1;
+      });
+      get().initializeDefaultPage();
     },
 
     serialize: () => {

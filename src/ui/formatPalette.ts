@@ -10,20 +10,9 @@
 import type { Editor } from '@tiptap/core';
 import { registerCommandSource, type Command } from '../engine/CommandRegistry';
 import { formatCombo } from '../engine/keybindings';
+import { getActiveProseEditor } from './activeProseEditor';
 import { currentView, readScreenInputs } from './pages/pagesOnScreen';
 import { labelOn, paletteEntries } from './formatCatalogue';
-
-let activeEditor: Editor | null = null;
-
-/** The prose editor on screen, for commands run from outside it. Set by the panel that hosts it. */
-export function setActiveProseEditor(editor: Editor | null): void {
-  activeEditor = editor;
-}
-
-/** The prose editor on screen, or null. */
-export function getActiveProseEditor(): Editor | null {
-  return activeEditor && !activeEditor.isDestroyed ? activeEditor : null;
-}
 
 /**
  * The editor a format command acts on: editable, and the writing view the

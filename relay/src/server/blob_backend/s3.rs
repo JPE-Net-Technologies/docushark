@@ -154,6 +154,64 @@ pub struct S3Backend {
     /// Told whether each durable write succeeded: the process's monitor, or a
     /// test's own.
     durability: &'static crate::observability::DurabilityMonitor,
+    /// Whether upload links are bound to the file they are made for
+    /// (`[storage.s3] bind_uploads`); see [`Self::presign_put_bound`].
+    bind_uploads: bool,
+}
+
+/// The header that carries a file's SHA-256 on a bound upload, and that
+/// storage returns on a HEAD with checksum mode on.
+pub const CHECKSUM_SHA256: &str = "x-amz-checksum-sha256";
+/// The user metadata a bound upload link stores with the object: a nonce that
+/// says whose link stored it ([`S3Backend::upload_nonce`]).
+pub const UPLOAD_NONCE: &str = "x-amz-meta-upload-nonce";
+/// How long after its link was made a nonce counts as its caller's: as long as
+/// sending the bytes does. It is well past the link's own lapse, because an
+/// upload begun in time may take much longer than the link lasts.
+const UPLOAD_NONCE_TTL_MS: u64 = crate::server::blobs::POSSESSION_TTL_MS;
+
+/// The `x-amz-checksum-sha256` value of the file whose hash is `hash`: its 32
+/// bytes, base64-encoded.
+pub fn checksum_sha256_of(hash: &str) -> String {
+    base64_standard(&hex::decode(hash).unwrap_or_default())
+}
+
+/// Standard base64, with padding.
+fn base64_standard(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// What storage says of an object at finalize.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredObject {
+    pub size: u64,
+    /// The SHA-256 storage checked the bytes against when they were stored,
+    /// if it kept one.
+    pub checksum_sha256: Option<String>,
+    /// The nonce of the bound link that stored the bytes, if any.
+    pub nonce: Option<String>,
+}
+
+impl StoredObject {
+    /// Whether storage checked the bytes against the SHA-256 of the file
+    /// whose hash is `hash`. No checksum is no match.
+    pub fn checksum_matches(&self, hash: &str) -> bool {
+        self.checksum_sha256.as_deref() == Some(checksum_sha256_of(hash).as_str())
+    }
 }
 
 impl S3Backend {
@@ -182,7 +240,57 @@ impl S3Backend {
                 .expect("R2 HTTP client"),
             gate: std::sync::OnceLock::new(),
             durability: crate::observability::durability(),
+            bind_uploads: false,
         }
+    }
+
+    /// Bind upload links to the file they are made for, or not (the default).
+    pub fn binding_uploads(mut self, on: bool) -> Self {
+        self.bind_uploads = on;
+        self
+    }
+
+    /// Whether upload links are bound to the file they are made for.
+    pub fn binds_uploads(&self) -> bool {
+        self.bind_uploads
+    }
+
+    /// The nonce of a link made at `made_ms` (ms since the epoch) for `user`'s
+    /// upload of `hash` to `ws`: that time, and a signature over all four. The
+    /// key comes from the storage credentials, so nothing has to be
+    /// remembered: a nonce holds across a restart, and for every relay that
+    /// shares the storage.
+    fn upload_nonce(&self, ws: &WorkspaceId, user: &str, hash: &str, made_ms: u64) -> String {
+        format!("{made_ms:x}-{}", hex::encode(self.nonce_mac(ws, user, hash, made_ms).finalize().into_bytes()))
+    }
+
+    /// Whether a bound link made for `user`'s upload of `hash` to `ws` stored
+    /// `object`: they sent its bytes.
+    pub fn stored_through_link_of(&self, object: &StoredObject, ws: &WorkspaceId, user: &str, hash: &str) -> bool {
+        let now_ms = Utc::now().timestamp_millis().max(0) as u64;
+        object.nonce.as_deref().is_some_and(|nonce| self.upload_nonce_is_for(nonce, ws, user, hash, now_ms))
+    }
+
+    /// Whether `nonce` is that of a link made for `user`'s upload of `hash` to
+    /// `ws`, in the [`UPLOAD_NONCE_TTL_MS`] before `now_ms`.
+    fn upload_nonce_is_for(&self, nonce: &str, ws: &WorkspaceId, user: &str, hash: &str, now_ms: u64) -> bool {
+        let Some((made, signature)) = nonce.split_once('-') else {
+            return false;
+        };
+        let (Ok(made_ms), Ok(signature)) = (u64::from_str_radix(made, 16), hex::decode(signature)) else {
+            return false;
+        };
+        now_ms.saturating_sub(made_ms) < UPLOAD_NONCE_TTL_MS
+            && self.nonce_mac(ws, user, hash, made_ms).verify_slice(&signature).is_ok()
+    }
+
+    /// The signature of a nonce, unfinished. The user comes last: a workspace
+    /// id and a hash hold no line break, so no two callers' texts are equal.
+    fn nonce_mac(&self, ws: &WorkspaceId, user: &str, hash: &str, made_ms: u64) -> HmacSha256 {
+        let key = hmac(self.config.secret_access_key.as_bytes(), b"docushark bound upload nonce v1");
+        let mut mac = HmacSha256::new_from_slice(&key).expect("HMAC accepts any key length");
+        mac.update(format!("{made_ms}\n{}\n{hash}\n{user}", ws.as_str()).as_bytes());
+        mac
     }
 
     /// Refuse every write (PUT or DELETE) to the objects of a workspace `gate`
@@ -422,6 +530,31 @@ impl S3Backend {
         }
     }
 
+    /// [`Self::presign_put`], bound to the file it is made for and to `user`,
+    /// who asked for it. The link also signs the file's SHA-256
+    /// ([`CHECKSUM_SHA256`]), so storage refuses any other bytes, and a nonce
+    /// ([`UPLOAD_NONCE`]), which storage keeps with the object, so finalize
+    /// can tell whose link stored it.
+    pub fn presign_put_bound(&self, ws: &WorkspaceId, user: &str, hash: &str, content_type: &str) -> PresignedUpload {
+        let now = Utc::now();
+        let nonce = self.upload_nonce(ws, user, hash, now.timestamp_millis().max(0) as u64);
+        let key = self.object_key(ws, hash);
+        let signed: Vec<(String, String)> = vec![
+            ("content-type".to_string(), content_type.to_string()),
+            (CHECKSUM_SHA256.to_string(), checksum_sha256_of(hash)),
+            (UPLOAD_NONCE.to_string(), nonce),
+        ];
+        let url = self.presign("PUT", &key, self.config.put_ttl_secs, &signed, now);
+        let expires_at =
+            now.timestamp_millis().max(0) as u64 + self.config.put_ttl_secs.saturating_mul(1000);
+        PresignedUpload {
+            url,
+            headers: signed,
+            key,
+            expires_at,
+        }
+    }
+
     /// Mint a presigned GET URL for a workspace's blob (host-only signature; a
     /// GET has no body or pinned headers).
     pub fn presign_get(&self, ws: &WorkspaceId, hash: &str) -> String {
@@ -504,6 +637,34 @@ impl S3Backend {
             Some(s) => Ok(Some((s, content_type))),
             None => Err(format!("R2 HEAD {} missing content-length", key)),
         }
+    }
+
+    /// HEAD the object with checksum mode on, for finalize of a bound upload:
+    /// its size, the SHA-256 storage checked it against, and the nonce of the
+    /// link that stored it. `Ok(None)` on 404.
+    pub async fn head_object_checked(&self, ws: &WorkspaceId, hash: &str) -> Result<Option<StoredObject>, String> {
+        let key = self.object_key(ws, hash);
+        let checksum_mode = [("x-amz-checksum-mode".to_string(), "ENABLED".to_string())];
+        let resp = self
+            .send_signed("HEAD", &key, Bytes::new(), EMPTY_SHA256, &checksum_mode)
+            .await?;
+        if resp.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(format!("R2 HEAD {} -> {}", key, failure(resp, ERROR_BODY_WAIT).await));
+        }
+        let header = |name: &str| {
+            resp.headers().get(name).and_then(|v| v.to_str().ok()).map(|v| v.trim().to_string())
+        };
+        let size = header(reqwest::header::CONTENT_LENGTH.as_str())
+            .and_then(|v| v.parse::<u64>().ok())
+            .ok_or_else(|| format!("R2 HEAD {} missing content-length", key))?;
+        Ok(Some(StoredObject {
+            size,
+            checksum_sha256: header(CHECKSUM_SHA256),
+            nonce: header(UPLOAD_NONCE),
+        }))
     }
 
     /// DELETE the object. A 404 is treated as success (idempotent reclaim).
@@ -1855,6 +2016,44 @@ mod tests {
         backend.delete_object_at(&key).await.unwrap();
     }
 
+    /// Against a real S3 server (MinIO or R2): a bound upload link stores only
+    /// its file. A PUT of other bytes is refused and stores nothing; the
+    /// file's own bytes are taken, and a HEAD with checksum mode on reads
+    /// back the checksum and the nonce. Ignored by default: run it with
+    /// `RELAY_TEST_S3_*` set and `--ignored`.
+    #[tokio::test]
+    #[ignore = "needs a live S3 endpoint in RELAY_TEST_S3_*"]
+    async fn bound_upload_link_against_live_endpoint() {
+        let Some(backend) = test_backend_from_env() else {
+            eprintln!("skipping the bound upload check: RELAY_TEST_S3_ENDPOINT unset");
+            return;
+        };
+        let backend = backend.binding_uploads(true);
+        let ws = WorkspaceId::single_tenant();
+        let body = format!("a bound upload, checked by storage ({:032x})", rand::random::<u128>()).into_bytes();
+        let hash = hex::encode(Sha256::digest(&body));
+        let mint = backend.presign_put_bound(&ws, "dana", &hash, "text/plain");
+        let http = reqwest::Client::new();
+        let put = |bytes: Vec<u8>| {
+            let mut put = http.put(&mint.url).body(bytes);
+            for (k, v) in &mint.headers {
+                put = put.header(k, v);
+            }
+            put.send()
+        };
+        let refused = put(b"other bytes for the same link".to_vec()).await.unwrap().status();
+        assert!(refused.is_client_error(), "other bytes: {refused}");
+        assert_eq!(backend.head_object(&ws, &hash).await.unwrap(), None, "nothing stored");
+        let taken = put(body.clone()).await.unwrap().status();
+        assert!(taken.is_success(), "the file's own bytes: {taken}");
+        let stored = backend.head_object_checked(&ws, &hash).await.unwrap().expect("stored");
+        assert_eq!(stored.size, body.len() as u64);
+        assert!(stored.checksum_matches(&hash), "{stored:?}");
+        assert!(backend.stored_through_link_of(&stored, &ws, "dana", &hash), "{stored:?}");
+        assert!(!backend.stored_through_link_of(&stored, &ws, "bob", &hash));
+        backend.delete_object(&ws, &hash).await.unwrap();
+    }
+
     #[test]
     fn presign_put_pins_content_type_only() {
         let backend = S3Backend::new(S3Config {
@@ -1877,6 +2076,102 @@ mod tests {
             mint.headers,
             vec![("content-type".to_string(), "image/png".to_string())]
         );
+    }
+
+    #[test]
+    fn base64_matches_the_standard_vectors() {
+        for (bytes, encoded) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(base64_standard(bytes.as_bytes()), encoded, "{bytes:?}");
+        }
+        // The SHA-256 of nothing, as S3 writes it.
+        let empty = hex::encode(Sha256::digest(b""));
+        assert_eq!(checksum_sha256_of(&empty), "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=");
+    }
+
+    /// A bound upload link signs the file's checksum and its nonce besides the
+    /// content type, and hands back all three for the client to send.
+    #[test]
+    fn presign_put_bound_signs_the_checksum_and_the_nonce() {
+        let backend = S3Backend::new(S3Config {
+            endpoint: "https://acct.r2.cloudflarestorage.com".to_string(),
+            bucket: "blobs".to_string(),
+            region: "auto".to_string(),
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "secret".to_string(),
+            key_prefix: String::new(),
+            put_ttl_secs: 900,
+            get_ttl_secs: 900,
+        })
+        .binding_uploads(true);
+        assert!(backend.binds_uploads());
+        let ws = WorkspaceId::single_tenant();
+        let hash = hex::encode(Sha256::digest(b"a photo"));
+        let mint = backend.presign_put_bound(&ws, "dana", &hash, "image/png");
+        assert!(
+            mint.url.contains("X-Amz-SignedHeaders=content-type%3Bhost%3Bx-amz-checksum-sha256%3Bx-amz-meta-upload-nonce"),
+            "{}",
+            mint.url
+        );
+        let nonce = mint.headers.last().expect("three headers").1.clone();
+        assert_eq!(
+            mint.headers,
+            vec![
+                ("content-type".to_string(), "image/png".to_string()),
+                (CHECKSUM_SHA256.to_string(), base64_standard(&Sha256::digest(b"a photo"))),
+                (UPLOAD_NONCE.to_string(), nonce.clone()),
+            ]
+        );
+        assert!(backend.upload_nonce_is_for(&nonce, &ws, "dana", &hash, Utc::now().timestamp_millis() as u64));
+        // Another caller, another nonce and signature; the unbound link signs
+        // neither.
+        let other = backend.presign_put_bound(&ws, "bob", &hash, "image/png");
+        assert_ne!(other.headers, mint.headers);
+        assert_ne!(other.url, mint.url);
+        assert!(!backend.presign_put(&ws, &hash, "image/png").url.contains("x-amz-checksum-sha256"));
+    }
+
+    /// A nonce counts for whom and for what its link was made, for a day, and
+    /// only as the relay wrote it. Nothing is remembered, so another process
+    /// with the same storage credentials agrees, and one with others doesn't.
+    #[test]
+    fn an_upload_nonce_counts_for_whom_and_what_its_link_was_made() {
+        let backend = |secret: &str| {
+            S3Backend::new(S3Config {
+                endpoint: "https://acct.r2.cloudflarestorage.com".to_string(),
+                bucket: "blobs".to_string(),
+                region: "auto".to_string(),
+                access_key_id: "AKID".to_string(),
+                secret_access_key: secret.to_string(),
+                key_prefix: String::new(),
+                put_ttl_secs: 900,
+                get_ttl_secs: 900,
+            })
+        };
+        let relay = backend("secret");
+        let (ws, other) = (WorkspaceId::single_tenant(), WorkspaceId::from_configured("other").unwrap());
+        let (h1, h2) = (hex::encode(Sha256::digest(b"1")), hex::encode(Sha256::digest(b"2")));
+        let made = 1_800_000_000_000;
+        let nonce = relay.upload_nonce(&ws, "dana", &h1, made);
+        let counts = |nonce: &str, ws: &WorkspaceId, user: &str, hash: &str, now: u64| relay.upload_nonce_is_for(nonce, ws, user, hash, now);
+        assert!(counts(&nonce, &ws, "dana", &h1, made + 1), "whose it is");
+        assert!(!counts(&nonce, &ws, "bob", &h1, made + 1), "another caller");
+        assert!(!counts(&nonce, &ws, "dana", &h2, made + 1), "another file");
+        assert!(!counts(&nonce, &other, "dana", &h1, made + 1), "another workspace");
+
+        assert!(counts(&nonce, &ws, "dana", &h1, made + UPLOAD_NONCE_TTL_MS - 1), "an upload that outlasts its link");
+        assert!(!counts(&nonce, &ws, "dana", &h1, made + UPLOAD_NONCE_TTL_MS), "and not a day later");
+        assert!(counts(&nonce, &ws, "dana", &h1, made - 5_000), "after a restart on a machine whose clock is behind");
+        assert_eq!(UPLOAD_NONCE_TTL_MS, 24 * 60 * 60 * 1000, "a day");
+
+        assert!(backend("secret").upload_nonce_is_for(&nonce, &ws, "dana", &h1, made + 1), "after a restart");
+        assert!(!backend("another").upload_nonce_is_for(&nonce, &ws, "dana", &h1, made + 1), "another storage key");
+
+        let (_, signature) = nonce.split_once('-').unwrap();
+        let later = format!("{:x}-{signature}", made + UPLOAD_NONCE_TTL_MS);
+        assert!(!counts(&later, &ws, "dana", &h1, made + UPLOAD_NONCE_TTL_MS), "a time the relay didn't sign");
+        for bad in ["", "-", "n0nce", signature, &nonce[..nonce.len() - 2], &format!("{nonce}00"), &format!("{made:x}-"), &format!("zz-{signature}")] {
+            assert!(!counts(bad, &ws, "dana", &h1, made + 1), "{bad:?}");
+        }
     }
 
     /// A PUT as the object store receives it: path, signed payload hash,

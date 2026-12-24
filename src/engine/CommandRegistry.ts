@@ -59,6 +59,7 @@ import {
   Trash2,
   Type,
   TypeOutline,
+  BookImage,
   Undo2,
   Ungroup,
   Waypoints,
@@ -100,6 +101,7 @@ import {
 import type { ShortcutCategory } from './KeyboardShortcuts';
 import { zoomTo100, zoomToFit } from './canvasZoom';
 import { canFitToContent, fitSelectionToContent } from './fitToContent';
+import { groupableSelection, groupSelection } from './groupCommands';
 import { LAYOUT_LABELS, LAYOUT_PRESETS } from '../ui/layout/modes';
 import { LAYOUT_MODES, type LayoutMode } from '../ui/layout/types';
 import { canCopyStyle, canPasteStyle, copyStyle, pasteStyle } from './copiedStyle';
@@ -107,6 +109,7 @@ import { parseCombo, eventMatchesAny, formatCombo, type KeyScope } from './keybi
 import { canRenameCurrentPage, navigateActivePage, renameCurrentPage } from './pageNavigation';
 import { cycleFocusRegion, focusRegion, isRegionShown } from '../ui/layout/focusRegions';
 import { showLayers } from '../ui/layout/showLayers';
+import { canInsertInWriting, insertInWriting } from '../ui/insertInWriting';
 
 /**
  * A place a command can be offered to the user.
@@ -605,15 +608,13 @@ function buildCommands(): Command[] {
     },
     {
       id: 'edit.group', icon: Group, label: 'Group selected shapes', category: 'Editing', keys: 'Mod+G', scope: 'canvas', edits: true,
-      execute: () => {
-        const ids = useSessionStore.getState().getSelectedIds();
-        if (ids.length < 2) return;
-        pushHistory('Group shapes');
-        const groupId = nanoid();
-        useDocumentStore.getState().groupShapes(ids, groupId);
-        useSessionStore.getState().select([groupId]);
-      },
-      canExecute: () => getSelectedShapes().length >= 2,
+      execute: () => { groupSelection(); },
+      canExecute: () => groupableSelection().length >= 2,
+    },
+    {
+      id: 'edit.insertInWriting', icon: BookImage, label: 'Insert in writing', category: 'Editing', scope: 'canvas', edits: true,
+      execute: () => { void insertInWriting(); },
+      canExecute: canInsertInWriting,
     },
     {
       id: 'edit.ungroup', icon: Ungroup, label: 'Ungroup', category: 'Editing', keys: 'Mod+Shift+G', scope: 'canvas', edits: true,

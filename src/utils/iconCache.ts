@@ -7,6 +7,7 @@
  */
 
 import { useIconLibraryStore } from '../store/iconLibraryStore';
+import { noteMissingImage } from './drawnImages';
 import { svgToDataUrl } from './svgUtils';
 
 /**
@@ -16,6 +17,11 @@ interface CacheEntry {
   image: HTMLImageElement;
   ready: boolean;
   error: boolean;
+}
+
+/** Draw without this icon for now, and say so to what is drawing. */
+function noteMissing(entry: CacheEntry): void {
+  noteMissingImage({ ready: () => entry.ready, loading: () => !entry.ready && !entry.error });
 }
 
 /**
@@ -104,11 +110,13 @@ export function getIconImage(
   if (cached) {
     if (cached.ready) return cached.image;
     // Loading (or errored): show a sibling variant rather than nothing.
+    noteMissing(cached);
     return readySiblingImage(iconId);
   }
 
   // Start loading; meanwhile fall back to any already-loaded variant.
   loadIconAsync(iconId, color, cacheKey);
+  noteMissing(cache.get(cacheKey)!);
 
   return readySiblingImage(iconId);
 }
@@ -241,11 +249,10 @@ function getRawSvgImage(
   const key = color ? `${cacheKey}:${color}` : cacheKey;
 
   const cached = cache.get(key);
-  if (cached) {
-    return cached.ready ? cached.image : undefined;
-  }
+  if (cached?.ready) return cached.image;
 
-  loadRawSvgAsync(key, svg, color);
+  if (!cached) loadRawSvgAsync(key, svg, color);
+  noteMissing(cache.get(key)!);
   return undefined;
 }
 

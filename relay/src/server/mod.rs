@@ -97,7 +97,8 @@ fn build_s3_backend(storage: &StorageConfig) -> Option<Arc<S3Backend>> {
                 key_prefix: cfg.key_prefix.clone(),
                 put_ttl_secs: cfg.put_ttl_secs,
                 get_ttl_secs: cfg.get_ttl_secs,
-            })))
+            })
+            .binding_uploads(cfg.bind_uploads)))
         }
         _ => {
             log::error!(
@@ -4808,14 +4809,19 @@ async fn blob_exists_handler(
         Ok(c) => c,
         Err((status, msg)) => return (status, msg).into_response(),
     };
-    let (ws, _role, _claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
+    let (ws, role, _claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
         Ok(w) => w,
         Err(resp) => return resp,
     };
 
     // Whether the workspace stores the file, to any member: editors send a
     // file again when this says it isn't there. Reading it needs access (GET).
-    if state.blob_store.exists(&ws, &hash) {
+    // With upload links bound, a finished upload counts as sending the file,
+    // so HEAD asks the read rule too: a file the caller can't read isn't found.
+    let bound = state.s3_backend().is_some_and(|s3| s3.binds_uploads());
+    if state.blob_store.exists(&ws, &hash)
+        && (!bound || crate::api::caller_can_read_blob(&state, &ws, &hash, &claims.sub, role))
+    {
         // Return metadata in headers if available
         if let Some(metadata) = state.blob_store.get_metadata(&ws, &hash) {
             Response::builder()

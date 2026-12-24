@@ -59,6 +59,8 @@ describe('the Frames results', () => {
   it('fit at once when the canvas is already on screen', () => {
     const pane = document.createElement('div');
     pane.className = 'canvas-area-wrapper';
+    pane.dataset['focusRegion'] = 'canvas';
+    pane.getClientRects = () => [{}] as unknown as DOMRectList;
     document.body.appendChild(pane);
     source().search('ideas')[0]!.run();
     const bounds = shapeRegistry.getHandler(FRAME_TYPE).getBounds(useDocumentStore.getState().shapes['a']!);

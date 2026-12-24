@@ -917,8 +917,7 @@ function loadMigratedDocumentToPageStore(doc: DiagramDocument): void {
       useRichTextPagesStore.getState().loadPages(doc.richTextPages);
     } else {
       // Backwards compatibility: reset to default page
-      useRichTextPagesStore.setState({ pages: {}, pageOrder: [], activePageId: null });
-      useRichTextPagesStore.getState().initializeDefaultPage();
+      useRichTextPagesStore.getState().startOver();
     }
 
     // Load reference library (JP-89) — clear when absent so a prior document's
@@ -1036,8 +1035,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           useRichTextStore.getState().reset();
 
           // Reset rich text pages and initialize with default page
-          useRichTextPagesStore.setState({ pages: {}, pageOrder: [], activePageId: null });
-          useRichTextPagesStore.getState().initializeDefaultPage();
+          useRichTextPagesStore.getState().startOver();
 
           // Reset the reference library (JP-89) for the new empty document
           useReferenceStore.getState().clear();
