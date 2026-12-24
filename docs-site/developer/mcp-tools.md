@@ -343,9 +343,9 @@ storage quota gets `ERR_STORAGE_QUOTA`; an `add_file` upload over it gets
 
 ## Limits & current constraints
 
-- **Local documents are read-only** via MCP. Renderer-owned (local) documents
-  are mirrored read-only; writes target relay documents only, and a write to a
-  local id is refused with a clear message.
+- **Documents kept only on a device are out of reach.** MCP works on documents
+  stored on the relay. The relay can hold read-only copies of local documents
+  and refuses to write to one (`ERR_LOCAL_DOCUMENT`), but DocuShark sends it none.
 - **Prose is HTML.** Markdown in is rendered (GFM tables / strikethrough /
   task-lists on). HTML is parsed with the editor's own rules: its synonyms
   (`<b>`, `<i>`, `<del>`, `<strike>`), CSS styles on any element (as in a Google

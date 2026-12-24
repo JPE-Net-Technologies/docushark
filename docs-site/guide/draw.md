@@ -9,7 +9,7 @@ import { data } from './shape-libraries.data.ts'
 
 # Draw
 
-Canvas pages are for diagrams: a flowchart, an architecture, a data model, a sequence of calls or a quick sketch. A canvas has no edges, and it stays smooth with thousands of shapes. Click **Canvas** at the top to give it the whole window, or **Split** to keep your writing beside it.
+Canvas pages are for diagrams: a flowchart, an architecture, a data model, a sequence of calls or a quick sketch. A canvas has no edges. Click **Canvas** at the top to give it the whole window, or **Split** to keep your writing beside it.
 
 ## Move around {#move-around}
 
@@ -20,7 +20,7 @@ Canvas pages are for diagrams: a flowchart, an architecture, a data model, a seq
 
 With the **Pan** tool (`H`), drag anywhere to move the canvas: the drawing goes with the pointer, and nothing is selected. On some Linux systems a trackpad pinch doesn't zoom; `Q` and `E` always do.
 
-On a touch screen, drag two fingers to pan and pinch to zoom. They never select the shape under them: a press waits a moment for a second finger before it selects. If two-finger gestures still select, raise **Two-finger wait** in [Settings → General](./make-it-yours#settings).
+On a touch screen, drag two fingers to pan and pinch to zoom. A press waits a moment for a second finger before it selects a shape. If panning or zooming still selects one, raise **Two-finger wait** in [Settings → General](./make-it-yours#settings).
 
 The zoom controls sit at the canvas's bottom right. **−** and **+** step the zoom, clicking the percentage returns to 100%, and **Zoom to fit** frames every shape. Press and hold the percentage to see the whole diagram, and let go to return to where you were.
 
@@ -61,11 +61,21 @@ Each stroke is one shape: select it by clicking its line, then move, resize, rot
 - **Rotate** by dragging the round handle above the shape. Hold `Shift` to turn in steps of 15°.
 - **Copy and paste** with `Ctrl+C` and `Ctrl+V`; a pasted copy lands slightly offset so you can see it.
 - **Align and distribute:** select two or more shapes, and Properties shows buttons to line them up by their edges or centres, or space them evenly. The same actions are in the command palette (`Ctrl+K`).
-- **Tidy a diagram** in one step: select a shape, press `Ctrl+Shift+A` to select everything connected to it, then `Ctrl+Shift+L` to lay it out from top to bottom. **Auto-layout selection (left to right)** is in the command palette, and so is **Auto-layout selection (radial)** for a mind map or a hub with spokes: select the shape that belongs in the middle and its connected shapes go on rings around it. With several shapes selected, the most-connected one goes in the middle. A [frame](#frames) moves with everything in it, so a layout never moves a shape into or out of one: arranging a shape inside a frame with shapes outside it moves the whole frame, and shapes all inside one frame are arranged inside it, or stay put if they don't fit. To tidy only what a frame holds, select the frame with its shapes, as dragging a box around it does. To tidy a whole page, **Auto-layout canvas** (in the command palette, or right-click an empty spot on the canvas) lays out every connected diagram and keeps them apart. Lone shapes, frames such as swimlanes and whatever is drawn on them, groups and locked shapes stay where they are.
+- **Tidy a diagram:** select a shape, press `Ctrl+Shift+A` to select everything connected to it, then `Ctrl+Shift+L` to lay it out from top to bottom. There are [other layouts](#auto-layout) too.
 - **Stacking:** right-click a shape and choose **Bring to Front** or **Send to Back**, or drag it in the **Layers** panel. The list shows the front first, and a line marks where a dragged row will land: drop on a row's upper half to put it above that row, on its lower half to put it below, or on the middle of a group's row to put it in the group, in front. To move several, select them and drag one: they move together, keeping their order. Dragging near the top or bottom of the list scrolls it. On a touch screen, drag a row by its grip, the dotted mark at its start.
 - **Layers** lists every shape on the page, front to back. In Designer, Technician and Power it's a tab beside **Properties**; **Show layers** in the command palette opens it in any layout. Select a shape on the canvas and the list shows its row, opening the groups it's in. On the tab, right-click a row and choose **Show properties** to edit that shape.
 
 Right-click a shape, or press and hold it on a touch screen, for everything else you can do with it: group and ungroup, **Select connected**, **Auto-layout** (with two or more selected; **Radial** also works from one connected shape), stacking, **Paste here**, **Save to Library…**, **Export Selection…** and **Delete**. That selects the shape; if it's already part of your selection, the menu acts on all of it. On a touch screen, tap a submenu such as **Auto-layout** to open it.
+
+### Auto-layout {#auto-layout}
+
+Auto-layout arranges shapes by their connectors. `Ctrl+Shift+L` lays the selection out from top to bottom; the others are in the command palette (`Ctrl+K`):
+
+- **Auto-layout selection (left to right)** puts the flow in a row.
+- **Auto-layout selection (radial)** suits a mind map, or a hub with spokes. Select the shape that belongs in the middle, and its connected shapes go on rings around it. With several selected, the most-connected one goes in the middle.
+- **Auto-layout canvas** tidies the whole page, laying out each connected diagram and keeping them apart. It's also in the menu when you right-click an empty spot. Shapes with no connectors, groups, locked shapes, and frames with what's drawn on them stay where they are.
+
+**With frames.** A [frame](#frames) moves with everything in it, so a layout never moves a shape into or out of one. Arranging a shape inside a frame together with shapes outside it moves the whole frame. Shapes all inside one frame are arranged inside it, or stay put if they don't fit. To tidy only what a frame holds, drag a box around the frame and its shapes first.
 
 ## Groups {#groups}
 
@@ -136,8 +146,8 @@ A connector links two shapes and stays attached as you move them.
 
 **Shape its path** in Properties, under **Routing**:
 
-- **Orthogonal**, the default: right angles that route around shapes, and re-route as you move things. The safe choice for flowcharts and architecture.
-- **Straight:** the shortest line between the two ends.
+- **Straight**, which you start with: the shortest line between the two ends.
+- **Orthogonal:** right angles that route around shapes, and re-route as you move things. The safe choice for flowcharts and architecture.
 - **Curved:** a smooth curve, which often reads better for loose relationships.
 
 If a path looks awkward, switching its routing is usually the quickest fix. **Rebuild all connector routes**, in the tool row, re-routes every connector on the page. Moving a shape keeps its connectors' sides, so a connector can end up leaving a shape on the side away from the shape it joins; when one does, a dot appears on the button, and its tooltip says how many. A rebuild turns them round.
@@ -229,7 +239,7 @@ The whiteboard is a layer of sticky notes for brainstorming, kept apart from you
 
 - **Add Note** creates a note. Click it to type; `Ctrl+B` and `Ctrl+I` work inside.
 - Drag a note to move it, and drag its corner to resize it.
-- Each note's colour button offers twelve colours and your recent ones; the text adjusts to stay readable.
+- Each note's colour button offers sixteen colours and your recent ones; the text adjusts to stay readable.
 - The **×** on a note deletes it.
 
-Close the whiteboard with `Escape`, by clicking outside it, or with `Ctrl+I`. Notes are saved with the document, and exports leave them out: the whiteboard is for drafting.
+Close the whiteboard with `Escape`, by clicking outside it, or with `Ctrl+I`. Notes are kept with the document on this device. They don't sync to a workspace, and PDFs, pictures and published links leave them out: the whiteboard is for drafting. A `.docushark` file and a [backup](./export-import#backup) keep them.

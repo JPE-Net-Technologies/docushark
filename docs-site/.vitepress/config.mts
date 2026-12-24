@@ -142,7 +142,7 @@ export default withMermaid(
               'Guides and developer references for DocuShark — writing, diagrams and files in one document.',
             publisher: {
               '@type': 'Organization',
-              name: 'JPE-Net Technologies',
+              name: 'JPE Net Technologies',
               url: 'https://github.com/JPE-Net-Technologies/docushark',
             },
             potentialAction: {
@@ -214,7 +214,7 @@ export default withMermaid(
 
       footer: {
         message: 'Released under the AGPL-3.0 License.',
-        copyright: 'Copyright © 2024-present JPE-Net Technologies',
+        copyright: 'Copyright © 2024-present JPE Net Technologies',
       },
     },
   })
