@@ -372,6 +372,13 @@ describe('equations in a table', () => {
     expect(find('below').top).toBeGreaterThan(own.bottom);
   });
 
+  it('keep clear of the cell’s border, even those hardly taller than its text', async () => {
+    for (const ascent of [0.8, 0.9, 1, 1.05, 1.5]) {
+      const { surface, equations } = await print([table([cell(p(eq(`w1a${ascent}d0.3`), text(' half')))])]);
+      expect(equations[0]!.top - rows(surface)[0]![0]!.y, `${ascent} em above its baseline`).toBeGreaterThan(0.95);
+    }
+  });
+
   it('are as tall as all of a cell’s paragraphs, with or without equations', async () => {
     const { surface, find } = await print([table([cell(p(text('one')), p(text('two')), p(text('three')))], [cell(p(text('next')))])]);
     const [, second] = rows(surface);

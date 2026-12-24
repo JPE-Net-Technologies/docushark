@@ -338,13 +338,13 @@ function inLine(ctx: PDFRenderContext, node: JSONContent, seg: TextSegment, font
   return { node, em: em * scale, width: size.width * em * scale, ascent: size.ascent * em * scale, depth: size.depth * em * scale };
 }
 
-/** The room a line of `chunks` needs above and below a line of text. */
-function roomFor(chunks: WordChunk[], fontSize: number): { above: number; below: number } {
+/** The room a line of `chunks` needs above and below a line of text, for its equations to keep `clear` mm from what's there. */
+export function roomFor(chunks: WordChunk[], fontSize: number, clear = 0): { above: number; below: number } {
   let above = 0;
   let below = 0;
   for (const { equation, seg } of chunks) {
     if (!equation) continue;
-    const space = equation.node.type === 'mathBlock' ? PDF_STYLE.mathClearance : 0;
+    const space = clear + (equation.node.type === 'mathBlock' ? PDF_STYLE.mathClearance : 0);
     above = Math.max(above, space + equation.ascent - seg.yOffset - PDF_STYLE.lineAscent * lineHeightOf(fontSize));
     below = Math.max(below, space + equation.depth + seg.yOffset - PDF_STYLE.lineDescent * lineHeightOf(fontSize));
   }

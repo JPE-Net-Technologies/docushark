@@ -14,6 +14,7 @@ import {
   layoutLines,
   lineHeightOf,
   parseColor,
+  roomFor,
   type TextLine,
 } from './text';
 
@@ -230,8 +231,8 @@ function cellLines(ctx: PDFRenderContext, cell: TableGridCell, fontSize: number,
   const segments = extractSegmentsDeep(cell.node);
   if (!segments.map((s) => s.text).join('').trim()) return [];
   const lines = layoutLines(ctx, segments, fontSize, cellStyle(cell), width);
-  // Text starts a little below the cell's border, but a tall equation would touch it.
-  if (lines[0] && lines[0].above > 0) lines[0].above += PDF_STYLE.mathClearance;
+  // A line's height reaches the cell's border. Text doesn't fill it, but a fraction does.
+  if (lines[0]) lines[0].above = roomFor(lines[0].chunks, fontSize, PDF_STYLE.mathClearance).above;
   return lines;
 }
 
