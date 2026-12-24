@@ -172,6 +172,12 @@ describe('typing an equation in a line: $…$', () => {
     expect(shown(editor)).toBe('p"(<x>) is <5> or <10,000>"');
   });
 
+  it('makes one that ends in a prime or an opening bracket', () => {
+    const editor = mount('local');
+    type(editor, "$f'$ on $[0, 1[$, and a lone $($");
+    expect(shown(editor)).toBe('p"<f\'> on <[0, 1[>, and a lone <(>"');
+  });
+
   for (const [typed, made] of [
     ['CO$_2$ and H$_2$O', 'CO<_2> and H<_2>O'],
     ['m$^2$, 10$^{-3}$ and the n$^{th}$', 'm<^2>, 10<^{-3}> and the n<^{th}>'],
@@ -190,6 +196,8 @@ describe('typing an equation in a line: $…$', () => {
     'It costs $5 and $10.',
     'It costs $5-$10.',
     'It costs US$5-$10.',
+    'It costs $5 ($10 for two), or $7($12).',
+    'It costs $5 (US$4), $5-$10, or US$5-$10.',
     'It costs $1,000–$2,500, or $20k–$30k.',
     'Pay $5, $10, or $5/$10.',
     'It costs US$5 or US$10, A$7 or A$8.',
@@ -198,6 +206,9 @@ describe('typing an equation in a line: $…$', () => {
     'It costs 5$/10$, or 5$-10$.',
     'He has $ 5 and she has $ 6 .',
     'Set $HOME/$USER and $PATH:$HOME.',
+    'Set "$SRC" "$DST".',
+    "Set '$a' and '$b'.",
+    'Set “$a” and “$b”, or ‘$a’ and ‘$b’.',
     'Write \\$x\\$ for it.',
     'Write $x\\$ here.',
   ]) {

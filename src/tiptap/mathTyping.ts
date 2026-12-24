@@ -45,8 +45,8 @@ function dollarSigns(before: string): number[] | null {
   return found;
 }
 
-/** A price or a path, cut off by the next one: `5-`, `20k–`, `5,`, `HOME/`. */
-const CUT_OFF = /^\d[\w.,]*[-–—+=,;]$|[/:]$/;
+/** A price, a path or a quotation, cut off by the next one: `5-`, `20k–`, `5,`, `5 (`, `5 or US`, `HOME/`, `SRC" "`. */
+const CUT_OFF = /^\d[\w.,]*[-–—+=,;(]$|[/:]$|\bUS$|\s["'“‘(]$/;
 
 /** Signs of an equation, whatever it touches: a command (`\$` is a dollar sign), a superscript, a subscript, or symbols alone. */
 const SURELY_MATHS = /\\[^$]|[\^_]|^[^\p{L}\p{N}]+$/u;
