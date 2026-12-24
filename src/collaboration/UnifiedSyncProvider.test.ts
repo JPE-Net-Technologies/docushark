@@ -335,6 +335,17 @@ describe('UnifiedSyncProvider', () => {
       expect(provider.getStatus()).toBe('disconnected');
     });
 
+    it('dropForReconnect keeps what went wrong when there is no socket to drop', () => {
+      provider = createProvider({ autoReconnect: true, maxReconnectAttempts: 0 });
+      provider.connect();
+      mockWebSocket?.simulateOpen();
+      mockWebSocket?.simulateClose();
+      expect(provider.getStatus()).toBe('error');
+
+      provider.dropForReconnect();
+      expect(provider.getStatus()).toBe('error');
+    });
+
     it('JP-420: nudgeLiveness kills a pong-less zombie socket immediately', () => {
       provider = createProvider();
       provider.connect();
