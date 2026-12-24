@@ -18,7 +18,7 @@ Canvas pages are for diagrams: a flowchart, an architecture, a data model, a seq
 | Pan | Scroll; `Shift`+scroll moves sideways. Or drag with the middle button. | Scroll with two fingers | `W` `A` `S` `D`, or the arrow keys when nothing is selected |
 | Zoom | `Ctrl`+scroll (`Cmd` on a Mac), towards the pointer | Pinch | `Q` and `E` |
 
-The **Pan** tool (`H`) lets you drag the view without selecting anything. On some Linux systems a trackpad pinch doesn't zoom; `Q` and `E` always do.
+With the **Pan** tool (`H`), drag anywhere to move the canvas: the drawing goes with the pointer, and nothing is selected. On some Linux systems a trackpad pinch doesn't zoom; `Q` and `E` always do.
 
 On a touch screen, drag two fingers to pan and pinch to zoom. They never select the shape under them: a press waits a moment for a second finger before it selects. If two-finger gestures still select, raise **Two-finger wait** in [Settings → General](./make-it-yours#settings).
 
@@ -35,7 +35,7 @@ The tool row above the canvas holds the tools. Rest the pointer on one for its n
 | Tool | Key | How to use it |
 |---|---|---|
 | **Select** | `V` | Click a shape to select it; `Shift`+click adds or removes one; drag across empty canvas to select an area. |
-| **Pan** | `H` | Drag to move the view. |
+| **Pan** | `H` | Drag to move the canvas. |
 | **Rectangle** | `R` | Drag to draw. Hold `Shift` for a square. |
 | **Ellipse** | `O` | Drag to draw. Hold `Shift` for a circle. |
 | **Line** | `L` | Drag from start to end. |

@@ -6,10 +6,8 @@ import { ToolType } from '../../store/sessionStore';
 /**
  * Pan tool for navigating the canvas.
  *
- * Features:
- * - Click and drag to pan the canvas
- * - Also handles middle-click drag from any tool
- * - Spacebar + drag for temporary pan mode (handled by ToolManager)
+ * Drag to pan the canvas: what's drawn goes with the pointer. (The middle
+ * button pans too, with the Select tool, which handles that itself.)
  *
  * States:
  * - Idle: Waiting for interaction
