@@ -65,6 +65,8 @@ function EmbeddedGroup({ node, selected, editor, getPos }: NodeViewProps) {
   /**
    * A tap shows the bar as it ends, so its click can land on this button though
    * the finger came down on the picture. That tap selects it, as any other does.
+   * A press anywhere on the picture forgets one on the button that was let go
+   * elsewhere: the button's own comes after it.
    */
   const clickOpen = (event: MouseEvent) => {
     const meant = pressedOpen.current || event.detail === 0;
@@ -88,7 +90,7 @@ function EmbeddedGroup({ node, selected, editor, getPos }: NodeViewProps) {
   // Its own size, shrunk to the text's width (CSS) and to most of the screen's height.
   const size = { width: `min(${width}px, ${((85 * width) / height).toFixed(2)}vh)`, aspectRatio: `${width} / ${height}` };
   return (
-    <div className={className} contentEditable={false} onDoubleClick={open}>
+    <div className={className} contentEditable={false} onPointerDownCapture={() => (pressedOpen.current = false)} onDoubleClick={open}>
       {url ? (
         <img src={url} alt={alt} className="embedded-group-image" style={size} draggable={false} />
       ) : (

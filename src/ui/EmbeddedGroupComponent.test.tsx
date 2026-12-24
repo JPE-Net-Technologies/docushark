@@ -313,6 +313,17 @@ describe('the way to the diagram itself', () => {
     expect([...useSessionStore.getState().selectedIds]).toEqual([]);
   });
 
+  it('isn’t a tap on the picture after a press on the button that was let go elsewhere, either', async () => {
+    open();
+    await pass(0);
+    const button = screen.getByRole('button', { name: 'Open diagram' });
+    fireEvent.pointerDown(button);
+    fireEvent.pointerDown(picture()!);
+    fireEvent.click(button, { detail: 1 });
+    expect([...useSessionStore.getState().selectedIds]).toEqual([]);
+    expect(editor.state.selection.toJSON()).toMatchObject({ type: 'node' });
+  });
+
   it('is a double-click too', async () => {
     open();
     await pass(0);

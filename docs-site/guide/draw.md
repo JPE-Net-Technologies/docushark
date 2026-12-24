@@ -69,7 +69,7 @@ Right-click a shape, or press and hold it on a touch screen, for everything else
 
 ## Groups {#groups}
 
-A group moves and copies as one. Select shapes and choose **Group** on the bar above them, or press `Ctrl+G`; **Ungroup** is in the same place, or `Ctrl+Shift+G`. Groups can hold groups.
+A group moves and copies as one. Select shapes and choose **Group** on the bar above them, or press `Ctrl+G`; **Ungroup** is in the same place, or `Ctrl+Shift+G`. Groups can hold groups. Deleting a group deletes what's in it; ungroup first to keep the shapes.
 
 - **Work inside one:** double-click it, then the shape you want. The status bar shows **In group**, and its **×** takes you back out.
 - **Name it:** choose **Name this group** on the bar, or type the name in **Properties**. The name finds it in **Layers** and when you [put it in your writing](./write#diagrams). It isn't drawn; a **Label**, in Properties, is.
