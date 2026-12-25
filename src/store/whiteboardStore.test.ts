@@ -2,16 +2,20 @@
  * Tests for the whiteboard store (multi-board architecture).
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { useWhiteboardStore } from './whiteboardStore';
 import {
   createEmptyWhiteboardState,
   createNote,
+  mergeNotes,
+  noteKey,
   DEFAULT_NOTE_WIDTH,
   DEFAULT_NOTE_HEIGHT,
   MIN_NOTE_WIDTH,
   MIN_NOTE_HEIGHT,
   DEFAULT_NOTE_COLOR,
+  MAX_DELETED_NOTES,
+  type WhiteboardState,
 } from '../types/Whiteboard';
 
 /** Helper: get notes from the active board. */
@@ -31,6 +35,9 @@ function getActiveNoteOrder() {
 describe('WhiteboardStore', () => {
   beforeEach(() => {
     useWhiteboardStore.getState().reset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   describe('visibility', () => {
@@ -326,6 +333,88 @@ describe('WhiteboardStore', () => {
       expect(loadedBoard.notes[noteId]!.color).toBe('green');
       expect(loadedBoard.notes[noteId]!.content).toBe('Test content');
       expect(state.isVisible).toBe(true);
+    });
+
+    it('remembers which notes were deleted here, and when, in the document they were deleted from', () => {
+      vi.useFakeTimers({ now: 1000 });
+      const store = useWhiteboardStore.getState();
+      const first = store.boardOrder[0]!;
+      const kept = store.addNote(0, 0);
+      const deleted = store.addNote(0, 0);
+      expect(store.getSnapshot()).not.toHaveProperty('deletedNotes');
+      vi.setSystemTime(2000);
+      store.deleteNote(deleted);
+      const second = store.addBoard();
+      const alongWithIt = store.addNote(0, 0);
+      vi.setSystemTime(3000);
+      store.deleteBoard(second);
+      vi.setSystemTime(4000);
+      store.clear();
+      const snapshot = store.getSnapshot();
+      expect(snapshot.deletedNotes).toEqual({ [noteKey(first, deleted)]: 2000, [noteKey(second, alongWithIt)]: 3000, [noteKey(first, kept)]: 4000 });
+
+      // Another document has none of its own.
+      store.reset();
+      expect(store.getSnapshot()).not.toHaveProperty('deletedNotes');
+      store.loadSnapshot(snapshot);
+      expect(store.getSnapshot()).toEqual(snapshot);
+      store.loadSnapshot(createEmptyWhiteboardState());
+      expect(store.getSnapshot()).not.toHaveProperty('deletedNotes');
+    });
+
+    it.each<[string, (id: string) => void, string[]]>([
+      ['a note is written', (id) => useWhiteboardStore.getState().setNoteContent(id, 'changed here'), ['changed here']],
+      ['a note is updated', (id) => useWhiteboardStore.getState().updateNote(id, { content: 'changed here' }), ['changed here']],
+      ['a note is moved', (id) => useWhiteboardStore.getState().moveNote(id, 7, 0), ['x 7']],
+      ['a note is resized', (id) => useWhiteboardStore.getState().resizeNote(id, 777, 0), ['width 777']],
+      ['a note is given a colour', (id) => useWhiteboardStore.getState().setNoteColor(id, 'pink'), ['pink']],
+      ['a note is deleted', (id) => useWhiteboardStore.getState().deleteNote(id), []],
+      ['every note is deleted', () => useWhiteboardStore.getState().clear(), []],
+      ['its board is deleted', () => useWhiteboardStore.getState().deleteBoard('b'), []],
+    ])('when %s, that is later than a change made on a device whose clock is ahead', (_, change, expected) => {
+      const ahead = Date.now() + 3_600_000;
+      const board = (id: string, notes: WhiteboardState['boards'][string]['notes']) => ({ id, name: id, createdAt: 1, notes, noteOrder: Object.keys(notes) });
+      const sent: WhiteboardState = {
+        boards: { b: board('b', { n: { ...createNote('n', 0, 0), content: 'sent', modifiedAt: ahead } }), other: board('other', {}) },
+        boardOrder: ['b', 'other'],
+        activeBoardId: 'b',
+        isVisible: false,
+      };
+      const store = useWhiteboardStore.getState();
+      store.loadSnapshot(structuredClone(sent));
+      change('n');
+
+      const together = mergeNotes(sent, store.getSnapshot())!;
+      const notes = Object.values(together.boards).flatMap((b) => Object.values(b.notes));
+      const says = notes.map((n) => [n.content, n.color, `x ${n.x}`, `width ${n.width}`]);
+      expect(says).toEqual(expected.map((change) => expect.arrayContaining([change])));
+    });
+
+    it.each<[string, unknown]>([
+      ['a list', ['b/n']],
+      ['nothing', null],
+      ['text', 'b/n'],
+      ['times as text', { 'b/n': '9' }],
+      ['notes it still has', { 'board-1/n': 9 }],
+    ])('opens a document with %s for its deletions, with all its notes, and goes on from there', (_, deletedNotes) => {
+      const document = createEmptyWhiteboardState();
+      document.boards['board-1']!.notes = { n: createNote('n', 0, 0) };
+      document.boards['board-1']!.noteOrder = ['n'];
+      const store = useWhiteboardStore.getState();
+      store.loadSnapshot({ ...document, deletedNotes } as WhiteboardState);
+      expect(getActiveNoteOrder()).toEqual(['n']);
+      expect(store.getSnapshot()).toEqual(document);
+      store.deleteNote('n');
+      expect(Object.keys(store.getSnapshot().deletedNotes!)).toEqual([noteKey('board-1', 'n')]);
+    });
+
+    it('remembers every deletion: how many a document stores is decided when it’s saved', () => {
+      const long = Object.fromEntries(Array.from({ length: MAX_DELETED_NOTES }, (_, i) => [noteKey('board-1', `old${i}`), i + 1]));
+      const store = useWhiteboardStore.getState();
+      store.loadSnapshot({ ...createEmptyWhiteboardState(), deletedNotes: long });
+      const added = store.addNote(0, 0);
+      store.deleteNote(added);
+      expect(Object.keys(store.getSnapshot().deletedNotes!).sort()).toEqual([...Object.keys(long), noteKey('board-1', added)].sort());
     });
 
     it('loads legacy snapshot (auto-migration)', () => {
