@@ -1970,14 +1970,14 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         flushAutoSaveNow();
 
         const onScreen = reloading && !get().relayDocContentPending;
-        // It stays in memory as it is now, and may be opened from there again.
-        sawCopy(doc);
-
         // Ensure relay document flag is set for documents loaded from host
         const docWithRelayFlag = {
           ...withNotesFromHere(doc, onScreen ? useWhiteboardStore.getState().getSnapshot() : undefined),
           isRelayDocument: true,
         };
+        // Both stay in memory, and the document may be opened from either again.
+        sawCopy(doc);
+        sawCopy(docWithRelayFlag);
 
         // Refusals first, before anything moves: the version gate (JP-347,
         // DocumentVersionError), then the stored copy (DSK-315,

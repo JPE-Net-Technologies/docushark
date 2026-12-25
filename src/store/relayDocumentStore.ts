@@ -1136,6 +1136,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // The offline copy is the one that goes to Trash if the document is
         // deleted, so it has this device's notes as well.
         doc = withNotesFromHere(doc);
+        sawCopy(doc);
 
         // Cache the document in memory
         set((state) => {

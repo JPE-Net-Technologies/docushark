@@ -36,7 +36,8 @@ import { useDocumentRegistry } from './documentRegistry';
 import { loadDocumentFromStorage, reattachAwaitingRelayDocument, saveDocumentToStorage, usePersistenceStore } from './persistenceStore';
 import { strandRefusedWork, useRelayDocumentStore, type DocumentProvider } from './relayDocumentStore';
 import { useWhiteboardStore } from './whiteboardStore';
-import { MAX_DELETED_NOTES, mergeNotes } from '../types/Whiteboard';
+import { MAX_DELETED_NOTES, mergeNotes, notesByKey } from '../types/Whiteboard';
+import { mayBeElsewhere } from './notesElsewhere';
 import { DocumentTransferService } from '../services/DocumentTransferService';
 import { recoverFromTrash } from '../storage/TrashStorage';
 
@@ -431,6 +432,48 @@ describe('a note deleted here that the workspace still has, with more deleted si
     // Nothing newer in the workspace: this is the copy made at the last opening.
     await openDocumentById('x');
     expect(shown()).toEqual([]);
+  });
+
+  it('doesn’t come back from the copy the list of documents keeps, which has the notes written here', async () => {
+    await writeAndLeave();
+    // From memory this time, so the note comes from the copy stored here.
+    await openDocumentById('x');
+    expect(shown()).toEqual([SENT, 'written here']);
+    useWhiteboardStore.getState().clear();
+    writeAndDelete(MAX_DELETED_NOTES + 5);
+    await autosave();
+    // Signed out, only the copies on this device are left to open it from.
+    usePersistenceStore.getState().newDocument();
+    useRelayDocumentStore.getState().setProvider(null);
+    useRelayDocumentStore.getState().clearRelayDocuments();
+    await openDocumentById('x');
+    expect(usePersistenceStore.getState().currentDocumentId).toBe('x');
+    expect(shown()).toEqual([]);
+  });
+
+  it('counts as elsewhere once the offline copy has it, which gets the notes written here', async () => {
+    await openDocumentById('x');
+    write('written here');
+    await autosave();
+    const mine = notesByKey(loadDocumentFromStorage('x')!.whiteboard);
+    useRelayDocumentStore.setState({ documentCache: {} });
+    publish('x', later());
+    await useRelayDocumentStore.getState().loadRelayDocument('x');
+    expect(Object.keys(mine)).toHaveLength(2);
+    expect(Object.keys(mine).every((key) => mayBeElsewhere('x', key))).toBe(true);
+    expect(mayBeElsewhere('x', 'b/never-there')).toBe(false);
+  });
+
+  it('counts as elsewhere while a copy the document is opened from still has it', async () => {
+    await openDocumentById('x');
+    write('deleted here');
+    const deleted = Object.keys(useWhiteboardStore.getState().boards['b']!.notes).find((id) => id !== 'n')!;
+    useWhiteboardStore.getState().deleteNote(deleted);
+    await autosave();
+    expect(mayBeElsewhere('x', `b/${deleted}`)).toBe(false);
+    usePersistenceStore.getState().loadRemoteDocument(document('x', later(), [['n', SENT, 1], [deleted, 'deleted here', 1]]));
+    expect(shown()).toEqual([SENT]);
+    expect(mayBeElsewhere('x', `b/${deleted}`)).toBe(true);
   });
 
   it('is remembered with all the others while this session hasn’t seen which the workspace has', async () => {
