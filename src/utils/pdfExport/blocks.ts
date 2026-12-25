@@ -10,7 +10,15 @@ import { withBlockId } from './pager';
 import { leadAfter } from './keep';
 import { renderChildren } from './registry';
 import { PDF_STYLE } from './style';
-import { extractSegments, extractText, layoutLines, lineHeightOf, renderSegmentedText } from './text';
+import {
+  extractSegments,
+  extractText,
+  heightOfLines,
+  layoutLines,
+  lineHeightOf,
+  renderSegmentedText,
+  type TextLine,
+} from './text';
 
 /**
  * Render a heading node with inline formatting and alignment.
@@ -30,9 +38,9 @@ export async function renderHeading(ctx: PDFRenderContext, node: JSONContent, li
   // next page unless this one also holds that start. Not when the two together
   // wouldn't fit on a page anyway. The room asked for before stays the least.
   const segments = extractSegments(node);
-  const leastRoom = fontSize * PDF_STYLE.lineHeight;
-  const lineCount = segments.length === 0 ? 1 : layoutLines(ctx, segments, fontSize, 'bold', ctx.contentWidth).length;
-  const ownHeight = lineCount * lineHeightOf(fontSize) + PDF_STYLE.headingBottomSpacing;
+  const lines = layoutLines(ctx, segments, fontSize, 'bold', ctx.contentWidth);
+  const leastRoom = Math.max(fontSize * PDF_STYLE.lineHeight, heightOfLines(lines.slice(0, 1), fontSize));
+  const ownHeight = (lines.length === 0 ? lineHeightOf(fontSize) : heightOfLines(lines, fontSize)) + PDF_STYLE.headingBottomSpacing;
   const lead = await leadAfter(ctx, ctx.y + ownHeight, listLevel);
   const withLead = ownHeight + lead;
   checkPageBreak(ctx, lead > 0 && withLead <= pageContentHeight(ctx) ? Math.max(leastRoom, withLead) : leastRoom);
@@ -153,6 +161,18 @@ export async function renderOrderedList(
 }
 
 /**
+ * The first line of what's in a list item or a callout, when an equation in it
+ * may make it taller than a line of text: what's drawn beside or above that
+ * line goes by it. Undefined otherwise.
+ */
+function firstLineWithEquation(ctx: PDFRenderContext, node: JSONContent, listLevel: number): TextLine | undefined {
+  const first = node.content?.[0];
+  if (first?.type !== 'paragraph' || !first.content?.some((child) => child.type === 'mathInline')) return undefined;
+  const width = ctx.contentWidth - listLevel * PDF_STYLE.listIndent;
+  return layoutLines(ctx, extractSegments(first), PDF_STYLE.bodyFontSize, 'normal', width)[0];
+}
+
+/**
  * Render a list item.
  */
 export async function renderListItem(
@@ -164,24 +184,26 @@ export async function renderListItem(
   if (!node.content) return;
 
   const fontSize = PDF_STYLE.bodyFontSize;
-  checkPageBreak(ctx, fontSize * PDF_STYLE.lineHeight);
+  const firstLine = firstLineWithEquation(ctx, node, listLevel);
+  checkPageBreak(ctx, Math.max(fontSize * PDF_STYLE.lineHeight, firstLine ? heightOfLines([firstLine], fontSize) : 0));
 
   ctx.doc.setFont(ctx.textFont, 'normal');
   ctx.doc.setFontSize(fontSize);
 
   const indentMm = listLevel * PDF_STYLE.listIndent;
 
-  // Draw bullet or number
+  // Draw bullet or number, on the first line's baseline
   const bulletX = ctx.marginLeft + indentMm - 4;
+  const baseline = ctx.y + (firstLine?.above ?? 0);
 
   if (listCounter) {
     // Ordered list
-    ctx.doc.text(`${listCounter.value}.`, bulletX, ctx.y);
+    ctx.doc.text(`${listCounter.value}.`, bulletX, baseline);
     listCounter.value++;
   } else {
     // Bullet list
     ctx.doc.setFillColor(0, 0, 0);
-    ctx.doc.circle(bulletX, ctx.y - 1.5, 1, 'F');
+    ctx.doc.circle(bulletX, baseline - 1.5, 1, 'F');
   }
 
   // Render list item content
@@ -372,11 +394,12 @@ export async function renderTaskItem(
 
   const checked = !!(node.attrs?.['checked']);
   const fontSize = PDF_STYLE.bodyFontSize;
-  checkPageBreak(ctx, fontSize * PDF_STYLE.lineHeight);
+  const firstLine = firstLineWithEquation(ctx, node, listLevel);
+  checkPageBreak(ctx, Math.max(fontSize * PDF_STYLE.lineHeight, firstLine ? heightOfLines([firstLine], fontSize) : 0));
 
   const indentMm = listLevel * PDF_STYLE.listIndent;
   const checkboxX = ctx.marginLeft + indentMm - 5;
-  const checkboxY = ctx.y - 3;
+  const checkboxY = ctx.y + (firstLine?.above ?? 0) - 3;
   const boxSize = 3;
 
   // Draw checkbox outline
@@ -414,7 +437,9 @@ export async function renderCallout(ctx: PDFRenderContext, node: JSONContent): P
   ctx.y += 3;
   const labelLineH = 8 * 0.352778 * 1.3;
   const bodyAscent = PDF_STYLE.bodyFontSize * 0.352778 * PDF_STYLE.lineHeight * 0.75;
-  checkPageBreak(ctx, labelLineH + bodyAscent + 4);
+  const firstLine = firstLineWithEquation(ctx, node, 1);
+  const firstRoom = firstLine ? heightOfLines([firstLine], PDF_STYLE.bodyFontSize) + PDF_STYLE.mathClearance : 0;
+  checkPageBreak(ctx, labelLineH + bodyAscent + Math.max(4, firstRoom));
   ctx.doc.setFont(ctx.textFont, 'bold');
   ctx.doc.setFontSize(8);
   ctx.doc.setTextColor(color[0], color[1], color[2]);
@@ -422,7 +447,7 @@ export async function renderCallout(ctx: PDFRenderContext, node: JSONContent): P
   // Advance below the label AND the first body line's ascent — renderSegmentedText
   // draws each baseline at ctx.y, so text rises above it; without this the body's
   // first line overlaps the label.
-  ctx.y += labelLineH + bodyAscent;
+  ctx.y += labelLineH + bodyAscent + (firstLine && firstLine.above > 0 ? PDF_STYLE.mathClearance : 0);
   ctx.doc.setTextColor(0, 0, 0);
   ctx.doc.setFont(ctx.textFont, 'normal');
 

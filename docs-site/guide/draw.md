@@ -91,7 +91,7 @@ A frame marks out an area of the canvas under a title: one part of a diagram, a 
 
 **Label a shape** by double-clicking it and typing. **Enter** keeps the label, **Shift+Enter** starts a new line, and **Escape** cancels the edit; clicking elsewhere keeps it too. Connectors take labels the same way. A group's label goes under **Label** in Properties.
 
-**Equations:** start a label with `=` and the rest is read as LaTeX. For example, `=\sum_{i=1}^{n} x_i` draws the sum.
+**Equations:** start a label with `=` and the rest is read as LaTeX. For example, `=\sum_{i=1}^{n} x_i` draws the sum. LaTeX that can't be read stays as you typed it, in red. PNG, SVG and PDF exports show the equation too; in an SVG it's an embedded image.
 
 **Fonts.** Shapes use the [document font](./write#document-font) until you give one its own. In Properties, choose **Font** under **Label**, or under **Text** for a text box:
 

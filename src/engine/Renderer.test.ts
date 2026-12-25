@@ -15,6 +15,16 @@ import type { ConnectorShape, Shape } from '../shapes/Shape';
 import { connectorHandler } from '../shapes/Connector';
 import '../shapes/Rectangle';
 
+/** Who waits to hear that a label's equation is ready. */
+const equationListeners = vi.hoisted(() => new Set<() => void>());
+vi.mock('../utils/equationLabel', async (original) => ({
+  ...(await original<typeof import('../utils/equationLabel')>()),
+  onEquationReady: (listener: () => void) => {
+    equationListeners.add(listener);
+    return () => equationListeners.delete(listener);
+  },
+}));
+
 /**
  * Create a mock canvas element with a mock 2D context.
  */
@@ -270,6 +280,15 @@ describe('Renderer', () => {
       renderer.requestRender();
 
       expect(globalThis.requestAnimationFrame).not.toHaveBeenCalled();
+    });
+
+    it('draws again when a label’s equation is ready, until it’s destroyed', () => {
+      const renderer = createRenderer(createMockCanvas(), new Camera());
+      expect(renderer.isPending).toBe(false);
+      equationListeners.forEach((tell) => tell());
+      expect(renderer.isPending).toBe(true);
+      renderer.destroy();
+      expect(equationListeners.size).toBe(0);
     });
 
     it('clears pending state after render executes', () => {

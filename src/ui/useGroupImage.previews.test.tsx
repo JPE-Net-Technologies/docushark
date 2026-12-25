@@ -6,11 +6,12 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, renderHook } from '@testing-library/react';
 
-const h = vi.hoisted(() => ({ here: false, looks: 0 }));
+const h = vi.hoisted(() => ({ here: false, looks: 0, takes: {} as Record<string, number> }));
 vi.mock('../storage/BlobStorage', () => ({
   blobStorage: {
-    loadBlob: async () => {
+    loadBlob: async (hash: string) => {
       h.looks++;
+      if (hash in h.takes) return new Promise((resolve) => setTimeout(() => resolve(new Blob(['png'], { type: 'image/png' })), h.takes[hash]));
       return h.here ? new Blob(['png'], { type: 'image/png' }) : null;
     },
   },
@@ -43,26 +44,40 @@ const group = { ...base, id: 'g', type: 'group', x: 0, y: 0, childIds: ['f'] } a
 const source: GroupSource = { pageId: 'p', group, shapes: { f: file, g: group }, shapeOrder: ['g'], selectedIds: ['g'] };
 
 let previewsDrawn: number;
+/** How many previews each finished picture shows. */
+let pictures: number[];
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('Image', QuickImage);
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:url', revokeObjectURL: () => {} }));
-  Object.assign(h, { here: false, looks: 0 });
+  Object.assign(h, { here: false, looks: 0, takes: {} });
   previewsDrawn = 0;
+  pictures = [];
+  let shown = 0;
   clearAllIconCache();
   resetFileThumbnailCaches();
   const ctx = new Proxy({} as Record<string, unknown>, {
     get: (target, key: string) => {
       if (key in target) return target[key];
       if (key === 'measureText') return () => ({ width: 10 });
-      if (key === 'drawImage') return (image: { src: string }) => void (previewsDrawn += Number(image.src === 'blob:url'));
+      if (key === 'clearRect') return () => void (shown = 0);
+      if (key === 'drawImage') {
+        return ({ src }: { src: string }) => {
+          if (src !== 'blob:url') return;
+          previewsDrawn++;
+          shown++;
+        };
+      }
       return () => {};
     },
   });
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as never);
-  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done) => done(new Blob(['png'])));
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done) => {
+    pictures.push(shown);
+    done(new Blob(['png']));
+  });
 });
 
 afterEach(async () => {
@@ -97,4 +112,22 @@ it('asks less and less often for one that never comes, and not at all once the w
   const looks = h.looks;
   await pass(5 * 60_000);
   expect(h.looks).toBe(looks);
+});
+
+it('shows each of several within a second of its coming, whatever is still on its way', async () => {
+  const hashes = ['b', 'c', 'd', 'e'].map((letter) => letter.repeat(64));
+  h.takes = { [hashes[0]!]: 2000, [hashes[1]!]: 6000, [hashes[2]!]: 12_000, [hashes[3]!]: 10 * 60_000 };
+  const files = hashes.map((hash, i) => ({ ...file, id: `f${i}`, x: 200 * i, preview: { thumbnail: `blob://${hash}` } }) as unknown as Shape);
+  const several: GroupSource = {
+    ...source,
+    group: { ...group, childIds: files.map((shape) => shape.id) } as GroupShape,
+    shapes: { g: { ...group, childIds: files.map((shape) => shape.id) } as unknown as Shape, ...Object.fromEntries(files.map((shape) => [shape.id, shape])) },
+  };
+  renderHook(() => useGroupImage(several));
+  let now = 0;
+  for (const [at, shown] of [[1000, 0], [3000, 1], [7000, 2], [13_000, 3]] as const) {
+    // In small steps: React takes in what changed at the end of each.
+    for (; now < at; now += 50) await pass(50);
+    expect(pictures[pictures.length - 1], `after ${at} ms`).toBe(shown);
+  }
 });

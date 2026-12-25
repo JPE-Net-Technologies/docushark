@@ -4,7 +4,7 @@ import { Shape, isGroup, GroupShape, Handle, isConnector } from '../shapes/Shape
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { collectConnectorLabelGapBoxes } from '../shapes/Connector';
 import type { GroupShapeHandler } from '../shapes/Group';
-import { setLatexRenderCallback } from '../utils/textUtils';
+import { onEquationReady } from '../utils/equationLabel';
 import { onIconLoad } from '../utils/iconCache';
 import { onThumbnailLoad } from '../shapes/FileShape';
 import { onFontLoad } from '../fonts/fontLoader';
@@ -156,6 +156,7 @@ export class Renderer {
   // Cleanup callback for icon load subscription
   private unsubscribeIconLoad: (() => void) | null = null;
   private unsubscribeThumbnailLoad: (() => void) | null = null;
+  private unsubscribeEquations: (() => void) | null = null;
   private unsubscribeFonts: Array<() => void> = [];
 
   // Shape data for rendering
@@ -230,8 +231,8 @@ export class Renderer {
     this.lastFrameTime = performance.now();
     this.fpsUpdateTime = this.lastFrameTime;
 
-    // Register LaTeX render callback for async equation rendering
-    setLatexRenderCallback(() => this.requestRender());
+    // Re-render when a label's equation is ready to draw
+    this.unsubscribeEquations = onEquationReady(() => this.requestRender());
 
     // Re-render when icons finish loading asynchronously
     this.unsubscribeIconLoad = onIconLoad(() => this.requestRender());
@@ -430,6 +431,8 @@ export class Renderer {
     this.unsubscribeIconLoad = null;
     this.unsubscribeThumbnailLoad?.();
     this.unsubscribeThumbnailLoad = null;
+    this.unsubscribeEquations?.();
+    this.unsubscribeEquations = null;
     for (const unsubscribe of this.unsubscribeFonts) unsubscribe();
     this.unsubscribeFonts = [];
     if (this.agentRedrawTimer !== null) clearTimeout(this.agentRedrawTimer);

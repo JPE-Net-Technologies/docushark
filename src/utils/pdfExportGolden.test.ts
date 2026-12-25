@@ -11,9 +11,9 @@
  * changed, without pinning bytes: fonts, compression and the creation date may
  * all move without failing it.
  *
- * jsdom has no canvas, so math (a formula waits forever on an image load) is
- * left out, and diagrams come out as their fallback. Both join properly once
- * DSK-44 draws them as vectors.
+ * jsdom has no canvas, so diagrams come out as their fallback, and equations as
+ * their LaTeX, as they do when their fonts can't be loaded. `math.test.ts`
+ * checks where their pictures go.
  *
  * After an intended change, rewrite the golden file and review its diff like
  * any other code change:
@@ -58,9 +58,6 @@ const GOLDEN = resolve(__dirname, 'pdfExportGolden.json');
 const UPDATE = process.env['UPDATE_PDF_GOLDEN'] === '1';
 const DUMP_DIR = process.env['PDF_DUMP_DIR'];
 
-/** Node types that can't be drawn without a canvas (see the header). */
-const NEEDS_A_CANVAS = new Set(['mathInline', 'mathBlock']);
-
 interface GoldenLink {
   /** The page an internal link jumps to. */
   page?: number | null;
@@ -104,15 +101,6 @@ function parse(html: string): PMNode {
 
 function content(html: string): RichTextContent {
   return { content: parse(html).toJSON(), version: 1 };
-}
-
-function needsACanvas(html: string): boolean {
-  let found = false;
-  parse(html).descendants((node) => {
-    if (NEEDS_A_CANVAS.has(node.type.name)) found = true;
-    return !found;
-  });
-  return found;
 }
 
 const VOCABULARY = [
@@ -419,22 +407,16 @@ async function check(name: string, pages: PDFRichTextPage[]): Promise<{ got: Gol
 // ─── The tests ──────────────────────────────────────────────────────────────
 
 const corpus = (JSON.parse(readFileSync(CORPUS, 'utf8')) as { cases: CorpusCase[] }).cases;
-const drawable = corpus.filter((c) => !needsACanvas(c.html));
 
 describe('PDF export golden output (DSK-242)', () => {
-  it('leaves out only the cases that need a canvas', () => {
-    const left = corpus.filter((c) => needsACanvas(c.html)).map((c) => c.name);
-    expect(left).toEqual(['math_inline_mid_sentence', 'math_block_alone', 'inline_atom_is_a_paragraphs_only_child']);
-  });
-
-  for (const c of drawable) {
+  for (const c of corpus) {
     it(`corpus: ${c.name}`, async () => {
       await check(`corpus/${c.name}`, [{ id: c.name, name: c.name, content: content(c.html) }]);
     }, 30_000);
   }
 
   it('corpus: every case as its own page of one export', async () => {
-    await check('corpus-as-pages', drawable.map((c) => ({ id: c.name, name: c.name, content: content(c.html) })));
+    await check('corpus-as-pages', corpus.map((c) => ({ id: c.name, name: c.name, content: content(c.html) })));
   }, 60_000);
 
   it('long: a report over several pages, with a heading link and a web link', async () => {
@@ -514,7 +496,7 @@ describe('PDF export golden output (DSK-242)', () => {
   it('the golden file holds exactly the documents above', () => {
     if (UPDATE) return;
     const expected = [
-      ...drawable.map((c) => `corpus/${c.name}`),
+      ...corpus.map((c) => `corpus/${c.name}`),
       'corpus-as-pages',
       'long/blocks',
       'long/report',
@@ -647,7 +629,7 @@ describe('re-layout from an edited block (DSK-252)', () => {
     ['long/report', [{ id: 'report', name: 'Report', content: content(longReport()) }]],
     ['long/blocks', [{ id: 'blocks', name: 'Blocks', content: content(longBlocks()) }]],
     ['long/table', [{ id: 'table', name: 'Table', content: content(longTable()) }]],
-    ['corpus-as-pages', drawable.map((c) => ({ id: c.name, name: c.name, content: content(c.html) }))],
+    ['corpus-as-pages', corpus.map((c) => ({ id: c.name, name: c.name, content: content(c.html) }))],
   ];
 
   for (const [name, pages] of documents) {
@@ -723,7 +705,7 @@ describe('Paper Mode’s break positions (DSK-48)', () => {
     ['long/report', [{ id: 'report', name: 'Report', content: content(longReport()) }]],
     ['long/blocks', [{ id: 'blocks', name: 'Blocks', content: content(longBlocks()) }]],
     ['long/table', [{ id: 'table', name: 'Table', content: content(longTable()) }]],
-    ['corpus-as-pages', drawable.map((c) => ({ id: c.name, name: c.name, content: content(c.html) }))],
+    ['corpus-as-pages', corpus.map((c) => ({ id: c.name, name: c.name, content: content(c.html) }))],
   ];
 
   it('places every break at the text that opens its PDF page', async () => {
