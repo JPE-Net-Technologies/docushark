@@ -50,7 +50,7 @@ export interface WhiteboardNote {
   height: number;
   /** Note background color (hex string) */
   color: string;
-  /** HTML content (allowed: b, i, u, s, br, strong, em, strike) */
+  /** HTML content. It comes with the document, so it's cleaned before it's shown (`sanitizeNoteHtml`). */
   content: string;
   /** Z-index for stacking order */
   zIndex: number;
@@ -308,28 +308,4 @@ export function createNote(
     createdAt: now,
     modifiedAt: now,
   };
-}
-
-/**
- * Sanitize note content to only allow safe HTML tags.
- * Allowed: <b>, <i>, <u>, <s>, <br>, <strong>, <em>, <strike>
- */
-export function sanitizeNoteContent(html: string): string {
-  let sanitized = html
-    .replace(/<script[^>]*>.*?<\/script>/gi, '')
-    .replace(/<style[^>]*>.*?<\/style>/gi, '')
-    .replace(/on\w+\s*=/gi, '');
-
-  sanitized = sanitized.replace(/<(\/?)[^>]+>/gi, (match) => {
-    const tagMatch = match.match(/<(\/?)(\w+)/);
-    if (tagMatch) {
-      const tag = tagMatch[2]?.toLowerCase();
-      if (tag && ['b', 'i', 'u', 's', 'br', 'strong', 'em', 'strike'].includes(tag)) {
-        return match;
-      }
-    }
-    return '';
-  });
-
-  return sanitized;
 }

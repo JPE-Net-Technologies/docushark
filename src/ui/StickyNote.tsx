@@ -20,6 +20,8 @@ import { isActiveDocReadOnly } from '../store/documentRegistry';
 import { useColorPaletteStore } from '../store/colorPaletteStore';
 import { NOTE_PRESET_COLORS } from '../types/Whiteboard';
 import { getContrastColor, darken } from '../utils/color';
+import { sanitizeNoteHtml } from '../utils/sanitizeHtml';
+import { followProseLink } from './useProseLinkClicks';
 import './StickyNote.css';
 import { beginPointerDrag, followPointerDrag } from './pointerDrag';
 
@@ -67,18 +69,31 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id, readOnly = false }) 
   const [showColorPicker, setShowColorPicker] = useState(false);
   const [formatState, setFormatState] = useState({ bold: false, italic: false, underline: false });
   const [isDeleteArmed, setIsDeleteArmed] = useState(false);
-  const isInitialMount = useRef(true);
+  /** The stored text that's on screen, shown or typed here. */
+  const onScreen = useRef('');
   const deleteConfirmTimeoutRef = useRef<number | null>(null);
 
-  // Set initial content only once on mount
+  // Show the stored text, and newer text that arrives from elsewhere: the next
+  // letter typed here would otherwise put the old text back. It comes with the
+  // document, so only what a note may hold is shown.
+  const content = note?.content ?? '';
   useEffect(() => {
-    if (contentRef.current && isInitialMount.current && note) {
-      isInitialMount.current = false;
-      if (note.content && contentRef.current.innerHTML !== note.content) {
-        contentRef.current.innerHTML = note.content;
-      }
+    const element = contentRef.current;
+    if (!element) {
+      // The note is gone, and what was on screen with it.
+      onScreen.current = '';
+      return;
     }
-  }, []);
+    if (content === onScreen.current) return;
+    onScreen.current = content;
+    element.innerHTML = sanitizeNoteHtml(content);
+    if (element.contains(document.activeElement)) {
+      // Replacing the text moved the caret to the start.
+      const selection = window.getSelection();
+      selection?.selectAllChildren(element);
+      selection?.collapseToEnd();
+    }
+  }, [content]);
 
   // Update formatting state when selection changes
   const updateFormatState = useCallback(() => {
@@ -169,8 +184,8 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id, readOnly = false }) 
 
   const handleContentChange = useCallback(() => {
     if (contentRef.current) {
-      const content = contentRef.current.innerHTML;
-      setNoteContent(id, content);
+      onScreen.current = contentRef.current.innerHTML;
+      setNoteContent(id, onScreen.current);
     }
   }, [id, setNoteContent]);
 
@@ -374,7 +389,13 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id, readOnly = false }) 
         onInput={handleContentChange}
         onFocus={handleContentFocus}
         onBlur={handleContentBlur}
-        onClick={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          // While it can't be edited, a link opens as one in the writing does: beside the document, not in its place.
+          // `href` is the address the browser would go to, however it was written.
+          const link = readOnly ? (e.target as Element).closest('a') : null;
+          if (link && !link.getAttribute('href')?.startsWith('#') && followProseLink(link.href)) e.preventDefault();
+        }}
       />
 
       {/* Resize handle */}
