@@ -394,7 +394,7 @@ export const StickyNote: React.FC<StickyNoteProps> = ({ id, readOnly = false }) 
           // While it can't be edited, a link opens as one in the writing does: beside the document, not in its place.
           // `href` is the address the browser would go to, however it was written.
           const link = readOnly ? (e.target as Element).closest('a') : null;
-          if (link && !link.getAttribute('href')?.startsWith('#') && followProseLink(link.href)) e.preventDefault();
+          if (link && !/^\s*#/.test(link.getAttribute('href') ?? '') && followProseLink(link.href)) e.preventDefault();
         }}
       />
 

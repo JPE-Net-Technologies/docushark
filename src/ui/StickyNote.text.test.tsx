@@ -106,9 +106,9 @@ describe('the text of a note', () => {
     open.mockRestore();
   });
 
-  it('leaves a link within the page to the browser', () => {
+  it.each(['#tides', ' #tides'])('leaves a link within the page to the browser: “%s”', (href) => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
-    store('<a href="#tides"><b>below</b></a>');
+    store(`<a href="${href}"><b>below</b></a>`);
     render(<StickyNote id={id} readOnly />);
     expect(fireEvent.click(text().querySelector('b')!)).toBe(true);
     expect(open).not.toHaveBeenCalled();
