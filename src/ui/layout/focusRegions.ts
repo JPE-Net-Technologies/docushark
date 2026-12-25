@@ -1,10 +1,10 @@
 /**
  * Moving keyboard focus between the editor's regions (DSK-214): the top bar,
- * the page strip (DSK-263), the text, the canvas and a docked file. F6 and Shift+F6 cycle through the regions on
- * screen, as in other desktop apps. In a browser tab the browser keeps F6 for
- * itself, so the palette's "Move focus to the canvas" and "Move focus to the
- * text" reach the two surfaces too. The region that receives focus shows a
- * brief ring, so the jump can be seen.
+ * the page strip (DSK-263), the text, the canvas and a docked file. F6 and
+ * Shift+F6 cycle through the regions on screen, as in other desktop apps. In a
+ * browser tab the browser keeps F6 for itself, so the palette's "Move focus to
+ * the canvas" and "Move focus to the text" reach the two surfaces too. The
+ * region that receives focus shows a brief ring, so the jump can be seen.
  *
  * Regions mark themselves with `data-focus-region`. The canvas registers how
  * it takes focus: its keyboard shortcuts only reach it while it has focus.

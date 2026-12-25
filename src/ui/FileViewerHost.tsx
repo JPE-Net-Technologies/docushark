@@ -33,16 +33,17 @@ export function FileViewerHost() {
   const focus = useSessionStore((s) => s.relaxedFocus);
   const fullscreen = useSessionStore((s) => s.editorFullscreen);
   const placement = view?.placement ?? null;
-  const last = useRef({ documentId, layout, focus, fullscreen, placement });
+  const last = useRef({ documentId, layout, focus, placement });
   useLayoutEffect(() => {
     const before = last.current;
-    last.current = { documentId, layout, focus, fullscreen, placement };
+    last.current = { documentId, layout, focus, placement };
     // Another document has its own files. (A new one gets its id when it's first saved.)
     const leftItsDocument = before.documentId !== null && before.documentId !== documentId;
     // Another layout, or Split, asks to see the canvas the file is standing in for.
     const canvasAskedFor = (before.layout !== layout || before.focus !== focus) && placement === 'instead-of-canvas';
-    // The writing's full screen asks for the writing alone, without the file beside it.
-    const writingAskedFor = fullscreen && !before.fullscreen && before.placement !== null;
+    // The writing's full screen asks for the writing alone: a file that was docked, which
+    // none is in full screen, goes.
+    const writingAskedFor = fullscreen && before.placement !== null;
     if (leftItsDocument || canvasAskedFor || writingAskedFor) close();
   }, [documentId, layout, focus, fullscreen, placement, close]);
 

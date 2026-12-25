@@ -121,6 +121,13 @@ describe('an open file and its document', () => {
 });
 
 describe('a docked file', () => {
+  it('stays over the writing in full screen when it floats', () => {
+    showAs('floating');
+    openFromWriting();
+    act(() => useSessionStore.getState().setEditorFullscreen(true));
+    expect(content()).not.toBeNull();
+  });
+
   it('closes when the writing is put in full screen, and one opened there fills the screen', () => {
     openFromWriting();
     act(() => useSessionStore.getState().setEditorFullscreen(true));
