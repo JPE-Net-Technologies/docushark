@@ -1,13 +1,15 @@
 /**
  * The canvas toolbar on a read-only document offers no tools, and says why: a
- * viewer has view-only access, and a document on its way to Trash is moving
- * there, which is not a question of access.
+ * viewer has view-only access; a document on its way to Trash is moving there,
+ * and one that isn't fully on this device yet is waiting for the workspace,
+ * which are not questions of access.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { CanvasToolbar } from './CanvasToolbar';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { setMovingToTrash, useMovingToTrashStore } from '../store/movingToTrash';
+import { setNotHereYet } from '../store/notHereYet';
 
 const ID = 'doc-x';
 
@@ -35,6 +37,7 @@ const rectangleTool = () => screen.queryByRole('button', { name: /^Rectangle/ })
 afterEach(() => {
   cleanup();
   useMovingToTrashStore.setState({ moving: {} });
+  setNotHereYet(null);
   useDocumentRegistry.setState({ activeDocumentId: null, entries: {} });
 });
 
@@ -66,6 +69,23 @@ describe('the canvas toolbar on a read-only document', () => {
     });
 
     act(() => setMovingToTrash(ID, false));
+    expect(rectangleTool()).not.toBeNull();
+    expect(accessLabel()).toBeNull();
+  });
+
+  it('says it can’t be edited yet, and until when, while it isn’t fully here, and gives the tools back when it is', () => {
+    openWorkspaceDocument('owner');
+    render(<CanvasToolbar />);
+
+    act(() => setNotHereYet(ID));
+    expect(rectangleTool()).toBeNull();
+    expect(accessLabel()).toEqual({
+      text: 'Can’t be edited yet',
+      tip: 'Can’t be edited yet',
+      description: 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.',
+    });
+
+    act(() => setNotHereYet(null));
     expect(rectangleTool()).not.toBeNull();
     expect(accessLabel()).toBeNull();
   });

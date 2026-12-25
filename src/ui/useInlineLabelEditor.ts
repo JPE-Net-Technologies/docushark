@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useSessionStore } from '../store/sessionStore';
 import { useDocumentStore } from '../store/documentStore';
+import { useActiveDocReadOnlyReason } from '../store/documentRegistry';
 import { pushHistory } from '../store/historyStore';
 import { isText, Shape } from '../shapes/Shape';
 import { shapeRegistry, type LabelEditTarget } from '../shapes/ShapeRegistry';
@@ -112,6 +113,15 @@ export function useInlineLabelEditor(): InlineLabelEditor {
     }
     stopTextEdit();
   }, [editingTextId, updateShape, stopTextEdit]);
+
+  // A document that turns out not to be fully here stops taking edits a moment
+  // after it opened (`notHereYet.ts`), and the canvas then ends this one. What
+  // was typed is kept, with what was drawn in that moment. Before the canvas's
+  // own effect, hence the layout effect.
+  const notHereYet = useActiveDocReadOnlyReason() === 'not-here-yet';
+  useLayoutEffect(() => {
+    if (notHereYet) handleSave();
+  }, [notHereYet, handleSave]);
 
   const handleCancel = useCallback(() => {
     stopTextEdit();

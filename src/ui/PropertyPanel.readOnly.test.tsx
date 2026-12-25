@@ -60,7 +60,7 @@ function selectAll() {
   expect(useSessionStore.getState().getSelectedIds()).toEqual(['a']);
 }
 
-describe.each(['view-only', 'moving-to-trash'] as const)('a read-only document (%s), with a selection', (why) => {
+describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('a read-only document (%s), with a selection', (why) => {
   beforeEach(() => {
     openReadOnlyDocument(why);
     selectAll();

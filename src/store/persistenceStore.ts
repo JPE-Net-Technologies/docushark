@@ -48,7 +48,7 @@ import { activeWorkspaceId } from './activeWorkspace';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { useSessionStore } from './sessionStore';
 import { useHistoryStore } from './historyStore';
-import { isActiveDocReadOnly, useDocumentRegistry } from './documentRegistry';
+import { activeDocReadOnlyReason, isActiveDocReadOnly, useDocumentRegistry } from './documentRegistry';
 import { isMovingToTrash } from './movingToTrash';
 import { belongsToAnotherWorkspace, documentWorkspaceId } from './documentWorkspace';
 import { useTrashStore } from './trashStore';
@@ -1840,7 +1840,8 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // titles via the existing renameDocument action, which keeps to the
         // read-only gate.
         if (docId === get().currentDocumentId) {
-          if (isActiveDocReadOnly()) return { ok: false, reason: 'read-only' };
+          const refused = refusedByGate();
+          if (refused) return refused;
           get().renameDocument(newName);
           return { ok: true };
         }
@@ -1878,7 +1879,8 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // As for a rename: the copy in Trash would lose them, and the open
         // document keeps to the read-only gate.
         if (isMovingToTrash(docId)) return { ok: false, reason: 'moving-to-trash' };
-        if (docId === get().currentDocumentId && isActiveDocReadOnly()) return { ok: false, reason: 'read-only' };
+        const refused = docId === get().currentDocumentId ? refusedByGate() : null;
+        if (refused) return refused;
         const normalized = normalizeTags(tags);
         if (docId !== get().currentDocumentId && isWorkspaceDocument(docId)) {
           const shown = useDocumentRegistry.getState().getRecord(docId)?.tags;
@@ -2158,6 +2160,9 @@ export function initializePersistence(): void {
         isAwaitingRelayLoad: true,
         relayDocContentPending: true,
       });
+      // It's the open document to the registry too, whose read-only gate took
+      // it for a new, unsaved one: what was drawn on it was never saved.
+      if (registry.hasDocument(lastDocId)) registry.setActiveDocument(lastDocId);
       // Bring up the local CRDT engine for the parked relay doc (JP-108 step 3).
       // If this device has persisted Y.Doc state in y-indexeddb (synced before,
       // but the localStorage cache was lost), the engine adopts it — recovering
@@ -2176,11 +2181,19 @@ type DetailsResult =
   | { ok: true }
   | {
       ok: false;
-      // `moving-to-trash`: the document is on its way to Trash; `read-only`:
-      // the open document can't be edited here (the read-only gate).
-      reason: 'not-found' | 'version-conflict' | 'network-error' | 'moving-to-trash' | 'read-only';
+      // `moving-to-trash`: the document is on its way to Trash; `not-here-yet`
+      // and `read-only`: the open document can't be edited here (the read-only
+      // gate), for now or at all.
+      reason: 'not-found' | 'version-conflict' | 'network-error' | 'moving-to-trash' | 'not-here-yet' | 'read-only';
       message?: string;
     };
+
+/** The answer to a change of the open document's name or tags, when the read-only gate refuses it. */
+function refusedByGate(): Extract<DetailsResult, { ok: false }> | null {
+  const reason = activeDocReadOnlyReason();
+  if (reason === null) return null;
+  return { ok: false, reason: reason === 'not-here-yet' ? reason : 'read-only' };
+}
 
 function isWorkspaceDocument(docId: string): boolean {
   const record = useDocumentRegistry.getState().getRecord(docId);

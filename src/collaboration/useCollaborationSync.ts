@@ -26,6 +26,7 @@ import { applyRemoteDocumentName, applyRemoteDocumentTags } from '../store/persi
 import { isAutoSaveSuppressed } from '../store/autoSaveGuard';
 import { getProvenance, runWithProvenance } from '../store/writeProvenance';
 import { useConnectionStore } from '../store/connectionStore';
+import { setNotHereYet, useNotHereYetStore } from '../store/notHereYet';
 import { usePendingSyncPages, pendingPagesForDoc } from '../store/pendingSyncPages';
 import { isKnownToRelay, useCollaborationStore } from './collaborationStore';
 import { EarlyEdits } from './earlyEdits';
@@ -115,6 +116,7 @@ export function useCollaborationSync(): void {
   const isActive = useCollaborationStore((state) => state.isActive);
   const isSynced = useCollaborationStore((state) => state.isSynced);
   const isIdbSynced = useCollaborationStore((state) => state.isIdbSynced);
+  const isJoinRefused = useCollaborationStore((state) => state.isJoinRefused);
   // A WS provider is attached only when the session has a token (engine ≠
   // provider, JP-108 step 3). Offline / pre-sign-in there is no provider, so
   // `isSynced` never flips — the adopt must instead key off the local
@@ -154,10 +156,18 @@ export function useCollaborationSync(): void {
   // re-binds + loads on every change, so every page is live-editable and
   // live-rendering (no off-page guard needed — that was the JP-341 stopgap).
   const activePageId = usePageStore((state) => state.activePageId);
+  // A page made offline keeps what's drawn on it until the relay has it, with
+  // or without the adopt below, which can wait for the relay while it's open.
+  const onOfflinePage = usePendingSyncPages(({ pending }) => activePageId !== null && activePageId in pending);
 
   // Subscribe to remote CRDT changes and apply to local store
   useEffect(() => {
-    earlyEditsRef.current.begin(isActive ? useCollaborationStore.getState().config?.documentId : undefined);
+    // Signing out of a document that isn't here yet leaves it open, without a
+    // session: what was noted is still to go into it.
+    const openDocId = isActive
+      ? useCollaborationStore.getState().config?.documentId
+      : useNotHereYetStore.getState().documentId;
+    earlyEditsRef.current.begin(openDocId ?? undefined);
     if (!isActive) {
       initializedRef.current = false;
       useCollaborationStore.getState()._setAdopted(false);
@@ -306,7 +316,10 @@ export function useCollaborationSync(): void {
     if (initializedRef.current) {
       // Adopted before the relay answered: its state has merged only now.
       const early = isSynced && adoptedEarlyRef.current ? getYjsDocument() : null;
-      if (early) healProse(early);
+      if (early) {
+        adoptedEarlyRef.current = false;
+        healProse(early);
+      }
       return;
     }
     // Online: also wait for the relay's authoritative state before adopting.
@@ -414,7 +427,16 @@ export function useCollaborationSync(): void {
       useCollaborationStore.getState()._setAdopted(true);
       earlyEditsRef.current.replay(yjsDoc);
     }
-  }, [isActive, isSynced, isIdbSynced, hasProvider, outOfReach, getYjsDocument, sessionEpoch]);
+  }, [isActive, isSynced, isIdbSynced, hasProvider, outOfReach, onOfflinePage, getYjsDocument, sessionEpoch]);
+
+  // The document can't go live now, and the views don't follow its Y.Doc, so
+  // edits would be lost: it takes none until they do (`notHereYet.ts`). After
+  // the adopt above, which may just have happened, so the store is read fresh.
+  const waitIsOver = isActive && isIdbSynced && (!hasProvider || outOfReach || isJoinRefused);
+  useEffect(() => {
+    const { isAdopted, config } = useCollaborationStore.getState();
+    if (waitIsOver && !isAdopted && config) setNotHereYet(onOfflinePage ? null : config.documentId);
+  }, [waitIsOver, onOfflinePage, sessionEpoch]);
 
   // JP-340: re-bind the active page's per-page shape surface and load it into the
   // render surface (`documentStore`) on a page switch. In collab the Y.Doc rebind

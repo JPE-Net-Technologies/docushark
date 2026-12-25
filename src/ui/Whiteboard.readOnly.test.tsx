@@ -1,5 +1,6 @@
 /**
- * The Whiteboard of a read-only document (a viewer's, or one moving to Trash)
+ * The Whiteboard of a read-only document (a viewer's, one moving to Trash, or
+ * one that isn't fully on this device yet)
  * shows its boards and notes, and changes none of them. The notes are saved
  * with the document, so before, a viewer's new and edited notes were lost
  * with the next load. Switching boards and closing stay: they change nothing.
@@ -8,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Whiteboard } from './Whiteboard';
 import { useWhiteboardStore } from '../store/whiteboardStore';
+import { readOnlyExplanation } from '../store/documentRegistry';
 import { setMovingToTrash } from '../store/movingToTrash';
 import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
 
@@ -36,7 +38,7 @@ const boardsNow = () => JSON.stringify({ boards: useWhiteboardStore.getState().b
 const noteEl = () => document.querySelector('.sticky-note') as HTMLElement;
 const tab = (name: string) => screen.getByText(name).closest('.whiteboard-board-tab') as HTMLElement;
 
-describe.each(['view-only', 'moving-to-trash'] as const)('a read-only Whiteboard (%s)', (why) => {
+describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('a read-only Whiteboard (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
 
   it('shows the notes, offers no way to add one, and says why', () => {
@@ -44,7 +46,8 @@ describe.each(['view-only', 'moving-to-trash'] as const)('a read-only Whiteboard
     expect(noteEl()).toBeTruthy();
     expect(screen.queryByTitle('Add note')).toBeNull();
     expect(screen.queryByTitle('Add new board')).toBeNull();
-    expect(screen.getByText(why === 'view-only' ? 'View only' : 'Moving to Trash')).toBeTruthy();
+    const label = { 'view-only': 'View only', 'moving-to-trash': 'Moving to Trash', 'not-here-yet': 'Can’t be edited yet' }[why];
+    expect(screen.getByText(label).getAttribute('title')).toBe(readOnlyExplanation(why));
     const before = boardsNow();
     fireEvent.doubleClick(document.querySelector('.whiteboard-notes')!);
     expect(boardsNow()).toBe(before);

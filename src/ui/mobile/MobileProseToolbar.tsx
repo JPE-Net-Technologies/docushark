@@ -60,7 +60,7 @@ import { addToDictionary, misspellingAtSelection, replaceMisspelling, type Missp
 import { replaceSelectedImageWithFile, selectedImage, type SelectedImage } from '../proseImageActions';
 import { IMAGE_FILE_ACCEPT } from '../proseImageUpload';
 import { SpellcheckService } from '../../services/SpellcheckService';
-import { useActiveDocMovingToTrash, useActiveDocReadOnly } from '../../store/documentRegistry';
+import { readOnlyExplanation, useActiveDocReadOnlyReason } from '../../store/documentRegistry';
 import { useActivePageMirror, useRichTextPagesStore } from '../../store/richTextPagesStore';
 import { useKeyboardInset } from './useKeyboardInset';
 import { PHONE_SECTIONS, labelOn, phoneEntries, type FormatUi, type PhoneSection } from '../formatCatalogue';
@@ -228,8 +228,7 @@ function ImageActions({ editor, image }: ImageActionsProps) {
 
 export function MobileProseToolbar() {
   const editor = useTiptapEditor();
-  const docReadOnly = useActiveDocReadOnly();
-  const movingToTrash = useActiveDocMovingToTrash();
+  const readOnlyReason = useActiveDocReadOnlyReason();
   const activeMirror = useActivePageMirror();
   const activePageId = useRichTextPagesStore((s) => s.activePageId);
   const [, force] = useState({});
@@ -258,12 +257,18 @@ export function MobileProseToolbar() {
   // set of controls that do nothing. Kept as a strip rather than removed
   // entirely so the answer to "why can't I type?" is on screen; screen space is
   // tighter here, so it is one line. A document on its way to Trash is
-  // read-only until the move ends, which is no question of access.
-  if (docReadOnly) {
-    if (!editor) return null;
+  // read-only until the move ends, which is no question of access. Nor is one
+  // that isn't fully here yet: it says when that ends, and says it where the
+  // text shows without an editor, as it mostly does then.
+  if (readOnlyReason !== null) {
+    if (!editor && readOnlyReason !== 'not-here-yet') return null;
     return (
       <div className="mobile-prose-toolbar mobile-prose-toolbar--readonly" role="status">
-        {movingToTrash ? 'Moving to Trash…' : 'View only'}
+        {readOnlyReason === 'not-here-yet'
+          ? readOnlyExplanation(readOnlyReason)
+          : readOnlyReason === 'moving-to-trash'
+            ? 'Moving to Trash…'
+            : 'View only'}
       </div>
     );
   }

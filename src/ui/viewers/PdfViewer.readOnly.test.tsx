@@ -38,7 +38,7 @@ afterEach(() => {
   closeDocument();
 });
 
-describe.each(['view-only', 'moving-to-trash'] as const)('a PDF on a read-only document (%s)', (why) => {
+describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('a PDF on a read-only document (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
 
   it('offers no Send page to canvas', () => {

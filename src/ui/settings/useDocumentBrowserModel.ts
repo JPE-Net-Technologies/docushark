@@ -13,7 +13,7 @@
 
 import { useState, useCallback, useMemo, useEffect } from 'react';
 import { transferErrorCode, transferErrorText, type TransferErrorCode } from '../../services/transferErrors';
-import { activeDocReadOnlyReason, useDocumentRegistry, type ReadOnlyReason } from '../../store/documentRegistry';
+import { activeDocReadOnlyReason, readOnlyNotice, useDocumentRegistry, type ReadOnlyReason } from '../../store/documentRegistry';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
 import {
   usePersistenceStore,
@@ -1609,14 +1609,14 @@ function stayingMessage(count: number, blocked: DeleteRefusal): string {
 
 /** Why a document's name or tags can't change now, for a toast; null for any other refusal. */
 function cantChangeNote(reason: string): string | null {
-  if (reason === 'moving-to-trash') return readOnlyNote('moving-to-trash');
+  if (reason === 'moving-to-trash' || reason === 'not-here-yet') return readOnlyNote(reason);
   if (reason === 'read-only') return readOnlyNote('view-only');
   return null;
 }
 
 /** Why the read-only gate holds a document, as these toasts put it. */
 function readOnlyNote(reason: ReadOnlyReason): string {
-  return reason === 'moving-to-trash' ? 'the document is moving to Trash' : 'the document is view only';
+  return readOnlyNotice(reason).replace(/^This/, 'the');
 }
 
 /** Check if user can delete a document */

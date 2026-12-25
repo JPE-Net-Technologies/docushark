@@ -54,6 +54,7 @@ import { RestDocumentProvider } from '../api/restDocumentProvider';
 import { clearJwt, saveConnection } from '../api/relayConnection';
 import { useNotificationStore } from '../store/notificationStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { setNotHereYet } from '../store/notHereYet';
 import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
 import { useCollectionStore } from '../store/collectionStore';
 import { useStyleProfileStore } from '../store/styleProfileStore';
@@ -145,6 +146,11 @@ interface CollaborationState {
    * write before the adopt is replaced by it.
    */
   isAdopted: boolean;
+  /**
+   * Whether the relay answered this session that it doesn't know the document,
+   * and hasn't synced it since. Joining isn't tried again on that connection.
+   */
+  isJoinRefused: boolean;
   /** Connection error message */
   error: string | null;
   /** Remote users currently viewing the document */
@@ -547,6 +553,7 @@ function teardownSession(
     yjsDoc = null;
   }
   staleBindingReported = null;
+  setNotHereYet(null);
 
   if (opts.preserveAuth) {
     // Intentional doc-leave, staying signed in: KEEP the relay document list +
@@ -566,6 +573,7 @@ function teardownSession(
     isSynced: false,
     isIdbSynced: false,
     isAdopted: false,
+    isJoinRefused: false,
     error: null,
     remoteUsers: [],
     config: null,
@@ -586,6 +594,7 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
     syncEpoch: 0,
     isIdbSynced: false,
     isAdopted: false,
+    isJoinRefused: false,
     error: null,
     remoteUsers: [],
     config: null,
@@ -617,6 +626,8 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
       if (get().isActive) {
         get().stopSession();
       }
+      // The document is opening, also after a sign-out, which had no session to end.
+      setNotHereYet(null);
 
       // Set host info in connection store
       useConnectionStore.getState().setHost({
@@ -876,6 +887,8 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
       const followsYdoc = isAdopted || (isIdbSynced && yjsDoc?.hasAnyShapes() === true);
       if (!isActive || !config || !followsYdoc || !isKnownToRelay(config.documentId)) {
         get().stopSession();
+        // It stays open, and what it's missing can't come without a sign-in.
+        if (config && !isAdopted) setNotHereYet(config.documentId);
         return;
       }
       endConnection();
@@ -1208,7 +1221,7 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
 
     _markSyncedHandshake: () => {
       refusedJoin = null;
-      set((state) => ({ isSynced: true, syncEpoch: state.syncEpoch + 1 }));
+      set((state) => ({ isSynced: true, isJoinRefused: false, syncEpoch: state.syncEpoch + 1 }));
     },
 
     _setIdbSynced: (synced: boolean) => {
@@ -1217,6 +1230,7 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
 
     _setAdopted: (adopted: boolean) => {
       set({ isAdopted: adopted });
+      if (adopted) setNotHereYet(null);
     },
 
     _setError: (error: string | null) => {
@@ -1300,7 +1314,12 @@ export function isKnownToRelay(docId: string): boolean {
  *     and evicted the cache). A genuine deletion arrives as ERR_DELETED, above.
  */
 export function handleRelayJoinError(error: string, docId: string | null): void {
-  if (isUnknownDocError(error)) refusedJoin = docId;
+  if (isUnknownDocError(error)) {
+    refusedJoin = docId;
+    if (docId && useCollaborationStore.getState().config?.documentId === docId) {
+      useCollaborationStore.setState({ isJoinRefused: true });
+    }
+  }
   if (isDeletedDocError(error) && docId) {
     const record = useDocumentRegistry.getState().getRecord(docId);
     if (record) {

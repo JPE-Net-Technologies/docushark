@@ -36,11 +36,14 @@ vi.mock('../store/persistenceStore', () => ({ applyRemoteDocumentName: vi.fn(), 
 
 import type { Shape } from '../shapes/Shape';
 import { useConnectionStore } from '../store/connectionStore';
-import { useDocumentRegistry } from '../store/documentRegistry';
+import { activeDocReadOnlyReason, useActiveDocReadOnlyReason, useDocumentRegistry } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
 import { usePageStore } from '../store/pageStore';
 import { useRichTextPagesStore } from '../store/richTextPagesStore';
 import { usePendingSyncPages } from '../store/pendingSyncPages';
+import { setMovingToTrash } from '../store/movingToTrash';
+import { workspaceRecord } from '../test/openDocument';
+import type { Permission } from '../types/DocumentRegistry';
 import { handleRelayJoinError, useCollaborationStore } from './collaborationStore';
 import { YjsDocument } from './YjsDocument';
 import { useCollaborationSync } from './useCollaborationSync';
@@ -135,13 +138,14 @@ beforeEach(() => {
   getYdoc.mockReset().mockResolvedValue(null);
   canvas().clear();
   usePendingSyncPages.setState({ pending: {} });
-  useDocumentRegistry.setState({ entries: {} });
+  useDocumentRegistry.setState({ entries: {}, activeDocumentId: null });
   useConnectionStore.setState({ status: 'connecting' });
   useCollaborationStore.setState({ isActive: false, isSynced: false, syncEpoch: 0, isIdbSynced: false, config: null });
   relayHas(box('theirs'));
 });
 afterEach(() => {
   act(() => collab().stopSession());
+  collab()._markSyncedHandshake(); // a refusal outlasts its session, until something syncs
   vi.useRealTimers();
 });
 
@@ -516,5 +520,217 @@ describe('what is drawn before the relay answers', () => {
     act(() => collab()._setIdbSynced(true));
     relayAnswers();
     expect(drawn()).toEqual(['theirs']);
+  });
+});
+
+/** The document that's open, as the registry has it: a workspace document this person holds `permission` on. */
+function inWorkspace(permission: Permission = 'owner', id = 'plan') {
+  const record = { ...workspaceRecord(permission, id), relayId: 'relay.example' };
+  useDocumentRegistry.setState((state) => ({
+    entries: { ...state.entries, [id]: { record, isLoading: false } },
+    activeDocumentId: id,
+  }));
+}
+const refusedAsUnknown = () => {
+  status('authenticated');
+  act(() => handleRelayJoinError('ERR_UNKNOWN_DOC: plan', 'plan'));
+};
+const goOffline = () => {
+  online.mockReturnValue(false);
+  act(() => void window.dispatchEvent(new Event('offline')));
+};
+
+describe("a workspace document that can't go live, with no sync data on this device", () => {
+  // What's changed in it then never reaches the document: the next copy from
+  // the workspace replaced it, without a word.
+  beforeEach(() => inWorkspace());
+  const opened = (token: string | null = 't') => open({ ...(token ? { token } : {}), room: null, body: [box('theirs')] });
+
+  it.each([
+    ['the browser goes offline', goOffline],
+    ['connecting fails, or the connection is refused', () => status('error')],
+    ['the connection drops before the document has come', () => {
+      status('authenticated');
+      status('disconnected');
+    }],
+    ['nothing comes of connecting', () => settle(RELAY_WAIT_MS)],
+    ['the relay refuses the document', refusedAsUnknown],
+  ])('is drawn on while it opens, and takes no edits once %s, until it goes live', async (_, fails) => {
+    opened();
+    expect(activeDocReadOnlyReason()).toBeNull();
+    act(() => canvas().addShape(box('early')));
+
+    await fails();
+    await settle();
+    expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+    expect(drawn()).toEqual(['early', 'theirs']); // still on screen
+
+    relayAnswers();
+    expect(activeDocReadOnlyReason()).toBeNull();
+    expect(drawn()).toEqual(['early', 'theirs']);
+    expect(relayShapes()).toEqual(['early', 'theirs']);
+  });
+
+  it.each([
+    ['offline, signed in', 't', false],
+    ['offline, signed out', null, false],
+    ['online, signed out', null, true],
+  ])('takes none from the start %s', (_, token, isOnline) => {
+    online.mockReturnValue(isOnline);
+    opened(token);
+    expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+  });
+
+  it('takes none when it was only just made, and has nothing in it', async () => {
+    relayHas();
+    open({ token: 't', room: null, body: [] });
+    refusedAsUnknown();
+    expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+    relayAnswers();
+    expect(activeDocReadOnlyReason()).toBeNull();
+  });
+
+  it('goes on saying so through each new attempt to connect, and when it is refused again', async () => {
+    opened();
+    refusedAsUnknown();
+    for (const tried of ['disconnected', 'connecting', 'authenticating', 'error', 'connecting']) {
+      status(tried);
+      await settle();
+      expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+    }
+    refusedAsUnknown();
+    expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+  });
+
+  it('is asked for again when it is opened again: a refusal is about one session', () => {
+    opened();
+    refusedAsUnknown();
+    act(() => startSession('t'));
+    act(() => collab()._setIdbSynced(true));
+    expect(activeDocReadOnlyReason()).toBeNull();
+    refusedAsUnknown();
+    expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+  });
+
+  it('says so again after signing out, and stops at once on signing in', () => {
+    opened(null);
+    expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+    act(() => startSession('t'));
+    expect(activeDocReadOnlyReason()).toBeNull();
+    act(() => collab()._setIdbSynced(true));
+    expect(activeDocReadOnlyReason()).toBeNull();
+    act(() => canvas().addShape(box('early')));
+
+    act(() => collab().signOut());
+    expect(collab().isActive).toBe(false);
+    expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+    act(() => startSession('t'));
+    expect(activeDocReadOnlyReason()).toBeNull();
+    act(() => collab()._setIdbSynced(true));
+    relayAnswers();
+    expect(drawn()).toEqual(['early', 'theirs']); // and what was drawn is still there
+    expect(relayShapes()).toEqual(['early', 'theirs']);
+  });
+
+  it('says nothing about another document', () => {
+    online.mockReturnValue(false);
+    opened();
+    inWorkspace('owner', 'another');
+    expect(activeDocReadOnlyReason()).toBeNull(); // open, its session not yet started
+    online.mockReturnValue(true);
+    act(() => startSession('t', 'another'));
+    inWorkspace();
+    expect(activeDocReadOnlyReason()).toBeNull(); // its own session has ended
+  });
+
+  it('leaves a personal document alone, whatever its id', () => {
+    online.mockReturnValue(false);
+    opened();
+    useDocumentRegistry.getState().registerLocal({ id: 'plan', name: 'Plan', pageCount: 1, createdAt: 1, modifiedAt: 1 });
+    expect(activeDocReadOnlyReason()).toBeNull();
+  });
+
+  it("keeps a viewer's document view only, and moving to Trash comes first", () => {
+    online.mockReturnValue(false);
+    inWorkspace('viewer');
+    opened();
+    expect(activeDocReadOnlyReason()).toBe('view-only');
+    inWorkspace();
+    expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+    setMovingToTrash('plan', true);
+    expect(activeDocReadOnlyReason()).toBe('moving-to-trash');
+    setMovingToTrash('plan', false);
+  });
+});
+
+describe('a workspace document that can be edited', () => {
+  beforeEach(() => inWorkspace());
+
+  /** Every answer the gate gives a component from here on. */
+  function answers(): Array<string | null> {
+    const given: Array<string | null> = [];
+    renderHook(() => given.push(useActiveDocReadOnlyReason()));
+    return given;
+  }
+
+  it.each([
+    ['with sync data here', () => relay],
+    ['with none', () => null],
+  ])('is never said to be anything else while it opens, %s', async (_, room) => {
+    const given = answers();
+    status('connecting');
+    open({ token: 't', room: room(), body: [box('theirs')] });
+    status('authenticating');
+    await settle(1_000);
+    relayAnswers();
+    await settle(RELAY_WAIT_MS);
+    expect(new Set(given)).toEqual(new Set([null]));
+  });
+
+  it.each([
+    ['offline, signed in', 't', () => online.mockReturnValue(false)],
+    ['offline, signed out', undefined, () => online.mockReturnValue(false)],
+    ['online, signed out', undefined, () => {}],
+  ])('with sync data here, it is too %s', (_, token, arrange) => {
+    const given = answers();
+    arrange();
+    open({ ...(token ? { token } : {}), room: relay, body: [box('theirs')] });
+    expect(collab().isAdopted).toBe(true);
+    expect(new Set(given)).toEqual(new Set([null]));
+  });
+
+  it('still is when it was live and the connection is lost, or refused later', async () => {
+    open({ token: 't', room: null, body: [box('theirs')] });
+    relayAnswers();
+    status('disconnected');
+    goOffline();
+    await settle(RELAY_WAIT_MS);
+    expect(activeDocReadOnlyReason()).toBeNull();
+    refusedAsUnknown();
+    expect(activeDocReadOnlyReason()).toBeNull();
+  });
+
+  it('is on a page made offline, which keeps what is drawn on it, and on the others from there', () => {
+    relayHas(); // no shapes anywhere: only then does it wait for the relay
+    online.mockReturnValue(false);
+    open({
+      token: 't', room: relay, body: [],
+      arrange: () => {
+        const p2 = { id: 'p2', name: 'Page 2', shapes: {}, shapeOrder: [], createdAt: 0, modifiedAt: 0 };
+        usePageStore.setState((state) => ({ pages: { ...state.pages, p2 }, pageOrder: ['p1', 'p2'], activePageId: 'p2' }));
+        usePendingSyncPages.getState().markPending('p2', 'plan');
+      },
+    });
+    expect(activeDocReadOnlyReason()).toBeNull();
+    act(() => canvas().addShape(box('on the new page')));
+    showPage('p1');
+    expect(activeDocReadOnlyReason()).toBeNull();
+    act(() => canvas().addShape(box('on the first page')));
+    // In the sync data already, so a restart keeps both.
+    expect([...mine().getMap('shapes:p1').keys()]).toEqual(['on the first page']);
+    expect([...mine().getMap('shapes:p2').keys()]).toEqual(['on the new page']);
+    relayAnswers();
+    expect(relayShapes()).toEqual(['on the first page']);
+    expect([...relay.getMap('shapes:p2').keys()]).toEqual(['on the new page']);
   });
 });

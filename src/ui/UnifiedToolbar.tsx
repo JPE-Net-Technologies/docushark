@@ -32,6 +32,7 @@ import { useDocumentNamingStore } from '../services/documentNaming';
 import { useRelaySessionUsable } from '../store/connectionStore';
 import {
   activeDocReadOnlyReason,
+  readOnlyExplanation,
   readOnlyNotice,
   useActiveDocReadOnly,
   useActiveDocReadOnlyReason,
@@ -140,7 +141,7 @@ export function DocumentInfo() {
           onKeyDown={handleKeyDown}
         />
       ) : readOnlyReason !== null ? (
-        <span className="document-name-button is-readonly" title={readOnlyNotice(readOnlyReason)}>
+        <span className="document-name-button is-readonly" title={readOnlyExplanation(readOnlyReason)}>
           {currentDocumentName}
         </span>
       ) : (

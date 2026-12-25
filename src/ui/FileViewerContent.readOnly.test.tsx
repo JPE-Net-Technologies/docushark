@@ -80,7 +80,7 @@ async function openCitePrompt() {
   return screen.findByText('Add minimal reference instead');
 }
 
-describe.each(['view-only', 'moving-to-trash'] as const)('a read-only document (%s)', (why) => {
+describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('a read-only document (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
 
   it('a PDF opens to read: Download and the file info, no Cite and no Replace', async () => {

@@ -57,7 +57,7 @@ const EDITING = [
   'Paste here', 'Paste style', 'Routing', 'Lock', 'Delete',
 ];
 
-describe.each(['view-only', 'moving-to-trash'] as const)('the menu on a selection of a read-only document (%s)', (why) => {
+describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('the menu on a selection of a read-only document (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
 
   // Everything but group h, so that "Add to Group" has a group to offer.

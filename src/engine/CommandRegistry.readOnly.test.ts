@@ -94,7 +94,7 @@ function commandsThatEdit(selection: string[]): string[] {
 const key = (k: string, mods: Partial<KeyboardEventInit> = {}) =>
   new KeyboardEvent('keydown', { key: k, cancelable: true, ...mods });
 
-describe.each(['view-only', 'moving-to-trash'] as const)('a read-only document (%s)', (why) => {
+describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('a read-only document (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
 
   it('no command changes the page, whatever is selected', () => {

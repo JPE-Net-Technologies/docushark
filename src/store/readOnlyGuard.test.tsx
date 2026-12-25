@@ -19,12 +19,16 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   activeDocReadOnlyReason,
   isActiveDocReadOnly,
+  cannotAddNotice,
+  readOnlyExplanation,
+  readOnlyLabel,
   readOnlyNotice,
   useActiveDocReadOnlyReason,
   useDocumentRegistry,
 } from './documentRegistry';
 import { act, renderHook } from '@testing-library/react';
 import { setMovingToTrash } from './movingToTrash';
+import { setNotHereYet } from './notHereYet';
 import type { ExternalDocument } from '../types/DocumentRegistry';
 import {
   OPEN_DOC_ID,
@@ -236,8 +240,52 @@ describe('the read-only gate says why (activeDocReadOnlyReason)', () => {
     expect(result.current).toBe('view-only');
   });
 
-  it('each reason has a sentence a surface can show', () => {
+  it('a workspace document that isn’t fully here yet: not here yet, and editable once it is', () => {
+    openReadOnlyDocument('not-here-yet');
+    const { result } = renderHook(() => useActiveDocReadOnlyReason());
+    expect([activeDocReadOnlyReason(), result.current]).toEqual(['not-here-yet', 'not-here-yet']);
+    act(() => setNotHereYet(null));
+    expect([activeDocReadOnlyReason(), result.current]).toEqual([null, null]);
+  });
+
+  it('that is said of a workspace document alone, the one it is about, and only where it is what holds it back', () => {
+    const { result } = renderHook(() => useActiveDocReadOnlyReason());
+    const answers = () => [activeDocReadOnlyReason(), result.current];
+    const open = (record: object) =>
+      act(() => useDocumentRegistry.setState({ entries: { [OPEN_DOC_ID]: { record: record as never, isLoading: false } } }));
+    act(() => openReadOnlyDocument('not-here-yet'));
+
+    open({ ...workspaceRecord('owner'), type: 'cached' }); // its offline copy
+    expect(answers()).toEqual(['not-here-yet', 'not-here-yet']);
+    open(workspaceRecord('viewer'));
+    expect(answers()).toEqual(['view-only', 'view-only']);
+    open({ ...workspaceRecord('owner'), type: 'local' }); // moved to this device
+    expect(answers()).toEqual([null, null]);
+    open(workspaceRecord('owner'));
+    act(() => setMovingToTrash(OPEN_DOC_ID, true));
+    expect(answers()).toEqual(['moving-to-trash', 'moving-to-trash']);
+    act(() => setMovingToTrash(OPEN_DOC_ID, false));
+    act(() => setNotHereYet('another'));
+    expect(answers()).toEqual([null, null]);
+    act(() => {
+      setNotHereYet(OPEN_DOC_ID);
+      useDocumentRegistry.setState({ activeDocumentId: null }); // a new, unsaved document
+    });
+    expect(answers()).toEqual([null, null]);
+  });
+
+  it('each reason has its words, and the one that ends when the workspace can be reached says so', () => {
     expect(readOnlyNotice('view-only')).toBe('This document is view only');
     expect(readOnlyNotice('moving-to-trash')).toBe('This document is moving to Trash');
+    expect(readOnlyNotice('not-here-yet')).toBe('This document isn’t fully on this device yet');
+    expect(readOnlyExplanation('view-only')).toBe('This document is view only');
+    expect(readOnlyExplanation('not-here-yet')).toBe(
+      'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.',
+    );
+    expect(cannotAddNotice('moving-to-trash')).toBe('This document is moving to Trash, so nothing can be added to it.');
+    expect(cannotAddNotice('not-here-yet')).toBe(
+      'This document isn’t fully on this device yet, so nothing can be added to it. You can edit it once your workspace can be reached.',
+    );
+    expect(readOnlyLabel('not-here-yet')).toBe('Can’t be edited yet');
   });
 });

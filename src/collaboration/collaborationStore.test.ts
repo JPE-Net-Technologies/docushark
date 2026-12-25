@@ -10,6 +10,7 @@ import {
 import { registerOpenDocumentIdSource } from './openDocumentSource';
 import type { Shape } from '../shapes/Shape';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { isNotHereYet } from '../store/notHereYet';
 import type { DocumentMetadata } from '../types/Document';
 
 // Mock dependencies
@@ -325,16 +326,18 @@ describe('collaborationStore', () => {
     });
 
     it.each([
-      ['without its sync data here', () => useCollaborationStore.setState({ isAdopted: false, isIdbSynced: true })],
-      ['that the relay refused', () => {
+      // Its edits would have nothing to go into, so it takes none until it can go live.
+      ['without its sync data here', true, () => useCollaborationStore.setState({ isAdopted: false, isIdbSynced: true })],
+      ['that the relay refused', false, () => {
         useCollaborationStore.setState({ isAdopted: true });
         handleRelayJoinError('ERR_UNKNOWN_DOC: no such document', 'doc-1');
       }],
-    ])('ends the engine of a document %s: its work is saved whole', (_, given) => {
+    ])('ends the engine of a document %s: its work is saved whole', (_, notHereYet, given) => {
       useCollaborationStore.getState().startSession(createTestConfig());
       given();
       useCollaborationStore.getState().signOut();
       expect(useCollaborationStore.getState().isActive).toBe(false);
+      expect(isNotHereYet('doc-1')).toBe(notHereYet);
       useCollaborationStore.getState()._markSyncedHandshake();
       useCollaborationStore.setState({ isSynced: false });
     });

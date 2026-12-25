@@ -32,6 +32,7 @@ import {
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { activeWorkspaceId } from './activeWorkspace';
 import { isMovingToTrash, useMovingToTrash } from './movingToTrash';
+import { isNotHereYet, useNotHereYet } from './notHereYet';
 
 /**
  * JP-117: resolve the relay a doc belongs to, first-set and never clobbered.
@@ -845,22 +846,32 @@ function recordIsReadOnly(rec: DocumentRecord | undefined): boolean {
  *
  * - `'view-only'`: this person holds less than edit rights on it (a viewer,
  *   no grant, a guest reading a published link), or nothing established them;
- * - `'moving-to-trash'`: it is on its way to Trash (`movingToTrash.ts`).
+ * - `'moving-to-trash'`: it is on its way to Trash (`movingToTrash.ts`);
+ * - `'not-here-yet'`: a workspace document this device doesn't have enough of,
+ *   while the workspace can't give it the rest (`notHereYet.ts`). It becomes
+ *   editable by itself when it goes live.
  *
  * A writing page that mirrors an outside page is read-only as well, page by
  * page; the prose editors add that to this.
  */
-export type ReadOnlyReason = 'view-only' | 'moving-to-trash';
+export type ReadOnlyReason = 'view-only' | 'moving-to-trash' | 'not-here-yet';
 
 /**
  * The gate's one rule, shared by its imperative and reactive forms. A new
  * cause of read-only joins here, and every edit path follows. Moving to Trash
- * comes first: it is the reason that ends.
+ * comes first: it is the reason that ends. A document that isn't here yet comes
+ * last: a viewer's stays view only when it is.
  */
-function readOnlyReason(movingToTrash: boolean, viewOnly: boolean): ReadOnlyReason | null {
+function readOnlyReason(movingToTrash: boolean, viewOnly: boolean, notHereYet: boolean): ReadOnlyReason | null {
   if (movingToTrash) return 'moving-to-trash';
   if (viewOnly) return 'view-only';
+  if (notHereYet) return 'not-here-yet';
   return null;
+}
+
+/** Whether a document's content comes from a workspace. A personal one is all here, whatever a mark on its id says. */
+function comesFromWorkspace(rec: DocumentRecord | undefined): boolean {
+  return rec !== undefined && isSyncedDocument(rec);
 }
 
 /**
@@ -886,7 +897,8 @@ export function activeDocReadOnlyReason(): ReadOnlyReason | null {
   const state = useDocumentRegistry.getState();
   const id = state.activeDocumentId;
   if (id === null) return null;
-  return readOnlyReason(isMovingToTrash(id), recordIsReadOnly(state.entries[id]?.record));
+  const record = state.entries[id]?.record;
+  return readOnlyReason(isMovingToTrash(id), recordIsReadOnly(record), isNotHereYet(id) && comesFromWorkspace(record));
 }
 
 /** Whether the open document can't be edited here: the gate gives a reason. */
@@ -894,20 +906,36 @@ export function isActiveDocReadOnly(): boolean {
   return activeDocReadOnlyReason() !== null;
 }
 
-/** Whether the active document is on its way to Trash, read-only until the move ends. */
-export function isActiveDocMovingToTrash(): boolean {
-  const id = useDocumentRegistry.getState().activeDocumentId;
-  return id !== null && isMovingToTrash(id);
+const READ_ONLY_WORDS: Readonly<Record<ReadOnlyReason, { label: string; notice: string }>> = {
+  'view-only': { label: 'View only', notice: 'This document is view only' },
+  'moving-to-trash': { label: 'Moving to Trash', notice: 'This document is moving to Trash' },
+  // "Fully", since a saved copy of it is on screen as a rule.
+  'not-here-yet': { label: 'Can’t be edited yet', notice: 'This document isn’t fully on this device yet' },
+};
+
+/** A reason in a few words, for a marker beside a title or in place of the tools. */
+export function readOnlyLabel(reason: ReadOnlyReason): string {
+  return READ_ONLY_WORDS[reason].label;
 }
 
 /** What a surface says for a reason: a clause, so it can go on ("…, so nothing was added."). */
 export function readOnlyNotice(reason: ReadOnlyReason): string {
-  return reason === 'moving-to-trash' ? 'This document is moving to Trash' : 'This document is view only';
+  return READ_ONLY_WORDS[reason].notice;
+}
+
+/** When a document that isn't here yet can be edited: what a person can do about it. */
+const EDITABLE_ONCE = 'You can edit it once your workspace can be reached.';
+
+/** Why the document can't be edited, for a surface that says that and no more. */
+export function readOnlyExplanation(reason: ReadOnlyReason): string {
+  const notice = readOnlyNotice(reason);
+  return reason === 'not-here-yet' ? `${notice}. ${EDITABLE_ONCE}` : notice;
 }
 
 /** What every surface that adds to the document says when it can't. */
 export function cannotAddNotice(reason: ReadOnlyReason): string {
-  return `${readOnlyNotice(reason)}, so nothing can be added to it.`;
+  const notice = `${readOnlyNotice(reason)}, so nothing can be added to it.`;
+  return reason === 'not-here-yet' ? `${notice} ${EDITABLE_ONCE}` : notice;
 }
 
 /**
@@ -933,7 +961,12 @@ export function useActiveDocReadOnlyReason(): ReadOnlyReason | null {
       ? false
       : recordIsReadOnly(state.entries[state.activeDocumentId]?.record),
   );
-  return readOnlyReason(movingToTrash, viewOnly);
+  const notHereYet = useNotHereYet(
+    useDocumentRegistry(({ activeDocumentId: id, entries }) =>
+      id !== null && comesFromWorkspace(entries[id]?.record) ? id : null,
+    ),
+  );
+  return readOnlyReason(movingToTrash, viewOnly, notHereYet);
 }
 
 /** Reactive form of {@link isActiveDocReadOnly}, for React components. */
@@ -941,7 +974,7 @@ export function useActiveDocReadOnly(): boolean {
   return useActiveDocReadOnlyReason() !== null;
 }
 
-/** Reactive hook form of {@link isActiveDocMovingToTrash}. */
+/** Whether the active document is on its way to Trash, read-only until the move ends. For React components. */
 export function useActiveDocMovingToTrash(): boolean {
   return useMovingToTrash(useDocumentRegistry((state) => state.activeDocumentId));
 }

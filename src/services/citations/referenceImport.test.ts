@@ -62,7 +62,7 @@ describe('importReferences', () => {
 // Every import into the library lands here, so the read-only gate is here: a
 // lookup that outlives the moment it was asked in (a DOI takes a while) adds
 // nothing to a document that turned read-only meanwhile.
-describe.each(['view-only', 'moving-to-trash'] as const)('importReferences on a read-only document (%s)', (why) => {
+describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('importReferences on a read-only document (%s)', (why) => {
   beforeEach(() => {
     useReferenceStore.getState().clear();
     openReadOnlyDocument(why);

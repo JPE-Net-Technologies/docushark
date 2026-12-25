@@ -214,6 +214,7 @@ describe('renaming the open document from Documents', () => {
   it.each([
     ['view-only', 'Couldn’t rename — the document is view only.'],
     ['moving-to-trash', 'Couldn’t rename — the document is moving to Trash.'],
+    ['not-here-yet', 'Couldn’t rename — the document isn’t fully on this device yet.'],
   ] as const)('read-only (%s): leaves the name, and says why', async (why, message) => {
     openReadOnlyDocument(why);
     const { result } = renderHook(() => useDocumentBrowserModel());

@@ -12,7 +12,8 @@
 
 import { Download, Globe, Users } from 'lucide-react';
 import { registerCommandSource, type Command } from '../engine/CommandRegistry';
-import { getActiveDocumentRecord, isActiveDocReadOnly } from '../store/documentRegistry';
+import { activeDocReadOnlyReason, getActiveDocumentRecord } from '../store/documentRegistry';
+import { flushAutoSaveNow } from '../store/autoSaveGuard';
 import { relaySessionUsable } from '../store/connectionStore';
 import { hasRelayDocumentProvider } from '../store/relayDocumentStore';
 import { useNotificationStore } from '../store/notificationStore';
@@ -80,11 +81,14 @@ export async function downloadCopy(): Promise<void> {
   const id = openDocumentId();
   if (!id || !canDownloadCopy()) return;
   // The copy is built from the saved document, so the latest edits go in
-  // first. A view-only document has none of its own to save.
+  // first. A view-only document has none of its own to save. One that isn't
+  // fully here yet has what was drawn while it opened, if anything.
   // A page deleted moments ago is still waiting out its Undo: delete it first,
   // so the copy doesn't carry it (DSK-260).
   flushPendingPageDeletes();
-  if (!isActiveDocReadOnly()) usePersistenceStore.getState().saveDocument();
+  const readOnly = activeDocReadOnlyReason();
+  if (readOnly === null) usePersistenceStore.getState().saveDocument();
+  else if (readOnly === 'not-here-yet') flushAutoSaveNow();
   try {
     await exportAndDownloadDocumentArchive(id);
   } catch (error) {

@@ -13,6 +13,7 @@ vi.mock('../collaboration/sharedDocOffline', () => ({
 
 import { StatusBar } from './StatusBar';
 import { useConnectionStore } from '../store/connectionStore';
+import { closeDocument, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
 
 describe('StatusBar connection chip', () => {
   beforeEach(() => {
@@ -33,6 +34,22 @@ describe('StatusBar connection chip', () => {
     useConnectionStore.getState().setStatus('disconnected');
     render(<StatusBar />);
     expect(screen.getByText('Offline')).toBeTruthy();
+  });
+
+  it('promises that changes are kept only where the document takes some', () => {
+    offline = true;
+    useConnectionStore.getState().setStatus('disconnected');
+    const title = () => screen.getByText('Offline').parentElement!.getAttribute('title');
+    openEditableDocument();
+    const { unmount } = render(<StatusBar />);
+    expect(title()).toBe("You're offline. Changes are saved on this device and will sync when you reconnect.");
+    unmount();
+    openReadOnlyDocument('not-here-yet');
+    render(<StatusBar />);
+    expect(title()).toBe(
+      "You're offline. This document isn’t fully on this device yet. You can edit it once your workspace can be reached.",
+    );
+    closeDocument();
   });
 
   it('shows "Reconnecting…" while connecting', () => {

@@ -20,6 +20,7 @@
 import { useCollaborationStore } from './collaborationStore';
 import { isOfflineFirstEngineEnabled } from './offlineFirstEngine';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { setNotHereYet } from '../store/notHereYet';
 import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
 import { useConnectionStore, clearReconnectTerminal } from '../store/connectionStore';
 import { loadConnection } from '../api/relayConnection';
@@ -99,6 +100,10 @@ export async function ensureCollabSessionForDoc(docId: string): Promise<void> {
   if (!docId) return;
 
   const collab = useCollaborationStore.getState();
+
+  // Without a session, what was said of a document when signing out ended its
+  // last one is over: a document is opening. At once, as the session takes a moment.
+  if (!collab.isActive) setNotHereYet(null);
 
   // Already the live engine for this doc. Two same-doc cases force a restart
   // WITH the fresh token (switchDocument re-keys the same `host:docId` room and

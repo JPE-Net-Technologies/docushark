@@ -4,12 +4,12 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
-const access = vi.hoisted(() => ({ readOnly: false }));
+const access = vi.hoisted(() => ({ readOnly: null as string | null }));
 
 vi.mock('../store/documentRegistry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../store/documentRegistry')>()),
   getActiveDocumentRecord: () => ({ type: 'remote' }),
-  isActiveDocReadOnly: () => access.readOnly,
+  activeDocReadOnlyReason: () => access.readOnly,
 }));
 
 vi.mock('../store/connectionStore', async (importOriginal) => ({
@@ -23,12 +23,17 @@ const versionHistory = () => getAllCommands().find((c) => c.id === 'file.version
 
 describe('the Version history command', () => {
   it('is available on a workspace document the user can edit', () => {
-    access.readOnly = false;
+    access.readOnly = null;
     expect(versionHistory()?.canExecute?.()).toBe(true);
   });
 
-  it('is unavailable on one the user can only view', () => {
-    access.readOnly = true;
+  it('is available on one that isn’t fully on this device yet: its versions are in the workspace', () => {
+    access.readOnly = 'not-here-yet';
+    expect(versionHistory()?.canExecute?.()).toBe(true);
+  });
+
+  it.each(['view-only', 'moving-to-trash'])('is unavailable on one that is %s', (reason) => {
+    access.readOnly = reason;
     expect(versionHistory()?.canExecute?.()).toBe(false);
   });
 });

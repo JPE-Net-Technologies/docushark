@@ -9,14 +9,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
 
-const h = vi.hoisted(() => ({ readOnly: false, moving: false }));
+const h = vi.hoisted(() => ({ reason: null as string | null, hasEditor: true }));
 
-vi.mock('../../store/documentRegistry', () => ({
-  useActiveDocReadOnly: () => h.readOnly,
-  useActiveDocMovingToTrash: () => h.moving,
+vi.mock('../../store/documentRegistry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../store/documentRegistry')>()),
+  useActiveDocReadOnlyReason: () => h.reason,
 }));
 vi.mock('../TiptapEditorContext', () => ({
-  useTiptapEditor: () => ({
+  useTiptapEditor: () => h.hasEditor && ({
     isActive: () => false,
     can: () => ({ undo: () => false, redo: () => false, sinkListItem: () => false, liftListItem: () => false }),
     on: vi.fn(),
@@ -46,8 +46,8 @@ function openPage(mirror?: PageMirrorMeta) {
 }
 
 beforeEach(() => {
-  h.readOnly = false;
-  h.moving = false;
+  h.reason = null;
+  h.hasEditor = true;
   useRichTextPagesStore.setState({ pages: {}, pageOrder: [], activePageId: null });
 });
 afterEach(cleanup);
@@ -81,7 +81,7 @@ describe('MobileProseToolbar on a mirror page (DSK-197)', () => {
   });
 
   it('says View only, not mirror, when the whole document is read-only', () => {
-    h.readOnly = true;
+    h.reason = 'view-only';
     openPage(MIRROR);
     render(<MobileProseToolbar />);
 
@@ -90,12 +90,23 @@ describe('MobileProseToolbar on a mirror page (DSK-197)', () => {
   });
 
   it('says Moving to Trash…, not View only, while the document moves to Trash', () => {
-    h.readOnly = true;
-    h.moving = true;
+    h.reason = 'moving-to-trash';
     openPage();
     render(<MobileProseToolbar />);
 
     expect(screen.queryByRole('button', { name: 'Bold' })).toBeNull();
     expect(screen.getByRole('status').textContent).toBe('Moving to Trash…');
+  });
+
+  it.each([true, false])('says why a document that isn’t fully here yet can’t be edited, and until when (an editor: %s)', (hasEditor) => {
+    // Its text shows without an editor as a rule, and a phone has no tooltips.
+    Object.assign(h, { reason: 'not-here-yet', hasEditor });
+    openPage();
+    render(<MobileProseToolbar />);
+
+    expect(screen.queryByRole('button', { name: 'Bold' })).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe(
+      'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.',
+    );
   });
 });

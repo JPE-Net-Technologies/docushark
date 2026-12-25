@@ -9,15 +9,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const save = vi.hoisted(() => vi.fn());
+const flush = vi.hoisted(() => vi.fn());
 vi.mock('../store/autoSaveGuard', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../store/autoSaveGuard')>()),
   requestSaveNow: save,
+  flushAutoSaveNow: flush,
 }));
-const doc = vi.hoisted(() => ({ readOnly: false, moving: false }));
+const doc = vi.hoisted(() => ({ readOnly: null as string | null }));
 vi.mock('../store/documentRegistry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../store/documentRegistry')>()),
-  isActiveDocReadOnly: () => doc.readOnly,
-  isActiveDocMovingToTrash: () => doc.moving,
+  activeDocReadOnlyReason: () => doc.readOnly,
 }));
 
 import { commandShortcut, dispatchKey } from './CommandRegistry';
@@ -29,8 +30,7 @@ function modS(): KeyboardEvent {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  doc.readOnly = false;
-  doc.moving = false;
+  doc.readOnly = null;
   vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
 });
 
@@ -57,7 +57,7 @@ describe('Save now on Mod+S (DSK-203)', () => {
   });
 
   it('on a view-only document, says so and still keeps the dialog closed', () => {
-    doc.readOnly = true;
+    doc.readOnly = 'view-only';
     const info = vi.spyOn(useNotificationStore.getState(), 'info');
     const event = modS();
     expect(dispatchKey(event, 'global')).toBe(true);
@@ -68,14 +68,23 @@ describe('Save now on Mod+S (DSK-203)', () => {
   });
 
   it('on a document moving to Trash, says that instead', () => {
-    doc.readOnly = true;
-    doc.moving = true;
+    doc.readOnly = 'moving-to-trash';
     const info = vi.spyOn(useNotificationStore.getState(), 'info');
     const event = modS();
     expect(dispatchKey(event, 'global')).toBe(true);
     expect(event.defaultPrevented).toBe(true);
     expect(save).not.toHaveBeenCalled();
     expect(info).toHaveBeenCalledWith('This document is moving to Trash, so there is nothing to save.');
+    expect(flush).not.toHaveBeenCalled();
+  });
+
+  it('on a document that isn’t fully here yet, saves only what was still waiting, and says why', () => {
+    doc.readOnly = 'not-here-yet';
+    const info = vi.spyOn(useNotificationStore.getState(), 'info');
+    expect(dispatchKey(modS(), 'global')).toBe(true);
+    expect(save).not.toHaveBeenCalled(); // its saved copy would count as newer than it is
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith('This document isn’t fully on this device yet, so there is nothing to save.');
   });
 
   it('is labelled for the platform', () => {

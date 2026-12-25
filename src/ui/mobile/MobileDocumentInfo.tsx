@@ -16,7 +16,7 @@ import { Icon } from '../icons';
 import { usePersistenceStore, UNTITLED_DOCUMENT_NAME } from '../../store/persistenceStore';
 import { useDocumentNamingStore } from '../../services/documentNaming';
 import { useAutoSave } from '../../hooks/useAutoSave';
-import { readOnlyNotice, useActiveDocReadOnlyReason } from '../../store/documentRegistry';
+import { readOnlyExplanation, useActiveDocReadOnlyReason } from '../../store/documentRegistry';
 import './MobileDocumentInfo.css';
 
 export function MobileDocumentInfo() {
@@ -133,7 +133,7 @@ export function MobileDocumentInfo() {
             <div className="mobile-doc-info-field">
               <span className="mobile-doc-info-label">Name</span>
               <span className="mobile-doc-info-readonly-name">{currentDocumentName}</span>
-              <span className="mobile-doc-info-label">{readOnlyNotice(readOnlyReason)}</span>
+              <span className="mobile-doc-info-label">{readOnlyExplanation(readOnlyReason)}</span>
             </div>
           ) : (
             <form
