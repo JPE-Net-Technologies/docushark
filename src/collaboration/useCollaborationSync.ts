@@ -30,6 +30,7 @@ import { setNotHereYet, useNotHereYetStore } from '../store/notHereYet';
 import { usePendingSyncPages, pendingPagesForDoc } from '../store/pendingSyncPages';
 import { isKnownToRelay, useCollaborationStore } from './collaborationStore';
 import { EarlyEdits } from './earlyEdits';
+import { openRefusedDocumentAgain } from './refusedDocument';
 import { healOrphanedProseFragments, prosePageMetaChanged, synthesizeProsePageMeta } from './proseInvariant';
 import { useRelayOutOfReach } from './useRelayOutOfReach';
 import type { YjsDocument, CanvasPageMeta } from './YjsDocument';
@@ -432,11 +433,19 @@ export function useCollaborationSync(): void {
   // The document can't go live now, and the views don't follow its Y.Doc, so
   // edits would be lost: it takes none until they do (`notHereYet.ts`). After
   // the adopt above, which may just have happened, so the store is read fresh.
-  const waitIsOver = isActive && isIdbSynced && (!hasProvider || outOfReach || isJoinRefused);
+  // Without a session it's for signing out to say, which knows how it ended.
+  const waitIsOver = isIdbSynced && (!hasProvider || outOfReach || isJoinRefused);
   useEffect(() => {
     const { isAdopted, config } = useCollaborationStore.getState();
-    if (waitIsOver && !isAdopted && config) setNotHereYet(onOfflinePage ? null : config.documentId);
-  }, [waitIsOver, onOfflinePage, sessionEpoch]);
+    if (isActive && config) setNotHereYet(waitIsOver && !isAdopted && !onOfflinePage ? config.documentId : null);
+  }, [isActive, waitIsOver, onOfflinePage, sessionEpoch]);
+
+  // A refusal needn't be the end of it. The document was live already if the
+  // views follow it, and its work here is kept.
+  useEffect(() => {
+    const { isAdopted, config } = useCollaborationStore.getState();
+    if (isJoinRefused && !isAdopted && config) void openRefusedDocumentAgain(config.documentId);
+  }, [isJoinRefused, sessionEpoch]);
 
   // JP-340: re-bind the active page's per-page shape surface and load it into the
   // render surface (`documentStore`) on a page switch. In collab the Y.Doc rebind

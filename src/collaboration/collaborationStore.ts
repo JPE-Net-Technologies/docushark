@@ -1296,6 +1296,12 @@ export function isKnownToRelay(docId: string): boolean {
   return refusedJoin !== docId && isCollabContentDoc(docId);
 }
 
+/** The relay's refusal is out of date, or changes nothing for the document that's open (`refusedDocument.ts`). */
+export function forgetRefusedJoin(): void {
+  refusedJoin = null;
+  useCollaborationStore.setState({ isJoinRefused: false });
+}
+
 /**
  * Handle a relay JOIN_DOC error frame. Extracted from the inline provider
  * `onError` so it's unit-testable (the UnifiedSyncProvider mock discards the

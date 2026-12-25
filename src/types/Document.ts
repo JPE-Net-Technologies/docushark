@@ -232,6 +232,9 @@ export interface DocumentMetadata {
    *  Absent on local docs and on relay entries written before size
    *  recording. */
   sizeBytes?: number;
+  /** The version the relay has stored, raised by each save over REST. Absent on
+   *  local documents. */
+  serverVersion?: number;
   /** Recovery-point timestamp this document was restored from (JP-481); absent
    *  = not a restored copy. Derived locally from the document body. NOT lifted
    *  by the relay yet, so a restored copy published to a workspace loses the

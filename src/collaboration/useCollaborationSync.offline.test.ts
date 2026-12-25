@@ -23,6 +23,9 @@ vi.mock('y-indexeddb', () => ({
   IndexeddbPersistence: vi.fn(function () { return ({ whenSynced: new Promise(() => {}), destroy: vi.fn() }); }),
 }));
 const getYdoc = vi.hoisted(() => vi.fn<(docId: string) => Promise<Uint8Array | null>>());
+// What becomes of a refused document has tests with a relay to ask (`notHereYet.realProvider.test.tsx`).
+const openRefusedDocumentAgain = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('./refusedDocument', () => ({ openRefusedDocumentAgain }));
 vi.mock('../store/relayDocumentStore', () => ({
   getDocProvider: () => ({ getYdoc }),
   useRelayDocumentStore: {
