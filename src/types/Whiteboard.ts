@@ -154,9 +154,10 @@ export function deletionsToStore(
   deleted: Record<string, number> | undefined,
   mayBeElsewhere: (key: string) => boolean,
 ): Pick<WhiteboardState, 'deletedNotes'> {
-  let rest = 0;
   const latestFirst = Object.entries(deleted ?? {}).sort(([, a], [, b]) => b - a);
-  return withDeletions(Object.fromEntries(latestFirst.filter(([key]) => mayBeElsewhere(key) || ++rest <= MAX_DELETED_NOTES)));
+  const needed = latestFirst.filter(([key]) => mayBeElsewhere(key));
+  const rest = latestFirst.filter(([key]) => !mayBeElsewhere(key)).slice(0, MAX_DELETED_NOTES);
+  return withDeletions(Object.fromEntries([...needed, ...rest]));
 }
 
 /** What's stored there, when it's an object, and an empty one otherwise. */

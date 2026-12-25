@@ -1970,6 +1970,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         flushAutoSaveNow();
 
         const onScreen = reloading && !get().relayDocContentPending;
+        // It stays in memory as it is now, and may be opened from there again.
         sawCopy(doc);
 
         // Ensure relay document flag is set for documents loaded from host
