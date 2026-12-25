@@ -17,7 +17,7 @@ import type {
 } from '../storage/ShapeLibraryTypes';
 import { isValidShapeLibraryExport } from '../storage/ShapeLibraryTypes';
 import { blobStorage } from '../storage/BlobStorage';
-import { serializeShapes, generateThumbnail, getSerializedShapeType } from '../utils/shapeSerializer';
+import { serializeShapes, generateReadyThumbnail, getSerializedShapeType } from '../utils/shapeSerializer';
 import type { Shape } from '../shapes/Shape';
 
 /**
@@ -237,7 +237,7 @@ export const useCustomShapeLibraryStore = create<CustomShapeLibraryState & Custo
           const selectedShapes = selectedIds
             .map((id) => allShapes[id])
             .filter((s): s is Shape => s !== undefined);
-          const thumbnail = generateThumbnail(selectedShapes, allShapes, 64);
+          const thumbnail = await generateReadyThumbnail(selectedShapes, allShapes, 64);
 
           // Create item
           const item: CustomShapeItem = {

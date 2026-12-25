@@ -20,7 +20,7 @@ import {
   renderTaskList,
 } from './blocks';
 import { renderEmbeddedGroup } from './canvas';
-import { renderMathBlock, renderMathInline } from './math';
+import { renderMathBlock } from './math';
 import { renderFigure, renderGallery, renderImage } from './media';
 import { pdfNodeRenderers } from './registry';
 import { renderTable } from './tables';
@@ -86,12 +86,11 @@ pdfNodeRenderers.register('bibliography', (ctx, node) => {
   renderBibliography(ctx, node);
 });
 
-pdfNodeRenderers.register('mathInline', (ctx, node) =>
-  renderMathInline(ctx, node)
-);
+// mathInline is handled inline by extractSegments (drawn in its line)
+pdfNodeRenderers.register('mathInline', () => {});
 
-pdfNodeRenderers.register('mathBlock', (ctx, node) =>
-  renderMathBlock(ctx, node)
+pdfNodeRenderers.register('mathBlock', (ctx, node, listLevel) =>
+  renderMathBlock(ctx, node, listLevel)
 );
 
 // hardBreak is handled inline by extractSegments

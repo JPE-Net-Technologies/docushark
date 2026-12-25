@@ -20,7 +20,7 @@ import { useDocumentRegistry } from '../../store/documentRegistry';
 import { loadDocumentFromStorage } from '../../store/persistenceStore';
 import { RelayDocumentCache } from '../../storage/RelayDocumentCache';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
-import { exportToSvg } from '../../utils/exportUtils';
+import { exportToSvg, getExportBounds, imagesForDrawing, type ExportOptions } from '../../utils/exportUtils';
 
 export interface RecentPreview {
   /** SVG data URI of the canvas thumbnail, or null when not renderable. */
@@ -37,6 +37,8 @@ export type PreviewTheme = 'light' | 'dark';
 const MAX_SHAPES = 40;
 /** Bounded memo keyed `id:modifiedAt` — an edit invalidates naturally. */
 const MAX_CACHE = 32;
+/** How long a card waits for its shapes' equations, icons and file previews. */
+const IMAGES_WAIT_MS = 2000;
 const cache = new Map<string, RecentPreview>();
 
 async function contentFor(record: DocumentRecord): Promise<DiagramDocument | null> {
@@ -52,7 +54,7 @@ async function contentFor(record: DocumentRecord): Promise<DiagramDocument | nul
   }
 }
 
-function toPreview(doc: DiagramDocument, theme: PreviewTheme): RecentPreview {
+async function toPreview(doc: DiagramDocument, theme: PreviewTheme): Promise<RecentPreview> {
   const pageId = doc.pages[doc.activePageId] ? doc.activePageId : doc.pageOrder[0];
   const page = pageId ? doc.pages[pageId] : undefined;
   const order = (page?.shapeOrder ?? []).filter((id) => page?.shapes[id]).slice(0, MAX_SHAPES);
@@ -63,21 +65,23 @@ function toPreview(doc: DiagramDocument, theme: PreviewTheme): RecentPreview {
   const shapes: Record<string, Shape> = {};
   for (const id of order) shapes[id] = page.shapes[id]!;
   try {
-    const svg = exportToSvg(
-      { shapes, shapeOrder: order, selectedIds: [] },
-      {
-        format: 'svg',
-        scope: 'all',
-        scale: 1,
-        background: null,
-        padding: 24,
-        filename: 'thumbnail',
-        // Transparent background defaults AUTO shapes to black ink — pin the
-        // ink to the theme instead, so auto-coloured connectors/labels stay
-        // visible on the dark preview surface.
-        autoInk: theme === 'dark' ? 'white' : 'black',
-      }
-    );
+    const data = { shapes, shapeOrder: order, selectedIds: [] };
+    const options: ExportOptions = {
+      format: 'svg',
+      scope: 'all',
+      scale: 1,
+      background: null,
+      padding: 24,
+      filename: 'thumbnail',
+      // Transparent background defaults AUTO shapes to black ink — pin the
+      // ink to the theme instead, so auto-coloured connectors/labels stay
+      // visible on the dark preview surface.
+      autoInk: theme === 'dark' ? 'white' : 'black',
+      imagesWait: { leftMs: IMAGES_WAIT_MS },
+    };
+    const bounds = getExportBounds(data, 'all');
+    if (bounds) await imagesForDrawing(data, options, bounds);
+    const svg = exportToSvg(data, options);
     return {
       uri: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
       kind: 'canvas',
@@ -95,7 +99,7 @@ export async function getRecentPreview(
   const hit = cache.get(key);
   if (hit) return hit;
   const doc = await contentFor(record);
-  const preview: RecentPreview = doc ? toPreview(doc, theme) : { uri: null, kind: 'unknown' };
+  const preview: RecentPreview = doc ? await toPreview(doc, theme) : { uri: null, kind: 'unknown' };
   if (cache.size >= MAX_CACHE) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);

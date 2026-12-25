@@ -45,6 +45,18 @@ function lastCodePoint(text: string): number {
 }
 
 /**
+ * Whether a line may break between an equation and the text on that side of
+ * it. It stays with a word or punctuation it touches, as in "($x$)," and
+ * "$n$-th"; CJK text breaks as it does between its own characters.
+ */
+export function breaksBesideEquation(text: string, side: 'before' | 'after'): boolean {
+  const cp = side === 'before' ? lastCodePoint(text) : text.codePointAt(0)!;
+  if (cp === 0x20) return true;
+  if (!isCjkBreakable(cp)) return false;
+  return side === 'before' ? !NO_LINE_END.has(cp) : !NO_LINE_START.has(cp);
+}
+
+/**
  * `text` as the pieces a line may break between: runs of spaces, words, and
  * single CJK characters (with the kinsoku rules applied). They join back into
  * `text`.

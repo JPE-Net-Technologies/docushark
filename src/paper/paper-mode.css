@@ -195,6 +195,39 @@
 .paper-mode .tiptap-editor .ProseMirror sup { top: -1.5mm; }
 .paper-mode .tiptap-editor .ProseMirror sub { top: 1.5mm; }
 
+/* Equations: on the baseline with nothing beside them, and a line takes only
+   the height the equation itself has, as the PDF's do. */
+.paper-mode .tiptap-editor .ProseMirror .math-inline {
+  padding: 0;
+  vertical-align: baseline;
+}
+
+.paper-mode .tiptap-editor .ProseMirror .katex {
+  line-height: 0;
+  text-rendering: geometricPrecision;
+}
+
+/* On its own line: 2 mm before, 4 mm after, centred in the text. */
+.paper-mode .tiptap-editor .ProseMirror .math-block {
+  margin: 0;
+  padding: 2mm 0 4mm;
+  border-radius: 0;
+  background: none;
+}
+
+.paper-mode .tiptap-editor .ProseMirror > .math-block:first-child,
+.paper-mode .tiptap-editor .ProseMirror .paper-gap + .math-block {
+  padding-top: 0;
+}
+
+.paper-mode .tiptap-editor .ProseMirror :is(td, th) .math-block {
+  padding: 1mm 0;
+}
+
+.paper-mode .tiptap-editor .ProseMirror .katex-display {
+  margin: 0;
+}
+
 /* Code blocks: 10 pt, 3 mm padding, 4 mm after, wrapped as the PDF wraps. */
 .paper-mode .tiptap-editor .ProseMirror .code-block {
   margin: 0 0 4mm;

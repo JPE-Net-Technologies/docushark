@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { breakOversizedWord, breakTokens, wrapTokens } from './lineBreaks';
+import { breakOversizedWord, breaksBesideEquation, breakTokens, wrapTokens } from './lineBreaks';
 
 /** One unit per character (a UTF-16 pair counts once). */
 const perChar = (s: string): number => [...s].length;
@@ -88,5 +88,17 @@ describe('wrapTokens (DSK-247)', () => {
 
   it('keeps an empty paragraph as an empty line', () => {
     expect(wrapTokens('', 10, perChar)).toEqual(['']);
+  });
+});
+
+describe('breaksBesideEquation', () => {
+  it('breaks at spaces, and keeps the words and punctuation an equation touches', () => {
+    expect(['an ', 'non-', '(', 'x'].map((text) => breaksBesideEquation(text, 'before'))).toEqual([true, false, false, false]);
+    expect([' in', '-th', '),', '.'].map((text) => breaksBesideEquation(text, 'after'))).toEqual([true, false, false, false]);
+  });
+
+  it('breaks beside Chinese and Japanese as between their characters', () => {
+    expect(['当', '「', '（'].map((text) => breaksBesideEquation(text, 'before'))).toEqual([true, false, false]);
+    expect(['时', '。', '」'].map((text) => breaksBesideEquation(text, 'after'))).toEqual([true, false, false]);
   });
 });

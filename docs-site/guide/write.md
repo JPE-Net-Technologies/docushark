@@ -75,8 +75,8 @@ Choose **Insert → Upload image**, type `/image`, or paste a screenshot or copi
 
 Equations use LaTeX.
 
-- **Inline:** type `$E = mc^2$` with dollar signs on both sides, or choose **Insert → Insert inline equation**.
-- **On its own line:** type `$$` before and after, or choose **Insert → Insert block equation**, write the equation, and press `Ctrl+Enter` to insert it.
+- **Inline:** type `$E = mc^2$` with dollar signs on both sides, or choose **Insert → Insert inline equation**. Leave no space just inside the dollar signs: `$5 now and $10 later` stays text.
+- **On its own line:** type `$$` before and after, or choose **Insert → Insert block equation**, write the equation, and press `Ctrl+Enter` to insert it. It takes both closing dollar signs; with one, the line stays as you typed it.
 
 Shape labels on the canvas can be equations too; see [Draw](./draw#text-and-labels).
 
