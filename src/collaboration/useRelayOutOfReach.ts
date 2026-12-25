@@ -18,7 +18,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { useConnectionStore } from '../store/connectionStore';
+import { useConnectionStore, type ConnectionStatus } from '../store/connectionStore';
 import { useCollaborationStore } from './collaborationStore';
 import { mergeRelayYdoc } from './prefetchYdoc';
 
@@ -26,6 +26,8 @@ import { mergeRelayYdoc } from './prefetchYdoc';
 export const RELAY_WAIT_MS = 15_000;
 /** How long REST gets to bring the sync data up to date. */
 const CATCH_UP_MS = 3_000;
+
+const hasFailed = (status: ConnectionStatus) => status === 'error' || status === 'disconnected';
 
 /** `waiting`: the views are waiting for the relay. The answer is about this `session` alone. */
 export function useRelayOutOfReach(waiting: boolean, session: number): boolean {
@@ -49,11 +51,12 @@ export function useRelayOutOfReach(waiting: boolean, session: number): boolean {
         });
       }
     };
-    if (!navigator.onLine) giveUp();
+    // An attempt can fail before this, while the device's own data still loads.
+    if (!navigator.onLine || hasFailed(useConnectionStore.getState().status)) giveUp();
     const timer = setTimeout(giveUp, RELAY_WAIT_MS);
     window.addEventListener('offline', giveUp);
     const unsubscribe = useConnectionStore.subscribe((state, before) => {
-      if (state.status !== before.status && (state.status === 'error' || state.status === 'disconnected')) giveUp();
+      if (state.status !== before.status && hasFailed(state.status)) giveUp();
     });
     return () => {
       clearTimeout(timer);

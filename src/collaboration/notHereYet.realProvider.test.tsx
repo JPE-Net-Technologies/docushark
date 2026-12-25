@@ -63,11 +63,12 @@ vi.mock('../api/relayConnection', async (importOriginal) => ({
 }));
 
 import { standUpRestProvider } from '../api/restoreCloudSession';
+import { useAutoSaveInstall } from '../hooks/useAutoSave';
 import { useConnectionStore } from '../store/connectionStore';
 import { activeDocReadOnlyReason, useDocumentRegistry } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
-import { useFieldStore } from '../store/fieldStore';
-import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
+import { usePageStore } from '../store/pageStore';
+import { AUTO_SAVE_DEBOUNCE, loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useUserStore } from '../store/userStore';
 import type { Shape } from '../shapes/Shape';
@@ -167,9 +168,11 @@ const box = (id: string) =>
 const draw = (id: string) => act(() => useDocumentStore.getState().addShape(box(id)));
 const drawn = () => Object.keys(useDocumentStore.getState().shapes).sort();
 /** Let what's under way finish. In steps, so that React's effects run in between, as they do in the app. */
-async function settle(): Promise<void> {
-  for (let step = 0; step < 10; step += 1) await act(async () => void (await vi.advanceTimersByTimeAsync(25)));
+async function settle(ms = 250): Promise<void> {
+  for (let passed = 0; passed < ms; passed += 25) await act(async () => void (await vi.advanceTimersByTimeAsync(25)));
 }
+/** Until what has changed is saved by itself. */
+const autosave = () => settle(AUTO_SAVE_DEBOUNCE + 250);
 /** The connection goes, and comes back. */
 async function reconnect() {
   act(() => RelaySocket.open.forEach((socket) => socket.drop()));
@@ -192,6 +195,7 @@ beforeEach(async () => {
   useConnectionStore.getState().setToken(TOKEN, Date.now() + HOUR);
   standUpRestProvider(RELAY_URL, TOKEN, { fetchList: false });
   renderHook(() => useCollaborationSync());
+  renderHook(() => useAutoSaveInstall());
 });
 
 afterEach(() => {
@@ -294,27 +298,33 @@ describe('a workspace document whose join is refused, as one the relay does not 
     expect(activeDocReadOnlyReason()).toBe('not-here-yet');
   });
 
-  /** Change the document as a person does, and let it be saved, as it is by itself soon after. */
   async function changeAndSave(change: () => void): Promise<void> {
     act(change);
-    act(() => usePersistenceStore.getState().saveDocument());
-    await settle();
+    await autosave();
+  }
+  /** This device had the document live before: its sync data loads. */
+  function loadSyncData(id: string): void {
+    const update = encodeStateAsUpdate(ydocOf(id));
+    act(() => applyUpdate(useCollaborationStore.getState().getYjsDocument()!.getDoc(), update));
   }
 
   // The list is stored apart from the documents, so it can outlast one.
   it('and whose content the workspace lost can be edited, and is live once it is saved', async () => {
     const id = await openSaved();
+    loadSyncData(id);
+    expect(usePersistenceStore.getState().isDirty).toBe(true); // which counts as a change
     relay.docs.get(id)!.body = null;
     // The list comes after the refusal, and has nothing to say about that.
     relay.rest = (path) => (path === '/api/docs' ? new Promise((done) => setTimeout(() => done(undefined), 100)) : undefined);
-    await settle();
+    await autosave();
     expect(activeDocReadOnlyReason()).toBeNull();
-    expect(relay.saves).toEqual([]); // opening it changes nothing in the workspace
+    expect(relay.saves).toEqual([]); // but doesn't send this copy, which may be old
 
-    await changeAndSave(() => useFieldStore.getState().setField('site', 'North breakwater'));
+    await changeAndSave(() => usePageStore.getState().renamePage('p1', 'Moorings'));
     expect(relay.saves).toEqual([id]);
-    expect(relay.docs.get(id)!.body).toMatchObject({ fields: { fields: { site: { value: 'North breakwater' } } } });
+    expect(relay.docs.get(id)!.body).toMatchObject({ pages: { p1: { name: 'Moorings' } } });
     expect(useCollaborationStore.getState().isAdopted).toBe(true);
+    expect(usePageStore.getState().pages['p1']!.name).toBe('Moorings');
     await changeAndSave(() => useDocumentStore.getState().addShape(box('later')));
     expect(inWorkspace(id)).toEqual(['later', 'theirs']);
     expect(relay.saves).toEqual([id]); // the relay has all of it since
@@ -337,22 +347,19 @@ describe('a workspace document whose join is refused, as one the relay does not 
 
   it('and takes edits through a lost connection then, which replaces none with what this device last had', async () => {
     const id = await openSaved();
-    const lastHad = encodeStateAsUpdate(ydocOf(id));
-    act(() => applyUpdate(useCollaborationStore.getState().getYjsDocument()!.getDoc(), lastHad));
+    loadSyncData(id);
     relay.docs.get(id)!.body = null;
     await settle();
     relay.letsIn = false;
     await reconnect();
     expect(activeDocReadOnlyReason()).toBeNull();
-    act(() => useFieldStore.getState().setField('site', 'North breakwater'));
+    act(() => usePageStore.getState().renamePage('p1', 'Moorings'));
 
     relay.letsIn = true;
     await reconnect(); // its content is still missing
     expect(activeDocReadOnlyReason()).toBeNull();
-    await changeAndSave(() => useFieldStore.getState().setField('depth', '40 m'));
-    expect(relay.docs.get(id)!.body).toMatchObject({
-      fields: { fields: { site: { value: 'North breakwater' }, depth: { value: '40 m' } } },
-    });
+    await changeAndSave(() => useDocumentStore.getState().addShape(box('later')));
+    expect(relay.docs.get(id)!.body).toMatchObject({ pages: { p1: { name: 'Moorings', shapeOrder: ['theirs', 'later'] } } });
     expect(useCollaborationStore.getState().isAdopted).toBe(true);
   });
 
@@ -431,9 +438,7 @@ describe('a workspace document whose join is refused, as one the relay does not 
     relay.knows = false;
     const id = await openSaved();
     draw('early');
-    await settle();
-    act(() => usePersistenceStore.getState().saveDocument()); // as the autosave does, a moment later
-    await settle();
+    await autosave();
     expect(relay.saves).toEqual([]);
     relay.knows = true;
     await reconnect();

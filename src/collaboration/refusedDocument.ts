@@ -11,6 +11,7 @@
  * go live. If not, its edits stay on this device (`isCollabContentDoc`).
  */
 import { RelayError } from '../api/relayClient';
+import { flushAutoSaveNow } from '../store/autoSaveGuard';
 import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { getDocProvider } from '../store/relayDocumentStore';
@@ -48,6 +49,9 @@ export async function openRefusedDocumentAgain(docId: string): Promise<void> {
       collab().switchDocument(docId);
       secondTry = collab().sessionEpoch;
     } else {
+      // Opening it can count as a change to the autosave. Kept on this device,
+      // which may have an old copy: only a change made from here on sends it.
+      flushAutoSaveNow();
       useCollaborationStore.setState({ joinRefusal: 'content-missing' });
     }
   } catch (error) {

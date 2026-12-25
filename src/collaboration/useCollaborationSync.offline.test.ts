@@ -587,6 +587,12 @@ describe("a workspace document that can't go live, with no sync data on this dev
     expect(activeDocReadOnlyReason()).toBe('not-here-yet');
   });
 
+  it.each(['error', 'disconnected'])('says so at once if the attempt had failed (%s) before this device was looked at', async (failed) => {
+    open({ token: 't', room: null, body: [box('theirs')], arrange: () => useConnectionStore.setState({ status: failed as never }) });
+    await settle();
+    expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+  });
+
   it('takes none when it was only just made, and has nothing in it', async () => {
     relayHas();
     open({ token: 't', room: null, body: [] });
