@@ -70,7 +70,7 @@ vi.mock('../api/relayConnection', async (importOriginal) => ({
 
 import { standUpRestProvider } from '../api/restoreCloudSession';
 import { useConnectionStore } from '../store/connectionStore';
-import { activeDocReadOnlyReason, useActiveDocReadOnlyReason, useDocumentRegistry } from '../store/documentRegistry';
+import { activeDocReadOnlyReason, useDocumentRegistry } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
 import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
@@ -277,15 +277,6 @@ describe.each([
   });
 });
 
-/** Every answer the read-only gate gives, once `open` has the document on screen. */
-async function answersFrom(during: () => Promise<void>): Promise<Array<string | null>> {
-  const given: Array<string | null> = [];
-  const { unmount } = renderHook(() => given.push(useActiveDocReadOnlyReason()));
-  await during();
-  unmount();
-  return given;
-}
-
 describe('a workspace document whose join is refused, as one the relay does not know', () => {
   it('opens by itself when that was a passing thing', async () => {
     relay.knows = false;
@@ -339,9 +330,10 @@ describe('a workspace document whose join is refused, as one the relay does not 
   it("isn't sent to a workspace that doesn't list it, and can be edited here as before", async () => {
     const id = await openSaved();
     relay.docs.delete(id);
-    const given = await answersFrom(settle);
+    await settle();
+    expect(relay.joins).toBe(1);
     expect(relay.saves).toEqual([]);
-    expect(given.at(-1)).toBeNull();
+    expect(activeDocReadOnlyReason()).toBeNull();
     draw('mine');
     await act(async () => void (await vi.advanceTimersByTimeAsync(3_000)));
     act(() => usePersistenceStore.getState().saveDocument());
