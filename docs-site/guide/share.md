@@ -25,7 +25,7 @@ Open a workspace document and you join everyone else who has it open:
 
 Edits merge on their own, even when two people change the same thing at once, so there's never a "their version or yours" choice to make. **Undo** takes back only your own changes.
 
-**When the connection drops,** keep working. Your changes wait on this device, even if you close the app, and sync when the connection returns. While the connection is down, the status bar shows **Offline**, or **Reconnecting…** while it tries again; for documents you need on a trip, see [Offline](./organize#offline).
+**When the connection drops,** keep working. Your changes wait on this device, even if you close the app, and sync when the connection returns. A document that was still opening for the first time can't be edited until then, and says so. While the connection is down, the status bar shows **Offline**, or **Reconnecting…** while it tries again; for documents you need on a trip, see [Offline](./organize#offline).
 
 If changes aren't syncing, check the status bar, make sure the document is in your workspace (local documents don't sync), and if all else fails, sign out and back in. A large document takes a moment to arrive the first time you open it; after that, changes are quick.
 
@@ -47,7 +47,7 @@ The panel reads top to bottom in the order access works: the **workspace** (its 
 
 - **Shared with me**, on the left of Documents while you're signed in, lists other people's documents you can open.
 - **Make owner** hands a document to someone who can already edit it. You become an editor; it can't be undone, so DocuShark asks first.
-- A document shared with you to **view** opens read-only, marked **View only**: you can move around it, select and copy, search and export, and its pages, title and Whiteboard stay as they are. A document on its way to the Trash is read-only in the same way until the move ends.
+- A document shared with you to **view** opens read-only, marked **View only**: you can move around it, select and copy, search and export, and its pages, title and Whiteboard stay as they are. A document on its way to the Trash is read-only in the same way until the move ends, and so is one that [isn't fully on your device yet](./organize#offline).
 
 ## Publish a link {#publish}
 
