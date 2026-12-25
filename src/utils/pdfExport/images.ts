@@ -168,8 +168,10 @@ export async function convertSvgToPng(svgDataUrl: string, scale: number = SVG_BA
 export function imageToPng(img: HTMLImageElement, scale: number): string {
   // Create canvas with scaled dimensions for better quality
   const canvas = document.createElement('canvas');
-  canvas.width = Math.round(img.naturalWidth * scale);
-  canvas.height = Math.round(img.naturalHeight * scale);
+  // At least a pixel each way: an extreme shape rounds to none, and a canvas
+  // without pixels has no PNG, on which the whole export would fail.
+  canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Failed to get canvas context');
   ctx.scale(scale, scale);

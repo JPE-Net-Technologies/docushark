@@ -20,7 +20,7 @@ import type { RectangleShape, Shape } from '../../shapes/Shape';
 import '../../shapes/Rectangle';
 import { getExportBounds } from '../exportUtils';
 import { MeasureDoc } from './doc';
-import { MAX_RASTER_PIXELS, MAX_RASTER_SIDE, MM_PER_CSS_PX, rasterScale } from './images';
+import { MAX_RASTER_PIXELS, MAX_RASTER_SIDE, MM_PER_CSS_PX, imageToPng, rasterScale } from './images';
 import { layOut } from './layout';
 
 const png = vi.hoisted(() => ({ scales: [] as number[] }));
@@ -205,6 +205,14 @@ describe('SVG images in the PDF', () => {
     expect(doc.images[0]!.width).toBeCloseTo(placedMm, 6);
     expect(canvases).toEqual([{ width: 625, height: 313 }]);
     expect(doc.images[0]!.imageData).toBe('data:image/png;base64,' + btoa('625x313'));
+  });
+
+  it('have a pixel each way at least, however extreme their shape', () => {
+    // A canvas without pixels gives "data:,", on which jsPDF throws and nothing is exported.
+    for (const [naturalWidth, naturalHeight] of [[800_000, 20], [20, 2_400_000], [100, 50]]) {
+      imageToPng({ naturalWidth, naturalHeight } as HTMLImageElement, rasterScale(naturalWidth!, naturalHeight!, 170, 300));
+    }
+    expect(canvases).toEqual([{ width: MAX_RASTER_SIDE, height: 1 }, { width: 1, height: MAX_RASTER_SIDE }, { width: 2008, height: 1004 }]);
   });
 
   it('leave no canvas behind in memory', async () => {

@@ -149,10 +149,13 @@ export function mathTyping(): Plugin {
         if (start < 0 || state.doc.textBetween(start, end, undefined, ATOM) !== source) return true;
         const tr = typed.display ? setOnItsOwn(state, start, end, typed.latex) : setInLine(state, start, end, typed.latex);
         if (!tr) return true;
-        // A step of its own, in ProseMirror's history and in the shared editor's (Yjs).
+        // A step of its own, in ProseMirror's history and in the shared editor's (Yjs):
+        // apart from what came before it, and from what is typed next.
         const shared = yUndoPluginKey.getState(state) as { undoManager?: { stopCapturing(): void } } | undefined;
         shared?.undoManager?.stopCapturing();
         view.dispatch(closeHistory(tr).scrollIntoView());
+        shared?.undoManager?.stopCapturing();
+        view.dispatch(closeHistory(view.state.tr));
         return true;
       },
     },

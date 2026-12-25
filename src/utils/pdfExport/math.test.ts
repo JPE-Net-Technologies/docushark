@@ -348,6 +348,11 @@ describe('an equation on its own line', () => {
     expect(Object.fromEntries(h.drawn.map((d) => [d.latex.slice(-1), d.numbered]))).toMatchObject({ a: 0, b: 2, d: 3, e: 0 });
   });
 
+  it('has a number of its own each time, though the same is on the page twice', async () => {
+    await print([display('w5a1d2n1'), display('w5a1d2n1')]);
+    expect(h.drawn.map((d) => d.numbered)).toEqual([0, 1]);
+  });
+
   it('starts a page at the top, and moves to one it fits on', async () => {
     const filler = Array.from({ length: 27 }, (_, i) => p(text(`Line ${i}`)));
     const { ctx, equations } = await print([...filler, display('w5a5d5')]);

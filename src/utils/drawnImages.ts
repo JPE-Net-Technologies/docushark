@@ -35,6 +35,11 @@ export function imagesAwaited(): boolean {
   return missing !== null || waiting > 0;
 }
 
+/** Whether what is being drawn now will wait for the images it asks for. */
+export function drawingWaits(): boolean {
+  return missing !== null;
+}
+
 /** Called where a shape is drawn without an image it asked for. */
 export function noteMissingImage(image: MissingImage): void {
   missing?.push(image);

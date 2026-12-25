@@ -78,6 +78,72 @@ describe('a label’s picture', () => {
   });
 });
 
+describe('a page of labels', () => {
+  /** Pictures that take until `finish()`, one each time. */
+  const underWay = () => {
+    const done: Array<() => void> = [];
+    equationPicture.mockImplementation((set, color) => new Promise((resolve) => done.push(() => resolve(picture(set.html, color)))));
+    return { count: () => done.length, finish: async () => { done.shift()!(); await settle(); } };
+  };
+  const draw = (from: number, to: number) => {
+    for (let i = from; i < to; i++) labels.labelEquation(`x_{${i}}`, '#000');
+  };
+
+  it('is made eight at a time, in order, so that the app answers in between', async () => {
+    const pictures = underWay();
+    draw(0, 30);
+    await settle();
+    for (let left = 30; left > 0; left--) {
+      expect(pictures.count(), `${left} left`).toBe(Math.min(8, left));
+      await pictures.finish();
+    }
+    expect(equationPicture.mock.calls.map(([set]) => set.html)).toEqual(Array.from({ length: 30 }, (_, i) => `x_{${i}}`));
+    expect(labels.labelEquation('x_{29}', '#000').state).toBe('ready');
+  });
+
+  it('goes on after some that can’t be loaded or read', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    setEquation.mockImplementation(async (latex) => {
+      const i = Number(/\d+/.exec(latex));
+      if (i < 9) throw new Error('offline');
+      return i < 18 ? null : ({ html: latex } as unknown as SetEquation);
+    });
+    draw(0, 30);
+    await settle();
+    expect(Array.from({ length: 30 }, (_, i) => labels.labelEquation(`x_{${i}}`, '#000').state)).toEqual(
+      Array.from({ length: 30 }, (_, i) => (i < 9 ? 'failed' : i < 18 ? 'unreadable' : 'ready')),
+    );
+  });
+
+  it('has an export’s made at once, also those that were waiting for their turn, and no others', async () => {
+    const pictures = underWay();
+    draw(0, 40);
+    await settle();
+    void images.drawWithImages(() => draw(20, 60), { leftMs: 1 });
+    await settle();
+    expect(equationPicture.mock.calls.map(([set]) => set.html).sort()).toEqual(
+      [...Array.from({ length: 8 }, (_, i) => i), ...Array.from({ length: 40 }, (_, i) => i + 20)].map((i) => `x_{${i}}`).sort(),
+    );
+    for (let i = 0; i < 40; i++) await pictures.finish();
+    expect(pictures.count(), 'eight at a time again').toBe(8);
+    while (pictures.count() > 0) await pictures.finish();
+    expect(equationPicture).toHaveBeenCalledTimes(60);
+  });
+
+  it('isn’t made after it was let go of', async () => {
+    const pictures = underWay();
+    draw(0, 108);
+    await settle();
+    labels.labelEquation('y', '#000');
+    await settle();
+    while (pictures.count() > 0) await pictures.finish();
+    const made = equationPicture.mock.calls.map(([set]) => set.html);
+    expect(made).toContain('y');
+    expect(made, 'the ninth, waiting when it went').not.toContain('x_{8}');
+    expect(made).toHaveLength(108);
+  });
+});
+
 describe('the bound on pictures', () => {
   const drawAll = (names: string[]) => names.map((name) => labels.labelEquation(name, '#000').state);
   const names = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `x_${from + i}`);
@@ -92,6 +158,32 @@ describe('the bound on pictures', () => {
     expect(setEquation, 'the last hundred are kept').not.toHaveBeenCalled();
     labels.labelEquation('x_0', '#000');
     expect(setEquation, 'the first ones are gone').toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the canvas’s when a diagram in the writing is drawn beside it, and the last diagram’s', async () => {
+    const canvas = () => Array.from({ length: 150 }, (_, i) => labels.labelEquation(`c_{${i}}`, '#000').state);
+    const diagram = (name: string) => images.drawWithImages(() => void Array.from({ length: 12 }, (_, i) => labels.labelEquation(`${name}_{${i}}`, '#000')));
+    canvas();
+    await settle();
+    canvas();
+    await settle();
+    equationPicture.mockClear();
+    const made = [];
+    for (const name of ['d', 'd', 'e', 'f', 'd']) {
+      await diagram(name);
+      await settle();
+      made.push(equationPicture.mock.calls.length);
+    }
+    expect(made, 'the last diagram’s are kept, those before it aren’t').toEqual([12, 12, 24, 36, 48]);
+    expect(canvas().every((state) => state === 'ready')).toBe(true);
+    expect(equationPicture, 'none of the canvas’s').toHaveBeenCalledTimes(48);
+
+    // As a rule a diagram shows what is on the canvas too.
+    await diagram('c');
+    await diagram('g');
+    await settle();
+    expect(canvas().every((state) => state === 'ready')).toBe(true);
+    expect(equationPicture, 'only those of the last diagram').toHaveBeenCalledTimes(60);
   });
 
   it('keeps every one a drawing uses, so a crowded page doesn’t ask for them for ever', async () => {

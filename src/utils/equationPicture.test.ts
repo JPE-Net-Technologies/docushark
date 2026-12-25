@@ -111,6 +111,17 @@ describe('KaTeX’s stylesheet', () => {
   });
 });
 
+describe('a formula in a shared document', () => {
+  it('can’t link, load or mark up anything: such a command shows as its name, in red', async () => {
+    const { default: katex } = await import('katex');
+    for (const latex of ['\\href{javascript:alert(1)}{x}', '\\url{https://example.com}', '\\includegraphics{https://example.com/x.png}', '\\htmlClass{a}{x}', '\\htmlId{a}{x}', '\\htmlStyle{position: fixed}{x}', '\\htmlData{a=b}{x}']) {
+      const html = katex.renderToString(latex, { ...modules.KATEX_SETTINGS, output: 'html' });
+      expect(html, latex).toContain(modules.KATEX_SETTINGS.errorColor);
+      expect(html, latex).not.toMatch(/<a |<img |href=|src=| id=|data-|fixed/);
+    }
+  });
+});
+
 describe('setting an equation', () => {
   it('measures it from KaTeX’s own struts, in ems', async () => {
     const set = (await modules.setEquation('\\frac{a}{b}', false))!;
