@@ -102,8 +102,11 @@ export default defineConfig({
         // Returning index.html for `/icons/*.json` makes the icon loader parse
         // HTML as JSON ("Unexpected token '<'") and the category silently empty
         // (JP-325 #2/#12); let those fall through to the network 404 instead.
+        // Nor a published link: its document needs the network anyway, and the
+        // reader gets the current version, not one this browser stored earlier.
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [
+          /^\/d\//,
           /^\/api/,
           /^\/oembed/,
           /^\/\.well-known/,

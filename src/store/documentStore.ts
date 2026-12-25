@@ -6,11 +6,11 @@ import { Box } from '../math/Box';
 import { calculateConnectorWaypoints } from '../engine/OrthogonalRouter';
 import { reseatConnectorAnchors, updateConnectorEndpoints } from '../shapes/Connector';
 import { SpatialIndex } from '../engine/SpatialIndex';
-import { resolveDrawOrder, wouldCreateCycle, wouldExceedMaxDepth, findParentGroup } from '../shapes/GroupHierarchy';
+import { resolveDrawOrder, wouldCreateCycle, wouldExceedMaxDepth, findParentGroup, withGroupContents } from '../shapes/GroupHierarchy';
 import { computeAutoLayout, computeRadialLayout, type AutoLayoutOptions, type RadialLayoutOptions } from '../shapes/autoLayout';
 import { computeCanvasLayout, type CanvasLayoutOptions } from '../shapes/canvasLayout';
 import { layoutWithFrames } from '../shapes/frameLayout';
-import { runWithProvenance } from './writeProvenance';
+import { getProvenance, runWithProvenance } from './writeProvenance';
 
 /**
  * Document state containing all shape data.
@@ -37,6 +37,7 @@ export interface DocumentActions {
    * it has lost is simply not in it.
    */
   replaceShape: (shape: Shape) => void;
+  /** Delete a shape; a group goes with all that's in it. */
   deleteShape: (id: string) => void;
 
   // Batch operations
@@ -48,6 +49,7 @@ export interface DocumentActions {
    */
   addPastedShapes: (shapes: Shape[], topLevelIds: string[]) => void;
   updateShapes: (updates: Array<{ id: string; updates: Partial<Shape> }>) => void;
+  /** Delete shapes; a group goes with all that's in it. */
   deleteShapes: (ids: string[]) => void;
 
   // Z-order operations
@@ -315,16 +317,7 @@ export const useDocumentStore = create<DocumentState & DocumentActions>()(
     },
 
     deleteShape: (id: string) => {
-      set((state) => {
-        if (!state.shapes[id]) {
-          return;
-        }
-        delete state.shapes[id];
-        const index = state.shapeOrder.indexOf(id);
-        if (index !== -1) {
-          state.shapeOrder.splice(index, 1);
-        }
-      });
+      if (get().shapes[id]) get().deleteShapes([id]);
     },
 
     // Batch operations
@@ -362,8 +355,12 @@ export const useDocumentStore = create<DocumentState & DocumentActions>()(
     },
 
     deleteShapes: (ids: string[]) => {
+      // Left behind, a group's shapes would come back on their own: nothing else
+      // draws them (see resolveDrawOrder). A colleague's delete is taken as it is,
+      // or this copy would lose shapes the shared document still has.
+      const going = getProvenance() === 'remote-apply' ? ids : withGroupContents(ids, get().shapes);
       set((state) => {
-        for (const id of ids) {
+        for (const id of going) {
           if (state.shapes[id]) {
             delete state.shapes[id];
           }

@@ -1,7 +1,8 @@
 /**
  * Everyday styling at the shape (DSK-225): selecting one shows a small bar above it
- * with recent style profiles, its colours, and More for the Properties panel. The
- * canvas twin of the prose selection bubble.
+ * with recent style profiles, its colours, what a diagram needs (Group, a name,
+ * Insert in writing), and More for the Properties panel. The canvas twin of the
+ * prose selection bubble.
  *
  * It keeps out of the way while you work on the canvas: during a drag or a resize,
  * in a text edit, with a drawing tool in hand. Phones have their own bar (DSK-223),
@@ -37,6 +38,7 @@ import {
   slotIsMixed,
   SLOT_NAMES,
 } from './selectionBarModel';
+import { GroupTools } from './GroupTools';
 import './CanvasSelectionBar.css';
 
 /** True from pressing the canvas until letting go: a drag, a resize or a marquee. */
@@ -243,6 +245,8 @@ function Bar({ selected, canvasWidth, canvasHeight }: CanvasSize & { selected: S
           />
         </span>
       ))}
+
+      <GroupTools selected={selected} />
 
       {!docked && (
         <>

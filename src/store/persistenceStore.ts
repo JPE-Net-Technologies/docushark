@@ -56,6 +56,8 @@ import { isRemoteDocument, isCachedDocument, isSyncedDocument } from '../types/D
 import { isCollabContentDoc, ensureCollabSessionForDoc, useCollaborationStore } from '../collaboration';
 import { registerOpenDocumentIdSource } from '../collaboration/openDocumentSource';
 import { useWhiteboardStore } from './whiteboardStore';
+import { mayBeElsewhere, sawCopy } from './notesElsewhere';
+import { deletionsToStore, mergeNotes, type WhiteboardState } from '../types/Whiteboard';
 import { blobStorage } from '../storage/BlobStorage';
 import { collectBlobReferences, deriveBlobReferences } from '../storage/AssetBundler';
 import {
@@ -527,6 +529,17 @@ export function loadDocumentFromStorage(id: string): DiagramDocument | null {
 }
 
 /**
+ * A workspace document with this device's whiteboard notes. They don't sync:
+ * the workspace's copy has the notes it was sent with, when it moved there from
+ * this device or another. `onScreen`: those of the document while it's open,
+ * which can be ahead of its stored copy.
+ */
+export function withNotesFromHere(doc: DiagramDocument, onScreen?: WhiteboardState): DiagramDocument {
+  const whiteboard = mergeNotes(mergeNotes(doc.whiteboard, loadDocumentFromStorage(doc.id)?.whiteboard), onScreen);
+  return whiteboard ? { ...doc, whiteboard: { ...whiteboard, isVisible: false } } : doc;
+}
+
+/**
  * Read just the `pdfSettings` slice of a document from disk. Returns
  * `null` when the document is missing or has no settings persisted.
  * Used by the PDF export dialog to seed its form per-document rather
@@ -787,7 +800,9 @@ export function createDocumentFromPageStore(
   const richTextPages = useRichTextPagesStore.getState().serialize();
   const references = useReferenceStore.getState().serialize();
   const fields = useFieldStore.getState().serialize();
-  const whiteboardSnapshot = useWhiteboardStore.getState().getSnapshot();
+  const { deletedNotes, ...whiteboard } = useWhiteboardStore.getState().getSnapshot();
+  // A personal document has no other copy.
+  const hasOtherCopies = isRelayDocId(id);
 
   const doc: DiagramDocument = {
     id,
@@ -802,7 +817,13 @@ export function createDocumentFromPageStore(
     richTextPages,
     references,
     fields,
-    whiteboard: whiteboardSnapshot,
+    whiteboard: {
+      ...whiteboard,
+      // Whether it's open is the screen's, not the document's: older versions
+      // open it when a document says so.
+      isVisible: false,
+      ...deletionsToStore(deletedNotes, (key) => hasOtherCopies && mayBeElsewhere(id, key)),
+    },
   };
 
   // Preserve PDF export settings — these are owned by the document, not
@@ -917,8 +938,7 @@ function loadMigratedDocumentToPageStore(doc: DiagramDocument): void {
       useRichTextPagesStore.getState().loadPages(doc.richTextPages);
     } else {
       // Backwards compatibility: reset to default page
-      useRichTextPagesStore.setState({ pages: {}, pageOrder: [], activePageId: null });
-      useRichTextPagesStore.getState().initializeDefaultPage();
+      useRichTextPagesStore.getState().startOver();
     }
 
     // Load reference library (JP-89) — clear when absent so a prior document's
@@ -943,12 +963,11 @@ function loadMigratedDocumentToPageStore(doc: DiagramDocument): void {
     // included. None when absent, so a prior document's never bleed in.
     useDocumentSettingsStore.getState().load(doc.settings, doc.id);
 
-    // Load whiteboard state (or initialize with defaults if not present)
-    if (doc.whiteboard) {
-      useWhiteboardStore.getState().loadSnapshot(doc.whiteboard);
-    } else {
-      useWhiteboardStore.getState().reset();
-    }
+    // Load whiteboard state (or initialize with defaults if not present).
+    // Whether it's open isn't the document's to say: the one on screen, loaded
+    // again, leaves it as it is, and any other starts with it closed.
+    const isVisible = useWhiteboardStore.getState().isVisible && usePersistenceStore.getState().currentDocumentId === doc.id;
+    useWhiteboardStore.getState().loadSnapshot({ ...doc.whiteboard, isVisible });
   });
 }
 
@@ -1036,8 +1055,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           useRichTextStore.getState().reset();
 
           // Reset rich text pages and initialize with default page
-          useRichTextPagesStore.setState({ pages: {}, pageOrder: [], activePageId: null });
-          useRichTextPagesStore.getState().initializeDefaultPage();
+          useRichTextPagesStore.getState().startOver();
 
           // Reset the reference library (JP-89) for the new empty document
           useReferenceStore.getState().clear();
@@ -1606,9 +1624,10 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         }
       },
 
-      // Mark document as dirty
+      // Mark document as dirty. Once: every `set` writes the whole document
+      // index to localStorage, and a drag calls this at each of its steps.
       markDirty: () => {
-        set({ isDirty: true });
+        if (!get().isDirty) set({ isDirty: true });
       },
 
       // Set auto-save
@@ -1950,11 +1969,15 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         if (!reloading) runBeforeDocumentSwitch();
         flushAutoSaveNow();
 
+        const onScreen = reloading && !get().relayDocContentPending;
         // Ensure relay document flag is set for documents loaded from host
         const docWithRelayFlag = {
-          ...doc,
+          ...withNotesFromHere(doc, onScreen ? useWhiteboardStore.getState().getSnapshot() : undefined),
           isRelayDocument: true,
         };
+        // Both stay in memory, and the document may be opened from either again.
+        sawCopy(doc);
+        sawCopy(docWithRelayFlag);
 
         // Refusals first, before anything moves: the version gate (JP-347,
         // DocumentVersionError), then the stored copy (DSK-315,

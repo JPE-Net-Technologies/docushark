@@ -23,10 +23,10 @@ export interface MountedPageFlush {
   editorPageId: string | null;
   /** The page the panel shows (its last loaded page). */
   shownPageId: string | null;
-  /** The document the panel last loaded. */
-  panelDocId: string | null;
-  /** The open document, the one being saved (null until a new one's first save). */
-  openDocId: string | null;
+  /** The load of the pages store the panel's editor shows (`loads`; null before its first). */
+  shownLoad: number | null;
+  /** The store's load now: another one once a document has been opened or started. */
+  storeLoad: number;
   /** A page load is in flight: the editor still holds the previous page. */
   loading: boolean;
   /** The editor accepts edits; a read-only one holds nothing unsaved. */
@@ -49,6 +49,6 @@ export function shouldFlushMountedPage(s: MountedPageFlush): boolean {
     !s.loading &&
     s.editable &&
     shouldPersistLeavingPage(s.editorPageId, s.shownPageId) &&
-    s.panelDocId === s.openDocId
+    s.shownLoad === s.storeLoad
   );
 }

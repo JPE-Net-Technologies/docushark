@@ -15,6 +15,8 @@ import { isFrame } from '../shapes/frames';
 import { replaceFileContents } from '../services/FileReplaceService';
 import { selectConnectedChain, autoLayoutSelection, radialLayoutSelection, canRadialLayoutSelection } from '../engine/selectionLayout';
 import { canFitToContent, fitSelectionToContent } from '../engine/fitToContent';
+import { groupSelection } from '../engine/groupCommands';
+import { canInsertInWriting, insertInWriting } from './insertInWriting';
 import { nanoid } from 'nanoid';
 import './ContextMenu.css';
 
@@ -193,7 +195,6 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
   const updateShape = useDocumentStore((state) => state.updateShape);
   const select = useSessionStore((state) => state.select);
   const clearSelection = useSessionStore((state) => state.clearSelection);
-  const groupShapes = useDocumentStore((state) => state.groupShapes);
   const ungroupShape = useDocumentStore((state) => state.ungroupShape);
   const deleteShapes = useDocumentStore((state) => state.deleteShapes);
   const bringToFrontMultiple = useDocumentStore((state) => state.bringToFrontMultiple);
@@ -308,14 +309,9 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
   }, [onClose]);
 
   const handleGroup = useCallback(() => {
-    if (canGroup) {
-      push('Group shapes');
-      const groupId = nanoid();
-      groupShapes(selectedArray, groupId);
-      select([groupId]);
-    }
+    groupSelection();
     onClose();
-  }, [canGroup, selectedArray, push, groupShapes, select, onClose]);
+  }, [onClose]);
 
   const handleUngroup = useCallback(() => {
     if (singleGroupSelected && firstShape && isGroup(firstShape)) {
@@ -605,6 +601,12 @@ export function ContextMenu({ x, y, world, onClose, onExport, onSaveToLibrary }:
             <button className="context-menu-item" onClick={handleUngroup}>
               <span className="context-menu-label">Ungroup</span>
               <span className="context-menu-shortcut">{commandShortcut('edit.ungroup')}</span>
+            </button>
+          )}
+
+          {canInsertInWriting() && (
+            <button className="context-menu-item" onClick={() => { void insertInWriting(); onClose(); }}>
+              <span className="context-menu-label">Insert in writing</span>
             </button>
           )}
 

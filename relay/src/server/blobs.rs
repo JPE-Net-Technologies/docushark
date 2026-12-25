@@ -845,8 +845,9 @@ impl BlobStore {
     /// [`POSSESSION_TTL_MS`] they may then name the blob in a document, as a
     /// write that sends the bytes in the same call may: they have the file, so
     /// the document reveals nothing to them. Bytes put on an upload URL go
-    /// straight to object storage, so the relay never sees who sent them, and
-    /// a finalize records nothing here.
+    /// straight to object storage, so the relay never sees who sent them: a
+    /// finalize records it only when the URL was bound and storage kept the
+    /// caller's own nonce.
     pub fn record_possession(&self, ws: &WorkspaceId, user: &str, hash: &str) {
         self.record_possession_at(ws, user, hash, epoch_ms());
     }

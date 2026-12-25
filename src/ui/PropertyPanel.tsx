@@ -1829,6 +1829,16 @@ function PropertyPanelBody({ layersTab = false }: { layersTab?: boolean }) {
         {isGroupSelected && (
           <>
             <PropertySection id="group" title="Group" defaultExpanded>
+              <div className="compact-string-row">
+                <input
+                  type="text"
+                  aria-label="Group name"
+                  value={(shape as GroupShape).name || ''}
+                  onChange={(e) => handleBulkUpdate({ name: e.target.value })}
+                  placeholder="Name this group..."
+                  className="property-text-input"
+                />
+              </div>
               <ProfileProp name="opacity">
                 <CompactSliderInput
                   label="Opacity"

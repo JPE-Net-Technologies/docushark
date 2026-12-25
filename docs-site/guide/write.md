@@ -75,8 +75,8 @@ Choose **Insert → Upload image**, type `/image`, or paste a screenshot or copi
 
 Equations use LaTeX.
 
-- **Inline:** type `$E = mc^2$` with dollar signs on both sides, or choose **Insert → Insert inline equation**.
-- **On its own line:** type `$$` before and after, or choose **Insert → Insert block equation**, write the equation, and press `Ctrl+Enter` to insert it.
+- **Inline:** type `$E = mc^2$` with dollar signs on both sides, or choose **Insert → Insert inline equation**. Leave no space just inside the dollar signs: `$5 now and $10 later` stays text.
+- **On its own line:** type `$$` before and after, or choose **Insert → Insert block equation**, write the equation, and press `Ctrl+Enter` to insert it. It takes both closing dollar signs; with one, the line stays as you typed it.
 
 Shape labels on the canvas can be equations too; see [Draw](./draw#text-and-labels).
 
@@ -88,7 +88,13 @@ Shape labels on the canvas can be equations too; see [Draw](./draw#text-and-labe
 
 ## Diagrams in your writing {#diagrams}
 
-To show part of a canvas inside your writing, group the shapes on the canvas first ([Draw](./draw#arrange)). Then choose **Diagram group** on the ribbon's **Insert** tab, or type `/group`, and pick the group; on a computer, right-clicking in your writing and choosing **Insert Group** lists them too. It appears as a picture of the diagram. After you change the diagram, use the refresh button on the picture to update it. Embedded groups are included in PDF exports.
+Select the shapes on the canvas and choose **Insert in writing**, on the bar above them or in their right-click menu. The diagram appears after the paragraph you were last in (or the whole list, table or callout, if you were inside one), or at the end of the page. Several shapes are grouped first, so they stay together.
+
+You can also start from the writing: choose **Diagram** on the ribbon's **Insert** tab, type `/diagram`, or right-click and choose **Insert Diagram…**. The list has the groups on every canvas page, with a picture of the one you're on. Search, move with the arrow keys, and press `Enter`.
+
+When you change the diagram on the canvas, it changes in your writing too. Select it there and choose **Open diagram**, or double-click it, to go to its shapes. If its group is deleted or ungrouped, a note takes its place until you undo that or remove it. PDF exports include it.
+
+A name makes a diagram easier to find: see [Groups](./draw#groups).
 
 ## Citations {#citations}
 

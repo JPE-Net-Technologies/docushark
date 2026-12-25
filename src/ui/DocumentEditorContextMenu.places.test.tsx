@@ -9,7 +9,7 @@ import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { sharedProseExtensions, sharedProseEditorProps } from './TiptapEditor';
 import { DocumentEditorContextMenu, type DocumentEditorContextMenuProps } from './DocumentEditorContextMenu';
-import { INSERT_COMMANDS } from '../tiptap/slashCommands';
+import { INSERT_COMMANDS, registerSlashUiHandler } from '../tiptap/slashCommands';
 
 let editor: Editor;
 
@@ -93,11 +93,20 @@ describe('prose context menu: where you clicked (DSK-213)', () => {
     editor.commands.setTextSelection(17);
     renderMenu();
     fireEvent.mouseEnter(item('Insert'));
-    // A diagram group is the menu's own Insert Group, which lists the groups (DSK-206).
+    // A diagram is the menu's own Insert Diagram, a step nearer (DSK-206).
     for (const command of INSERT_COMMANDS.filter((c) => c.id !== 'group')) expect(item(command.title)).toBeTruthy();
-    expect(screen.queryByText('Diagram group')).toBeNull();
-    expect(item('Insert Group')).toBeTruthy();
+    expect(screen.queryByText('Diagram')).toBeNull();
+    expect(item('Insert Diagram…')).toBeTruthy();
     fireEvent.click(item('Divider'));
     expect(editor.getHTML()).toContain('<hr');
+  });
+
+  it('Insert Diagram opens the picker "/" does, once the menu has gone', () => {
+    const order: string[] = [];
+    renderMenu({ onClose: () => order.push('closed') });
+    const unregister = registerSlashUiHandler('group', () => order.push('picker'));
+    fireEvent.click(item('Insert Diagram…'));
+    unregister();
+    expect(order).toEqual(['closed', 'picker']);
   });
 });

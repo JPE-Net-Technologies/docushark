@@ -15,6 +15,7 @@ import { withPathRecording } from '../shapes/path/RecordedPath';
 import { svgCanvasContext } from './svgExport/svgCanvas';
 import { fontsOf } from '../fonts/canvasFont';
 import { fontsReady } from '../fonts/fontLoader';
+import { drawWithImages, imagesArrive, missingFrom, type ImagesWait, type MissingImage } from './drawnImages';
 import type { GroupLabelPosition } from '../shapes/GroupStyles';
 
 /**
@@ -44,6 +45,10 @@ export interface ExportOptions {
    * unknown. Default: 'auto'.
    */
   autoInk?: 'auto' | 'black' | 'white';
+  /** How long to wait for icons, file previews and equations that aren't loaded yet. Default: 5 seconds. */
+  imagesWait?: ImagesWait;
+  /** Told which of them the picture went without. */
+  onImagesMissing?: (images: MissingImage[]) => void;
 }
 
 /**
@@ -314,9 +319,14 @@ export async function exportToPng(
     // these shapes use, or the image would hold their fallbacks.
     await fontsReady(fontsOf(Object.values(data.shapes)));
 
-    // Apply scale
-    ctx.scale(scale, scale);
-    drawExport(ctx, data, options, bounds, { width: width / scale, height: height / scale });
+    const extent = { width: width / scale, height: height / scale };
+    const draw = () => {
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      ctx.clearRect(0, 0, extent.width, extent.height);
+      drawExport(ctx, data, options, bounds, extent);
+    };
+    const missing = await drawWithImages(draw, options.imagesWait);
+    options.onImagesMissing?.(missing);
 
     // Convert to blob and cleanup
     return await new Promise((resolve, reject) => {
@@ -415,6 +425,19 @@ export function drawExport(
   } finally {
     setRenderContext(null);
   }
+}
+
+/**
+ * Wait for the icons, previews and equations a drawing shows, for one that can't
+ * be wiped and drawn again (the PDF, an SVG): they're asked for by drawing it out
+ * of sight.
+ */
+export async function imagesForDrawing(data: ExportData, options: ExportOptions, bounds: Box): Promise<void> {
+  const ctx = document.createElement('canvas').getContext('2d');
+  if (!ctx) return;
+  const missing = missingFrom(() => drawExport(ctx, data, options, bounds, { width: bounds.width, height: bounds.height }));
+  await imagesArrive(missing, options.imagesWait);
+  options.onImagesMissing?.(missing.filter((image) => !image.ready()));
 }
 
 /**
@@ -528,6 +551,7 @@ function resolveAutoColorsForExport(data: ExportData, options: ExportOptions): R
 /**
  * Export shapes as an SVG (DSK-44): drawn by the shapes' own handlers, as the
  * canvas, the PNG and the PDF are, through a canvas context that writes SVG.
+ * It draws at once: await `imagesForDrawing` first.
  */
 export function exportToSvg(data: ExportData, options: ExportOptions): string {
   const bounds = getExportBounds(data, options.scope);

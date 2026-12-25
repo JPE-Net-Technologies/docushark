@@ -18,7 +18,7 @@ Canvas pages are for diagrams: a flowchart, an architecture, a data model, a seq
 | Pan | Scroll; `Shift`+scroll moves sideways. Or drag with the middle button. | Scroll with two fingers | `W` `A` `S` `D`, or the arrow keys when nothing is selected |
 | Zoom | `Ctrl`+scroll (`Cmd` on a Mac), towards the pointer | Pinch | `Q` and `E` |
 
-The **Pan** tool (`H`) lets you drag the view without selecting anything. On some Linux systems a trackpad pinch doesn't zoom; `Q` and `E` always do.
+With the **Pan** tool (`H`), drag anywhere to move the canvas: the drawing goes with the pointer, and nothing is selected. On some Linux systems a trackpad pinch doesn't zoom; `Q` and `E` always do.
 
 On a touch screen, drag two fingers to pan and pinch to zoom. They never select the shape under them: a press waits a moment for a second finger before it selects. If two-finger gestures still select, raise **Two-finger wait** in [Settings → General](./make-it-yours#settings).
 
@@ -35,7 +35,7 @@ The tool row above the canvas holds the tools. Rest the pointer on one for its n
 | Tool | Key | How to use it |
 |---|---|---|
 | **Select** | `V` | Click a shape to select it; `Shift`+click adds or removes one; drag across empty canvas to select an area. |
-| **Pan** | `H` | Drag to move the view. |
+| **Pan** | `H` | Drag to move the canvas. |
 | **Rectangle** | `R` | Drag to draw. Hold `Shift` for a square. |
 | **Ellipse** | `O` | Drag to draw. Hold `Shift` for a circle. |
 | **Line** | `L` | Drag from start to end. |
@@ -60,13 +60,21 @@ Each stroke is one shape: select it by clicking its line, then move, resize, rot
 - **Resize** by dragging a handle. Hold `Shift` to keep the proportions; some library shapes and icons always keep theirs.
 - **Rotate** by dragging the round handle above the shape. Hold `Shift` to turn in steps of 15°.
 - **Copy and paste** with `Ctrl+C` and `Ctrl+V`; a pasted copy lands slightly offset so you can see it.
-- **Group** shapes with `Ctrl+G` and ungroup them with `Ctrl+Shift+G`, or right-click. Groups can hold groups. Double-click a group to work on a shape inside it; the status bar shows **In group**, and its **×** takes you back out. To put a shape into an existing group, right-click it in the **Layers** panel and choose **Add to Group**. To move several, select them and right-click one of them.
 - **Align and distribute:** select two or more shapes, and Properties shows buttons to line them up by their edges or centres, or space them evenly. The same actions are in the command palette (`Ctrl+K`).
 - **Tidy a diagram** in one step: select a shape, press `Ctrl+Shift+A` to select everything connected to it, then `Ctrl+Shift+L` to lay it out from top to bottom. **Auto-layout selection (left to right)** is in the command palette, and so is **Auto-layout selection (radial)** for a mind map or a hub with spokes: select the shape that belongs in the middle and its connected shapes go on rings around it. With several shapes selected, the most-connected one goes in the middle. A [frame](#frames) moves with everything in it, so a layout never moves a shape into or out of one: arranging a shape inside a frame with shapes outside it moves the whole frame, and shapes all inside one frame are arranged inside it, or stay put if they don't fit. To tidy only what a frame holds, select the frame with its shapes, as dragging a box around it does. To tidy a whole page, **Auto-layout canvas** (in the command palette, or right-click an empty spot on the canvas) lays out every connected diagram and keeps them apart. Lone shapes, frames such as swimlanes and whatever is drawn on them, groups and locked shapes stay where they are.
 - **Stacking:** right-click a shape and choose **Bring to Front** or **Send to Back**, or drag it in the **Layers** panel. The list shows the front first, and a line marks where a dragged row will land: drop on a row's upper half to put it above that row, on its lower half to put it below, or on the middle of a group's row to put it in the group, in front. To move several, select them and drag one: they move together, keeping their order. Dragging near the top or bottom of the list scrolls it. On a touch screen, drag a row by its grip, the dotted mark at its start.
 - **Layers** lists every shape on the page, front to back. In Designer, Technician and Power it's a tab beside **Properties**; **Show layers** in the command palette opens it in any layout. Select a shape on the canvas and the list shows its row, opening the groups it's in. On the tab, right-click a row and choose **Show properties** to edit that shape.
 
 Right-click a shape, or press and hold it on a touch screen, for everything else you can do with it: group and ungroup, **Select connected**, **Auto-layout** (with two or more selected; **Radial** also works from one connected shape), stacking, **Paste here**, **Save to Library…**, **Export Selection…** and **Delete**. That selects the shape; if it's already part of your selection, the menu acts on all of it. On a touch screen, tap a submenu such as **Auto-layout** to open it.
+
+## Groups {#groups}
+
+A group moves and copies as one. Select shapes and choose **Group** on the bar above them, or press `Ctrl+G`; **Ungroup** is in the same place, or `Ctrl+Shift+G`. Groups can hold groups. Deleting a group deletes what's in it; ungroup first to keep the shapes.
+
+- **Work inside one:** double-click it, then the shape you want. The status bar shows **In group**, and its **×** takes you back out.
+- **Name it:** choose **Name this group** on the bar, or type the name in **Properties**. The name finds it in **Layers** and when you [put it in your writing](./write#diagrams). It isn't drawn; a **Label**, in Properties, is.
+- **Add to it:** right-click a shape in the **Layers** panel and choose **Add to Group**. To move several, select them and right-click one of them.
+- **Show it in your writing:** choose **Insert in writing** on the bar. See [Diagrams in your writing](./write#diagrams).
 
 ## Frames {#frames}
 
@@ -83,7 +91,7 @@ A frame marks out an area of the canvas under a title: one part of a diagram, a 
 
 **Label a shape** by double-clicking it and typing. **Enter** keeps the label, **Shift+Enter** starts a new line, and **Escape** cancels the edit; clicking elsewhere keeps it too. Connectors take labels the same way. A group's label goes under **Label** in Properties.
 
-**Equations:** start a label with `=` and the rest is read as LaTeX. For example, `=\sum_{i=1}^{n} x_i` draws the sum.
+**Equations:** start a label with `=` and the rest is read as LaTeX. For example, `=\sum_{i=1}^{n} x_i` draws the sum. LaTeX that can't be read stays as you typed it, in red. PNG, SVG and PDF exports show the equation too; in an SVG it's an embedded image.
 
 **Fonts.** Shapes use the [document font](./write#document-font) until you give one its own. In Properties, choose **Font** under **Label**, or under **Text** for a text box:
 
@@ -99,6 +107,7 @@ Select a shape and the **selection bar** appears above it:
 
 - **Style profiles** you used last: rest on one to preview it on the canvas, click it to apply it, or use the arrow for the full list.
 - **Colours:** fill, outline and text, for whichever the selection has.
+- **For a diagram:** [**Group**](#groups) and **Ungroup**, the group's name, and **Insert in writing**.
 - **More:** opens **Properties**, which then follows your selection until you close it.
 
 **Properties** shows everything about the selection: its **Style** profile, its **Appearance** (fill, outline and its width, opacity, and for rectangles, rounded corners), its **Label**, an **Icon**, and its **Position**, rotation and **Size**. Groups add a background pattern and a shadow. With several shapes selected, a change applies to all of them.

@@ -878,8 +878,10 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
         {/* Shape Search (Ctrl+F) */}
         <ShapeSearchPanel isOpen={isSearchOpen} onClose={() => setIsSearchOpen(false)} />
 
-        {/* Whiteboard overlay (Ctrl+I) */}
-        <Whiteboard />
+        {/* Whiteboard overlay (Ctrl+I). What a note holds comes with the document. */}
+        <ErrorBoundary sectionName="Whiteboard">
+          <Whiteboard />
+        </ErrorBoundary>
 
       {/* Toast notifications (incl. the blob-sync progress bridge) */}
       <NotificationToast />

@@ -270,14 +270,34 @@ describe('grouping in a collaborative document', () => {
     expectSound(['a', 'g', 'd']);
   });
 
-  it('undoes a delete of a whole group', () => {
+  it('deletes a group with what’s in it, for everyone, and undoes it', () => {
     openDocument([...baseShapes(), group('g', ['b', 'c'])], ['a', 'g', 'd']);
-    edit(() => store().deleteShapes(['g', 'b', 'c']));
+    edit(() => store().deleteShapes(['g']));
     expectSound(['a', 'd']);
+    expect(yShapeIds()).toEqual(['a', 'd']);
     undo();
+    expect(yShapeIds()).toEqual(['a', 'b', 'c', 'd', 'g']);
     expect(store().shapes['g']).toBeDefined();
     expect(store().shapes['b']).toBeDefined();
     expectSound(['a', 'g', 'd']);
+  });
+
+  it('takes only what a colleague deleted, so what they kept isn’t lost here', () => {
+    // An older editor deletes the group and leaves its shapes in the document.
+    openDocument([...baseShapes(), group('g', ['b', 'c'])], ['a', 'g', 'd']);
+    act(() => {
+      const theirs = new Y.Doc();
+      Y.applyUpdate(theirs, Y.encodeStateAsUpdate(yjs().getDoc()));
+      theirs.transact(() => {
+        theirs.getMap(`shapes:${PAGE}`).delete('g');
+        const order = theirs.getArray<string>(`shapeOrder:${PAGE}`);
+        order.delete(order.toArray().indexOf('g'), 1);
+      });
+      Y.applyUpdate(yjs().getDoc(), Y.encodeStateAsUpdate(theirs), 'colleague');
+    });
+    expect(Object.keys(store().shapes).sort()).toEqual(yShapeIds());
+    expect(yShapeIds()).toEqual(['a', 'b', 'c', 'd']);
+    expect(orphans()).toEqual([]);
   });
 
   it('undoes moving a shape into a group', () => {

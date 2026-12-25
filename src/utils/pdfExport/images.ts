@@ -155,33 +155,32 @@ export async function svgToPdfImage(
  * This is needed because jsPDF doesn't support SVG directly.
  */
 export async function convertSvgToPng(svgDataUrl: string, scale: number = SVG_BASE_SCALE): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => {
-      // Create canvas with scaled dimensions for better quality
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.round(img.naturalWidth * scale);
-      canvas.height = Math.round(img.naturalHeight * scale);
-
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        reject(new Error('Failed to get canvas context'));
-        return;
-      }
-
-      // Draw SVG to canvas
-      ctx.scale(scale, scale);
-      ctx.drawImage(img, 0, 0);
-
-      // Convert to PNG data URL
-      const pngDataUrl = canvas.toDataURL('image/png');
-      resolve(pngDataUrl);
-    };
-    img.onerror = () => {
-      reject(new Error('Failed to load SVG image'));
-    };
+  const img = new Image();
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error('Failed to load SVG image'));
     img.src = svgDataUrl;
   });
+  return imageToPng(img, scale);
+}
+
+/** A loaded image as a PNG data URL, at `scale` times its own size. */
+export function imageToPng(img: HTMLImageElement, scale: number): string {
+  // Create canvas with scaled dimensions for better quality
+  const canvas = document.createElement('canvas');
+  // At least a pixel each way: an extreme shape rounds to none, and a canvas
+  // without pixels has no PNG, on which the whole export would fail.
+  canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Failed to get canvas context');
+  ctx.scale(scale, scale);
+  ctx.drawImage(img, 0, 0);
+  const png = canvas.toDataURL('image/png');
+  // Its memory goes now, not when the browser gets to it: an export draws many.
+  canvas.width = 0;
+  canvas.height = 0;
+  return png;
 }
 
 /**

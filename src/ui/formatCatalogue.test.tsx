@@ -17,7 +17,8 @@ import {
   BUBBLE_SECTIONS, FORMAT_CATALOGUE, HOME_FOLD_PRIORITY, HOME_GROUP_ORDER, PHONE_SECTIONS,
   bubbleEntries, homeGroupEntries, normalizeHomeOrder, phoneEntries, type FormatEntry,
 } from './formatCatalogue';
-import { formatPaletteCommands, setActiveProseEditor } from './formatPalette';
+import { setActiveProseEditor } from './activeProseEditor';
+import { formatPaletteCommands } from './formatPalette';
 import { getPaletteCommands } from '../engine/CommandRegistry';
 import { useSessionStore } from '../store/sessionStore';
 import { extensions } from './TiptapEditor';

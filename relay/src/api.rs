@@ -324,8 +324,9 @@ pub(crate) fn normalize_stored_mime(mime: &str) -> String {
 /// enforcement on, an orphan blob (no referencing doc) is readable only by
 /// whoever sent its bytes; not by a workspace owner or admin either. Every read
 /// by hash asks this: `GET /api/blobs/:hash`, `download-url` and the upload
-/// shortcut (MCP `get_file` asks [`blob_read_allowed`]). `HEAD` tells any
-/// member whether the workspace stores the blob.
+/// shortcut (MCP `get_file` asks [`blob_read_allowed`]). With upload links
+/// bound, so do `HEAD` and `finalize`; without, `HEAD` tells any member
+/// whether the workspace stores the blob.
 pub(crate) fn caller_can_read_blob(
     state: &Arc<ServerState>,
     ws: &WorkspaceId,
@@ -1133,15 +1134,18 @@ async fn blob_upload_url_handler(
     };
 
     // Dedup: the workspace already has this blob → client skips upload+finalize.
-    // Only for a caller who may read it: anyone else gets the filesystem
-    // backend's answer and sends the bytes through the relay's proxy upload,
-    // which checks them. An upload URL for a stored hash could overwrite the
-    // stored object, so none is given.
+    // Only for a caller who may read it. With upload links bound, anyone else
+    // gets a link as for a file that isn't stored: it can only store the same
+    // bytes again. Without, they get the filesystem backend's answer and send
+    // the bytes through the relay's proxy upload, which checks them: an
+    // unbound URL for a stored hash could overwrite the stored object.
     if state.blob_store().exists(&ws, &hash) {
         if caller_can_read_blob(&state, &ws, &hash, &claims.sub, role) {
             return (StatusCode::OK, Json(json!({ "exists": true }))).into_response();
         }
-        return (StatusCode::CONFLICT, ApiError::body("presign_unsupported")).into_response();
+        if !s3.binds_uploads() {
+            return (StatusCode::CONFLICT, ApiError::body("presign_unsupported")).into_response();
+        }
     }
 
     // Per-request size ceiling (mirrors the proxy body limit, JP-125).
@@ -1156,8 +1160,11 @@ async fn blob_upload_url_handler(
     // Projected per-workspace quota — re-checked authoritatively at finalize.
     // JP-443: gate against the quota remaining after recorded document bytes,
     // so blobs + docs share the single storage meter.
+    // With upload links bound, the file may be stored and counted already, sent
+    // by someone else, and the caller can't be told. So only a file larger than
+    // the whole quota is refused here, and finalize decides the rest.
     if let Some(quota) = state.blob_quota_remaining(&ws, limits) {
-        let used = state.blob_store().get_workspace_size(&ws);
+        let used = if s3.binds_uploads() { 0 } else { state.blob_store().get_workspace_size(&ws) };
         if used.saturating_add(req.size) > quota {
             return (
                 StatusCode::INSUFFICIENT_STORAGE,
@@ -1176,7 +1183,11 @@ async fn blob_upload_url_handler(
     if !state.doc_store().closures().writable(&ws) {
         return unavailable(WorkspaceUnavailable::Unreadable);
     }
-    let mint = s3.presign_put(&ws, &hash, &mime);
+    let mint = if s3.binds_uploads() {
+        s3.presign_put_bound(&ws, &claims.sub, &hash, &mime)
+    } else {
+        s3.presign_put(&ws, &hash, &mime)
+    };
     let headers_obj: serde_json::Map<String, Value> = mint
         .headers
         .iter()
@@ -1210,7 +1221,7 @@ async fn blob_finalize_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, _role, limits) = match resolve_workspace(&state, &claims).await {
+    let (ws, role, limits) = match resolve_workspace(&state, &claims).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -1226,19 +1237,70 @@ async fn blob_finalize_handler(
     };
 
     // Authoritative size from the object store; absent = the PUT never landed.
-    let size = match s3.head_object(&ws, &hash).await {
-        Ok(Some(size)) => size,
-        Ok(None) => {
-            return (StatusCode::NOT_FOUND, ApiError::body("object_not_uploaded")).into_response();
+    // With upload links bound, also the nonce of the link that stored the
+    // bytes, which says whether the caller sent them, and the checksum storage
+    // checked them against, which must be the file's. Bytes storage didn't
+    // check are refused, and nothing is recorded. A reader's finalize of a file
+    // that is recorded already changes nothing, so it asks for no checksum: the
+    // relay's own uploads have none.
+    let (size, sent) = if s3.binds_uploads() {
+        match s3.head_object_checked(&ws, &hash).await {
+            Ok(Some(object)) => {
+                let sent = s3.stored_through_link_of(&object, &ws, &claims.sub, &hash);
+                // A file the caller neither sent nor may read is answered as
+                // one that isn't stored: its hash alone would tell them it is,
+                // and a finalize would bring back one deleted a moment ago.
+                if !sent && !caller_can_read_blob(&state, &ws, &hash, &claims.sub, role) {
+                    if object.nonce.is_none() {
+                        log::warn!(
+                            "finalize refused for {}/{}: storage kept no upload nonce for the object: stored another \
+                             way, or by storage that keeps no user metadata ([storage.s3] bind_uploads needs it)",
+                            ws.as_str(),
+                            hash
+                        );
+                    }
+                    return (StatusCode::NOT_FOUND, ApiError::body("object_not_uploaded")).into_response();
+                }
+                if !object.checksum_matches(&hash) && (sent || !state.blob_store().exists(&ws, &hash)) {
+                    log::warn!(
+                        "finalize refused for {}/{}: {}",
+                        ws.as_str(),
+                        hash,
+                        if object.checksum_sha256.is_none() {
+                            "storage kept no SHA-256 checksum for the object: stored another way, or by storage \
+                             that doesn't check one on a presigned upload ([storage.s3] bind_uploads needs it)"
+                        } else {
+                            "the object's SHA-256 checksum isn't the file's"
+                        }
+                    );
+                    return (StatusCode::CONFLICT, ApiError::body("upload_unverified")).into_response();
+                }
+                (object.size, sent)
+            }
+            Ok(None) => {
+                return (StatusCode::NOT_FOUND, ApiError::body("object_not_uploaded")).into_response();
+            }
+            Err(e) => {
+                log::warn!("finalize HEAD failed for {}/{}: {}", ws.as_str(), hash, e);
+                return (StatusCode::BAD_GATEWAY, ApiError::body("blob store unavailable")).into_response();
+            }
         }
-        Err(e) => {
-            log::warn!("finalize HEAD failed for {}/{}: {}", ws.as_str(), hash, e);
-            return (
-                StatusCode::BAD_GATEWAY,
-                ApiError::body("blob store unavailable"),
-            )
-                .into_response();
-        }
+    } else {
+        let size = match s3.head_object(&ws, &hash).await {
+            Ok(Some(size)) => size,
+            Ok(None) => {
+                return (StatusCode::NOT_FOUND, ApiError::body("object_not_uploaded")).into_response();
+            }
+            Err(e) => {
+                log::warn!("finalize HEAD failed for {}/{}: {}", ws.as_str(), hash, e);
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    ApiError::body("blob store unavailable"),
+                )
+                    .into_response();
+            }
+        };
+        (size, false)
     };
 
     // Re-run the quota against the *real* size; a new grant that would exceed
@@ -1274,13 +1336,18 @@ async fn blob_finalize_handler(
         .record_finalized_blob(&ws, &hash, size, &mime, &claims.sub)
     {
         // The bytes went straight to storage, so the relay never saw who sent
-        // them: a finalize records no one as having the file
-        // (`BlobStore::record_possession`).
-        Ok(meta) => (
-            StatusCode::OK,
-            Json(json!({ "success": true, "hash": meta.hash, "size": meta.size })),
-        )
-            .into_response(),
+        // them: only a bound link's nonce says so. Otherwise a finalize
+        // records no one as having the file (`BlobStore::record_possession`).
+        Ok(meta) => {
+            if sent {
+                state.blob_store().record_possession(&ws, &claims.sub, &hash);
+            }
+            (
+                StatusCode::OK,
+                Json(json!({ "success": true, "hash": meta.hash, "size": meta.size })),
+            )
+                .into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, ApiError::body(e)).into_response(),
     }
 }
