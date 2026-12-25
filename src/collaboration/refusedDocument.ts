@@ -7,14 +7,14 @@
  * Or its content is nowhere in the workspace, lost with a server's disk, say.
  * Nothing from there can replace what is changed here, so it takes edits. The
  * first one is saved with the whole document, as the relay counts on
- * (`handle_join_doc` in `relay/src/server/mod.rs`). Then it can go live.
+ * (`handle_join_doc` in `relay/src/server/mod.rs`), and it can go live.
  */
 import { RelayError } from '../api/relayClient';
 import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { getDocProvider } from '../store/relayDocumentStore';
 import { isForeignRelayDoc } from '../types/DocumentRegistry';
-import { isKnownToRelay, useCollaborationStore } from './collaborationStore';
+import { useCollaborationStore } from './collaborationStore';
 
 /** The session started here. Refused as well, the document isn't asked for once more. */
 let secondTry: number | null = null;
@@ -35,30 +35,27 @@ async function isInWorkspace(docId: string): Promise<boolean> {
 /** Find out why the open document was refused: open it again, or let it be edited here. */
 export async function openRefusedDocumentAgain(docId: string): Promise<void> {
   const collab = useCollaborationStore.getState;
-  const registry = useDocumentRegistry.getState;
   const session = collab().sessionEpoch;
-  const record = registry().getRecord(docId);
+  const record = useDocumentRegistry.getState().getRecord(docId);
   // Another relay than its own has no say about it.
   if (session === secondTry || !record || isForeignRelayDoc(record, useConnectionStore.getState().host?.address)) return;
   try {
     const isThere = await isInWorkspace(docId);
     // It was closed meanwhile, or did go live.
-    if (collab().sessionEpoch !== session || !collab().isJoinRefused) return;
+    if (collab().sessionEpoch !== session || collab().joinRefusal !== 'refused') return;
     if (isThere) {
       collab().switchDocument(docId);
       secondTry = collab().sessionEpoch;
     } else {
-      useCollaborationStore.setState({ isJoinRefused: false });
-      // For a save to send all of it (`isCollabContentDoc`). A document list takes this mark away.
-      registry().setSyncState(docId, 'error');
+      useCollaborationStore.setState({ joinRefusal: 'content-missing' });
     }
   } catch (error) {
     console.warn('[collab] a document the relay refused stays as it is:', error);
   }
 }
 
-/** All of the document was saved to the workspace. If the relay refused to join it before, it can go live now. */
+/** All of a document was saved to the workspace. If its content was missing there, it can go live now. */
 export function openSavedDocument(docId: string): void {
-  const { config, isAdopted, switchDocument } = useCollaborationStore.getState();
-  if (config?.documentId === docId && !isAdopted && !isKnownToRelay(docId)) switchDocument(docId);
+  const { config, joinRefusal, switchDocument } = useCollaborationStore.getState();
+  if (config?.documentId === docId && joinRefusal === 'content-missing') switchDocument(docId);
 }

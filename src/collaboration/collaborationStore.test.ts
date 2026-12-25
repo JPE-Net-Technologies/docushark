@@ -304,11 +304,11 @@ describe('collaborationStore', () => {
     it('is one the relay refused, until it syncs: not a document that was open before it', () => {
       startSession(createTestConfig());
       handleRelayJoinError('ERR_UNKNOWN_DOC: no such document', 'doc-0');
-      expect(useCollaborationStore.getState().isJoinRefused).toBe(false);
+      expect(useCollaborationStore.getState().joinRefusal).toBeNull();
       handleRelayJoinError('ERR_UNKNOWN_DOC: no such document', 'doc-1');
-      expect(useCollaborationStore.getState().isJoinRefused).toBe(true);
+      expect(useCollaborationStore.getState().joinRefusal).toBe('refused');
       _markSyncedHandshake();
-      expect(useCollaborationStore.getState().isJoinRefused).toBe(false);
+      expect(useCollaborationStore.getState().joinRefusal).toBeNull();
     });
   });
 
@@ -796,6 +796,19 @@ describe('isCollabContentDoc (JP-108 relay-sole-writer predicate)', () => {
     });
     useDocumentRegistry.getState().registerRemote(makeMeta('doc-1'), 'relay-1', 'owner', 'error');
     expect(isCollabContentDoc('doc-1')).toBe(false);
+  });
+
+  // The registry's mark comes with any refusal, and goes with the next document list.
+  it.each(['error', 'synced'] as const)('goes by what a refusal meant for one that was never live here, marked %s', (mark) => {
+    useDocumentRegistry.getState().registerRemote(makeMeta('doc-1'), 'relay-1', 'owner', mark);
+    const refused = { isActive: true, config: createTestConfig({ documentId: 'doc-1' }), isAdopted: false };
+    useCollaborationStore.setState({ ...refused, joinRefusal: 'refused' });
+    expect(isCollabContentDoc('doc-1')).toBe(true); // it may well be there: this copy could replace newer work
+    useCollaborationStore.setState({ joinRefusal: 'content-missing' });
+    expect(isCollabContentDoc('doc-1')).toBe(false);
+    useCollaborationStore.setState({ joinRefusal: 'refused', isAdopted: true });
+    expect(isCollabContentDoc('doc-1')).toBe(mark === 'synced');
+    useCollaborationStore.setState({ joinRefusal: null, isAdopted: false });
   });
 });
 

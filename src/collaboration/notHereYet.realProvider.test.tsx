@@ -73,6 +73,7 @@ import { useUserStore } from '../store/userStore';
 import type { Shape } from '../shapes/Shape';
 import type { DiagramDocument } from '../types/Document';
 import { useCollaborationStore } from './collaborationStore';
+import { openSavedDocument } from './refusedDocument';
 import {
   MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE, MESSAGE_ERROR, MESSAGE_JOIN_DOC, MESSAGE_SYNC, encodeMessage,
 } from './protocol';
@@ -302,7 +303,11 @@ describe('a workspace document whose join is refused, as one the relay does not 
 
   // The list is stored apart from the documents, so it can outlast one.
   it.each([
-    ['is still listed', (id: string) => void (relay.docs.get(id)!.body = null)],
+    ['is still listed', (id: string) => {
+      relay.docs.get(id)!.body = null;
+      // The list comes last, and has nothing to say about that.
+      relay.rest = (path) => (path === '/api/docs' ? new Promise((done) => setTimeout(() => done(undefined), 100)) : undefined);
+    }],
     ["isn't listed either", (id: string) => void relay.docs.delete(id)],
   ])('whose content the workspace lost, and that %s, can be edited, and is live once it is saved', async (_, lose) => {
     const id = await openSaved();
@@ -358,37 +363,63 @@ describe('a workspace document whose join is refused, as one the relay does not 
     expect(activeDocReadOnlyReason()).toBe('view-only');
   });
 
-  it("doesn't come back over a document made while it's asked about", async () => {
+  /** Hold back the first answer to whether the workspace has it, until this is called. */
+  function holdBackTheAnswer(id: string): (status?: number) => void {
+    let give: ((status?: number) => void) | undefined;
+    relay.rest = (path) => (path === `/api/docs/${id}` && !give ? new Promise((done) => (give = done)) : undefined);
+    return (status) => give!(status);
+  }
+
+  it("doesn't come back over a document made meanwhile, and refused as well", async () => {
     relay.knows = false;
-    const id = await openSaved();
-    let other = '';
-    relay.rest = async (path) => {
-      if (path !== `/api/docs/${id}` || other) return undefined;
-      relay.knows = true;
-      const made = await usePersistenceStore.getState().newWorkspaceDocument();
-      other = made.ok ? made.docId : made.error;
-      return undefined;
-    };
+    const answer = holdBackTheAnswer(await openSaved());
     await settle();
+    const other = await newWorkspaceDocument();
+    await settle();
+    expect(useCollaborationStore.getState().joinRefusal).toBe('refused');
+    answer();
     await settle();
     expect(useCollaborationStore.getState().config?.documentId).toBe(other);
-    expect(useCollaborationStore.getState().isAdopted).toBe(true);
   });
 
-  it("isn't saved whole again once it's live, whatever the answer about it was before that", async () => {
+  it("isn't saved whole once it's live, whatever the answer about it was before that", async () => {
     relay.knows = false;
     const id = await openSaved();
-    let answer!: (status: number) => void;
-    relay.rest = (path) => (path === `/api/docs/${id}` ? new Promise((done) => (answer = done)) : undefined);
+    const answer = holdBackTheAnswer(id);
     await settle();
     relay.knows = true;
     await reconnect();
-    expect(useCollaborationStore.getState().isAdopted).toBe(true);
     answer(404);
     await settle();
+    expect(useCollaborationStore.getState()).toMatchObject({ isAdopted: true, joinRefusal: null });
     await changeAndSave(() => useDocumentStore.getState().addShape(box('later')));
     expect(inWorkspace(id)).toEqual(['later', 'theirs']);
     expect(relay.saves).toEqual([]);
+  });
+
+  it.each([
+    ['of another document', 'another', null],
+    ['of its own, when nothing was missing', 'plan', saved('theirs')],
+  ])("doesn't start again after a save %s", async (_, savedId, body) => {
+    const id = await openSaved();
+    relay.docs.get(id)!.body = body;
+    await settle();
+    const { sessionEpoch } = useCollaborationStore.getState();
+    openSavedDocument(savedId);
+    expect(useCollaborationStore.getState().sessionEpoch).toBe(sessionEpoch);
+  });
+
+  it('sends nothing that was drawn before the refusal over what the workspace has', async () => {
+    relay.knows = false;
+    const id = await openSaved();
+    draw('early');
+    await settle();
+    act(() => usePersistenceStore.getState().saveDocument()); // as the autosave does, a moment later
+    await settle();
+    expect(relay.saves).toEqual([]);
+    relay.knows = true;
+    await reconnect();
+    expect(inWorkspace(id)).toEqual(['early', 'theirs']);
   });
 
   it('goes on as it was if it had been live, its edits kept for when the relay takes it again', async () => {
@@ -397,7 +428,7 @@ describe('a workspace document whose join is refused, as one the relay does not 
     const { sessionEpoch } = useCollaborationStore.getState();
     relay.knows = false;
     await reconnect();
-    expect(useCollaborationStore.getState()).toMatchObject({ isJoinRefused: true, isAdopted: true, sessionEpoch });
+    expect(useCollaborationStore.getState()).toMatchObject({ joinRefusal: 'refused', isAdopted: true, sessionEpoch });
     expect(activeDocReadOnlyReason()).toBeNull();
     draw('meanwhile');
     relay.knows = true;

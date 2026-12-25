@@ -117,7 +117,7 @@ export function useCollaborationSync(): void {
   const isActive = useCollaborationStore((state) => state.isActive);
   const isSynced = useCollaborationStore((state) => state.isSynced);
   const isIdbSynced = useCollaborationStore((state) => state.isIdbSynced);
-  const isJoinRefused = useCollaborationStore((state) => state.isJoinRefused);
+  const isJoinRefused = useCollaborationStore((state) => state.joinRefusal === 'refused');
   // A WS provider is attached only when the session has a token (engine ≠
   // provider, JP-108 step 3). Offline / pre-sign-in there is no provider, so
   // `isSynced` never flips — the adopt must instead key off the local

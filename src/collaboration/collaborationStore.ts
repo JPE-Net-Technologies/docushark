@@ -147,11 +147,12 @@ interface CollaborationState {
    */
   isAdopted: boolean;
   /**
-   * Whether the relay answered this session that it doesn't know the document,
-   * and hasn't synced it since. Joining isn't tried again on that connection.
-   * Not for one whose content isn't in the workspace (`refusedDocument.ts`).
+   * What the relay meant when it said, in this session, that it doesn't know the
+   * document. Null when it didn't, or has synced it since. `'refused'`: not known
+   * yet, and joining isn't tried again on that connection. `'content-missing'`:
+   * the workspace doesn't have its content (`refusedDocument.ts`).
    */
-  isJoinRefused: boolean;
+  joinRefusal: 'refused' | 'content-missing' | null;
   /** Connection error message */
   error: string | null;
   /** Remote users currently viewing the document */
@@ -574,7 +575,7 @@ function teardownSession(
     isSynced: false,
     isIdbSynced: false,
     isAdopted: false,
-    isJoinRefused: false,
+    joinRefusal: null,
     error: null,
     remoteUsers: [],
     config: null,
@@ -595,7 +596,7 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
     syncEpoch: 0,
     isIdbSynced: false,
     isAdopted: false,
-    isJoinRefused: false,
+    joinRefusal: null,
     error: null,
     remoteUsers: [],
     config: null,
@@ -1222,7 +1223,7 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
 
     _markSyncedHandshake: () => {
       refusedJoin = null;
-      set((state) => ({ isSynced: true, isJoinRefused: false, syncEpoch: state.syncEpoch + 1 }));
+      set((state) => ({ isSynced: true, joinRefusal: null, syncEpoch: state.syncEpoch + 1 }));
     },
 
     _setIdbSynced: (synced: boolean) => {
@@ -1318,7 +1319,7 @@ export function handleRelayJoinError(error: string, docId: string | null): void 
   if (isUnknownDocError(error)) {
     refusedJoin = docId;
     if (docId && useCollaborationStore.getState().config?.documentId === docId) {
-      useCollaborationStore.setState({ isJoinRefused: true });
+      useCollaborationStore.setState({ joinRefusal: 'refused' });
     }
   }
   if (isDeletedDocError(error) && docId) {
@@ -1426,11 +1427,14 @@ export function initializeCRDTFromState(
  * stay off the REST queue, or the clobber returns on reconnect. The one
  * exception is an **errored** doc — the relay has no record of it (rejected
  * JOIN_DOC), so the CRDT can't own it; REST stays its durability fallback (the
- * "saved locally only" safety net).
+ * "saved locally only" safety net). If it was never live here, the relay's word
+ * isn't enough for that: a save could replace newer work, so the workspace has
+ * to say that it doesn't have the content (`refusedDocument.ts`).
  */
 export function isCollabContentDoc(docId: string): boolean {
   const collab = useCollaborationStore.getState();
   if (!collab.isActive || collab.config?.documentId !== docId) return false;
+  if (collab.joinRefusal !== null && !collab.isAdopted) return collab.joinRefusal === 'refused';
 
   // An errored doc (relay rejected JOIN_DOC / has no record) can't be CRDT-owned
   // — keep it on the REST path. `syncState` lives on RemoteDocument only.
