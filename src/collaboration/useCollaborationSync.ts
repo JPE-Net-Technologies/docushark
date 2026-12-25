@@ -433,8 +433,8 @@ export function useCollaborationSync(): void {
   // The document can't go live now, and the views don't follow its Y.Doc, so
   // edits would be lost: it takes none until they do (`notHereYet.ts`). After
   // the adopt above, which may just have happened, so the store is read fresh.
-  // Not if the workspace doesn't have its content: every save sends all of it
-  // then. Once a session has ended, it's for whatever ended it to say.
+  // Not if the workspace doesn't have its content: nothing there can replace
+  // them. Once a session has ended, it's for whatever ended it to say.
   const waitIsOver =
     isIdbSynced && joinRefusal !== 'content-missing' && (!hasProvider || outOfReach || joinRefusal === 'refused');
   useEffect(() => {

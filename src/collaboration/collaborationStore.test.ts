@@ -73,6 +73,7 @@ const hoisted = vi.hoisted(() => ({
     handleDocumentEvent: vi.fn(),
     setProvider: vi.fn(),
     clearRelayDocuments: vi.fn(),
+    relayDocuments: {} as Record<string, unknown>,
   },
 }));
 
@@ -805,7 +806,11 @@ describe('isCollabContentDoc (JP-108 relay-sole-writer predicate)', () => {
     useCollaborationStore.setState({ ...refused, joinRefusal: 'refused' });
     expect(isCollabContentDoc('doc-1')).toBe(true); // it may well be there: this copy could replace newer work
     useCollaborationStore.setState({ joinRefusal: 'content-missing' });
+    hoisted.relayDocStore.relayDocuments = { 'doc-1': makeMeta('doc-1') };
     expect(isCollabContentDoc('doc-1')).toBe(false);
+    // By the mark alone, as ever: not listed at all, or live here before.
+    hoisted.relayDocStore.relayDocuments = {};
+    expect(isCollabContentDoc('doc-1')).toBe(mark === 'synced');
     useCollaborationStore.setState({ joinRefusal: 'refused', isAdopted: true });
     expect(isCollabContentDoc('doc-1')).toBe(mark === 'synced');
     useCollaborationStore.setState({ joinRefusal: null, isAdopted: false });

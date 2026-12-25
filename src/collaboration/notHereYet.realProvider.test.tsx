@@ -67,7 +67,7 @@ import { useConnectionStore } from '../store/connectionStore';
 import { activeDocReadOnlyReason, useDocumentRegistry } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
 import { useFieldStore } from '../store/fieldStore';
-import { usePersistenceStore } from '../store/persistenceStore';
+import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useUserStore } from '../store/userStore';
 import type { Shape } from '../shapes/Shape';
@@ -302,16 +302,11 @@ describe('a workspace document whose join is refused, as one the relay does not 
   }
 
   // The list is stored apart from the documents, so it can outlast one.
-  it.each([
-    ['is still listed', (id: string) => {
-      relay.docs.get(id)!.body = null;
-      // The list comes last, and has nothing to say about that.
-      relay.rest = (path) => (path === '/api/docs' ? new Promise((done) => setTimeout(() => done(undefined), 100)) : undefined);
-    }],
-    ["isn't listed either", (id: string) => void relay.docs.delete(id)],
-  ])('whose content the workspace lost, and that %s, can be edited, and is live once it is saved', async (_, lose) => {
+  it('and whose content the workspace lost can be edited, and is live once it is saved', async () => {
     const id = await openSaved();
-    lose(id);
+    relay.docs.get(id)!.body = null;
+    // The list comes after the refusal, and has nothing to say about that.
+    relay.rest = (path) => (path === '/api/docs' ? new Promise((done) => setTimeout(() => done(undefined), 100)) : undefined);
     await settle();
     expect(activeDocReadOnlyReason()).toBeNull();
     expect(relay.saves).toEqual([]); // opening it changes nothing in the workspace
@@ -323,6 +318,21 @@ describe('a workspace document whose join is refused, as one the relay does not 
     await changeAndSave(() => useDocumentStore.getState().addShape(box('later')));
     expect(inWorkspace(id)).toEqual(['later', 'theirs']);
     expect(relay.saves).toEqual([id]); // the relay has all of it since
+  });
+
+  // Saved there, it would be a new document, this person's own, whoever's it was.
+  it("and that the workspace doesn't list either can be edited, on this device alone, as before", async () => {
+    const id = await openSaved();
+    relay.docs.delete(id);
+    act(() => useDocumentRegistry.getState().convertToCached(id)); // as from the start, when no list has it
+    await settle();
+    expect(activeDocReadOnlyReason()).toBeNull();
+    await changeAndSave(() => useDocumentStore.getState().addShape(box('mine')));
+    expect(relay.saves).toEqual([]);
+    expect(Object.keys(loadDocumentFromStorage(id)!.pages['p1']!.shapes).sort()).toEqual(['mine', 'theirs']);
+    relay.letsIn = false;
+    await reconnect();
+    expect(activeDocReadOnlyReason()).toBeNull();
   });
 
   it('and takes edits through a lost connection then, which replaces none with what this device last had', async () => {

@@ -5,9 +5,10 @@
  * document is opened again then, once.
  *
  * Or its content is nowhere in the workspace, lost with a server's disk, say.
- * Nothing from there can replace what is changed here, so it takes edits. The
- * first one is saved with the whole document, as the relay counts on
- * (`handle_join_doc` in `relay/src/server/mod.rs`), and it can go live.
+ * Nothing from there can replace what is changed here, so it takes edits. If
+ * it's still listed, the first one is saved with the whole document, as the
+ * relay counts on (`handle_join_doc` in `relay/src/server/mod.rs`), and it can
+ * go live. If not, its edits stay on this device (`isCollabContentDoc`).
  */
 import { RelayError } from '../api/relayClient';
 import { useConnectionStore } from '../store/connectionStore';

@@ -150,7 +150,8 @@ interface CollaborationState {
    * What the relay meant when it said, in this session, that it doesn't know the
    * document. Null when it didn't, or has synced it since. `'refused'`: not known
    * yet, and joining isn't tried again on that connection. `'content-missing'`:
-   * the workspace doesn't have its content (`refusedDocument.ts`).
+   * the workspace has nothing of it but its place in the list, or not even that
+   * (`refusedDocument.ts`).
    */
   joinRefusal: 'refused' | 'content-missing' | null;
   /** Connection error message */
@@ -1429,12 +1430,17 @@ export function initializeCRDTFromState(
  * JOIN_DOC), so the CRDT can't own it; REST stays its durability fallback (the
  * "saved locally only" safety net). If it was never live here, the relay's word
  * isn't enough for that: a save could replace newer work, so the workspace has
- * to say that it doesn't have the content (`refusedDocument.ts`).
+ * to say that the content is missing (`refusedDocument.ts`).
  */
 export function isCollabContentDoc(docId: string): boolean {
   const collab = useCollaborationStore.getState();
   if (!collab.isActive || collab.config?.documentId !== docId) return false;
-  if (collab.joinRefusal !== null && !collab.isAdopted) return collab.joinRefusal === 'refused';
+  if (collab.joinRefusal !== null && !collab.isAdopted) {
+    if (collab.joinRefusal === 'refused') return true;
+    // Listed, it keeps its owner and shares when it's saved. A save of one that
+    // isn't makes a new document of it, this person's own.
+    if (useRelayDocumentStore.getState().relayDocuments[docId]) return false;
+  }
 
   // An errored doc (relay rejected JOIN_DOC / has no record) can't be CRDT-owned
   // — keep it on the REST path. `syncState` lives on RemoteDocument only.
