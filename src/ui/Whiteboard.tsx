@@ -303,8 +303,10 @@ export const Whiteboard: React.FC = () => {
               </div>
             </div>
           )}
+          {/* By board too: a duplicated board's notes have the ids of the first's,
+              and a note's element keeps the text it was made with. */}
           {noteOrder.map((noteId) => (
-            <StickyNote key={noteId} id={noteId} readOnly={readOnly} />
+            <StickyNote key={`${activeBoardId}/${noteId}`} id={noteId} readOnly={readOnly} />
           ))}
         </div>
 
