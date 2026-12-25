@@ -439,7 +439,7 @@ export function TiptapEditor({ className, onEditorReady }: TiptapEditorProps) {
       const json = editor.getJSON();
       unsent.current += 1;
       queueMicrotask(() => {
-        unsent.current -= 1;
+        unsent.current -= 1; // First: a store listener that throws must not leave it up.
         (silent ? setContentSilently : setContent)(json);
       });
     },
@@ -464,7 +464,8 @@ export function TiptapEditor({ className, onEditorReady }: TiptapEditorProps) {
     if (currentContent === JSON.stringify(newContent)) return;
 
     queueMicrotask(() => {
-      if (editor.isDestroyed) return;
+      // Asked again: this may have been queued while React drew an edit, before it was counted.
+      if (editor.isDestroyed || unsent.current > 0) return;
       editor.commands.setContent(newContent);
       // Drop history so the "load document" transaction can never be
       // undone, and so any leftover entries from a previously-loaded

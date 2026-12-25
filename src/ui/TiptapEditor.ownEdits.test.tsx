@@ -10,10 +10,11 @@
  *
  * A real Tiptap editor and stores.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { useReferenceStore } from '../store/referenceStore';
 import { useRichTextStore } from '../store/richTextStore';
 import { TiptapEditor } from './TiptapEditor';
 
@@ -53,13 +54,21 @@ afterEach(() => {
   useDocumentRegistry.setState({ activeDocumentId: null, entries: {} });
 });
 
-describe('two edits in one go', () => {
-  it.each<[string, (e: Editor) => void, string]>([
-    ['a code block', (e) => e.chain().setTextSelection(1).toggleCodeBlock().run(), 'codeBlock'],
-    ['a file', (e) => e.chain().insertFileRef(file).run(), 'fileRef'],
-    ['a diagram', (e) => e.chain().insertEmbeddedGroup({ groupId: 'g1' }).run(), 'embeddedGroup'],
-  ])('both stay when the second adds %s', async (_what, second, type) => {
+const DRAWN_BY_REACT: [string, (e: Editor) => void, string][] = [
+  ['a code block', (e) => e.chain().setTextSelection(1).toggleCodeBlock().run(), 'codeBlock'],
+  ['a file', (e) => e.chain().insertFileRef(file).run(), 'fileRef'],
+  ['a diagram', (e) => e.chain().insertEmbeddedGroup({ groupId: 'g1' }).run(), 'embeddedGroup'],
+];
+const GAPS: [string, () => Promise<void> | void][] = [
+  ['in one go', () => {}],
+  ['a microtask apart', () => Promise.resolve()],
+];
+
+describe.each(GAPS)('two edits %s', (_gap, wait) => {
+  it.each(DRAWN_BY_REACT)('both stay when the second adds %s', async (_what, second, type) => {
     editor!.commands.insertContentAt(6, ' and more');
+    const waited = wait();
+    if (waited) await waited;
     second(editor!);
     await settle();
     expect(JSON.stringify(shown())).toContain(type);
@@ -67,11 +76,13 @@ describe('two edits in one go', () => {
     expect(stored()).toEqual(shown());
     expect(editor!.can().undo(), 'and can be undone').toBe(true);
   });
+});
 
+describe('edits the app makes in a row', () => {
   it('"/code" leaves a code block to write in', async () => {
     editor!.chain().focus('end').splitBlock().insertContent('/code').run();
     await settle();
-    expect(document.querySelector('.slash-menu'), 'the menu is open').not.toBeNull();
+    expect(document.querySelector('.slash-menu-item.is-active')?.textContent, 'the menu is open').toContain('Code block');
     // Not `fireEvent`, which goes through `act` too.
     editor!.view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await settle();
@@ -82,6 +93,33 @@ describe('two edits in one go', () => {
       ['codeBlock', 'x = 1'],
     ]);
     expect(stored()).toEqual(shown());
+  });
+});
+
+describe('a bibliography that follows its citations', () => {
+  const ng = { id: 'ng', type: 'book', title: 'Ropes', author: [{ family: 'Ng', given: 'A' }] };
+  afterEach(() => useReferenceStore.getState().clear());
+
+  it('leaves deleting the last one undoable, and marks nothing changed by itself', async () => {
+    useReferenceStore.getState().addReference(ng as never);
+    const citation = { type: 'citationInline', attrs: { refId: 'ng' } };
+    load({ type: 'paragraph', content: [{ type: 'text', text: 'As shown ' }, citation] }, { type: 'bibliography' });
+    await vi.waitFor(() => expect(JSON.stringify(stored())).toContain('Ropes'), { timeout: 5000 });
+    let at = -1;
+    editor!.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'citationInline') at = pos;
+    });
+    editor!.commands.deleteRange({ from: at, to: at + 1 });
+    await vi.waitFor(() => expect(JSON.stringify(stored())).toContain('No citations'));
+    expect(editor!.can().undo()).toBe(true);
+    editor!.commands.undo();
+    expect(JSON.stringify(shown())).toContain('"refId":"ng"');
+    await vi.waitFor(() => expect(JSON.stringify(stored())).toContain('Ropes'));
+
+    useRichTextStore.getState().clearDirty();
+    useReferenceStore.getState().updateReference('ng', { title: 'Knots' });
+    await vi.waitFor(() => expect(JSON.stringify(stored())).toContain('Knots'));
+    expect(useRichTextStore.getState().isDirty).toBe(false);
   });
 });
 
