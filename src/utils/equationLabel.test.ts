@@ -178,6 +178,8 @@ describe('the bound on pictures', () => {
     expect(canvas().every((state) => state === 'ready')).toBe(true);
     expect(equationPicture, 'none of the canvas’s').toHaveBeenCalledTimes(48);
 
+    await settle();
+
     // As a rule a diagram shows what is on the canvas too.
     await diagram('c');
     await diagram('g');
