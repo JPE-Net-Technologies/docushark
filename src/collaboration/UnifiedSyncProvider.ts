@@ -44,6 +44,7 @@ import {
 } from './protocol';
 
 import { useConnectionStore, type ConnectionStatus, type AuthenticatedUser } from '../store/connectionStore';
+import { WORKSPACE_FULL_MESSAGES, workspaceFullFrom, type WorkspaceFull } from './workspaceFull';
 
 // ============ JP-309: large-update chunking ============
 
@@ -285,6 +286,12 @@ export class UnifiedSyncProvider {
     // What is waiting goes out before the socket closes (DSK-35).
     this.flushUpdates();
     this.clearReconnectTimeout();
+    this.closeSocket();
+    this.setStatus('disconnected');
+  }
+
+  /** Give the socket up. The caller says what the connection's status is now. */
+  private closeSocket(): void {
     this.stopHeartbeat();
     this.cancelResync();
 
@@ -306,7 +313,6 @@ export class UnifiedSyncProvider {
 
     this.synced = false;
     this.authenticated = false;
-    this.setStatus('disconnected');
   }
 
   /**
@@ -442,11 +448,11 @@ export class UnifiedSyncProvider {
 
   // ============ Private: Connection Handlers ============
 
-  private setStatus(status: ConnectionStatus, error?: string): void {
+  private setStatus(status: ConnectionStatus, error?: string, workspaceFull?: WorkspaceFull): void {
     this.status = status;
 
     // Update connection store
-    useConnectionStore.getState().setStatus(status, error);
+    useConnectionStore.getState().setStatus(status, error, workspaceFull);
 
     this.options.onStatusChange?.(status, error);
   }
@@ -730,12 +736,29 @@ export class UnifiedSyncProvider {
 
         this.setStatus('authenticated');
       } else {
-        this.setStatus('error', response.error ?? 'Authentication failed');
+        const error = response.error ?? 'Authentication failed';
+        const full = workspaceFullFrom(error);
+        if (full) {
+          this.waitForRoom(full);
+          return;
+        }
+        this.setStatus('error', error);
         this.options.onAuthenticated?.(false);
       }
     } catch (e) {
       console.error('[UnifiedSyncProvider] Failed to parse auth response:', e);
     }
+  }
+
+  /**
+   * The workspace has no room for this connection. The relay took the token, so
+   * this isn't a failed sign-in: leave the sign-in alone, give the socket up
+   * (the relay would only hold it idle) and try again later.
+   */
+  private waitForRoom(full: WorkspaceFull): void {
+    this.closeSocket();
+    this.setStatus('error', WORKSPACE_FULL_MESSAGES[full], full);
+    this.scheduleReconnect(true);
   }
 
   // ============ Private: Document Events ============
@@ -911,11 +934,14 @@ export class UnifiedSyncProvider {
    * `navigator.onLine`). Closing routes through `handleClose` → `disconnected`
    * → `scheduleReconnect`, so the UI reflects offline immediately and reconnect
    * resumes when the network returns (or via `retryNow` on the `online` event).
-   * No-op if there's no live socket.
+   * Waiting for room in a full workspace there's no socket to drop, but the
+   * network is what's missing now.
    */
   dropForReconnect(): void {
     if (this.ws) {
       this.ws.close(4001, 'network offline');
+    } else if (useConnectionStore.getState().workspaceFull) {
+      this.setStatus('disconnected');
     }
   }
 
@@ -924,7 +950,11 @@ export class UnifiedSyncProvider {
   /** Maximum reconnect delay in ms (30 seconds) */
   private static readonly MAX_RECONNECT_DELAY = 30000;
 
-  private scheduleReconnect(): void {
+  /**
+   * Connect again after a wait. `calm`: at the longest one every time, for as
+   * long as it takes, rather than a limited number of ever longer ones.
+   */
+  private scheduleReconnect(calm = false): void {
     if (!this.options.autoReconnect || this.destroyed) return;
     if (this.reconnectAttempts >= this.options.maxReconnectAttempts) {
       this.setStatus('error', 'Max reconnect attempts reached');
@@ -940,9 +970,10 @@ export class UnifiedSyncProvider {
     // counting resumes once visible. (The wake watcher also retries eagerly on
     // visibilitychange, so a healthy network reconnects immediately on return.)
     const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    const unhurried = calm || hidden;
 
     // Exponential backoff with cap
-    const baseDelay = hidden
+    const baseDelay = unhurried
       ? UnifiedSyncProvider.MAX_RECONNECT_DELAY
       : this.options.reconnectDelay * Math.pow(2, this.reconnectAttempts);
     const cappedDelay = Math.min(baseDelay, UnifiedSyncProvider.MAX_RECONNECT_DELAY);
@@ -956,7 +987,7 @@ export class UnifiedSyncProvider {
       delay = cappedDelay;
     }
 
-    if (!hidden) {
+    if (!unhurried) {
       this.reconnectAttempts++;
       useConnectionStore.getState().incrementReconnectAttempts();
     }

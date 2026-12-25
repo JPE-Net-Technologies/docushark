@@ -16,9 +16,11 @@
 use std::sync::Arc;
 
 use docushark_relay::auth::WorkspaceRole;
-use docushark_relay::config::{TenancyConfig, TenancyMode};
+use docushark_relay::config::{
+    LimitsConfig, TenancyConfig, TenancyMode, DEFAULT_MAX_WS_CONNECTIONS_PER_WORKSPACE,
+};
 use docushark_relay::server::protocol::{
-    encode_message, MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE, PROTOCOL_VERSION,
+    encode_message, ClaimLimits, MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE, PROTOCOL_VERSION,
 };
 use docushark_relay::server::{NetworkMode, ServerConfig, WebSocketServer};
 use docushark_relay::test_support::OidcTestIssuer;
@@ -32,6 +34,13 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 /// base, and the issuer (kept alive so its JWKS endpoint keeps serving
 /// verification keys).
 async fn start_relay() -> (Arc<WebSocketServer>, String, String, OidcTestIssuer, TempDir) {
+    start_relay_with(LimitsConfig::default()).await
+}
+
+/// [`start_relay`], with the limits its configuration gives.
+async fn start_relay_with(
+    limits: LimitsConfig,
+) -> (Arc<WebSocketServer>, String, String, OidcTestIssuer, TempDir) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let issuer = OidcTestIssuer::new().await;
 
@@ -42,7 +51,7 @@ async fn start_relay() -> (Arc<WebSocketServer>, String, String, OidcTestIssuer,
         .set_tenancy(TenancyConfig {
             mode: TenancyMode::Shared,
             workspace_id: None,
-            ..TenancyConfig::default()
+            limits,
         })
         .await;
     server
@@ -360,15 +369,15 @@ impl WsClient {
 }
 
 /// The editor half of the single-meter model, end-to-end over a real WS:
-/// the Nth + 1 **editor** connection is refused with `ERR_EDITOR_LIMIT` on
+/// the Nth + 1 **person** to edit is refused with `ERR_EDITOR_LIMIT` on
 /// the `AUTH_RESPONSE`, while a **viewer** still joins even with the editor
-/// cap full. Limit rides on the JWT `wsp[].editor_limit` claim — the same
+/// cap full, and so does another device of somebody who is editing. Limit rides on the JWT `wsp[].editor_limit` claim — the same
 /// path DocuShark Cloud mints — so this also covers claim → effective-limit
 /// resolution for the editor axis. Complements the unit coverage of
 /// `try_register_workspace_connection` with the live socket handshake.
 #[tokio::test]
 async fn ws_editor_cap_refuses_third_editor_but_viewer_still_joins() {
-    let (_server, _http, ws_base, issuer, _tmp) = start_relay().await;
+    let (_server, http, ws_base, issuer, _tmp) = start_relay().await;
 
     // editor_limit: 2 minted onto the workspace claim. Owner + Member both
     // classify as editors (`is_editor = !matches!(role, Viewer)`).
@@ -396,7 +405,154 @@ async fn ws_editor_cap_refuses_third_editor_but_viewer_still_joins() {
     let joined = v.auth(&viewer).await;
     assert_eq!(joined["success"], json!(true), "viewer wrongly refused: {joined}");
 
-    // Hold the editor sockets open until here so their slots were occupied
-    // for the duration of the 3rd-editor + viewer probes.
-    drop((e1, e2, e3, v));
+    // So does the first editor's phone: they're one person, on two devices.
+    let mut phone = WsClient::connect(&ws_base).await;
+    let joined = phone.auth(&ed1).await;
+    assert_eq!(joined["success"], json!(true), "another device wrongly refused: {joined}");
+    let usage = get_usage(&http, &ed1).await;
+    assert_eq!((&usage["activeEditors"], &usage["activeConnections"]), (&json!(2), &json!(4)), "{usage}");
+
+    // Their laptop closing leaves them editing, so there's still no room.
+    drop((e1, e3));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while get_usage(&http, &ed1).await["activeConnections"] != json!(3) {
+        assert!(tokio::time::Instant::now() < deadline, "the closed laptop still counts as connected");
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let mut e3 = WsClient::connect(&ws_base).await;
+    let denied = e3.auth(&ed3).await;
+    assert_eq!(denied["error"], json!("ERR_EDITOR_LIMIT"), "a person on a second device lost their place: {denied}");
+
+    // Hold the rest open until here, so their places were taken throughout.
+    drop((e2, e3, v, phone));
+}
+
+// ---- The connection limit ----
+
+/// Connect to `ws` with `limits` in the token, and AUTH. Gives the relay's
+/// answer, and the connection to keep open.
+async fn sign_in(
+    ws_base: &str,
+    issuer: &OidcTestIssuer,
+    ws: &str,
+    role: WorkspaceRole,
+    limits: ClaimLimits,
+) -> (WsClient, Value) {
+    let mut client = WsClient::connect(ws_base).await;
+    let answer = client.auth(&issuer.mint_with_claim_limits("someone", ws, role, limits)).await;
+    (client, answer)
+}
+
+/// `n` connections to `ws`, every one let in.
+async fn let_in(
+    n: u32,
+    ws_base: &str,
+    issuer: &OidcTestIssuer,
+    ws: &str,
+    role: WorkspaceRole,
+    limits: ClaimLimits,
+) -> Vec<WsClient> {
+    let mut connected = Vec::new();
+    for i in 1..=n {
+        let (client, answer) = sign_in(ws_base, issuer, ws, role, limits).await;
+        assert_eq!(answer["success"], json!(true), "connection {i} of {n} must get in: {answer}");
+        connected.push(client);
+    }
+    connected
+}
+
+/// Assert that one more connection to `ws` is refused, as the workspace is full.
+async fn assert_full(ws_base: &str, issuer: &OidcTestIssuer, ws: &str, role: WorkspaceRole, limits: ClaimLimits) {
+    let (_client, answer) = sign_in(ws_base, issuer, ws, role, limits).await;
+    assert_eq!(answer["success"], json!(false), "one more must be refused: {answer}");
+    assert_eq!(answer["error"], json!("ERR_WORKSPACE_CONNECTION_LIMIT"), "{answer}");
+}
+
+#[tokio::test]
+async fn a_higher_claim_lets_viewers_in_past_the_default_and_leaving_makes_room() {
+    let (_server, _http, ws_base, issuer, _tmp) = start_relay().await;
+    let default = DEFAULT_MAX_WS_CONNECTIONS_PER_WORKSPACE;
+
+    // Without the claim, the configured limit holds.
+    let plain = ClaimLimits::default();
+    let _held = let_in(default, &ws_base, &issuer, "plain", WorkspaceRole::Viewer, plain).await;
+    assert_full(&ws_base, &issuer, "plain", WorkspaceRole::Viewer, plain).await;
+
+    let raised = ClaimLimits { connection_limit: Some(default + 1), ..ClaimLimits::default() };
+    let mut held = let_in(default + 1, &ws_base, &issuer, "raised", WorkspaceRole::Viewer, raised).await;
+    assert_full(&ws_base, &issuer, "raised", WorkspaceRole::Viewer, raised).await;
+
+    // The relay notices a connection has gone a moment after it closes.
+    held.pop();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let (_client, answer) = sign_in(&ws_base, &issuer, "raised", WorkspaceRole::Viewer, raised).await;
+        if answer["success"] == json!(true) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no room was made by the one that left: {answer}");
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_lower_claim_holds_below_the_configured_limit() {
+    let (_server, _http, ws_base, issuer, _tmp) = start_relay().await;
+    let limits = ClaimLimits { connection_limit: Some(2), ..ClaimLimits::default() };
+    let _editor = let_in(1, &ws_base, &issuer, "small", WorkspaceRole::Member, limits).await;
+    let _viewer = let_in(1, &ws_base, &issuer, "small", WorkspaceRole::Viewer, limits).await;
+    assert_full(&ws_base, &issuer, "small", WorkspaceRole::Member, limits).await;
+    assert_full(&ws_base, &issuer, "small", WorkspaceRole::Viewer, limits).await;
+}
+
+#[tokio::test]
+async fn zero_is_no_connection_limit_from_the_configuration_or_the_claim() {
+    let configured = |n| LimitsConfig { max_ws_connections_per_workspace: n, ..LimitsConfig::default() };
+
+    let (_server, _http, ws_base, issuer, _tmp) = start_relay_with(configured(0)).await;
+    let _held = let_in(3, &ws_base, &issuer, "open", WorkspaceRole::Viewer, ClaimLimits::default()).await;
+
+    let (_server, _http, ws_base, issuer, _tmp) = start_relay_with(configured(1)).await;
+    let limits = ClaimLimits { connection_limit: Some(0), ..ClaimLimits::default() };
+    let _held = let_in(3, &ws_base, &issuer, "open", WorkspaceRole::Viewer, limits).await;
+}
+
+/// Editors can always reach their own limit: a connection limit below it,
+/// from the claim or the configuration, is raised to it.
+#[tokio::test]
+async fn a_connection_limit_below_the_editor_limit_is_raised_to_it() {
+    let (_server, _http, ws_base, issuer, _tmp) =
+        start_relay_with(LimitsConfig { max_ws_connections_per_workspace: 1, ..LimitsConfig::default() }).await;
+
+    for (ws, connection_limit) in [("configured", None), ("claimed", Some(2))] {
+        let limits = ClaimLimits { editor_limit: Some(3), connection_limit, ..ClaimLimits::default() };
+        let _editors = let_in(3, &ws_base, &issuer, ws, WorkspaceRole::Member, limits).await;
+        assert_full(&ws_base, &issuer, ws, WorkspaceRole::Member, limits).await;
+        assert_full(&ws_base, &issuer, ws, WorkspaceRole::Viewer, limits).await;
+    }
+}
+
+#[tokio::test]
+async fn usage_reports_the_connection_limit_and_everyone_connected() {
+    let (_server, http, ws_base, issuer, _tmp) = start_relay().await;
+    let usage = |connection_limit| {
+        let limits = ClaimLimits { connection_limit, ..ClaimLimits::default() };
+        let token = issuer.mint_with_claim_limits("someone", "counted", WorkspaceRole::Viewer, limits);
+        let http = http.clone();
+        async move { get_usage(&http, &token).await }
+    };
+
+    let before = usage(Some(40)).await;
+    assert_eq!(before["connectionLimit"], json!(40), "{before}");
+    assert_eq!(before["activeConnections"], json!(0), "{before}");
+    assert_eq!(usage(None).await["connectionLimit"], json!(DEFAULT_MAX_WS_CONNECTIONS_PER_WORKSPACE));
+    let unlimited = usage(Some(0)).await;
+    assert_eq!(unlimited.get("connectionLimit"), Some(&Value::Null), "no limit is null: {unlimited}");
+
+    let limits = ClaimLimits::default();
+    let _editor = let_in(1, &ws_base, &issuer, "counted", WorkspaceRole::Member, limits).await;
+    let _viewers = let_in(2, &ws_base, &issuer, "counted", WorkspaceRole::Viewer, limits).await;
+    let after = usage(None).await;
+    assert_eq!(after["activeEditors"], json!(1), "{after}");
+    assert_eq!(after["activeConnections"], json!(3), "editors and viewers: {after}");
 }

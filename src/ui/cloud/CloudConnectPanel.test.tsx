@@ -24,6 +24,7 @@ const h = vi.hoisted(() => ({
     status: 'disconnected' as string,
     user: null as { id: string; username: string; role?: string } | null,
     host: null as { url: string } | null,
+    workspaceFull: null as 'connections' | 'editors' | null,
   },
   cloudSignedIn: false,
   beginCloudSignIn: vi.fn(),
@@ -115,6 +116,7 @@ beforeEach(() => {
   h.connState.status = 'disconnected';
   h.connState.user = null;
   h.connState.host = null;
+  h.connState.workspaceFull = null;
   h.cloudSignedIn = false;
   h.loadConnection.mockResolvedValue(null);
   h.ensureSignInResumed.mockResolvedValue(null);
@@ -314,6 +316,19 @@ describe('CloudConnectPanel — grant lifecycle', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(h.clearPendingSignIn).toHaveBeenCalled());
+  });
+});
+
+describe('CloudConnectPanel — a full workspace', () => {
+  it('says why the open document is not syncing', () => {
+    h.cloudSignedIn = true;
+    h.connState.user = { id: 'u1', username: 'justin', role: 'owner' };
+    h.connState.workspaceFull = 'connections';
+
+    render(<CloudConnectPanel onClose={vi.fn()} />);
+
+    expect(screen.getByText(/too many people and devices are connected/)).toBeTruthy();
+    expect(screen.queryByText(/Nothing open yet/)).toBeNull();
   });
 });
 

@@ -271,6 +271,8 @@ export interface DocumentBrowserModel {
   newDocumentTarget: 'workspace' | 'local';
   /** Signed in with a usable relay session: the workspace choice is available. */
   canCreateInWorkspace: boolean;
+  /** The workspace has no room for one more connection, so nothing can be made in it now. */
+  workspaceFull: boolean;
   handleNewDocument: () => void;
   /** The New menu's explicit workspace choice; a no-op when unavailable. */
   handleNewWorkspaceDocument: () => void;
@@ -553,7 +555,10 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   // New creates where you are working (DSK-195): a workspace document when
   // signed in with a usable relay session, unless the Local filter is on, and a
   // local document otherwise. "New local document" stays an explicit choice.
-  const canCreateInWorkspace = signedIn && relaySessionUsable;
+  // A full workspace has no live connection to give, and a new document has no
+  // copy here to work on without one.
+  const workspaceFull = useConnectionStore((s) => s.workspaceFull !== null);
+  const canCreateInWorkspace = signedIn && relaySessionUsable && !workspaceFull;
   const newDocumentTarget: 'workspace' | 'local' =
     canCreateInWorkspace && filterMode !== 'local' ? 'workspace' : 'local';
 
@@ -573,19 +578,23 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   const handleNewDocument = useCallback(() => {
     if (newDocumentTarget === 'local') {
       newDocument();
-      // Signed in but no usable session (offline): say what happened, once per
-      // New. Signed out, local is simply what New means, so stay quiet.
+      // Signed in but no usable session (offline, or no room): say what happened,
+      // once per New. Signed out, local is simply what New means, so stay quiet.
       if (signedIn && filterMode !== 'local') {
         void import('../../store/notificationStore').then(({ useNotificationStore }) => {
           useNotificationStore
             .getState()
-            .info("You're offline, so this is a local document. Move it to your workspace when you're back online.");
+            .info(
+              workspaceFull
+                ? "Your workspace is full right now, so this is a local document. Move it to your workspace when there's room."
+                : "You're offline, so this is a local document. Move it to your workspace when you're back online.",
+            );
         });
       }
       return;
     }
     createInWorkspace();
-  }, [newDocumentTarget, newDocument, createInWorkspace, signedIn, filterMode]);
+  }, [newDocumentTarget, newDocument, createInWorkspace, signedIn, workspaceFull, filterMode]);
 
   /** The New menu's explicit choices: workspace (when available) and local. */
   const handleNewWorkspaceDocument = useCallback(() => {
@@ -1431,6 +1440,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     transferDirection,
     newDocumentTarget,
     canCreateInWorkspace,
+    workspaceFull,
     handleNewDocument,
     handleNewWorkspaceDocument,
     handleNewLocalDocument,

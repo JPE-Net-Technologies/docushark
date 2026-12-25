@@ -671,8 +671,12 @@ struct UsageResponse {
     /// Per-document serialized-size ceiling; `null` = no ceiling. Lets a
     /// client warn before a write is refused with 413.
     max_doc_bytes: Option<u64>,
+    /// People editing now, each counted once: what `editor_limit` limits.
     active_editors: u32,
     editor_limit: Option<u32>,
+    /// Live connections, editors and viewers together.
+    active_connections: u32,
+    connection_limit: Option<u32>,
 }
 
 /// Body of `POST /api/v1/blobs/:hash/upload-url`. `size` is the client-asserted
@@ -1093,8 +1097,10 @@ async fn usage_handler(
             config_bytes: split.config_bytes,
             storage_quota: effective.quota_bytes,
             max_doc_bytes: effective.max_doc_bytes,
-            active_editors: counts.editors,
+            active_editors: counts.people_editing,
             editor_limit: effective.editor_limit,
+            active_connections: counts.total(),
+            connection_limit: effective.connection_limit,
         }),
     )
         .into_response()

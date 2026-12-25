@@ -35,6 +35,16 @@ describe('StatusBar connection chip', () => {
     expect(screen.getByText('Offline')).toBeTruthy();
   });
 
+  it('shows "Workspace full", with the reason, and keeps it through each try', () => {
+    offline = true;
+    const { setStatus } = useConnectionStore.getState();
+    setStatus('error', 'Full', 'connections');
+    setStatus('connecting');
+    render(<StatusBar />);
+    expect(screen.getByText('Workspace full').parentElement?.title).toMatch(/too many people and devices/);
+    expect(screen.queryByText('Reconnecting…')).toBeNull();
+  });
+
   it('shows "Reconnecting…" while connecting', () => {
     offline = true;
     useConnectionStore.getState().setStatus('connecting');

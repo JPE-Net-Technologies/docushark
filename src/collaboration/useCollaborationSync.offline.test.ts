@@ -153,6 +153,7 @@ describe('a workspace document opened while the relay is out of reach, with a si
       act(() => void window.dispatchEvent(new Event('offline')));
     }],
     ['connecting fails', () => {}, () => status('error')],
+    ["connecting failed before this device's sync data had loaded", () => status('error'), () => {}],
     ['nothing comes of connecting', () => {}, () => settle(RELAY_WAIT_MS)],
   ])('keeps what is drawn when %s', async (_, before, after) => {
     before();

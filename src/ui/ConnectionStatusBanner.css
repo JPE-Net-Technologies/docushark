@@ -14,8 +14,12 @@
 
 .connection-banner--warning {
   background: var(--bg-tertiary);
-  color: var(--warning);
+  color: var(--text-primary);
   border-bottom: 1px solid var(--warning);
+}
+
+.connection-banner--warning .connection-banner__icon {
+  color: var(--warning);
 }
 
 .connection-banner--error {

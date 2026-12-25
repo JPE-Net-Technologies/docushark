@@ -52,6 +52,7 @@ describe('connection controller (initConnectionNotifications)', () => {
 
   const set = (status: ConnectionStatus, err?: string) =>
     useConnectionStore.getState().setStatus(status, err);
+  const full = () => useConnectionStore.getState().setStatus('error', 'Full', 'connections');
 
   it('shows ONE updatable toast across a drop→retry cycle (no spam)', () => {
     set('authenticated'); // establish a prior session
@@ -127,6 +128,53 @@ describe('connection controller (initConnectionNotifications)', () => {
     expect(update.mock.calls.length).toBeGreaterThanOrEqual(1); // later flips update it
     expect(error).not.toHaveBeenCalled(); // not the old per-flip permanent-error path
     expect(useConnectionStore.getState().reconnectPhase).toBe('online');
+  });
+
+  // The banner says why, and the provider keeps trying.
+  it('shows no toast and no outage while the workspace is full, through each try', () => {
+    for (let i = 0; i < 2; i++) {
+      set('connecting');
+      set('connected');
+      set('authenticating');
+      full();
+    }
+
+    expect(notify).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(useConnectionStore.getState().reconnectPhase).toBe('online');
+  });
+
+  it('takes the reconnecting toast away when the drop turns out to be a full workspace', () => {
+    set('authenticated');
+    set('disconnected'); // reconnecting → toast-1
+    set('connecting');
+    full();
+    set('connecting'); // the next try
+
+    expect(dismiss).toHaveBeenCalledWith('toast-1');
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(useConnectionStore.getState().reconnectPhase).toBe('online');
+  });
+
+  it('takes the first-connect error toast away too', () => {
+    set('connecting');
+    set('error', 'WebSocket error'); // toast-1
+    set('connecting');
+    full();
+
+    expect(dismiss).toHaveBeenCalledWith('toast-1');
+  });
+
+  it('shows a drop while waiting for room as the outage it is', () => {
+    set('authenticated');
+    set('disconnected');
+    markReconnectCancelled(); // given up on, until another document was opened
+    set('connecting');
+    full();
+    set('connecting');
+    set('error', 'WebSocket error');
+
+    expect(useConnectionStore.getState().reconnectPhase).toBe('reconnecting');
   });
 
   it('stays quiet on a first-connect failure during a muted (sign-in) transition', () => {
