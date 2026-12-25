@@ -433,12 +433,12 @@ export function useCollaborationSync(): void {
   // The document can't go live now, and the views don't follow its Y.Doc, so
   // edits would be lost: it takes none until they do (`notHereYet.ts`). After
   // the adopt above, which may just have happened, so the store is read fresh.
-  // Without a session it's for signing out to say, which knows how it ended.
+  // Once a session has ended, it's for whatever ended it to say.
   const waitIsOver = isIdbSynced && (!hasProvider || outOfReach || isJoinRefused);
   useEffect(() => {
     const { isAdopted, config } = useCollaborationStore.getState();
-    if (isActive && config) setNotHereYet(waitIsOver && !isAdopted && !onOfflinePage ? config.documentId : null);
-  }, [isActive, waitIsOver, onOfflinePage, sessionEpoch]);
+    if (config) setNotHereYet(waitIsOver && !isAdopted && !onOfflinePage ? config.documentId : null);
+  }, [waitIsOver, onOfflinePage, sessionEpoch]);
 
   // A refusal needn't be the end of it. The document was live already if the
   // views follow it, and its work here is kept.
