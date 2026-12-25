@@ -11,7 +11,7 @@ import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as syncProtocol from 'y-protocols/sync';
-import { Doc as YDoc } from 'yjs';
+import { Doc as YDoc, applyUpdate, encodeStateAsUpdate } from 'yjs';
 
 const RELAY_URL = 'https://relay.example';
 const HOUR = 60 * 60 * 1000;
@@ -20,26 +20,25 @@ const TOKEN = `${b64({ alg: 'none' })}.${b64({ sub: 'me', wsp: [{ id: 'ws1', rol
 
 /** The workspace: its documents, and what it answers. One without a body is in its list, its content lost. */
 const relay = vi.hoisted(() => ({
-  docs: new Map<string, { live: unknown; body: Record<string, unknown> | null; version: number; permission: string }>(),
+  docs: new Map<string, { live: unknown; body: Record<string, unknown> | null; permission: string }>(),
   letsIn: true,
   knows: true,
   /** What REST answers a request, when that isn't what it asks for. Called before anything else. */
-  rest: null as null | ((path: string, method: string) => number | undefined),
+  rest: null as null | ((path: string, method: string) => number | undefined | Promise<number | undefined>),
   joins: 0,
   saves: [] as string[],
-  conflicts: 0,
 }));
 
 vi.mock('../platform/relayFetch', () => ({
   relayFetch: async (input: string | URL, init?: { method?: string; body?: string }) => {
     const answer = (value: unknown, status = 200) =>
       new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
-    const { pathname, searchParams } = new URL(String(input));
-    const instead = relay.rest?.(pathname, init?.method ?? 'GET');
+    const { pathname } = new URL(String(input));
+    const instead = await relay.rest?.(pathname, init?.method ?? 'GET');
     if (instead) return answer({ error: 'not now' }, instead);
     if (pathname === '/api/docs') {
-      const documents = [...relay.docs].map(([id, { version, permission }]) => ({
-        id, name: 'Plan', pageCount: 1, createdAt: 1, modifiedAt: 1, isRelayDocument: true, serverVersion: version,
+      const documents = [...relay.docs].map(([id, { permission }]) => ({
+        id, name: 'Plan', pageCount: 1, createdAt: 1, modifiedAt: 1, isRelayDocument: true,
         ...(permission === 'owner' ? { ownerId: 'me' } : { ownerId: 'you', sharedWith: [{ userId: 'me', userName: 'Me', permission }] }),
       }));
       return answer({ documents });
@@ -47,14 +46,9 @@ vi.mock('../platform/relayFetch', () => ({
     const id = /^\/api\/docs\/([^/]+)$/.exec(pathname)?.[1];
     const kept = id ? relay.docs.get(id) : undefined;
     if (id && init?.method === 'PUT') {
-      const version = kept?.version ?? 0;
-      if (Number(searchParams.get('expectedVersion') ?? version) !== version) {
-        relay.conflicts += 1;
-        return answer({ errorCode: 'VERSION_CONFLICT', currentVersion: version }, 409);
-      }
       relay.saves.push(id);
-      relay.docs.set(id, { permission: 'owner', ...kept, live: null, body: JSON.parse(init.body!) as Record<string, unknown>, version: version + 1 });
-      return answer({ success: true, newVersion: version + 1 });
+      relay.docs.set(id, { permission: 'owner', ...kept, live: null, body: JSON.parse(init.body!) as Record<string, unknown> });
+      return answer({ success: true, newVersion: relay.saves.length });
     }
     // Nobody has had these open, so there's no sync data to download (`/ydoc`).
     return kept?.body ? answer(kept.body) : answer({ error: 'not found' }, 404);
@@ -72,7 +66,8 @@ import { standUpRestProvider } from '../api/restoreCloudSession';
 import { useConnectionStore } from '../store/connectionStore';
 import { activeDocReadOnlyReason, useDocumentRegistry } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
-import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
+import { useFieldStore } from '../store/fieldStore';
+import { usePersistenceStore } from '../store/persistenceStore';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useUserStore } from '../store/userStore';
 import type { Shape } from '../shapes/Shape';
@@ -189,7 +184,7 @@ beforeEach(async () => {
   (globalThis as unknown as { WebSocket: unknown }).WebSocket = RelaySocket;
   localStorage.clear();
   relay.docs.clear();
-  Object.assign(relay, { letsIn: true, knows: true, rest: null, joins: 0, saves: [], conflicts: 0 });
+  Object.assign(relay, { letsIn: true, knows: true, rest: null, joins: 0, saves: [] });
   useUserStore.setState({ currentUser: { id: 'me', username: 'Me', displayName: 'Me', role: 'member' } as never });
   useDocumentRegistry.setState({ entries: {}, activeDocumentId: null });
   act(() => usePersistenceStore.getState().newDocument());
@@ -224,7 +219,7 @@ const saved = (shape: string) => ({
 });
 /** Open a document somebody saved to the workspace, and nobody has had open: this device gets its body alone. */
 async function openSaved(permission = 'owner'): Promise<string> {
-  relay.docs.set('plan', { live: null, body: saved('theirs'), version: 7, permission });
+  relay.docs.set('plan', { live: null, body: saved('theirs'), permission });
   await act(async () => {
     await useRelayDocumentStore.getState().fetchDocumentList();
     usePersistenceStore.getState().loadRemoteDocument(await useRelayDocumentStore.getState().loadRelayDocument('plan'));
@@ -298,93 +293,102 @@ describe('a workspace document whose join is refused, as one the relay does not 
     expect(activeDocReadOnlyReason()).toBe('not-here-yet');
   });
 
+  /** Change the document as a person does, and let it be saved, as it is by itself soon after. */
+  async function changeAndSave(change: () => void): Promise<void> {
+    act(change);
+    act(() => usePersistenceStore.getState().saveDocument());
+    await settle();
+  }
+
   // The list is stored apart from the documents, so it can outlast one.
-  it('goes back to a workspace that lost its content, with nothing changed here, and opens', async () => {
+  it.each([
+    ['is still listed', (id: string) => void (relay.docs.get(id)!.body = null)],
+    ["isn't listed either", (id: string) => void relay.docs.delete(id)],
+  ])('whose content the workspace lost, and that %s, can be edited, and is live once it is saved', async (_, lose) => {
     const id = await openSaved();
-    relay.docs.get(id)!.body = null;
+    lose(id);
     await settle();
+    expect(activeDocReadOnlyReason()).toBeNull();
+    expect(relay.saves).toEqual([]); // opening it changes nothing in the workspace
+
+    await changeAndSave(() => useFieldStore.getState().setField('site', 'North breakwater'));
     expect(relay.saves).toEqual([id]);
-    expect(relay.docs.get(id)!.version).toBe(8);
+    expect(relay.docs.get(id)!.body).toMatchObject({ fields: { fields: { site: { value: 'North breakwater' } } } });
     expect(useCollaborationStore.getState().isAdopted).toBe(true);
-    expect(activeDocReadOnlyReason()).toBeNull();
-    draw('later');
-    await settle();
+    await changeAndSave(() => useDocumentStore.getState().addShape(box('later')));
     expect(inWorkspace(id)).toEqual(['later', 'theirs']);
-    expect(relay.saves).toEqual([id]);
+    expect(relay.saves).toEqual([id]); // the relay has all of it since
   });
 
-  it('is not written over when another device gave it back first', async () => {
+  it('keeps what was changed there when the connection goes before that, over what this device last had', async () => {
     const id = await openSaved();
-    relay.docs.get(id)!.body = null;
-    relay.rest = (_path, method) => {
-      if (method === 'PUT') Object.assign(relay.docs.get(id)!, { body: saved('newer'), version: 8 }); // a moment before this one
-      return undefined;
-    };
-    await settle();
-    expect(relay.conflicts).toBe(1);
-    expect(relay.saves).toEqual([]);
-    expect(drawn()).toEqual(['newer']);
-    expect(activeDocReadOnlyReason()).toBeNull();
-  });
-
-  it("isn't sent to a workspace that doesn't list it, and can be edited here as before", async () => {
-    const id = await openSaved();
+    const lastHad = encodeStateAsUpdate(ydocOf(id));
+    act(() => applyUpdate(useCollaborationStore.getState().getYjsDocument()!.getDoc(), lastHad));
     relay.docs.delete(id);
     await settle();
-    expect(relay.joins).toBe(1);
-    expect(relay.saves).toEqual([]);
-    expect(activeDocReadOnlyReason()).toBeNull();
-    draw('mine');
-    await act(async () => void (await vi.advanceTimersByTimeAsync(3_000)));
-    act(() => usePersistenceStore.getState().saveDocument());
-    expect(Object.keys(loadDocumentFromStorage(id)!.pages['p1']!.shapes).sort()).toEqual(['mine', 'theirs']);
+    act(() => useFieldStore.getState().setField('site', 'North breakwater'));
+    relay.letsIn = false;
+    await reconnect();
+    expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+    expect(useFieldStore.getState().fields).toMatchObject({ site: { value: 'North breakwater' } });
   });
 
-  it('is left as it is when the workspace cannot say whether it has it', async () => {
+  it('is left as it is when the workspace cannot say whether it has the content', async () => {
     const id = await openSaved();
     relay.docs.get(id)!.body = null;
-    relay.rest = (path) => (path.startsWith('/api/docs/') ? 503 : undefined);
+    relay.rest = (path) => (path === `/api/docs/${id}` ? 503 : undefined);
     await settle();
-    expect(relay.saves).toEqual([]);
     expect(relay.joins).toBe(1);
     expect(activeDocReadOnlyReason()).toBe('not-here-yet');
   });
 
-  it("isn't given back by someone who may only view it", async () => {
-    const id = await openSaved('view');
-    relay.docs.get(id)!.body = null;
-    await settle();
-    expect(relay.saves).toEqual([]);
-    expect(activeDocReadOnlyReason()).toBe('view-only');
-  });
-
-  it("isn't given to a relay that isn't its own", async () => {
+  it("is left as it is by a relay that isn't its own, which can't have it", async () => {
     const id = await openSaved();
     relay.docs.get(id)!.body = null;
     const { record } = useDocumentRegistry.getState().entries[id]!;
     act(() => useDocumentRegistry.setState({ entries: { [id]: { record: { ...record, relayId: 'other.example' } as never, isLoading: false } } }));
     await settle();
-    expect(relay.saves).toEqual([]);
     expect(activeDocReadOnlyReason()).toBe('not-here-yet');
   });
 
-  it("doesn't come back over another document opened meanwhile", async () => {
-    const id = await openSaved();
+  it('stays view only for someone who may only view it', async () => {
+    const id = await openSaved('view');
     relay.docs.get(id)!.body = null;
+    await settle();
+    expect(activeDocReadOnlyReason()).toBe('view-only');
+  });
+
+  it("doesn't come back over a document made while it's asked about", async () => {
+    relay.knows = false;
+    const id = await openSaved();
     let other = '';
-    relay.rest = (path) => {
-      // As it's asked for, the person makes a new document.
-      if (path === `/api/docs/${id}` && !other) {
-        other = 'being made';
-        void usePersistenceStore.getState().newWorkspaceDocument().then((made) => void (other = made.ok ? made.docId : made.error));
-      }
+    relay.rest = async (path) => {
+      if (path !== `/api/docs/${id}` || other) return undefined;
+      relay.knows = true;
+      const made = await usePersistenceStore.getState().newWorkspaceDocument();
+      other = made.ok ? made.docId : made.error;
       return undefined;
     };
     await settle();
     await settle();
-    expect(relay.saves).toContain(other);
     expect(useCollaborationStore.getState().config?.documentId).toBe(other);
     expect(useCollaborationStore.getState().isAdopted).toBe(true);
+  });
+
+  it("isn't saved whole again once it's live, whatever the answer about it was before that", async () => {
+    relay.knows = false;
+    const id = await openSaved();
+    let answer!: (status: number) => void;
+    relay.rest = (path) => (path === `/api/docs/${id}` ? new Promise((done) => (answer = done)) : undefined);
+    await settle();
+    relay.knows = true;
+    await reconnect();
+    expect(useCollaborationStore.getState().isAdopted).toBe(true);
+    answer(404);
+    await settle();
+    await changeAndSave(() => useDocumentStore.getState().addShape(box('later')));
+    expect(inWorkspace(id)).toEqual(['later', 'theirs']);
+    expect(relay.saves).toEqual([]);
   });
 
   it('goes on as it was if it had been live, its edits kept for when the relay takes it again', async () => {

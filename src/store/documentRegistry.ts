@@ -820,7 +820,7 @@ export const useDocumentRegistry = create<DocumentRegistryState & DocumentRegist
  * keyboard guards) that need the same answer outside React render. The hook
  * below delegates to the same predicate so there's a single source of truth.
  */
-export function recordIsReadOnly(rec: DocumentRecord | undefined): boolean {
+function recordIsReadOnly(rec: DocumentRecord | undefined): boolean {
   // JP-464: fails CLOSED. An absent record means nothing established the
   // right to write — every read-only guard in the app (Engine,
   // CommandRegistry, both prose editors, the toolbars) hangs off this one

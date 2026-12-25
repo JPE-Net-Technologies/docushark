@@ -10,7 +10,7 @@ import {
 import { registerOpenDocumentIdSource } from './openDocumentSource';
 import type { Shape } from '../shapes/Shape';
 import { useDocumentRegistry } from '../store/documentRegistry';
-import { isNotHereYet } from '../store/notHereYet';
+import { isNotHereYet, setNotHereYet } from '../store/notHereYet';
 import type { DocumentMetadata } from '../types/Document';
 
 // Mock dependencies
@@ -285,6 +285,30 @@ describe('collaborationStore', () => {
 
       // Just verify stopSession completes without error - mocks verify execution
       expect(useCollaborationStore.getState().isActive).toBe(false);
+    });
+  });
+
+  describe('a document that isn’t fully here yet', () => {
+    const { startSession, _setAdopted, _markSyncedHandshake } = useCollaborationStore.getState();
+
+    it('is only opening again once its session starts, and can be edited as soon as it is live', () => {
+      setNotHereYet('doc-1'); // signed out of it, say
+      startSession(createTestConfig());
+      expect(isNotHereYet('doc-1')).toBe(false);
+
+      setNotHereYet('doc-1');
+      _setAdopted(true);
+      expect(isNotHereYet('doc-1')).toBe(false);
+    });
+
+    it('is one the relay refused, until it syncs: not a document that was open before it', () => {
+      startSession(createTestConfig());
+      handleRelayJoinError('ERR_UNKNOWN_DOC: no such document', 'doc-0');
+      expect(useCollaborationStore.getState().isJoinRefused).toBe(false);
+      handleRelayJoinError('ERR_UNKNOWN_DOC: no such document', 'doc-1');
+      expect(useCollaborationStore.getState().isJoinRefused).toBe(true);
+      _markSyncedHandshake();
+      expect(useCollaborationStore.getState().isJoinRefused).toBe(false);
     });
   });
 

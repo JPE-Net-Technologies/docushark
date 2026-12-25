@@ -228,7 +228,10 @@ describe('a workspace document opened while the relay is out of reach, with a si
     expect(heal).toHaveBeenCalledTimes(1);
     relayAnswers();
     expect(heal).toHaveBeenCalledTimes(2);
-    relayAnswers(); // a later reconnect
+    // Not at a later reconnect, nor as pages made offline come and go: text repeated by then is meant.
+    relayAnswers();
+    act(() => usePendingSyncPages.getState().markPending('p1', 'plan'));
+    act(() => usePendingSyncPages.getState().clearPending('p1'));
     expect(heal).toHaveBeenCalledTimes(2);
     heal.mockRestore();
     useRichTextPagesStore.setState({ pages: {}, pageOrder: [], activePageId: null } as never);

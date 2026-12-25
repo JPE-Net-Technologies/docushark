@@ -55,6 +55,7 @@ import { useTrashStore } from './trashStore';
 import { isRemoteDocument, isCachedDocument, isSyncedDocument } from '../types/DocumentRegistry';
 import { isCollabContentDoc, ensureCollabSessionForDoc, useCollaborationStore } from '../collaboration';
 import { registerOpenDocumentIdSource } from '../collaboration/openDocumentSource';
+import { openSavedDocument } from '../collaboration/refusedDocument';
 import { useWhiteboardStore } from './whiteboardStore';
 import { blobStorage } from '../storage/BlobStorage';
 import { collectBlobReferences, deriveBlobReferences } from '../storage/AssetBundler';
@@ -246,8 +247,11 @@ function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
 
   const sentAt = saveStamp();
   relayStore.saveToHost(doc).then(
-    // Taken: the copy holds nothing refused, unless a newer save was (DSK-315).
-    () => forgetRefusedSave(doc.id, doc.modifiedAt),
+    () => {
+      // Taken: the copy holds nothing refused, unless a newer save was (DSK-315).
+      forgetRefusedSave(doc.id, doc.modifiedAt);
+      openSavedDocument(doc.id);
+    },
     (err) => {
       // This device settled the document's deletion after the save was sent:
       // Trash took its latest work, or the user deleted it for good (DSK-315).
