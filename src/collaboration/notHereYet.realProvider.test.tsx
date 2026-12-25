@@ -325,17 +325,25 @@ describe('a workspace document whose join is refused, as one the relay does not 
     expect(relay.saves).toEqual([id]); // the relay has all of it since
   });
 
-  it('keeps what was changed there when the connection goes before that, over what this device last had', async () => {
+  it('and takes edits through a lost connection then, which replaces none with what this device last had', async () => {
     const id = await openSaved();
     const lastHad = encodeStateAsUpdate(ydocOf(id));
     act(() => applyUpdate(useCollaborationStore.getState().getYjsDocument()!.getDoc(), lastHad));
-    relay.docs.delete(id);
+    relay.docs.get(id)!.body = null;
     await settle();
-    act(() => useFieldStore.getState().setField('site', 'North breakwater'));
     relay.letsIn = false;
     await reconnect();
-    expect(activeDocReadOnlyReason()).toBe('not-here-yet');
-    expect(useFieldStore.getState().fields).toMatchObject({ site: { value: 'North breakwater' } });
+    expect(activeDocReadOnlyReason()).toBeNull();
+    act(() => useFieldStore.getState().setField('site', 'North breakwater'));
+
+    relay.letsIn = true;
+    await reconnect(); // its content is still missing
+    expect(activeDocReadOnlyReason()).toBeNull();
+    await changeAndSave(() => useFieldStore.getState().setField('depth', '40 m'));
+    expect(relay.docs.get(id)!.body).toMatchObject({
+      fields: { fields: { site: { value: 'North breakwater' }, depth: { value: '40 m' } } },
+    });
+    expect(useCollaborationStore.getState().isAdopted).toBe(true);
   });
 
   it('is left as it is when the workspace cannot say whether it has the content', async () => {

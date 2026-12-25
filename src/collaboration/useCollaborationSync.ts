@@ -117,7 +117,7 @@ export function useCollaborationSync(): void {
   const isActive = useCollaborationStore((state) => state.isActive);
   const isSynced = useCollaborationStore((state) => state.isSynced);
   const isIdbSynced = useCollaborationStore((state) => state.isIdbSynced);
-  const isJoinRefused = useCollaborationStore((state) => state.joinRefusal === 'refused');
+  const joinRefusal = useCollaborationStore((state) => state.joinRefusal);
   // A WS provider is attached only when the session has a token (engine ≠
   // provider, JP-108 step 3). Offline / pre-sign-in there is no provider, so
   // `isSynced` never flips — the adopt must instead key off the local
@@ -433,8 +433,10 @@ export function useCollaborationSync(): void {
   // The document can't go live now, and the views don't follow its Y.Doc, so
   // edits would be lost: it takes none until they do (`notHereYet.ts`). After
   // the adopt above, which may just have happened, so the store is read fresh.
-  // Once a session has ended, it's for whatever ended it to say.
-  const waitIsOver = isIdbSynced && (!hasProvider || outOfReach || isJoinRefused);
+  // Not if the workspace doesn't have its content: every save sends all of it
+  // then. Once a session has ended, it's for whatever ended it to say.
+  const waitIsOver =
+    isIdbSynced && joinRefusal !== 'content-missing' && (!hasProvider || outOfReach || joinRefusal === 'refused');
   useEffect(() => {
     const { isAdopted, config } = useCollaborationStore.getState();
     if (config) setNotHereYet(waitIsOver && !isAdopted && !onOfflinePage ? config.documentId : null);
@@ -444,8 +446,8 @@ export function useCollaborationSync(): void {
   // views follow it, and its work here is kept.
   useEffect(() => {
     const { isAdopted, config } = useCollaborationStore.getState();
-    if (isJoinRefused && !isAdopted && config) void openRefusedDocumentAgain(config.documentId);
-  }, [isJoinRefused, sessionEpoch]);
+    if (joinRefusal === 'refused' && !isAdopted && config) void openRefusedDocumentAgain(config.documentId);
+  }, [joinRefusal, sessionEpoch]);
 
   // JP-340: re-bind the active page's per-page shape surface and load it into the
   // render surface (`documentStore`) on a page switch. In collab the Y.Doc rebind
