@@ -311,14 +311,11 @@ describe('a workspace document whose join is refused, as one the relay does not 
   // The list is stored apart from the documents, so it can outlast one.
   it('and whose content the workspace lost can be edited, and is live once it is saved', async () => {
     const id = await openSaved();
-    loadSyncData(id);
-    expect(usePersistenceStore.getState().isDirty).toBe(true); // which counts as a change
     relay.docs.get(id)!.body = null;
     // The list comes after the refusal, and has nothing to say about that.
     relay.rest = (path) => (path === '/api/docs' ? new Promise((done) => setTimeout(() => done(undefined), 100)) : undefined);
-    await autosave();
+    await settle();
     expect(activeDocReadOnlyReason()).toBeNull();
-    expect(relay.saves).toEqual([]); // but doesn't send this copy, which may be old
 
     await changeAndSave(() => usePageStore.getState().renamePage('p1', 'Moorings'));
     expect(relay.saves).toEqual([id]);
@@ -328,6 +325,17 @@ describe('a workspace document whose join is refused, as one the relay does not 
     await changeAndSave(() => useDocumentStore.getState().addShape(box('later')));
     expect(inWorkspace(id)).toEqual(['later', 'theirs']);
     expect(relay.saves).toEqual([id]); // the relay has all of it since
+  });
+
+  // Its sync data loading counts as a change, so it's saved with none made here.
+  it('comes back by being opened where it was live before', async () => {
+    const id = await openSaved();
+    loadSyncData(id);
+    relay.docs.get(id)!.body = null;
+    await autosave();
+    expect(relay.saves).toEqual([id]);
+    expect(useCollaborationStore.getState().isAdopted).toBe(true);
+    expect(inWorkspace(id)).toEqual(['theirs']);
   });
 
   // Saved there, it would be a new document, this person's own, whoever's it was.

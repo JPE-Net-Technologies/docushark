@@ -6,12 +6,12 @@
  *
  * Or its content is nowhere in the workspace, lost with a server's disk, say.
  * Nothing from there can replace what is changed here, so it takes edits. If
- * it's still listed, the first one is saved with the whole document, as the
- * relay counts on (`handle_join_doc` in `relay/src/server/mod.rs`), and it can
- * go live. If not, its edits stay on this device (`isCollabContentDoc`).
+ * it's still listed, the next save sends the whole document, as the relay
+ * counts on (`handle_join_doc` in `relay/src/server/mod.rs`), and it can go
+ * live. Opening it is often enough: its sync data loading counts as a change.
+ * If it isn't listed, its edits stay on this device (`isCollabContentDoc`).
  */
 import { RelayError } from '../api/relayClient';
-import { flushAutoSaveNow } from '../store/autoSaveGuard';
 import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { getDocProvider } from '../store/relayDocumentStore';
@@ -49,9 +49,6 @@ export async function openRefusedDocumentAgain(docId: string): Promise<void> {
       collab().switchDocument(docId);
       secondTry = collab().sessionEpoch;
     } else {
-      // Opening it can count as a change to the autosave. Kept on this device,
-      // which may have an old copy: only a change made from here on sends it.
-      flushAutoSaveNow();
       useCollaborationStore.setState({ joinRefusal: 'content-missing' });
     }
   } catch (error) {
