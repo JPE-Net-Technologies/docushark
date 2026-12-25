@@ -16,7 +16,7 @@ import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
 import { Boxes, Square } from 'lucide-react';
 import { Icon } from './icons';
-import { generateThumbnail } from '../utils/shapeSerializer';
+import { generateReadyThumbnail } from '../utils/shapeSerializer';
 import type { Shape } from '../shapes/Shape';
 import './SaveToLibraryDialog.css';
 import { RichSelect } from './components/RichSelect';
@@ -72,11 +72,22 @@ export function SaveToLibraryDialog({ isOpen, onClose }: SaveToLibraryDialogProp
       .filter((s): s is Shape => s !== undefined);
   }, [selectedIds, shapes]);
 
-  // Generate thumbnail preview
-  const thumbnail = useMemo(() => {
-    if (selectedShapes.length === 0) return '';
-    return generateThumbnail(selectedShapes, shapes, 120);
-  }, [selectedShapes, shapes]);
+  // Generate thumbnail preview, while there's a dialog to show it in: closed,
+  // this component still follows every change to the selection.
+  const [thumbnail, setThumbnail] = useState('');
+  useEffect(() => {
+    if (!isOpen || selectedShapes.length === 0) {
+      setThumbnail('');
+      return;
+    }
+    let current = true;
+    void generateReadyThumbnail(selectedShapes, shapes, 120).then((preview) => {
+      if (current) setThumbnail(preview);
+    });
+    return () => {
+      current = false;
+    };
+  }, [isOpen, selectedShapes, shapes]);
 
   // Handle escape key
   useEffect(() => {

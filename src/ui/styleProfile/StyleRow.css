@@ -134,8 +134,9 @@
 }
 
 /* While the gallery is open, what it covers can't take the keyboard either. It
-   stays laid out, so the properties are where you left them when it closes. */
-.style-row[data-open] ~ *:not(.style-row-layer) {
+   stays laid out, so the properties are where you left them when it closes.
+   The panel is named for speed: see siblingRules.test.ts. */
+.property-panel .style-row[data-open] ~ *:not(.style-row-layer) {
   visibility: hidden;
 }
 

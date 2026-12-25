@@ -35,6 +35,9 @@ export interface PdfDoc {
    */
   readonly vectors?: jsPDF;
 
+  /** Report something the export couldn't draw, under its label in the export's notice (`leftOutNotice`). */
+  noteLeftOut?(label: string): void;
+
   // Metrics. They depend on the font and size set before them.
   setFont(fontName: string, fontStyle?: string): unknown;
   setFontSize(size: number): unknown;

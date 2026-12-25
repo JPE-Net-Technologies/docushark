@@ -11,9 +11,9 @@
  * - not with a save queued, or a page made offline that is still to be sent;
  * - not when the workspace can't be asked, or says it doesn't have the document;
  * - not with an edit in the sync database that the workspace lacks;
- * - not with a file the workspace lacks: it's sent first;
- * - not with whiteboard notes, which don't sync, unless the workspace has the
- *   same ones. PDF settings don't either: the person is asked first.
+ * - not with a file the workspace lacks: it's sent first.
+ * Whiteboard notes and PDF settings don't sync, so the workspace may never have
+ * this device's: where they differ, the person is asked first.
  */
 
 import { restUrlToWsUrl } from '../api/completeCloudSignIn';
@@ -30,11 +30,12 @@ import { useDeviceStorageStore } from '../store/deviceStorageStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { pendingPagesForDoc, usePendingSyncPages } from '../store/pendingSyncPages';
 import { deleteDocumentFromStorage, loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
-import { forgetKeptFiles, hasWhiteboardNotes, keptFilesOf } from '../store/storageRoom';
+import { forgetKeptFiles, keptFilesOf } from '../store/storageRoom';
 import { holdsRefusedSave } from '../store/refusedSaves';
 import { getDocProvider, useRelayDocumentStore } from '../store/relayDocumentStore';
 import { reclaimOrphanedBlobs } from '../store/trashStore';
 import { STORAGE_KEYS, type DiagramDocument } from '../types/Document';
+import { mergeNotes, notesByKey, withBoards, type WhiteboardState } from '../types/Whiteboard';
 
 export interface OfflineCopy {
   id: string;
@@ -53,22 +54,22 @@ export function listOfflineCopies(): OfflineCopy[] {
     .sort((a, b) => b.size - a.size || a.name.localeCompare(b.name));
 }
 
-/** Why a copy stays. `settings`: it would go, along with PDF settings that are nowhere else. */
-export type CopyStays = 'open' | 'unsynced' | 'files' | 'unreachable' | 'gone' | 'notes' | 'settings';
+/**
+ * What the person is asked about before it goes with a copy. `notes`: whiteboard
+ * notes, or changes to them, that are nowhere else. `whiteboard`: none of those,
+ * but it's another whiteboard: a note deleted here comes back, or a board's name
+ * or an order changes. `settings`: PDF settings that are nowhere else.
+ */
+export type AskedFirst = 'notes' | 'whiteboard' | 'settings';
+
+/** Why a copy stays. */
+export type CopyStays = 'open' | 'unsynced' | 'files' | 'unreachable' | 'gone' | AskedFirst;
 
 /** The copy written to localStorage when the workspace document was opened here. */
 function openedHere(docId: string): DiagramDocument | null {
   const doc = loadDocumentFromStorage(docId);
   // A personal document can have the same id: it was moved out of the workspace.
   return doc?.isRelayDocument ? doc : null;
-}
-
-export { hasWhiteboardNotes };
-
-/** The boards and their notes, without which board is open and whether they show. */
-export function notesOf(doc: DiagramDocument): unknown {
-  const { boards, notes } = (doc.whiteboard ?? {}) as { boards?: unknown; notes?: unknown };
-  return { boards, notes };
 }
 
 /** Whether all of a part of the copy is in the workspace's, whatever order the keys are in. */
@@ -78,12 +79,37 @@ export function isThere(here: unknown, there: unknown): boolean {
   return Object.entries(here).every(([key, value]) => isThere(value, (there as Record<string, unknown>)[key]));
 }
 
+/** A whiteboard as it's seen: its notes, and how they're arranged. When they were written or changed isn't. */
+function asSeen(whiteboard: WhiteboardState | undefined) {
+  const { boards, boardOrder } = withBoards(whiteboard ?? {});
+  // Which note is on top goes by its board's order.
+  const notes = Object.entries(notesByKey(whiteboard)).map(([key, { zIndex: _z, createdAt: _c, modifiedAt: _m, ...note }]) => [key, note]);
+  return { notes: Object.fromEntries(notes), arranged: boardOrder.map((id) => [boards[id]!.name, ...boards[id]!.noteOrder]) };
+}
+
+/**
+ * What goes from a document's whiteboard with its copies here. Opened with
+ * them, it shows their notes put together with the workspace's; without them,
+ * the workspace's alone.
+ */
+function goesFromWhiteboard(copies: DiagramDocument[], there: DiagramDocument): 'notes' | 'whiteboard' | null {
+  const now = asSeen(copies.reduce((joined, copy) => mergeNotes(joined, copy.whiteboard), there.whiteboard));
+  const then = asSeen(there.whiteboard);
+  if (!isThere(now.notes, then.notes)) return 'notes';
+  // Boards without a note on them, here and there, are nobody's work.
+  if (Object.keys(then.notes).length === 0) return null;
+  return isThere(then, now) && isThere(now, then) ? null : 'whiteboard';
+}
+
 /**
  * Remove a workspace document's copy from this device. Null when it's gone, or
- * why it stays, whole. With `settings`, PDF settings that are nowhere else go
- * with it.
+ * why it stays, whole. `agreed`: what the person has been asked about, and lets
+ * go with it.
  */
-export async function removeOfflineCopy(docId: string, { settings = false } = {}): Promise<CopyStays | null> {
+export async function removeOfflineCopy(
+  docId: string,
+  agreed: Partial<Record<AskedFirst, boolean>> = {},
+): Promise<CopyStays | null> {
   const isOpen = () => usePersistenceStore.getState().currentDocumentId === docId;
   // A page made offline is in the copy alone until it's handed over (JP-335).
   const isQueued = () => {
@@ -101,7 +127,9 @@ export async function removeOfflineCopy(docId: string, { settings = false } = {}
   // file can take minutes, and a note written meanwhile is nowhere else.
   const stored = () => localStorage.getItem(STORAGE_KEYS.DOCUMENT_PREFIX + docId);
   const judged = stored();
-  const copies = [openedHere(docId), await RelayDocumentCache.get(workspaceId, docId)].filter((copy) => copy !== null);
+  const opened = openedHere(docId);
+  // The one opened here last: put together, its board names and orders count.
+  const copies = [await RelayDocumentCache.get(workspaceId, docId), opened].filter((copy) => copy !== null);
   // A stored copy that went to make room left its files behind (DSK-315).
   const files = [...new Set([...copies.flatMap(collectBlobReferences), ...keptFilesOf(docId)])];
 
@@ -116,8 +144,9 @@ export async function removeOfflineCopy(docId: string, { settings = false } = {}
     // Throws unless the workspace has the document.
     const answer = await provider.getDocument(docId);
     const there = 'document' in answer ? answer.document : answer;
-    if (copies.some((copy) => hasWhiteboardNotes(copy) && !isThere(notesOf(copy), notesOf(there)))) return 'notes';
-    if (!settings && copies.some((copy) => copy.pdfSettings && !isThere(copy.pdfSettings, there.pdfSettings))) return 'settings';
+    const goes = goesFromWhiteboard(copies, there);
+    if (goes && !agreed[goes]) return goes;
+    if (!agreed.settings && copies.some((copy) => copy.pdfSettings && !isThere(copy.pdfSettings, there.pdfSettings))) return 'settings';
 
     const sidecar = await provider.getYdoc(docId);
     workspace = sidecar && stripSidecarHeader(sidecar);

@@ -34,6 +34,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('./autoSaveGuard', async (importOriginal) => ({ ...(await importOriginal<object>()), flushAutoSaveNow: h.flush }));
 vi.mock('./persistenceStore', () => ({
+  withNotesFromHere: (doc: unknown) => doc,
   loadDocumentFromStorage: () => h.stored,
   deleteDocumentFromStorage: h.deleteStored,
   writeMakingRoom: () => true,

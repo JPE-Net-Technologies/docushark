@@ -36,12 +36,21 @@ export const PDF_STYLE = {
   tableHeaderBg: '#f0f0f0',
   /** Table border color */
   tableBorderColor: '#cccccc',
-  /** Block equation display font size (px, for KaTeX container) */
-  mathBlockFontSize: '14px',
-  /** Inline equation font size (px) */
-  mathInlineFontSize: '12px',
-  /** Max height for block equations (mm) */
-  mathBlockMaxHeight: 30,
-  /** Max height for inline equations (mm) */
-  mathInlineMaxHeight: 12,
+  /** Table text size (pt) */
+  tableFontSize: 11,
+  /** Figure caption text size (pt) and colour */
+  captionFontSize: 9,
+  captionColor: '#787878',
+  /**
+   * How far text reaches above and below its baseline, in line heights. A
+   * taller or deeper equation makes its line taller by the difference. With
+   * these, no document font's line is taller in Paper Mode than in the PDF.
+   */
+  lineAscent: 0.735,
+  lineDescent: 0.24,
+  /** Space above and below an equation on its own line (mm) */
+  mathBlockSpaceBefore: 2,
+  mathBlockSpaceAfter: 4,
+  /** Kept clear between a tall equation and a table cell's border or a callout's label (mm) */
+  mathClearance: 1,
 } as const;

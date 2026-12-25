@@ -25,13 +25,13 @@ Pages break where they would in a printed book:
 
 Chinese, Japanese and Korean text prints in Noto Sans. The first export that needs it downloads the font, about 10 MB for Chinese and Japanese and 6 MB for Korean, and keeps it, so later exports work offline. Lines in these languages break between characters, as they do on screen. Bold and italic text in them prints in the regular weight.
 
-Emoji print as small pictures, in colour as on screen. They can't be selected or searched in the PDF.
+Emoji and equations print as small pictures, as they look on screen. They can't be selected or searched in the PDF.
 
 Some text can't go into a PDF yet: scripts that join or reorder their letters, such as Arabic, Hebrew and the Indic scripts. When a PDF leaves something out, the export says what.
 
 Diagrams print as shapes and text rather than as pictures, so they stay sharp at any zoom and their labels can be selected and searched. A few things print differently from the canvas:
 
-- A label in Chinese, Japanese or Korean, with emoji, or in a script such as Arabic or Hebrew prints as a picture of the label. It looks the same, but it can't be selected or searched.
+- An equation, or a label in Chinese, Japanese or Korean, with emoji, or in a script such as Arabic or Hebrew, prints as a picture of the label. It looks the same, but it can't be selected or searched.
 - A class or entity name too long for its box is set smaller to fit, where the canvas narrows its letters.
 - Shadows are left out, and a gradient or pattern fill prints in its first colour.
 
