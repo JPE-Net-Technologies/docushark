@@ -563,11 +563,16 @@ export function loadDocumentPdfSettings(id: string): import('../types/PDFExport'
 function stampChange(doc: DiagramDocument, before: DiagramDocument = doc): void {
   doc.modifiedAt = Date.now();
   if (!doc.isRelayDocument) return;
-  const isUpToDate = isInStep(doc.id);
-  doc.upToDateAt = isUpToDate ? doc.modifiedAt : copyIsFrom(before);
-  // Saved from views that follow the sync data, with nothing more in `before`.
-  const followsSyncData = isCollabContentDoc(doc.id) && useCollaborationStore.getState().isAdopted;
-  if (isUpToDate || (followsSyncData && before.isInSyncData)) doc.isInSyncData = true;
+  if (isInStep(doc.id)) {
+    doc.upToDateAt = doc.modifiedAt;
+    doc.isInSyncData = true;
+    return;
+  }
+  doc.upToDateAt = copyIsFrom(before);
+  if (!isCollabContentDoc(doc.id) || !useCollaborationStore.getState().isAdopted) return;
+  // Saved from views that follow the sync data on this device, whatever `before` had.
+  if (before.isInSyncData) doc.isInSyncData = true;
+  else doc.upToDateAt = 'unknown';
 }
 
 /**
