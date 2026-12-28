@@ -221,7 +221,8 @@ describe('a docked file', () => {
     act(() => cycleFocusRegion(1));
     expect(document.activeElement).toBe(writing());
     act(() => cycleFocusRegion(1));
-    expect(pane()!.contains(document.activeElement)).toBe(true);
+    // Where it had the keyboard when it opened.
+    expect(document.activeElement).toBe(content());
   });
 
   it('has a divider that sets its width, but not where it stands in for the canvas', () => {
