@@ -1,5 +1,7 @@
 /**
- * Mounts the file viewer for whatever is currently open (JP-495).
+ * Mounts the file viewer for whatever is currently open (JP-495), on the full
+ * screen or in its floating window. Docked, it's one of App's panes
+ * (`DockedFileViewer`).
  *
  * Lives at app level, NOT inside the canvas. A collapsed canvas region gets
  * `display: none` (`.app-main > .is-collapsed`, App.css), so a host mounted
@@ -7,42 +9,51 @@
  * exactly the state a prose chip is usually clicked from: Relaxed → Write focus
  * hides the canvas. (`FloatingFileViewer` would have survived on its own since
  * it portals to `document.body`; the modal renders in place and would not.)
- *
- * Resolving the descriptor here also keeps the hook rules simple: the
- * shape-lookup hook runs unconditionally, and only the render branches.
  */
 
+import { useLayoutEffect, useRef } from 'react';
+import { useActiveDocumentId } from '../store/documentRegistry';
 import { useSessionStore } from '../store/sessionStore';
-import { useMobileAdaptation } from './layout/useMobileAdaptation';
-import { resolveViewerMode } from './fileViewerMode';
-import { useFileShapeDescriptor } from './useFileShapeDescriptor';
+import { useActiveLayoutMode } from './layout/useLayout';
+import { useReturnFocus } from './layout/useReturnFocus';
+import { useFileView } from './useFileView';
 import { FileViewerModal } from './FileViewerModal';
 import { FloatingFileViewer } from './FloatingFileViewer';
 
+/** What belongs to an open file, for `useReturnFocus`: the file, and the divider of its pane. */
+const PARTS = '.file-viewer-content, .relaxed-split-gutter';
+
 export function FileViewerHost() {
-  const viewingFile = useSessionStore((s) => s.viewingFile);
-  const closeFileViewer = useSessionStore((s) => s.closeFileViewer);
-  const fileViewerMode = useSessionStore((s) => s.fileViewerMode);
-  const { mobileActive } = useMobileAdaptation();
+  const view = useFileView();
+  const close = useSessionStore((s) => s.closeFileViewer);
+  // Here, since a file can change the way it shows before it closes.
+  useReturnFocus(view !== null, PARTS);
 
-  // Unconditional — hooks can't be called inside a branch. An empty id resolves
-  // to null, which is also the right answer when nothing is open.
-  const shapeDescriptor = useFileShapeDescriptor(
-    viewingFile?.source === 'shape' ? viewingFile.shapeId : '',
-  );
+  // What closes a file besides its own buttons. A layout effect: the file is
+  // gone before the frame in which it would show where it no longer belongs.
+  const documentId = useActiveDocumentId();
+  const layout = useActiveLayoutMode();
+  const focus = useSessionStore((s) => s.relaxedFocus);
+  const fullscreen = useSessionStore((s) => s.editorFullscreen);
+  const placement = view?.placement ?? null;
+  // Its card was deleted, or another page opened. Left open, the file would be
+  // back with the card, and take the keyboard from whatever has it by then.
+  const cardIsGone = useSessionStore((s) => s.viewingFile !== null) && view === null;
+  const last = useRef({ documentId, layout, focus, placement });
+  useLayoutEffect(() => {
+    const before = last.current;
+    last.current = { documentId, layout, focus, placement };
+    // Another document has its own files. (A new one gets its id when it's first saved.)
+    const leftItsDocument = before.documentId !== null && before.documentId !== documentId;
+    // Another layout, or Split, asks to see the canvas the file is standing in for.
+    const canvasAskedFor = (before.layout !== layout || before.focus !== focus) && placement === 'instead-of-canvas';
+    // The writing's full screen asks for the writing alone: a file that was docked, which
+    // none is in full screen, goes.
+    const writingAskedFor = fullscreen && before.placement !== null;
+    if (leftItsDocument || canvasAskedFor || writingAskedFor || cardIsGone) close();
+  }, [documentId, layout, focus, fullscreen, placement, cardIsGone, close]);
 
-  if (!viewingFile) return null;
-
-  const descriptor =
-    viewingFile.source === 'shape' ? shapeDescriptor : viewingFile.descriptor;
-
-  // The shape was deleted while its viewer was open — close rather than render
-  // an empty frame.
-  if (!descriptor) return null;
-
-  return resolveViewerMode(fileViewerMode, mobileActive) === 'floating' ? (
-    <FloatingFileViewer descriptor={descriptor} onClose={closeFileViewer} />
-  ) : (
-    <FileViewerModal descriptor={descriptor} onClose={closeFileViewer} />
-  );
+  if (!view || view.mode === 'docked') return null;
+  const Viewer = view.mode === 'floating' ? FloatingFileViewer : FileViewerModal;
+  return <Viewer descriptor={view.file} onClose={close} />;
 }

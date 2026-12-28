@@ -10,6 +10,7 @@
   overflow: hidden;
   outline: none;
   position: relative;
+  container: pdf-reader / inline-size;
 }
 
 /* ---------------------------------------------------------------------------
@@ -497,6 +498,33 @@
 
   .pdf-reader__sidebar {
     width: 200px;
+  }
+}
+
+/* In a pane, the toolbar keeps to one row as long as it can: closer together
+   first, then without the zoom level, which the buttons beside it change. */
+@container pdf-reader (max-width: 700px) {
+  .pdf-reader__toolbar {
+    gap: 6px 8px;
+    padding: 6px 8px;
+  }
+
+  .pdf-reader__toolbar-group {
+    gap: 4px;
+  }
+
+  .pdf-reader__toolbar-divider {
+    display: none;
+  }
+
+  .pdf-reader__toolbar .pdf-reader__btn {
+    padding: 4px 6px;
+  }
+}
+
+@container pdf-reader (max-width: 540px) {
+  .pdf-reader__zoom-level {
+    display: none;
   }
 }
 

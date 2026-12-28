@@ -18,6 +18,7 @@ import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
 import { paneBand, resolveActiveSurface, resolvePanelState, resolveRegions, surfacesOnScreen } from '../layout/modes';
 import { readBreakpointState, useBreakpoint } from '../layout/useBreakpoint';
 import { useActiveLayoutMode, useActivePanelState } from '../layout/useLayout';
+import { readCanvasCovered, useFileView } from '../useFileView';
 import type { EditingSurface, LayoutMode, RelaxedFocus } from '../layout/types';
 import type { ViewportBand } from '../../platform/device';
 import type { PageRef } from './pageSequence';
@@ -31,6 +32,8 @@ export interface ScreenInputs {
   documentVisible: boolean;
   /** The writing view fills the window. */
   fullscreen: boolean;
+  /** A docked file is in the canvas's place. */
+  covered: boolean;
   /** The view last focused or pointed at. */
   last: EditingSurface | null;
 }
@@ -48,7 +51,8 @@ export interface LitPages {
 /** Which views are on screen. Full screen shows the text alone. */
 export function viewsShown(inputs: ScreenInputs): Record<EditingSurface, boolean> {
   if (inputs.fullscreen) return { prose: true, canvas: false };
-  return surfacesOnScreen(inputs.mode, inputs.focus, inputs.band, inputs.documentVisible);
+  const shown = surfacesOnScreen(inputs.mode, inputs.focus, inputs.band, inputs.documentVisible);
+  return inputs.covered ? { ...shown, canvas: false } : shown;
 }
 
 /** The view the current page is on: the only one shown, else the one last worked in. */
@@ -85,7 +89,8 @@ export function useScreenInputs(): ScreenInputs {
   const fullscreen = useSessionStore((s) => s.editorFullscreen);
   const band = paneBand(useBreakpoint());
   const documentVisible = useActivePanelState('document').visible;
-  return { mode, focus, band, documentVisible, fullscreen, last };
+  const covered = useFileView()?.placement === 'instead-of-canvas';
+  return { mode, focus, band, documentVisible, fullscreen, covered, last };
 }
 
 /** The lit pages, kept current. */
@@ -108,6 +113,7 @@ export function readScreenInputs(): ScreenInputs {
     band: paneBand(readBreakpointState()),
     documentVisible: resolvePanelState(mode, 'document', prefs.layout.modeOverrides[mode]?.document).visible,
     fullscreen: session.editorFullscreen,
+    covered: readCanvasCovered(),
     last: session.lastSurface,
   };
 }

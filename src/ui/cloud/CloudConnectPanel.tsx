@@ -19,6 +19,10 @@
  *   - awaiting:    user code + verification link while we poll
  *   - connecting/authenticating: spinner (driven by the WS handshake)
  *   - signed in:   workspace identity + Sign out + Remove from this device
+ *
+ * Signing in here closes the window: nothing is left to do in it, and a notice
+ * says which workspace it is. The signed-in view is for whoever opens it later,
+ * from the workspace menu.
  */
 
 import { useEffect, useState, useCallback, useRef } from 'react';
@@ -26,7 +30,6 @@ import {
   LogIn,
   LogOut,
   AlertCircle,
-  CheckCircle2,
   ExternalLink,
   Loader2,
   KeyRound,
@@ -52,9 +55,9 @@ import {
   WORKSPACE_URL_BASE,
 } from '../../api/relayConnection';
 import { completeCloudSignIn } from '../../api/completeCloudSignIn';
+import { noticeSignedIn } from '../../api/signedInNotice';
 import {
   beginCloudSignIn,
-  CloudAuthError,
   type CloudSignInResult,
   type ResumedSignInHandle,
 } from '../../api/cloudAuth';
@@ -63,7 +66,8 @@ import {
   clearPendingSignIn,
   type PendingSignIn,
 } from '../../api/pendingSignIn';
-import { ensureSignInResumed } from '../../api/resumeInterruptedSignIn';
+import { ensureSignInResumed, getActiveResume, wasCancelled } from '../../api/resumeInterruptedSignIn';
+import { wasRefused } from '../../api/restoreCloudSession';
 import {
   RELAY_LOCATIONS,
   DEFAULT_RELAY_LOCATION,
@@ -77,29 +81,19 @@ import { RoleBadge, type BadgeRole } from '../components/RoleBadge';
 import { openAccessPanel } from '../access/accessPanelStore';
 
 /** Local sign-in phase, distinct from the connection-store status. */
-type SignInPhase = 'idle' | 'starting' | 'awaiting' | 'success' | 'error';
-
-/** How long the "Connected" confirmation beat lingers before the panel flips
- *  to the signed-in view. Overridable for tests. */
-const SUCCESS_BEAT_MS = 1200;
+type SignInPhase = 'idle' | 'starting' | 'awaiting' | 'error';
 
 export interface CloudConnectPanelProps {
-  /** Dismiss the surrounding modal (called after a workspace is removed). */
+  /** Dismiss the surrounding modal (called once signed in, and after a workspace is removed or left). */
   onClose: () => void;
   /**
    * Reports whether a device-code sign-in is pending (JP-420). The modal uses
    * this to block accidental backdrop dismissal while the poll is in flight.
    */
   onBusyChange?: (busy: boolean) => void;
-  /** Test seam: shorten the success-beat delay. */
-  successBeatMs?: number;
 }
 
-export function CloudConnectPanel({
-  onClose,
-  onBusyChange,
-  successBeatMs = SUCCESS_BEAT_MS,
-}: CloudConnectPanelProps) {
+export function CloudConnectPanel({ onClose, onBusyChange }: CloudConnectPanelProps) {
   const status = useConnectionStore((s) => s.status);
   const user = useConnectionStore((s) => s.user);
   const host = useConnectionStore((s) => s.host);
@@ -138,14 +132,23 @@ export function CloudConnectPanel({
   const [userCode, setUserCode] = useState<string | null>(null);
   const [verificationUri, setVerificationUri] = useState<string | null>(null);
   const [signInError, setSignInError] = useState<string | null>(null);
-  /** Workspace name shown in the post-sign-in confirmation beat. */
-  const [successName, setSuccessName] = useState<string | null>(null);
   /** True when the verification page could not be opened (popup blocked). */
   const [browserOpenFailed, setBrowserOpenFailed] = useState(false);
   const handleRef = useRef<ResumedSignInHandle | null>(null);
   /** Mirrors `phase` for the mount-only resume effect, which must not re-run on it. */
   const phaseRef = useRef<SignInPhase>('idle');
   phaseRef.current = phase;
+  const isOpen = useRef(true);
+  useEffect(() => {
+    isOpen.current = true;
+    return () => {
+      isOpen.current = false;
+    };
+  }, []);
+  /** Closes this window, and not one that was opened since. */
+  const closeSignedIn = useCallback(() => {
+    if (isOpen.current) onClose();
+  }, [onClose]);
 
   // Seed the URL fields once from persisted state (async since JP-100 moved
   // the connection record into IndexedDB). Guard against a late resolve after
@@ -174,6 +177,7 @@ export function CloudConnectPanel({
       if (!active) return;
       const valid =
         !!persisted?.jwt &&
+        !wasRefused(persisted.jwt) &&
         (persisted.jwtExpiresAt === null || persisted.jwtExpiresAt > Date.now());
       setHasStoredToken(valid);
     })();
@@ -230,24 +234,14 @@ export function CloudConnectPanel({
   // (JP-455), not just the poll (JP-420's original, narrower rule).
   //
   // The old rule reasoned that after the token lands dismissal is harmless —
-  // true of the token, false of the user: `success` and the WS connect are
-  // exactly when the signed-in view hasn't painted yet, so the panel still
-  // looks unfinished and a stray click-out reads as "get me out of here",
-  // stranding the flow. The invariant is now: the backdrop dismisses only on a
-  // state the user can act on — the signed-out form, an error, or the
-  // signed-in view. Escape and Cancel remain the explicit exits.
-  const isTransitional = isAwaiting || phase === 'success' || isConnecting;
+  // true of the token, false of the user: until the session stands the panel
+  // still looks unfinished, and a stray click-out reads as "get me out of
+  // here", stranding the flow. The invariant is now: the backdrop dismisses
+  // only on a state the user can act on — the signed-out form, an error, or
+  // the signed-in view. Escape and Cancel remain the explicit exits.
   useEffect(() => {
-    onBusyChange?.(isTransitional);
-  }, [isTransitional, onBusyChange]);
-
-  // Success beat (JP-420): hold a brief "Connected" confirmation, then let the
-  // signed-in view take over.
-  useEffect(() => {
-    if (phase !== 'success') return;
-    const timer = window.setTimeout(() => setPhase('idle'), successBeatMs);
-    return () => window.clearTimeout(timer);
-  }, [phase, successBeatMs]);
+    onBusyChange?.(isBusy);
+  }, [isBusy, onBusyChange]);
 
   // The location currently selected in the switcher is derived from the relay
   // URL (no separate state to keep in sync). Undefined → a custom/self-host URL,
@@ -287,23 +281,19 @@ export function CloudConnectPanel({
       });
 
       await clearPendingSignIn();
-      setSuccessName(workspaceName ?? null);
-      setPhase('success');
-      setUserCode(null);
-      setVerificationUri(null);
-      setBrowserOpenFailed(false);
+      noticeSignedIn(workspaceName);
+      closeSignedIn();
     },
-    [currentDocumentId],
+    [currentDocumentId, closeSignedIn],
   );
 
   /** Terminal failure handling shared by both paths. */
   const failSignIn = useCallback(async (err: unknown) => {
+    // Cancel has cleared up after itself, and closing the window keeps the grant.
+    // This comes seconds later, when the poll wakes: another may be under way.
+    if (wasCancelled(err)) return;
     handleRef.current = null;
     await clearPendingSignIn();
-    if (err instanceof CloudAuthError && err.code === 'cancelled') {
-      setPhase('idle');
-      return;
-    }
     const message = err instanceof Error ? err.message : 'Sign-in failed. Please try again.';
     setSignInError(message);
     setPhase('error');
@@ -332,18 +322,11 @@ export function CloudConnectPanel({
       setPhase('awaiting');
 
       try {
-        const result = await resume.done;
-        if (!active) return;
-        setSuccessName(result.workspaceName ?? null);
-        setPhase('success');
-        setUserCode(null);
-        setVerificationUri(null);
+        await resume.done;
+        // The notice came from there, as this window may not be open.
+        closeSignedIn();
       } catch (err) {
-        if (!active) return;
-        if (err instanceof CloudAuthError && err.code === 'cancelled') {
-          setPhase('idle');
-          return;
-        }
+        if (!active || wasCancelled(err)) return;
         setSignInError(err instanceof Error ? err.message : 'Sign-in failed. Please try again.');
         setPhase('error');
       }
@@ -373,6 +356,7 @@ export function CloudConnectPanel({
       const persisted = await loadConnection();
       if (
         persisted?.jwt &&
+        !wasRefused(persisted.jwt) &&
         persisted.relayUrl === trimmedRelay &&
         (persisted.jwtExpiresAt === null || persisted.jwtExpiresAt > Date.now())
       ) {
@@ -383,8 +367,8 @@ export function CloudConnectPanel({
           expiresAt: persisted.jwtExpiresAt,
           documentId: currentDocumentId,
         });
-        setSuccessName(persisted.workspaceName ?? null);
-        setPhase('success');
+        noticeSignedIn(persisted.workspaceName);
+        closeSignedIn();
         return;
       }
 
@@ -406,11 +390,12 @@ export function CloudConnectPanel({
     } catch (err) {
       await failSignIn(err);
     }
-  }, [relayUrl, cloudUrl, finishWithToken, failSignIn]);
+  }, [relayUrl, cloudUrl, currentDocumentId, closeSignedIn, finishWithToken, failSignIn]);
 
   const handleCancelSignIn = useCallback(() => {
     handleRef.current?.cancel();
     handleRef.current = null;
+    getActiveResume()?.cancel();
     // An explicit Cancel is terminal, so the grant is dropped and will NOT be
     // resumed on the next mount. Contrast the unmount cleanup below, which only
     // stops the poll and deliberately leaves the grant standing (JP-455).
@@ -498,21 +483,8 @@ export function CloudConnectPanel({
     }
   }, [wsName, onClose]);
 
-  // Confirmation beat: shown briefly after a successful sign-in, BEFORE the
-  // signed-in view takes over (the isAuthenticated branch below would
-  // otherwise swallow it the instant the store flips).
-  if (phase === 'success') {
-    return (
-      <div className="cloud-connect">
-        <div className="cloud-connect__success" role="status">
-          <CheckCircle2 size={20} aria-hidden="true" />
-          <span>{successName ? `Connected to ${successName}` : 'Connected'}</span>
-        </div>
-      </div>
-    );
-  }
-
-  if (isAuthenticated && user) {
+  // Not while signing in: the session stands a moment before the window closes.
+  if (isAuthenticated && user && !isAwaiting) {
     return (
       <div className="cloud-connect">
         <div className="cloud-connect__status cloud-connect__status--ok">

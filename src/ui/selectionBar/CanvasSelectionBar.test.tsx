@@ -160,6 +160,18 @@ describe('when the bar shows', () => {
     expect(bar()).not.toBeNull();
   });
 
+  it('is gone with the canvas while a docked file is in its place', () => {
+    const manual = { blobRef: 'a', sourceId: 'a', fileName: 'manual.pdf', mimeType: 'application/pdf' } as never;
+    act(() => useSessionStore.getState().setRelaxedFocus('split'));
+    select('a');
+    show();
+    expect(bar()).not.toBeNull();
+    act(() => useSessionStore.getState().openFileViewerFor(manual));
+    expect(bar()).toBeNull();
+    act(() => useSessionStore.getState().closeFileViewer());
+    expect(bar()).not.toBeNull();
+  });
+
   it('offers nothing in a document that can\'t be edited', () => {
     h.readOnly = true;
     select('a');

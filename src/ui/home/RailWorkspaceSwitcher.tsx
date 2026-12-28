@@ -227,6 +227,8 @@ export function RailWorkspaceSwitcher({
             role="menuitem"
             onClick={() => {
               setOpen(false);
+              // The window gives the keyboard back to where it was, and this item is about to go.
+              triggerRef.current?.focus();
               openCloudSignIn();
             }}
           >

@@ -8,7 +8,8 @@
  *   way up): there Split shows the text alone.
  * - **Designer, Technician, Power:** the canvas is always on screen; a writing
  *   page opens the document panel if it's hidden.
- * - **Full screen** covers the canvas, so a diagram leaves it.
+ * - **Full screen** covers the canvas, so a diagram leaves it, and closes a file
+ *   docked in the canvas's place.
  * - **The Pages sidebar over the page** (a narrow window) closes: a page has
  *   been picked.
  *
@@ -22,6 +23,7 @@ import { usePageStore } from '../../store/pageStore';
 import { useRichTextPagesStore } from '../../store/richTextPagesStore';
 import { useSessionStore } from '../../store/sessionStore';
 import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
+import { readCanvasCovered } from '../useFileView';
 import type { PageKind } from './pageLabel';
 import type { RelaxedFocus } from '../layout/types';
 
@@ -34,6 +36,11 @@ function relaxedShowsCanvas(focus: RelaxedFocus): boolean {
   return focus === 'diagram' || (focus === 'split' && !onePane);
 }
 
+/** A file docked in the canvas's place gives it back. */
+function uncoverCanvas(): void {
+  if (readCanvasCovered()) useSessionStore.getState().closeFileViewer();
+}
+
 /**
  * Bring the canvas on screen: out of full screen, which covers it, and in
  * Relaxed to Canvas focus when the focus hides it. The other layouts always
@@ -42,6 +49,7 @@ function relaxedShowsCanvas(focus: RelaxedFocus): boolean {
 export function showCanvas(): void {
   const session = useSessionStore.getState();
   if (session.editorFullscreen) session.setEditorFullscreen(false);
+  uncoverCanvas();
   if (useUIPreferencesStore.getState().layout.defaultMode !== 'relaxed') return;
   if (!relaxedShowsCanvas(session.relaxedFocus)) session.setRelaxedFocus('diagram');
 }
@@ -66,7 +74,10 @@ export function openPage(kind: PageKind, id: string): void {
 
   const session = useSessionStore.getState();
   session.setLastSurface(kind);
-  if (kind === 'canvas' && session.editorFullscreen) session.setEditorFullscreen(false);
+  if (kind === 'canvas') {
+    if (session.editorFullscreen) session.setEditorFullscreen(false);
+    uncoverCanvas();
+  }
   session.setPagesOverlayOpen(false);
 
   const prefs = useUIPreferencesStore.getState();
