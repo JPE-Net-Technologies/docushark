@@ -115,7 +115,8 @@ function isKnownAndEmpty(yjsDoc: YjsDocument, pageId: string | null, early: Earl
  */
 function wasEverSynced(yjsDoc: YjsDocument): boolean {
   const { pending } = usePendingSyncPages.getState();
-  return Object.keys(yjsDoc.getCanvasPageList().pages).some((pageId) => !(pageId in pending));
+  const known = [...Object.keys(yjsDoc.getCanvasPageList().pages), ...yjsDoc.pagesWithShapes()];
+  return known.some((pageId) => !(pageId in pending));
 }
 
 /**
@@ -337,12 +338,15 @@ export function useCollaborationSync(): void {
     const yjsDoc = getYjsDocument();
     if (!yjsDoc) return;
     // Online: also wait for the relay's authoritative state before adopting.
-    // There is none to wait for if the workspace has lost the content. What it
-    // synced here is the best there is then, but only if it ever did.
+    // There is none to wait for if the workspace has lost the content: what it
+    // last synced here is the best there is then.
     const docId = useCollaborationStore.getState().config?.documentId;
     const isGone = joinRefusal === 'content-lost' || joinRefusal === 'unlisted';
-    const adoptsUnsynced = isGone ? wasEverSynced(yjsDoc) : outOfReach && docId && isKnownToRelay(docId);
-    if (hasProvider && !isSynced && !adoptsUnsynced) return;
+    const isOutOfReach = outOfReach && docId && isKnownToRelay(docId);
+    if (hasProvider && !isSynced && !isGone && !isOutOfReach) return;
+    // If the relay never told this device of the document, its Y.Doc has pages
+    // made here offline at most. Adopted, those would seem to be all there is.
+    const isWhole = isSynced || wasEverSynced(yjsDoc);
 
     // JP-340: bind the active page's per-page surface first; its snapshot is what
     // loads into the render surface (`documentStore`). Other pages load lazily on
@@ -351,13 +355,13 @@ export function useCollaborationSync(): void {
     // is empty but other pages aren't still adopts (and marks initialized).
     // Before that, what was drawn on a page made offline with a build from before
     // DSK-318, and is only in the saved copy.
-    if (docId) pendingPagesForDoc(docId).forEach((pageId) => seedMissingShapes(yjsDoc, pageId));
+    if (docId && isWhole) pendingPagesForDoc(docId).forEach((pageId) => seedMissingShapes(yjsDoc, pageId));
     const initialPageId = usePageStore.getState().activePageId;
     const activeSnapshot = initialPageId
       ? yjsDoc.rebindActivePage(initialPageId)
       : { shapes: [], order: [] };
 
-    if (yjsDoc.hasAnyShapes()) {
+    if (isWhole && yjsDoc.hasAnyShapes()) {
       // The Y.Doc is the complete truth — replace the views with it. Safe in
       // both modes: online it's the idb+relay merge, offline it's the persisted
       // state for this exact doc's room.

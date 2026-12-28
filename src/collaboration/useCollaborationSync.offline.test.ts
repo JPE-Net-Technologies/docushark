@@ -644,6 +644,41 @@ describe("a workspace document that can't go live, with no sync data on this dev
     expect(relayShapes()).toEqual(['early', 'theirs']);
   });
 
+  // A page made offline is in the sync data of a document that this device never had live, and nothing else is.
+  it.each([
+    ['is only in the saved copy', 0, () => null],
+    ['is all there is in the sync data', 1, () => {
+      const room = new YDoc();
+      room.getMap('shapes:p2').set('made', box('made'));
+      room.getArray('shapeOrder:p2').push(['made']);
+      return room;
+    }],
+  ])('keeps its other pages in view, and as they are, when a page made offline %s', (_, inSyncData, room) => {
+    online.mockReturnValue(false);
+    open({
+      token: 't', room: room(), body: [box('theirs')],
+      arrange: () => {
+        const p2 = { id: 'p2', name: 'Page 2', shapes: { made: box('made') }, shapeOrder: ['made'], createdAt: 0, modifiedAt: 0 };
+        usePageStore.setState((state) => ({ pages: { ...state.pages, p2 }, pageOrder: ['p1', 'p2'] }));
+        usePendingSyncPages.getState().markPending('p2', 'plan');
+      },
+    });
+    expect(drawn()).toEqual(['theirs']);
+    expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+    // Put there before the rest, it would stay as it is now, whatever is changed on it until then.
+    expect(mine().getMap('shapes:p2').size).toBe(inSyncData);
+    showPage('p2');
+    expect(activeDocReadOnlyReason()).toBeNull();
+    act(() => canvas().addShape(box('since')));
+    expect(drawn()).toEqual(['made', 'since']);
+
+    showPage('p1');
+    relayAnswers();
+    expect(activeDocReadOnlyReason()).toBeNull();
+    expect(relayShapes()).toEqual(['theirs']);
+    expect([...relay.getMap('shapes:p2').keys()].sort()).toEqual(['made', 'since']);
+  });
+
   it('says nothing about another document', () => {
     online.mockReturnValue(false);
     opened();
