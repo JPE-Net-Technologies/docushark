@@ -32,12 +32,14 @@ import { setMovingToTrash } from './movingToTrash';
 import { clearNotLive, setNotLive } from './notLive';
 import type { ExternalDocument } from '../types/DocumentRegistry';
 import {
-  OPEN_DOC_ID,
   closeDocument,
+  OPEN_DOC_ID,
   openEditableDocument,
   openReadOnlyDocument,
+  READ_ONLY_REASONS,
   workspaceRecord,
 } from '../test/openDocument';
+import { useTransferStore } from './transferStore';
 
 function externalRecord(id: string): ExternalDocument {
   return {
@@ -225,6 +227,18 @@ describe('the read-only gate says why (activeDocReadOnlyReason)', () => {
     setMovingToTrash(OPEN_DOC_ID, false);
     expect(activeDocReadOnlyReason()).toBeNull();
   });
+
+  it.each(READ_ONLY_REASONS.filter((why) => why !== 'moving-to-personal'))(
+    'on its way to Personal: that, whatever else is true (%s), and the other again when the move stops',
+    (why) => {
+      openReadOnlyDocument(why);
+      const { result } = renderHook(() => useActiveDocReadOnlyReason());
+      act(() => useTransferStore.getState().begin(OPEN_DOC_ID, 'to-personal'));
+      expect([activeDocReadOnlyReason(), result.current]).toEqual(['moving-to-personal', 'moving-to-personal']);
+      act(() => useTransferStore.getState().fail('no'));
+      expect([activeDocReadOnlyReason(), result.current]).toEqual([why, why]);
+    },
+  );
 
   it('the hook answers the same, and follows a change', () => {
     openEditableDocument();

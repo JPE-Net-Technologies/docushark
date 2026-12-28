@@ -38,7 +38,7 @@ import {
 } from 'lucide-react';
 import type { CalloutVariant } from '../tiptap/CalloutExtension';
 import { useTiptapEditor } from './TiptapEditorContext';
-import { readOnlyExplanation, useActiveDocReadOnlyReason } from '../store/documentRegistry';
+import { isNotLive, readOnlyExplanation, readOnlyLabel, useActiveDocReadOnlyReason } from '../store/documentRegistry';
 import { useActivePageMirror, useRichTextPagesStore } from '../store/richTextPagesStore';
 import { MirrorBanner } from './integrations/MirrorBanner';
 import * as cmd from './editorCommands';
@@ -411,17 +411,17 @@ export function DocumentEditorToolbar({ layout = 'fold' }: DocumentEditorToolbar
   // Placed after every hook above — an early return before them would change
   // hook order between renders when a document's permission flips in place.
   if (docReadOnly) {
-    // On its way to Trash, or can't go live (`notLive.ts`): read-only until
-    // that ends, which is no question of permission. A status for as long as
-    // it lasts, so it neither retires nor offers the ×, whose "Don't show this
-    // again" would hide the view-only notice for good.
+    // On its way to Trash or Personal, or can't go live (`notLive.ts`):
+    // read-only until that ends, which is no question of permission. A status
+    // for as long as it lasts, so it neither retires nor offers the ×, whose
+    // "Don't show this again" would hide the view-only notice for good.
     if (readOnlyReason !== 'view-only') {
-      const StatusIcon = readOnlyReason === 'moving-to-trash' ? Trash2 : CloudOff;
       return (
         <div className="document-editor-toolbar document-editor-toolbar--readonly">
           <div className="ribbon-readonly" role="status">
-            <StatusIcon size={14} aria-hidden="true" />
-            <span>{readOnlyReason === 'moving-to-trash' ? 'Moving to Trash…' : readOnlyExplanation(readOnlyReason)}</span>
+            {readOnlyReason === 'moving-to-trash' && <Trash2 size={14} aria-hidden="true" />}
+            {isNotLive(readOnlyReason) && <CloudOff size={14} aria-hidden="true" />}
+            <span>{isNotLive(readOnlyReason) ? readOnlyExplanation(readOnlyReason) : `${readOnlyLabel(readOnlyReason)}…`}</span>
           </div>
         </div>
       );

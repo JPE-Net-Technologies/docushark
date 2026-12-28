@@ -52,8 +52,9 @@ const ALLOWLIST = new Set<string>([
   'store/persistenceStore.ts', // pushRelaySaveOrQueue + versioned direct saves + reattach/on-connect queueing
   'collaboration/SyncStateManager.ts', // defines queueSave (applies serializeDocForRest), wraps enqueueSave
   'collaboration/OfflineQueue.ts', // defines the queue; only doc-comment usage examples match
-  'ui/App.tsx', // wires the transfer-service + conflict-resolution deps to relayDocumentStore.saveToHost
-  'services/DocumentTransferService.ts', // pushes via its injected saveToHost dep (wired in App.tsx)
+  'ui/App.tsx', // wires the conflict-resolution deps to relayDocumentStore.saveToHost
+  'services/documentTransfers.ts', // wires the transfer-service deps to it
+  'services/DocumentTransferService.ts', // pushes via its injected saveToHost dep (wired in documentTransfers.ts)
 ]);
 
 describe('REST-bound body write boundary (JP-423)', () => {

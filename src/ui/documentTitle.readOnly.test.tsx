@@ -35,6 +35,7 @@ describe.each(READ_ONLY_REASONS)('the title of a read-only document (%s)', (why)
   const notice = {
     'view-only': 'This document is view only',
     'moving-to-trash': 'This document is moving to Trash',
+    'moving-to-personal': 'This document is moving to Personal',
     'not-here-yet': 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.',
     'content-lost': 'The workspace has lost this document’s content. You can edit it once a copy has been put back.',
   }[why];

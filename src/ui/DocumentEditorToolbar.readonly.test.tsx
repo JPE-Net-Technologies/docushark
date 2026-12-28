@@ -84,6 +84,12 @@ describe('DocumentEditorToolbar', () => {
     expect(screen.queryByRole('button', { name: 'Dismiss view-only notice' })).toBeNull();
   });
 
+  it('on a document moving to Personal, says that', () => {
+    h.reason = 'moving-to-personal';
+    render(<DocumentEditorToolbar />);
+    expect(screen.getByRole('status').textContent).toBe('Moving to Personal…');
+  });
+
   it('says so even where the view-only notice was dismissed for good', () => {
     useUIPreferencesStore.setState({ viewOnlyNoticeDismissed: true });
     h.reason = 'moving-to-trash';

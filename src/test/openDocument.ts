@@ -7,10 +7,11 @@ import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry, type ReadOnlyReason } from '../store/documentRegistry';
 import { setMovingToTrash, useMovingToTrashStore } from '../store/movingToTrash';
 import { clearNotLive, setNotLive } from '../store/notLive';
+import { useTransferStore } from '../store/transferStore';
 import type { Permission, RemoteDocument } from '../types/DocumentRegistry';
 
 /** Every reason the gate can give, for what each surface does about it. */
-export const READ_ONLY_REASONS = ['view-only', 'moving-to-trash', 'not-here-yet', 'content-lost'] as const satisfies readonly ReadOnlyReason[];
+export const READ_ONLY_REASONS = ['view-only', 'moving-to-trash', 'moving-to-personal', 'not-here-yet', 'content-lost'] as const satisfies readonly ReadOnlyReason[];
 
 /** The id the open document has in these tests. */
 export const OPEN_DOC_ID = 'open-doc';
@@ -44,7 +45,7 @@ export function openEditableDocument(): void {
 
 /**
  * Open a document that can't be edited here: one shared with this person as a
- * viewer, or an editable one on its way to Trash or that can't go live. This
+ * viewer, or an editable one on its way elsewhere or that can't go live. This
  * person is signed in: the words for the last go by that.
  */
 export function openReadOnlyDocument(why: ReadOnlyReason = 'view-only'): void {
@@ -58,6 +59,7 @@ export function openReadOnlyDocument(why: ReadOnlyReason = 'view-only'): void {
   openEditableDocument();
   useConnectionStore.setState({ token: 'signed in' });
   if (why === 'moving-to-trash') setMovingToTrash(OPEN_DOC_ID, true);
+  else if (why === 'moving-to-personal') useTransferStore.getState().begin(OPEN_DOC_ID, 'to-personal');
   else setNotLive(OPEN_DOC_ID, why);
 }
 
@@ -65,6 +67,7 @@ export function openReadOnlyDocument(why: ReadOnlyReason = 'view-only'): void {
 export function closeDocument(): void {
   useDocumentRegistry.setState({ entries: {}, activeDocumentId: null });
   useMovingToTrashStore.setState({ moving: {} });
+  useTransferStore.getState().reset();
   useConnectionStore.setState({ token: null });
   clearNotLive();
 }

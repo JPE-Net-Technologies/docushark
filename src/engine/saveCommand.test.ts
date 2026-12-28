@@ -80,6 +80,14 @@ describe('Save now on Mod+S (DSK-203)', () => {
     expect(flush).not.toHaveBeenCalled();
   });
 
+  it('on a document moving to Personal, too', () => {
+    doc.readOnly = 'moving-to-personal';
+    const info = vi.spyOn(useNotificationStore.getState(), 'info');
+    expect(dispatchKey(modS(), 'global')).toBe(true);
+    expect([save.mock.calls, flush.mock.calls]).toEqual([[], []]);
+    expect(info).toHaveBeenCalledWith('This document is moving to Personal, so there is nothing to save.');
+  });
+
   it.each([
     ['not-here-yet', 'This document isn’t fully on this device yet, so there is nothing to save.'],
     ['content-lost', 'The workspace has lost this document’s content. The copy on this device is saved.'],

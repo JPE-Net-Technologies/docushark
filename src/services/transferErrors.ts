@@ -9,6 +9,23 @@
  * of error otherwise. Never from the message's words.
  */
 
+/** Why a move to Personal stopped on this device, before the workspace was asked to delete anything. */
+export type MoveStop =
+  /** Nobody is signed in to the workspace. */
+  | 'signed_out'
+  /** The workspace doesn't have it. */
+  | 'not_there'
+  /** This device doesn't have everything the workspace does, or can't tell. */
+  | 'not_in_step'
+  /** It isn't open, and the copy here has work that the workspace refused, or hasn't been sent. */
+  | 'unsent'
+  /** Another document was opened before the copy was made. */
+  | 'closed'
+  /** The document can't be read whole. */
+  | 'unreadable'
+  /** No room on this device for the personal copy. */
+  | 'no_room';
+
 export type TransferErrorCode =
   /** The session's token was refused (401): sign in again. */
   | 'unauthorized'
@@ -32,6 +49,7 @@ export type TransferErrorCode =
   | 'network'
   /** The relay didn't answer in time. */
   | 'timeout'
+  | MoveStop
   /** Anything else: show the failure's own message. */
   | 'unknown';
 
@@ -51,6 +69,14 @@ export class TransferTimeoutError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'TransferTimeoutError';
+  }
+}
+
+/** A move to Personal that stops here. Nothing has changed yet. */
+export class MoveStoppedError extends Error {
+  constructor(readonly code: MoveStop | 'files_failed') {
+    super(`The move to Personal stopped: ${code}`);
+    this.name = 'MoveStoppedError';
   }
 }
 
@@ -79,6 +105,7 @@ function relayCodeOf(error: unknown): string | undefined {
 export function transferErrorCode(error: unknown): TransferErrorCode {
   if (error instanceof TransferTimeoutError) return 'timeout';
   if (error instanceof AssetUploadError) return 'files_failed';
+  if (error instanceof MoveStoppedError) return error.code;
   const status = statusOf(error);
   if (status !== undefined) {
     const code = relayCodeOf(error);
@@ -96,7 +123,13 @@ export function transferErrorCode(error: unknown): TransferErrorCode {
   return 'unknown';
 }
 
-const TEXT: Record<Exclude<TransferErrorCode, 'unknown'>, string> = {
+/** Whether the relay itself answered, so it's done with the request. A gateway in front of it answers for itself. */
+export function wasAnswered(error: unknown): boolean {
+  const status = statusOf(error);
+  return status !== undefined && ![502, 503, 504].includes(status);
+}
+
+const TEXT: Record<Exclude<TransferErrorCode, 'unknown' | MoveStop>, string> = {
   unauthorized: 'Relay session expired — please sign in again.',
   forbidden: 'Only the document owner can do that.',
   not_found: 'The relay no longer has this document.',
@@ -115,6 +148,43 @@ const TEXT: Record<Exclude<TransferErrorCode, 'unknown'>, string> = {
  * when nothing classified it, its own message (never swallowed).
  */
 export function transferErrorText(message: string | undefined, code: TransferErrorCode | undefined): string {
-  if (code !== undefined && code !== 'unknown') return TEXT[code];
+  if (code !== undefined && code in TEXT) return TEXT[code as keyof typeof TEXT];
   return message || 'Unknown error';
+}
+
+const TRY_AGAIN = 'Check your connection and try again.';
+const SIGN_IN_AGAIN = 'You’re signed out of the workspace. Sign in again.';
+
+/** Why a document is still in the workspace, for each cause that has words of its own. */
+const STILL_THERE: Partial<Record<TransferErrorCode, string>> = {
+  not_in_step: `This device couldn’t get the latest of it. ${TRY_AGAIN}`,
+  unsent: 'This device has changes to it that your workspace doesn’t have. Open it, check that they’re there, and try again.',
+  closed: 'Another document was opened before the move was done. Try again.',
+  unreadable: 'Part of it can’t be read here. Update DocuShark and try again.',
+  no_room: 'There’s no room for it on this device. Settings → Storage shows what uses the space.',
+  files_failed: `Some of its files couldn’t be downloaded. ${TRY_AGAIN}`,
+  forbidden: 'You don’t have permission to take it out of the workspace.',
+  unauthorized: SIGN_IN_AGAIN,
+  signed_out: SIGN_IN_AGAIN,
+  network: `Your workspace can’t be reached. ${TRY_AGAIN}`,
+  timeout: `Your workspace can’t be reached. ${TRY_AGAIN}`,
+};
+
+/**
+ * What to tell the user about a move to Personal that didn't happen: the
+ * document is where it was, and why. Unless it isn't listed any more, deleted
+ * by somebody meanwhile, say. What became of it is told when that's noticed.
+ */
+export function notMovedText(name: string, code: TransferErrorCode | undefined, isListed: boolean): string {
+  if (!isListed || code === 'not_there') return `“${name}” wasn’t moved: it can’t be opened in your workspace.`;
+  const why = (code && STILL_THERE[code]) ?? 'Something went wrong. Try again in a moment.';
+  return `“${name}” is still in your workspace, as it was. ${why}`;
+}
+
+/** The same when the workspace's answer got lost, so that nobody can say whether it's still there. */
+export function maybeInWorkspaceText(name: string): string {
+  return (
+    `Your workspace didn’t say whether it took “${name}” out, so it may still be there. ` +
+    'This device has a copy of it, as a personal document: look at both in Documents before you delete either.'
+  );
 }

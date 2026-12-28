@@ -246,9 +246,10 @@ describe('notes sent by another device: the document went to Personal there, and
     const service = new DocumentTransferService({
       loadDocument: loadDocumentFromStorage, saveDocument: saveDocumentToStorage, getCurrentUser: () => ({ id: 'u', displayName: 'U' }),
       saveToHost: async () => {}, deleteFromHost: async () => {}, isAuthenticated: () => true, updateMetadata: () => {},
+      isOnHost: async () => false, removeDocument: () => {},
+      openDocument: async (id) => usePersistenceStore.getState().loadRemoteDocument(await useRelayDocumentStore.getState().loadRelayDocument(id)),
+      takeWhole: async (id) => loadDocumentFromStorage(id)!,
     });
-    // As the Documents window does it.
-    usePersistenceStore.getState().loadRemoteDocument(await useRelayDocumentStore.getState().loadRelayDocument('x'));
     const { document: personal } = await service.transferToPersonal('x');
     expect(contents(personal!.whiteboard!.boards as Boards)).toEqual([SENT, 'written here', 'written there']);
   });

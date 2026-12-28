@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { useSessionStore, type ToolType } from '../store/sessionStore';
 import { useHistoryStore } from '../store/historyStore';
-import { readOnlyExplanation, readOnlyLabel, useActiveDocReadOnlyReason } from '../store/documentRegistry';
+import { isNotLive, readOnlyExplanation, readOnlyLabel, readOnlyNotice, useActiveDocReadOnlyReason } from '../store/documentRegistry';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { createIconShapeAtCenter } from '../engine/CommandRegistry';
 import { ShapePicker } from './ShapePicker';
@@ -147,17 +147,17 @@ export function CanvasToolbar({ onRebuildConnectors, getImportContext }: CanvasT
 
   if (readOnlyReason !== null) {
     const label = readOnlyLabel(readOnlyReason);
-    const why = {
-      'view-only': 'You have view-only access to this document.',
-      'moving-to-trash': 'This document is moving to Trash.',
-      'not-here-yet': readOnlyExplanation('not-here-yet'),
-      'content-lost': readOnlyExplanation('content-lost'),
-    }[readOnlyReason];
+    const why = isNotLive(readOnlyReason)
+      ? readOnlyExplanation(readOnlyReason)
+      : readOnlyReason === 'view-only'
+        ? 'You have view-only access to this document.'
+        : `${readOnlyNotice(readOnlyReason)}.`;
     return (
       <div className="canvas-toolbar" onClick={returnFocusToCanvas}>
         <ToolbarGroup label="Access">
           <span className="canvas-toolbar-viewonly" {...tip(label, undefined, why)}>
-            {readOnlyReason === 'moving-to-trash' ? `${label}…` : label}
+            {label}
+            {readOnlyReason.startsWith('moving-') && '…'}
           </span>
         </ToolbarGroup>
       </div>

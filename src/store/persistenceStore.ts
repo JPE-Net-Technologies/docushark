@@ -52,6 +52,8 @@ import { useHistoryStore } from './historyStore';
 import { activeDocReadOnlyReason, isActiveDocReadOnly, isNotLive, useDocumentRegistry } from './documentRegistry';
 import type { NotLiveReason } from './notLive';
 import { isMovingToTrash } from './movingToTrash';
+import { isMovingToPersonal } from './transferStore';
+import { forgetMovedDocument } from './movedDocuments';
 import { belongsToAnotherWorkspace, documentWorkspaceId } from './documentWorkspace';
 import { useTrashStore } from './trashStore';
 import { isRemoteDocument, isCachedDocument, isSyncedDocument } from '../types/DocumentRegistry';
@@ -686,6 +688,7 @@ export function deleteDocumentFromStorage(id: string): void {
   try {
     const key = `${STORAGE_KEYS.DOCUMENT_PREFIX}${id}`;
     localStorage.removeItem(key);
+    forgetMovedDocument(id);
   } catch (error) {
     console.error('Failed to delete document from localStorage:', error);
   }
@@ -1891,7 +1894,8 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       // Rename a document by id (any document, active or not, local or relay).
       renameDocumentById: async (docId: string, newName: string) => {
         // Trash keeps the copy it took when the move began: a later name
-        // would be lost with the document.
+        // would be lost with the document. So does a move to Personal.
+        if (isMovingToPersonal(docId)) return { ok: false, reason: 'moving-to-personal' };
         if (isMovingToTrash(docId)) return { ok: false, reason: 'moving-to-trash' };
         // Active doc takes the simpler path that also updates pageStore-driven
         // titles via the existing renameDocument action, which keeps to the
@@ -1935,6 +1939,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       setDocumentTags: async (docId: string, tags: string[]) => {
         // As for a rename: the copy in Trash would lose them, and the open
         // document keeps to the read-only gate.
+        if (isMovingToPersonal(docId)) return { ok: false, reason: 'moving-to-personal' };
         if (isMovingToTrash(docId)) return { ok: false, reason: 'moving-to-trash' };
         const refused = docId === get().currentDocumentId ? refusedByGate() : null;
         if (refused) return refused;
@@ -2242,10 +2247,9 @@ type DetailsResult =
   | { ok: true }
   | {
       ok: false;
-      // `moving-to-trash`: the document is on its way to Trash; the last ones:
-      // the open document can't be edited here (the read-only gate), for now or
-      // at all.
-      reason: 'not-found' | 'version-conflict' | 'network-error' | 'moving-to-trash' | NotLiveReason | 'read-only';
+      // `moving-to-…`: the document is on its way there; the last ones: the open
+      // document can't be edited here (the read-only gate), for now or at all.
+      reason: 'not-found' | 'version-conflict' | 'network-error' | 'moving-to-trash' | 'moving-to-personal' | NotLiveReason | 'read-only';
       message?: string;
     };
 
