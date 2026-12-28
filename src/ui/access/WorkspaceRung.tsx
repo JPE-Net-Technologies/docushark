@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Copy, Link2, Loader2, Trash2, UserPlus } from 'lucide-react';
 import { webClient, type WorkspaceMember, type WorkspaceInvite } from '../../api/webClient';
+import { whatWentWrong } from '../../api/whatWentWrong';
 import { useNotificationStore } from '../../store/notificationStore';
 import { confirmDialog } from '../confirm/confirmStore';
 import { RichSelect, type RichSelectItem } from '../components/RichSelect';
@@ -89,7 +90,7 @@ export function WorkspaceRung({ roster, currentUserId, onRosterChange }: Workspa
     } catch (err) {
       useNotificationStore
         .getState()
-        .error(err instanceof Error ? err.message : 'Could not create an invite link');
+        .error(whatWentWrong(err, 'The invite link couldn’t be created. Try again in a moment.'));
     } finally {
       setCreating(false);
     }
@@ -103,7 +104,7 @@ export function WorkspaceRung({ roster, currentUserId, onRosterChange }: Workspa
     } catch (err) {
       useNotificationStore
         .getState()
-        .error(err instanceof Error ? err.message : 'Could not revoke the invite');
+        .error(whatWentWrong(err, 'The invite link couldn’t be turned off. Try again in a moment.'));
     }
   }, []);
 
@@ -123,7 +124,7 @@ export function WorkspaceRung({ roster, currentUserId, onRosterChange }: Workspa
       } catch (err) {
         useNotificationStore
           .getState()
-          .error(err instanceof Error ? err.message : 'Could not remove the member');
+          .error(whatWentWrong(err, `${member.displayName} couldn’t be removed. Try again in a moment.`));
       }
     },
     [roster, onRosterChange],

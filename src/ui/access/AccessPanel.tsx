@@ -35,6 +35,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { ModalShell } from '../components/ModalShell';
 import { webClient, type WorkspaceMember } from '../../api/webClient';
+import { whatWentWrong } from '../../api/whatWentWrong';
+import { userFromRelayToken } from '../../api/relayTokenUser';
+import { useConnectionStore } from '../../store/connectionStore';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { useAccessPanelStore, type AccessScope } from './accessPanelStore';
 import { useWorkspaceDirectory } from '../../store/workspaceDirectoryStore';
@@ -107,7 +110,7 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
       useWorkspaceDirectory.getState().setMembers(members);
     } catch (err) {
       setRoster([]);
-      setRosterError(err instanceof Error ? err.message : 'Could not load members');
+      setRosterError(whatWentWrong(err, 'Try again in a moment.'));
     } finally {
       setLoading(false);
     }
@@ -123,7 +126,9 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
     if (focus === 'publish') publishRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [focus, remote, loading]);
 
-  const me = useMemo(() => roster.find((m) => m.role === 'owner'), [roster]);
+  // Whoever is looking: the person named by the token the list was asked for with.
+  const token = useConnectionStore((s) => s.token);
+  const signedInAs = useMemo(() => (token ? userFromRelayToken(token)?.id : undefined), [token]);
   // Only `owner` — `WorkspaceRole` is owner | member | viewer. The relay also
   // honours a legacy `admin` role, but the control plane never issues one, so
   // treating it as a live case here would be dead code.
@@ -138,10 +143,11 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
   // front of a customer.
   const ownerSummary = useMemo(() => {
     if (!remote) return 'Only workspace documents can be shared';
+    if (remote.ownerId === signedInAs) return 'You own it';
     const fromRoster = roster.find((m) => m.userId === remote.ownerId);
     const name = fromRoster?.displayName || remote.ownerName;
-    return name ? `${name} owns it` : 'You own it';
-  }, [remote, roster]);
+    return name ? `${name} owns it` : 'Shared in this workspace';
+  }, [remote, roster, signedInAs]);
 
   const subtitle = showDocumentRung ? (record?.name ?? 'Document') : undefined;
 
@@ -158,7 +164,7 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
         </p>
       ) : rosterError ? (
         <div className="access-panel__notice" role="alert">
-          <p>Couldn’t load workspace members ({rosterError}).</p>
+          <p>The people in this workspace couldn’t be loaded. {rosterError}</p>
           <p className="access-panel__hint">
             A self-hosted or offline workspace has no member directory. Document
             sharing still works below.
@@ -179,7 +185,7 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
           }
           granting
         >
-          <WorkspaceRung roster={roster} currentUserId={me?.userId} onRosterChange={setRoster} />
+          <WorkspaceRung roster={roster} currentUserId={signedInAs} onRosterChange={setRoster} />
         </Rung>
 
         <Rung
