@@ -473,3 +473,28 @@ fn an_unreadable_sidecar_matches_only_its_own_bytes() {
     assert!(!same_document(&saved, b"not a sidecar"));
     assert!(!same_document(&saved, &saved[..saved.len() - 1]), "cut short");
 }
+
+/// Nor does a sidecar with changes missing match another: what it has seen says
+/// nothing of what comes after those.
+#[test]
+fn a_sidecar_with_changes_missing_matches_only_its_own_bytes() {
+    let editor = Doc::with_client_id(1);
+    let shapes = editor.get_or_insert_map("shapes:page-1");
+    let sent = ["s1", "s2", "s3", "s4"].map(|id| {
+        let before = editor.transact().state_vector();
+        shapes.insert(&mut editor.transact_mut(), id, "a shape");
+        editor.transact().encode_diff_v1(&before)
+    });
+    // What a relay from before stored of those that came.
+    let stored = |came: &[usize]| {
+        let doc = Doc::new();
+        for &n in came {
+            doc.transact_mut().apply_update(Update::decode_v1(&sent[n]).unwrap()).unwrap();
+        }
+        binary::encode_snapshot(1, &doc)
+    };
+    let without_s2 = stored(&[0, 2]);
+    assert!(same_document(&without_s2, &without_s2.clone()));
+    assert!(!same_document(&without_s2, &stored(&[0, 2, 3])), "one more shape");
+    assert!(!same_document(&without_s2, &stored(&[0])), "one shape less");
+}

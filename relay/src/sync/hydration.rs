@@ -24,6 +24,8 @@ use std::sync::Arc;
 use serde_json::Value;
 use yrs::{Any, Array, Doc, Map, Transact, XmlFragment};
 
+use crate::sync::decode_guard::MAX_VALUE_DEPTH;
+
 /// Populate `doc`'s per-page `shapes:<id>` / `shapeOrder:<id>` surfaces (one pair
 /// per canvas page, JP-340) and the `metadata` map from a persisted document JSON
 /// body. Every page is seeded — not just the active one — so each is
@@ -439,20 +441,30 @@ pub fn shape_ids_in_json(doc_json: &Value) -> std::collections::HashSet<String> 
 /// `Any` values (matching the JS side), so this preserves nested objects and
 /// arrays. JSON numbers become `f64` — Yjs has no plain integer type, and the
 /// client reads them back as JS numbers regardless.
+///
+/// What nests deeper than [`MAX_VALUE_DEPTH`] becomes null. An editor sends the
+/// whole value when it moves a shape, or undoes its deletion, and the relay
+/// wouldn't take it.
 pub(crate) fn json_to_any(value: &Value) -> Any {
+    to_any(value, MAX_VALUE_DEPTH)
+}
+
+/// [`json_to_any`], with this many levels left.
+fn to_any(value: &Value, levels: usize) -> Any {
     match value {
+        Value::Array(_) | Value::Object(_) if levels == 0 => Any::Null,
         Value::Null => Any::Null,
         Value::Bool(b) => Any::Bool(*b),
         Value::Number(n) => Any::Number(n.as_f64().unwrap_or(0.0)),
         Value::String(s) => Any::String(s.as_str().into()),
         Value::Array(items) => {
-            let converted: Vec<Any> = items.iter().map(json_to_any).collect();
+            let converted: Vec<Any> = items.iter().map(|item| to_any(item, levels - 1)).collect();
             Any::Array(converted.into())
         }
         Value::Object(map) => {
             let converted: HashMap<String, Any> = map
                 .iter()
-                .map(|(k, v)| (k.clone(), json_to_any(v)))
+                .map(|(k, v)| (k.clone(), to_any(v, levels - 1)))
                 .collect();
             Any::Map(Arc::new(converted))
         }
