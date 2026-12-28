@@ -4529,10 +4529,13 @@ async fn blob_upload_handler(
         Ok(c) => c,
         Err((status, msg)) => return (status, msg).into_response(),
     };
-    let (ws, _role, claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
+    let (ws, role, claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
         Ok(w) => w,
         Err(resp) => return resp,
     };
+    if let Err(e) = permissions::check_workspace_write(role) {
+        return (StatusCode::FORBIDDEN, permissions::to_error_string(&e)).into_response();
+    }
 
     // RB-1b (JP-299): acquire a permit *before* buffering the body so a burst of
     // concurrent uploads can't OOM the pod — worst-case upload RAM is bounded to
