@@ -14,7 +14,7 @@
 
 import { useEffect, useState } from 'react';
 import { useConnectionStore } from '../../store/connectionStore';
-import { loadConnection } from '../../api/relayConnection';
+import { useSavedWorkspace } from '../cloud/useSavedWorkspace';
 import { WindowControls } from './WindowControls';
 import './TitleBar.css';
 
@@ -33,7 +33,8 @@ export function TitleBar() {
   const reconnectPhase = useConnectionStore((s) => s.reconnectPhase);
   const token = useConnectionStore((s) => s.token);
   const [isMac, setIsMac] = useState(false);
-  const [workspaceName, setWorkspaceName] = useState<string | null>(null);
+  // None while signed out, so a local user shows no workspace.
+  const { name: workspaceName } = useSavedWorkspace();
 
   useEffect(() => {
     // Lightweight UA sniff for the macOS traffic-light gap. We don't need
@@ -42,24 +43,6 @@ export function TitleBar() {
     const ua = navigator.userAgent.toLowerCase();
     setIsMac(/mac|iphone|ipad|ipod/.test(ua));
   }, []);
-
-  // The workspace name lives in the persisted connection record (written by
-  // completeCloudSignIn), not in a reactive store. Re-read it whenever sign-in
-  // state flips — by the time the token is set the name is already persisted.
-  // Cleared when signed out (no token), so a local user shows no workspace.
-  useEffect(() => {
-    if (!token) {
-      setWorkspaceName(null);
-      return undefined;
-    }
-    let cancelled = false;
-    void loadConnection().then((conn) => {
-      if (!cancelled) setWorkspaceName(conn?.workspaceName ?? null);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [token]);
 
   // WS-live status. No token → purely local (neutral). With a token: authed is
   // a live session; connecting/reconnecting are transient; anything else is a

@@ -38,7 +38,10 @@ function ConfirmDialog({ request, onConfirm, onCancel }: ConfirmDialogProps) {
       className="confirm-overlay"
       style={viewportBox}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onCancel();
+        if (e.target !== e.currentTarget) return;
+        // Or the press takes the focus this is about to give back.
+        e.preventDefault();
+        onCancel();
       }}
     >
       <div
@@ -116,7 +119,10 @@ function PromptDialog({ request, onSubmit, onCancel }: PromptDialogProps) {
       className="confirm-overlay"
       style={viewportBox}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onCancel();
+        if (e.target !== e.currentTarget) return;
+        // Or the press takes the focus this is about to give back.
+        e.preventDefault();
+        onCancel();
       }}
     >
       <form

@@ -1,9 +1,10 @@
 /* FloatingFileViewer — draggable/resizable side-panel host.
 
    z-index tier map (hardcoded per-component across the app):
-     9999   toasts
      10000  modals (SettingsModal, FileViewerModal overlay)
-     10050  confirm / sign-in dialogs
+     10050  shell / sign-in dialogs
+     10060  toasts
+     10070  confirm dialogs
      10200+ portal menus (JP-385)
      10300  MirrorResourcePicker (topmost transient)
    This panel is a persistent worksurface, so it sits BELOW all transient

@@ -111,10 +111,10 @@ export function WorkspaceRung({ roster, currentUserId, onRosterChange }: Workspa
   const handleRemoveMember = useCallback(
     async (member: WorkspaceMember) => {
       const ok = await confirmDialog({
-        title: `Remove ${member.displayName}?`,
-        message: 'They lose access to this workspace and every document shared with them in it.',
-        details: 'They keep any local copies already on their device. You can re-invite them later.',
-        confirmLabel: 'Remove member',
+        title: `Remove ${member.displayName} from the workspace?`,
+        message: 'They lose access to every document in it, their own included. Those stay in the workspace, and you can still open them.',
+        details: 'Links they published stop working. They may keep copies that are already on their devices. You can invite them again later.',
+        confirmLabel: 'Remove from workspace',
         danger: true,
       });
       if (!ok) return;
@@ -158,8 +158,8 @@ export function WorkspaceRung({ roster, currentUserId, onRosterChange }: Workspa
                 type="button"
                 className="access-icon-btn access-icon-btn--danger"
                 onClick={() => void handleRemoveMember(m)}
-                title={`Remove ${m.displayName}`}
-                aria-label={`Remove ${m.displayName}`}
+                title={`Remove ${m.displayName} from the workspace`}
+                aria-label={`Remove ${m.displayName} from the workspace`}
               >
                 <Trash2 size={14} aria-hidden="true" />
               </button>

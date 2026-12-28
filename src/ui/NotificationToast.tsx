@@ -144,6 +144,11 @@ export function NotificationToast() {
       onMouseLeave={resumeAll}
       onFocusCapture={pauseAll}
       onBlurCapture={resumeAll}
+      // A press on a toast's button leaves the focus where it was: in the dialog the toast
+      // is about, or in the text being written.
+      onMouseDown={(e) => {
+        if (e.target instanceof Element && e.target.closest('button')) e.preventDefault();
+      }}
     >
       {notifications.map((notification) => (
         <Toast key={notification.id} notification={notification} />

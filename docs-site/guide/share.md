@@ -51,25 +51,25 @@ Open the access panel with **Share → Share with people…**, or from Documents
 1. Check that the person is in your workspace. If they aren't in the list, [invite them](#invite) first. To let them edit, they need to be a **Member**: a **Viewer** can only read, whatever you choose next.
 2. Pick them, and choose **Can view** or **Can edit**.
 3. Click **Add**. Change or remove anyone's access in the same list.
-4. Click **Save changes**. Nothing changes until you do, and the button counts your pending changes.
+4. Click **Save changes**. Nothing changes until you do, and the button counts your pending changes. Close the panel before that, and DocuShark asks whether to discard them.
 5. Tell them: DocuShark doesn't. They find the document under **Shared with me** in their Documents.
 
-Someone who has left the workspace is marked **former member**: they can no longer open the document. **Remove their access**, below the list of people, clears everyone who has left at once; like any change there, it takes effect when you save.
+Someone who has left the workspace is marked **former member**: they can no longer open the document. **Remove their access**, below the list of people, clears everyone who has left at once; like any change there, it takes effect when you save. An owner who has left is marked the same way, and the workspace's owners can make somebody else the document's owner.
 
-The panel reads top to bottom in the order access works: the **workspace** (its owners can manage everything), the **collection** (which grants nothing yet), and **this document** (its owner, and anyone it's shared with). Each person is labelled **via workspace** or **shared directly**.
+The panel starts with **this document** (its owner, and anyone it's shared with), then **anyone with the link** ([below](#publish)). After them come the **collection**, which grants nothing yet, and the **workspace**, whose owners can manage everything. The people on the document are labelled with why they're there: **owns the workspace** or **shared directly**.
 
 - **Shared with me**, on the left of Documents while you're signed in, lists other people's documents you can open.
-- **Make owner** hands a document to someone who can already edit it. You become an editor; it can't be undone, so DocuShark asks first.
+- **Make owner** hands a document to a Member who can already edit it. DocuShark asks first, and says what the owner until then loses. If that's you, you can still edit the document, but no longer share, publish or delete it (unless you own the workspace). If you own the workspace and hand over somebody else's document, they can't open it any more, unless it's shared with them.
 - A document shared with you to **view** opens read-only, marked **View only**: you can move around it, select and copy, search and export, and its pages, title and Whiteboard stay as they are. A document on its way to the Trash is read-only in the same way until the move ends.
 
 ## Publish a link {#publish}
 
-**Share → Publish a link…** puts a read-only copy of a workspace document on the web, for anyone with the link to read without an account. Only the document's owner can publish it.
+**Share → Publish a link…** puts a read-only copy of a workspace document on the web, for anyone with the link to read without an account. Only the document's owner and the workspace's owners can publish it.
 
 - **Publish to the web** makes the link. **Copy** puts it on your clipboard, and the panel shows how many times it's been viewed and when you published.
 - Readers see the version you published, not your live edits. When the document changes, the panel says so, and **Republish** updates the copy.
 - The copy keeps the images and files it was published with, even ones you've since removed from the document. They count towards your workspace's storage until you republish without them or turn off the link.
-- **Turn off link** takes the copy down: within a minute, anyone opening the link sees that the document is unavailable. Publishing again turns the same address back on, so links you've already shared start working again.
+- **Turn off link** takes the copy down: within a minute, anyone opening the link sees that the document is unavailable. Publishing again turns the same address back on, so links you've already shared start working again. Only the person who first published the document and the workspace's owners can turn its link off or on again.
 
 ## Invite people {#invite}
 
@@ -78,7 +78,7 @@ The **Workspace** section of the access panel lists everyone in your workspace a
 - **Create invite link** for a **Member**, who can make documents and edit the ones shared with them, or a **Viewer**, who can only read, even on a document shared with them to edit. Send the link yourself: DocuShark doesn't e-mail it. It works once, for one person, within 7 days.
 - **Copy** or **revoke** a pending invite.
 - **Change somebody's role** by removing them and inviting them again.
-- **Remove a member.** They lose access to the workspace and everything shared with them, though copies already on their device stay there. Unsaved changes they had made to a shared document go to their **Trash**, where they can restore them as a personal copy. You can invite them again later.
+- **Remove a member.** They lose access to every document in the workspace, their own included. Those stay in the workspace, where you can still open them, and links they published stop working. They may keep copies that are already on their devices. Unsaved changes they had made to a shared document go to their **Trash**, where they can restore them as a personal copy. You can invite them again later.
 
 ## Connect an AI agent {#connect-an-ai-agent}
 
