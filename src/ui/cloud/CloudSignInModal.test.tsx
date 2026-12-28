@@ -93,6 +93,16 @@ describe('CloudSignInModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('gives the keyboard back to what opened it when it closes', () => {
+    render(<button type="button">Sign in</button>);
+    const opener = screen.getByText('Sign in');
+    opener.focus();
+    const { unmount } = render(<CloudSignInModal onClose={vi.fn()} />);
+    expect(document.activeElement).toBe(screen.getByLabelText('Close'));
+    unmount();
+    expect(document.activeElement).toBe(opener);
+  });
+
   it('Escape in a question over it is the question’s', () => {
     const { onClose } = renderModal();
     render(

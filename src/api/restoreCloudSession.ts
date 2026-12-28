@@ -146,7 +146,9 @@ export function standUpRestProvider(
       // refresher is registered). On success the provider is rebuilt with the
       // fresh token; only on failure is it dropped, with a prompt to sign in.
       void renewRestSession(relayUrl).then((renewed) => {
-        if (!renewed) endRestSession();
+        if (renewed) return;
+        refusedToken = token;
+        endRestSession();
       });
     },
   });
@@ -208,6 +210,14 @@ async function renewRestSession(relayUrl: string): Promise<boolean> {
   if (!fresh) return false;
   standUpRestProvider(relayUrl, fresh, { fetchList: false });
   return true;
+}
+
+/** The last token the workspace refused and that couldn't be renewed. */
+let refusedToken: string | null = null;
+
+/** Whether signing in with a saved token again would only be refused again. */
+export function wasRefused(token: string): boolean {
+  return token === refusedToken;
 }
 
 /** The REST-only session can't go on: drop it and prompt a re-sign-in. */

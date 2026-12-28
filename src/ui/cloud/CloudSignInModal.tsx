@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useBackdropDismiss } from '../components/useBackdropDismiss';
 import { useDialogKeys } from '../components/useDialogKeys';
+import { useReturnFocus } from '../components/useReturnFocus';
 import { Cloud, X } from 'lucide-react';
 import { CloudConnectPanel } from './CloudConnectPanel';
 import bannerUrl from '../../assets/cloud-signin-banner.webp';
@@ -30,6 +31,7 @@ export function CloudSignInModal({ onClose }: CloudSignInModalProps) {
   // animation end so a later blocked click can re-trigger it.
   const [pulsing, setPulsing] = useState(false);
 
+  useReturnFocus();
   // A question this window asks ("Leave …?") keeps its own Escape.
   useDialogKeys(dialogRef, onClose);
   useEffect(() => {
