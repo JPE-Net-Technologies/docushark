@@ -267,6 +267,7 @@ describe('DocumentTransferService', () => {
         isRelayDocument: true,
         ownerId: 'user-1',
         ownerName: 'Test User',
+        serverVersion: 7,
         collectionId: 'ws-coll',
         tags: ['alpha', 'beta'],
       });
@@ -277,6 +278,7 @@ describe('DocumentTransferService', () => {
       expect(result.success).toBe(true);
       expect(result.document?.collectionId).toBeUndefined();
       expect(result.document?.ownerId).toBeUndefined();
+      expect(result.document?.serverVersion).toBeUndefined();
       expect(result.document?.tags).toEqual(['alpha', 'beta']);
     });
   });

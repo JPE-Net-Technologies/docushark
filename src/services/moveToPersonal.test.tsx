@@ -11,8 +11,9 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyUpdate, Doc, encodeStateAsUpdate, XmlElement, XmlText } from 'yjs';
 
-/** This device's sync data, by room, as y-indexeddb keeps it. */
+/** This device's sync data, by room, as y-indexeddb keeps it, and how long it takes to load. */
 const rooms = vi.hoisted(() => new Map<string, Uint8Array[]>());
+const loading = vi.hoisted(() => ({ takes: 0 }));
 vi.mock('y-indexeddb', () => ({
   IndexeddbPersistence: class {
     readonly whenSynced: Promise<void>;
@@ -22,7 +23,8 @@ vi.mock('y-indexeddb', () => ({
       rooms.set(room, kept);
       this.keep = (update, origin) => void (origin !== this && kept.push(update));
       doc.on('update', this.keep);
-      this.whenSynced = Promise.resolve().then(() => [...kept].forEach((update) => applyUpdate(doc, update, this)));
+      const isRead = loading.takes > 0 ? new Promise((done) => setTimeout(done, loading.takes)) : Promise.resolve();
+      this.whenSynced = isRead.then(() => [...kept].forEach((update) => applyUpdate(doc, update, this)));
     }
     async destroy() {
       this.doc.off('update', this.keep);
@@ -48,6 +50,7 @@ import { STORAGE_KEYS, type DiagramDocument } from '../types/Document';
 import { activeDocReadOnlyReason, useDocumentRegistry } from '../store/documentRegistry';
 import { useConnectionStore } from '../store/connectionStore';
 import { useHistoryStore } from '../store/historyStore';
+import { usePendingSyncPages } from '../store/pendingSyncPages';
 import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { useReferenceStore } from '../store/referenceStore';
 import { REFUSED_SAVES_KEY } from '../store/refusedSaves';
@@ -125,6 +128,14 @@ function refuseToStore(what: (key: string, value: string, storage: Storage) => b
 const isPersonalCopy = (key: string, value: string) =>
   key.startsWith(STORAGE_KEYS.DOCUMENT_PREFIX) && value.includes('"isRelayDocument":false');
 
+/** The document is a personal one now, whole, and open. */
+function expectMoved(id: string): void {
+  expect(isInWorkspace(id)).toBe(false);
+  expect(listedAs(id)).toBeUndefined();
+  expect(personal().map(shapesOf)).toEqual([['mine', 'theirs']]);
+  expect(openId()).toBe(personal()[0]!.id);
+  expect(notices()).toEqual([]);
+}
 /** Everything of a move that didn't happen: the document is in the workspace, whole, and nowhere else. */
 function expectNothingMoved(id: string): void {
   expect(isInWorkspace(id)).toBe(true);
@@ -141,6 +152,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   rooms.clear();
+  loading.takes = 0;
   deletedInWorkspace.clear();
   onDelete = null;
   await startApp();
@@ -246,6 +258,19 @@ describe('everything typed is in the personal copy', () => {
     expect(personal()[0]?.pages['p2']?.shapeOrder).toEqual(['colleague']);
     expect(textOf(personal()[0], 'w2')).toBe('olderand newer');
     expect(personal()[0]?.tags).toEqual(['theirs']);
+  });
+
+  it('a page a colleague made while the document was closed here, however long this device’s own data takes to load', async () => {
+    const id = await openSaved();
+    await settle();
+    act(() => usePersistenceStore.getState().newDocument());
+    ydocOf(id).getMap('canvasPages').set('p2', { id: 'p2', name: 'Page 2', createdAt: 1, modifiedAt: 1 });
+    ydocOf(id).getArray('canvasPageOrder').push(['p2']);
+    ydocOf(id).getMap('shapes:p2').set('colleague', box('colleague'));
+    ydocOf(id).getArray('shapeOrder:p2').push(['colleague']);
+    loading.takes = 3000;
+    await move(id);
+    expect(shapesOf(personal()[0])).toEqual(['colleague', 'theirs']);
   });
 
   it('what came in while its files were being fetched', async () => {
@@ -432,6 +457,15 @@ describe('a step before that fails', () => {
     expect(notices().join()).toContain('“Plan” is still in your workspace, as it was. You’re signed out');
   });
 
+  it('a page made here offline hasn’t been handed over', async () => {
+    const id = await openSaved();
+    await settle();
+    act(() => usePendingSyncPages.getState().markPending('p9', id));
+    await move(id);
+    expectNothingMoved(id);
+    expect(notices().join()).toMatch(/“Plan” is still in your workspace.*couldn’t get the latest of it/);
+  });
+
   it('it’s closed, and its copy here has a save that the workspace refused', async () => {
     const id = await openSaved();
     await settle();
@@ -494,13 +528,6 @@ describe('the workspace’s answer gets lost', () => {
     draw('mine');
     return id;
   }
-  /** The document is a personal one, whole, and open. */
-  function expectMoved(id: string): void {
-    expect(isInWorkspace(id)).toBe(false);
-    expect(personal().map(shapesOf)).toEqual([['mine', 'theirs']]);
-    expect(openId()).toBe(personal()[0]!.id);
-  }
-
   it('after the document was deleted', async () => {
     const id = await openAndDrawn();
     onDelete = () => {
@@ -585,8 +612,7 @@ it('is a success when somebody else deleted the document meanwhile', async () =>
     return 410;
   };
   await move(id);
-  expect(shapesOf(personal()[0])).toEqual(['mine', 'theirs']);
-  expect(openId()).toBe(personal()[0]!.id);
+  expectMoved(id);
 });
 
 describe('the question before it', () => {
@@ -679,6 +705,7 @@ describe('in the editor', () => {
     await end();
     expect(drawn()).toEqual(['something else']);
     expect(personal().map(shapesOf).sort()).toEqual([['something else'], ['theirs']]);
+    expect(personal().map((doc) => listedAs(doc.id))).toEqual(['local', 'local']);
   });
 
   it('can go back to the workspace, as a document there again', async () => {
