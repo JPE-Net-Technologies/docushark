@@ -91,6 +91,8 @@ Before a flight or a site visit, choose **Make available offline** from the docu
 
 A workspace document that isn't fully on this device can't be edited while your workspace can't be reached, for example when the connection goes while you're opening it for the first time. DocuShark says so where the editing tools would be, and you can still read what's here. You can edit it as soon as it opens from your workspace.
 
+Should your workspace ever lose a document's content, the document stays in its list, and opens read-only with the copy on this device, if there is one. **Put this copy back** makes that copy the document again, for everybody. DocuShark asks first if the workspace knows of later changes than this copy has, since another device may have a newer one. If someone else's copy goes back first, the document opens with that, and yours is kept as a local document if it's different.
+
 To see what's kept on this device, click the storage card at the bottom of the Documents sidebar. **Offline copies** lists the workspace documents you can open offline, and **Remove** takes one off this device, with the images and files nothing else here uses. The document stays in your workspace, and opening it keeps a copy again. A copy stays while its document is open, while your workspace can't be reached, and while it has changes or files still to be sent. Whiteboard notes and PDF settings don't sync. If this copy's are different, DocuShark asks first: without the copy, the document goes back to the ones in your workspace.
 
 Each document shows its state in a badge:
