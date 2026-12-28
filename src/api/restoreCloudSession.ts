@@ -31,6 +31,7 @@ import {
   startTokenExpirationMonitor,
   stopTokenExpirationMonitor,
   useConnectionStore,
+  type AuthenticatedUser,
 } from '../store/connectionStore';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useNotificationStore } from '../store/notificationStore';
@@ -161,17 +162,13 @@ export function standUpRestProvider(
     /* malformed relayUrl — leave host unset (registration falls back to 'unknown') */
   }
 
-  relayStore.setAuthenticated(true, { skipFetch: !fetchList });
+  // The live WS path sets the user from MESSAGE_AUTH_RESPONSE, but a REST-only
+  // session never gets one. Before the documents' side is told: what somebody
+  // may do with a document goes by the role.
+  const user = userOfSession(token, conn.user);
+  if (user?.id !== conn.user?.id || user?.role !== conn.user?.role) conn.setUser(user);
 
-  // Populate the authenticated user from the token. The live WS path sets this
-  // from MESSAGE_AUTH_RESPONSE, but a REST-only session never gets one — leaving
-  // `connectionStore.user` null, which silently no-ops identity-gated surfaces
-  // (the document-browser transfer bails on `!currentUser?.id`). Don't clobber a
-  // richer user a live WS session may already have set.
-  if (!conn.user) {
-    const user = userFromRelayToken(token);
-    if (user) conn.setUser(user);
-  }
+  relayStore.setAuthenticated(true, { skipFetch: !fetchList });
 
   // Keep the token renewing while no socket session does. That session's
   // monitor acts only while its socket is authenticated, so with a local
@@ -179,6 +176,19 @@ export function standUpRestProvider(
   // renewed: the editor went on as if signed out of the workspace (DSK-289).
   // A live socket session keeps its own monitor.
   if (useConnectionStore.getState().status !== 'authenticated') startRestSessionTokenMonitor(relayUrl);
+}
+
+/**
+ * Who somebody is, and what they are in the workspace, as the token says. The user
+ * known so far may be another person, or have the role they have in the workspace
+ * they came from. A name that's known stays with its person, and so does the role
+ * where the token names no workspace: that relay has only one.
+ */
+function userOfSession(token: string, known: AuthenticatedUser | null): AuthenticatedUser | null {
+  const user = userFromRelayToken(token);
+  if (!user || user.id !== known?.id) return user ?? known;
+  const role = workspaceIdFromRelayToken(token) === null ? known.role : user.role;
+  return { id: user.id, username: known.username, ...(role !== undefined ? { role } : {}) };
 }
 
 /**
