@@ -32,6 +32,9 @@ import { useConnectionStore } from '../store/connectionStore';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { __resetForTests as resetTokenRefresh } from '../api/tokenRefresh';
 import { useDocumentRegistry } from '../store/documentRegistry';
+// The end of a session loads these to reset them. Loaded by then, neither is met half-way.
+import '../store/collectionSync';
+import '../store/styleProfileSync';
 
 /** A WebSocket whose close event the test delivers. */
 class FakeWebSocket {
