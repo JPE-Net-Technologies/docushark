@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, waitFor, fireEvent } from '@testing-library/react';
+import { act, render, screen, cleanup, waitFor, fireEvent } from '@testing-library/react';
 import { AccessPanel } from './AccessPanel';
 import { useConnectionStore } from '../../store/connectionStore';
 import { WebClientError } from '../../api/webClient';
@@ -30,6 +30,8 @@ const h = vi.hoisted(() => ({
   currentUser: { id: 'u-owner', username: 'Justin', role: 'owner' } as unknown,
   updateDocumentShares: vi.fn(async () => {}),
   createInvite: vi.fn(),
+  revokeInvite: vi.fn(),
+  removeMember: vi.fn(),
   told: vi.fn(),
 }));
 
@@ -39,8 +41,8 @@ vi.mock('../../api/webClient', async (original) => ({
     getWorkspaceMembers: h.getWorkspaceMembers,
     listInvites: h.listInvites,
     createInvite: h.createInvite,
-    revokeInvite: vi.fn(),
-    removeMember: vi.fn(),
+    revokeInvite: h.revokeInvite,
+    removeMember: h.removeMember,
   },
 }));
 vi.mock('../../store/documentRegistry', () => ({
@@ -63,7 +65,7 @@ vi.mock('../../store/userStore', () => ({
 vi.mock('../../store/notificationStore', () => ({
   useNotificationStore: { getState: () => ({ success: vi.fn(), error: h.told, info: vi.fn() }) },
 }));
-vi.mock('../confirm/confirmStore', () => ({ confirmDialog: vi.fn() }));
+vi.mock('../confirm/confirmStore', () => ({ confirmDialog: vi.fn(async () => true) }));
 vi.mock('../components/RichSelect', () => ({
   RichSelect: ({ ariaLabel }: { ariaLabel?: string }) => <button type="button">{ariaLabel}</button>,
 }));
@@ -152,6 +154,14 @@ describe('AccessPanel — who is looking', () => {
     expect(h.listInvites).not.toHaveBeenCalled();
   });
 
+  it('it’s the person signed in now, not when the panel was opened', async () => {
+    signedInAs('u-mem');
+    await open();
+    act(() => signedInAs('u-owner'));
+    expect(row('Justin').textContent).toContain('You');
+    expect(screen.getByRole('button', { name: /Create invite link/ })).toBeTruthy();
+  });
+
   it('the owner can invite, and remove anybody but themselves', async () => {
     await open();
     expect(row('Justin').textContent).toContain('You');
@@ -204,11 +214,34 @@ describe('AccessPanel — what it says when something fails', () => {
   it.each([
     ['the website’s own sentence', new WebClientError(500, 'create_failed', 'The change couldn’t be saved.'), 'The change couldn’t be saved.'],
     ['a refusal, in words', new WebClientError(403, 'owner_required'), 'Only the workspace’s owner can do this.'],
+    ['somebody who was removed', new WebClientError(403, 'forbidden'), 'You aren’t in this workspace any more.'],
+    ['a sign-in that has ended', new WebClientError(401, 'invalid_token'), 'You’re signed out of the workspace. Sign in again.'],
+    ['nobody signed in', new WebClientError(0, 'not_signed_in', 'Not signed in to the cloud'), 'You’re signed out of the workspace. Sign in again.'],
     ['no connection, not the browser’s words', new WebClientError(0, 'network_error', 'Failed to fetch'), 'DocuShark can’t be reached. Check your connection and try again.'],
     ['a code nobody would understand', new WebClientError(502, 'http_502'), 'The invite link couldn’t be created. Try again in a moment.'],
     ['anything else', new TypeError('x is not a function'), 'The invite link couldn’t be created. Try again in a moment.'],
   ])('%s', async (_, error, said) => {
     expect(await invites(error)).toBe(said);
+  });
+
+  it('nor a code when a link or a person can’t be taken away', async () => {
+    h.listInvites.mockResolvedValue([{ id: 'i1', url: 'https://example.com/invite/abc', role: 'member' }] as never);
+    h.revokeInvite.mockRejectedValue(new WebClientError(502, 'http_502'));
+    h.removeMember.mockRejectedValue(new WebClientError(502, 'http_502'));
+    render(<AccessPanel scope="workspace" documentId={null} onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Revoke invite' }));
+    await waitFor(() => expect(h.told).toHaveBeenCalledWith('The invite link couldn’t be turned off. Try again in a moment.'));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Priya' }));
+    await waitFor(() => expect(h.told).toHaveBeenCalledWith('Priya couldn’t be removed. Try again in a moment.'));
+    expect(screen.getByText('Priya')).toBeTruthy();
+  });
+
+  it('somebody who had left already goes from the list without a word', async () => {
+    h.removeMember.mockRejectedValue(new WebClientError(404, 'not_a_member'));
+    render(<AccessPanel scope="workspace" documentId={null} onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Priya' }));
+    await waitFor(() => expect(screen.queryByText('Priya')).toBeNull());
+    expect(h.told).not.toHaveBeenCalled();
   });
 
   it('a list that didn’t load says why in words', async () => {

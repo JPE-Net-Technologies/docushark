@@ -11,7 +11,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Copy, Link2, Loader2, Trash2, UserPlus } from 'lucide-react';
-import { webClient, type WorkspaceMember, type WorkspaceInvite } from '../../api/webClient';
+import { webClient, WebClientError, type WorkspaceMember, type WorkspaceInvite } from '../../api/webClient';
 import { whatWentWrong } from '../../api/whatWentWrong';
 import { useNotificationStore } from '../../store/notificationStore';
 import { confirmDialog } from '../confirm/confirmStore';
@@ -119,7 +119,10 @@ export function WorkspaceRung({ roster, currentUserId, onRosterChange }: Workspa
       });
       if (!ok) return;
       try {
-        await webClient.removeMember(member.userId);
+        await webClient.removeMember(member.userId).catch((err: unknown) => {
+          // Gone already: the list is from before.
+          if (!(err instanceof WebClientError && err.code === 'not_a_member')) throw err;
+        });
         onRosterChange(roster.filter((m) => m.userId !== member.userId));
       } catch (err) {
         useNotificationStore

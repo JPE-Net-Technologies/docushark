@@ -146,7 +146,7 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
     if (remote.ownerId === signedInAs) return 'You own it';
     const fromRoster = roster.find((m) => m.userId === remote.ownerId);
     const name = fromRoster?.displayName || remote.ownerName;
-    return name ? `${name} owns it` : 'Shared in this workspace';
+    return name ? `${name} owns it` : 'Its owner isn’t known here';
   }, [remote, roster, signedInAs]);
 
   const subtitle = showDocumentRung ? (record?.name ?? 'Document') : undefined;
