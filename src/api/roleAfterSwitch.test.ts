@@ -53,6 +53,8 @@ describe('the role follows the workspace', () => {
     useConnectionStore.setState({ user: { id: 'ada', username: 'Ada Okafor', role: 'owner' } });
     takesOn(token('ben', 'harbour', 'member'));
     expect(who()).toEqual({ id: 'ben', role: 'member', name: 'ben' });
+    takesOn(token('chloe', 'harbour', 'member'));
+    expect(who()).toEqual({ id: 'chloe', role: 'member', name: 'chloe' });
   });
 
   it('a name that’s known stays with its person', () => {
