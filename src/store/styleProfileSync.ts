@@ -30,6 +30,7 @@ import {
 } from './styleProfileStore';
 import { useNotificationStore } from './notificationStore';
 import { getDocProvider, isCloudSignedIn } from './relayDocumentStore';
+import { mayAddToWorkspace } from './workspaceRole';
 
 /** Workspace profile ids created locally whose push hasn't been confirmed yet.
  *  A pull that races (or follows a failed push) must not treat "absent from the
@@ -142,7 +143,7 @@ function mutateRegistry(
     const getStyleProfiles = provider?.getStyleProfiles?.bind(provider);
     const setStyleProfiles = provider?.setStyleProfiles?.bind(provider);
     if (!getStyleProfiles || !setStyleProfiles) return;
-    if (!isCloudSignedIn()) return;
+    if (!isCloudSignedIn() || !mayAddToWorkspace()) return;
     try {
       await pushOnce(getStyleProfiles, setStyleProfiles, transform);
     } catch (e) {
@@ -187,6 +188,7 @@ function reportPushFailure(error: unknown): void {
  * scopes the write to the token's workspace regardless.
  */
 export function pushStyleProfiles(): Promise<void> {
+  if (!mayAddToWorkspace()) return Promise.resolve();
   const local = localWorkspaceProfiles();
   for (const p of local) unconfirmedIds.add(p.id);
   return mutateRegistry(() => local.map(toRelayDef));

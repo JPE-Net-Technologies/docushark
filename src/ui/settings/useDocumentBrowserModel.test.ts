@@ -147,6 +147,8 @@ describe('permission gates', () => {
     expect(canPublishToRelay(rec({ type: 'local' }), true)).toBe(true);
     expect(canPublishToRelay(rec({ type: 'local' }), false)).toBe(false);
     expect(canPublishToRelay(rec({ type: 'remote' }), true)).toBe(false);
+    expect(canPublishToRelay(rec({ type: 'local' }), true, 'member')).toBe(true);
+    expect(canPublishToRelay(rec({ type: 'local' }), true, 'viewer')).toBe(false);
   });
 
   it('canMoveToPersonal: remote owner/admin/self with a usable relay session', () => {

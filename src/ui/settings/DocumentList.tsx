@@ -158,7 +158,7 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
             ? setVersionHistoryDocId
             : undefined
         }
-        onPublishToRelay={canPublishToRelay(record, relaySessionUsable) ? handlePublishToRelay : undefined}
+        onPublishToRelay={canPublishToRelay(record, relaySessionUsable, currentUser?.role) ? handlePublishToRelay : undefined}
         onMoveToPersonal={canMoveToPersonal(record, relaySessionUsable, currentUser?.id, currentUser?.role) ? handleMoveToPersonal : undefined}
         collectionAccent={accent}
         collections={collections}

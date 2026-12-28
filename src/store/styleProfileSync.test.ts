@@ -26,6 +26,7 @@ import {
   toRelayDef,
   fromRelayDef,
 } from './styleProfileSync';
+import { useConnectionStore } from './connectionStore';
 import { useStyleProfileStore, seedProfiles, type StyleProfile } from './styleProfileStore';
 import { getDocProvider, isCloudSignedIn } from './relayDocumentStore';
 import { useNotificationStore } from './notificationStore';
@@ -182,6 +183,19 @@ describe('push', () => {
     await pushStyleProfiles();
 
     expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing for somebody who only views the workspace', async () => {
+    const provider = makeProvider([]);
+    getDocProviderMock.mockReturnValue(provider);
+    setProfiles([profile('ws-1', 'workspace')]);
+    useConnectionStore.setState({ user: { id: 'dev', username: 'dev', role: 'viewer' } });
+    await pushStyleProfiles();
+    expect(provider.setStyleProfiles).not.toHaveBeenCalled();
+    useConnectionStore.setState({ user: { id: 'dev', username: 'dev', role: 'member' } });
+    await pushStyleProfiles();
+    expect(provider.setStyleProfiles).toHaveBeenCalledTimes(1);
+    useConnectionStore.setState({ user: null });
   });
 
   it('is a no-op when signed out', async () => {

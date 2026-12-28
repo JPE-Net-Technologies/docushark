@@ -23,6 +23,7 @@ vi.mock('../../store/connectionStore', async (importOriginal) => {
 import { useDocumentBrowserModel } from './useDocumentBrowserModel';
 import { usePersistenceStore } from '../../store/persistenceStore';
 import { useNotificationStore } from '../../store/notificationStore';
+import { useConnectionStore } from '../../store/connectionStore';
 
 type NewWorkspaceResult = Awaited<ReturnType<ReturnType<typeof usePersistenceStore.getState>['newWorkspaceDocument']>>;
 
@@ -80,6 +81,23 @@ describe('New in the document browser (DSK-195)', () => {
 
     expect(newDocument).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(toastMessages().some((m) => /offline, so this is a local document/.test(m))).toBe(true));
+  });
+
+  it.each([true, false])('creates a local document for somebody who only views the workspace, and says so (online: %s)', async (online) => {
+    h.usable = online;
+    useConnectionStore.setState({ user: { id: 'dev', username: 'dev', role: 'viewer' } });
+    const { result } = renderHook(() => useDocumentBrowserModel());
+    expect(result.current).toMatchObject({ newDocumentTarget: 'local', canCreateInWorkspace: false, viewsOnly: true });
+
+    act(() => result.current.handleNewDocument());
+    act(() => result.current.handleNewWorkspaceDocument());
+
+    expect(newDocument).toHaveBeenCalledTimes(1);
+    expect(newWorkspaceDocument).not.toHaveBeenCalled();
+    await waitFor(() => expect(toastMessages()).toEqual(['You can only view this workspace, so this is a local document.']));
+    act(() => useConnectionStore.setState({ user: { id: 'dev', username: 'dev', role: 'member' } }));
+    expect(result.current).toMatchObject({ newDocumentTarget: online ? 'workspace' : 'local', canCreateInWorkspace: online, viewsOnly: false });
+    act(() => useConnectionStore.setState({ user: null }));
   });
 
   it('respects the Local filter', () => {

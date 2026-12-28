@@ -371,6 +371,18 @@ pub fn check_delete_permission(
     check_permission(doc_store, ws, doc_id, principal, enforce, Permission::Owner)
 }
 
+/// Whether somebody may add to a workspace itself: a new document, a file, its collections,
+/// its saved styles. There is no document to hold access to, so their role decides, and it's
+/// the same ceiling as on a document: a Viewer only reads.
+pub fn check_workspace_write(workspace_role: WorkspaceRole) -> Result<(), PermissionError> {
+    match workspace_role {
+        WorkspaceRole::Owner | WorkspaceRole::Member => Ok(()),
+        WorkspaceRole::Viewer => {
+            Err(PermissionError::AccessDenied { required: Permission::Editor, actual: Permission::Viewer })
+        }
+    }
+}
+
 /// Convert PermissionError to protocol error string
 pub fn to_error_string(err: &PermissionError) -> String {
     match err {

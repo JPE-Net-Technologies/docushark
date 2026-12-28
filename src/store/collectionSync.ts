@@ -30,6 +30,7 @@ import {
 import { useNotificationStore } from './notificationStore';
 import { getDocProvider, isCloudSignedIn, useRelayDocumentStore } from './relayDocumentStore';
 import { useDocumentRegistry } from './documentRegistry';
+import { mayAddToWorkspace, mayChangeCollections } from './workspaceRole';
 
 /** Ids of the connected workspace's collections, refreshed on every relay read.
  *  Used to skip pushing a membership to a collection the workspace doesn't have
@@ -98,7 +99,7 @@ function mutateRelayDefs(
     const getCollections = provider?.getCollections?.bind(provider);
     const setCollections = provider?.setCollections?.bind(provider);
     if (!getCollections || !setCollections) return;
-    if (!isCloudSignedIn()) return;
+    if (!isCloudSignedIn() || !mayAddToWorkspace()) return;
     try {
       await pushDefsOnce(getCollections, setCollections, transform);
     } catch (e) {
@@ -139,6 +140,12 @@ async function pushMembership(documentId: string, collectionId: string | null): 
   }
 }
 
+/** Whether this collection is one to change: a personal one always, the workspace's by role. */
+function canChange(id: string): boolean {
+  const collection = useCollectionStore.getState().collections[id];
+  return !collection || !isWorkspaceCollection(collection) || mayChangeCollections();
+}
+
 /**
  * Sync-wrapped collection actions. UI should call these instead of the raw
  * store so every mutation (incl. future slice-4 UI) writes through to the relay.
@@ -148,10 +155,12 @@ export const syncedActions = {
    * Create a collection. Scope follows where it's born: connected to a workspace
    * → `workspace` (pushed to the relay registry); otherwise `local` (personal,
    * client-only). Pass an explicit `scope` to override (e.g. a per-card create
-   * that must match the document's scope).
+   * that must match the document's scope). Somebody who only views the workspace
+   * makes theirs on the device.
    */
   createCollection(name: string, color?: string, scope?: CollectionScope): string {
-    const resolvedScope: CollectionScope = scope ?? (isCloudSignedIn() ? 'workspace' : 'local');
+    const resolvedScope: CollectionScope = scope ?? (isCloudSignedIn() && mayAddToWorkspace() ? 'workspace' : 'local');
+    if (resolvedScope === 'workspace' && !mayChangeCollections()) return '';
     const id = useCollectionStore.getState().createCollection(name, color, resolvedScope);
     if (id && resolvedScope === 'workspace') {
       const col = useCollectionStore.getState().collections[id];
@@ -168,11 +177,13 @@ export const syncedActions = {
   },
 
   renameCollection(id: string, name: string): void {
+    if (!canChange(id)) return;
     useCollectionStore.getState().renameCollection(id, name);
     void reprojectDefinition(id);
   },
 
   recolorCollection(id: string, color: string | undefined): void {
+    if (!canChange(id)) return;
     useCollectionStore.getState().recolorCollection(id, color);
     void reprojectDefinition(id);
   },
@@ -190,6 +201,7 @@ export const syncedActions = {
   },
 
   deleteCollection(id: string): void {
+    if (!canChange(id)) return;
     useCollectionStore.getState().deleteCollection(id);
     void mutateRelayDefs((defs) => defs.filter((d) => d.id !== id));
   },

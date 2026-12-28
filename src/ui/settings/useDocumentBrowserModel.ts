@@ -34,6 +34,7 @@ import {
   getDocProvider,
   NoRoomInTrashError,
 } from '../../store/relayDocumentStore';
+import { mayAddToWorkspace } from '../../store/workspaceRole';
 import { RelayError } from '../../api/relayClient';
 import { ensureCollabSessionForDoc } from '../../collaboration/ensureCollabSession';
 import {
@@ -271,6 +272,8 @@ export interface DocumentBrowserModel {
   newDocumentTarget: 'workspace' | 'local';
   /** Signed in with a usable relay session: the workspace choice is available. */
   canCreateInWorkspace: boolean;
+  /** Their role lets them only view the workspace: nothing is made in it. */
+  viewsOnly: boolean;
   handleNewDocument: () => void;
   /** The New menu's explicit workspace choice; a no-op when unavailable. */
   handleNewWorkspaceDocument: () => void;
@@ -553,7 +556,8 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   // New creates where you are working (DSK-195): a workspace document when
   // signed in with a usable relay session, unless the Local filter is on, and a
   // local document otherwise. "New local document" stays an explicit choice.
-  const canCreateInWorkspace = signedIn && relaySessionUsable;
+  const viewsOnly = !mayAddToWorkspace(currentUser?.role);
+  const canCreateInWorkspace = signedIn && relaySessionUsable && !viewsOnly;
   const newDocumentTarget: 'workspace' | 'local' =
     canCreateInWorkspace && filterMode !== 'local' ? 'workspace' : 'local';
 
@@ -573,19 +577,23 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   const handleNewDocument = useCallback(() => {
     if (newDocumentTarget === 'local') {
       newDocument();
-      // Signed in but no usable session (offline): say what happened, once per
+      // Signed in, but not able to make it there: say why, once per
       // New. Signed out, local is simply what New means, so stay quiet.
       if (signedIn && filterMode !== 'local') {
         void import('../../store/notificationStore').then(({ useNotificationStore }) => {
           useNotificationStore
             .getState()
-            .info("You're offline, so this is a local document. Move it to your workspace when you're back online.");
+            .info(
+              viewsOnly
+                ? 'You can only view this workspace, so this is a local document.'
+                : "You're offline, so this is a local document. Move it to your workspace when you're back online.",
+            );
         });
       }
       return;
     }
     createInWorkspace();
-  }, [newDocumentTarget, newDocument, createInWorkspace, signedIn, filterMode]);
+  }, [newDocumentTarget, newDocument, createInWorkspace, signedIn, filterMode, viewsOnly]);
 
   /** The New menu's explicit choices: workspace (when available) and local. */
   const handleNewWorkspaceDocument = useCallback(() => {
@@ -1129,7 +1137,9 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       confirmLabel: 'Create',
     });
     if (!name) return;
-    const id = syncedActions.createCollection(name);
+    // In the documents' own place, as for a single one, so that it can hold them.
+    const scopes = new Set(Array.from(selectedIds, docScopeOf));
+    const id = syncedActions.createCollection(name, undefined, scopes.size === 1 ? [...scopes][0] : undefined);
     if (id) assignDocumentsScoped(Array.from(selectedIds), id);
   }, [selectedIds]);
 
@@ -1263,9 +1273,10 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   const handleCreateCollection = useCallback(async () => {
     let name: string | null;
     let scope: CollectionScope;
-    // Offer a Workspace/local picker only when signed into a workspace; otherwise
-    // a collection can only be local, so skip the choice and create it local.
-    if (isCloudSignedIn()) {
+    // Offer a Workspace/local picker only to somebody who may add to the workspace
+    // they're signed into; otherwise a collection can only be local, so skip the
+    // choice and create it local.
+    if (isCloudSignedIn() && mayAddToWorkspace()) {
       const res = await promptDialog({
         title: 'New collection',
         label: 'Collection name',
@@ -1431,6 +1442,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     transferDirection,
     newDocumentTarget,
     canCreateInWorkspace,
+    viewsOnly,
     handleNewDocument,
     handleNewWorkspaceDocument,
     handleNewLocalDocument,
@@ -1672,10 +1684,11 @@ export function canManagePermissions(
  * Check if user can publish a document to the relay. Gated on a usable relay
  * session (valid cached token), NOT a live WS — transfers run over the REST
  * provider, which survives leaving a doc, so being on a local doc must not hide
- * the action (JP-211 transfer-gating bug).
+ * the action (JP-211 transfer-gating bug). Somebody who only views the workspace
+ * can't add to it.
  */
-export function canPublishToRelay(record: DocumentRecord, relayUsable: boolean): boolean {
-  if (!relayUsable) return false;
+export function canPublishToRelay(record: DocumentRecord, relayUsable: boolean, userRole?: string): boolean {
+  if (!relayUsable || !mayAddToWorkspace(userRole)) return false;
   return record.type === 'local';
 }
 
