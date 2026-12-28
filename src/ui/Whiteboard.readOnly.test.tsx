@@ -11,7 +11,7 @@ import { Whiteboard } from './Whiteboard';
 import { useWhiteboardStore } from '../store/whiteboardStore';
 import { readOnlyExplanation } from '../store/documentRegistry';
 import { setMovingToTrash } from '../store/movingToTrash';
-import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
+import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument, READ_ONLY_REASONS } from '../test/openDocument';
 
 let first = '';
 let second = '';
@@ -38,7 +38,7 @@ const boardsNow = () => JSON.stringify({ boards: useWhiteboardStore.getState().b
 const noteEl = () => document.querySelector('.sticky-note') as HTMLElement;
 const tab = (name: string) => screen.getByText(name).closest('.whiteboard-board-tab') as HTMLElement;
 
-describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('a read-only Whiteboard (%s)', (why) => {
+describe.each(READ_ONLY_REASONS)('a read-only Whiteboard (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
 
   it('shows the notes, offers no way to add one, and says why', () => {
@@ -46,7 +46,12 @@ describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('a read
     expect(noteEl()).toBeTruthy();
     expect(screen.queryByTitle('Add note')).toBeNull();
     expect(screen.queryByTitle('Add new board')).toBeNull();
-    const label = { 'view-only': 'View only', 'moving-to-trash': 'Moving to Trash', 'not-here-yet': 'Can’t be edited yet' }[why];
+    const label = {
+      'view-only': 'View only',
+      'moving-to-trash': 'Moving to Trash',
+      'not-here-yet': 'Can’t be edited yet',
+      'content-lost': 'Content lost',
+    }[why];
     expect(screen.getByText(label).getAttribute('title')).toBe(readOnlyExplanation(why));
     const before = boardsNow();
     fireEvent.doubleClick(document.querySelector('.whiteboard-notes')!);

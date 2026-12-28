@@ -215,6 +215,7 @@ describe('changing the open document’s details from Documents', () => {
     ['view-only', 'Couldn’t rename — the document is view only.'],
     ['moving-to-trash', 'Couldn’t rename — the document is moving to Trash.'],
     ['not-here-yet', 'Couldn’t rename — the document isn’t fully on this device yet.'],
+    ['content-lost', 'Couldn’t rename — the workspace has lost this document’s content.'],
   ] as const)('read-only (%s): leaves the name, and says why', async (why, message) => {
     openReadOnlyDocument(why);
     const { result } = renderHook(() => useDocumentBrowserModel());
@@ -230,6 +231,7 @@ describe('changing the open document’s details from Documents', () => {
     ['view-only', 'Couldn’t update tags — the document is view only.'],
     ['moving-to-trash', 'Couldn’t update tags — the document is moving to Trash.'],
     ['not-here-yet', 'Couldn’t update tags — the document isn’t fully on this device yet.'],
+    ['content-lost', 'Couldn’t update tags — the workspace has lost this document’s content.'],
   ] as const)('read-only (%s): keeps its tags as well, and says why', async (why, message) => {
     openReadOnlyDocument(why);
     const { result } = renderHook(() => useDocumentBrowserModel());

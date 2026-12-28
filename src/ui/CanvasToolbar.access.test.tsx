@@ -9,7 +9,7 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import { CanvasToolbar } from './CanvasToolbar';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { setMovingToTrash, useMovingToTrashStore } from '../store/movingToTrash';
-import { setNotHereYet } from '../store/notHereYet';
+import { clearNotLive, setNotLive } from '../store/notLive';
 
 const ID = 'doc-x';
 
@@ -37,7 +37,7 @@ const rectangleTool = () => screen.queryByRole('button', { name: /^Rectangle/ })
 afterEach(() => {
   cleanup();
   useMovingToTrashStore.setState({ moving: {} });
-  setNotHereYet(null);
+  clearNotLive();
   useDocumentRegistry.setState({ activeDocumentId: null, entries: {} });
 });
 
@@ -73,19 +73,18 @@ describe('the canvas toolbar on a read-only document', () => {
     expect(accessLabel()).toBeNull();
   });
 
-  it('says it can’t be edited yet, and until when, while it isn’t fully here, and gives the tools back when it is', () => {
+  it.each([
+    ['not-here-yet', 'Can’t be edited yet', 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.'],
+    ['content-lost', 'Content lost', 'The workspace has lost this document’s content. You can edit it once a copy has been put back.'],
+  ] as const)('says why it can’t go live (%s), and until when, and gives the tools back when it can', (reason, label, description) => {
     openWorkspaceDocument('owner');
     render(<CanvasToolbar />);
 
-    act(() => setNotHereYet(ID));
+    act(() => setNotLive(ID, reason));
     expect(rectangleTool()).toBeNull();
-    expect(accessLabel()).toEqual({
-      text: 'Can’t be edited yet',
-      tip: 'Can’t be edited yet',
-      description: 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.',
-    });
+    expect(accessLabel()).toEqual({ text: label, tip: label, description });
 
-    act(() => setNotHereYet(null));
+    act(() => clearNotLive());
     expect(rectangleTool()).not.toBeNull();
     expect(accessLabel()).toBeNull();
   });

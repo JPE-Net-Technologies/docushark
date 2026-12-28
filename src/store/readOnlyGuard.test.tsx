@@ -28,7 +28,7 @@ import {
 } from './documentRegistry';
 import { act, renderHook } from '@testing-library/react';
 import { setMovingToTrash } from './movingToTrash';
-import { setNotHereYet } from './notHereYet';
+import { clearNotLive, setNotLive } from './notLive';
 import type { ExternalDocument } from '../types/DocumentRegistry';
 import {
   OPEN_DOC_ID,
@@ -240,11 +240,13 @@ describe('the read-only gate says why (activeDocReadOnlyReason)', () => {
     expect(result.current).toBe('view-only');
   });
 
-  it('a workspace document that isn’t fully here yet: not here yet, and editable once it is', () => {
+  it('a workspace document that can’t go live: why, and editable once it can', () => {
     openReadOnlyDocument('not-here-yet');
     const { result } = renderHook(() => useActiveDocReadOnlyReason());
     expect([activeDocReadOnlyReason(), result.current]).toEqual(['not-here-yet', 'not-here-yet']);
-    act(() => setNotHereYet(null));
+    act(() => setNotLive(OPEN_DOC_ID, 'content-lost')); // the workspace has said why
+    expect([activeDocReadOnlyReason(), result.current]).toEqual(['content-lost', 'content-lost']);
+    act(() => clearNotLive());
     expect([activeDocReadOnlyReason(), result.current]).toEqual([null, null]);
   });
 
@@ -265,16 +267,16 @@ describe('the read-only gate says why (activeDocReadOnlyReason)', () => {
     act(() => setMovingToTrash(OPEN_DOC_ID, true));
     expect(answers()).toEqual(['moving-to-trash', 'moving-to-trash']);
     act(() => setMovingToTrash(OPEN_DOC_ID, false));
-    act(() => setNotHereYet('another'));
+    act(() => setNotLive('another', 'not-here-yet'));
     expect(answers()).toEqual([null, null]);
     act(() => {
-      setNotHereYet(OPEN_DOC_ID);
+      setNotLive(OPEN_DOC_ID, 'not-here-yet');
       useDocumentRegistry.setState({ activeDocumentId: null }); // a new, unsaved document
     });
     expect(answers()).toEqual([null, null]);
   });
 
-  it('each reason has its words, and the one that ends when the workspace can be reached says so', () => {
+  it('each reason has its words, and one that keeps it from going live says when that ends', () => {
     expect(readOnlyNotice('view-only')).toBe('This document is view only');
     expect(readOnlyNotice('moving-to-trash')).toBe('This document is moving to Trash');
     expect(readOnlyNotice('not-here-yet')).toBe('This document isn’t fully on this device yet');
@@ -287,5 +289,12 @@ describe('the read-only gate says why (activeDocReadOnlyReason)', () => {
       'This document isn’t fully on this device yet, so nothing can be added to it. You can edit it once your workspace can be reached.',
     );
     expect(readOnlyLabel('not-here-yet')).toBe('Can’t be edited yet');
+    expect(readOnlyExplanation('content-lost')).toBe(
+      'The workspace has lost this document’s content. You can edit it once a copy has been put back.',
+    );
+    expect(cannotAddNotice('content-lost')).toBe(
+      'The workspace has lost this document’s content, so nothing can be added to it. You can edit it once a copy has been put back.',
+    );
+    expect(readOnlyLabel('content-lost')).toBe('Content lost');
   });
 });

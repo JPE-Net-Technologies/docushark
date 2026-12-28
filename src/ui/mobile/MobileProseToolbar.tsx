@@ -60,7 +60,7 @@ import { addToDictionary, misspellingAtSelection, replaceMisspelling, type Missp
 import { replaceSelectedImageWithFile, selectedImage, type SelectedImage } from '../proseImageActions';
 import { IMAGE_FILE_ACCEPT } from '../proseImageUpload';
 import { SpellcheckService } from '../../services/SpellcheckService';
-import { readOnlyExplanation, useActiveDocReadOnlyReason } from '../../store/documentRegistry';
+import { isNotLive, readOnlyExplanation, useActiveDocReadOnlyReason } from '../../store/documentRegistry';
 import { useActivePageMirror, useRichTextPagesStore } from '../../store/richTextPagesStore';
 import { useKeyboardInset } from './useKeyboardInset';
 import { PHONE_SECTIONS, labelOn, phoneEntries, type FormatUi, type PhoneSection } from '../formatCatalogue';
@@ -258,13 +258,13 @@ export function MobileProseToolbar() {
   // entirely so the answer to "why can't I type?" is on screen; screen space is
   // tighter here, so it is one line. A document on its way to Trash is
   // read-only until the move ends, which is no question of access. Nor is one
-  // that isn't fully here yet: it says when that ends, and says it where the
-  // text shows without an editor, as it mostly does then.
+  // that can't go live: it says when that ends, and says it where the text
+  // shows without an editor, as it mostly does then.
   if (readOnlyReason !== null) {
-    if (!editor && readOnlyReason !== 'not-here-yet') return null;
+    if (!editor && !isNotLive(readOnlyReason)) return null;
     return (
       <div className="mobile-prose-toolbar mobile-prose-toolbar--readonly" role="status">
-        {readOnlyReason === 'not-here-yet'
+        {isNotLive(readOnlyReason)
           ? readOnlyExplanation(readOnlyReason)
           : readOnlyReason === 'moving-to-trash'
             ? 'Moving to Trash…'

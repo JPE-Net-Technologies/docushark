@@ -864,9 +864,10 @@ export class UnifiedSyncProvider {
   /**
    * Re-join and re-request state on the open socket. The relay answers the join
    * with its own SyncStep1, whose reply carries anything it missed, and answers
-   * our SyncStep1 with its state.
+   * our SyncStep1 with its state. Also to try again after a refused join, which
+   * isn't retried by itself (`refusedDocument.ts`).
    */
-  private resync(): void {
+  resync(): void {
     const docId = this.currentDocId ?? this.options.documentId;
     if (!docId || !this.joinDocument(docId)) return;
     this.sendSyncStep1();

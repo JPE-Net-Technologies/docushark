@@ -98,15 +98,18 @@ describe('MobileProseToolbar on a mirror page (DSK-197)', () => {
     expect(screen.getByRole('status').textContent).toBe('Moving to Trash…');
   });
 
-  it.each([true, false])('says why a document that isn’t fully here yet can’t be edited, and until when (an editor: %s)', (hasEditor) => {
+  it.each([
+    ['not-here-yet', true, 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.'],
+    ['not-here-yet', false, 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.'],
+    ['content-lost', true, 'The workspace has lost this document’s content. You can edit it once a copy has been put back.'],
+    ['content-lost', false, 'The workspace has lost this document’s content. You can edit it once a copy has been put back.'],
+  ])('says why a document can’t go live (%s), and until when (an editor: %s)', (reason, hasEditor, says) => {
     // Its text shows without an editor as a rule, and a phone has no tooltips.
-    Object.assign(h, { reason: 'not-here-yet', hasEditor });
+    Object.assign(h, { reason, hasEditor });
     openPage();
     render(<MobileProseToolbar />);
 
     expect(screen.queryByRole('button', { name: 'Bold' })).toBeNull();
-    expect(screen.getByRole('status').textContent).toBe(
-      'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.',
-    );
+    expect(screen.getByRole('status').textContent).toBe(says);
   });
 });

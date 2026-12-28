@@ -1,12 +1,15 @@
 /**
  * Open a document for a test through the real stores the read-only gate reads
  * (`activeDocReadOnlyReason` in `src/store/documentRegistry.ts`): the document
- * registry, the documents moving to Trash, and the one that isn't here yet.
+ * registry, the documents moving to Trash, and the one that can't go live.
  */
 import { useDocumentRegistry, type ReadOnlyReason } from '../store/documentRegistry';
 import { setMovingToTrash, useMovingToTrashStore } from '../store/movingToTrash';
-import { setNotHereYet } from '../store/notHereYet';
+import { clearNotLive, setNotLive } from '../store/notLive';
 import type { Permission, RemoteDocument } from '../types/DocumentRegistry';
+
+/** Every reason the gate can give, for what each surface does about it. */
+export const READ_ONLY_REASONS = ['view-only', 'moving-to-trash', 'not-here-yet', 'content-lost'] as const satisfies readonly ReadOnlyReason[];
 
 /** The id the open document has in these tests. */
 export const OPEN_DOC_ID = 'open-doc';
@@ -40,7 +43,7 @@ export function openEditableDocument(): void {
 
 /**
  * Open a document that can't be edited here: one shared with this person as a
- * viewer, or an editable one on its way to Trash or not fully on this device.
+ * viewer, or an editable one on its way to Trash or that can't go live.
  */
 export function openReadOnlyDocument(why: ReadOnlyReason = 'view-only'): void {
   if (why === 'view-only') {
@@ -52,12 +55,12 @@ export function openReadOnlyDocument(why: ReadOnlyReason = 'view-only'): void {
   }
   openEditableDocument();
   if (why === 'moving-to-trash') setMovingToTrash(OPEN_DOC_ID, true);
-  else setNotHereYet(OPEN_DOC_ID);
+  else setNotLive(OPEN_DOC_ID, why);
 }
 
 /** No document open, and nothing said of any. */
 export function closeDocument(): void {
   useDocumentRegistry.setState({ entries: {}, activeDocumentId: null });
   useMovingToTrashStore.setState({ moving: {} });
-  setNotHereYet(null);
+  clearNotLive();
 }

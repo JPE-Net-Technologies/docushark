@@ -338,7 +338,7 @@ export class SyncStateManager {
           registry.resetPendingChanges(result.operation.documentId);
         }
       } else if (queued.has(result.operation.id) && !this.provider?.isLive?.(result.operation.documentId)) {
-        // A live document marked so would be saved whole from its next edit on.
+        // A live document syncs all the same.
         registry.setSyncState(result.operation.documentId, 'error');
       }
     }

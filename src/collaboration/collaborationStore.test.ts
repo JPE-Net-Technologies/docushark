@@ -5,12 +5,13 @@ import {
   initializeCRDTFromState,
   handleRelayJoinError,
   isCollabContentDoc,
+  isInStep,
   type CollaborationConfig,
 } from './collaborationStore';
 import { registerOpenDocumentIdSource } from './openDocumentSource';
 import type { Shape } from '../shapes/Shape';
 import { useDocumentRegistry } from '../store/documentRegistry';
-import { isNotHereYet, setNotHereYet } from '../store/notHereYet';
+import { setNotLive, whyNotLive } from '../store/notLive';
 import type { DocumentMetadata } from '../types/Document';
 
 // Mock dependencies
@@ -73,7 +74,6 @@ const hoisted = vi.hoisted(() => ({
     handleDocumentEvent: vi.fn(),
     setProvider: vi.fn(),
     clearRelayDocuments: vi.fn(),
-    relayDocuments: {} as Record<string, unknown>,
   },
 }));
 
@@ -289,27 +289,73 @@ describe('collaborationStore', () => {
     });
   });
 
-  describe('a document that isn’t fully here yet', () => {
+  describe('a document that can’t go live', () => {
     const { startSession, _setAdopted, _markSyncedHandshake } = useCollaborationStore.getState();
+    const refuse = (docId = 'doc-1') => handleRelayJoinError('ERR_UNKNOWN_DOC: no such document', docId);
+    const refusal = () => useCollaborationStore.getState().joinRefusal;
 
     it('is only opening again once its session starts, and can be edited as soon as it is live', () => {
-      setNotHereYet('doc-1'); // signed out of it, say
+      setNotLive('doc-1', 'not-here-yet'); // signed out of it, say
       startSession(createTestConfig());
-      expect(isNotHereYet('doc-1')).toBe(false);
+      expect(whyNotLive('doc-1')).toBeNull();
 
-      setNotHereYet('doc-1');
+      setNotLive('doc-1', 'not-here-yet');
       _setAdopted(true);
-      expect(isNotHereYet('doc-1')).toBe(false);
+      expect(whyNotLive('doc-1')).toBeNull();
+    });
+
+    it('isn’t live for having sync data here when the workspace has lost its content', () => {
+      startSession(createTestConfig());
+      useCollaborationStore.setState({ joinRefusal: 'content-lost' });
+      setNotLive('doc-1', 'content-lost');
+      _setAdopted(true);
+      expect(whyNotLive('doc-1')).toBe('content-lost');
     });
 
     it('is one the relay refused, until it syncs: not a document that was open before it', () => {
       startSession(createTestConfig());
-      handleRelayJoinError('ERR_UNKNOWN_DOC: no such document', 'doc-0');
-      expect(useCollaborationStore.getState().joinRefusal).toBeNull();
-      handleRelayJoinError('ERR_UNKNOWN_DOC: no such document', 'doc-1');
-      expect(useCollaborationStore.getState().joinRefusal).toBe('refused');
+      refuse('doc-0');
+      expect(refusal()).toBeNull();
+      refuse();
+      expect(refusal()).toBe('refused');
       _markSyncedHandshake();
-      expect(useCollaborationStore.getState().joinRefusal).toBeNull();
+      expect(refusal()).toBeNull();
+    });
+
+    it('counts every refusal, and keeps what the workspace said of an earlier one', () => {
+      startSession(createTestConfig());
+      const before = useCollaborationStore.getState().joinRefusals;
+      refuse();
+      for (const meaning of ['content-lost', 'unlisted'] as const) {
+        useCollaborationStore.setState({ joinRefusal: meaning });
+        refuse();
+        expect(refusal()).toBe(meaning);
+      }
+      useCollaborationStore.setState({ joinRefusal: 'back' }); // and gone again
+      refuse();
+      expect(refusal()).toBe('refused');
+      expect(useCollaborationStore.getState().joinRefusals).toBe(before + 4);
+    });
+
+    // The views are about to follow what came back, over what this device has.
+    it.each([
+      ['refused', false, null],
+      ['content-lost', false, 'back'],
+      ['unlisted', false, 'back'],
+      ['back', false, 'back'], // what's here couldn't be kept apart yet
+      ['content-lost', true, null],
+      ['unlisted', true, null],
+    ] as const)('was %s, its views following the Y.Doc: %s. Once it syncs, that is %s', (meaning, isAdopted, then) => {
+      useDocumentRegistry.getState().registerRemote({ id: 'doc-1', name: 'Plan', pageCount: 1, createdAt: 1, modifiedAt: 1 }, 'relay-1', 'owner', 'synced');
+      startSession(createTestConfig());
+      refuse();
+      const mark = () => (useDocumentRegistry.getState().getRecord('doc-1') as { syncState?: string }).syncState;
+      expect(mark()).toBe('error');
+      useCollaborationStore.setState({ joinRefusal: meaning, isAdopted });
+      _markSyncedHandshake();
+      expect(refusal()).toBe(then);
+      expect(mark()).toBe('synced');
+      useDocumentRegistry.getState().clearAll();
     });
   });
 
@@ -350,21 +396,40 @@ describe('collaborationStore', () => {
       expect(useCollaborationStore.getState().isActive).toBe(true);
     });
 
-    it.each([
-      // Its edits would have nothing to go into, so it takes none until it can go live.
-      ['without its sync data here', true, () => useCollaborationStore.setState({ isAdopted: false, isIdbSynced: true })],
-      ['that the relay refused', false, () => {
-        useCollaborationStore.setState({ isAdopted: true });
-        handleRelayJoinError('ERR_UNKNOWN_DOC: no such document', 'doc-1');
-      }],
-    ])('ends the engine of a document %s: its work is saved whole', (_, notHereYet, given) => {
-      useCollaborationStore.getState().startSession(createTestConfig());
-      given();
-      useCollaborationStore.getState().signOut();
-      expect(useCollaborationStore.getState().isActive).toBe(false);
-      expect(isNotHereYet('doc-1')).toBe(notHereYet);
+    const refuse = () => handleRelayJoinError('ERR_UNKNOWN_DOC: no such document', 'doc-1');
+    /** The next test knows nothing of the refusal. */
+    const forget = () => {
       useCollaborationStore.getState()._markSyncedHandshake();
       useCollaborationStore.setState({ isSynced: false });
+    };
+
+    // Its edits would have nothing to go into, so it takes none until it can go live.
+    it.each([
+      ['without its sync data here', false, () => {}],
+      ['that the relay refused, with its sync data here', true, refuse],
+    ])('ends the engine of a document %s that its views don’t follow', (_, hasShapes, given) => {
+      useCollaborationStore.getState().startSession(createTestConfig());
+      useCollaborationStore.setState({ isAdopted: false, isIdbSynced: true });
+      ydoc.hasShapes = hasShapes;
+      given();
+      useCollaborationStore.getState().signOut();
+      ydoc.hasShapes = false;
+      expect(useCollaborationStore.getState().isActive).toBe(false);
+      expect(whyNotLive('doc-1')).toBe('not-here-yet');
+      forget();
+    });
+
+    // Without the engine, the work on it was saved whole, and sent at the next sign-in.
+    it.each(['refused', 'content-lost', 'unlisted'] as const)('keeps the engine of one its views follow, whatever the relay said of it (%s)', (meaning) => {
+      useCollaborationStore.getState().startSession(createTestConfig());
+      useCollaborationStore.setState({ isAdopted: true });
+      refuse();
+      useCollaborationStore.setState({ joinRefusal: meaning });
+      useCollaborationStore.getState().signOut();
+      // Signed out, the workspace has no more to say about it.
+      expect(useCollaborationStore.getState()).toMatchObject({ isActive: true, isAdopted: true, joinRefusal: null });
+      expect(isCollabContentDoc('doc-1')).toBe(true);
+      forget();
     });
 
     it('drops the identity when no workspace document is open', () => {
@@ -790,30 +855,37 @@ describe('isCollabContentDoc (JP-108 relay-sole-writer predicate)', () => {
     expect(isCollabContentDoc('doc-2')).toBe(false);
   });
 
-  it('is false for an errored doc — REST stays its durability fallback', () => {
-    useCollaborationStore.setState({
-      isActive: true,
-      config: createTestConfig({ documentId: 'doc-1' }),
-    });
-    useDocumentRegistry.getState().registerRemote(makeMeta('doc-1'), 'relay-1', 'owner', 'error');
-    expect(isCollabContentDoc('doc-1')).toBe(false);
+  // Sent whole, one the relay refused replaced newer work, or became a new
+  // document of this person's where the workspace had none any more.
+  it('is true for one the relay refused, whatever that meant and however it is marked: it is never sent whole', () => {
+    useCollaborationStore.setState({ isActive: true, config: createTestConfig({ documentId: 'doc-1' }) });
+    for (const mark of ['error', 'synced'] as const) {
+      useDocumentRegistry.getState().registerRemote(makeMeta('doc-1'), 'relay-1', 'owner', mark);
+      for (const joinRefusal of [null, 'refused', 'content-lost', 'unlisted', 'back'] as const) {
+        for (const isAdopted of [true, false]) {
+          useCollaborationStore.setState({ joinRefusal, isAdopted });
+          expect(isCollabContentDoc('doc-1')).toBe(true);
+        }
+      }
+    }
+    useCollaborationStore.setState({ joinRefusal: null, isAdopted: false });
   });
 
-  // The registry's mark comes with any refusal, and goes with the next document list.
-  it.each(['error', 'synced'] as const)('goes by what a refusal meant for one that was never live here, marked %s', (mark) => {
-    useDocumentRegistry.getState().registerRemote(makeMeta('doc-1'), 'relay-1', 'owner', mark);
-    const refused = { isActive: true, config: createTestConfig({ documentId: 'doc-1' }), isAdopted: false };
-    useCollaborationStore.setState({ ...refused, joinRefusal: 'refused' });
-    expect(isCollabContentDoc('doc-1')).toBe(true); // it may well be there: this copy could replace newer work
-    useCollaborationStore.setState({ joinRefusal: 'content-missing' });
-    hoisted.relayDocStore.relayDocuments = { 'doc-1': makeMeta('doc-1') };
-    expect(isCollabContentDoc('doc-1')).toBe(false);
-    // By the mark alone, as ever: not listed at all, or live here before.
-    hoisted.relayDocStore.relayDocuments = {};
-    expect(isCollabContentDoc('doc-1')).toBe(mark === 'synced');
-    useCollaborationStore.setState({ joinRefusal: 'refused', isAdopted: true });
-    expect(isCollabContentDoc('doc-1')).toBe(mark === 'synced');
-    useCollaborationStore.setState({ joinRefusal: null, isAdopted: false });
+  it('is in step while its views follow the Y.Doc and that is in sync on this connection', () => {
+    useCollaborationStore.getState().startSession(createTestConfig());
+    const provider = useCollaborationStore.getState().getSyncProvider()!;
+    const isSynced = vi.fn(() => true);
+    Object.assign(provider, { isSynced });
+    useCollaborationStore.setState({ isAdopted: true, isSynced: true });
+    expect(isInStep('doc-1')).toBe(true);
+    expect(isInStep('doc-2')).toBe(false);
+    isSynced.mockReturnValue(false); // the connection dropped: `isSynced` in the store stays
+    expect(isInStep('doc-1')).toBe(false);
+    isSynced.mockReturnValue(true);
+    useCollaborationStore.setState({ isAdopted: false });
+    expect(isInStep('doc-1')).toBe(false);
+    useCollaborationStore.getState().stopSession();
+    expect(isInStep('doc-1')).toBe(false);
   });
 });
 

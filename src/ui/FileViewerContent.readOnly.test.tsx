@@ -42,7 +42,7 @@ import { FileViewerContent } from './FileViewerContent';
 import { useReferenceStore } from '../store/referenceStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { setMovingToTrash } from '../store/movingToTrash';
-import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
+import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument, READ_ONLY_REASONS } from '../test/openDocument';
 import type { FileDescriptor } from './fileDescriptor';
 
 const pdf: FileDescriptor = {
@@ -80,7 +80,7 @@ async function openCitePrompt() {
   return screen.findByText('Add minimal reference instead');
 }
 
-describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('a read-only document (%s)', (why) => {
+describe.each(READ_ONLY_REASONS)('a read-only document (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
 
   it('a PDF opens to read: Download and the file info, no Cite and no Replace', async () => {

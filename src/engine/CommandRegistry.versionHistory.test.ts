@@ -27,8 +27,8 @@ describe('the Version history command', () => {
     expect(versionHistory()?.canExecute?.()).toBe(true);
   });
 
-  it('is available on one that isn’t fully on this device yet: its versions are in the workspace', () => {
-    access.readOnly = 'not-here-yet';
+  it.each(['not-here-yet', 'content-lost'])('is available on one that can’t go live (%s): its versions are in the workspace', (reason) => {
+    access.readOnly = reason;
     expect(versionHistory()?.canExecute?.()).toBe(true);
   });
 

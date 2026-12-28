@@ -47,13 +47,15 @@ describe('ConnectionStatusBanner', () => {
     const { unmount } = render(<ConnectionStatusBanner />);
     expect(screen.getByText('Workspace connection lost. Your changes are saved locally.')).toBeTruthy();
     unmount();
-    openReadOnlyDocument('not-here-yet');
-    render(<ConnectionStatusBanner />);
-    expect(
-      screen.getByText(
-        'Workspace connection lost. This document isn’t fully on this device yet. You can edit it once your workspace can be reached.',
-      ),
-    ).toBeTruthy();
+    for (const [reason, says] of [
+      ['not-here-yet', 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.'],
+      ['content-lost', 'The workspace has lost this document’s content. You can edit it once a copy has been put back.'],
+    ] as const) {
+      openReadOnlyDocument(reason);
+      const banner = render(<ConnectionStatusBanner />);
+      expect(screen.getByText(`Workspace connection lost. ${says}`)).toBeTruthy();
+      banner.unmount();
+    }
     closeDocument();
   });
 

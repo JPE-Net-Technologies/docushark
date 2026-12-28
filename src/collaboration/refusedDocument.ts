@@ -1,63 +1,129 @@
 /**
  * A workspace document whose join the relay refused, as one it doesn't know.
  *
- * That can pass: a relay that has only just started may not know it yet. The
- * document is opened again then, once.
+ * That can pass: a relay that has only just started may not know it yet. So the
+ * workspace is asked for the document after every refusal, and with that at
+ * every connection. If it's there, it's joined once more.
  *
  * Or its content is nowhere in the workspace, lost with a server's disk, say.
- * Nothing from there can replace what is changed here, so it takes edits. If
- * it's still listed, the next save sends the whole document, as the relay
- * counts on (`handle_join_doc` in `relay/src/server/mod.rs`), and it can go
- * live. Opening it is often enough: its sync data loading counts as a change.
- * If it isn't listed, its edits stay on this device (`isCollabContentDoc`).
+ * Nothing is sent from here by itself then: another device may have a newer
+ * copy, and work on this one may not be the document's owner's to publish.
+ * - The workspace still lists it: it takes no edits until somebody puts a copy
+ *   back (`services/putCopyBack.ts`).
+ * - It doesn't list it either: its edits stay on this device. Saved there, it
+ *   would be a new document, this person's own, whoever's it was.
+ *
+ * Until it goes live, the views follow what this device last synced of it, if it
+ * did (`useCollaborationSync.ts`): the newest there is here.
  */
 import { RelayError } from '../api/relayClient';
+import { flushAutoSaveNow } from '../store/autoSaveGuard';
 import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { useNotificationStore } from '../store/notificationStore';
+import { loadDocumentFromStorage } from '../store/persistenceStore';
 import { getDocProvider } from '../store/relayDocumentStore';
+import type { DocumentMetadata } from '../types/Document';
 import { isForeignRelayDoc } from '../types/DocumentRegistry';
 import { useCollaborationStore } from './collaborationStore';
 
-/** The session started here. Refused as well, the document isn't asked for once more. */
-let secondTry: number | null = null;
+/** What the workspace has of a document. */
+export interface InWorkspace {
+  /** Its place in the list. */
+  listed: DocumentMetadata | undefined;
+  hasContent: boolean;
+}
 
-/** Whether the workspace has its content after all. Throws when it can't say. */
-async function isInWorkspace(docId: string): Promise<boolean> {
+/**
+ * Ask the workspace what it has of a document. Throws when it can't say.
+ *
+ * The list first: a copy put back from here names the version in it. Read after
+ * the content was found missing, that could be the version of another device's
+ * copy, put back in between, and the save would replace that.
+ */
+export async function askWorkspaceFor(docId: string): Promise<InWorkspace> {
   const provider = getDocProvider();
   if (!provider) throw new Error('Not connected to host');
+  const listed = (await provider.listDocuments()).find(({ id }) => id === docId);
   try {
     await provider.getDocument(docId);
-    return true;
+    return { listed, hasContent: true };
   } catch (error) {
-    if (error instanceof RelayError && error.status === 404) return false;
+    if (error instanceof RelayError && error.status === 404) return { listed, hasContent: false };
     throw error;
   }
 }
 
-/** Find out why the open document was refused: open it again, or let it be edited here. */
-export async function openRefusedDocumentAgain(docId: string): Promise<void> {
+/** The workspace has nothing of the open document, or only its place in the list. */
+export function noteMissing(isListed: boolean): void {
+  const { joinRefusal } = useCollaborationStore.getState();
+  if (!isListed && joinRefusal !== 'unlisted') {
+    useNotificationStore
+      .getState()
+      .warning('This document isn’t in the workspace any more. Your changes are kept on this device only.');
+  }
+  useCollaborationStore.setState({ joinRefusal: isListed ? 'content-lost' : 'unlisted' });
+}
+
+/** When the document was last joined once more: the session, its last sync, and the refusal before it. */
+let joinedAgain: { sessionEpoch: number; syncEpoch: number; joinRefusals: number } | null = null;
+
+/** Join the document again, on the connection there is. Until it syncs, nothing more is known of it. */
+export function joinAgain(): void {
+  useCollaborationStore.setState({ joinRefusal: 'refused' });
+  useCollaborationStore.getState().getSyncProvider()?.resync();
+}
+
+/** Find out what the refusal of the open document means, and go by it. */
+export async function askAboutRefusal(docId: string): Promise<void> {
   const collab = useCollaborationStore.getState;
-  const session = collab().sessionEpoch;
+  const { sessionEpoch, syncEpoch, joinRefusals } = collab();
+  // Refused again right after that. It isn't tried a third time, until the next connection.
+  const wasJoinedAgain =
+    joinedAgain?.sessionEpoch === sessionEpoch &&
+    joinedAgain.syncEpoch === syncEpoch &&
+    joinedAgain.joinRefusals === joinRefusals - 1;
   const record = useDocumentRegistry.getState().getRecord(docId);
   // Another relay than its own has no say about it.
-  if (session === secondTry || !record || isForeignRelayDoc(record, useConnectionStore.getState().host?.address)) return;
+  if (!record || isForeignRelayDoc(record, useConnectionStore.getState().host?.address)) return;
   try {
-    const isThere = await isInWorkspace(docId);
-    // It was closed meanwhile, or did go live.
-    if (collab().sessionEpoch !== session || collab().joinRefusal !== 'refused') return;
-    if (isThere) {
-      collab().switchDocument(docId);
-      secondTry = collab().sessionEpoch;
-    } else {
-      useCollaborationStore.setState({ joinRefusal: 'content-missing' });
+    const { listed, hasContent } = await askWorkspaceFor(docId);
+    // It was closed meanwhile, or has synced.
+    const { joinRefusal } = collab();
+    if (collab().sessionEpoch !== sessionEpoch || joinRefusal === null || joinRefusal === 'back') return;
+    if (!hasContent) {
+      joinedAgain = null;
+      noteMissing(listed !== undefined);
+    } else if (!wasJoinedAgain) {
+      joinedAgain = { sessionEpoch, syncEpoch, joinRefusals };
+      collab().getSyncProvider()?.resync();
     }
   } catch (error) {
     console.warn('[collab] a document the relay refused stays as it is:', error);
   }
 }
 
-/** All of a document was saved to the workspace. If its content was missing there, it can go live now. */
-export function openSavedDocument(docId: string): void {
-  const { config, joinRefusal, switchDocument } = useCollaborationStore.getState();
-  if (config?.documentId === docId && joinRefusal === 'content-missing') switchDocument(docId);
+/**
+ * The workspace has the open document again, and not from here. The views are
+ * about to follow that, so what this device had is kept apart first, as a
+ * personal copy, if it's any different.
+ */
+export async function keepCopyApart(docId: string): Promise<void> {
+  const collab = useCollaborationStore.getState;
+  const { sessionEpoch } = collab();
+  try {
+    flushAutoSaveNow();
+    const copy = loadDocumentFromStorage(docId);
+    if (copy) {
+      // Lazy, as it imports the stores that import this folder.
+      const { keepQueuedWorkApart } = await import('../services/queuedSaves');
+      await keepQueuedWorkApart(copy);
+    }
+    if (collab().sessionEpoch === sessionEpoch && collab().joinRefusal === 'back') {
+      useCollaborationStore.setState({ joinRefusal: null });
+    }
+  } catch (error) {
+    // It stays as it is, and this is tried again at the next sync.
+    console.warn('[collab] the copy here could not be kept apart:', error);
+  }
 }

@@ -13,8 +13,8 @@
  * to date over REST first. That may work where sockets are blocked, or while
  * the relay restarts.
  *
- * Not when the relay answered and is taking its time, or refused the document:
- * a document it doesn't have is saved over REST, and its sync data may be old.
+ * Not when the relay answered and is taking its time, or refused the document.
+ * The workspace is asked what that means then (`refusedDocument.ts`).
  */
 
 import { useEffect, useState } from 'react';

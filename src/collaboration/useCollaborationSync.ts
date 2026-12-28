@@ -26,11 +26,12 @@ import { applyRemoteDocumentName, applyRemoteDocumentTags } from '../store/persi
 import { isAutoSaveSuppressed } from '../store/autoSaveGuard';
 import { getProvenance, runWithProvenance } from '../store/writeProvenance';
 import { useConnectionStore } from '../store/connectionStore';
-import { setNotHereYet, useNotHereYetStore } from '../store/notHereYet';
+import { useRelayDocumentStore } from '../store/relayDocumentStore';
+import { clearNotLive, setNotLive, useNotLiveStore } from '../store/notLive';
 import { usePendingSyncPages, pendingPagesForDoc } from '../store/pendingSyncPages';
 import { isKnownToRelay, useCollaborationStore } from './collaborationStore';
 import { EarlyEdits } from './earlyEdits';
-import { openRefusedDocumentAgain } from './refusedDocument';
+import { askAboutRefusal, keepCopyApart } from './refusedDocument';
 import { healOrphanedProseFragments, prosePageMetaChanged, synthesizeProsePageMeta } from './proseInvariant';
 import { useRelayOutOfReach } from './useRelayOutOfReach';
 import type { YjsDocument, CanvasPageMeta } from './YjsDocument';
@@ -109,6 +110,15 @@ function isKnownAndEmpty(yjsDoc: YjsDocument, pageId: string | null, early: Earl
 }
 
 /**
+ * Whether the relay has ever told this device of the document: its Y.Doc knows
+ * a page that wasn't made here offline. Those are in it without the rest.
+ */
+function wasEverSynced(yjsDoc: YjsDocument): boolean {
+  const { pending } = usePendingSyncPages.getState();
+  return Object.keys(yjsDoc.getCanvasPageList().pages).some((pageId) => !(pageId in pending));
+}
+
+/**
  * Hook that manages bidirectional sync between CRDT and document store.
  *
  * Call this hook once at the app root level to enable collaboration sync.
@@ -118,6 +128,8 @@ export function useCollaborationSync(): void {
   const isSynced = useCollaborationStore((state) => state.isSynced);
   const isIdbSynced = useCollaborationStore((state) => state.isIdbSynced);
   const joinRefusal = useCollaborationStore((state) => state.joinRefusal);
+  const joinRefusals = useCollaborationStore((state) => state.joinRefusals);
+  const syncEpoch = useCollaborationStore((state) => state.syncEpoch);
   // A WS provider is attached only when the session has a token (engine ≠
   // provider, JP-108 step 3). Offline / pre-sign-in there is no provider, so
   // `isSynced` never flips — the adopt must instead key off the local
@@ -167,7 +179,7 @@ export function useCollaborationSync(): void {
     // session: what was noted is still to go into it.
     const openDocId = isActive
       ? useCollaborationStore.getState().config?.documentId
-      : useNotHereYetStore.getState().documentId;
+      : useNotLiveStore.getState().documentId;
     earlyEditsRef.current.begin(openDocId ?? undefined);
     if (!isActive) {
       initializedRef.current = false;
@@ -323,12 +335,17 @@ export function useCollaborationSync(): void {
       }
       return;
     }
-    // Online: also wait for the relay's authoritative state before adopting.
-    const docId = useCollaborationStore.getState().config?.documentId;
-    if (hasProvider && !isSynced && !(outOfReach && docId && isKnownToRelay(docId))) return;
-
     const yjsDoc = getYjsDocument();
     if (!yjsDoc) return;
+    // Online: also wait for the relay's authoritative state before adopting.
+    // There is none to wait for if the workspace has lost the content. What it
+    // synced here is the best there is then, but only if it ever did.
+    const docId = useCollaborationStore.getState().config?.documentId;
+    const isGone = joinRefusal === 'content-lost' || joinRefusal === 'unlisted';
+    const adoptsUnsynced = isGone ? wasEverSynced(yjsDoc) : outOfReach && docId && isKnownToRelay(docId);
+    if (hasProvider && !isSynced && !adoptsUnsynced) return;
+    // What this device has is kept apart before the views follow what came back.
+    if (joinRefusal === 'back') return;
 
     // JP-340: bind the active page's per-page surface first; its snapshot is what
     // loads into the render surface (`documentStore`). Other pages load lazily on
@@ -428,26 +445,49 @@ export function useCollaborationSync(): void {
       useCollaborationStore.getState()._setAdopted(true);
       earlyEditsRef.current.replay(yjsDoc);
     }
-  }, [isActive, isSynced, isIdbSynced, hasProvider, outOfReach, onOfflinePage, getYjsDocument, sessionEpoch]);
+  }, [isActive, isSynced, isIdbSynced, hasProvider, outOfReach, joinRefusal, onOfflinePage, getYjsDocument, sessionEpoch]);
 
   // The document can't go live now, and the views don't follow its Y.Doc, so
-  // edits would be lost: it takes none until they do (`notHereYet.ts`). After
-  // the adopt above, which may just have happened, so the store is read fresh.
-  // Not if the workspace doesn't have its content: nothing there can replace
-  // them. Once a session has ended, it's for whatever ended it to say.
-  const waitIsOver =
-    isIdbSynced && joinRefusal !== 'content-missing' && (!hasProvider || outOfReach || joinRefusal === 'refused');
+  // edits would be lost: it takes none until they do (`notLive.ts`). After the
+  // adopt above, which may just have happened, so the store is read fresh. One
+  // whose content the workspace lost takes none either way, until a copy has
+  // been put back. One the workspace has nothing of at all does: nothing there
+  // can replace them. Once a session has ended, it's for whatever ended it to
+  // say.
+  const waitIsOver = !hasProvider || outOfReach || joinRefusal === 'refused' || joinRefusal === 'back';
   useEffect(() => {
     const { isAdopted, config } = useCollaborationStore.getState();
-    if (config) setNotHereYet(waitIsOver && !isAdopted && !onOfflinePage ? config.documentId : null);
-  }, [waitIsOver, onOfflinePage, sessionEpoch]);
+    if (!config) return;
+    if (isIdbSynced && joinRefusal === 'content-lost') setNotLive(config.documentId, 'content-lost');
+    else if (isIdbSynced && waitIsOver && joinRefusal !== 'unlisted' && !isAdopted && !onOfflinePage) setNotLive(config.documentId, 'not-here-yet');
+    else clearNotLive();
+  }, [isIdbSynced, waitIsOver, joinRefusal, onOfflinePage, sessionEpoch]);
 
-  // A refusal needn't be the end of it. The document was live already if the
-  // views follow it, and its work here is kept.
+  // What a refusal means is asked at every one, so at every connection.
   useEffect(() => {
-    const { isAdopted, config } = useCollaborationStore.getState();
-    if (joinRefusal === 'refused' && !isAdopted && config) void openRefusedDocumentAgain(config.documentId);
+    const { config, joinRefusal: refusal } = useCollaborationStore.getState();
+    if (config && refusal !== null && refusal !== 'back') void askAboutRefusal(config.documentId);
+  }, [joinRefusals, sessionEpoch]);
+
+  // And when the list has another version of a document that had no content:
+  // somebody else may have put a copy back.
+  useEffect(() => {
+    const docId = useCollaborationStore.getState().config?.documentId;
+    if (!docId || (joinRefusal !== 'content-lost' && joinRefusal !== 'unlisted')) return undefined;
+    const listedVersion = () => useRelayDocumentStore.getState().relayDocuments[docId]?.serverVersion;
+    let known = listedVersion();
+    return useRelayDocumentStore.subscribe(() => {
+      if (listedVersion() === known) return;
+      known = listedVersion();
+      void askAboutRefusal(docId);
+    });
   }, [joinRefusal, sessionEpoch]);
+
+  // It's back. At every sync until what's here has been kept apart.
+  useEffect(() => {
+    const { config } = useCollaborationStore.getState();
+    if (config && joinRefusal === 'back') void keepCopyApart(config.documentId);
+  }, [joinRefusal, syncEpoch, sessionEpoch]);
 
   // JP-340: re-bind the active page's per-page shape surface and load it into the
   // render surface (`documentStore`) on a page switch. In collab the Y.Doc rebind
@@ -809,7 +849,6 @@ export function useCollaborationSync(): void {
   // re-emit + clear markers — a cleared marker ends the REST body-withhold,
   // and a queued replay carrying the page's HTML before the CRDT handoff
   // lands would re-open the JP-282 double.
-  const syncEpoch = useCollaborationStore((s) => s.syncEpoch);
   useEffect(() => {
     if (!isActive || !hasProvider || syncEpoch === 0) return;
     if (useConnectionStore.getState().status !== 'authenticated') return;

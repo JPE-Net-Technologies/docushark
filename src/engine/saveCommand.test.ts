@@ -78,13 +78,16 @@ describe('Save now on Mod+S (DSK-203)', () => {
     expect(flush).not.toHaveBeenCalled();
   });
 
-  it('on a document that isn’t fully here yet, saves only what was still waiting, and says why', () => {
-    doc.readOnly = 'not-here-yet';
+  it.each([
+    ['not-here-yet', 'This document isn’t fully on this device yet, so there is nothing to save.'],
+    ['content-lost', 'The workspace has lost this document’s content, so there is nothing to save.'],
+  ])('on a document that can’t go live (%s), saves only what was still waiting, and says why', (reason, message) => {
+    doc.readOnly = reason;
     const info = vi.spyOn(useNotificationStore.getState(), 'info');
     expect(dispatchKey(modS(), 'global')).toBe(true);
     expect(save).not.toHaveBeenCalled(); // its saved copy would count as newer than it is
     expect(flush).toHaveBeenCalledTimes(1);
-    expect(info).toHaveBeenCalledWith('This document isn’t fully on this device yet, so there is nothing to save.');
+    expect(info).toHaveBeenCalledWith(message);
   });
 
   it('is labelled for the platform', () => {

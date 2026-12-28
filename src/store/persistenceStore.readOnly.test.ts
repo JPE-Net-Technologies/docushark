@@ -13,9 +13,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { initializePersistence, usePersistenceStore } from './persistenceStore';
 import { activeDocReadOnlyReason, useDocumentRegistry } from './documentRegistry';
 import { setMovingToTrash } from './movingToTrash';
-import { setNotHereYet } from './notHereYet';
+import { setNotLive } from './notLive';
 import { STORAGE_KEYS } from '../types/Document';
-import { OPEN_DOC_ID, closeDocument, openEditableDocument, openReadOnlyDocument, workspaceRecord } from '../test/openDocument';
+import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument, READ_ONLY_REASONS, workspaceRecord } from '../test/openDocument';
 
 beforeEach(() => {
   localStorage.clear();
@@ -33,7 +33,7 @@ afterEach(() => {
 
 const shownName = () => usePersistenceStore.getState().currentDocumentName;
 
-describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('the title of a read-only document (%s)', (why) => {
+describe.each(READ_ONLY_REASONS)('the title of a read-only document (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
 
   it("can't be renamed", () => {
@@ -91,7 +91,7 @@ describe('a workspace document reopened at startup without its stored copy', () 
   it('is the open one to the read-only gate too', () => {
     startWith('owner');
     expect(activeDocReadOnlyReason()).toBeNull();
-    setNotHereYet(OPEN_DOC_ID);
+    setNotLive(OPEN_DOC_ID, 'not-here-yet');
     expect(activeDocReadOnlyReason()).toBe('not-here-yet');
   });
 

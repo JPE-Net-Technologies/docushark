@@ -23,16 +23,17 @@ vi.mock('y-indexeddb', () => ({
   IndexeddbPersistence: vi.fn(function () { return ({ whenSynced: new Promise(() => {}), destroy: vi.fn() }); }),
 }));
 const getYdoc = vi.hoisted(() => vi.fn<(docId: string) => Promise<Uint8Array | null>>());
-// What becomes of a refused document has tests with a relay to ask (`notHereYet.realProvider.test.tsx`).
-const openRefusedDocumentAgain = vi.hoisted(() => vi.fn(async () => {}));
-vi.mock('./refusedDocument', () => ({ openRefusedDocumentAgain }));
+// What becomes of a refused document has tests with a relay to ask (`notLive.realProvider.test.tsx`).
+const refused = vi.hoisted(() => ({ askAboutRefusal: vi.fn(async () => {}), keepCopyApart: vi.fn(async () => {}) }));
+vi.mock('./refusedDocument', () => refused);
 vi.mock('../store/relayDocumentStore', () => ({
   getDocProvider: () => ({ getYdoc }),
   useRelayDocumentStore: {
     getState: () => ({
       setHostConnected: vi.fn(), setError: vi.fn(), setAuthenticated: vi.fn(), handleDocumentEvent: vi.fn(),
-      setProvider: vi.fn(), clearRelayDocuments: vi.fn(),
+      setProvider: vi.fn(), clearRelayDocuments: vi.fn(), relayDocuments: {},
     }),
+    subscribe: () => () => {},
   },
 }));
 vi.mock('../store/persistenceStore', () => ({ applyRemoteDocumentName: vi.fn(), applyRemoteDocumentTags: vi.fn() }));

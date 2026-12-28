@@ -93,14 +93,20 @@ export function pendingPagesForDoc(docId: string): string[] {
  * map — merges by key, no dup). Returns the input unchanged when nothing is
  * pending. Local caches must keep the FULL body — apply this only at the REST
  * boundary.
+ *
+ * `textFollows`: pages to blank as well, whose text another caller knows to be
+ * on its way by sync.
  */
-export function withholdPendingProseFromBody(doc: DiagramDocument): DiagramDocument {
+export function withholdPendingProseFromBody(
+  doc: DiagramDocument,
+  textFollows: ReadonlySet<string> = new Set(),
+): DiagramDocument {
   const rtp = doc.richTextPages;
   if (!rtp) return doc;
   const { pending } = usePendingSyncPages.getState();
   const withheld = Object.keys(rtp.pages).filter((id) => {
     const page = rtp.pages[id];
-    return id in pending && page !== undefined && page.content !== '';
+    return (id in pending || textFollows.has(id)) && page !== undefined && page.content !== '';
   });
   if (withheld.length === 0) return doc;
   const pages = { ...rtp.pages };

@@ -5,7 +5,8 @@
  * replaces everything done there since. The relay can't refuse it as out of
  * date either: live edits don't raise a document's version. So a queued save
  * only ever adds a document. Work on one that the workspace has is kept apart,
- * as a personal copy.
+ * as a personal copy. One of a document whose content the workspace has lost
+ * waits: which device's copy goes back is for people to say (`putCopyBack.ts`).
  *
  * Few saves get here. Work on an open workspace document goes into its Y.Doc,
  * which merges. These are the saves an earlier version queued after signing
@@ -144,7 +145,8 @@ const toldOfNoRoom = new Set<string>();
  * Deal with a queued save of a document the workspace already has: its work is
  * kept as a personal copy, unless it's the same there. True when there's nothing
  * left to send. False when the workspace doesn't have the document, so the save
- * adds it. Throws when the workspace can't say, or refuses.
+ * adds it. Throws when the workspace can't say, or refuses, or lists the
+ * document and has lost its content.
  */
 export async function keepQueuedWorkApart(queued: DiagramDocument): Promise<boolean> {
   const provider = getDocProvider();
@@ -156,7 +158,8 @@ export async function keepQueuedWorkApart(queued: DiagramDocument): Promise<bool
     const answer = await provider.getDocument(queued.id);
     there = 'document' in answer ? answer.document : answer;
   } catch (error) {
-    if (error instanceof RelayError && error.status === 404) return false;
+    const isMissing = error instanceof RelayError && error.status === 404;
+    if (isMissing && !(await provider.listDocuments()).some(({ id }) => id === queued.id)) return false;
     throw error;
   }
 

@@ -12,7 +12,7 @@ import { usePersistenceStore, UNTITLED_DOCUMENT_NAME } from '../store/persistenc
 import { useNotificationStore } from '../store/notificationStore';
 import { setMovingToTrash } from '../store/movingToTrash';
 import { useDocumentNamingStore } from '../services/documentNaming';
-import { OPEN_DOC_ID, closeDocument, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
+import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument, READ_ONLY_REASONS } from '../test/openDocument';
 
 beforeEach(() => {
   usePersistenceStore.setState({
@@ -29,12 +29,13 @@ afterEach(() => {
 
 const nameField = () => document.querySelector('input.document-name-input, input.mobile-doc-info-input');
 
-describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('the title of a read-only document (%s)', (why) => {
+describe.each(READ_ONLY_REASONS)('the title of a read-only document (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
   const notice = {
     'view-only': 'This document is view only',
     'moving-to-trash': 'This document is moving to Trash',
     'not-here-yet': 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.',
+    'content-lost': 'The workspace has lost this document’s content. You can edit it once a copy has been put back.',
   }[why];
 
   it('in the toolbar: the name, with no way to rename it', () => {

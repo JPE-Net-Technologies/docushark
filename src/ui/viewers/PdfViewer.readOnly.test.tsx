@@ -31,14 +31,14 @@ vi.mock('./pdf/PdfToolbar', () => ({
 }));
 
 import { PdfViewer } from './PdfViewer';
-import { closeDocument, openEditableDocument, openReadOnlyDocument } from '../../test/openDocument';
+import { closeDocument, openEditableDocument, openReadOnlyDocument, READ_ONLY_REASONS } from '../../test/openDocument';
 
 afterEach(() => {
   cleanup();
   closeDocument();
 });
 
-describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('a PDF on a read-only document (%s)', (why) => {
+describe.each(READ_ONLY_REASONS)('a PDF on a read-only document (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
 
   it('offers no Send page to canvas', () => {

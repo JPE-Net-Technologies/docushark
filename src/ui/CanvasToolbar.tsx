@@ -151,6 +151,7 @@ export function CanvasToolbar({ onRebuildConnectors, getImportContext }: CanvasT
       'view-only': 'You have view-only access to this document.',
       'moving-to-trash': 'This document is moving to Trash.',
       'not-here-yet': readOnlyExplanation('not-here-yet'),
+      'content-lost': readOnlyExplanation('content-lost'),
     }[readOnlyReason];
     return (
       <div className="canvas-toolbar" onClick={returnFocusToCanvas}>

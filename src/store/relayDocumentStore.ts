@@ -747,18 +747,22 @@ interface RelayDocumentActions {
   /** Fetch document list from host. False when it wasn't taken over: not connected, or the workspace was left meanwhile. */
   fetchDocumentList: () => Promise<boolean>;
 
-  /** Load a relay document's content */
-  loadRelayDocument: (docId: string) => Promise<DiagramDocument>;
+  /**
+   * Load a relay document's content. `orCopyHere`: the copy this device has,
+   * however old, of one that is nowhere in the workspace.
+   */
+  loadRelayDocument: (docId: string, opts?: { orCopyHere?: boolean }) => Promise<DiagramDocument>;
 
   /** 
    * Save a document to host as relay document.
-   * Uses optimistic locking if expectedVersion is provided.
+   * Uses optimistic locking if expectedVersion is provided. The text of the
+   * pages in `textFollows` is left out: it comes by sync.
    * @throws VersionConflictError if version mismatch detected
    */
   saveToHost: (
     doc: DiagramDocument,
     expectedVersion?: number,
-    opts?: { overrideTombstone?: boolean },
+    opts?: { overrideTombstone?: boolean; textFollows?: ReadonlySet<string> },
   ) => Promise<{ newVersion?: number }>;
 
   /**
@@ -1011,7 +1015,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       }
     },
 
-    loadRelayDocument: async (docId) => {
+    loadRelayDocument: async (docId, opts) => {
       const registry = useDocumentRegistry.getState();
       const workspaceId = activeWorkspaceId();
 
@@ -1180,6 +1184,16 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
           throw new RelayDocumentAccessRevokedError(docId);
         }
 
+        if (opts?.orCopyHere && e instanceof RelayError && e.status === 404) {
+          const stored = loadDocumentFromStorage(docId);
+          const isNewer = stored?.isRelayDocument && stored.modifiedAt > (persistentCached?.modifiedAt ?? 0);
+          const copy = isNewer ? stored : persistentCached;
+          if (copy) {
+            registry.setDocumentLoading(docId, false);
+            return copy;
+          }
+        }
+
         registry.setDocumentLoading(docId, false, e instanceof Error ? e.message : 'Failed to load');
         throw e;
       }
@@ -1260,7 +1274,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         if (tokenWorkspaceId() !== workspaceId) throw new Error('The workspace was switched during the save');
         sawCopy(doc);
         const saveResult = await docProvider.saveDocument(
-          serializeDocForRest(docToSave),
+          serializeDocForRest(docToSave, opts?.textFollows),
           expectedVersion,
           opts,
         );

@@ -1609,14 +1609,14 @@ function stayingMessage(count: number, blocked: DeleteRefusal): string {
 
 /** Why a document's name or tags can't change now, for a toast; null for any other refusal. */
 function cantChangeNote(reason: string): string | null {
-  if (reason === 'moving-to-trash' || reason === 'not-here-yet') return readOnlyNote(reason);
+  if (reason === 'moving-to-trash' || reason === 'not-here-yet' || reason === 'content-lost') return readOnlyNote(reason);
   if (reason === 'read-only') return readOnlyNote('view-only');
   return null;
 }
 
 /** Why the read-only gate holds a document, as these toasts put it. */
 function readOnlyNote(reason: ReadOnlyReason): string {
-  return readOnlyNotice(reason).replace(/^This/, 'the');
+  return readOnlyNotice(reason).replace(/^(This|The)\b/, 'the');
 }
 
 /** Check if user can delete a document */

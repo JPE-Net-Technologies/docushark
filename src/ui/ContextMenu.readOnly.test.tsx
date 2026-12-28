@@ -17,7 +17,7 @@ import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
 import { DEFAULT_CONNECTOR, DEFAULT_FILE_SHAPE, type ConnectorShape, type FileShape, type GroupShape, type RectangleShape, type Shape } from '../shapes/Shape';
 import { setMovingToTrash } from '../store/movingToTrash';
-import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
+import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument, READ_ONLY_REASONS } from '../test/openDocument';
 
 const box = (id: string, x: number): RectangleShape => ({
   id, type: 'rectangle', x, y: 0, width: 40, height: 30, rotation: 0, opacity: 1, locked: false, visible: true,
@@ -57,7 +57,7 @@ const EDITING = [
   'Paste here', 'Paste style', 'Routing', 'Lock', 'Delete',
 ];
 
-describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('the menu on a selection of a read-only document (%s)', (why) => {
+describe.each(READ_ONLY_REASONS)('the menu on a selection of a read-only document (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
 
   // Everything but group h, so that "Add to Group" has a group to offer.

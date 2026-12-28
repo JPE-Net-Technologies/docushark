@@ -90,19 +90,20 @@ describe('DocumentEditorToolbar', () => {
     expect(screen.getByRole('status').textContent).toBe('Moving to Trash…');
   });
 
-  it('on a document that isn’t fully here yet, says why and until when, for as long as that lasts', () => {
+  it.each([
+    ['not-here-yet', 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.'],
+    ['content-lost', 'The workspace has lost this document’s content. You can edit it once a copy has been put back.'],
+  ])('on a document that can’t go live (%s), says why and until when, for as long as that lasts', (reason, says) => {
     vi.useFakeTimers();
     // Neither of the view-only notice's ways to go applies: this one is news.
     useUIPreferencesStore.setState({ viewOnlyNoticeDismissed: true });
-    h.reason = 'not-here-yet';
+    h.reason = reason;
     render(<DocumentEditorToolbar />);
     act(() => void vi.advanceTimersByTime(60_000));
     vi.useRealTimers();
 
     expect(screen.queryByRole('button', { name: 'Bold' })).toBeNull();
-    expect(screen.getByRole('status').textContent).toBe(
-      'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.',
-    );
+    expect(screen.getByRole('status').textContent).toBe(says);
     expect(screen.queryByText(/permission|View only/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Dismiss view-only notice' })).toBeNull();
   });

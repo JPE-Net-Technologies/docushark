@@ -80,7 +80,7 @@ import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { isGroup, type RectangleShape } from '../shapes/Shape';
 import { orderForNewFrame, titledIfFrame } from '../shapes/frames';
 import { useWhiteboardStore } from '../store/whiteboardStore';
-import { activeDocReadOnlyReason, isActiveDocReadOnly, getActiveDocumentRecord, readOnlyNotice } from '../store/documentRegistry';
+import { activeDocReadOnlyReason, isActiveDocReadOnly, isNotLive, getActiveDocumentRecord, readOnlyNotice } from '../store/documentRegistry';
 import { useNotificationStore } from '../store/notificationStore';
 import { flushAutoSaveNow, requestSaveNow } from '../store/autoSaveGuard';
 import { relaySessionUsable } from '../store/connectionStore';
@@ -168,8 +168,8 @@ function contributedCommands(): Command[] {
 /**
  * Version history needs a relay-backed document, a usable REST session, and
  * edit access: an older version can hold text removed before a viewer was
- * given access, so the relay refuses viewers (DSK-268). A document that isn't
- * fully on this device yet has its versions in the workspace all the same.
+ * given access, so the relay refuses viewers (DSK-268). A document that can't
+ * go live has its versions in the workspace all the same.
  * Defined once here and consumed by the command below, so the toolbar no longer
  * carries its own copy of the rule.
  */
@@ -179,7 +179,7 @@ function versionHistoryAvailable(): boolean {
   return (
     (record?.type === 'remote' || record?.type === 'cached') &&
     relaySessionUsable() &&
-    (readOnly === null || readOnly === 'not-here-yet')
+    (readOnly === null || isNotLive(readOnly))
   );
 }
 
@@ -430,7 +430,7 @@ function buildCommands(): Command[] {
           return;
         }
         // What was drawn while it opened may still be waiting for the autosave.
-        if (readOnly === 'not-here-yet') flushAutoSaveNow();
+        if (isNotLive(readOnly)) flushAutoSaveNow();
         useNotificationStore.getState().info(`${readOnlyNotice(readOnly)}, so there is nothing to save.`);
       },
     },

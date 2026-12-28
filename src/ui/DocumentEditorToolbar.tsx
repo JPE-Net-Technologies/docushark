@@ -411,7 +411,7 @@ export function DocumentEditorToolbar({ layout = 'fold' }: DocumentEditorToolbar
   // Placed after every hook above — an early return before them would change
   // hook order between renders when a document's permission flips in place.
   if (docReadOnly) {
-    // On its way to Trash, or not fully on this device yet: read-only until
+    // On its way to Trash, or can't go live (`notLive.ts`): read-only until
     // that ends, which is no question of permission. A status for as long as
     // it lasts, so it neither retires nor offers the ×, whose "Don't show this
     // again" would hide the view-only notice for good.

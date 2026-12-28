@@ -11,7 +11,7 @@ import { useUserStore } from '../store/userStore';
 import type { DocumentRecord } from '../types/DocumentRegistry';
 import { useAccessPanelStore } from '../ui/access/accessPanelStore';
 import { registerAutoSaveFlush } from '../store/autoSaveGuard';
-import { setNotHereYet } from '../store/notHereYet';
+import { clearNotLive, setNotLive } from '../store/notLive';
 import { currentShareActions, downloadCopy, SHARE_BLOCK_REASONS, shareBlock } from './shareActions';
 
 const download = vi.hoisted(() => vi.fn(async () => {}));
@@ -159,16 +159,16 @@ describe('the Share commands', () => {
     expect(save.mock.invocationCallOrder[0]).toBeLessThan(download.mock.invocationCallOrder[0]!);
   });
 
-  it('downloads one that isn’t fully here yet with what was drawn while it opened, and saves nothing else', async () => {
+  it.each(['not-here-yet', 'content-lost'] as const)('downloads one that can’t go live (%s) with what was drawn while it opened, and saves nothing else', async (reason) => {
     // Saved with nothing new in it, its copy would count as newer than the workspace's.
     open({ type: 'remote', permission: 'owner' });
-    setNotHereYet(DOC);
+    setNotLive(DOC, reason);
     const save = vi.fn();
     const flush = vi.fn();
     registerAutoSaveFlush(flush);
     usePersistenceStore.setState({ saveDocument: save });
     await downloadCopy();
-    setNotHereYet(null);
+    clearNotLive();
     registerAutoSaveFlush(() => {});
     expect(save).not.toHaveBeenCalled();
     expect(flush).toHaveBeenCalledTimes(1);

@@ -44,11 +44,15 @@ describe('StatusBar connection chip', () => {
     const { unmount } = render(<StatusBar />);
     expect(title()).toBe("You're offline. Changes are saved on this device and will sync when you reconnect.");
     unmount();
-    openReadOnlyDocument('not-here-yet');
-    render(<StatusBar />);
-    expect(title()).toBe(
-      "You're offline. This document isn’t fully on this device yet. You can edit it once your workspace can be reached.",
-    );
+    for (const [reason, says] of [
+      ['not-here-yet', 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.'],
+      ['content-lost', 'The workspace has lost this document’s content. You can edit it once a copy has been put back.'],
+    ] as const) {
+      openReadOnlyDocument(reason);
+      const bar = render(<StatusBar />);
+      expect(title()).toBe(`You're offline. ${says}`);
+      bar.unmount();
+    }
     closeDocument();
   });
 

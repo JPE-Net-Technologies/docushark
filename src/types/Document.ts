@@ -147,6 +147,13 @@ export interface DiagramDocument {
   // Version tracking fields (Phase 14.9.2)
   /** Server-confirmed version for conflict detection */
   serverVersion?: number;
+  /**
+   * When this device's copy of a workspace document last had everything the
+   * workspace did (ms), if it was saved here since without the workspace. Read
+   * it with {@link copyIsFrom}. A device's own note: no body sent to the relay
+   * has it (`serializeDocForRest`).
+   */
+  upToDateAt?: number;
 
   // Whiteboard fields (Phase 18.3)
   /** Whiteboard state for sticky notes */
@@ -217,6 +224,9 @@ export interface DocumentMetadata {
   ownerName?: string;
   /** Users with shared access */
   sharedWith?: DocumentShare[];
+  /** The version the relay has stored: raised by each save over REST, and by no
+   *  live edit. Absent on local documents. */
+  serverVersion?: number;
   /** User ID who last modified */
   lastModifiedBy?: string;
   /** Display name of who last modified */
@@ -304,6 +314,14 @@ export function createDocument(name: string, docId: string, pageId: string): Dia
     modifiedAt: now,
     version: DOCUMENT_VERSION,
   };
+}
+
+/**
+ * When a device's copy of a workspace document last had everything the workspace
+ * did. `modifiedAt` alone says when it was last saved here, with or without that.
+ */
+export function copyIsFrom(copy: DiagramDocument): number {
+  return copy.upToDateAt ?? copy.modifiedAt;
 }
 
 /**

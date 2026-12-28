@@ -12,6 +12,7 @@ import { useDocumentRegistry } from '../store/documentRegistry';
 import { usePersistenceStore } from '../store/persistenceStore';
 import { useRelayDocumentStore, RelayDocumentUnavailableOfflineError } from '../store/relayDocumentStore';
 import { useNotificationStore } from '../store/notificationStore';
+import { RelayError } from '../api/relayClient';
 
 function seedRegistry(id: string, type: 'local' | 'remote' | 'cached') {
   useDocumentRegistry.setState({
@@ -66,7 +67,7 @@ describe('openDocumentById', () => {
 
     await openDocumentById('remote-1');
 
-    expect(loadRelayDocument).toHaveBeenCalledWith('remote-1');
+    expect(loadRelayDocument).toHaveBeenCalledWith('remote-1', { orCopyHere: true });
     expect(loadRemoteDocument).toHaveBeenCalledWith(doc);
   });
 
@@ -116,6 +117,28 @@ describe('openDocumentById', () => {
     await openDocumentById('remote-1');
 
     expect(String(warning.mock.calls[0]?.[0])).toContain('Check your connection');
+  });
+
+  it.each([
+    ['listed', { 'remote-1': { id: 'remote-1' } }, 'The workspace has lost its content, and this device has no copy of it.'],
+    ['not listed either', {}, 'Check your connection'],
+  ])('says so when the content is nowhere, neither in the workspace nor here (%s)', async (_, relayDocuments, says) => {
+    seedRegistry('remote-1', 'remote');
+    useRelayDocumentStore.setState({
+      relayDocuments,
+      loadRelayDocument: vi.fn(async () => {
+        throw new RelayError(404, '/api/docs/remote-1', 'not found');
+      }),
+    } as never);
+    usePersistenceStore.setState({ currentDocumentId: null, loadRemoteDocument: vi.fn() } as never);
+    const warning = vi.fn();
+    useNotificationStore.setState({ warning } as never);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await openDocumentById('remote-1');
+
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(String(warning.mock.calls[0]?.[0])).toContain(says);
   });
 
   it('never rejects — callers are UI affordances with nothing to do with a throw', async () => {

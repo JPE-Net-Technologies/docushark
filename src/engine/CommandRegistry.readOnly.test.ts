@@ -26,7 +26,7 @@ import {
 } from './CommandRegistry';
 import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
-import { closeDocument, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
+import { closeDocument, openEditableDocument, openReadOnlyDocument, READ_ONLY_REASONS } from '../test/openDocument';
 import type { ConnectorShape, GroupShape, RectangleShape, Shape } from '../shapes/Shape';
 import { DEFAULT_CONNECTOR } from '../shapes/Shape';
 
@@ -94,7 +94,7 @@ function commandsThatEdit(selection: string[]): string[] {
 const key = (k: string, mods: Partial<KeyboardEventInit> = {}) =>
   new KeyboardEvent('keydown', { key: k, cancelable: true, ...mods });
 
-describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('a read-only document (%s)', (why) => {
+describe.each(READ_ONLY_REASONS)('a read-only document (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
 
   it('no command changes the page, whatever is selected', () => {

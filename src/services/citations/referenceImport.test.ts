@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dedupeReferences, importReferences } from './referenceImport';
 import { citeDoi, citeMinimal } from './citePdf';
 import { useReferenceStore } from '../../store/referenceStore';
-import { closeDocument, openEditableDocument, openReadOnlyDocument } from '../../test/openDocument';
+import { closeDocument, openEditableDocument, openReadOnlyDocument, READ_ONLY_REASONS } from '../../test/openDocument';
 import type { CSLItem } from '../../types/Citation';
 
 function item(id: string, extra: Partial<CSLItem> = {}): CSLItem {
@@ -62,7 +62,7 @@ describe('importReferences', () => {
 // Every import into the library lands here, so the read-only gate is here: a
 // lookup that outlives the moment it was asked in (a DOI takes a while) adds
 // nothing to a document that turned read-only meanwhile.
-describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('importReferences on a read-only document (%s)', (why) => {
+describe.each(READ_ONLY_REASONS)('importReferences on a read-only document (%s)', (why) => {
   beforeEach(() => {
     useReferenceStore.getState().clear();
     openReadOnlyDocument(why);

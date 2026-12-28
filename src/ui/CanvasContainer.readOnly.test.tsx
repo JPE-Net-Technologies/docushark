@@ -40,8 +40,8 @@ import { importFilesAtViewportCenter } from '../services/canvasImportSeam';
 import { registerImportAdapter, unregisterImportAdapter, type ImportAdapter } from '../shapes/import/ImportAdapter';
 import { DEFAULT_RECTANGLE, type Shape } from '../shapes/Shape';
 import { setMovingToTrash } from '../store/movingToTrash';
-import { setNotHereYet } from '../store/notHereYet';
-import { OPEN_DOC_ID, closeDocument, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
+import { setNotLive } from '../store/notLive';
+import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument, READ_ONLY_REASONS } from '../test/openDocument';
 
 /** A 2D context that takes any call and draws nothing: jsdom has none. */
 function stubContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
@@ -142,7 +142,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('a read-only canvas (%s)', (why) => {
+describe.each(READ_ONLY_REASONS)('a read-only canvas (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
 
   it('a pasted diagram adds nothing, and says why', async () => {
@@ -157,6 +157,7 @@ describe.each(['view-only', 'moving-to-trash', 'not-here-yet'] as const)('a read
         'moving-to-trash': 'This document is moving to Trash, so nothing can be added to it.',
         'not-here-yet':
           'This document isn’t fully on this device yet, so nothing can be added to it. You can edit it once your workspace can be reached.',
+        'content-lost': 'The workspace has lost this document’s content, so nothing can be added to it. You can edit it once a copy has been put back.',
       }[why],
     );
   });
@@ -219,7 +220,8 @@ describe('a label being typed when the document turns read-only', () => {
   it.each([
     // A moment after opening, when the workspace turns out to be out of reach:
     // it's kept, as everything drawn in that moment is.
-    ['isn’t fully here yet: kept', () => setNotHereYet(OPEN_DOC_ID), 'half a lab'],
+    ['isn’t fully here yet: kept', () => setNotLive(OPEN_DOC_ID, 'not-here-yet'), 'half a lab'],
+    ['has lost its content: kept', () => setNotLive(OPEN_DOC_ID, 'content-lost'), 'half a lab'],
     // Trash has its copy of the document by then.
     ['is moving to Trash: dropped', () => setMovingToTrash(OPEN_DOC_ID, true), ''],
   ])('because it %s', (_, turnReadOnly, label) => {
