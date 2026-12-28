@@ -23,7 +23,7 @@ import {
   type ExtractStyleOptions,
 } from '../../store/styleProfileStore';
 import { confirmDialog } from '../confirm/confirmStore';
-import { pushStyleProfiles, pullStyleProfiles } from '../../store/styleProfileSync';
+import { pushStyleProfile, removeStyleProfile, pullStyleProfiles } from '../../store/styleProfileSync';
 import { isCloudSignedIn } from '../../store/relayDocumentStore';
 import { mayAddToWorkspace, mayChangeStyles } from '../../store/workspaceRole';
 import { useNotificationStore } from '../../store/notificationStore';
@@ -123,8 +123,8 @@ export function useProfileActions(selectedShapes: Shape[]) {
    * scope split is that they never touch the network.
    */
   const pushIfSynced = useCallback((profileId: string) => {
-    if (getProfile(profileId)?.scope === 'workspace') void pushStyleProfiles();
-  }, [getProfile]);
+    void pushStyleProfile(profileId);
+  }, []);
 
   /** Update = non-destructive merge into the existing profile (master memory). */
   const updateProfileFromShape = useCallback(
@@ -179,7 +179,7 @@ export function useProfileActions(selectedShapes: Shape[]) {
       deleteProfile(profile.id);
       // A deleted workspace profile has to leave the registry too, or the next
       // device to sign in pulls it straight back.
-      if (wasSynced) void pushStyleProfiles();
+      if (wasSynced) void removeStyleProfile(profile.id);
     },
     [deleteProfile, mayChange]
   );
@@ -204,7 +204,7 @@ export function useProfileActions(selectedShapes: Shape[]) {
         if (!ok) return;
       }
       useStyleProfileStore.getState().setProfileScope(profile.id, scope);
-      await pushStyleProfiles();
+      await (scope === 'workspace' ? pushStyleProfile(profile.id) : removeStyleProfile(profile.id));
     },
     []
   );
