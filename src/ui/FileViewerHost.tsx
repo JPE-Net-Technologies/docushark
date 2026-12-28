@@ -20,11 +20,14 @@ import { useFileView } from './useFileView';
 import { FileViewerModal } from './FileViewerModal';
 import { FloatingFileViewer } from './FloatingFileViewer';
 
+/** What belongs to an open file, for `useReturnFocus`: the file, and the divider of its pane. */
+const PARTS = '.file-viewer-content, .relaxed-split-gutter';
+
 export function FileViewerHost() {
   const view = useFileView();
   const close = useSessionStore((s) => s.closeFileViewer);
   // Here, since a file can change the way it shows before it closes.
-  useReturnFocus(view !== null);
+  useReturnFocus(view !== null, PARTS);
 
   // What closes a file besides its own buttons. A layout effect: the file is
   // gone before the frame in which it would show where it no longer belongs.

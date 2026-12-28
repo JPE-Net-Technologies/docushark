@@ -29,14 +29,19 @@ const initialSession = useSessionStore.getState();
 const file = (name: string) =>
   ({ blobRef: name, sourceId: name, fileName: name, mimeType: 'text/plain', fileSize: 1, fileCategory: 'text' }) as unknown as FileDescriptor;
 
-/** The writing, with the open file as App shows it. */
-function Page() {
+/** The writing, and the canvas where a test has one, with the open file as App shows it. */
+function Page({ canvas = false }: { canvas?: boolean }) {
   const view = useFileView();
   return (
     <div className="app-main">
       <div data-focus-region="prose">
         <button>In the writing</button>
       </div>
+      {canvas && (
+        <div data-focus-region="canvas">
+          <button>On the canvas</button>
+        </div>
+      )}
       {view?.placement && <DockedFileViewer file={view.file} fills={view.placement === 'instead-of-canvas'} />}
       <FileViewerHost />
     </div>
@@ -98,6 +103,39 @@ describe('an open file and the keyboard', () => {
     expect(document.activeElement).toBe(writing());
     open('readings.csv');
     expect(content()!.contains(document.activeElement)).toBe(true);
+  });
+});
+
+describe('an open file that was left for the page beside it', () => {
+  const divider = () => screen.getByRole('separator', { name: 'Resize the file' });
+  /** Another part of the app comes over the file and goes, as the palette does. */
+  const visitPalette = () => {
+    (content() as HTMLElement).focus();
+    const field = document.body.appendChild(document.createElement('input'));
+    field.focus();
+    field.remove();
+    (content() as HTMLElement).focus();
+  };
+
+  it.each<[string, FileViewerMode, () => void]>([
+    ['docked', 'docked', () => {}],
+    ['floating', 'floating', () => {}],
+    ['with a press on something that takes no keyboard before', 'docked', () => writing().blur()],
+    ['with the divider moved before', 'docked', () => divider().focus()],
+    ['with the palette opened over the file before', 'docked', visitPalette],
+  ])('gives the keyboard back there, not where it was opened from: %s', (_case, mode, before) => {
+    showAs(mode);
+    render(<Page canvas />);
+    screen.getByText('On the canvas').focus();
+    open();
+    act(() => writing().focus());
+    act(before);
+    // A press on × takes the keyboard, then closes.
+    const x = screen.getByTitle('Close (Escape)');
+    act(() => x.focus());
+    fireEvent.click(x);
+    expect(content()).toBeNull();
+    expect(document.activeElement).toBe(writing());
   });
 });
 
