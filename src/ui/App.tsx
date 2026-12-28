@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState, useCallback, lazy, Suspense } fro
 import './App.css';
 import './mobile/mobile.css';
 import { CanvasContainer } from './CanvasContainer';
+import { DockedFileViewer } from './DockedFileViewer';
 import { FileViewerHost } from './FileViewerHost';
+import { useFileView } from './useFileView';
 import { PropertyPanel } from './PropertyPanel';
 import { LayerPanel } from './LayerPanel';
 import { NavigatorPanel } from './NavigatorPanel';
@@ -317,14 +319,18 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
   // The canvas wrapper is rendered once for every layout (so the engine never
   // remounts on a layout switch). In Relaxed it becomes a resizable secondary
   // pane in split focus, or hides in write focus; elsewhere it stays dominant.
-  const canvasIsSecondary = isRelaxed && regions.primary === 'document' && regions.split;
+  // A docked file can take the canvas's place, or a pane of its own beside what's on screen.
+  const fileView = useFileView();
+  const dockedFile = fileView?.placement ? fileView : null;
+  const canvasIsCovered = dockedFile?.placement === 'instead-of-canvas';
+  const canvasIsSecondary = isRelaxed && regions.primary === 'document' && regions.split && !canvasIsCovered;
   // Shared with StatusBar, which drops its canvas-only readouts when the canvas
   // is hidden — the two must agree on what "no canvas" means.
-  const canvasIsHidden = isCanvasHidden(activeMode, relaxedFocus, band);
+  const canvasIsHidden = canvasIsCovered || isCanvasHidden(activeMode, relaxedFocus, band);
   const relaxedSplitCanvasWidth = useUIPreferencesStore((s) => s.relaxedSplitCanvasWidth);
   const canvasWrapperClass = [
     'canvas-area-wrapper',
-    canvasIsSecondary && 'canvas-area-wrapper--secondary',
+    (canvasIsSecondary || dockedFile) && 'canvas-area-wrapper--secondary',
     canvasIsHidden && 'is-collapsed',
   ]
     .filter(Boolean)
@@ -709,7 +715,7 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
               <div
                 className={`document-area-wrapper${
                   regions.primary === 'canvas' ? ' is-collapsed' : ''
-                }${canvasIsSecondary ? ' document-area-wrapper--split' : ''}`}
+                }${canvasIsSecondary || dockedFile ? ' document-area-wrapper--split' : ''}`}
               >
                 <ErrorBoundary sectionName="Document Editor">
                   <Suspense fallback={<DocumentEditorLoading />}>
@@ -759,11 +765,12 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
           <div
             className={canvasWrapperClass}
             data-focus-region="canvas"
-            // An explicit (dragged) width wins; when null the responsive
-            // `.canvas-area-wrapper--secondary` CSS clamp owns the ~50/50 split.
+            // An explicit (dragged) width wins, as long as the row has the room;
+            // when null the responsive `.canvas-area-wrapper--secondary` CSS
+            // clamp owns the ~50/50 split.
             style={
               canvasIsSecondary && relaxedSplitCanvasWidth != null
-                ? { flex: `0 0 ${relaxedSplitCanvasWidth}px` }
+                ? { flex: `0 1 ${relaxedSplitCanvasWidth}px` }
                 : undefined
             }
           >
@@ -789,6 +796,13 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
               </ErrorBoundary>
             )}
           </div>
+
+          {/* The file someone is reading, docked. */}
+          {dockedFile && (
+            <ErrorBoundary sectionName="File">
+              <DockedFileViewer file={dockedFile.file} fills={canvasIsCovered && !isRelaxed} />
+            </ErrorBoundary>
+          )}
 
           {layersAt === 'panel' && layersPanelState.dock === 'right' && renderOwnLayersPanel('right')}
 

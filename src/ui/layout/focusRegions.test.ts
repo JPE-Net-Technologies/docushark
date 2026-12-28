@@ -62,6 +62,22 @@ describe('moving focus between regions (DSK-214)', () => {
     expect(document.activeElement).toBe(canvas);
   });
 
+  it.each([
+    ['its pages, where Page Down and Space turn them', '<div class="pdf-reader__container" tabindex="0"></div>', '.pdf-reader__container'],
+    ['its grid', '<div class="spreadsheet-scroll-container" tabindex="0"></div>', '.spreadsheet-scroll-container'],
+    ['its text', '<pre class="text-viewer-content" tabindex="0"></pre>', '.text-viewer-content'],
+    ['the file itself where nothing scrolls, or while it loads', '<img alt="">', '.file-viewer-content'],
+  ])('F6 enters a docked file at %s, not at its first button', (_where, body, target) => {
+    // Space on that button would show the file another way.
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      `<section data-focus-region="file"><div class="file-viewer-content" tabindex="-1"><button>Float</button>${body}</div></section>`,
+    );
+    canvas.focus();
+    cycleFocusRegion(1);
+    expect(document.activeElement).toBe(document.querySelector(target));
+  });
+
   it('from outside every region, Shift+F6 enters the last one', () => {
     document.getElementById('outside')!.focus();
     cycleFocusRegion(-1);

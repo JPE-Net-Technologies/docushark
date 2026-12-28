@@ -10,6 +10,20 @@ beforeEach(() => {
   useUIPreferencesStore.getState().reset();
 });
 
+describe('uiPreferencesStore — an open file', () => {
+  it('keeps how it shows, and its pane’s width, for the next start', async () => {
+    const prefs = useUIPreferencesStore.getState();
+    expect(prefs).toMatchObject({ fileViewerMode: 'docked', filePaneWidth: null });
+    prefs.setFileViewerMode('floating');
+    prefs.setFilePaneWidth(700);
+    const stored = localStorage.getItem(STORAGE_KEY)!;
+    prefs.reset();
+    localStorage.setItem(STORAGE_KEY, stored);
+    await useUIPreferencesStore.persist.rehydrate();
+    expect(useUIPreferencesStore.getState()).toMatchObject({ fileViewerMode: 'floating', filePaneWidth: 700 });
+  });
+});
+
 describe('uiPreferencesStore — layout slice', () => {
   it('starts with Relaxed default (app-level), no overrides, native chrome', () => {
     const { layout } = useUIPreferencesStore.getState();

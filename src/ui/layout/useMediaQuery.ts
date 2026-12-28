@@ -32,14 +32,15 @@ export const DOCUMENTS_COMPACT_QUERY = `${COMPACT_WIDTH_QUERY}, (max-height: 500
 /** A short screen, such as a phone held sideways (DSK-206). */
 export const SHORT_HEIGHT_QUERY = '(max-height: 500px)';
 
-function readQuery(query: string): boolean {
+/** Whether the query matches now, for commands, which run outside React. */
+export function matchesMediaQuery(query: string): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
     ? window.matchMedia(query).matches
     : false;
 }
 
 export function useMediaQuery(query: string): boolean {
-  const [matches, setMatches] = useState(() => readQuery(query));
+  const [matches, setMatches] = useState(() => matchesMediaQuery(query));
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;

@@ -28,7 +28,7 @@ import { toBlobHash, type FileDescriptor } from './fileDescriptor';
 /** Longest filename shown before the stem is truncated (the extension stays). */
 const MAX_NAME_CHARS = 28;
 
-export function FileRefChip({ node }: NodeViewProps) {
+export function FileRefChip({ node, editor, getPos }: NodeViewProps) {
   const openFileViewerFor = useSessionStore((s) => s.openFileViewerFor);
 
   const blobUri = (node.attrs['blobRef'] as string) ?? '';
@@ -70,8 +70,12 @@ export function FileRefChip({ node }: NodeViewProps) {
       // back to, so the viewer hides both affordances rather than offering an
       // action that would silently do nothing.
     };
+    // The caret goes after the chip. A click leaves the chip selected, and the
+    // next thing typed would take its place.
+    const at = getPos();
+    if (typeof at === 'number') editor.commands.setTextSelection(at + node.nodeSize);
     openFileViewerFor(descriptor);
-  }, [hash, fileName, mimeType, size, hasSize, category, openFileViewerFor]);
+  }, [hash, fileName, mimeType, size, hasSize, category, openFileViewerFor, editor, getPos, node.nodeSize]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
