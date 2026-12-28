@@ -126,8 +126,8 @@ export interface TransferServiceDeps {
   removeDocument: (id: string) => void;
   /** Open a relay document, if it isn't open. */
   openDocument: (docId: string) => Promise<void>;
-  /** The open relay document with everything there is of it, once that's here, `within` so many ms. Whatever follows at once has the latest. */
-  takeWhole: (docId: string, within?: number) => Promise<DiagramDocument>;
+  /** The open relay document with everything there is of it, once that's here. Whatever follows at once has the latest. */
+  takeWhole: (docId: string) => Promise<DiagramDocument>;
   /** Delete from relay host, and what this device keeps for it. One that is gone already counts as deleted. */
   deleteFromHost: (docId: string) => Promise<void>;
   /** Whether the relay still has a document. Null when it doesn't say. */
@@ -534,10 +534,10 @@ export class DocumentTransferService {
    * earlier one, and read it back: the workspace's goes next. It stops with
    * nothing changed when any of it is missing.
    */
-  private async storePersonal(record: TransferRecord, within?: number): Promise<void> {
+  private async storePersonal(record: TransferRecord): Promise<void> {
     // Its files first. Fetching them takes a while, and others may go on
     // writing meanwhile, so the copy that's kept is taken after that.
-    let doc = await this.deps.takeWhole(record.documentId, within);
+    let doc = await this.deps.takeWhole(record.documentId);
     let files: string;
     do {
       files = filesOf(doc);
@@ -548,7 +548,7 @@ export class DocumentTransferService {
         });
         if (!secured) throw new MoveStoppedError('files_failed');
       }
-      doc = await this.deps.takeWhole(record.documentId, within);
+      doc = await this.deps.takeWhole(record.documentId);
     } while (filesOf(doc) !== files);
 
     record.personalId ??= nanoid();
@@ -594,7 +594,7 @@ export class DocumentTransferService {
         // was written since goes into the personal copy first. If it can't, the
         // document has to be gone: it's closed here once that's known.
         if (!isAgain) await new Promise((resolve) => setTimeout(resolve, DELETE_AGAIN_AFTER));
-        const isStored = await this.storePersonal(record, isAgain ? 0 : undefined).then(() => true, () => false);
+        const isStored = await this.storePersonal(record).then(() => true, () => false);
         if (isAgain || (!isStored && (await this.isOnHost(docId)) !== false)) return { isGone: null, code };
       }
     }

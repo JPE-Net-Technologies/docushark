@@ -530,7 +530,7 @@ describe('a step before that fails', () => {
     });
     const { rest } = relay;
     relay.rest = (path, method) => (method === 'GET' && path.endsWith(id) ? status : rest?.(path, method));
-    if (status !== 403) relay.docs.delete(id);
+    if (status === 410) relay.docs.delete(id);
     await move(id);
     expect(personal()).toEqual([]);
     expect(notices().join()).toContain('“Plan” wasn’t moved: it can’t be opened in your workspace.');
@@ -662,8 +662,13 @@ describe('the workspace’s answer gets lost', () => {
     expect(personal().map((doc) => textOf(doc))).toEqual(['beforewhile it’s asked again']);
   });
 
-  it('and isn’t asked again when what’s there now can’t be copied: another document was opened', async () => {
+  it.each([
+    ['', undefined],
+    [', and it doesn’t say whether it has the document', 500],
+  ])('and isn’t asked again when what’s there now can’t be copied: another document was opened%s', async (_also, onGet) => {
     const id = await openAndDrawn();
+    const { rest } = relay;
+    relay.rest = (path, method) => (onGet && method === 'GET' && path.endsWith(id) ? onGet : rest?.(path, method));
     let asks = 0;
     onDelete = () => {
       asks += 1;

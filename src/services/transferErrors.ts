@@ -13,7 +13,7 @@
 export type MoveStop =
   /** Nobody is signed in to the workspace. */
   | 'signed_out'
-  /** The workspace doesn't have it, or not for this person. */
+  /** The workspace doesn't have it. */
   | 'not_there'
   /** This device doesn't have everything the workspace does, or can't tell. */
   | 'not_in_step'

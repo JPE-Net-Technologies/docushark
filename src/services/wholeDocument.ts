@@ -25,12 +25,7 @@ import { relaySessionUsable } from '../store/connectionStore';
 import { pendingPagesForDoc } from '../store/pendingSyncPages';
 import { NoRoomToOpenError, usePersistenceStore, withNotesFromHere } from '../store/persistenceStore';
 import { holdsRefusedSave } from '../store/refusedSaves';
-import {
-  RelayDocumentAccessRevokedError,
-  RelayDocumentUnavailableOfflineError,
-  editorCopy,
-  useRelayDocumentStore,
-} from '../store/relayDocumentStore';
+import { RelayDocumentUnavailableOfflineError, editorCopy, useRelayDocumentStore } from '../store/relayDocumentStore';
 import type { DiagramDocument } from '../types/Document';
 import { MoveStoppedError } from './transferErrors';
 
@@ -51,9 +46,9 @@ function isInStep(docId: string): boolean {
   );
 }
 
-async function becomesInStep(docId: string, within: number): Promise<boolean> {
+async function becomesInStep(docId: string): Promise<boolean> {
   for (let waited = 0; !isInStep(docId); waited += 100) {
-    if (!isOpen(docId) || waited >= within) return false;
+    if (!isOpen(docId) || waited >= IN_STEP_WITHIN_MS) return false;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return true;
@@ -91,8 +86,7 @@ export async function openToMove(docId: string): Promise<void> {
     if (error instanceof NoRoomToOpenError) throw new MoveStoppedError('no_room');
     if (error instanceof DocumentVersionError) throw new MoveStoppedError('unreadable');
     if (error instanceof RelayDocumentUnavailableOfflineError) throw new MoveStoppedError('not_in_step');
-    const isGone = error instanceof RelayError && [404, 410].includes(error.status);
-    if (isGone || error instanceof RelayDocumentAccessRevokedError) throw new MoveStoppedError('not_there');
+    if (error instanceof RelayError && [404, 410].includes(error.status)) throw new MoveStoppedError('not_there');
     throw error;
   }
 }
@@ -125,9 +119,9 @@ function readText(shared: YDoc, pageIds: string[], schema: Schema): Record<strin
  * arrives is let in between reading it and the answer, so what follows at once
  * has the latest.
  */
-export async function takeWhole(docId: string, within = IN_STEP_WITHIN_MS): Promise<DiagramDocument> {
+export async function takeWhole(docId: string): Promise<DiagramDocument> {
   const schema = await ensureProseSchema();
-  if (await becomesInStep(docId, within)) await bringInOtherTabs(docId);
+  if (await becomesInStep(docId)) await bringInOtherTabs(docId);
   if (!isInStep(docId)) throw new MoveStoppedError(isOpen(docId) ? 'not_in_step' : 'closed');
   // As before any switch, for a page deletion waiting out its Undo. Nothing
   // waits on a save: this reads the open document itself.
