@@ -11,15 +11,16 @@
  * has since moved onto it. Migrating the others is a deliberate follow-up
  * rather than a drive-by refactor of several dialogs in a feature PR.
  *
- * Provides: portal to `document.body`, backdrop dismissal (optionally blocked),
- * Escape + Tab focus trap via [[useDialogKeys]], initial focus on the close
- * button, focus back to the opener when it closes via [[useReturnFocus]], and
- * `role="dialog"` + `aria-modal` wiring.
+ * Provides: portal to `document.body`, backdrop dismissal (optionally blocked)
+ * via [[useBackdropDismiss]], Escape + Tab focus trap via [[useDialogKeys]],
+ * initial focus on the close button, focus back to the opener when it closes
+ * via [[useReturnFocus]], and `role="dialog"` + `aria-modal` wiring.
  */
 
-import { useCallback, useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { useBackdropDismiss } from './useBackdropDismiss';
 import { useDialogKeys } from './useDialogKeys';
 import { useReturnFocus } from './useReturnFocus';
 import './ModalShell.css';
@@ -63,20 +64,22 @@ export function ModalShell({
     closeRef.current?.focus();
   }, []);
 
-  const handleBackdrop = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      // Backdrop only — not a drag that started inside the card and released out.
-      if (e.target !== e.currentTarget) return;
-      if (!dismissable) return;
-      onClose();
-    },
-    [dismissable, onClose],
-  );
+  const backdrop = useBackdropDismiss(() => {
+    if (dismissable) onClose();
+  });
 
   if (typeof document === 'undefined') return null;
 
   return createPortal(
-    <div className="modal-shell__overlay" onMouseDown={handleBackdrop}>
+    <div
+      className="modal-shell__overlay"
+      {...backdrop}
+      // The press itself would take the focus to the page. It stays where it was: a caller
+      // that asks before closing ("Discard changes?") gives it back there.
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) e.preventDefault();
+      }}
+    >
       <div
         ref={cardRef}
         className={`modal-shell${className ? ` ${className}` : ''}`}

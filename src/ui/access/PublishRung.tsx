@@ -25,6 +25,7 @@ import { Check, Copy, Eye, Globe, Loader2, RefreshCw } from 'lucide-react';
 import { getDocProvider } from '../../store/relayDocumentStore';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { webClient, WebClientError, type ShareLink } from '../../api/webClient';
+import { whatWentWrongWithDocument } from '../../api/whatWentWrong';
 import type { RelayPublishStatus } from '../../api/relayClient';
 import {
   publishDocument,
@@ -36,6 +37,9 @@ import {
   type PublishOutcome,
 } from '../../share/publishFlow';
 import { confirmDialog } from '../confirm/confirmStore';
+
+/** Said to whoever may not, and when the workspace refuses it. */
+const OWNERS_ONLY = 'Only the document’s owner or the workspace’s owner can publish it.';
 
 export interface PublishRungProps {
   documentId: string;
@@ -60,19 +64,38 @@ function formatDay(input: number | string | null | undefined): string {
   });
 }
 
+/** Why it isn't published, for whoever tried. `live`: its link works, on the version before. */
+function whyNotPublished(outcome: Extract<PublishOutcome, { ok: false }>, live: boolean): string {
+  switch (outcome.kind) {
+    case 'too-large':
+      return `This document is ${formatBytes(outcome.sizeBytes)} — over the ${formatBytes(outcome.maxBytes)} publishing limit. The current published version (if any) is untouched; make the document smaller and republish.`;
+    case 'quota':
+      return 'Publishing stores a public copy, and your workspace is out of storage. Free some space and try again.';
+    case 'forbidden':
+      return OWNERS_ONLY;
+    case 'link-mint-failed':
+      return live
+        ? 'Readers see the new version, and the link works as before. Only its details couldn’t be updated.'
+        : `This document isn’t on the web yet, because its link couldn’t be made. ${outcome.detail}`;
+    case 'error':
+      return `This document couldn’t be published. ${outcome.detail}`;
+  }
+}
+
 export function PublishRung({ documentId, canManage }: PublishRungProps) {
   const [status, setStatus] = useState<RelayPublishStatus | null>(null);
   const [link, setLink] = useState<ShareLink | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Reading the state again must not take away why publishing failed: it's read
+  // again right after that.
+  const [unread, setUnread] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const document = useDocumentRegistry((s) => s.entries[documentId]?.document);
 
   const refresh = useCallback(async () => {
-    setLoading(true);
-    setError(null);
     try {
       const provider = getDocProvider();
       let [s, l] = await Promise.all([
@@ -104,14 +127,16 @@ export function PublishRung({ documentId, canManage }: PublishRungProps) {
       }
       setStatus(s);
       setLink(l);
+      setUnread(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load publish state');
+      setUnread(`Whether this document is published couldn’t be checked. ${whatWentWrongWithDocument(e, 'Try again in a moment.')}`);
     } finally {
       setLoading(false);
     }
   }, [documentId]);
 
   useEffect(() => {
+    setLoading(true);
     void refresh();
   }, [refresh]);
 
@@ -138,23 +163,8 @@ export function PublishRung({ documentId, canManage }: PublishRungProps) {
   const published = status?.published ?? false;
   const url = liveLink ? shareUrlFor(liveLink.token) : null;
 
-  const failureMessage = (outcome: Extract<PublishOutcome, { ok: false }>): string => {
-    switch (outcome.kind) {
-      case 'too-large':
-        return `This document is ${formatBytes(outcome.sizeBytes)} — over the ${formatBytes(outcome.maxBytes)} publishing limit. The current published version (if any) is untouched; make the document smaller and republish.`;
-      case 'quota':
-        return 'Publishing stores a public copy, and your workspace is out of storage. Free some space and try again.';
-      case 'forbidden':
-        return 'Only this document’s owner (or a workspace owner) can publish it.';
-      case 'link-mint-failed':
-        return `The document was published, but the link could not be ${published ? 'refreshed' : 'created'}: ${outcome.detail}`;
-      case 'error':
-        return outcome.detail;
-    }
-  };
-
   const handlePublish = useCallback(async () => {
-    setError(null);
+    setFailure(null);
     // At/over the cap the relay will refuse — lead with that instead of a
     // surprise error. The user may still try (the estimate can overstate).
     if (overCap && maxBytes !== null) {
@@ -171,7 +181,7 @@ export function PublishRung({ documentId, canManage }: PublishRungProps) {
     try {
       const outcome = await publishDocument(documentId);
       if (!outcome.ok) {
-        setError(failureMessage(outcome));
+        setFailure(whyNotPublished(outcome, published && liveLink !== null));
         // The relay half may have succeeded (mint failures) — re-read truth.
         await refresh();
         return;
@@ -189,7 +199,7 @@ export function PublishRung({ documentId, canManage }: PublishRungProps) {
     } finally {
       setBusy(false);
     }
-  }, [documentId, estimatedBytes, maxBytes, overCap, published, refresh]);
+  }, [documentId, estimatedBytes, liveLink, maxBytes, overCap, published, refresh]);
 
   const handleUnpublish = useCallback(async () => {
     const ok = await confirmDialog({
@@ -202,10 +212,10 @@ export function PublishRung({ documentId, canManage }: PublishRungProps) {
     });
     if (!ok) return;
     setBusy(true);
-    setError(null);
+    setFailure(null);
     try {
       const outcome = await unpublishDocument(documentId);
-      if (!outcome.ok) setError(outcome.detail);
+      if (!outcome.ok) setFailure(`The link couldn’t be turned off, so it still works. ${outcome.detail}`);
       await refresh();
     } finally {
       setBusy(false);
@@ -321,7 +331,7 @@ export function PublishRung({ documentId, canManage }: PublishRungProps) {
               Publish to the web
             </button>
           ) : (
-            <p className="access-panel__hint">Only the document’s owner can publish it.</p>
+            <p className="access-panel__hint">{OWNERS_ONLY}</p>
           )}
         </>
       )}
@@ -333,9 +343,9 @@ export function PublishRung({ documentId, canManage }: PublishRungProps) {
         </p>
       ) : null}
 
-      {error ? (
+      {failure || unread ? (
         <p className="access-panel__error" role="alert">
-          {error}
+          {failure ?? unread}
         </p>
       ) : null}
     </div>
