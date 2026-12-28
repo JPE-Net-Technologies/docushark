@@ -34,7 +34,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { ModalShell } from '../components/ModalShell';
-import { webClient, type WorkspaceMember } from '../../api/webClient';
+import { webClient, WebClientError, type WorkspaceMember } from '../../api/webClient';
+import { whatWentWrong } from '../../api/whatWentWrong';
+import { userFromRelayToken } from '../../api/relayTokenUser';
+import { useConnectionStore } from '../../store/connectionStore';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { useAccessPanelStore, type AccessScope } from './accessPanelStore';
 import { useWorkspaceDirectory } from '../../store/workspaceDirectoryStore';
@@ -90,7 +93,8 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
 
   const [roster, setRoster] = useState<WorkspaceMember[]>([]);
   const [loading, setLoading] = useState(true);
-  const [rosterError, setRosterError] = useState<string | null>(null);
+  // `refused`: the website answered, and it's about this person rather than the list.
+  const [rosterError, setRosterError] = useState<{ said: string; refused: boolean } | null>(null);
 
   // One roster fetch for the whole panel — both rungs read it, so fetching per
   // rung would double the control-plane round-trip on every open.
@@ -107,7 +111,8 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
       useWorkspaceDirectory.getState().setMembers(members);
     } catch (err) {
       setRoster([]);
-      setRosterError(err instanceof Error ? err.message : 'Could not load members');
+      const refused = err instanceof WebClientError && (err.code === 'not_signed_in' || err.status === 401 || err.status === 403);
+      setRosterError({ said: whatWentWrong(err, 'Try again in a moment.'), refused });
     } finally {
       setLoading(false);
     }
@@ -123,7 +128,9 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
     if (focus === 'publish') publishRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [focus, remote, loading]);
 
-  const me = useMemo(() => roster.find((m) => m.role === 'owner'), [roster]);
+  // Whoever is looking: the person named by the token the list was asked for with.
+  const token = useConnectionStore((s) => s.token);
+  const signedInAs = useMemo(() => (token ? userFromRelayToken(token)?.id : undefined), [token]);
   // Only `owner` — `WorkspaceRole` is owner | member | viewer. The relay also
   // honours a legacy `admin` role, but the control plane never issues one, so
   // treating it as a live case here would be dead code.
@@ -138,10 +145,11 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
   // front of a customer.
   const ownerSummary = useMemo(() => {
     if (!remote) return 'Only workspace documents can be shared';
+    if (remote.ownerId === signedInAs) return 'You own it';
     const fromRoster = roster.find((m) => m.userId === remote.ownerId);
     const name = fromRoster?.displayName || remote.ownerName;
-    return name ? `${name} owns it` : 'You own it';
-  }, [remote, roster]);
+    return name ? `${name} owns it` : 'Its owner isn’t known here';
+  }, [remote, roster, signedInAs]);
 
   const subtitle = showDocumentRung ? (record?.name ?? 'Document') : undefined;
 
@@ -158,11 +166,13 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
         </p>
       ) : rosterError ? (
         <div className="access-panel__notice" role="alert">
-          <p>Couldn’t load workspace members ({rosterError}).</p>
-          <p className="access-panel__hint">
-            A self-hosted or offline workspace has no member directory. Document
-            sharing still works below.
-          </p>
+          <p>The people in this workspace couldn’t be loaded. {rosterError.said}</p>
+          {rosterError.refused ? null : (
+            <p className="access-panel__hint">
+              A self-hosted or offline workspace has no member directory. Document
+              sharing still works below.
+            </p>
+          )}
           <button type="button" className="access-panel__btn" onClick={() => void loadRoster()}>
             <RefreshCw size={14} aria-hidden="true" /> Try again
           </button>
@@ -179,7 +189,7 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
           }
           granting
         >
-          <WorkspaceRung roster={roster} currentUserId={me?.userId} onRosterChange={setRoster} />
+          <WorkspaceRung roster={roster} currentUserId={signedInAs} onRosterChange={setRoster} />
         </Rung>
 
         <Rung
