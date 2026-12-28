@@ -697,13 +697,9 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
           actionLabel: 'Undo',
           onAction: () => {
             void (async () => {
-              const { useTrashStore } = await import('../../store/trashStore');
+              const { useTrashStore, notRestored } = await import('../../store/trashStore');
               const restored = await useTrashStore.getState().restore(docId);
-              if (!restored) {
-                useNotificationStore
-                  .getState()
-                  .error('Couldn’t restore — the document is no longer in the Trash.');
-              }
+              if (!restored) useNotificationStore.getState().error(notRestored(docId, record.name));
             })();
           },
           duration: 8000,

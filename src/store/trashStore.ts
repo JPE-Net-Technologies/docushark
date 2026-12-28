@@ -34,10 +34,12 @@ import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import {
   getTrashItems,
   getTrashItem,
+  isInTrash,
   getTrashedBlobReferences,
   moveToTrash,
   settleTrashMove,
   recoverFromTrash,
+  returnToTrash,
   permanentlyDeleteFromTrash,
   emptyTrash,
   cleanupExpiredTrash,
@@ -46,6 +48,7 @@ import {
 } from '../storage/TrashStorage';
 import { usePersistenceStore, loadDocumentFromStorage } from './persistenceStore';
 import { useCollectionStore } from './collectionStore';
+import { isStorageFull } from './storageFull';
 
 /**
  * A stranded copy as a new personal document: a new id, with no workspace
@@ -145,7 +148,8 @@ interface TrashActions {
   /**
    * Restore a trashed document. Both kinds come back as a *local* document — a
    * stranded relay doc can't return to a relay that deleted it. Returns false
-   * if the bytes couldn't be read.
+   * if the bytes couldn't be read, or if there's no room for it outside, and
+   * then it stays in the Trash. {@link notRestored} has the words.
    */
   restore: (id: string) => Promise<boolean>;
 
@@ -221,7 +225,15 @@ export const useTrashStore = create<TrashState & TrashActions>((set, get) => ({
     // personal copy with a new id (JP-183's restore-as-a-new-id). The user's own
     // trashed documents keep theirs.
     const doc = kind === 'stranded' ? asPersonalCopy(result.document) : result.document;
-    usePersistenceStore.getState().adoptDocument(doc);
+    try {
+      usePersistenceStore.getState().adoptDocument(doc);
+    } catch (error) {
+      // It isn't stored outside then, not even in part: back to where it was.
+      if (result.item) returnToTrash(result.item, result.document);
+      get().refresh();
+      if (isStorageFull(error)) return false;
+      throw error;
+    }
     get().refresh();
     return true;
   },
@@ -248,5 +260,12 @@ export const useTrashStore = create<TrashState & TrashActions>((set, get) => ({
     return swept;
   },
 }));
+
+/** What to say when `restore` answers false. */
+export function notRestored(id: string, name: string): string {
+  return isInTrash(id)
+    ? `There’s no room on this device to restore “${name}”. It’s still in the Trash. Settings → Storage shows what uses the space.`
+    : 'Couldn’t restore — the document is no longer in the Trash.';
+}
 
 export default useTrashStore;
