@@ -18,7 +18,7 @@
  *   - signed out:  Sign in button + Advanced (Relay/Cloud URLs)
  *   - awaiting:    user code + verification link while we poll
  *   - connecting/authenticating: spinner (driven by the WS handshake)
- *   - signed in:   workspace identity + Disconnect + Remove workspace
+ *   - signed in:   workspace identity + Sign out + Remove from this device
  */
 
 import { useEffect, useState, useCallback, useRef } from 'react';
@@ -43,6 +43,7 @@ import { useNotificationStore } from '../../store/notificationStore';
 import { removeCurrentWorkspace } from '../../services/removeWorkspace';
 import { useWorkspaceDirectory } from '../../store/workspaceDirectoryStore';
 import { webClient, WebClientError } from '../../api/webClient';
+import { whatWentWrong } from '../../api/whatWentWrong';
 import { confirmDialog } from '../confirm/confirmStore';
 import {
   loadConnection,
@@ -68,6 +69,7 @@ import {
   DEFAULT_RELAY_LOCATION,
   locationForUrl,
 } from '../../api/relayLocations';
+import { useSavedWorkspace } from './useSavedWorkspace';
 import { WorkspaceSwitcher } from './WorkspaceSwitcher';
 import { RichSelect } from '../components/RichSelect';
 import { InitialsAvatar } from '../components/InitialsAvatar';
@@ -119,8 +121,7 @@ export function CloudConnectPanel({
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [hasStoredToken, setHasStoredToken] = useState(false);
-  const [wsName, setWsName] = useState<string | null>(null);
-  const [wsSlug, setWsSlug] = useState<string | null>(null);
+  const { name: wsName, slug: wsSlug } = useSavedWorkspace();
   /**
    * Human identity for the signed-in account (JP-456).
    *
@@ -195,22 +196,6 @@ export function CloudConnectPanel({
 
   const isAuthenticated = status === 'authenticated' || cloudSignedIn;
 
-  // Load the workspace name/slug from the persisted connection record (JP-343).
-  // Keyed on the signed-in signal, NOT `status`: a REST-only sign-in leaves
-  // `connectionStore.status` 'disconnected' (#285/#286), so a status-only effect
-  // would never pick up the freshly-persisted identity.
-  useEffect(() => {
-    let active = true;
-    void (async () => {
-      const persisted = await loadConnection();
-      if (!active) return;
-      setWsName(persisted?.workspaceName ?? null);
-      setWsSlug(persisted?.workspaceSlug ?? null);
-    })();
-    return () => {
-      active = false;
-    };
-  }, [isAuthenticated]);
   // Resolve the signed-in account to a person via the workspace roster. Only
   // while signed in and only once per open — this is a control-plane call.
   useEffect(() => {
@@ -445,64 +430,73 @@ export function CloudConnectPanel({
     useWorkspaceDirectory.getState().clear();
   }, [signOut]);
 
-  // Remove Workspace (JP-237) — the destructive counterpart to Disconnect. Uses
-  // an inline two-step confirm (mirrors the document browser's delete confirm)
-  // rather than a bare window.confirm.
-  const [confirmRemove, setConfirmRemove] = useState(false);
+  // Take the workspace off this device (JP-237) — the destructive counterpart to
+  // Disconnect. The workspace itself, and who's in it, stay as they are.
   const [removing, setRemoving] = useState(false);
-  const handleRemoveWorkspace = useCallback(async () => {
+  const handleRemoveFromDevice = useCallback(async () => {
+    const ok = await confirmDialog({
+      title: `Remove ${wsName ?? 'this workspace'} from this device?`,
+      message: 'You’re signed out here, and its documents are deleted from this device. Changes that haven’t synced yet are lost.',
+      details: 'The workspace stays as it is, for you and for everybody in it. Sign in again to open it here.',
+      confirmLabel: 'Remove from this device',
+      danger: true,
+    });
+    if (!ok) return;
     setRemoving(true);
     try {
       await removeCurrentWorkspace();
-      useNotificationStore
-        .getState()
-        .success('Workspace removed. Its documents and offline copies were deleted from this device.');
+      useNotificationStore.getState().success('The workspace and its documents were removed from this device.');
       onClose();
     } catch (err) {
       console.error('[CloudConnectPanel] Remove workspace failed:', err);
       useNotificationStore
         .getState()
-        .error('Could not fully remove the workspace. Some local data may remain.', {
+        .error('The workspace couldn’t be removed completely. Some of its documents may still be on this device.', {
           category: 'permanent',
         });
     } finally {
       setRemoving(false);
-      setConfirmRemove(false);
     }
-  }, [onClose]);
+  }, [wsName, onClose]);
 
   // Leave Workspace (JP-370 follow-up) — a member's self-unenrol. Distinct from
-  // "Remove workspace" (a local forget): this drops the caller's server-side
+  // "Remove from this device" (a local forget): this drops the caller's server-side
   // membership, then tears down the local copy. Owners can't leave (they'd
   // orphan the workspace), so the action is only offered to non-owners.
   const [leaving, setLeaving] = useState(false);
   const handleLeaveWorkspace = useCallback(async () => {
     const ok = await confirmDialog({
-      title: 'Leave this workspace?',
-      message: 'You will lose access to its shared documents and be removed from its member list.',
-      details: 'You can rejoin only with a new invite from the workspace owner.',
+      title: `Leave ${wsName ?? 'this workspace'}?`,
+      message: 'You lose access to every document in it, your own included.',
+      details:
+        'Your documents stay there, for its owner and the people they’re shared with. Links you published stop working. ' +
+        'The workspace’s documents are deleted from this device, and changes that haven’t synced yet are lost. ' +
+        'To come back, you need a new invite link.',
       confirmLabel: 'Leave workspace',
       danger: true,
     });
     if (!ok) return;
     setLeaving(true);
+    let left = false;
     try {
       await webClient.leaveWorkspace();
+      left = true;
       // Server membership gone — now drop the local copy + relay identity.
       await removeCurrentWorkspace();
       useNotificationStore.getState().success('You left the workspace.');
       onClose();
     } catch (err) {
       console.error('[CloudConnectPanel] Leave workspace failed:', err);
-      const msg =
-        err instanceof WebClientError && err.code === 'owner_cannot_leave'
+      const msg = left
+        ? 'You left the workspace, but some of its documents may still be on this device.'
+        : err instanceof WebClientError && err.code === 'owner_cannot_leave'
           ? 'Workspace owners can’t leave their own workspace.'
-          : 'Could not leave the workspace. Try again.';
+          : whatWentWrong(err, 'You’re still in the workspace: leaving it didn’t work. Try again in a moment.');
       useNotificationStore.getState().error(msg, { category: 'permanent' });
     } finally {
       setLeaving(false);
     }
-  }, [onClose]);
+  }, [wsName, onClose]);
 
   // Confirmation beat: shown briefly after a successful sign-in, BEFORE the
   // signed-in view takes over (the isAuthenticated branch below would
@@ -626,44 +620,15 @@ export function CloudConnectPanel({
         ) : null}
 
         <div className="cloud-connect__danger">
-          {!confirmRemove ? (
-            <button
-              type="button"
-              className="cloud-connect__btn cloud-connect__btn--danger"
-              onClick={() => setConfirmRemove(true)}
-            >
-              <Trash2 size={16} />
-              Remove workspace…
-            </button>
-          ) : (
-            <div className="cloud-connect__confirm" role="alertdialog" aria-label="Remove workspace">
-              <p className="cloud-connect__confirm-text">
-                Remove this workspace from <strong>this device</strong>? Its documents
-                and downloaded offline copies will be deleted locally and the saved
-                workspace connection forgotten. Documents on the server are not
-                affected.
-              </p>
-              <div className="cloud-connect__confirm-actions">
-                <button
-                  type="button"
-                  className="cloud-connect__btn cloud-connect__btn--danger"
-                  onClick={() => void handleRemoveWorkspace()}
-                  disabled={removing}
-                >
-                  {removing ? <Loader2 size={16} className="cloud-connect__spin" /> : <Trash2 size={16} />}
-                  {removing ? 'Removing…' : 'Remove everything'}
-                </button>
-                <button
-                  type="button"
-                  className="cloud-connect__btn cloud-connect__btn--secondary"
-                  onClick={() => setConfirmRemove(false)}
-                  disabled={removing}
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
+          <button
+            type="button"
+            className="cloud-connect__btn cloud-connect__btn--danger"
+            onClick={() => void handleRemoveFromDevice()}
+            disabled={removing}
+          >
+            {removing ? <Loader2 size={16} className="cloud-connect__spin" /> : <Trash2 size={16} />}
+            {removing ? 'Removing…' : 'Remove from this device…'}
+          </button>
         </div>
       </div>
     );

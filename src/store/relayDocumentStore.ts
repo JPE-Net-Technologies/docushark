@@ -63,6 +63,7 @@ import { setMovingToTrash } from './movingToTrash';
 import { forgetKeptFiles } from './keptFiles';
 import { sawCopy, sawWorkspaceCopy } from './notesElsewhere';
 import { forgetRefusedSaves, hasRefusedSaveMark, holdsRefusedSave } from './refusedSaves';
+import { handedOver } from './handedOver';
 
 /**
  * The editor's mirror of the relay's document authorization (JP-458).
@@ -1582,6 +1583,19 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         set({ error });
         throw e;
       }
+
+      // As the server left it, until the list is read again.
+      const before = get().relayDocuments[docId];
+      const me = useUserStore.getState().currentUser;
+      if (!before || !me) return;
+      const after = handedOver(before, { id: newOwnerId, name: newOwnerName }, me.id);
+      set((state) => ({ relayDocuments: { ...state.relayDocuments, [docId]: after } }));
+      useDocumentRegistry.getState().updateRecord(docId, {
+        ownerId: newOwnerId,
+        ownerName: newOwnerName,
+        sharedWith: after.sharedWith ?? [],
+        permission: getEffectivePermission(after, me.id, me.role),
+      });
     },
 
     handleDocumentEvent: (event) => {

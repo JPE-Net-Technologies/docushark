@@ -9,6 +9,7 @@ import StarterKit from '@tiptap/starter-kit';
 
 import { YjsDocument } from '../collaboration/YjsDocument';
 import { registerProseSchema, __resetProseSchemaForTests } from '../collaboration/proseSchema';
+import { useConnectionStore } from '../store/connectionStore';
 import { useRichTextPagesStore } from '../store/richTextPagesStore';
 import { usePersistenceStore } from '../store/persistenceStore';
 import { useCollaborationStore, type CollaborationConfig } from '../collaboration/collaborationStore';
@@ -444,6 +445,19 @@ describe('mirror writes follow the open document (DSK-192)', () => {
         importAsNewDocument('notion', 'p-1', {}, { fetchResource: async () => fetched() }),
       ).rejects.toMatchObject({ code: 'no_live_doc' });
       expect(useRichTextPagesStore.getState().pageOrder).toEqual([]);
+    });
+
+    it('imports nothing for somebody who only views the workspace, and says so', async () => {
+      const create = vi.fn(async () => ({ ok: true as const, docId: 'd' }));
+      const fetchResource = vi.fn(async () => fetched());
+      usePersistenceStore.setState({ newWorkspaceDocument: create });
+      useConnectionStore.setState({ user: { id: 'dev', username: 'dev', role: 'viewer' } });
+      await expect(importAsNewDocument('notion', 'p-1', {}, { fetchResource })).rejects.toThrow(
+        'You can only view this workspace, so nothing can be imported into it.',
+      );
+      expect(fetchResource).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      useConnectionStore.setState({ user: null });
     });
 
     it('gives up when the new document never binds', async () => {

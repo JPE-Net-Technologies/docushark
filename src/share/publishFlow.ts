@@ -15,12 +15,14 @@
  *
  * Errors are returned typed, not thrown: the rung renders each failure
  * differently (cap exceeded shows the configured number, quota points at
- * storage, network says retry), and the distinction is the UX.
+ * storage, network says retry), and the distinction is the UX. A `detail` is
+ * a sentence for whoever is publishing, never an answer's own words.
  */
 import { flushAutoSaveNow } from '../store/autoSaveGuard';
 import { getDocProvider } from '../store/relayDocumentStore';
 import { webClient, WebClientError, type ShareLink } from '../api/webClient';
 import { RelayError } from '../api/relayClient';
+import { whatWentWrong, whatWentWrongWithDocument } from '../api/whatWentWrong';
 
 export type PublishFailure =
   | { kind: 'too-large'; sizeBytes: number; maxBytes: number }
@@ -39,10 +41,15 @@ export function shareUrlFor(token: string): string {
   return `${window.location.origin}/d/${token}`;
 }
 
+const TRY_AGAIN = 'Try again in a moment.';
+
+/** Who may turn a link off, or on again. Handing the document over doesn't hand over its link. */
+const LINK_OWNERS = 'the person who first published this document or the workspace’s owner';
+
 export async function publishDocument(docId: string): Promise<PublishOutcome> {
   const provider = getDocProvider();
   if (!provider?.publishDocument) {
-    return { ok: false, kind: 'error', detail: 'Not connected to your workspace.' };
+    return { ok: false, kind: 'error', detail: 'You aren’t connected to your workspace.' };
   }
 
   // Push any debounced local edit before snapshotting; the relay also
@@ -67,7 +74,7 @@ export async function publishDocument(docId: string): Promise<PublishOutcome> {
       if (e.status === 507) return { ok: false, kind: 'quota' };
       if (e.status === 403) return { ok: false, kind: 'forbidden' };
     }
-    return { ok: false, kind: 'error', detail: e instanceof Error ? e.message : String(e) };
+    return { ok: false, kind: 'error', detail: whatWentWrongWithDocument(e, TRY_AGAIN) };
   }
 
   if (!ack.artifactKey || !ack.manifestKey) {
@@ -76,7 +83,7 @@ export async function publishDocument(docId: string): Promise<PublishOutcome> {
     return {
       ok: false,
       kind: 'error',
-      detail: 'This relay has no public serving configured — the projection was written locally.',
+      detail: 'This workspace isn’t set up to publish to the web.',
     };
   }
 
@@ -88,14 +95,12 @@ export async function publishDocument(docId: string): Promise<PublishOutcome> {
     });
     return { ok: true, link, bytes: ack.bytes };
   } catch (e) {
-    // The artifact IS published relay-side; only the URL is missing. Say so
-    // precisely — "retry" here means retrying the mint, not re-publishing.
-    const detail =
-      e instanceof WebClientError && e.code === 'forbidden'
-        ? 'This link was turned off by its owner; only they (or a workspace owner) can turn it back on.'
-        : e instanceof Error
-          ? e.message
-          : String(e);
+    // The artifact IS published relay-side; only the URL is missing.
+    const detail = whatWentWrong(
+      e,
+      TRY_AGAIN,
+      `Its link was turned off, and only ${LINK_OWNERS} can turn it on again.`,
+    );
     return { ok: false, kind: 'link-mint-failed', detail };
   }
 }
@@ -188,7 +193,7 @@ export async function unpublishDocument(docId: string): Promise<UnpublishOutcome
   try {
     await webClient.revokeShareLink(docId);
   } catch (e) {
-    return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+    return { ok: false, detail: whatWentWrong(e, TRY_AGAIN, `Only ${LINK_OWNERS} can turn it off.`) };
   }
   try {
     const provider = getDocProvider();

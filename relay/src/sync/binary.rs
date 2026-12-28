@@ -17,10 +17,12 @@
 //! (MCP/REST writes *bump* the version; the JP-36 JSON flush *preserves* it) and
 //! fall back to JSON when the binary is stale.
 
-use yrs::updates::decoder::Decode;
-use yrs::{Doc, IdSet, ReadTxn, StateVector, Transact, Update};
+use yrs::{Doc, IdSet, ReadTxn, StateVector, Transact};
 
-use crate::sync::decode_guard::guard_decode;
+use std::sync::Mutex;
+
+use crate::sync::decode_guard::{apply_update, decode_update, guard_decode, Decoded, Source};
+use crate::sync::protocol::SyncError;
 
 /// Magic prefix identifying a DocuShark binary Y.Doc sidecar.
 const MAGIC: &[u8; 4] = b"DSKY";
@@ -62,11 +64,12 @@ pub fn decode_header(bytes: &[u8]) -> Option<(u64, &[u8])> {
 
 /// What makes up the state a sidecar holds (DSK-313): the changes it has seen
 /// and the deletions among them, read without building the document. `None`
-/// when it doesn't read back.
+/// when it doesn't read back, or they don't say it all.
 pub fn state_of(bytes: &[u8]) -> Option<(StateVector, IdSet)> {
     let (_version, update) = decode_header(bytes)?;
-    let update = guard_decode("binary sidecar", || Update::decode_v1(update)).ok()?;
-    Some((update.state_vector(), update.delete_set().clone()))
+    let Decoded { update, blocks } = decode_update(update, Source::Reading).ok()?;
+    // The clocks only count up to a gap, and don't tell what's past it.
+    (!blocks.has_gaps()).then(|| (update.state_vector(), update.delete_set().clone()))
 }
 
 /// Build a fresh `Doc` by applying a lib0-v1 state update. Returns `Err` on a
@@ -80,20 +83,35 @@ pub fn state_of(bytes: &[u8]) -> Option<(StateVector, IdSet)> {
 /// local and dropped on the error path, so an unwind cannot leave a live
 /// document half-applied.
 pub fn doc_from_update(update: &[u8]) -> Result<Doc, String> {
+    build(update, Source::Reading).map(|(doc, _)| doc)
+}
+
+/// [`doc_from_update`], for a document that goes on from there. Changes that build on
+/// others that aren't there are left out, and the second value tells whether there
+/// were any. A relay from before stored those, though no editor shows them. An editor
+/// that has the others sends them all again.
+pub fn live_doc_from_update(update: &[u8]) -> Result<(Doc, bool), String> {
+    build(update, Source::Storage)
+}
+
+/// [`doc_from_update`], with whatever else can be made out.
+pub fn salvaged_doc_from_update(update: &[u8]) -> Result<Doc, String> {
+    build(update, Source::Salvage).map(|(doc, _)| doc)
+}
+
+fn build(update: &[u8], from: Source) -> Result<(Doc, bool), String> {
     guard_decode("binary sidecar", || {
         let doc = Doc::new();
-        let decoded = Update::decode_v1(update).map_err(|e| e.to_string())?;
-        doc.transact_mut()
-            .apply_update(decoded)
-            .map_err(|e| e.to_string())?;
-        Ok::<_, String>(doc)
+        let left_out = apply_update(&doc, &Mutex::default(), update, from)?.missing;
+        Ok::<_, SyncError>((doc, left_out))
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yrs::{Any, GetString, Map, Text, Transact};
+    use yrs::updates::decoder::Decode;
+    use yrs::{Any, GetString, Map, Transact, Update, XmlElementPrelim, XmlFragment, XmlTextPrelim};
 
     fn doc_with_shape(id: &str) -> Doc {
         let doc = Doc::new();
@@ -119,23 +137,18 @@ mod tests {
 
     #[test]
     fn non_shape_shared_types_survive() {
-        // A `prose:<page>` shared type stands in for the prose fragment: any
-        // shared type that isn't `shapes`/`shapeOrder`/`metadata` is invisible
-        // to the JSON flatten but is captured by the full-state binary. (Real
-        // prose is an XmlFragment; the durability property is identical.)
+        // Any shared type that isn't `shapes`/`shapeOrder`/`metadata` is
+        // invisible to the JSON flatten but is captured by the full-state binary.
         let doc = Doc::new();
-        let prose = doc.get_or_insert_text("prose:p1");
-        {
-            let mut txn = doc.transact_mut();
-            prose.insert(&mut txn, 0, "hello prose");
-        }
+        let prose = doc.get_or_insert_xml_fragment("prose:p1");
+        prose.push_back(&mut doc.transact_mut(), XmlElementPrelim::new("paragraph", [XmlTextPrelim::new("hello prose").into()]));
 
         let blob = encode_snapshot(1, &doc);
         let (_v, update) = decode_header(&blob).unwrap();
         let restored = doc_from_update(update).unwrap();
 
-        let rprose = restored.get_or_insert_text("prose:p1");
-        assert_eq!(rprose.get_string(&restored.transact()), "hello prose");
+        let rprose = restored.get_or_insert_xml_fragment("prose:p1");
+        assert_eq!(rprose.get_string(&restored.transact()), "<paragraph>hello prose</paragraph>");
     }
 
     #[test]
@@ -189,6 +202,18 @@ mod tests {
     fn corrupt_update_errors_not_panics() {
         // Valid header, garbage payload → Err (caller falls back to JSON).
         assert!(doc_from_update(&[0xff, 0x00, 0x13, 0x37]).is_err());
+    }
+
+    #[test]
+    fn a_sidecar_declaring_more_than_it_holds_errors() {
+        // No changes; client 7's deletions, in some four billion ranges that aren't there.
+        let update = [0, 1, 7, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F];
+        assert!(doc_from_update(&update).unwrap_err().contains("more than it holds"));
+
+        let mut sidecar = encode_snapshot(3, &doc_with_shape("s1"));
+        sidecar.truncate(HEADER_LEN);
+        sidecar.extend_from_slice(&update);
+        assert!(state_of(&sidecar).is_none());
     }
 
     /// JP-476: this test's contract ("errors, not panics") was not actually

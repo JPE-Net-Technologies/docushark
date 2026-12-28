@@ -22,6 +22,8 @@ mod binary;
 mod decode_guard;
 mod flatten;
 mod hydration;
+mod left_out;
+mod places;
 mod prose_block;
 mod prose_html;
 mod prose_ids;
@@ -295,6 +297,8 @@ pub use flatten::says_the_same;
 pub use hydration::{shape_ids_in_json, total_shape_count};
 pub use protocol::{SyncError, SyncOutcome};
 
+use left_out::Stored;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{
@@ -403,7 +407,7 @@ fn doc_prose_count(doc: &Doc) -> usize {
 /// tagged with `server_version` (DSK-307): what the empty-page guard keeps of a
 /// document only ever saved as JSON, which has no sidecar to copy.
 pub fn sidecar_from_body(body: &Value, server_version: u64) -> Vec<u8> {
-    let (doc, _, _) = DocHandle::hydrate_doc(body, None, false);
+    let Hydrated { doc, .. } = DocHandle::hydrate_doc(body, None, false);
     binary::encode_snapshot(server_version, &doc)
 }
 
@@ -411,12 +415,13 @@ pub fn sidecar_from_body(body: &Value, server_version: u64) -> Vec<u8> {
 /// (DSK-307), or `None` when it doesn't read back as a document at all. It
 /// doesn't when it's behind the body, a JSON write it never saw (the version
 /// tag hydration checks, JP-468), or lacks a shape the body lists, as a
-/// poisoned sidecar the hydrate rejected does. A copy of such a sidecar is no
-/// version of the body, so the empty-page guard keeps the body as well.
+/// poisoned sidecar the hydrate rejected does. One with changes missing may show
+/// less than the body. A copy of such a sidecar is no version of the body, so the
+/// empty-page guard keeps the body as well.
 pub fn sidecar_holds_body(bytes: &[u8], body: &Value) -> Option<bool> {
     let (_, update) = binary::decode_header(bytes)?;
-    let doc = binary::doc_from_update(update).ok()?;
-    if sidecar_behind_body(bytes, body) {
+    let (doc, missing) = binary::live_doc_from_update(update).ok()?;
+    if missing || sidecar_behind_body(bytes, body) {
         return Some(false);
     }
     let ids = doc_shape_ids(&doc);
@@ -441,7 +446,8 @@ pub fn sidecar_behind_body(bytes: &[u8], body: &Value) -> bool {
 /// the changes it has seen and the deletions among them, because their bytes
 /// hardly ever match: a map value, which every shape is, is written in its
 /// hash map's order, and that's a new one each time the document is loaded. A
-/// sidecar that doesn't read back matches only its own bytes.
+/// sidecar that doesn't read back matches only its own bytes, and so does one with
+/// changes missing: what it has seen says nothing of what comes after those.
 pub fn same_document(a: &[u8], b: &[u8]) -> bool {
     a == b || matches!((binary::state_of(a), binary::state_of(b)), (Some(a), Some(b)) if a == b)
 }
@@ -451,7 +457,7 @@ pub fn same_document(a: &[u8], b: &[u8]) -> bool {
 /// restore's own snapshot measures against this, not the live handle after its
 /// overlay, which a client's wipe landing meanwhile would lower with it.
 pub fn prose_count_in_body(body: &Value) -> usize {
-    let (doc, _, _) = DocHandle::hydrate_doc(body, None, false);
+    let Hydrated { doc, .. } = DocHandle::hydrate_doc(body, None, false);
     doc_prose_count(&doc)
 }
 
@@ -532,8 +538,21 @@ pub fn restacked(order: &[String], ids: &[String], place: &OrderPlace) -> Vec<St
     out
 }
 
+/// A document's CRDT as hydrated ([`DocHandle::hydrate_doc`]).
+struct Hydrated {
+    doc: Doc,
+    /// It isn't what's stored any more: to be stored again.
+    healed: bool,
+    /// The stored body is newer than the sidecar: to be laid over it.
+    stale: bool,
+    /// The sidecar has changes that `doc` goes without.
+    left_out: bool,
+}
+
 pub struct DocHandle {
     doc: Doc,
+    /// Where everything in it is, to check updates against.
+    places: Mutex<places::Places>,
     /// The page this doc was hydrated from (`activePageId`). Since JP-340 the
     /// flatten writes ALL pages' surfaces, so this is no longer "the page we
     /// write"; it's the divergence sentinel — `snapshot_doc` only persists when
@@ -555,6 +574,10 @@ pub struct DocHandle {
     /// restore's flush with nothing to write, and the restore kept an older
     /// sidecar as its "before-restore" version, losing an edit.
     snapshotting: Mutex<()>,
+    /// The stored sidecar has changes that this document was loaded without
+    /// ([`binary::live_doc_from_update`]). The first snapshot replaces it, and keeps
+    /// it as a version before that.
+    loaded_without_some: AtomicBool,
     /// The sweeper's backoff while this document's snapshot keeps panicking.
     /// Kept here, it goes with the handle when the document is evicted.
     snapshot_backoff: SweepBackoff,
@@ -645,9 +668,10 @@ impl DocHandle {
             .get("activePageId")
             .and_then(Value::as_str)
             .map(str::to_string);
-        let (doc, poison_healed, stale_overlay) = Self::hydrate_doc(doc_json, ydoc_bin, poison_guard);
+        let Hydrated { doc, healed, stale: stale_overlay, left_out } = Self::hydrate_doc(doc_json, ydoc_bin, poison_guard);
         let handle = Self {
             doc,
+            places: Mutex::default(),
             page_id,
             // Self-heal (JP-180): when the sanity check rejected a poisoned
             // binary sidecar and rebuilt from JSON, mark the handle dirty so the
@@ -656,13 +680,15 @@ impl DocHandle {
             // unconditionally: even a zero-diff overlay must trigger one sweep
             // so the sidecar is re-stamped with the bumped serverVersion —
             // otherwise every future hydrate re-runs the overlay forever.
-            dirty: AtomicBool::new(poison_healed || stale_overlay),
+            dirty: AtomicBool::new(healed || stale_overlay),
             shapes_first_seen: Mutex::new(HashMap::new()),
             snapshotting: Mutex::new(()),
+            loaded_without_some: AtomicBool::new(left_out),
             snapshot_backoff: SweepBackoff::default(),
         };
         if stale_overlay {
-            handle.overlay_json(doc_json);
+            let sidecar = ydoc_bin.and_then(binary::decode_header).filter(|_| left_out);
+            handle.overlay_since(doc_json, &sidecar.map(|(_, update)| Stored::read(update)).unwrap_or_default());
             // Heal AFTER the overlay: a JSON body persisted doubled (the
             // JP-338 signature) would re-double a clean binary through the
             // trim diff; healing last leaves a single body either way.
@@ -673,35 +699,43 @@ impl DocHandle {
         handle
     }
 
-    /// Choose the hydration source, returning
-    /// `(doc, poison_healed, stale_overlay)`.
+    /// Choose the hydration source.
     ///
     /// A decodable binary is ALWAYS the lineage base (JP-468). When it's
     /// version-stale — `persist_snapshot` preserves `serverVersion` while
     /// MCP/REST writes bump it, so a binary tagged older means an out-of-band
-    /// JSON write landed after the last flush — `stale_overlay` is true and
+    /// JSON write landed after the last flush — `stale` is true and
     /// [`Self::hydrate`] reconciles the newer JSON on top. A tie or newer
     /// binary keeps today's binary-wins semantics untouched (the crash window
     /// where the sidecar wrote but the JSON flatten didn't must not regress
     /// prose to the older JSON).
     ///
-    /// Poison sanity check (JP-180): even a *current* binary is rejected when it
+    /// Poison sanity check (JP-180): a *current* binary is rejected when it
     /// decodes to 0 shapes while the JSON snapshot still holds N>0 — the
     /// signature of a tombstone-zeroed sidecar. We log loud, rebuild from JSON
-    /// instead of silently serving empty, and flag `poison_healed` so the caller
+    /// instead of silently serving empty, and flag `healed` so the caller
     /// rewrites the bad binary. A legitimate delete-all leaves *both* at 0, so
-    /// this never fires on real empties.
-    fn hydrate_doc(doc_json: &Value, ydoc_bin: Option<&[u8]>, poison_guard: bool) -> (Doc, bool, bool) {
+    /// this never fires on real empties. A stale one isn't asked: an agent may
+    /// have drawn the first shapes in the closed document, and the newer JSON
+    /// brings them, whichever it was.
+    fn hydrate_doc(doc_json: &Value, ydoc_bin: Option<&[u8]>, poison_guard: bool) -> Hydrated {
         let mut poison_healed = false;
+        let mut left_out = false;
         if let Some(bytes) = ydoc_bin {
             if let Some((bin_version, update)) = binary::decode_header(bytes) {
                 let json_version = doc_json.get("serverVersion").and_then(Value::as_u64);
                 let stale = json_version.is_some_and(|jv| bin_version < jv);
                 {
-                    match binary::doc_from_update(update) {
-                        Ok(doc) => {
-                            let json_shapes = hydration::total_shape_count(doc_json);
-                            if poison_guard && doc_shape_count(&doc) == 0 && json_shapes > 0 {
+                    match binary::live_doc_from_update(update) {
+                        Ok((doc, missing)) => {
+                            let mut body = Cow::Borrowed(doc_json);
+                            if missing {
+                                log::error!("binary Y.Doc hydrated without changes that build on others it lacks");
+                                left_out = true;
+                                body = Cow::Owned(left_out::body_without(doc_json, update, &doc));
+                            }
+                            let json_shapes = hydration::total_shape_count(&body);
+                            if poison_guard && !stale && doc_shape_count(&doc) == 0 && json_shapes > 0 {
                                 log::error!(
                                     "poisoned binary Y.Doc sidecar (0 shapes, JSON snapshot has {json_shapes}); \
                                      rebuilding from JSON and rewriting the sidecar"
@@ -717,26 +751,26 @@ impl DocHandle {
                                 // it so the relay is the guaranteed sole seeder and
                                 // the client never has to. Idempotent: never
                                 // re-seeds a populated fragment.
-                                hydration::json_prose_to_ydoc(doc_json, &doc);
+                                hydration::json_prose_to_ydoc(&body, &doc);
                                 // JP-89: same backstop for the reference library —
                                 // an older sidecar with no `references` map gets it
                                 // backfilled from JSON (idempotent; never wipes a
                                 // populated map).
-                                hydration::json_references_to_ydoc(doc_json, &doc);
+                                hydration::json_references_to_ydoc(&body, &doc);
                                 // Phase 3c: same backstop for the field library.
-                                hydration::json_fields_to_ydoc(doc_json, &doc);
+                                hydration::json_fields_to_ydoc(&body, &doc);
                                 // DSK-246: and for the document settings.
-                                settings::json_settings_to_ydoc(doc_json, &doc);
+                                settings::json_settings_to_ydoc(&body, &doc);
                                 // DSK-14: and the agent's prose stamps.
-                                agent_prose::json_agent_prose_to_ydoc(doc_json, &doc);
+                                agent_prose::json_agent_prose_to_ydoc(&body, &doc);
                                 // JP-339: same backstop for the prose page list
                                 // (an older sidecar with no `prosePages` map gets
                                 // it backfilled from `richTextPages`; idempotent).
-                                hydration::json_prose_pages_to_ydoc(doc_json, &doc);
+                                hydration::json_prose_pages_to_ydoc(&body, &doc);
                                 // JP-339: same backstop for the canvas page list
                                 // (an older sidecar with no `canvasPages` map gets
                                 // it backfilled from `pages`; idempotent).
-                                hydration::json_canvas_pages_to_ydoc(doc_json, &doc);
+                                hydration::json_canvas_pages_to_ydoc(&body, &doc);
                                 // JP-338 self-heal: collapse any prose fragment
                                 // that hydrated as an exact `body+body` double
                                 // (write-vs-hydrate lineage merge); dirty so the
@@ -746,19 +780,23 @@ impl DocHandle {
                                 // would re-double through the trim diff.)
                                 let healed = heal_doubled_prose_in(&doc);
                                 if stale {
-                                    log::info!(
-                                        "binary sidecar is version-stale (bin {bin_version} < json {}); \
+                                    let shapes = doc_shape_count(&doc);
+                                    // First shapes, or a poisoned sidecar: they look the same.
+                                    let first = shapes == 0 && json_shapes > 0;
+                                    log::log!(
+                                        if first { log::Level::Warn } else { log::Level::Info },
+                                        "binary sidecar is version-stale (bin {bin_version} < json {}, \
+                                         {shapes} shapes and {json_shapes}); \
                                          keeping it as the lineage base and overlaying the newer JSON \
                                          as CRDT edits (JP-468)",
                                         json_version.unwrap_or(0)
                                     );
                                 }
-                                return (doc, healed, stale);
+                                return Hydrated { doc, healed, stale, left_out };
                             }
                         }
-                        Err(e) => log::warn!(
-                            "binary Y.Doc hydrate failed ({e}); falling back to JSON"
-                        ),
+                        // The content is there, and its editing history isn't.
+                        Err(e) => log::error!("binary Y.Doc hydrate failed ({e}); falling back to JSON"),
                     }
                 }
             }
@@ -792,7 +830,13 @@ impl DocHandle {
         // re-creates `body+body`); collapse it here so the live doc — and the
         // next snapshot — are single.
         let healed = heal_doubled_prose_in(&doc);
-        (doc, poison_healed || healed, false)
+        Hydrated { doc, healed: poison_healed || healed, stale: false, left_out }
+    }
+
+    /// Whether the stored sidecar is still one with changes that this document was
+    /// loaded without. Asked by the snapshot that replaces it, so only once.
+    pub(crate) fn take_loaded_without_some(&self) -> bool {
+        self.loaded_without_some.swap(false, Ordering::Relaxed)
     }
 
     /// Number of shapes currently in the live `Y.Doc`, summed across all
@@ -859,6 +903,12 @@ impl DocHandle {
             return None;
         }
         Some(prose_html::fragment_to_html(&frag, &txn))
+    }
+
+    /// [`Self::prose_html`], block by block.
+    fn prose_blocks_html(&self, page_id: &str) -> Vec<String> {
+        let frag = self.doc.get_or_insert_xml_fragment(format!("prose:{page_id}").as_str());
+        prose_html::fragment_children_html(&frag, &self.doc.transact())
     }
 
     /// Every non-empty prose page in the live Y.Doc as `(page_id, html)`, the id
@@ -939,10 +989,12 @@ impl DocHandle {
     pub fn from_decoded(doc: Doc, page_id: Option<String>) -> Self {
         let handle = Self {
             doc,
+            places: Mutex::default(),
             page_id,
             dirty: AtomicBool::new(false),
             shapes_first_seen: Mutex::new(HashMap::new()),
             snapshotting: Mutex::new(()),
+            loaded_without_some: AtomicBool::new(false),
             snapshot_backoff: SweepBackoff::default(),
         };
         handle.note_live_shapes_older();
@@ -975,7 +1027,7 @@ impl DocHandle {
         if matches!(body.first(), Some(&yrs::sync::protocol::MSG_SYNC_STEP_2 | &yrs::sync::protocol::MSG_SYNC_UPDATE)) {
             self.dirty.store(true, Ordering::Relaxed);
         }
-        let outcome = protocol::process_sync_message(&self.doc, body)?;
+        let outcome = protocol::process_sync_message(&self.doc, &self.places, body)?;
         if outcome.broadcast.is_some() {
             self.dirty.store(true, Ordering::Relaxed);
         }
@@ -1094,9 +1146,17 @@ impl DocHandle {
     /// only the changed window ON the existing lineage — which is the whole
     /// point: no fresh client id ever touches a page that has history.
     pub(crate) fn overlay_json(&self, doc_json: &Value) {
+        self.overlay_since(doc_json, &Stored::default());
+    }
+
+    /// [`Self::overlay_json`], for a document that was opened without some of what's
+    /// `stored`. What the JSON still says as that did, or lacks as that did, nobody wrote
+    /// since. It's left alone here: an editor that has it sends it.
+    fn overlay_since(&self, doc_json: &Value, stored: &Stored) {
         // ---- metadata: title / updatedAt / tags (compare-first, churn-free) ----
         {
             let metadata = self.doc.get_or_insert_map("metadata");
+            let before = stored.map("metadata");
             let (cur_title, cur_updated, cur_tags) = {
                 let txn = self.doc.transact();
                 let title = match metadata.get(&txn, "title") {
@@ -1116,13 +1176,13 @@ impl DocHandle {
             let json_title = doc_json.get("name").and_then(Value::as_str);
             let json_updated = doc_json.get("modifiedAt").and_then(Value::as_u64);
             if let Some(name) = json_title {
-                if cur_title.as_deref() != Some(name) {
+                if cur_title.as_deref() != Some(name) && !before.says("title", doc_json.get("name")) {
                     let _ = self.set_metadata_title(name, json_updated.unwrap_or(0));
                 }
             }
             let json_tags = doc_json.get("tags").cloned();
             if let Some(tags) = json_tags.as_ref().and_then(Value::as_array) {
-                if cur_tags.as_ref().and_then(Value::as_array) != Some(tags) {
+                if cur_tags.as_ref().and_then(Value::as_array) != Some(tags) && !before.says("tags", json_tags.as_ref()) {
                     let mut txn = self.doc.transact_mut();
                     let seeded: Vec<Any> = tags
                         .iter()
@@ -1137,6 +1197,7 @@ impl DocHandle {
 
         // ---- shapes, per canvas page (container: doc_json["pages"]) ----
         if let Some(pages) = doc_json.get("pages").and_then(Value::as_object) {
+            let listed = stored.map("canvasPages");
             for (pid, page) in pages {
                 let json_shapes = page
                     .get("shapes")
@@ -1144,8 +1205,9 @@ impl DocHandle {
                     .cloned()
                     .unwrap_or_default();
                 let live = self.shapes_json(pid);
+                let before = stored.ordered(&format!("shapes:{pid}"), &format!("shapeOrder:{pid}"));
                 let mut inserts: Vec<(String, Value)> = Vec::new();
-                for (id, shape) in &json_shapes {
+                for (id, shape) in json_shapes.iter().filter(|(id, shape)| !before.says(id, Some(shape))) {
                     match live.get(id) {
                         None => inserts.push((id.clone(), shape.clone())),
                         Some(cur) if cur != shape => {
@@ -1161,29 +1223,20 @@ impl DocHandle {
                 }
                 let doomed: Vec<String> = live
                     .keys()
-                    .filter(|id| !json_shapes.contains_key(*id))
+                    .filter(|id| !json_shapes.contains_key(*id) && !before.says(id, None))
                     .cloned()
                     .collect();
                 if !doomed.is_empty() {
                     let _ = self.delete_shapes(pid, &doomed);
                 }
-                let target: Vec<String> = page
-                    .get("shapeOrder")
-                    .and_then(Value::as_array)
-                    .map(|order| {
-                        dedupe_order(order.iter().filter_map(Value::as_str), |id| {
-                            json_shapes.contains_key(id)
-                        })
-                    })
-                    .unwrap_or_default();
-                if self.shape_order(pid) != target {
-                    let _ = self.set_shape_order(pid, &target);
+                if let Some(order) = before.order(page.get("shapeOrder"), &json_shapes, self.shape_order(pid)) {
+                    let _ = self.set_shape_order(pid, &order);
                 }
             }
             // Shape surfaces for pages the JSON no longer has (deleted
             // out-of-band): clear, matching what a JSON rebuild would produce.
             for pid in self.named_page_roots("shapes:") {
-                if !pages.contains_key(&pid) {
+                if !pages.contains_key(&pid) && !listed.says(&pid, None) {
                     let _ = self.clear_shapes(&pid);
                 }
             }
@@ -1197,9 +1250,10 @@ impl DocHandle {
                 .cloned()
                 .unwrap_or_default();
             let live = self.references_json();
+            let before = stored.ordered("references", "referenceOrder");
             let upserts: Vec<(String, Value)> = json_items
                 .iter()
-                .filter(|(id, item)| live.get(*id) != Some(item))
+                .filter(|(id, item)| live.get(*id) != Some(item) && !before.says(id, Some(item)))
                 .map(|(id, item)| (id.clone(), item.clone()))
                 .collect();
             if !upserts.is_empty() {
@@ -1207,26 +1261,17 @@ impl DocHandle {
             }
             let doomed: Vec<String> = live
                 .keys()
-                .filter(|id| !json_items.contains_key(*id))
+                .filter(|id| !json_items.contains_key(*id) && !before.says(id, None))
                 .cloned()
                 .collect();
             if !doomed.is_empty() {
                 let _ = self.delete_references(&doomed);
             }
-            let target: Vec<String> = lib
-                .get("itemOrder")
-                .and_then(Value::as_array)
-                .map(|order| {
-                    dedupe_order(order.iter().filter_map(Value::as_str), |id| {
-                        json_items.contains_key(id)
-                    })
-                })
-                .unwrap_or_default();
-            if self.reference_order() != target {
-                let _ = self.set_reference_order(&target);
+            if let Some(order) = before.order(lib.get("itemOrder"), &json_items, self.reference_order()) {
+                let _ = self.set_reference_order(&order);
             }
             if let Some(style) = lib.get("style").and_then(Value::as_str) {
-                if self.citation_style().as_deref() != Some(style) {
+                if self.citation_style().as_deref() != Some(style) && !stored.map("metadata").says("citationStyle", lib.get("style")) {
                     let metadata = self.doc.get_or_insert_map("metadata");
                     let mut txn = self.doc.transact_mut();
                     metadata.insert(&mut txn, "citationStyle", Any::String(style.into()));
@@ -1242,9 +1287,10 @@ impl DocHandle {
                 .cloned()
                 .unwrap_or_default();
             let live = self.fields_json();
+            let before = stored.ordered("fields", "fieldOrder");
             let upserts: Vec<(String, Value)> = json_items
                 .iter()
-                .filter(|(name, field)| live.get(*name) != Some(field))
+                .filter(|(name, field)| live.get(*name) != Some(field) && !before.says(name, Some(field)))
                 .map(|(name, field)| (name.clone(), field.clone()))
                 .collect();
             if !upserts.is_empty() {
@@ -1252,23 +1298,14 @@ impl DocHandle {
             }
             let doomed: Vec<String> = live
                 .keys()
-                .filter(|name| !json_items.contains_key(*name))
+                .filter(|name| !json_items.contains_key(*name) && !before.says(name, None))
                 .cloned()
                 .collect();
             if !doomed.is_empty() {
                 let _ = self.delete_fields(&doomed);
             }
-            let target: Vec<String> = lib
-                .get("order")
-                .and_then(Value::as_array)
-                .map(|order| {
-                    dedupe_order(order.iter().filter_map(Value::as_str), |name| {
-                        json_items.contains_key(name)
-                    })
-                })
-                .unwrap_or_default();
-            if self.field_order() != target {
-                let _ = self.set_field_order(&target);
+            if let Some(order) = before.order(lib.get("order"), &json_items, self.field_order()) {
+                let _ = self.set_field_order(&order);
             }
         }
 
@@ -1281,26 +1318,18 @@ impl DocHandle {
                 .unwrap_or_default();
             // Tab metadata (JP-339 map): upsert differing metas, drop removed.
             let live_meta = self.named_map_json("prosePages");
+            let before = stored.ordered("prosePages", "prosePageOrder");
             for (id, page) in &json_pages {
                 let target_meta = flatten::any_to_json(&hydration::prose_page_meta_any(id, page));
-                if live_meta.get(id) != Some(&target_meta) {
+                if live_meta.get(id) != Some(&target_meta) && !before.says(id, Some(&target_meta)) {
                     let _ = self.set_prose_page_meta(id, page);
                 }
             }
-            for id in live_meta.keys().filter(|id| !json_pages.contains_key(*id)) {
+            for id in live_meta.keys().filter(|id| !json_pages.contains_key(*id) && !before.says(id, None)) {
                 let _ = self.remove_prose_page(id);
             }
-            let target: Vec<String> = rtp
-                .get("pageOrder")
-                .and_then(Value::as_array)
-                .map(|order| {
-                    dedupe_order(order.iter().filter_map(Value::as_str), |id| {
-                        json_pages.contains_key(id)
-                    })
-                })
-                .unwrap_or_default();
-            if self.prose_page_order_json() != target {
-                let _ = self.set_prose_page_order(&target);
+            if let Some(order) = before.order(rtp.get("pageOrder"), &json_pages, self.prose_page_order_json()) {
+                let _ = self.set_prose_page_order(&order);
             }
             // Content: trim-diff each page onto the lineage; an empty page
             // clears; roots for deleted pages clear.
@@ -1309,13 +1338,17 @@ impl DocHandle {
                 // What the live page flattens to, so nobody wrote it (DSK-317).
                 // Read back from that HTML, a page can come out different: without
                 // spaces at the end of a line, or a newer editor's block.
-                if self.prose_html(id).as_deref() == Some(content) {
+                if [self].into_iter().chain(stored.each()).any(|doc| doc.prose_html(id).as_deref() == Some(content)) {
                     continue;
                 }
                 let (blocks, _fixes) =
                     prose_validate::sanitize_blocks(prose_parse::html_to_blocks(content));
                 if !hydration::is_empty_page(&blocks) {
-                    if let Err(e) = self.replace_prose(id, content) {
+                    let written = match stored.each() {
+                        [] => self.replace_prose(id, content).map(drop),
+                        _ => self.change_prose(id, stored.changes(id, &blocks, self)),
+                    };
+                    if let Err(e) = written {
                         log::warn!("stale-JSON prose overlay failed for page {id}: {e}");
                     }
                 } else {
@@ -1331,7 +1364,7 @@ impl DocHandle {
                 }
             }
             for pid in self.named_page_roots("prose:") {
-                if !json_pages.contains_key(&pid) {
+                if !json_pages.contains_key(&pid) && !before.says(&pid, None) {
                     let _ = self.clear_prose(&pid);
                 }
             }
@@ -1340,26 +1373,32 @@ impl DocHandle {
         // ---- canvas page list metadata (container: doc_json["pages"]) ----
         if let Some(pages) = doc_json.get("pages").and_then(Value::as_object) {
             let live_meta = self.named_map_json("canvasPages");
+            let before = stored.ordered("canvasPages", "canvasPageOrder");
             for (id, page) in pages {
                 let target_meta = flatten::any_to_json(&hydration::canvas_page_meta_any(id, page));
-                if live_meta.get(id) != Some(&target_meta) {
+                if live_meta.get(id) != Some(&target_meta) && !before.says(id, Some(&target_meta)) {
                     let _ = self.set_canvas_page_meta(id, page);
                 }
             }
-            for id in live_meta.keys().filter(|id| !pages.contains_key(*id)) {
+            for id in live_meta.keys().filter(|id| !pages.contains_key(*id) && !before.says(id, None)) {
                 let _ = self.remove_canvas_page(id);
             }
-            let target: Vec<String> = doc_json
-                .get("pageOrder")
-                .and_then(Value::as_array)
-                .map(|order| {
-                    dedupe_order(order.iter().filter_map(Value::as_str), |id| {
-                        pages.contains_key(id)
-                    })
-                })
-                .unwrap_or_default();
-            if self.canvas_page_order_json() != target {
-                let _ = self.set_canvas_page_order(&target);
+            if let Some(order) = before.order(doc_json.get("pageOrder"), pages, self.canvas_page_order_json()) {
+                let _ = self.set_canvas_page_order(&order);
+            }
+        }
+
+        // The next two are laid over whole: what's left alone is made as it is here.
+        let mut doc_json = Cow::Borrowed(doc_json);
+        for name in ["settings", agent_prose::AGENT_PROSE] {
+            let (live, before) = (self.named_map_json(name), stored.map(name));
+            let here = |theirs: &serde_json::Map<String, Value>| -> serde_json::Map<String, Value> {
+                let keys: HashSet<&String> = theirs.keys().chain(live.keys()).collect();
+                let is = |key: &String| if before.says(key, theirs.get(key)) { live.get(key) } else { theirs.get(key) };
+                keys.into_iter().filter_map(|key| Some((key.clone(), is(key)?.clone()))).collect()
+            };
+            if let Some(changed) = doc_json.get(name).and_then(Value::as_object).filter(|_| !stored.each().is_empty()).map(here) {
+                doc_json.to_mut()[name] = Value::Object(changed);
             }
         }
 
@@ -1367,11 +1406,11 @@ impl DocHandle {
         // Without this a restore would leave today's settings, and a
         // stale-sidecar hydrate would miss a settings change written through
         // REST or MCP while the document was closed.
-        settings::overlay_settings_from_json(doc_json, &self.doc);
+        settings::overlay_settings_from_json(&doc_json, &self.doc);
 
         // ---- agent prose stamps (container: doc_json["agentProse"], DSK-14) ----
         // Stamps written while the document was closed live only in the JSON.
-        agent_prose::overlay_agent_prose_from_json(doc_json, &self.doc);
+        agent_prose::overlay_agent_prose_from_json(&doc_json, &self.doc);
     }
 
     /// DSK-14: drop every agent prose stamp. A restore of a version that has
@@ -2211,7 +2250,7 @@ impl DocHandle {
             // the seed client already has history here, build under the doc's
             // own client id instead (there is a lineage; nothing to dedupe).
             if let Some((seed_client, update)) = deterministic_seed_update(page_id, &blocks) {
-                if txn.state_vector().get(&yrs::ClientID::new(seed_client)) > 0 {
+                if has_written(&txn, seed_client) {
                     for node in &blocks {
                         build_prose_node(&frag, &mut txn, node);
                     }
@@ -2271,6 +2310,23 @@ impl DocHandle {
         drop(txn);
         self.dirty.store(true, Ordering::Relaxed);
         Ok((protocol::frame_update(update), revision))
+    }
+
+    /// Change single blocks of a page, and nothing between them. The changes are in order.
+    fn change_prose(&self, page_id: &str, changes: Vec<left_out::Change>) -> Result<(), String> {
+        let frag = self.doc.get_or_insert_xml_fragment(format!("prose:{page_id}").as_str());
+        if frag.len(&self.doc.transact()) == 0 {
+            // A first text is written like any other.
+            let comes: Vec<prose_parse::PmNode> = changes.into_iter().flat_map(|change| change.comes).collect();
+            return if comes.is_empty() { Ok(()) } else { self.replace_prose(page_id, &prose_ids::blocks_to_html(&comes)).map(drop) };
+        }
+        let mut txn = self.doc.transact_mut();
+        for left_out::Change { at, goes, comes } in changes.iter().rev() {
+            prose_block::splice(&frag, &mut txn, &[], *at as u32, u32::from(*goes), comes);
+        }
+        drop(txn);
+        self.dirty.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Anchored, block-level prose write (JP-239): replace only the block(s)
@@ -2529,8 +2585,7 @@ fn seed_prose_deterministic(live: &Doc, page_id: &str, blocks: &[prose_parse::Pm
     // client already has history in this doc, build under the doc's own client
     // id instead — the doc demonstrably has a lineage, so there is no
     // independent-seeder dedupe left to preserve.
-    let seeded_before = live.transact().state_vector().get(&yrs::ClientID::new(seed_client)) > 0;
-    if seeded_before {
+    if has_written(&live.transact(), seed_client) {
         let frag = live.get_or_insert_xml_fragment(format!("prose:{page_id}").as_str());
         let mut txn = live.transact_mut();
         for node in blocks {
@@ -2539,6 +2594,12 @@ fn seed_prose_deterministic(live: &Doc, page_id: &str, blocks: &[prose_parse::Pm
     } else {
         let _ = live.transact_mut().apply_update(update);
     }
+}
+
+/// Whether the document has anything of this client. Its clock doesn't tell: that
+/// is where the client's first gap starts, and a stored document can have one.
+fn has_written(txn: &impl ReadTxn, client: u64) -> bool {
+    txn.state_vector().contains_client(&yrs::ClientID::new(client))
 }
 
 /// Build the deterministic seed **update** for a page's prose (the shared core of
@@ -3047,7 +3108,7 @@ mod tests {
     use serde_json::json;
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
-    use yrs::{Any, Array, Doc, GetString, Map, ReadTxn, Text, Transact};
+    use yrs::{Any, Array, Doc, Map, ReadTxn, Transact, XmlElementPrelim, XmlFragment, XmlTextPrelim};
 
     use crate::server::protocol::{DocId, WorkspaceId};
 
@@ -3059,17 +3120,26 @@ mod tests {
         })
     }
 
+    /// Write a paragraph in `prose:p1`.
+    fn write_prose(doc: &Doc, text: &str) {
+        let page = doc.get_or_insert_xml_fragment("prose:p1");
+        page.push_back(&mut doc.transact_mut(), XmlElementPrelim::new("paragraph", [XmlTextPrelim::new(text).into()]));
+    }
+
+    fn prose_of(doc: &Doc) -> String {
+        prose_html::fragment_to_html(&doc.get_or_insert_xml_fragment("prose:p1"), &doc.transact())
+    }
+
     /// A binary sidecar carrying a `prose:p1` text the JSON body never has, so
     /// tests can tell which source hydration chose.
     fn binary_with_prose(server_version: u64, text: &str) -> Vec<u8> {
         let doc = Doc::new();
-        let prose = doc.get_or_insert_text("prose:p1");
+        write_prose(&doc, text);
         // Per-page surface (JP-340): carry the same shape `json_body` has on its
         // own `shapes:p1` so a *current* binary isn't a false poison-guard trigger
         // (0 binary shapes while JSON has N>0).
         let shapes = doc.get_or_insert_map("shapes:p1");
         let mut txn = doc.transact_mut();
-        prose.insert(&mut txn, 0, text);
         shapes.insert(&mut txn, "s1", yrs::Any::String("rect".into()));
         drop(txn);
         binary::encode_snapshot(server_version, &doc)
@@ -3079,10 +3149,7 @@ mod tests {
     /// the poison signature when paired with a JSON body that has shapes.
     fn poisoned_binary(server_version: u64) -> Vec<u8> {
         let doc = Doc::new();
-        let prose = doc.get_or_insert_text("prose:p1");
-        let mut txn = doc.transact_mut();
-        prose.insert(&mut txn, 0, "orphan prose");
-        drop(txn);
+        write_prose(&doc, "orphan prose");
         binary::encode_snapshot(server_version, &doc)
     }
 
@@ -3099,8 +3166,7 @@ mod tests {
         let handle =
             DocHandle::hydrate(&json_body(5), Some(&binary_with_prose(5, "from binary")), true);
         // Binary used → its prose is present (JSON hydration never creates it).
-        let prose = handle.doc.get_or_insert_text("prose:p1");
-        assert_eq!(prose.get_string(&handle.doc.transact()), "from binary");
+        assert_eq!(prose_of(&handle.doc), "<p>from binary</p>");
     }
 
     /// A binary sidecar whose `prose:p1` is a REAL `Y.XmlFragment` (paragraph +
@@ -3299,6 +3365,29 @@ mod tests {
             Some(html),
             "deterministic first-seed dedupes on rehydrate — single copy, not doubled"
         );
+    }
+
+    #[test]
+    fn a_first_text_whose_client_has_blocks_past_a_gap_is_written_under_the_relays_own() {
+        let html = "<p>Hello</p>";
+        let (client, _) = super::deterministic_seed_update("p1", &super::prose_parse::html_to_blocks(html)).unwrap();
+        // A stored document has this client's blocks but for the first: three that
+        // were collected. Its state vector says it has none.
+        let mut update = vec![1, 2];
+        yrs::encoding::write::Write::write_var(&mut update, client);
+        update.extend([0, 10, 1, 0, 3, 0]);
+        let mut stored = binary::encode_snapshot(9, &Doc::new());
+        stored.truncate(stored.len() - 2);
+        stored.extend(update);
+
+        let written = DocHandle::hydrate(&empty_json_body(1), Some(&stored), false);
+        written.replace_prose("p1", html).unwrap();
+        assert_eq!(written.prose_html("p1").as_deref(), Some(html));
+
+        let mut json = empty_json_body(1);
+        json["richTextPages"] = json!({"pageOrder": ["p1"], "pages": {"p1": {"content": html}}});
+        let hydrated = DocHandle::hydrate(&json, Some(&stored), false);
+        assert_eq!(hydrated.prose_html("p1").as_deref(), Some(html));
     }
 
     #[test]
@@ -3793,13 +3882,10 @@ mod tests {
         // Current-version binary with 0 shapes, JSON snapshot with 1 → poison.
         let handle = DocHandle::hydrate(&json_body(5), Some(&poisoned_binary(5)), true);
         let shapes = handle.doc.get_or_insert_map("shapes:p1");
-        let prose = handle.doc.get_or_insert_text("prose:p1");
-        let txn = handle.doc.transact();
         // Rebuilt from JSON: the shape is present…
-        assert!(shapes.contains_key(&txn, "s1"), "rebuilt from JSON");
+        assert!(shapes.contains_key(&handle.doc.transact(), "s1"), "rebuilt from JSON");
         // …and the poisoned binary's orphan prose was discarded.
-        assert_eq!(prose.get_string(&txn), "", "poisoned binary ignored");
-        drop(txn);
+        assert_eq!(prose_of(&handle.doc), "", "poisoned binary ignored");
         // Self-heal: handle is dirty so the next snapshot rewrites the sidecar.
         assert!(handle.take_dirty(), "poison heal marks the handle dirty");
     }
@@ -3809,12 +3895,7 @@ mod tests {
         // Binary 0 shapes + JSON 0 shapes (a legitimate empty doc) → no trigger,
         // not dirtied. Uses the binary unchanged (prose present proves it).
         let handle = DocHandle::hydrate(&empty_json_body(5), Some(&poisoned_binary(5)), true);
-        let prose = handle.doc.get_or_insert_text("prose:p1");
-        assert_eq!(
-            prose.get_string(&handle.doc.transact()),
-            "orphan prose",
-            "empty-vs-empty serves the binary unchanged"
-        );
+        assert_eq!(prose_of(&handle.doc), "<p>orphan prose</p>", "empty-vs-empty serves the binary unchanged");
         assert!(!handle.take_dirty(), "no heal, no dirty");
     }
 
@@ -3825,10 +3906,8 @@ mod tests {
         let handle =
             DocHandle::hydrate(&empty_json_body(5), Some(&binary_with_prose(5, "live")), true);
         let shapes = handle.doc.get_or_insert_map("shapes:p1");
-        let prose = handle.doc.get_or_insert_text("prose:p1");
-        let txn = handle.doc.transact();
-        assert!(shapes.contains_key(&txn, "s1"), "binary shapes kept");
-        assert_eq!(prose.get_string(&txn), "live", "binary preferred");
+        assert!(shapes.contains_key(&handle.doc.transact(), "s1"), "binary shapes kept");
+        assert_eq!(prose_of(&handle.doc), "<p>live</p>", "binary preferred");
     }
 
     #[test]

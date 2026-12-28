@@ -11,11 +11,11 @@
  * The selector here is the widest of the three, so a dialog containing links,
  * selects, or a disclosure traps correctly without each caller inventing its own.
  *
- * Used by `ModalShell` and, since DSK-273, `ConfirmDialog` and its prompt.
- * `CloudSignInModal` and `FlyoutPanel` still keep their own copies.
+ * Used by `ModalShell`, `CloudSignInModal` and, since DSK-273, `ConfirmDialog`
+ * and its prompt. `FlyoutPanel` still keeps its own copy.
  */
 
-import { useEffect, type RefObject } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import { isEscapeForMenuAbove } from './escapeLayers';
 
 /**
@@ -26,6 +26,12 @@ import { isEscapeForMenuAbove } from './escapeLayers';
 export const DIALOG_FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
   'textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+
+/** The dialogs open now, each over the one before it. */
+const openDialogs: RefObject<HTMLElement>[] = [];
+const isOnTop = (dialog: RefObject<HTMLElement>): boolean => openDialogs[openDialogs.length - 1] === dialog;
+/** The last Escape a dialog closed on. That dialog may be gone before the next one sees the key. */
+let answered: KeyboardEvent | null = null;
 
 export interface DialogKeysOptions {
   /** Set false for a dialog that must be dismissed deliberately. Default true. */
@@ -44,6 +50,19 @@ export function useDialogKeys(
   options: DialogKeysOptions = {},
 ): void {
   const closeOnEscape = options.closeOnEscape ?? true;
+  const lastFocused = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    openDialogs.push(ref);
+    const noteFocus = (e: FocusEvent): void => {
+      if (e.target instanceof HTMLElement && ref.current?.contains(e.target)) lastFocused.current = e.target;
+    };
+    document.addEventListener('focusin', noteFocus);
+    return () => {
+      openDialogs.splice(openDialogs.indexOf(ref), 1);
+      document.removeEventListener('focusin', noteFocus);
+    };
+  }, [ref]);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent): void => {
@@ -59,6 +78,9 @@ export function useDialogKeys(
         const owner = target?.closest('[role="dialog"], [role="alertdialog"]');
         const root = ref.current;
         if (owner && root && owner !== root && !root.contains(owner)) return;
+        // Pressed in none of them, it's for the one on top.
+        if (!owner && (!isOnTop(ref) || answered === e)) return;
+        answered = e;
         e.preventDefault();
         onClose();
         return;
@@ -69,6 +91,22 @@ export function useDialogKeys(
       if (!focusables || focusables.length === 0) return;
       const first = focusables[0]!;
       const last = focusables[focusables.length - 1]!;
+
+      // Nothing has the focus: the button that had it was disabled while it worked, or
+      // went with what it did. Tab carries on from there; on its own the browser may go
+      // on in the page behind the dialog.
+      if (document.activeElement === document.body) {
+        if (!isOnTop(ref)) return;
+        e.preventDefault();
+        const from = lastFocused.current;
+        const onwards = from?.isConnected
+          ? [...focusables].find(
+              (el) => el === from || (from.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+            )
+          : undefined;
+        (onwards ?? first).focus();
+        return;
+      }
 
       if (e.shiftKey && document.activeElement === first) {
         e.preventDefault();

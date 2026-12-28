@@ -3500,6 +3500,10 @@ impl DocumentStore {
             )
             .map_err(ClientSaveError::Refused)?;
         }
+        // One that doesn't exist takes a role that may add to the workspace.
+        if let (None, Writer::Client(client)) = (&listed, writer) {
+            super::permissions::check_workspace_write(client.role).map_err(ClientSaveError::Refused)?;
+        }
 
         // DSK-324: nor a recently deleted one's (checked here, outside the
         // index lock).

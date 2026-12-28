@@ -7,7 +7,7 @@
  *
  *  - a workspace **owner** holds owner rights on every document (the relay's
  *    `get_user_permission` returns Owner for `wsp[].role == "owner"` before it
- *    looks at shares), so they appear on a document with "via workspace"; and
+ *    looks at shares), so they appear on a document with "owns the workspace"; and
  *  - plain membership grants **nothing** — those people only appear once
  *    explicitly shared with.
  *
@@ -20,6 +20,7 @@ import { act, render, screen, cleanup, waitFor, fireEvent } from '@testing-libra
 import { AccessPanel } from './AccessPanel';
 import { useConnectionStore } from '../../store/connectionStore';
 import { WebClientError } from '../../api/webClient';
+import { confirmDialog } from '../confirm/confirmStore';
 
 const h = vi.hoisted(() => ({
   members: [] as unknown[],
@@ -109,19 +110,18 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('AccessPanel — the ladder', () => {
-  it('renders the inheritance chain top to bottom', async () => {
-    render(<AccessPanel scope="document" documentId={DOC_ID} onClose={vi.fn()} />);
+  const rungs = () => screen.getAllByRole('heading', { level: 3 }).map((h3) => h3.textContent);
 
-    await waitFor(() => expect(screen.getByText('Workspace')).toBeTruthy());
-    expect(screen.getByText('Collection')).toBeTruthy();
-    expect(screen.getByText('This document')).toBeTruthy();
+  it('starts with the document it was opened from, and ends with the workspace', async () => {
+    render(<AccessPanel scope="document" documentId={DOC_ID} onClose={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText('Priya')).toBeTruthy());
+    expect(rungs()).toEqual(['This document', 'Anyone with the link', 'Collection', 'Workspace']);
   });
 
-  it('omits the document rung in workspace scope', async () => {
+  it('starts with the workspace, and has no document, in workspace scope', async () => {
     render(<AccessPanel scope="workspace" documentId={null} onClose={vi.fn()} />);
-
-    await waitFor(() => expect(screen.getByText('Workspace')).toBeTruthy());
-    expect(screen.queryByText('This document')).toBeNull();
+    await waitFor(() => expect(screen.getByText('Priya')).toBeTruthy());
+    expect(rungs()).toEqual(['Workspace', 'Collection']);
   });
 
   it('states that membership alone grants no document access', async () => {
@@ -166,7 +166,10 @@ describe('AccessPanel — who is looking', () => {
     await open();
     expect(row('Justin').textContent).toContain('You');
     expect(screen.getByRole('button', { name: /Create invite link/ })).toBeTruthy();
-    expect(screen.getAllByRole('button', { name: /^Remove / }).map((b) => b.getAttribute('aria-label'))).toEqual(['Remove Priya', 'Remove Tom']);
+    expect(screen.getAllByRole('button', { name: /^Remove / }).map((b) => b.getAttribute('aria-label'))).toEqual([
+      'Remove Priya from the workspace',
+      'Remove Tom from the workspace',
+    ]);
     expect(h.listInvites).toHaveBeenCalledTimes(1);
   });
 
@@ -201,6 +204,18 @@ describe('AccessPanel — who is looking', () => {
   });
 });
 
+it('before somebody is removed, it says what becomes of their documents, links and copies', async () => {
+  vi.mocked(confirmDialog).mockResolvedValueOnce(false);
+  render(<AccessPanel scope="workspace" documentId={null} onClose={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Remove Priya from the workspace' }));
+  const { title, message, details } = vi.mocked(confirmDialog).mock.calls[0]![0];
+  expect(title).toBe('Remove Priya from the workspace?');
+  expect(message).toContain('their own included. Those stay in the workspace');
+  expect(details).toContain('Links they published stop working.');
+  expect(details).toContain('They may keep copies that are already on their devices.');
+  expect(h.removeMember).not.toHaveBeenCalled();
+});
+
 describe('AccessPanel — what it says when something fails', () => {
   const invites = async (error: Error) => {
     h.createInvite.mockRejectedValue(error);
@@ -231,7 +246,7 @@ describe('AccessPanel — what it says when something fails', () => {
     render(<AccessPanel scope="workspace" documentId={null} onClose={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Revoke invite' }));
     await waitFor(() => expect(h.told).toHaveBeenCalledWith('The invite link couldn’t be turned off. Try again in a moment.'));
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Priya' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Priya from the workspace' }));
     await waitFor(() => expect(h.told).toHaveBeenCalledWith('Priya couldn’t be removed. Try again in a moment.'));
     expect(screen.getByText('Priya')).toBeTruthy();
   });
@@ -239,7 +254,7 @@ describe('AccessPanel — what it says when something fails', () => {
   it('somebody who had left already goes from the list without a word', async () => {
     h.removeMember.mockRejectedValue(new WebClientError(404, 'not_a_member'));
     render(<AccessPanel scope="workspace" documentId={null} onClose={vi.fn()} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Remove Priya' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Priya from the workspace' }));
     await waitFor(() => expect(screen.queryByText('Priya')).toBeNull());
     expect(h.told).not.toHaveBeenCalled();
   });
@@ -278,7 +293,7 @@ describe('AccessPanel — provenance', () => {
 
     render(<AccessPanel scope="document" documentId={DOC_ID} onClose={vi.fn()} />);
 
-    await waitFor(() => expect(screen.getByText('via workspace')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('owns the workspace')).toBeTruthy());
     expect(screen.queryByText('shared directly')).toBeNull();
   });
 
@@ -298,7 +313,8 @@ describe('AccessPanel — provenance', () => {
 
     // Priya is a workspace member with no share — the relay would refuse her,
     // so showing her on the document would be a lie.
-    const docRung = document.querySelectorAll('.access-rung')[2];
+    const docRung = screen.getByText('This document').closest('.access-rung');
+    expect(docRung?.textContent).toContain('Justin');
     expect(docRung?.textContent).not.toContain('Priya');
   });
 
@@ -364,7 +380,7 @@ describe('AccessPanel — permission gating', () => {
     render(<AccessPanel scope="document" documentId={DOC_ID} onClose={vi.fn()} />);
 
     await waitFor(() =>
-      expect(screen.getByText(/Only the document’s owner can change who has access/)).toBeTruthy(),
+      expect(screen.getByText('Only the document’s owner or the workspace’s owner can change who has access.')).toBeTruthy(),
     );
     expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
   });
