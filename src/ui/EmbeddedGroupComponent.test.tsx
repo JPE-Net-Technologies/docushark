@@ -12,6 +12,15 @@ import { getExportBounds, type ExportData, type ExportOptions } from '../utils/e
 const h = vi.hoisted(() => ({
   draw: vi.fn<(data: ExportData, options: ExportOptions) => Promise<Blob>>(),
   paper: false,
+  /** Who waits to hear that an equation is ready. */
+  equations: new Set<() => void>(),
+}));
+vi.mock('../utils/equationLabel', async (original) => ({
+  ...(await original<typeof import('../utils/equationLabel')>()),
+  onEquationReady: (listener: () => void) => {
+    h.equations.add(listener);
+    return () => h.equations.delete(listener);
+  },
 }));
 vi.mock('../utils/exportUtils', async (original) => ({
   ...(await original<typeof import('../utils/exportUtils')>()),
@@ -219,6 +228,25 @@ describe('a diagram in the writing', () => {
     expect(h.draw).toHaveBeenCalledTimes(2);
   });
 
+  it('is drawn again when an equation on one of its shapes is ready, and then stops listening', async () => {
+    let here = false;
+    h.draw.mockImplementationOnce(async (_data, options) => {
+      options.onImagesMissing!([{ ready: () => here, loading: () => !here, equation: true }]);
+      return new Blob(['png']);
+    });
+    open();
+    await pass(0);
+    // Another one's.
+    act(() => h.equations.forEach((tell) => tell()));
+    await pass(0);
+    expect(picture()!.src).toBe('blob:1');
+    here = true;
+    act(() => h.equations.forEach((tell) => tell()));
+    await pass(0);
+    expect(picture()!.src).toBe('blob:2');
+    expect(h.equations.size).toBe(0);
+  });
+
   it('is drawn again at once when what it went without came while it was being drawn', async () => {
     h.draw.mockImplementationOnce(async (_data, options) => {
       options.onImagesMissing!([{ ready: () => true, loading: () => false }]);
@@ -283,6 +311,17 @@ describe('the way to the diagram itself', () => {
     useSessionStore.getState().clearSelection();
     fireEvent.click(button, { detail: 1 });
     expect([...useSessionStore.getState().selectedIds]).toEqual([]);
+  });
+
+  it('isn’t a tap on the picture after a press on the button that was let go elsewhere, either', async () => {
+    open();
+    await pass(0);
+    const button = screen.getByRole('button', { name: 'Open diagram' });
+    fireEvent.pointerDown(button);
+    fireEvent.pointerDown(picture()!);
+    fireEvent.click(button, { detail: 1 });
+    expect([...useSessionStore.getState().selectedIds]).toEqual([]);
+    expect(editor.state.selection.toJSON()).toMatchObject({ type: 'node' });
   });
 
   it('is a double-click too', async () => {

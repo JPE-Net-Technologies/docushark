@@ -189,8 +189,8 @@ describe('what an export waits for', () => {
     h.asked = [];
     expect(run.missing[0]!.ready()).toBe(false);
     expect(run.missing[0]!.loading()).toBe(false);
-    // Looking isn't asking: a file that fails tells everyone waiting, and they look again.
-    expect(h.asked).toEqual([]);
+    // Looking asks: it's the resolver that keeps a file nobody has from being tried without end.
+    expect(h.asked).toEqual(['gone', 'gone']);
     h.here.add('gone');
     expect(run.missing[0]!.ready()).toBe(false);
     arrive();

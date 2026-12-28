@@ -51,6 +51,31 @@ const availability = new Map<string, boolean>();
 /** Listeners notified when a blob finishes resolving (or fails). */
 const loadCallbacks = new Set<() => void>();
 
+/**
+ * Thumbnails asked for and not had yet. The canvas asks for one each time it
+ * draws a file without it, and a failure has the canvas draw again, so a
+ * thumbnail nobody can supply was asked for without end. Now it rests after
+ * each failure, for longer each time. When the rest is over listeners are told,
+ * and the canvas draws and asks once more: one that was still on its way from
+ * another device turns up by itself.
+ */
+interface ThumbnailAttempt {
+  failures: number;
+  /** Being asked for, or resting after a failure. */
+  held: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+}
+const thumbnailAttempts = new Map<string, ThumbnailAttempt>();
+
+/** The rest after the first failure. Each one after it is twice as long, up to the longest. */
+const FIRST_REST_MS = 2000;
+const LONGEST_REST_MS = 60_000;
+
+function forgetThumbnailAttempts(hash: string): void {
+  clearTimeout(thumbnailAttempts.get(hash)?.timer);
+  thumbnailAttempts.delete(hash);
+}
+
 // ---------------------------------------------------------------------------
 // Downloader seam (avoids a storage -> store import cycle)
 // ---------------------------------------------------------------------------
@@ -99,6 +124,7 @@ export function inFlightDownloadCount(): number {
 /** Mark a blob as present in storage. */
 export function markBlobAvailable(blobRef: string): void {
   availability.set(blobRef, true);
+  forgetThumbnailAttempts(blobRef);
 }
 
 /** Mark a blob as missing from storage. */
@@ -324,19 +350,37 @@ export function resolveBlobUrl(ref: string, opts: ResolveOptions = {}): Promise<
  * {@link peekBlobObjectUrl} returns the URL once ready. Defaults to
  * `allowDownload: false` — thumbnails are embedded in the doc, so the canvas
  * shouldn't trigger a fan-out of network fetches on doc open.
+ *
+ * Call it as often as the canvas draws: after a failure it does nothing until
+ * the thumbnail has rested ({@link ThumbnailAttempt}).
  */
 export function requestBlobThumbnail(
   hash: string,
   { allowDownload = false }: { allowDownload?: boolean } = {},
 ): void {
   if (cache.has(hash) || inFlight.has(hash)) return;
-  void resolveBlobObjectUrl(hash, { allowDownload, pinned: true });
+  const attempt = thumbnailAttempts.get(hash) ?? { failures: 0, held: false };
+  if (attempt.held) return;
+  // Before the attempt: its failure tells listeners, which may ask again there and then.
+  attempt.held = true;
+  thumbnailAttempts.set(hash, attempt);
+  void resolveBlobObjectUrl(hash, { allowDownload, pinned: true }).then((url) => {
+    // Had, or another document has opened since.
+    if (url || thumbnailAttempts.get(hash) !== attempt) return;
+    const rest = Math.min(FIRST_REST_MS * 2 ** attempt.failures, LONGEST_REST_MS);
+    attempt.failures += 1;
+    attempt.timer = setTimeout(() => {
+      attempt.held = false;
+      notifyBlobLoad();
+    }, rest);
+  });
 }
 
 /** Evict a single hash (e.g. when a file is replaced) and forget its status. */
 export function evictBlob(hash: string): void {
   evict(hash);
   availability.delete(hash);
+  forgetThumbnailAttempts(hash);
 }
 
 /** Revoke every object URL and clear all caches. Called on document switch. */
@@ -347,6 +391,7 @@ export function resetBlobCache(): void {
   inFlight.clear();
   downloadsInFlight.clear();
   availability.clear();
+  for (const hash of [...thumbnailAttempts.keys()]) forgetThumbnailAttempts(hash);
 }
 
 /** Tune the transient LRU budget (mainly for tests). */

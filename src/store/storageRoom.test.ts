@@ -139,6 +139,11 @@ describe('making room (DSK-315)', () => {
     ],
     ['one with whiteboard notes', () => store('a', 1, { whiteboard: { boards: { b1: { notes: { n1: { text: 'kept here only' } } } } } })],
     ['one with notes in the older format', () => store('a', 1, { whiteboard: { notes: { n1: { text: 'kept here only' } } } })],
+    [
+      // The workspace's copy can still have the note, and would bring it back.
+      'one with no whiteboard notes, that remembers which were deleted',
+      () => store('a', 1, { whiteboard: { boards: { b1: { notes: {} } }, deletedNotes: { 'b1/n1': 5 } } }),
+    ],
     ['one with PDF settings', () => store('a', 1, { pdfSettings: { orientation: 'portrait' } })],
     ['a personal document', () => store('a', 1, { isRelayDocument: false })],
     ['a personal document that holds a workspace one', () => store('a', 1, { isRelayDocument: false, imported: { isRelayDocument: true } })],
@@ -148,6 +153,15 @@ describe('making room (DSK-315)', () => {
     const before = localStorage.getItem(key('a'));
     expect(room(undefined, keep)).toEqual({ stored: true, gone: ['b'] });
     expect(localStorage.getItem(key('a'))).toBe(before);
+  });
+
+  it.each([
+    ['is empty, with nothing deleted from it', { boards: { b1: { notes: {} } }, deletedNotes: {} }],
+    ['has nothing for a board, or for its notes', { boards: { b1: null, b2: {}, b3: { notes: null }, b4: { notes: { n1: null } } }, boardOrder: null }],
+  ])('lets a copy go whose whiteboard %s', (_, whiteboard) => {
+    fill();
+    store('a', 1, { whiteboard });
+    expect(room().gone).toEqual(['a']);
   });
 
   it('keeps every copy when the refused saves can’t be read', () => {

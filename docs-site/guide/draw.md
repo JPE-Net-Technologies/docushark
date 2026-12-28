@@ -79,7 +79,7 @@ Auto-layout arranges shapes by their connectors. `Ctrl+Shift+L` lays the selecti
 
 ## Groups {#groups}
 
-A group moves and copies as one. Select shapes and choose **Group** on the bar above them, or press `Ctrl+G`; **Ungroup** is in the same place, or `Ctrl+Shift+G`. Groups can hold groups.
+A group moves and copies as one. Select shapes and choose **Group** on the bar above them, or press `Ctrl+G`; **Ungroup** is in the same place, or `Ctrl+Shift+G`. Groups can hold groups. Deleting a group deletes what's in it; ungroup first to keep the shapes.
 
 - **Work inside one:** double-click it, then the shape you want. The status bar shows **In group**, and its **×** takes you back out.
 - **Name it:** choose **Name this group** on the bar, or type the name in **Properties**. The name finds it in **Layers** and when you [put it in your writing](./write#diagrams). It isn't drawn; a **Label**, in Properties, is.
@@ -101,7 +101,7 @@ A frame marks out an area of the canvas under a title: one part of a diagram, a 
 
 **Label a shape** by double-clicking it and typing. **Enter** keeps the label, **Shift+Enter** starts a new line, and **Escape** cancels the edit; clicking elsewhere keeps it too. Connectors take labels the same way. A group's label goes under **Label** in Properties.
 
-**Equations:** start a label with `=` and the rest is read as LaTeX. For example, `=\sum_{i=1}^{n} x_i` draws the sum.
+**Equations:** start a label with `=` and the rest is read as LaTeX. For example, `=\sum_{i=1}^{n} x_i` draws the sum. LaTeX that can't be read stays as you typed it, in red. PNG, SVG and PDF exports show the equation too; in an SVG it's an embedded image.
 
 **Fonts.** Shapes use the [document font](./write#document-font) until you give one its own. In Properties, choose **Font** under **Label**, or under **Text** for a text box:
 

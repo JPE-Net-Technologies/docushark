@@ -10,11 +10,11 @@ import { PDF_STYLE } from './style';
 import {
   drawLines,
   extractSegmentsDeep,
-  extractText,
+  heightOfLines,
   layoutLines,
   lineHeightOf,
   parseColor,
-  renderSegmentedText,
+  roomFor,
   type TextLine,
 } from './text';
 
@@ -53,6 +53,8 @@ interface TableGridCell {
   rowspan: number;
   /** Whether this is a header cell */
   isHeader: boolean;
+  /** Its content, as the lines it's drawn in */
+  lines: TextLine[];
 }
 
 /**
@@ -85,7 +87,7 @@ export function distributeColumnWidths(
  * 1. Determine the logical column count by scanning all rows.
  * 2. Build a grid model that tracks which cell occupies each (row, col) position.
  * 3. Compute column widths (from colwidth attrs when present, else equal).
- * 4. Compute row heights by measuring text in each cell's actual spanned width.
+ * 4. Lay out each cell's content in its actual spanned width, and size the rows to fit.
  */
 function computeTableLayout(ctx: PDFRenderContext, node: JSONContent): TableLayout {
   const rows = node.content || [];
@@ -137,6 +139,7 @@ function computeTableLayout(ctx: PDFRenderContext, node: JSONContent): TableLayo
         colspan,
         rowspan,
         isHeader,
+        lines: [],
       };
 
       // Fill every grid position this cell occupies
@@ -171,9 +174,9 @@ function computeTableLayout(ctx: PDFRenderContext, node: JSONContent): TableLayo
   const totalWidth = ctx.contentWidth;
   const colWidths = distributeColumnWidths(declared, totalWidth);
 
-  // Compute row heights by measuring cell content
-  const fontSize = PDF_STYLE.bodyFontSize - 1;
-  const lineH = fontSize * 0.352778 * PDF_STYLE.lineHeight;
+  // Lay out cell content, and compute row heights from it
+  const fontSize = PDF_STYLE.tableFontSize;
+  const lineH = lineHeightOf(fontSize);
   const rowHeights: number[] = Array(numRows).fill(lineH + PDF_STYLE.tableCellPadding * 2) as number[];
 
   for (let ri = 0; ri < numRows; ri++) {
@@ -188,11 +191,8 @@ function computeTableLayout(ctx: PDFRenderContext, node: JSONContent): TableLayo
       }
       const cellContentWidth = cellTotalWidth - PDF_STYLE.tableCellPadding * 2;
 
-      const text = extractText(gc.node);
-      ctx.doc.setFontSize(fontSize);
-      ctx.doc.setFont(ctx.textFont, gc.isHeader ? 'bold' : 'normal');
-      const wrappedLines = ctx.doc.splitTextToSize(text, Math.max(cellContentWidth, 5));
-      const neededHeight = wrappedLines.length * lineH + PDF_STYLE.tableCellPadding * 2;
+      gc.lines = cellLines(ctx, gc, fontSize, cellContentWidth);
+      const neededHeight = heightOfLines(gc.lines, fontSize) + PDF_STYLE.tableCellPadding * 2;
 
       if (gc.rowspan === 1) {
         // Single-row cell: just take the max
@@ -224,6 +224,18 @@ function computeTableLayout(ctx: PDFRenderContext, node: JSONContent): TableLayo
   };
 }
 
+const cellStyle = (cell: TableGridCell): string => (cell.isHeader ? 'bold' : 'normal');
+
+/** A cell's content as lines `width` wide; none when it's empty. */
+function cellLines(ctx: PDFRenderContext, cell: TableGridCell, fontSize: number, width: number): TextLine[] {
+  const segments = extractSegmentsDeep(cell.node);
+  if (!segments.map((s) => s.text).join('').trim()) return [];
+  const lines = layoutLines(ctx, segments, fontSize, cellStyle(cell), width);
+  // A line's height reaches the cell's border. Text doesn't fill it, but a fraction does.
+  if (lines[0]) lines[0].above = roomFor(lines[0].chunks, fontSize, PDF_STYLE.mathClearance).above;
+  return lines;
+}
+
 /**
  * Render a table node to PDF with borders, headers, cell backgrounds,
  * and colspan/rowspan merged cell support.
@@ -242,7 +254,7 @@ export async function renderTable(ctx: PDFRenderContext, node: JSONContent): Pro
   const layout = computeTableLayout(ctx, node);
   if (layout.numCols === 0) return;
 
-  const fontSize = PDF_STYLE.bodyFontSize - 1;
+  const fontSize = PDF_STYLE.tableFontSize;
   const tablePath = [...ctx.path];
   const headerRows = countHeaderRows(layout);
   const headerHeight = sumRows(layout, 0, headerRows);
@@ -291,7 +303,7 @@ export async function renderTable(ctx: PDFRenderContext, node: JSONContent): Pro
 
     if (rowHeight > room && end - ri === 1) {
       // Taller than a page: split by lines.
-      if (spaceLeft(ctx) < minimumRowPiece(fontSize)) continueOnNewPage(rowAt(ri), ri);
+      if (spaceLeft(ctx) < minimumRowPiece(layout, ri, fontSize)) continueOnNewPage(rowAt(ri), ri);
       drawSplitRow(ctx, layout, rows, ri, fontSize, rowAt(ri), () => continueOnNewPage(rowAt(ri), ri));
       ri++;
       continue;
@@ -350,9 +362,10 @@ function sumRows(layout: TableLayout, from: number, to: number): number {
   return sum;
 }
 
-/** The least room worth starting a split row in: one line and its padding. */
-function minimumRowPiece(fontSize: number): number {
-  return lineHeightOf(fontSize) + PDF_STYLE.tableCellPadding * 2;
+/** The least room worth starting a split row in: every cell's first line, and the padding. */
+function minimumRowPiece(layout: TableLayout, ri: number, fontSize: number): number {
+  const first = (layout.grid[ri] ?? []).map((cell) => (cell?.lines[0] ? heightOfLines(cell.lines, fontSize, 0, 1) : 0));
+  return Math.max(lineHeightOf(fontSize), ...first) + PDF_STYLE.tableCellPadding * 2;
 }
 
 /** A cell's x, width and height on the page (its spans included). */
@@ -410,14 +423,10 @@ function drawRow(
     const textY = ctx.y + PDF_STYLE.tableCellPadding - 1;
     const cellContentWidth = width - PDF_STYLE.tableCellPadding * 2;
 
-    const segments = extractSegmentsDeep(gc.node);
-    const plainText = segments.map((s) => s.text).join('');
-
-    if (plainText.trim()) {
-      const cellFontStyle = gc.isHeader ? 'bold' : 'normal';
+    if (gc.lines.length > 0) {
       const savedY = ctx.y;
       ctx.y = textY;
-      renderSegmentedText(ctx, segments, fontSize, cellFontStyle, textX, cellContentWidth, 'left', () => at);
+      drawLines(ctx, gc.lines, fontSize, cellStyle(gc), textX, cellContentWidth, 'left', () => at);
       ctx.y = savedY;
     }
   }
@@ -436,37 +445,37 @@ function drawSplitRow(
   at: BreakAt,
   nextPage: () => void
 ): void {
-  const lineH = lineHeightOf(fontSize);
   const pad = PDF_STYLE.tableCellPadding;
-  const cells: Array<{ cell: TableGridCell; x: number; width: number; lines: TextLine[]; style: string }> = [];
+  const cells: Array<{ cell: TableGridCell; x: number; width: number; from: number; to: number }> = [];
   for (let ci = 0; ci < layout.numCols; ci++) {
     const gc = layout.grid[ri]?.[ci];
     if (!gc || gc.originRow !== ri || gc.originCol !== ci) continue;
     const { x, width } = cellBox(ctx, layout, rows.length, ri, ci, gc);
-    const style = gc.isHeader ? 'bold' : 'normal';
-    const segments = extractSegmentsDeep(gc.node);
-    const hasText = segments.map((s) => s.text).join('').trim().length > 0;
-    const lines = hasText ? layoutLines(ctx, segments, fontSize, style, width - pad * 2) : [];
-    cells.push({ cell: gc, x, width, lines, style });
+    cells.push({ cell: gc, x, width, from: 0, to: 0 });
   }
-  const total = Math.max(1, ...cells.map((c) => c.lines.length));
+  const unfinished = (): boolean => cells.some((c) => c.to < c.cell.lines.length);
 
-  let from = 0;
-  while (from < total) {
-    const fits = Math.max(1, Math.floor((spaceLeft(ctx) - pad * 2) / lineH));
-    const to = Math.min(total, from + fits);
-    const pieceHeight = (to - from) * lineH + pad * 2;
-    for (const { cell, x, width, lines, style } of cells) {
+  do {
+    const room = spaceLeft(ctx) - pad * 2;
+    let pieceHeight = lineHeightOf(fontSize);
+    for (const c of cells) {
+      const { lines } = c.cell;
+      c.from = c.to;
+      // As many lines as fit, and one that fits nowhere rather than none for ever.
+      while (c.to < lines.length && (c.to === c.from || heightOfLines(lines, fontSize, c.from, c.to + 1) <= room)) c.to++;
+      pieceHeight = Math.max(pieceHeight, heightOfLines(lines, fontSize, c.from, c.to));
+    }
+    pieceHeight += pad * 2;
+    for (const { cell, x, width, from, to } of cells) {
       drawCellFrame(ctx, cell, x, width, pieceHeight);
-      if (from < lines.length) {
+      if (from < to) {
         const savedY = ctx.y;
         ctx.y = ctx.y + pad - 1;
-        drawLines(ctx, lines, fontSize, style, x + pad, width - pad * 2, 'left', () => at, from, Math.min(to, lines.length));
+        drawLines(ctx, cell.lines, fontSize, cellStyle(cell), x + pad, width - pad * 2, 'left', () => at, from, to);
         ctx.y = savedY;
       }
     }
     ctx.y += pieceHeight;
-    from = to;
-    if (from < total) nextPage();
-  }
+    if (unfinished()) nextPage();
+  } while (unfinished());
 }

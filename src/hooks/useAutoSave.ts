@@ -15,6 +15,9 @@ import { useRichTextStore } from '../store/richTextStore';
 import { useRichTextPagesStore, type RichTextPage } from '../store/richTextPagesStore';
 import { prosePageMetaChanged } from '../collaboration/proseInvariant';
 import { useDocumentSettingsStore } from '../store/documentSettingsStore';
+import { useFieldStore } from '../store/fieldStore';
+import { useReferenceStore } from '../store/referenceStore';
+import { useWhiteboardStore } from '../store/whiteboardStore';
 import {
   isAutoSaveSuppressed,
   withAutoSaveSuppressed,
@@ -128,25 +131,23 @@ function install(debounceMs: number): void {
   });
   registerSaveNow(saveNow);
 
-  useDocumentStore.subscribe(() => {
+  const documentChanged = (): void => {
     if (isAutoSaveSuppressed()) return;
     usePersistenceStore.getState().markDirty();
     scheduleDebouncedSave();
-  });
+  };
+
+  useDocumentStore.subscribe(documentChanged);
 
   usePageStore.subscribe((state, prevState) => {
-    if (isAutoSaveSuppressed()) return;
     if (state.pages !== prevState.pages || state.pageOrder !== prevState.pageOrder) {
-      usePersistenceStore.getState().markDirty();
-      scheduleDebouncedSave();
+      documentChanged();
     }
   });
 
   useRichTextStore.subscribe((state, prevState) => {
-    if (isAutoSaveSuppressed()) return;
     if (state.isDirty && !prevState.isDirty) {
-      usePersistenceStore.getState().markDirty();
-      scheduleDebouncedSave();
+      documentChanged();
     }
   });
 
@@ -156,19 +157,37 @@ function install(debounceMs: number): void {
   // isn't a change to the document. A page's text is left to the editor's
   // dirty flag above, so typing keeps its save rhythm.
   useRichTextPagesStore.subscribe((state, prevState) => {
-    if (isAutoSaveSuppressed()) return;
     if (state.pageOrder !== prevState.pageOrder || writingPagesChanged(prevState.pages, state.pages)) {
-      usePersistenceStore.getState().markDirty();
-      scheduleDebouncedSave();
+      documentChanged();
     }
   });
 
   // A document setting is part of the document, such as its font (DSK-246).
   useDocumentSettingsStore.subscribe((state, prevState) => {
-    if (isAutoSaveSuppressed()) return;
     if (state.settings !== prevState.settings) {
-      usePersistenceStore.getState().markDirty();
-      scheduleDebouncedSave();
+      documentChanged();
+    }
+  });
+
+  // So are its references, its fields and its whiteboard's notes. Whether the
+  // whiteboard is open, and at which board, isn't a change to the document.
+  useReferenceStore.subscribe((state, prevState) => {
+    if (
+      state.items !== prevState.items ||
+      state.itemOrder !== prevState.itemOrder ||
+      state.activeStyle !== prevState.activeStyle
+    ) {
+      documentChanged();
+    }
+  });
+  useFieldStore.subscribe((state, prevState) => {
+    if (state.fields !== prevState.fields || state.order !== prevState.order) {
+      documentChanged();
+    }
+  });
+  useWhiteboardStore.subscribe((state, prevState) => {
+    if (state.boards !== prevState.boards || state.boardOrder !== prevState.boardOrder) {
+      documentChanged();
     }
   });
 

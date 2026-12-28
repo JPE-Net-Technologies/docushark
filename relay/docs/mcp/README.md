@@ -151,8 +151,8 @@ icons directly — build those with `add_shape(s)`.
 
 | Tool | Purpose |
 | -- | -- |
-| `delete_shape` | Delete a shape by id. **Cascade-removes** any connectors attached to it (start or end), so no dangling connectors are left; returns the ids actually deleted. |
-| `delete_shapes` | Delete several shapes in one write, all or none: an id that isn't on the page refuses the call (`ERR_SHAPE_NOT_FOUND` lists them). Attached connectors go too, as with `delete_shape`. To undo a generated diagram, pass its ids. |
+| `delete_shape` | Delete a shape by id; a group goes with every shape in it. **Cascade-removes** any connectors attached to a deleted shape (start or end), so no dangling connectors are left; returns the ids actually deleted. |
+| `delete_shapes` | Delete several shapes in one write, all or none: an id that isn't on the page refuses the call (`ERR_SHAPE_NOT_FOUND` lists them). A group's shapes and attached connectors go too, as with `delete_shape`. To undo a generated diagram, pass its ids. |
 | `delete_prose_page` | Delete a prose page by id. Refuses to delete the **last** remaining prose page. In a connected editor the page's *tab* may persist until reload (the prose page list isn't yet live-synced); its content is cleared immediately. |
 | `delete_canvas_page` | Delete a canvas page by id. Refuses to delete the **last** remaining canvas page. Repoints the active page if the deleted one was active; a connected app reloads. |
 | `delete_document` | **Permanently** delete a whole document and all its pages, prose, and blobs — cannot be undone on the server. Anyone currently viewing it has it moved to their local Trash. Returns `{ deleted: id }`. |

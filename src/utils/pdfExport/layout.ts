@@ -15,6 +15,7 @@ import { newPage, type PDFCanvasPage, type PDFRenderContext, type PDFRichTextPag
 import type { PdfDoc } from './doc';
 import { renderCoverPage, tableOfContentsLayout } from './furniture';
 import { loadBlobAsDataUrl, loadEmbeddedImages } from './images';
+import { prepareEquations } from './math';
 import { type BlockStart, Pager, type PageBreak } from './pager';
 import { renderChild } from './registry';
 // Registers a renderer for every node type.
@@ -29,6 +30,9 @@ const QUALITY_TO_COMPRESSION: Record<PDFQuality, ImageCompression> = {
   high: 'MEDIUM',     // Balanced (default)
   print: 'SLOW',      // Best compression for smallest files
 };
+
+/** Pixels to the inch in an equation's picture, at most. Its edges are smooth, so this prints sharp. */
+const MAX_EQUATION_DPI = 400;
 
 /** What to lay out: the same arguments `exportToPdf` takes. */
 export interface LayoutInput {
@@ -85,6 +89,14 @@ export async function layOut(doc: PdfDoc, textFont: string, input: LayoutInput, 
     }
   }
 
+  // Set the pages' equations, which the layout needs the sizes of. Their lines
+  // are as fine as text's, so their pictures get more pixels than photos do, up
+  // to where more only makes the export slower: jsPDF works on each in turn.
+  const equations = await prepareEquations(
+    pagesToRender.slice(firstPage).map((page) => page.content.content),
+    doc.measuring ? null : Math.min(MAX_EQUATION_DPI, 2 * PDF_QUALITY_DPI[options.quality]),
+  );
+
   // Load cover page logo if needed
   let logoDataUrl: string | null = null;
   if (options.coverPage.enabled && options.coverPage.logoBlobId) {
@@ -115,6 +127,7 @@ export async function layOut(doc: PdfDoc, textFont: string, input: LayoutInput, 
     showPageNumbers: options.showPageNumbers,
     pageNumberFormat: options.pageNumberFormat,
     images,
+    equations,
     imageCompression: QUALITY_TO_COMPRESSION[options.quality],
     imageDpi: PDF_QUALITY_DPI[options.quality],
     pageIdToPdfPage: {},

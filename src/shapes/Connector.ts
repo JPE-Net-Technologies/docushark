@@ -22,6 +22,8 @@ import { renderLabel } from './label/renderLabel';
 import { CONNECTOR_LABEL_SPEC, CONNECTOR_LABEL_MAX_WIDTH } from './label/specs';
 import type { LabelOverflow } from './label/LabelSpec';
 import { canvasFont } from '../fonts/canvasFont';
+import { knownSize } from '../utils/equationPicture';
+import { extractLatex, isLatexText } from '../utils/textUtils';
 
 /**
  * The colour runs along one leg of a connector: the whole leg in the stroke's
@@ -1095,12 +1097,19 @@ function computeConnectorLabelBox(
 
   const { point } = getPointAlongPath(points, shape.labelPosition ?? 0.5);
   const labelFontSize = shape.labelFontSize ?? 12;
-  ctx.font = `${labelFontSize}px ${canvasFont(shape.labelFontFamily)}`;
-  const textWidth = ctx.measureText(shape.label).width;
   const cx = point.x + (shape.labelOffsetX ?? 0);
   const cy = point.y + (shape.labelOffsetY ?? 0);
-  const halfW = textWidth / 2 + 6;
-  const halfH = labelFontSize / 2 + 4;
+  // An equation's own size, once it has been drawn; until then its source shows.
+  const equation = isLatexText(shape.label) ? knownSize(extractLatex(shape.label), true) : undefined;
+  let halfW: number;
+  let halfH = labelFontSize / 2 + 4;
+  if (equation) {
+    halfW = (equation.width * labelFontSize) / 2 + 6;
+    halfH = Math.max(halfH, ((equation.ascent + equation.depth) * labelFontSize) / 2 + 4);
+  } else {
+    ctx.font = `${labelFontSize}px ${canvasFont(shape.labelFontFamily)}`;
+    halfW = ctx.measureText(shape.label).width / 2 + 6;
+  }
   return new Box(cx - halfW, cy - halfH, cx + halfW, cy + halfH);
 }
 

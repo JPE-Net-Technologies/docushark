@@ -44,11 +44,11 @@ The dialog sets:
 
 **Page breaks** fall where they would in a printed book. A heading moves to the next page rather than sit alone at the foot of one. A table that runs onto another page repeats its header row, and long code blocks and tall table rows continue on the next page.
 
-**Emoji** print as small pictures, in colour as on screen, which can't be selected or searched.
+**Emoji and equations** print as small pictures, as they look on screen, which can't be selected or searched.
 
 **Diagrams** print as shapes and text rather than as pictures, so they stay sharp at any zoom and their labels can be selected and searched, except that:
 
-- A label in Chinese, Japanese or Korean, with emoji, or in a script such as Arabic or Hebrew prints as a picture of the label.
+- An equation, or a label in Chinese, Japanese or Korean, with emoji, or in a script such as Arabic or Hebrew, prints as a picture of the label.
 - A class or entity name too long for its box is set smaller to fit, where the canvas narrows its letters.
 - Shadows are left out, and a gradient or pattern fill prints in its first colour.
 

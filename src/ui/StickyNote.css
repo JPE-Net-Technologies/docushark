@@ -316,6 +316,22 @@
   text-decoration: line-through;
 }
 
+/* Room for "a." or "10.", which the note's edge cut off. */
+.note-content ol {
+  padding-left: 1.5em;
+}
+
+/* A pasted table. The lines it came with aren't kept. */
+.note-content table {
+  border-collapse: collapse;
+}
+
+.note-content td,
+.note-content th {
+  padding: 1px 5px;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+}
+
 /* Scrollbar styling */
 .note-content::-webkit-scrollbar {
   width: 4px;

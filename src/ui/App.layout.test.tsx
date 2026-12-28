@@ -38,7 +38,13 @@ vi.mock('./home/DocumentsHome', () => ({ DocumentsHome: () => null }));
 vi.mock('./SettingsModal', () => ({ SettingsModal: () => null }));
 vi.mock('./CommandPalette', () => ({ CommandPalette: () => null }));
 vi.mock('./ShapeSearchPanel', () => ({ ShapeSearchPanel: () => null }));
-vi.mock('./Whiteboard', () => ({ Whiteboard: () => null }));
+const whiteboard = vi.hoisted(() => ({ canBeDrawn: true }));
+vi.mock('./Whiteboard', () => ({
+  Whiteboard: () => {
+    if (!whiteboard.canBeDrawn) throw new Error('a note that can’t be drawn');
+    return null;
+  },
+}));
 vi.mock('./pages/PageStrip', () => ({ PageStrip: () => null }));
 vi.mock('./pages/PagesOverlay', () => ({ PagesOverlay: () => null }));
 vi.mock('./integrations/MirrorDialogsHost', () => ({ MirrorDialogsHost: () => null }));
@@ -107,6 +113,20 @@ describe('App layout regions (DSK-52)', () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it('stays when the whiteboard can’t be drawn', async () => {
+    // What a note holds comes with the document, which opens again at the next start.
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    whiteboard.canBeDrawn = false;
+    try {
+      const page = await renderIn('relaxed', { focus: 'split' });
+      expect(order(page)).toEqual(['document-editor', 'canvas']);
+      expect(page.textContent).toContain('Whiteboard encountered an error');
+    } finally {
+      whiteboard.canBeDrawn = true;
+      vi.restoreAllMocks();
+    }
   });
 
   describe('Relaxed: the writing is the primary region', () => {

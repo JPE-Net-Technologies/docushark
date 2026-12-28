@@ -217,6 +217,20 @@ describe('an editable canvas (the same paths, for contrast)', () => {
     expect(shapeCount()).toBe(2);
   });
 
+  it('Import diagram… offers every kind of diagram there is an importer for, and adds the one picked', async () => {
+    let offered = '';
+    vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(function (this: HTMLInputElement) {
+      offered = this.accept;
+      Object.defineProperty(this, 'files', { value: [new File(['graph TD; A-->B'], 'flow.mmd')] });
+      this.dispatchEvent(new Event('change'));
+    });
+    mountCanvas();
+    window.dispatchEvent(new CustomEvent('docushark:import-diagram'));
+    await settle();
+    expect(offered.split(',').sort()).toEqual(['.drawio', '.excalidraw', '.mermaid', '.mmd']);
+    expect(shapeCount()).toBe(2);
+  });
+
   it('a dropped file, a dragged shape and a desktop drop are added', async () => {
     const view = mountCanvas();
     dropOn(view.container.firstElementChild!, { files: [textFile()] });

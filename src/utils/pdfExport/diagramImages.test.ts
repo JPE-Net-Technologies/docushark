@@ -5,18 +5,22 @@
  * icons still on their way.
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { MissingImage } from '../drawnImages';
 import type { ExportData, ExportOptions } from '../exportUtils';
 
-const h = vi.hoisted(() => ({ limits: [] as number[], waits: 0, draws: 0 }));
+const h = vi.hoisted(() => ({ limits: [] as number[], waits: 0, draws: 0, missing: [] as MissingImage[] }));
 vi.mock('../exportUtils', async (original) => ({
   ...(await original<typeof import('../exportUtils')>()),
   exportToPng: async (_data: ExportData, options: ExportOptions) => {
     h.limits.push(options.imagesWait!.leftMs);
     options.imagesWait!.leftMs -= h.waits;
     vi.setSystemTime(Date.now() + h.waits + h.draws);
+    options.onImagesMissing!(h.missing);
     return new Blob(['png']);
   },
+  imagesForDrawing: async (_data: ExportData, options: ExportOptions) => options.onImagesMissing!(h.missing),
 }));
+vi.mock('./diagramVectors', () => ({ prepareVectorFonts: async () => [], drawShapesAsVectors: () => {} }));
 
 import '../../shapes/Rectangle';
 import '../../shapes/Group';
@@ -43,7 +47,7 @@ const newPdf = () =>
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
-  Object.assign(h, { limits: [], waits: 0, draws: 0 });
+  Object.assign(h, { limits: [], waits: 0, draws: 0, missing: [] });
   const base = { rotation: 0, opacity: 1, locked: false, visible: true, x: 0, y: 0 };
   useDocumentStore.setState({
     shapes: {
@@ -70,4 +74,16 @@ it('is only waiting, not the time the diagrams take to draw', async () => {
   h.draws = 9000;
   for (let i = 0; i < 3; i++) await renderEmbeddedGroup(pdf, { attrs: { groupId: 'g' } });
   expect(h.limits).toEqual([10_000, 10_000, 10_000]);
+});
+
+it.each([['shapes and text', { vectors: {} }], ['a picture', {}]])('says so when an equation in one didn’t load, drawn as %s', async (_how, doc) => {
+  const noteLeftOut = vi.fn();
+  const pdf = { ...newPdf(), doc: { measuring: false, addImage: vi.fn(), noteLeftOut, ...doc } } as unknown as PDFRenderContext;
+  const image = { ready: () => false, loading: () => false };
+  h.missing = [image];
+  await renderEmbeddedGroup(pdf, { attrs: { groupId: 'g' } });
+  expect(noteLeftOut, 'an icon isn’t one').not.toHaveBeenCalled();
+  h.missing = [image, { ...image, equation: true }];
+  await renderEmbeddedGroup(pdf, { attrs: { groupId: 'g' } });
+  expect(noteLeftOut.mock.calls).toEqual([['equations']]);
 });

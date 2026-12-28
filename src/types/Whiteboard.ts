@@ -50,7 +50,7 @@ export interface WhiteboardNote {
   height: number;
   /** Note background color (hex string) */
   color: string;
-  /** HTML content (allowed: b, i, u, s, br, strong, em, strike) */
+  /** HTML content. It comes with the document, so it's cleaned before it's shown (`sanitizeNoteHtml`). */
   content: string;
   /** Z-index for stacking order */
   zIndex: number;
@@ -89,18 +89,167 @@ export interface WhiteboardState {
   boardOrder: string[];
   /** Currently active board ID */
   activeBoardId: string | null;
-  /** Whether the whiteboard overlay is visible */
+  /** Whether the whiteboard overlay is visible. Not part of a document, which stores `false`. */
   isVisible: boolean;
+  /**
+   * The notes that were deleted, by {@link noteKey}, and when: notes don't
+   * sync, so another copy of the document can still have them.
+   */
+  deletedNotes?: Record<string, number>;
 }
 
 /**
  * Legacy single-board snapshot format (pre-multi-board).
- * Used only for backwards-compatible migration in loadSnapshot.
+ * Used only for backwards-compatible migration in {@link withBoards}.
  */
 export interface LegacyWhiteboardSnapshot {
   notes?: Record<string, WhiteboardNote>;
   noteOrder?: string[];
   isVisible?: boolean;
+}
+
+/** A note among all the boards': a duplicated board's notes keep their ids. */
+export const noteKey = (boardId: string, noteId: string): string => `${boardId}/${noteId}`;
+
+/** Every note on the boards. */
+const notesOn = (boards: WhiteboardState['boards']) =>
+  Object.entries(boards).flatMap(([boardId, board]) =>
+    Object.entries(board.notes).map(([id, note]) => ({ board, id, note, key: noteKey(boardId, id) })),
+  );
+
+/** When a note was last changed. One that doesn't say comes before any that does. */
+const changedAt = (note: WhiteboardNote | undefined): number => (note && Number.isFinite(note.modifiedAt) ? note.modifiedAt : 0);
+
+/**
+ * The time of a change to a note, or of its deletion, made now. It's always
+ * after the note's last change, which may be from a device whose clock is ahead.
+ */
+export const timeAfter = (note: WhiteboardNote | undefined): number => Math.max(Date.now(), changedAt(note) + 1);
+
+/** Whether a note was deleted after its last change. One changed on another device at that very moment is kept. */
+const isDeleted = (note: WhiteboardNote, deletedAt: number | undefined): boolean => deletedAt !== undefined && deletedAt > changedAt(note);
+
+/** The deletions in all of these, each at its latest time. What isn't a time is left out. */
+function joinDeletions(...records: WhiteboardState['deletedNotes'][]): Record<string, number> {
+  const joined = new Map<string, number>();
+  for (const [key, at] of records.flatMap((record) => Object.entries(record ?? {}))) {
+    if (Number.isFinite(at)) joined.set(key, Math.max(at, joined.get(key) ?? at));
+  }
+  return Object.fromEntries(joined);
+}
+
+/** A whiteboard's list of deleted notes: nothing at all when there are none. */
+export const withDeletions = (deletedNotes: Record<string, number>): Pick<WhiteboardState, 'deletedNotes'> =>
+  Object.keys(deletedNotes).length > 0 ? { deletedNotes } : {};
+
+/**
+ * The most deletions a document stores of notes that no other copy is known to
+ * have, so that they don't add up for as long as it's used. A copy that hasn't
+ * been seen can still bring back a note deleted before those.
+ */
+export const MAX_DELETED_NOTES = 1000;
+
+/** The deletions a document stores: all those of notes that another copy may have, and the latest of the rest. */
+export function deletionsToStore(
+  deleted: Record<string, number> | undefined,
+  mayBeElsewhere: (key: string) => boolean,
+): Pick<WhiteboardState, 'deletedNotes'> {
+  const latestFirst = Object.entries(deleted ?? {}).sort(([, a], [, b]) => b - a);
+  const needed = latestFirst.filter(([key]) => mayBeElsewhere(key));
+  const rest = latestFirst.filter(([key]) => !mayBeElsewhere(key)).slice(0, MAX_DELETED_NOTES);
+  return withDeletions(Object.fromEntries([...needed, ...rest]));
+}
+
+/** What's stored there, when it's an object, and an empty one otherwise. */
+const asObject = (stored: unknown): object => (typeof stored === 'object' && stored !== null ? stored : {});
+
+/** The objects stored by id, without anything else that's stored among them. */
+const storedIn = <T>(stored: unknown): [id: string, item: Partial<T>][] =>
+  Object.entries(asObject(stored)).filter(([, item]) => typeof item === 'object' && item !== null);
+
+/** The ids of these in their stored order, each once, and after them any that the order leaves out. */
+function inOrder(order: unknown, items: object): string[] {
+  const ids = new Set(Object.keys(items));
+  const listed = Array.isArray(order) ? order.filter((id) => ids.has(id)) : [];
+  return [...new Set([...listed, ...ids])];
+}
+
+/** A note with all it takes to show it. A time it doesn't have stays out: it would say it was changed just now. */
+function wholeNote(id: string, stored: Partial<WhiteboardNote>): WhiteboardNote {
+  const { createdAt: _created, modifiedAt: _modified, ...usual } = createNote(id, 0, 0);
+  const missing = Object.entries(usual).filter(([key, value]) => typeof stored[key as keyof WhiteboardNote] !== typeof value);
+  return { ...stored, ...Object.fromEntries(missing), id } as WhiteboardNote;
+}
+
+/** A board with a name for its tab, and all its notes in its order. `position`: where it comes, for one without a name. */
+function wholeBoard(id: string, stored: Partial<WhiteboardBoard>, position: number): WhiteboardBoard {
+  const name = typeof stored.name === 'string' && stored.name ? stored.name : `Board ${position}`;
+  const notes = Object.fromEntries(storedIn<WhiteboardNote>(stored.notes).map(([noteId, note]) => [noteId, wholeNote(noteId, note)]));
+  return { ...createBoard(id, name), ...stored, id, name, notes, noteOrder: inOrder(stored.noteOrder, notes) };
+}
+
+/**
+ * What a document has stored, in the multi-board format, with what's missing
+ * from it filled in: a file written by hand or by another program can leave
+ * out an order, a board's notes or a note's colour, and such a document still
+ * opens. A note it still has isn't deleted, whatever it says.
+ */
+export function withBoards(snapshot: WhiteboardState | LegacyWhiteboardSnapshot): WhiteboardState {
+  const { notes, noteOrder, ...modern } = asObject(snapshot) as Partial<WhiteboardState & LegacyWhiteboardSnapshot>;
+  const several = storedIn<WhiteboardBoard>(modern.boards);
+  const stored = several.length > 0 || !notes ? several : storedIn<WhiteboardBoard>({ 'migrated-board': { notes, noteOrder } });
+  // There's always a board to write on.
+  const boards =
+    stored.length > 0
+      ? Object.fromEntries(stored.map(([id, board], index) => [id, wholeBoard(id, board, index + 1)]))
+      : createEmptyWhiteboardState().boards;
+  const boardOrder = inOrder(modern.boardOrder, boards);
+  const activeBoardId = boardOrder.find((id) => id === modern.activeBoardId) ?? boardOrder[0] ?? null;
+  const deletedNotes = joinDeletions(modern.deletedNotes);
+  for (const { key } of notesOn(boards)) delete deletedNotes[key];
+  return { ...modern, boards, boardOrder, activeBoardId, isVisible: modern.isVisible === true, deletedNotes };
+}
+
+/** The notes on all of a whiteboard's boards, by {@link noteKey}. */
+export const notesByKey = (whiteboard: WhiteboardState | undefined): Record<string, WhiteboardNote> =>
+  Object.fromEntries(whiteboard ? notesOn(withBoards(whiteboard).boards).map(({ key, note }) => [key, note]) : []);
+
+/**
+ * This device's notes and those in another copy of the document, put together.
+ * Where both have a note, the one changed last is kept. One deleted in either
+ * after its last change is gone, and stays on the list of deleted notes for the
+ * next copy; one changed since is kept, and leaves that list.
+ */
+export function mergeNotes(theirs: WhiteboardState | undefined, mine: WhiteboardState | undefined): WhiteboardState | undefined {
+  if (!theirs || !mine) return mine ?? theirs;
+  const from = withBoards(theirs);
+  const { deletedNotes, ...merged } = withBoards(mine);
+  const deleted = joinDeletions(from.deletedNotes, deletedNotes);
+  for (const boardId of from.boardOrder) {
+    const { notes, noteOrder, ...board } = from.boards[boardId]!;
+    for (const id of noteOrder) {
+      const note = notes[id]!;
+      if (isDeleted(note, deleted[noteKey(boardId, id)])) continue;
+      if (!merged.boards[boardId]) {
+        merged.boards[boardId] = { ...board, notes: {}, noteOrder: [] };
+        merged.boardOrder.push(boardId);
+      }
+      const into = merged.boards[boardId];
+      const here = into.notes[id];
+      if (here && changedAt(here) >= changedAt(note)) continue;
+      if (!here) into.noteOrder.push(id);
+      into.notes[id] = note;
+    }
+  }
+  for (const { board, id, note, key } of notesOn(merged.boards)) {
+    if (isDeleted(note, deleted[key])) {
+      delete board.notes[id];
+      board.noteOrder = board.noteOrder.filter((other) => other !== id);
+    } else {
+      delete deleted[key];
+    }
+  }
+  return { ...merged, ...withDeletions(deleted) };
 }
 
 /**
@@ -159,28 +308,4 @@ export function createNote(
     createdAt: now,
     modifiedAt: now,
   };
-}
-
-/**
- * Sanitize note content to only allow safe HTML tags.
- * Allowed: <b>, <i>, <u>, <s>, <br>, <strong>, <em>, <strike>
- */
-export function sanitizeNoteContent(html: string): string {
-  let sanitized = html
-    .replace(/<script[^>]*>.*?<\/script>/gi, '')
-    .replace(/<style[^>]*>.*?<\/style>/gi, '')
-    .replace(/on\w+\s*=/gi, '');
-
-  sanitized = sanitized.replace(/<(\/?)[^>]+>/gi, (match) => {
-    const tagMatch = match.match(/<(\/?)(\w+)/);
-    if (tagMatch) {
-      const tag = tagMatch[2]?.toLowerCase();
-      if (tag && ['b', 'i', 'u', 's', 'br', 'strong', 'em', 'strike'].includes(tag)) {
-        return match;
-      }
-    }
-    return '';
-  });
-
-  return sanitized;
 }
