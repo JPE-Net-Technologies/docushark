@@ -5,9 +5,9 @@
  * - **floating**: a window that can be moved over the page.
  * - **modal**: the full screen.
  *
- * A pane and a window both need room to sit beside something. On a phone, in a
- * narrow or short window, and in the writing's own full screen, a file always
- * takes the full screen, whatever was last chosen.
+ * A pane needs room to sit beside something: in a narrow window, and in the
+ * writing's own full screen, a docked file takes the full screen instead. On a
+ * phone every file does, whatever was last chosen.
  */
 
 import type { EditingSurface, LayoutMode, RelaxedFocus } from './layout/types';

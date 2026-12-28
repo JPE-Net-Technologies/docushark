@@ -136,7 +136,7 @@ PDFs, spreadsheets, images, audio, video and any other file can live in a docume
 
 **Open a file** by clicking its chip or double-clicking its card. It opens beside your writing or your diagram, so you can read it while you work. When both are on screen, it takes the diagram's place until you close it; in a wide window, a file opened from the canvas sits beside them both. Drag the divider to give it more or less room, and close it with **×** at its top right, or with `Escape` while you're in it.
 
-**Float** puts the file in a window you can move and resize, and **Full screen** gives it the whole page. **Dock** brings it back beside your work. The next file opens the way you chose last. On a phone or in a narrow window, a file always fills the screen. In a PDF's immersive reading, which full screen offers, the last button in the strip at the top brings the viewer's controls back.
+**Float** puts the file in a window you can move and resize, and **Full screen** gives it the whole page. **Dock** brings it back beside your work. The next file opens the way you chose last. On a phone a file always fills the screen, and in a narrow window it fills the screen instead of docking. In a PDF's immersive reading, which full screen offers, the last button in the strip at the top brings the viewer's controls back.
 
 | File | What the viewer offers |
 |---|---|
