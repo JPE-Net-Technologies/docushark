@@ -34,7 +34,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { ModalShell } from '../components/ModalShell';
-import { webClient, type WorkspaceMember } from '../../api/webClient';
+import { webClient, WebClientError, type WorkspaceMember } from '../../api/webClient';
 import { whatWentWrong } from '../../api/whatWentWrong';
 import { userFromRelayToken } from '../../api/relayTokenUser';
 import { useConnectionStore } from '../../store/connectionStore';
@@ -93,7 +93,8 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
 
   const [roster, setRoster] = useState<WorkspaceMember[]>([]);
   const [loading, setLoading] = useState(true);
-  const [rosterError, setRosterError] = useState<string | null>(null);
+  // `refused`: the website answered, and it's about this person rather than the list.
+  const [rosterError, setRosterError] = useState<{ said: string; refused: boolean } | null>(null);
 
   // One roster fetch for the whole panel — both rungs read it, so fetching per
   // rung would double the control-plane round-trip on every open.
@@ -110,7 +111,8 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
       useWorkspaceDirectory.getState().setMembers(members);
     } catch (err) {
       setRoster([]);
-      setRosterError(whatWentWrong(err, 'Try again in a moment.'));
+      const refused = err instanceof WebClientError && (err.code === 'not_signed_in' || err.status === 401 || err.status === 403);
+      setRosterError({ said: whatWentWrong(err, 'Try again in a moment.'), refused });
     } finally {
       setLoading(false);
     }
@@ -164,11 +166,13 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
         </p>
       ) : rosterError ? (
         <div className="access-panel__notice" role="alert">
-          <p>The people in this workspace couldn’t be loaded. {rosterError}</p>
-          <p className="access-panel__hint">
-            A self-hosted or offline workspace has no member directory. Document
-            sharing still works below.
-          </p>
+          <p>The people in this workspace couldn’t be loaded. {rosterError.said}</p>
+          {rosterError.refused ? null : (
+            <p className="access-panel__hint">
+              A self-hosted or offline workspace has no member directory. Document
+              sharing still works below.
+            </p>
+          )}
           <button type="button" className="access-panel__btn" onClick={() => void loadRoster()}>
             <RefreshCw size={14} aria-hidden="true" /> Try again
           </button>

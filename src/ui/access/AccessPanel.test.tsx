@@ -250,6 +250,19 @@ describe('AccessPanel — what it says when something fails', () => {
     const said = await screen.findByRole('alert');
     expect(said.textContent).toContain('The people in this workspace couldn’t be loaded.');
     expect(said.textContent).not.toContain('http_500');
+    expect(said.textContent).toContain('Document sharing still works below.');
+  });
+
+  it.each([
+    [new WebClientError(401, 'invalid_token'), 'You’re signed out of the workspace.'],
+    [new WebClientError(403, 'forbidden'), 'You aren’t in this workspace any more.'],
+    [new WebClientError(0, 'not_signed_in', 'Not signed in to the cloud'), 'You’re signed out of the workspace.'],
+  ])('and doesn’t promise that sharing still works to somebody who’s out (%s)', async (error, why) => {
+    h.getWorkspaceMembers.mockRejectedValue(error);
+    render(<AccessPanel scope="workspace" documentId={null} onClose={vi.fn()} />);
+    const said = await screen.findByRole('alert');
+    expect(said.textContent).toContain(why);
+    expect(said.textContent).not.toContain('Document sharing still works');
   });
 });
 
