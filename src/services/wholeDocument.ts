@@ -1,0 +1,144 @@
+/**
+ * A workspace document with everything there is of it, for a copy that takes the
+ * place of the workspace's.
+ *
+ * It's taken from the open document, once that is live and in sync. Only there
+ * is what was typed here, sent or not, together with what everybody else did.
+ * The body the workspace serves is written down every few seconds, so it lacks
+ * the last of them, and the copy stored here lacks what others did on pages
+ * that weren't open.
+ */
+import { DOMSerializer, type Schema } from '@tiptap/pm/model';
+import { yXmlFragmentToProseMirrorRootNode } from 'y-prosemirror';
+import { applyUpdate, Doc as YDoc, encodeStateAsUpdate } from 'yjs';
+import { isCollabContentDoc, useCollaborationStore } from '../collaboration/collaborationStore';
+import { ensureProseSchema } from '../collaboration/proseSchema';
+import { getSyncStateManager } from '../collaboration/SyncStateManager';
+import { DocumentVersionError } from '../migrations/documentMigrations';
+import { resolveDrawOrder } from '../shapes/GroupHierarchy';
+import { deriveBlobReferences } from '../storage/AssetBundler';
+import { runBeforeDocumentSwitch } from '../store/autoSaveGuard';
+import { relaySessionUsable } from '../store/connectionStore';
+import { pendingPagesForDoc, usePendingSyncPages } from '../store/pendingSyncPages';
+import { NoRoomToOpenError, usePersistenceStore, withNotesFromHere } from '../store/persistenceStore';
+import { holdsRefusedSave } from '../store/refusedSaves';
+import { RelayDocumentUnavailableOfflineError, editorCopy, useRelayDocumentStore } from '../store/relayDocumentStore';
+import type { DiagramDocument } from '../types/Document';
+import { MoveStoppedError } from './transferErrors';
+
+/** How long the open document gets to be in step: longer than an unreachable relay is waited for (`useRelayOutOfReach`). */
+const IN_STEP_WITHIN_MS = 20_000;
+
+const isOpen = (docId: string) => usePersistenceStore.getState().currentDocumentId === docId;
+
+/** Whether the open document has all the workspace does, now, with this device's sync data and the pages made offline. */
+function isInStep(docId: string): boolean {
+  const { isAdopted, getSyncProvider } = useCollaborationStore.getState();
+  return (
+    isOpen(docId) &&
+    isCollabContentDoc(docId) &&
+    isAdopted &&
+    getSyncProvider()?.isSynced() === true &&
+    pendingPagesForDoc(docId).length === 0
+  );
+}
+
+function becomesInStep(docId: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const look = () => {
+      if (isInStep(docId)) end(true);
+      else if (!isOpen(docId)) end(false);
+    };
+    const end = (inStep: boolean) => {
+      clearTimeout(timer);
+      stops.forEach((stop) => stop());
+      resolve(inStep);
+    };
+    const timer = setTimeout(() => end(false), IN_STEP_WITHIN_MS);
+    const stops = [useCollaborationStore, usePendingSyncPages, usePersistenceStore].map((store) => store.subscribe(look));
+    look();
+  });
+}
+
+/**
+ * Open a workspace document, if it isn't open, and wait until everything of it
+ * is here. Its session brings in what this device hasn't sent.
+ */
+export async function openWhole(docId: string): Promise<void> {
+  if (!relaySessionUsable()) throw new MoveStoppedError('signed_out');
+  if (!isOpen(docId)) {
+    // Opening it replaces the copy stored here, which alone has these.
+    if (getSyncStateManager().hasPendingChanges(docId) || holdsRefusedSave(docId)) throw new MoveStoppedError('unsent');
+    try {
+      const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId);
+      usePersistenceStore.getState().loadRemoteDocument(doc);
+    } catch (error) {
+      if (error instanceof NoRoomToOpenError) throw new MoveStoppedError('no_room');
+      if (error instanceof DocumentVersionError) throw new MoveStoppedError('unreadable');
+      if (error instanceof RelayDocumentUnavailableOfflineError) throw new MoveStoppedError('not_in_step');
+      throw error;
+    }
+  }
+  if (!(await becomesInStep(docId))) throw new MoveStoppedError(isOpen(docId) ? 'not_in_step' : 'closed');
+}
+
+/** The text of these writing pages, as they're stored. A page without any shared text isn't in it. */
+function readText(shared: YDoc, pageIds: string[], schema: Schema): Record<string, string> {
+  // From a copy, since y-prosemirror deletes what the schema doesn't know from
+  // what it reads. It's something a newer version wrote, say. Without it, the
+  // personal copy wouldn't be whole.
+  const copy = new YDoc();
+  applyUpdate(copy, encodeStateAsUpdate(shared));
+  let isCut = false;
+  copy.on('update', () => (isCut = true));
+  const text: Record<string, string> = {};
+  for (const id of pageIds) {
+    const fragment = copy.getXmlFragment(`prose:${id}`);
+    if (fragment.length === 0) continue;
+    const page = yXmlFragmentToProseMirrorRootNode(fragment, schema);
+    const out = document.createElement('div');
+    out.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(page.content));
+    text[id] = out.innerHTML;
+  }
+  copy.destroy();
+  if (isCut) throw new MoveStoppedError('unreadable');
+  return text;
+}
+
+/**
+ * The open document as it is now. Nothing that arrives is let in between
+ * reading it and the answer, so what follows at once has the latest.
+ */
+export async function takeWhole(docId: string): Promise<DiagramDocument> {
+  const schema = await ensureProseSchema();
+  if (!isOpen(docId)) throw new MoveStoppedError('closed');
+  if (!isInStep(docId)) throw new MoveStoppedError('not_in_step');
+  // As before any switch, for a page deletion waiting out its Undo. Nothing
+  // waits on a save: this reads the open document itself.
+  runBeforeDocumentSwitch();
+
+  const open = editorCopy(docId);
+  const shared = useCollaborationStore.getState().getYjsDocument();
+  if (!open || !shared) throw new MoveStoppedError('unreadable');
+  // Notes don't sync: another tab's are in the stored copy.
+  const doc = withNotesFromHere(open);
+  // A page that isn't open here is older in the stores than in the Y.Doc.
+  for (const page of Object.values(doc.pages)) {
+    const now = shared.readPageShapes(page.id);
+    if (!now) continue;
+    page.shapes = now.shapes;
+    page.shapeOrder = resolveDrawOrder(now.shapes, now.order).order;
+  }
+  if (doc.richTextPages) {
+    const { pages } = doc.richTextPages;
+    const text = readText(shared.getDoc(), Object.keys(pages), schema);
+    doc.richTextPages = {
+      ...doc.richTextPages,
+      pages: Object.fromEntries(Object.entries(pages).map(([id, page]) => [id, { ...page, content: text[id] ?? page.content }])),
+    };
+  }
+  const tags = shared.getTags();
+  if (tags) doc.tags = tags;
+  doc.blobReferences = deriveBlobReferences(doc);
+  return doc;
+}

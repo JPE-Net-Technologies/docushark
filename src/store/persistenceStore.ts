@@ -50,6 +50,7 @@ import { useSessionStore } from './sessionStore';
 import { useHistoryStore } from './historyStore';
 import { isActiveDocReadOnly, useDocumentRegistry } from './documentRegistry';
 import { isMovingToTrash } from './movingToTrash';
+import { isMovingToPersonal } from './transferStore';
 import { belongsToAnotherWorkspace, documentWorkspaceId } from './documentWorkspace';
 import { useTrashStore } from './trashStore';
 import { isRemoteDocument, isCachedDocument, isSyncedDocument } from '../types/DocumentRegistry';
@@ -1855,8 +1856,9 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       // Rename a document by id (any document, active or not, local or relay).
       renameDocumentById: async (docId: string, newName: string) => {
         // Trash keeps the copy it took when the move began: a later name
-        // would be lost with the document.
+        // would be lost with the document. So does a move to Personal.
         if (isMovingToTrash(docId)) return { ok: false, reason: 'moving-to-trash' };
+        if (isMovingToPersonal(docId)) return { ok: false, reason: 'moving-to-personal' };
         // Active doc takes the simpler path that also updates pageStore-driven
         // titles via the existing renameDocument action, which keeps to the
         // read-only gate.
@@ -1899,6 +1901,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // As for a rename: the copy in Trash would lose them, and the open
         // document keeps to the read-only gate.
         if (isMovingToTrash(docId)) return { ok: false, reason: 'moving-to-trash' };
+        if (isMovingToPersonal(docId)) return { ok: false, reason: 'moving-to-personal' };
         if (docId === get().currentDocumentId && isActiveDocReadOnly()) return { ok: false, reason: 'read-only' };
         const normalized = normalizeTags(tags);
         if (docId !== get().currentDocumentId && isWorkspaceDocument(docId)) {
@@ -2201,9 +2204,9 @@ type DetailsResult =
   | { ok: true }
   | {
       ok: false;
-      // `moving-to-trash`: the document is on its way to Trash; `read-only`:
-      // the open document can't be edited here (the read-only gate).
-      reason: 'not-found' | 'version-conflict' | 'network-error' | 'moving-to-trash' | 'read-only';
+      // `moving-to-…`: the document is on its way there; `read-only`: the open
+      // document can't be edited here (the read-only gate).
+      reason: 'not-found' | 'version-conflict' | 'network-error' | 'moving-to-trash' | 'moving-to-personal' | 'read-only';
       message?: string;
     };
 

@@ -38,7 +38,7 @@ import { NoRoomInTrashError, useRelayDocumentStore } from './relayDocumentStore'
 import { useDocumentStore } from './documentStore';
 import { useTrashStore } from './trashStore';
 import {
-  isActiveDocMovingToTrash,
+  activeDocReadOnlyReason,
   isActiveDocReadOnly,
   useActiveDocMovingToTrash,
   useActiveDocReadOnly,
@@ -153,14 +153,14 @@ describe('Move to Trash of the open workspace document', () => {
     const readOnly = renderHook(() => useActiveDocReadOnly());
     const moving = renderHook(() => useActiveDocMovingToTrash());
     expect(isActiveDocReadOnly()).toBe(true);
-    expect([readOnly.result.current, moving.result.current, isActiveDocMovingToTrash()]).toEqual([true, true, true]);
+    expect([readOnly.result.current, moving.result.current, activeDocReadOnlyReason() === 'moving-to-trash']).toEqual([true, true, true]);
 
     act(() => {
       useDocumentRegistry.getState().registerLocal({ id: 'mine', name: 'Mine', pageCount: 1, createdAt: 1, modifiedAt: 1 } as never);
       useDocumentRegistry.getState().setActiveDocument('mine');
     });
     expect(isActiveDocReadOnly()).toBe(false);
-    expect([readOnly.result.current, moving.result.current, isActiveDocMovingToTrash()]).toEqual([false, false, false]);
+    expect([readOnly.result.current, moving.result.current, activeDocReadOnlyReason() === 'moving-to-trash']).toEqual([false, false, false]);
 
     await vi.waitFor(() => expect(workspace.started()).toBe(true));
     workspace.finish();

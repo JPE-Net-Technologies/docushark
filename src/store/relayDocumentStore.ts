@@ -286,11 +286,16 @@ export interface DeleteFromHostOptions {
   /** What Trash took for it: the stored copy stays when it holds more (`dropStoredCopy`). */
   kept?: KeptCopy;
   /**
-   * Leave the document if it's open, before its stored copy goes. Move to
-   * Trash and Delete permanently pass it. Move to Personal doesn't: the open
-   * document is the personal copy.
+   * Leave the document if it's open, before its stored copy goes. Whoever
+   * deletes it from here passes it.
    */
   leaveOpenDocument?: boolean;
+  /**
+   * It's moving to Personal, and this device has all of it. One that is gone
+   * already counts as deleted. And its published link is turned off last, not
+   * first: a move that the workspace refuses leaves the document as it was.
+   */
+  movingToPersonal?: boolean;
 }
 
 /**
@@ -310,7 +315,7 @@ function leaveDeletedDocument(docId: string): void {
  * didn't reach storage (a full storage refused it, DSK-315): no stored copy
  * has that work. Null when it isn't open, or can't be read whole.
  */
-function editorCopy(docId: string): DiagramDocument | null {
+export function editorCopy(docId: string): DiagramDocument | null {
   const state = usePersistenceStore.getState();
   if (state.currentDocumentId !== docId || state.relayDocContentPending) return null;
   try {
@@ -407,7 +412,8 @@ export class NoRoomInTrashError extends Error {
  * With `kept`, what Trash took, the stored copy stays when it is newer, or when
  * it holds a refused save and isn't the copy Trash took: no other copy has that
  * work. Without it, the document was deleted on purpose and its copy goes. A
- * personal document with the same id (Move to Personal) keeps its copy.
+ * personal document with the same id (an earlier version's Move to Personal)
+ * keeps its copy.
  */
 function dropStoredCopy(docId: string, kept?: KeptCopy): void {
   const stored = loadDocumentFromStorage(docId);
@@ -1348,19 +1354,25 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // so readers fail closed regardless; the row is the tidiness half.
       // This is the single choke point every delete path funnels through
       // (trash, browser, transfer), so no caller needs its own revoke.
-      try {
-        await within(webClient.revokeShareLink(docId), SHARE_LINK_REVOKE_WAIT_MS);
-      } catch {
-        /* self-host without a control plane, or transient — teardown covers readers */
-      }
+      const turnLinkOff = async () => {
+        try {
+          await within(webClient.revokeShareLink(docId), SHARE_LINK_REVOKE_WAIT_MS);
+        } catch {
+          /* self-host without a control plane, or transient — teardown covers readers */
+        }
+      };
+      if (!options?.movingToPersonal) await turnLinkOff();
 
       try {
         await docProvider.deleteDocument(docId);
       } catch (e) {
-        const error = e instanceof Error ? e.message : 'Failed to delete document';
-        set({ error });
-        throw e;
+        if (!options?.movingToPersonal || !deletedAlready(e)) {
+          const error = e instanceof Error ? e.message : 'Failed to delete document';
+          set({ error });
+          throw e;
+        }
       }
+      if (options?.movingToPersonal) void turnLinkOff();
 
       // The relay deleted it. What follows tidies this device, best-effort: a
       // failure here (an IndexedDB request refused) isn't a failed delete, and

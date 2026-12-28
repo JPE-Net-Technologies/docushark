@@ -55,6 +55,24 @@ export function isTransferRunning(phase: TransferState): boolean {
   return phase !== 'idle' && phase !== 'committed' && phase !== 'rolled-back' && phase !== 'failed';
 }
 
+type Transfer = Pick<TransferStoreState, 'phase' | 'docId' | 'direction'>;
+const isGoingPersonal = ({ phase, docId, direction }: Transfer, id: string | null): boolean =>
+  id !== null && docId === id && direction === 'to-personal' && isTransferRunning(phase);
+
+/**
+ * Whether a document is on its way to Personal. It's read-only until the move
+ * ends: the personal copy is taken before the workspace deletes the document,
+ * and what was typed after that would be in neither.
+ */
+export function isMovingToPersonal(id: string | null): boolean {
+  return isGoingPersonal(useTransferStore.getState(), id);
+}
+
+/** Reactive form of {@link isMovingToPersonal}. */
+export function useMovingToPersonal(id: string | null): boolean {
+  return useTransferStore((state) => isGoingPersonal(state, id));
+}
+
 /** Human-readable label for a transfer phase (for inline progress UI). */
 export function transferPhaseLabel(direction: TransferDirection | null, phase: TransferState): string {
   const target = direction === 'to-personal' ? 'Personal' : 'Relay';

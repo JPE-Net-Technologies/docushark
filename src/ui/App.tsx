@@ -79,24 +79,14 @@ import { ensureSignInResumed } from '../api/resumeInterruptedSignIn';
 import { initConnectionNotifications } from '../store/connectionStore';
 import { registerTokenRefresher } from '../api/tokenRefresh';
 import { createCloudTokenRefresher } from '../api/cloudTokenRefresher';
-import { useRelayDocumentStore, isCloudSignedIn, handleReplayFailure, saveStamp } from '../store/relayDocumentStore';
+import { useRelayDocumentStore, handleReplayFailure, saveStamp } from '../store/relayDocumentStore';
 import { rebuildConnectorRoutes } from '../engine/selectionLayout';
 import { registerRelayListAutoRefresh } from '../services/relayListAutoRefresh';
 import { useTrashStore } from '../store/trashStore';
-import { ensureDocBlobsLocal } from '../store/offlineAvailability';
 import { keepQueuedWorkApart } from '../services/queuedSaves';
-import { useUserStore } from '../store/userStore';
 import { useConnectionStore } from '../store/connectionStore';
 import { windowControls } from '../platform/window';
-import {
-  initTransferService,
-  getTransferService,
-} from '../services/DocumentTransferService';
-import {
-  loadDocumentFromStorage,
-  saveDocumentToStorage,
-} from '../store/persistenceStore';
-import { getDocumentMetadata } from '../types/Document';
+import { startDocumentTransfers } from '../services/documentTransfers';
 import { useAutoSaveInstall } from '../hooks/useAutoSave';
 import { useCollaborationSync } from '../collaboration';
 import { isCollabContentDoc } from '../collaboration/collaborationStore';
@@ -529,46 +519,7 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
     });
     syncManager.initialize().catch(console.error);
 
-    // Initialize the two-phase document transfer service. Reads/writes
-    // localStorage directly so it can roll back without touching the
-    // editor's current-doc state.
-    initTransferService({
-      loadDocument: (id) => loadDocumentFromStorage(id),
-      saveDocument: (doc) => {
-        saveDocumentToStorage(doc);
-        const metadata = getDocumentMetadata(doc);
-        usePersistenceStore.setState((state) => ({
-          documents: { ...state.documents, [doc.id]: metadata },
-        }));
-      },
-      getCurrentUser: () => {
-        const user = useUserStore.getState().currentUser;
-        if (!user?.id) return null;
-        return {
-          id: user.id,
-          displayName: user.displayName || user.username || 'Unknown',
-        };
-      },
-      saveToHost: async (doc, opts) => {
-        await useRelayDocumentStore.getState().saveToHost(doc, undefined, opts);
-      },
-      deleteFromHost: (id) => useRelayDocumentStore.getState().deleteFromHost(id),
-      ensureBlobsAvailableLocally: (doc) => ensureDocBlobsLocal(doc),
-      // Transfer runs over the REST `saveToHost`, so a usable cloud session
-      // (REST-only cached OR live WS) is sufficient — gating on the live WS
-      // status blocked the first transfer after a REST-only sign-in.
-      isAuthenticated: () => isCloudSignedIn(),
-      updateMetadata: (docId, metadata) => {
-        usePersistenceStore.setState((state) => ({
-          documents: { ...state.documents, [docId]: metadata },
-        }));
-      },
-    });
-
-    // Reconcile any transfer that was interrupted by a crash/reload.
-    getTransferService()
-      ?.recoverPendingTransfer()
-      .catch((err) => console.error('[App] Transfer recovery failed:', err));
+    startDocumentTransfers();
 
     // Rescue any pre-v2 team documents into the local document store
     // (Tauri-only, one-shot, gated by a localStorage flag).

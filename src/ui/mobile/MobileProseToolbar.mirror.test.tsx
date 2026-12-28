@@ -11,9 +11,9 @@ import { render, screen, cleanup } from '@testing-library/react';
 
 const h = vi.hoisted(() => ({ readOnly: false, moving: false }));
 
-vi.mock('../../store/documentRegistry', () => ({
-  useActiveDocReadOnly: () => h.readOnly,
-  useActiveDocMovingToTrash: () => h.moving,
+vi.mock('../../store/documentRegistry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../store/documentRegistry')>()),
+  useActiveDocReadOnlyReason: () => (h.moving ? 'moving-to-trash' : h.readOnly ? 'view-only' : null),
 }));
 vi.mock('../TiptapEditorContext', () => ({
   useTiptapEditor: () => ({

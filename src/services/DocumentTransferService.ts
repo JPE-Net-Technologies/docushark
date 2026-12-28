@@ -12,11 +12,18 @@
  * This ensures that a document is never lost during transfer, even if
  * the operation is interrupted (e.g., network failure, app crash).
  *
+ * A move to Personal changes nothing until its last step. The personal copy has
+ * an id of its own. It's stored and read back first, then the workspace deletes
+ * the document. A move that fails has only that copy to remove, which works on
+ * a full device too, and there are never two documents under one id.
+ *
  * Phase 14.9.2 - Data Integrity Improvements
  */
 
 import type { DiagramDocument, DocumentMetadata } from '../types/Document';
-import { TransferTimeoutError, transferErrorCode, type TransferErrorCode } from './transferErrors';
+import { MoveStoppedError, TransferTimeoutError, transferErrorCode, wasAnswered, type TransferErrorCode } from './transferErrors';
+import { nanoid } from 'nanoid';
+import { collectBlobReferences } from '../storage/AssetBundler';
 import { recordableName } from '../utils/recordableName';
 import { getDocumentMetadata } from '../types/Document';
 
@@ -47,8 +54,10 @@ export interface TransferRecord {
   direction: TransferDirection;
   /** Current state of transfer */
   state: TransferState;
-  /** Original document snapshot (for rollback) */
-  originalDocument: DiagramDocument;
+  /** Original document snapshot (for rollback). None for a move to Personal, which leaves it alone. */
+  originalDocument?: DiagramDocument;
+  /** The personal copy a move to Personal makes. */
+  personalId?: string;
   /** Timestamp when transfer started */
   startedAt: number;
   /** Timestamp when transfer completed (success or failure) */
@@ -74,6 +83,11 @@ export interface TransferResult {
   /** Whether rollback was performed */
   rolledBack?: boolean;
   /**
+   * A move to Personal whose end isn't known: the workspace never said whether
+   * it deleted the document. `document` is the personal copy, which stays.
+   */
+  unsettled?: boolean;
+  /**
    * JP-375: the relay refused the upload because this id is tombstoned
    * (deleted, or restored under a new id). The caller should prompt the user to
    * either restore the original (retry with `overrideTombstone`) or upload a
@@ -88,7 +102,7 @@ export interface TransferOptions {
   onProgress?: (state: TransferState) => void;
   /** Timeout for remote operations (ms, default: 30000) */
   timeout?: number;
-  /** Skip server sync (for testing) */
+  /** Skip server sync (for testing; moves to the relay only) */
   skipServerSync?: boolean;
   /**
    * JP-375: deliberately resurrect a tombstoned id on the relay (the explicit
@@ -108,8 +122,16 @@ export interface TransferServiceDeps {
   getCurrentUser: () => { id: string; displayName: string } | null;
   /** Save to relay host (JP-375: `overrideTombstone` resurrects a deleted id). */
   saveToHost: (doc: DiagramDocument, opts?: { overrideTombstone?: boolean }) => Promise<void>;
-  /** Delete from relay host */
+  /** Remove a document from local storage, and from the store's list */
+  removeDocument: (id: string) => void;
+  /** Open a relay document, and wait until this device has everything of it. */
+  openWhole: (docId: string) => Promise<void>;
+  /** The open relay document with everything there is of it now. Whatever follows at once has the latest. */
+  takeWhole: (docId: string) => Promise<DiagramDocument>;
+  /** Delete from relay host, and what this device keeps for it. One that is gone already counts as deleted. */
   deleteFromHost: (docId: string) => Promise<void>;
+  /** Whether the relay says it still has a document. */
+  isOnHost: (docId: string) => Promise<boolean>;
   /** Check if authenticated with host */
   isAuthenticated: () => boolean;
   /** Update metadata in store */
@@ -127,6 +149,10 @@ export interface TransferServiceDeps {
 
 const TRANSFER_STORAGE_KEY = 'docushark-pending-transfer';
 const DEFAULT_TIMEOUT = 30000;
+/** How long after a delete that got no answer it's asked again. */
+const DELETE_AGAIN_AFTER = 3000;
+/** How long the relay gets to say whether it has a document. */
+const HOST_ANSWERS_WITHIN = 10000;
 
 /**
  * JP-375: detect the relay's 410 Gone — the doc id is tombstoned (deleted, or
@@ -140,6 +166,30 @@ function isTombstonedError(error: unknown): boolean {
     'status' in error &&
     (error as { status?: unknown }).status === 410
   );
+}
+
+/** The files a document refers to, to compare. */
+function filesOf(doc: DiagramDocument): string {
+  return collectBlobReferences(doc).sort().join();
+}
+
+/** The document as a personal one, under an id of its own, without the workspace's marks. */
+function asPersonal(doc: DiagramDocument): DiagramDocument {
+  const personal: DiagramDocument = { ...doc, id: nanoid(), isRelayDocument: false, modifiedAt: Date.now() };
+  delete personal.ownerId;
+  delete personal.ownerName;
+  delete personal.lockedBy;
+  delete personal.lockedByName;
+  delete personal.lockedAt;
+  delete personal.sharedWith;
+  delete personal.lastModifiedBy;
+  delete personal.lastModifiedByName;
+  delete personal.serverVersion;
+  // A workspace collection can't hold a personal doc (JP-366) — the demoted
+  // copy must not carry the workspace's membership stamp. Tags stay: they're
+  // document content, not scope-bound membership (JP-388).
+  delete personal.collectionId;
+  return personal;
 }
 
 // ============ Transfer Service ============
@@ -201,13 +251,23 @@ export class DocumentTransferService {
 
     console.log('[TransferService] Found pending transfer:', record.id, record.state);
 
+    // Nothing says whether the workspace deleted the document, so the personal
+    // copy stays, if it was stored.
+    if (record.personalId !== undefined) {
+      this.clearPendingTransfer();
+      const personal = this.deps.loadDocument(record.personalId);
+      if (!personal) return null;
+      this.deps.updateMetadata(personal.id, getDocumentMetadata(personal));
+      return { success: false, unsettled: true, document: personal };
+    }
+
     // Determine recovery action based on state
     switch (record.state) {
       case 'preparing':
       case 'prepared':
         // Never started execution - just clean up
         this.clearPendingTransfer();
-        return { success: true, document: record.originalDocument };
+        return { success: true, ...(record.originalDocument ? { document: record.originalDocument } : {}) };
 
       case 'executing':
       case 'committing':
@@ -286,6 +346,13 @@ export class DocumentTransferService {
 
     try {
       const executeResult = await this.execute(record, skipServerSync, timeout, overrideTombstone);
+      if (executeResult.unsettled) {
+        // There's nothing to take back: the personal copy may be the only one.
+        this.clearPendingTransfer();
+        this.currentTransfer = null;
+        onProgress?.('failed');
+        return executeResult;
+      }
       if (!executeResult.success) {
         // Carry the reason into the record so rollback surfaces *why* (e.g. blobs
         // couldn't be secured) instead of a generic failure.
@@ -328,18 +395,15 @@ export class DocumentTransferService {
     docId: string,
     direction: TransferDirection
   ): TransferResult {
-    // Load the document
-    const doc = this.deps.loadDocument(docId);
-    if (!doc) {
-      return { success: false, error: `Document ${docId} not found` };
-    }
-
-    // Validate direction
-    if (direction === 'to-relay' && doc.isRelayDocument) {
-      return { success: false, error: 'Document is already a relay document' };
-    }
-    if (direction === 'to-personal' && !doc.isRelayDocument) {
-      return { success: false, error: 'Document is already a personal document' };
+    // A move to Personal reads the document itself, once it's open and in step.
+    const doc = direction === 'to-relay' ? this.deps.loadDocument(docId) : null;
+    if (direction === 'to-relay') {
+      if (!doc) {
+        return { success: false, error: `Document ${docId} not found` };
+      }
+      if (doc.isRelayDocument) {
+        return { success: false, error: 'Document is already a relay document' };
+      }
     }
 
     // Create transfer record with deep copy for rollback
@@ -348,7 +412,7 @@ export class DocumentTransferService {
       documentId: docId,
       direction,
       state: 'preparing',
-      originalDocument: JSON.parse(JSON.stringify(doc)),
+      ...(doc ? { originalDocument: JSON.parse(JSON.stringify(doc)) as DiagramDocument } : {}),
       startedAt: Date.now(),
     };
 
@@ -370,16 +434,13 @@ export class DocumentTransferService {
     timeout: number,
     overrideTombstone: boolean
   ): Promise<TransferResult> {
+    if (record.direction === 'to-personal') return this.executeToPersonal(record, timeout);
+
     const doc = this.deps.loadDocument(record.documentId);
     if (!doc) {
       return { success: false, error: 'Document disappeared during transfer' };
     }
-
-    if (record.direction === 'to-relay') {
-      return this.executeToRelay(doc, skipServerSync, timeout, overrideTombstone);
-    } else {
-      return this.executeToPersonal(doc, skipServerSync, timeout);
-    }
+    return this.executeToRelay(doc, skipServerSync, timeout, overrideTombstone);
   }
 
   /**
@@ -450,77 +511,80 @@ export class DocumentTransferService {
   }
 
   /**
-   * Execute transfer to personal.
+   * Execute transfer to personal: store the personal copy, then have the
+   * workspace delete the document. Until that, a failure leaves the document as
+   * it was. A step that fails throws, or says why.
    */
-  private async executeToPersonal(
-    doc: DiagramDocument,
-    skipServerSync: boolean,
-    timeout: number
-  ): Promise<TransferResult> {
-    // Secure the document's blobs locally BEFORE deleting the relay copy.
-    // Otherwise the personal doc keeps blob:// refs whose bytes live only on the
-    // relay, and the delete orphans them irreversibly. If they can't all be
-    // downloaded, abort the move (no delete) so nothing is lost — the caller
-    // surfaces the failure and the relay copy stays intact.
-    if (!skipServerSync && this.deps.ensureBlobsAvailableLocally) {
-      let blobsSecured = false;
-      try {
-        blobsSecured = await this.deps.ensureBlobsAvailableLocally(doc);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'Failed to download files';
-        return {
-          success: false,
-          error: `Could not download all files locally: ${message}`,
-          code: transferErrorCode(error),
-        };
+  private async executeToPersonal(record: TransferRecord, timeout: number): Promise<TransferResult> {
+    await this.deps.openWhole(record.documentId);
+
+    // Its files first. Fetching them takes a while, and others may go on
+    // writing meanwhile, so the copy that's kept is taken after that.
+    let doc = await this.deps.takeWhole(record.documentId);
+    let files: string;
+    do {
+      files = filesOf(doc);
+      if (this.deps.ensureBlobsAvailableLocally) {
+        const secured = await this.deps.ensureBlobsAvailableLocally(doc).catch((error: unknown) => {
+          console.error('[TransferService] Could not download the files:', error);
+          return false;
+        });
+        if (!secured) return { success: false, code: 'files_failed' };
       }
-      if (!blobsSecured) {
-        return {
-          success: false,
-          error:
-            'Could not download all of this document’s files for offline use. ' +
-            'Move cancelled so nothing is lost — try again while online.',
-        };
+      doc = await this.deps.takeWhole(record.documentId);
+    } while (filesOf(doc) !== files);
+
+    const personal = asPersonal(doc);
+    record.personalId = personal.id;
+    this.savePendingTransfer(record);
+    this.storePersonal(personal);
+
+    const { isGone, code } = await this.deleteThere(record.documentId, timeout);
+    if (isGone === null) return { success: false, unsettled: true, code, document: personal };
+    return isGone ? { success: true, document: personal } : { success: false, code };
+  }
+
+  /** Store the personal copy, and read it back: the workspace's goes next. */
+  private storePersonal(personal: DiagramDocument): void {
+    try {
+      this.deps.saveDocument(personal);
+    } catch (error) {
+      console.warn('[TransferService] No room for the personal copy:', error);
+      throw new MoveStoppedError('no_room');
+    }
+    if (JSON.stringify(this.deps.loadDocument(personal.id)) !== JSON.stringify(personal)) {
+      throw new MoveStoppedError('no_room');
+    }
+  }
+
+  /**
+   * Have the relay delete a document, and say whether it's gone. Null when that
+   * can't be known: then the personal copy may be the only one there is, and it
+   * isn't removed on a guess.
+   */
+  private async deleteThere(docId: string, timeout: number): Promise<{ isGone: boolean | null; code: TransferErrorCode }> {
+    for (let isAgain = false; ; isAgain = true) {
+      try {
+        await Promise.race([this.deps.deleteFromHost(docId), this.timeoutPromise(timeout, 'Server delete timed out')]);
+        return { isGone: true, code: 'unknown' };
+      } catch (error) {
+        console.warn('[TransferService] The delete failed:', error);
+        const code = transferErrorCode(error);
+        if (code === 'forbidden' || code === 'unauthorized') return { isGone: false, code };
+        if (isAgain) return { isGone: null, code };
+        // The relay answered, so nothing of it is still under way: what it has
+        // now, it keeps. It can fail after the document was deleted, though.
+        if (wasAnswered(error) && (await this.isOnHost(docId))) return { isGone: false, code };
+        // Without an answer it may have been deleted, or be yet to be. Asked
+        // again, the relay deletes it now, or says that it's gone.
+        await new Promise((resolve) => setTimeout(resolve, DELETE_AGAIN_AFTER));
       }
     }
+  }
 
-    // Delete from server first (if authenticated)
-    if (!skipServerSync && this.deps.isAuthenticated()) {
-      try {
-        await Promise.race([
-          this.deps.deleteFromHost(doc.id),
-          this.timeoutPromise(timeout, 'Server delete timed out'),
-        ]);
-      } catch (error) {
-        // Log but continue - we still want to make it personal locally
-        console.warn('[TransferService] Failed to delete from host:', error);
-      }
-    }
-
-    // Clear relay-specific fields
-    const updatedDoc: DiagramDocument = {
-      ...doc,
-      isRelayDocument: false,
-      modifiedAt: Date.now(),
-    };
-    // Remove relay fields
-    delete updatedDoc.ownerId;
-    delete updatedDoc.ownerName;
-    delete updatedDoc.lockedBy;
-    delete updatedDoc.lockedByName;
-    delete updatedDoc.lockedAt;
-    delete updatedDoc.sharedWith;
-    delete updatedDoc.lastModifiedBy;
-    delete updatedDoc.lastModifiedByName;
-    // A workspace collection can't hold a personal doc (JP-366) — the demoted
-    // copy must not carry the workspace's membership stamp. Tags stay: they're
-    // document content, not scope-bound membership (JP-388).
-    delete updatedDoc.collectionId;
-
-    // Save locally
-    this.deps.saveDocument(updatedDoc);
-
-    return { success: true, document: updatedDoc };
+  private isOnHost(docId: string): Promise<boolean> {
+    const tooLong = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), HOST_ANSWERS_WITHIN));
+    return Promise.race([this.deps.isOnHost(docId), tooLong]);
   }
 
   /**
@@ -528,14 +592,14 @@ export class DocumentTransferService {
    * Finalizes the transfer and updates metadata.
    */
   private commit(record: TransferRecord): TransferResult {
-    const doc = this.deps.loadDocument(record.documentId);
+    const doc = this.deps.loadDocument(record.personalId ?? record.documentId);
     if (!doc) {
       return { success: false, error: 'Document disappeared during commit' };
     }
 
     // Update metadata in store
     const metadata = getDocumentMetadata(doc);
-    this.deps.updateMetadata(record.documentId, metadata);
+    this.deps.updateMetadata(doc.id, metadata);
 
     // Mark complete
     record.state = 'committed';
@@ -555,12 +619,17 @@ export class DocumentTransferService {
     this.updateTransferState('rolling-back');
 
     try {
-      // Restore original document
-      this.deps.saveDocument(record.originalDocument);
+      // The document itself was left alone by a move to Personal.
+      if (record.personalId !== undefined) this.deps.removeDocument(record.personalId);
 
-      // Update metadata
-      const metadata = getDocumentMetadata(record.originalDocument);
-      this.deps.updateMetadata(record.documentId, metadata);
+      if (record.originalDocument) {
+        // Restore original document
+        this.deps.saveDocument(record.originalDocument);
+
+        // Update metadata
+        const metadata = getDocumentMetadata(record.originalDocument);
+        this.deps.updateMetadata(record.documentId, metadata);
+      }
 
       // If we were transferring to relay and synced, try to delete from server
       if (record.direction === 'to-relay' && this.deps.isAuthenticated()) {
@@ -582,7 +651,7 @@ export class DocumentTransferService {
         success: false,
         error: `${record.error ?? 'Transfer failed'} (rolled back)`,
         ...(record.code !== undefined ? { code: record.code } : {}),
-        document: record.originalDocument,
+        ...(record.originalDocument ? { document: record.originalDocument } : {}),
         rolledBack: true,
       };
     } catch (error) {

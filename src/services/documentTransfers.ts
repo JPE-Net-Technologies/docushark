@@ -1,0 +1,79 @@
+/**
+ * The app's transfer service: `DocumentTransferService` on the app's own
+ * stores. It reads and writes the stored copies directly, so a transfer can be
+ * taken back without touching what the editor has open.
+ */
+import { useDocumentRegistry } from '../store/documentRegistry';
+import { useNotificationStore } from '../store/notificationStore';
+import { ensureDocBlobsLocal } from '../store/offlineAvailability';
+import {
+  deleteDocumentFromStorage,
+  loadDocumentFromStorage,
+  saveDocumentToStorage,
+  usePersistenceStore,
+} from '../store/persistenceStore';
+import { getDocProvider, isCloudSignedIn, useRelayDocumentStore } from '../store/relayDocumentStore';
+import { useUserStore } from '../store/userStore';
+import { getDocumentMetadata } from '../types/Document';
+import { initTransferService } from './DocumentTransferService';
+import { maybeInWorkspaceText } from './transferErrors';
+import { openWhole, takeWhole } from './wholeDocument';
+
+/** Set the service up, and deal with a transfer that a crash or a reload interrupted. */
+export function startDocumentTransfers(): void {
+  const service = initTransferService({
+    loadDocument: (id) => loadDocumentFromStorage(id),
+    saveDocument: (doc) => {
+      saveDocumentToStorage(doc);
+      const metadata = getDocumentMetadata(doc);
+      usePersistenceStore.setState((state) => ({
+        documents: { ...state.documents, [doc.id]: metadata },
+      }));
+    },
+    removeDocument: (id) => {
+      deleteDocumentFromStorage(id);
+      usePersistenceStore.setState((state) => {
+        const { [id]: _gone, ...documents } = state.documents;
+        return { documents };
+      });
+      useDocumentRegistry.getState().removeDocument(id);
+    },
+    openWhole,
+    takeWhole,
+    getCurrentUser: () => {
+      const user = useUserStore.getState().currentUser;
+      if (!user?.id) return null;
+      return {
+        id: user.id,
+        displayName: user.displayName || user.username || 'Unknown',
+      };
+    },
+    saveToHost: async (doc, opts) => {
+      await useRelayDocumentStore.getState().saveToHost(doc, undefined, opts);
+    },
+    deleteFromHost: (id) =>
+      useRelayDocumentStore.getState().deleteFromHost(id, { leaveOpenDocument: true, movingToPersonal: true }),
+    isOnHost: async (id) => {
+      const doc = await getDocProvider()?.getDocument(id).catch(() => null);
+      return Boolean(doc);
+    },
+    ensureBlobsAvailableLocally: (doc) => ensureDocBlobsLocal(doc),
+    // Transfer runs over the REST `saveToHost`, so a usable cloud session
+    // (REST-only cached OR live WS) is sufficient — gating on the live WS
+    // status blocked the first transfer after a REST-only sign-in.
+    isAuthenticated: () => isCloudSignedIn(),
+    updateMetadata: (docId, metadata) => {
+      usePersistenceStore.setState((state) => ({
+        documents: { ...state.documents, [docId]: metadata },
+      }));
+    },
+  });
+  service
+    .recoverPendingTransfer()
+    .then((result) => {
+      if (!result?.unsettled || !result.document) return;
+      useDocumentRegistry.getState().registerLocal(getDocumentMetadata(result.document));
+      useNotificationStore.getState().warning(maybeInWorkspaceText(result.document.name), { category: 'permanent' });
+    })
+    .catch((error) => console.error('[transfers] recovery failed:', error));
+}

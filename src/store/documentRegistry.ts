@@ -32,6 +32,7 @@ import {
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { activeWorkspaceId } from './activeWorkspace';
 import { isMovingToTrash, useMovingToTrash } from './movingToTrash';
+import { isMovingToPersonal, useMovingToPersonal } from './transferStore';
 
 /**
  * JP-117: resolve the relay a doc belongs to, first-set and never clobbered.
@@ -845,20 +846,22 @@ function recordIsReadOnly(rec: DocumentRecord | undefined): boolean {
  *
  * - `'view-only'`: this person holds less than edit rights on it (a viewer,
  *   no grant, a guest reading a published link), or nothing established them;
- * - `'moving-to-trash'`: it is on its way to Trash (`movingToTrash.ts`).
+ * - `'moving-to-trash'`: it is on its way to Trash (`movingToTrash.ts`);
+ * - `'moving-to-personal'`: it is on its way to Personal (`transferStore.ts`).
  *
  * A writing page that mirrors an outside page is read-only as well, page by
  * page; the prose editors add that to this.
  */
-export type ReadOnlyReason = 'view-only' | 'moving-to-trash';
+export type ReadOnlyReason = 'view-only' | 'moving-to-trash' | 'moving-to-personal';
 
 /**
  * The gate's one rule, shared by its imperative and reactive forms. A new
  * cause of read-only joins here, and every edit path follows. Moving to Trash
- * comes first: it is the reason that ends.
+ * or Personal comes first: it is the reason that ends.
  */
-function readOnlyReason(movingToTrash: boolean, viewOnly: boolean): ReadOnlyReason | null {
+function readOnlyReason(movingToTrash: boolean, movingToPersonal: boolean, viewOnly: boolean): ReadOnlyReason | null {
   if (movingToTrash) return 'moving-to-trash';
+  if (movingToPersonal) return 'moving-to-personal';
   if (viewOnly) return 'view-only';
   return null;
 }
@@ -886,7 +889,7 @@ export function activeDocReadOnlyReason(): ReadOnlyReason | null {
   const state = useDocumentRegistry.getState();
   const id = state.activeDocumentId;
   if (id === null) return null;
-  return readOnlyReason(isMovingToTrash(id), recordIsReadOnly(state.entries[id]?.record));
+  return readOnlyReason(isMovingToTrash(id), isMovingToPersonal(id), recordIsReadOnly(state.entries[id]?.record));
 }
 
 /** Whether the open document can't be edited here: the gate gives a reason. */
@@ -894,15 +897,20 @@ export function isActiveDocReadOnly(): boolean {
   return activeDocReadOnlyReason() !== null;
 }
 
-/** Whether the active document is on its way to Trash, read-only until the move ends. */
-export function isActiveDocMovingToTrash(): boolean {
-  const id = useDocumentRegistry.getState().activeDocumentId;
-  return id !== null && isMovingToTrash(id);
+const READ_ONLY_WORDS: Readonly<Record<ReadOnlyReason, { label: string; notice: string }>> = {
+  'view-only': { label: 'View only', notice: 'This document is view only' },
+  'moving-to-trash': { label: 'Moving to Trash', notice: 'This document is moving to Trash' },
+  'moving-to-personal': { label: 'Moving to Personal', notice: 'This document is moving to Personal' },
+};
+
+/** A reason in a few words, for a marker beside a title or in place of the tools. */
+export function readOnlyLabel(reason: ReadOnlyReason): string {
+  return READ_ONLY_WORDS[reason].label;
 }
 
 /** What a surface says for a reason: a clause, so it can go on ("…, so nothing was added."). */
 export function readOnlyNotice(reason: ReadOnlyReason): string {
-  return reason === 'moving-to-trash' ? 'This document is moving to Trash' : 'This document is view only';
+  return READ_ONLY_WORDS[reason].notice;
 }
 
 /** What every surface that adds to the document says when it can't. */
@@ -928,12 +936,13 @@ export function getActiveDocumentRecord() {
  */
 export function useActiveDocReadOnlyReason(): ReadOnlyReason | null {
   const movingToTrash = useActiveDocMovingToTrash();
+  const movingToPersonal = useMovingToPersonal(useDocumentRegistry((state) => state.activeDocumentId));
   const viewOnly = useDocumentRegistry((state) =>
     state.activeDocumentId === null
       ? false
       : recordIsReadOnly(state.entries[state.activeDocumentId]?.record),
   );
-  return readOnlyReason(movingToTrash, viewOnly);
+  return readOnlyReason(movingToTrash, movingToPersonal, viewOnly);
 }
 
 /** Reactive form of {@link isActiveDocReadOnly}, for React components. */
@@ -941,7 +950,7 @@ export function useActiveDocReadOnly(): boolean {
   return useActiveDocReadOnlyReason() !== null;
 }
 
-/** Reactive hook form of {@link isActiveDocMovingToTrash}. */
+/** Whether the active document is on its way to Trash, read-only until the move ends. For React components. */
 export function useActiveDocMovingToTrash(): boolean {
   return useMovingToTrash(useDocumentRegistry((state) => state.activeDocumentId));
 }
