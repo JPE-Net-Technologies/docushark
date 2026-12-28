@@ -60,7 +60,16 @@ export interface FileViewerContentProps {
   headerPointerDown?: ((e: React.PointerEvent<HTMLDivElement>) => void) | undefined;
 }
 
-export function FileViewerContent({
+/**
+ * Each file gets a viewer of its own. A docked or floating file leaves the page
+ * in reach, where a second one can be opened: what was asked about the first,
+ * and what is still being read from it, goes with the first.
+ */
+export function FileViewerContent(props: FileViewerContentProps) {
+  return <OpenFile key={props.descriptor.sourceId} {...props} />;
+}
+
+function OpenFile({
   descriptor,
   onClose,
   immersive,
@@ -91,7 +100,7 @@ export function FileViewerContent({
 
   useEffect(() => {
     rootRef.current?.focus({ preventScroll: true });
-  }, [descriptor.sourceId]);
+  }, []);
 
   // The viewer opens on a read-only document to read: what would change the
   // document (Cite adds a reference; Replace and Re-upload write the file
