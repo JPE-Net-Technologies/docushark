@@ -38,7 +38,7 @@ import {
 } from 'lucide-react';
 import type { CalloutVariant } from '../tiptap/CalloutExtension';
 import { useTiptapEditor } from './TiptapEditorContext';
-import { useActiveDocMovingToTrash, useActiveDocReadOnly } from '../store/documentRegistry';
+import { readOnlyLabel, useActiveDocReadOnlyReason } from '../store/documentRegistry';
 import { useActivePageMirror, useRichTextPagesStore } from '../store/richTextPagesStore';
 import { MirrorBanner } from './integrations/MirrorBanner';
 import * as cmd from './editorCommands';
@@ -108,8 +108,8 @@ interface DocumentEditorToolbarProps {
 
 export function DocumentEditorToolbar({ layout = 'fold' }: DocumentEditorToolbarProps = {}) {
   const editor = useTiptapEditor();
-  const docReadOnly = useActiveDocReadOnly();
-  const movingToTrash = useActiveDocMovingToTrash();
+  const readOnlyReason = useActiveDocReadOnlyReason();
+  const docReadOnly = readOnlyReason !== null;
   const activeMirror = useActivePageMirror();
   const activePageId = useRichTextPagesStore((s) => s.activePageId);
   const viewOnlyNoticeDismissed = useUIPreferencesStore((s) => s.viewOnlyNoticeDismissed);
@@ -411,16 +411,16 @@ export function DocumentEditorToolbar({ layout = 'fold' }: DocumentEditorToolbar
   // Placed after every hook above — an early return before them would change
   // hook order between renders when a document's permission flips in place.
   if (docReadOnly) {
-    // On its way to Trash: read-only until the move ends, which is no question
+    // On its way to Trash or Personal: read-only until the move ends, which is no question
     // of permission. A status for as long as the move runs, so it neither
     // retires nor offers the ×, whose "Don't show this again" would hide the
     // view-only notice for good.
-    if (movingToTrash) {
+    if (readOnlyReason !== 'view-only') {
       return (
         <div className="document-editor-toolbar document-editor-toolbar--readonly">
           <div className="ribbon-readonly" role="status">
-            <Trash2 size={14} aria-hidden="true" />
-            <span>Moving to Trash…</span>
+            {readOnlyReason === 'moving-to-trash' && <Trash2 size={14} aria-hidden="true" />}
+            <span>{readOnlyLabel(readOnlyReason)}…</span>
           </div>
         </div>
       );

@@ -16,11 +16,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
 
-const h = vi.hoisted(() => ({ readOnly: false, moving: false }));
+const h = vi.hoisted(() => ({ reason: null as string | null }));
 
-vi.mock('../store/documentRegistry', () => ({
-  useActiveDocReadOnly: () => h.readOnly,
-  useActiveDocMovingToTrash: () => h.moving,
+vi.mock('../store/documentRegistry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../store/documentRegistry')>()),
+  useActiveDocReadOnlyReason: () => h.reason,
 }));
 vi.mock('./TiptapEditorContext', () => ({
   useTiptapEditor: () => ({
@@ -40,8 +40,7 @@ import { DocumentEditorToolbar } from './DocumentEditorToolbar';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 
 beforeEach(() => {
-  h.readOnly = false;
-  h.moving = false;
+  h.reason = null;
   useUIPreferencesStore.setState({ viewOnlyNoticeDismissed: false });
 });
 afterEach(cleanup);
@@ -54,7 +53,7 @@ describe('DocumentEditorToolbar', () => {
   });
 
   it('replaces the ribbon with a View only strip when the document is read-only', () => {
-    h.readOnly = true;
+    h.reason = 'view-only';
     render(<DocumentEditorToolbar />);
 
     // The load-bearing assertion: no formatting control is offered at all.
@@ -67,15 +66,14 @@ describe('DocumentEditorToolbar', () => {
   });
 
   it('says why, not just that', () => {
-    h.readOnly = true;
+    h.reason = 'view-only';
     render(<DocumentEditorToolbar />);
     expect(screen.getByText(/permission to edit/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Dismiss view-only notice' })).toBeTruthy();
   });
 
   it('on a document moving to Trash, says so: no word of permission, and no × to dismiss it', () => {
-    h.readOnly = true;
-    h.moving = true;
+    h.reason = 'moving-to-trash';
     render(<DocumentEditorToolbar />);
 
     expect(screen.queryByRole('button', { name: 'Bold' })).toBeNull();
@@ -85,10 +83,15 @@ describe('DocumentEditorToolbar', () => {
     expect(screen.queryByRole('button', { name: 'Dismiss view-only notice' })).toBeNull();
   });
 
+  it('on a document moving to Personal, says that', () => {
+    h.reason = 'moving-to-personal';
+    render(<DocumentEditorToolbar />);
+    expect(screen.getByRole('status').textContent).toBe('Moving to Personal…');
+  });
+
   it('says so even where the view-only notice was dismissed for good', () => {
     useUIPreferencesStore.setState({ viewOnlyNoticeDismissed: true });
-    h.readOnly = true;
-    h.moving = true;
+    h.reason = 'moving-to-trash';
     render(<DocumentEditorToolbar />);
     expect(screen.getByRole('status').textContent).toBe('Moving to Trash…');
   });

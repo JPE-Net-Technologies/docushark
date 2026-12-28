@@ -80,7 +80,7 @@ import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { isGroup, type RectangleShape } from '../shapes/Shape';
 import { orderForNewFrame, titledIfFrame } from '../shapes/frames';
 import { useWhiteboardStore } from '../store/whiteboardStore';
-import { isActiveDocMovingToTrash, isActiveDocReadOnly, getActiveDocumentRecord } from '../store/documentRegistry';
+import { activeDocReadOnlyReason, isActiveDocReadOnly, getActiveDocumentRecord, readOnlyNotice } from '../store/documentRegistry';
 import { useNotificationStore } from '../store/notificationStore';
 import { requestSaveNow } from '../store/autoSaveGuard';
 import { relaySessionUsable } from '../store/connectionStore';
@@ -420,14 +420,9 @@ function buildCommands(): Command[] {
       // canExecute: dispatchKey hands the key back to the browser when that is
       // false, and Mod+S would then open "Save page as" over the document.
       execute: () => {
-        if (isActiveDocReadOnly()) {
-          useNotificationStore
-            .getState()
-            .info(
-              isActiveDocMovingToTrash()
-                ? 'This document is moving to Trash, so there is nothing to save.'
-                : 'This document is view only, so there is nothing to save.',
-            );
+        const readOnly = activeDocReadOnlyReason();
+        if (readOnly !== null) {
+          useNotificationStore.getState().info(`${readOnlyNotice(readOnly)}, so there is nothing to save.`);
           return;
         }
         requestSaveNow();

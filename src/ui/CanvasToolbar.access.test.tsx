@@ -8,6 +8,7 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import { CanvasToolbar } from './CanvasToolbar';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { setMovingToTrash, useMovingToTrashStore } from '../store/movingToTrash';
+import { useTransferStore } from '../store/transferStore';
 
 const ID = 'doc-x';
 
@@ -35,6 +36,7 @@ const rectangleTool = () => screen.queryByRole('button', { name: /^Rectangle/ })
 afterEach(() => {
   cleanup();
   useMovingToTrashStore.setState({ moving: {} });
+  useTransferStore.getState().reset();
   useDocumentRegistry.setState({ activeDocumentId: null, entries: {} });
 });
 
@@ -67,6 +69,32 @@ describe('the canvas toolbar on a read-only document', () => {
 
     act(() => setMovingToTrash(ID, false));
     expect(rectangleTool()).not.toBeNull();
+    expect(accessLabel()).toBeNull();
+  });
+
+  it('says Moving to Personal… while the document moves there, and gives the tools back when the move fails', () => {
+    openWorkspaceDocument('owner');
+    render(<CanvasToolbar />);
+
+    act(() => useTransferStore.getState().begin(ID, 'to-personal'));
+    expect(rectangleTool()).toBeNull();
+    expect(accessLabel()).toEqual({
+      text: 'Moving to Personal…',
+      tip: 'Moving to Personal',
+      description: 'This document is moving to Personal.',
+    });
+
+    act(() => useTransferStore.getState().fail('no'));
+    expect(rectangleTool()).not.toBeNull();
+    expect(accessLabel()).toBeNull();
+  });
+
+  it('leaves the tools alone while it moves to the workspace, or another document moves', () => {
+    openWorkspaceDocument('owner');
+    render(<CanvasToolbar />);
+    act(() => useTransferStore.getState().begin(ID, 'to-relay'));
+    expect(accessLabel()).toBeNull();
+    act(() => useTransferStore.getState().begin('another', 'to-personal'));
     expect(accessLabel()).toBeNull();
   });
 });

@@ -23,7 +23,7 @@ DocuShark connects on its own, and the top left then shows your workspace. If so
 While you're signed in, **New** creates documents in your workspace. To move an existing document in, click **Move to Cloud** on its card in Documents (on a touch screen, it's in the card's **⋯** menu). A moved document keeps its tags but leaves its collection behind ([Organize](./organize#collections-and-tags)).
 
 ::: warning Move to personal
-**Move to personal**, in the same place, takes a document out of the workspace **for everyone**. It stays on this device only. The people it was shared with lose it, its earlier versions are deleted, and a link you published stops working.
+**Move to personal**, in the same place, takes a document out of the workspace **for everyone**. It stays on this device only. The people it was shared with lose it, its earlier versions are deleted, and a link you published stops working. It needs a connection: the workspace's copy goes only once all of the document is stored on this device.
 :::
 
 ## Edit together {#edit-together}

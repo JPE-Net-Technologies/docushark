@@ -64,10 +64,22 @@ function createMockDeps(overrides: Partial<TransferServiceDeps> = {}): TransferS
     getCurrentUser: vi.fn(() => ({ id: 'user-1', displayName: 'Test User' })),
     saveToHost: vi.fn().mockResolvedValue(undefined),
     deleteFromHost: vi.fn().mockResolvedValue(undefined),
+    isOnHost: vi.fn().mockResolvedValue(true),
+    removeDocument: vi.fn((id: string) => void documents.delete(id)),
+    openDocument: vi.fn().mockResolvedValue(undefined),
+    takeWhole: vi.fn(async (id: string) => documents.get(id)!),
     isAuthenticated: vi.fn(() => true),
     updateMetadata: vi.fn(),
     ...overrides,
   };
+}
+
+/** Mock deps for a device that has this relay document, open and in step. */
+function depsWith(relayDoc: DiagramDocument): TransferServiceDeps {
+  const deps = createMockDeps();
+  deps.saveDocument(relayDoc);
+  vi.mocked(deps.saveDocument).mockClear();
+  return deps;
 }
 
 // ============ Tests ============
@@ -251,23 +263,22 @@ describe('DocumentTransferService', () => {
     });
 
     it('demote (to personal) strips collectionId + relay fields and keeps tags', async () => {
-      let relayDoc = createTestDocument({
+      const relayDoc = createTestDocument({
         isRelayDocument: true,
         ownerId: 'user-1',
         ownerName: 'Test User',
+        serverVersion: 7,
         collectionId: 'ws-coll',
         tags: ['alpha', 'beta'],
       });
-      deps.loadDocument = vi.fn((id: string) => (id === relayDoc.id ? relayDoc : null));
-      deps.saveDocument = vi.fn((doc: DiagramDocument) => {
-        relayDoc = doc;
-      });
+      service = new DocumentTransferService(depsWith(relayDoc));
 
       const result = await service.transferToPersonal(relayDoc.id);
 
       expect(result.success).toBe(true);
       expect(result.document?.collectionId).toBeUndefined();
       expect(result.document?.ownerId).toBeUndefined();
+      expect(result.document?.serverVersion).toBeUndefined();
       expect(result.document?.tags).toEqual(['alpha', 'beta']);
     });
   });
@@ -283,10 +294,8 @@ describe('DocumentTransferService', () => {
         lastModifiedBy: 'user-2',
         lastModifiedByName: 'Other User',
       });
-      deps.loadDocument = vi.fn((id: string) => (id === relayDoc.id ? relayDoc : null));
-      deps.saveDocument = vi.fn((doc: DiagramDocument) => {
-        relayDoc = doc;
-      });
+      deps = depsWith(relayDoc);
+      service = new DocumentTransferService(deps);
     });
 
     it('successfully transfers a relay document to personal', async () => {
@@ -302,7 +311,7 @@ describe('DocumentTransferService', () => {
     it("says why it couldn't secure the document's files (DSK-33)", async () => {
       deps.ensureBlobsAvailableLocally = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
       const result = await service.transferToPersonal(relayDoc.id);
-      expect(result).toMatchObject({ success: false, code: 'network' });
+      expect(result).toMatchObject({ success: false, code: 'files_failed' });
     });
 
     it('calls server delete when authenticated', async () => {
@@ -323,23 +332,26 @@ describe('DocumentTransferService', () => {
       expect(result.document?.sharedWith).toBeUndefined();
     });
 
-    it('fails if document is already personal', async () => {
-      relayDoc.isRelayDocument = false;
+    it('takes the personal copy away again when the relay refuses the delete', async () => {
+      deps.deleteFromHost = vi.fn().mockRejectedValue(new RelayError(403, '/api/docs/doc-123', 'forbidden'));
 
       const result = await service.transferToPersonal(relayDoc.id);
 
-      expect(result.success).toBe(false);
-      expect(result.error).toContain('already a personal document');
+      expect(result).toMatchObject({ success: false, rolledBack: true, code: 'forbidden' });
+      const [[personal]] = vi.mocked(deps.saveDocument).mock.calls as [[DiagramDocument]];
+      expect(deps.loadDocument(personal.id)).toBeNull();
+      expect(deps.loadDocument(relayDoc.id)).toBe(relayDoc);
+      expect(localStorageMock.getItem('docushark-pending-transfer')).toBeNull();
     });
 
-    it('continues even if server delete fails', async () => {
-      deps.deleteFromHost = vi.fn().mockRejectedValue(new Error('Network error'));
+    it('keeps the personal copy when the delete is still on its way after the deadline, whatever the relay says now', async () => {
+      deps.deleteFromHost = vi.fn(() => new Promise<void>(() => {}));
 
-      const result = await service.transferToPersonal(relayDoc.id);
+      const result = await service.transferToPersonal(relayDoc.id, { timeout: 10 });
 
-      // Should still succeed - server delete is best effort
-      expect(result.success).toBe(true);
-      expect(result.document?.isRelayDocument).toBe(false);
+      expect(result).toMatchObject({ success: false, unsettled: true });
+      expect(deps.loadDocument(result.document!.id)).toBe(result.document);
+      expect(service.isTransferInProgress()).toBe(false);
     });
   });
 
@@ -351,10 +363,8 @@ describe('DocumentTransferService', () => {
 
     beforeEach(() => {
       relayDoc = createTestDocument({ isRelayDocument: true, ownerId: 'user-1' });
-      deps.loadDocument = vi.fn((id: string) => (id === relayDoc.id ? relayDoc : null));
-      deps.saveDocument = vi.fn((doc: DiagramDocument) => {
-        relayDoc = doc;
-      });
+      deps = depsWith(relayDoc);
+      service = new DocumentTransferService(deps);
     });
 
     it('aborts without deleting the relay copy when blobs cannot be secured', async () => {
@@ -362,11 +372,10 @@ describe('DocumentTransferService', () => {
 
       const result = await service.transferToPersonal(relayDoc.id);
 
-      expect(result.success).toBe(false);
-      expect(result.error).toMatch(/files/i);
+      expect(result).toMatchObject({ success: false, code: 'files_failed' });
       expect(deps.deleteFromHost).not.toHaveBeenCalled();
       // The doc is left untouched as a relay doc — nothing lost.
-      expect(relayDoc.isRelayDocument).toBe(true);
+      expect(deps.saveDocument).not.toHaveBeenCalled();
     });
 
     it('proceeds once blobs are secured locally', async () => {
@@ -412,10 +421,8 @@ describe('DocumentTransferService', () => {
         ownerId: 'user-1',
         ownerName: 'Test User',
       });
-      deps.loadDocument = vi.fn((id: string) => (id === relayDoc.id ? relayDoc : null));
-      deps.saveDocument = vi.fn((doc: DiagramDocument) => {
-        relayDoc = doc;
-      });
+      deps = depsWith(relayDoc);
+      service = new DocumentTransferService(deps);
       // Seed the registry as the browser would have it: a remote entry.
       useDocumentRegistry
         .getState()
@@ -431,10 +438,7 @@ describe('DocumentTransferService', () => {
       useDocumentRegistry.getState().registerLocal(getDocumentMetadata(result.document!));
 
       const registry = useDocumentRegistry.getState();
-      expect(registry.hasDocument(relayDoc.id)).toBe(true);
-      expect(registry.isLocalDocument(relayDoc.id)).toBe(true);
-      expect(registry.isRemoteDocument(relayDoc.id)).toBe(false);
-      expect(registry.getRecord(relayDoc.id)?.type).toBe('local');
+      expect(registry.getRecord(result.document!.id)?.type).toBe('local');
     });
   });
 
