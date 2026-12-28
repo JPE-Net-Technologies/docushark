@@ -5,7 +5,7 @@ description: Four finished DocuShark documents to download and explore (a resear
 
 # Example gallery
 
-The quickest way to see what a DocuShark document can hold, with writing, diagrams, files and references together, is to open a finished one. Each example below is a `.docushark` file: the document and everything it uses, in one file. Each comes with a note on how it's built, so you can make your own.
+The quickest way to see what a DocuShark document can hold is to open a finished one. The first four examples are `.docushark` files to download, each with a note on how it's built. The fifth is a diagram to draw yourself.
 
 ## Open an example {#open}
 
@@ -19,9 +19,9 @@ An imported example is an ordinary document of your own: rename it, change it, o
 
 ![The study notebook in Split view: the written report on the left and the study-design diagram on the right.](/screenshots/example-research-project.png)
 
-A psychology study, *Does Music Tempo Affect Recall?*: a cited write-up, a study-design diagram on its own canvas page, a results table with statistics, and a concept map of the theory. The kind of document a researcher keeps for each study.
+A psychology study, *Does Music Tempo Affect Recall?*: a cited write-up, a diagram of the study's design, and a results table with statistics.
 
-**Shows:** fields, citations and a bibliography, a diagram beside the text, equations, and a diagram shown inside the text.
+**Shows:** fields, citations and a bibliography, a diagram beside the text, and equations.
 
 <a href="/examples/music-tempo-recall-study.docushark" download>Download <code>music-tempo-recall-study.docushark</code></a> · [Build it step by step](/tutorials/research-project)
 
@@ -35,10 +35,10 @@ An *Intro to Astronomy* course: a weekly schedule, the readings, a cited reading
 
 - **Fields** for the course, term and instructor, so next term's copy is a few edits ([Fields](/guide/write#fields)).
 - The weekly schedule as a **table**, with a row per week and columns for the topic, reading and assignment.
-- The readings attached as **files** on the canvas, so students open everything from one place, and the set texts cited from the document's **references** ([Files](/guide/write#files), [Citations](/guide/write#citations)).
-- A **Course Map** canvas page: *Foundations → Solar System → Stars → Galaxies → Cosmology*, with connectors for prerequisites.
-- A **showcase** area on the canvas for standout student work.
-- At the end of each term, the plan exported as a `.docushark` file and kept in a **collection** of past terms ([.docushark files](/guide/export-import#docushark-files), [Collections](/guide/organize#collections-and-tags)).
+- The set texts cited from the document's **references** ([Citations](/guide/write#citations)).
+- A map of the units on the canvas: *Foundations → Solar System → Stars → Galaxies → Cosmology*, with connectors for prerequisites.
+
+To reuse it next term, download a copy as a [`.docushark` file](/guide/export-import#docushark-files), import the copy, and change the fields.
 
 <a href="/examples/intro-to-astronomy-course-plan.docushark" download>Download <code>intro-to-astronomy-course-plan.docushark</code></a>
 
@@ -46,7 +46,7 @@ An *Intro to Astronomy* course: a weekly schedule, the readings, a cited reading
 
 ![The channel plan in Split view: the content pillars and publishing calendar on the left and the topic map on the right.](/screenshots/example-content-plan.png)
 
-*Curious Minds*, a science channel's plan: content pillars, a publishing calendar, a performance log, a topic map and a production pipeline. Everything a creator usually spreads across five apps, in one document.
+*Curious Minds*, a science channel's plan: content pillars, a publishing calendar, a performance log, a topic map and a production pipeline.
 
 **How it's built:**
 
@@ -62,9 +62,9 @@ An *Intro to Astronomy* course: a weekly schedule, the readings, a cited reading
 
 ![The protocol in the Power layout: the method notes on the left, the assay's workflow on the canvas with one step selected, and that step's Properties on the right.](/screenshots/example-cell-viability.png)
 
-A *Cell Viability Assay* protocol: step-by-step method notes beside a workflow of the assay drawn with icons. A compact example of writing and a diagram supporting each other.
+A *Cell Viability Assay* protocol: step-by-step method notes beside a workflow of the assay.
 
-**Shows:** a procedure in prose, an icon-styled workflow, the Power layout with Properties docked, and style profiles ([Make it yours](/guide/make-it-yours#style-profiles)).
+**Shows:** a procedure and its workflow side by side, and the Power layout with Properties docked ([Make it yours](/guide/make-it-yours#layouts)).
 
 <a href="/examples/cell-viability-assay.docushark" download>Download <code>cell-viability-assay.docushark</code></a>
 

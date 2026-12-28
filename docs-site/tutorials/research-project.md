@@ -5,11 +5,9 @@ description: Build a psychology study notebook in DocuShark, with real citations
 
 # Tutorial: A research notebook
 
-A good research document keeps everything in one place: the write-up, a diagram of the design, the data, and the sources, all citable and all current. In this tutorial you'll build a small **psychology study notebook** and use the features researchers rely on most. It takes about twenty minutes.
+In about twenty minutes you'll build a small **psychology study notebook**: a written report with real citations, a diagram of the study's design, a results table with statistics, the data file, and a concept map of the theory.
 
-**You'll build** a study notebook with a written report and real citations, a study-design diagram, a results table with statistics, the data file, and a concept map of the theory.
-
-**You'll learn** fields, citations and a bibliography, a diagram beside your writing, equations, attached files, and showing a diagram inside your text.
+Use a computer with a wide window, in DocuShark's Relaxed layout, the one it starts with.
 
 ![The finished study notebook in Split view: the written report on the left and the study-design diagram on the right.](/screenshots/example-research-project.png)
 
@@ -31,8 +29,8 @@ Give the report its structure: headings for **Background**, **Method**, **Result
 
 Don't type the reference list by hand; let DocuShark keep it right.
 
-1. **Add references.** Paste a paper's DOI into the Background, and DocuShark turns it into a citation and adds the paper to the document's library. To add several at once, choose **Insert → Manage references** and paste them as BibTeX.
-2. **Cite.** Where you make a claim, type `@` and pick the source. The citation appears in the document's style, such as `(Baddeley, 1992)`.
+1. **Add references.** Paste a paper's DOI into the Background, such as `10.1126/science.1736359`, and DocuShark turns it into a citation, (Baddeley, 1992), and adds the paper to the document's library. To add several at once, choose **Insert → Manage references** and paste them as BibTeX.
+2. **Cite it again.** Wherever else you rely on that paper, type `@` and pick it.
 3. **List them.** Under a **References** heading, choose **Insert → Insert bibliography**. It lists only what you've cited and updates as you write. **Manage references** sets the style: APA, MLA, Chicago or Vancouver.
 
 ![A bibliography under a References heading, with a "Cited only / All references" switch above entries formatted in APA, each with its DOI.](/screenshots/citations-bibliography.png)
@@ -45,7 +43,7 @@ A picture of the design saves paragraphs. Click **Split** at the top to put the 
 
 Draw the flow: *Recruit → Randomly assign → Three tempo conditions → Encode → Recall → Score*. Choose **Rectangle** in the canvas's tool row and drag out a box for each step, double-clicking each to type its label and pressing **Enter**. Then choose **Connector** and drag from each box to the next. Select one box, press `Ctrl+Shift+A` to select the whole chain, and `Ctrl+Shift+L` to lay it out neatly.
 
-In the Method section, point readers to it: *"The Study Design page shows the procedure at a glance."* Because the diagram lives in the document, not in a pasted screenshot, it's never out of date. See [Draw](/guide/draw).
+Now show it in the Method section: click where it belongs in the text, then an empty spot on the canvas. Press `Ctrl+A`, and choose **Insert in writing** on the bar above the shapes. It appears after that paragraph, and changes when you change it on the canvas. See [Diagrams in your writing](/guide/write#diagrams).
 
 ## 5. Report the results
 
@@ -54,27 +52,24 @@ Put the numbers in a table (**Insert → Insert table**):
 | Condition | Mean recall | SD | n |
 |-----------|-------------|----|----|
 | Silence | 13.4 | 2.6 | 20 |
+| Slow (60 bpm) | 12.1 | 2.9 | 20 |
 | Fast (120 bpm) | 9.8 | 3.1 | 20 |
 
 Write statistics as LaTeX: type `$F(2, 57) = 8.1,\ p < .01$` and it becomes a typeset equation. For an equation on its own line, put `$$` before and after it. See [Equations](/guide/write#equations).
 
 ## 6. Keep the data with the notebook
 
-Drag your data file, such as a CSV of scores or the stimulus list as a PDF, onto the Study Design canvas. It becomes a card with a preview that opens in DocuShark, and it travels with the document. To mention it in the text instead, choose **Insert → Attach file** in the Method section. See [Files](/guide/write#files).
+Drag your data file, such as a CSV of scores or the stimulus list as a PDF, onto the Study Design canvas. It becomes a card with a preview, and opens in DocuShark. To mention it in the text instead, choose **Insert → Attach file** in the Method section. See [Files](/guide/write#files).
 
 ## 7. Map the theory
 
-Sketch how the ideas connect on the canvas: four boxes, *Arousal → Attention → Encoding → Recall*, joined with connectors. Select all four and press `Ctrl+G` to group them. On the bar above the group, choose **Name this group** and type `Theory`.
+Sketch how the ideas connect on the canvas, below the study design: four boxes, *Arousal → Attention → Encoding → Recall*, joined with connectors. Select all four and press `Ctrl+G` to group them. On the bar above the group, choose **Name this group** and type `Theory`.
 
-Now show it in the Discussion: click where it belongs in the text, go back to the canvas, and choose **Insert in writing** on the same bar. The map appears after that paragraph, and changes when you change it on the canvas. See [Diagrams in your writing](/guide/write#diagrams).
+Then put it in the Discussion, as you did the design: click where it belongs in the text, go back to the canvas, and choose **Insert in writing** on the same bar.
 
 ## 8. Take it with you
 
 If you're signed in, the notebook is in your workspace, so it's on every computer you use; on a phone, it opens in DocuShark's [phone layout](/guide/make-it-yours#phone). Before fieldwork with no signal, click **Make available offline** on its card in Documents. See [Offline](/guide/organize#offline).
-
-## What you learned
-
-You built a self-contained research notebook: fields, a cited write-up with a bibliography, a study-design diagram beside the text, a results table with statistics, the data file, and a concept map shown in your writing.
 
 ## Next steps
 
