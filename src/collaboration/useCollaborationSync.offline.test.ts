@@ -24,8 +24,7 @@ vi.mock('y-indexeddb', () => ({
 }));
 const getYdoc = vi.hoisted(() => vi.fn<(docId: string) => Promise<Uint8Array | null>>());
 // What becomes of a refused document has tests with a relay to ask (`notLive.realProvider.test.tsx`).
-const refused = vi.hoisted(() => ({ askAboutRefusal: vi.fn(async () => {}), keepCopyApart: vi.fn(async () => {}) }));
-vi.mock('./refusedDocument', () => refused);
+vi.mock('./refusedDocument', () => ({ askAboutRefusal: vi.fn(async () => {}) }));
 vi.mock('../store/relayDocumentStore', () => ({
   getDocProvider: () => ({ getYdoc }),
   useRelayDocumentStore: {

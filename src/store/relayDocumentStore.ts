@@ -305,11 +305,11 @@ function leaveDeletedDocument(docId: string): void {
 }
 
 /**
- * The open document as the editor holds it, for Trash when its last save
+ * The open document as the editor holds it, for a copy of it when its last save
  * didn't reach storage (a full storage refused it, DSK-315): no stored copy
  * has that work. Null when it isn't open, or can't be read whole.
  */
-function editorCopy(docId: string): DiagramDocument | null {
+export function editorCopy(docId: string): DiagramDocument | null {
   const state = usePersistenceStore.getState();
   if (state.currentDocumentId !== docId || state.relayDocContentPending) return null;
   try {

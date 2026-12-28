@@ -55,7 +55,7 @@ import { isMovingToTrash } from './movingToTrash';
 import { belongsToAnotherWorkspace, documentWorkspaceId } from './documentWorkspace';
 import { useTrashStore } from './trashStore';
 import { isRemoteDocument, isCachedDocument, isSyncedDocument } from '../types/DocumentRegistry';
-import { isCollabContentDoc, isInStep, ensureCollabSessionForDoc, useCollaborationStore } from '../collaboration';
+import { isCollabContentDoc, isInStep, waitsToBeJoined, ensureCollabSessionForDoc, useCollaborationStore } from '../collaboration';
 import { registerOpenDocumentIdSource } from '../collaboration/openDocumentSource';
 import { useWhiteboardStore } from './whiteboardStore';
 import { mayBeElsewhere, sawCopy } from './notesElsewhere';
@@ -2356,6 +2356,9 @@ export async function reattachAwaitingRelayDocument(): Promise<void> {
     usePersistenceStore.setState({ isAwaitingRelayLoad: false });
     return;
   }
+  // The workspace had lost it. If it's there again, what this device has is kept
+  // apart before anything replaces it (`refusedDocument.ts`).
+  if (hydrated && waitsToBeJoined() && session.config?.documentId === docId) return;
 
   // If the locally-loaded copy has unsynced offline edits queued for replay,
   // do NOT overwrite the editor with the relay/server copy (JP-106): that
@@ -2569,6 +2572,8 @@ export async function putBackOnHost(
   forgetRefusedSave(doc.id, doc.modifiedAt);
   try {
     saveDocumentToStorage(doc);
+    // The editor has its content, wherever that came from, so it can be saved from here on.
+    if (usePersistenceStore.getState().currentDocumentId === doc.id) usePersistenceStore.setState({ relayDocContentPending: false });
   } catch (error) {
     // No room for it here. The workspace has it.
     console.warn('[persistence] the copy put back could not be stored here:', error);

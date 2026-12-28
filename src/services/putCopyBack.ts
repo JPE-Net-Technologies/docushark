@@ -11,7 +11,7 @@
  * The document takes no edits meanwhile, as before (`notLive.ts`).
  */
 import { DOMSerializer } from '@tiptap/pm/model';
-import { askWorkspaceFor, joinAgain, noteMissing } from '../collaboration/refusedDocument';
+import { askWorkspaceFor, joinAgain, joinOnceKeptApart, noteMissing } from '../collaboration/refusedDocument';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { ensureProseSchema } from '../collaboration/proseSchema';
 import type { YjsDocument } from '../collaboration/YjsDocument';
@@ -26,7 +26,6 @@ import {
 import { copyIsFrom, type DiagramDocument } from '../types/Document';
 import { confirmDialog } from '../ui/confirm/confirmStore';
 import { formatMoment, formatMoments } from '../utils/formatMoment';
-import { keepQueuedWorkApart } from './queuedSaves';
 import { transferErrorCode } from './transferErrors';
 
 /** When this device's copy of a document is from: when it last had everything the workspace did. */
@@ -65,6 +64,7 @@ async function sharedText(doc: DiagramDocument, shared: YjsDocument): Promise<Re
 async function copyHere(docId: string): Promise<{ doc: DiagramDocument; textFollows: ReadonlySet<string> }> {
   const { currentDocumentName, documents } = usePersistenceStore.getState();
   const { isAdopted, getYjsDocument } = useCollaborationStore.getState();
+  // Its stored copy may have gone, with the document's sync data still here.
   const stored = loadDocumentFromStorage(docId) ?? (documents[docId] as DiagramDocument | undefined);
   const doc: DiagramDocument = { ...createDocumentFromPageStore(docId, currentDocumentName, stored), isRelayDocument: true };
   const shared = getYjsDocument();
@@ -125,16 +125,17 @@ export async function putCopyBack(): Promise<void> {
   try {
     const { listed, hasContent } = await askWorkspaceFor(docId);
     if (!isLost()) return;
+    let isBack = false;
     if (!hasContent) {
       if (!listed) return noteMissing(false);
       const isOlder = time === 'unknown' || listed.modifiedAt > time;
       if (isOlder && !((await askFirst(time, listed.modifiedAt)) && isLost())) return;
+      const { doc, textFollows } = await copyHere(docId);
+      isBack = await putBackOnHost(doc, listed.serverVersion ?? 0, textFollows);
+      if (!isLost()) return;
     }
-    const { doc, textFollows } = await copyHere(docId);
-    // Another device was faster if it's there by now, or the save finds another version than the list's.
-    const isBack = !hasContent && (await putBackOnHost(doc, listed?.serverVersion ?? 0, textFollows));
-    if (!isBack) await keepQueuedWorkApart(doc);
-    if (isLost()) joinAgain();
+    if (isBack) joinAgain();
+    else await joinOnceKeptApart(docId); // another device was faster
   } catch (error) {
     console.error('[putCopyBack] failed:', error);
     useNotificationStore.getState().error(`Couldn’t put this copy back. ${whatToDo(error)}`);

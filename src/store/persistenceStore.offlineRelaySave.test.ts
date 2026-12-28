@@ -447,6 +447,27 @@ describe('reattachAwaitingRelayDocument — no clobber of unsynced edits (JP-106
     useCollaborationStore.setState(session);
   });
 
+  it('leaves the copy alone that is to be kept apart first, of a document the workspace had lost', async () => {
+    const loadRelayDocument = vi.fn(async () => makeRelayDoc('doc-X'));
+    useRelayDocumentStore.setState({ loadRelayDocument } as never);
+    const session = useCollaborationStore.getState();
+    for (const [documentId, joinRefusal, relayDocContentPending, fetches] of [
+      ['doc-X', 'content-lost', false, 0],
+      ['doc-X', 'unlisted', false, 0],
+      ['doc-X', 'back', false, 0],
+      ['doc-X', 'content-lost', true, 1], // there is none here to keep
+      ['doc-X', 'refused', false, 1],
+      ['another', 'content-lost', false, 1],
+    ] as const) {
+      loadRelayDocument.mockClear();
+      usePersistenceStore.setState({ currentDocumentId: 'doc-X', isAwaitingRelayLoad: true, relayDocContentPending });
+      useCollaborationStore.setState({ isAdopted: false, joinRefusal, config: { documentId } as never });
+      await reattachAwaitingRelayDocument();
+      expect([documentId, joinRefusal, loadRelayDocument.mock.calls.length]).toEqual([documentId, joinRefusal, fetches]);
+    }
+    useCollaborationStore.setState(session);
+  });
+
   it('does fetch when there are no pending edits (normal reattach)', async () => {
     const loadRelayDocument = vi.fn(async () => makeRelayDoc('doc-Y'));
     useRelayDocumentStore.setState({ loadRelayDocument } as never);

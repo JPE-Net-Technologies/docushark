@@ -22,6 +22,7 @@ export {
   initializeCRDTFromState,
   isCollabContentDoc,
   isInStep,
+  waitsToBeJoined,
   isRelaySessionLive,
   useIsRelaySessionLive,
 } from './collaborationStore';

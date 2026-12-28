@@ -111,8 +111,8 @@ export interface RemoteUser extends AwarenessUserState {
  * - `'refused'`: not known yet, or a passing thing;
  * - `'content-lost'`: the workspace lists it, and has nothing else of it;
  * - `'unlisted'`: the workspace has nothing of it at all;
- * - `'back'`: after either of those the relay has synced it, and the views don't
- *   follow it yet. What this device has is kept apart first.
+ * - `'back'`: after either of those the workspace has it again, and not from
+ *   here. It's joined once what this device has is kept apart.
  */
 export type JoinRefusal = 'refused' | 'content-lost' | 'unlisted' | 'back';
 
@@ -161,8 +161,10 @@ interface CollaborationState {
   /** Null when the relay didn't refuse the document in this session, or has synced it since. */
   joinRefusal: JoinRefusal | null;
   /**
-   * Count of the refusals. As `syncEpoch`, it's monotonic across sessions, so an
-   * effect that depends on it runs for each one.
+   * Count of the refusals, and of the connections on which the document wasn't
+   * joined for what an earlier one meant ({@link waitsToBeJoined}). As
+   * `syncEpoch`, it's monotonic across sessions, so an effect that depends on
+   * it runs for each one.
    */
   joinRefusals: number;
   /** Connection error message */
@@ -755,6 +757,9 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
 
           // The relay's word on who this is, and the directory that names them.
           // (Its `username` is the account id: tokens carry no name.)
+          // It isn't joined on this connection by itself, so it's asked for.
+          if (success && waitsToBeJoined()) set((state) => ({ joinRefusals: state.joinRefusals + 1 }));
+
           if (success && user) {
             config.user.id = user.id;
             announceLocalUser(user.id);
@@ -803,7 +808,7 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
           // ('cached') are valid join targets. Unknown ids (e.g. a doc not
           // yet registered at startup) default to allowed.
           const record = useDocumentRegistry.getState().getRecord(docId);
-          return !record || record.type !== 'local';
+          return (!record || record.type !== 'local') && !waitsToBeJoined();
         },
       });
 
@@ -1237,15 +1242,10 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
 
     _markSyncedHandshake: () => {
       refusedJoin = null;
-      const { config, joinRefusal, isAdopted } = get();
+      const { config, joinRefusal } = get();
       // The refusal marked it in the registry as well.
       if (config && joinRefusal !== null) useDocumentRegistry.getState().setSyncState(config.documentId, 'synced');
-      const replacesACopy = !isAdopted && joinRefusal !== null && joinRefusal !== 'refused';
-      set((state) => ({
-        isSynced: true,
-        joinRefusal: replacesACopy ? 'back' : null,
-        syncEpoch: state.syncEpoch + 1,
-      }));
+      set((state) => ({ isSynced: true, joinRefusal: null, syncEpoch: state.syncEpoch + 1 }));
     },
 
     _setIdbSynced: (synced: boolean) => {
@@ -1319,6 +1319,16 @@ let refusedJoin: string | null = null;
 /** Whether `docId` is in the workspace, as far as we know: the relay hasn't refused it. */
 export function isKnownToRelay(docId: string): boolean {
   return refusedJoin !== docId && isCollabContentDoc(docId);
+}
+
+/**
+ * Whether the open document isn't joined by itself. The workspace had lost it,
+ * and the views show this device's copy, not its Y.Doc. What comes with a join
+ * changes them at once, so the copy is kept apart first (`refusedDocument.ts`).
+ */
+export function waitsToBeJoined(): boolean {
+  const { isAdopted, joinRefusal } = useCollaborationStore.getState();
+  return !isAdopted && joinRefusal !== null && joinRefusal !== 'refused';
 }
 
 /**

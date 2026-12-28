@@ -9,6 +9,7 @@ import {
   type CollaborationConfig,
 } from './collaborationStore';
 import { registerOpenDocumentIdSource } from './openDocumentSource';
+import { UnifiedSyncProvider } from './UnifiedSyncProvider';
 import type { Shape } from '../shapes/Shape';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { setNotLive, whyNotLive } from '../store/notLive';
@@ -337,25 +338,39 @@ describe('collaborationStore', () => {
       expect(useCollaborationStore.getState().joinRefusals).toBe(before + 4);
     });
 
-    // The views are about to follow what came back, over what this device has.
-    it.each([
-      ['refused', false, null],
-      ['content-lost', false, 'back'],
-      ['unlisted', false, 'back'],
-      ['back', false, 'back'], // what's here couldn't be kept apart yet
-      ['content-lost', true, null],
-      ['unlisted', true, null],
-    ] as const)('was %s, its views following the Y.Doc: %s. Once it syncs, that is %s', (meaning, isAdopted, then) => {
+    it('takes back the mark in the registry too, once it syncs', () => {
       useDocumentRegistry.getState().registerRemote({ id: 'doc-1', name: 'Plan', pageCount: 1, createdAt: 1, modifiedAt: 1 }, 'relay-1', 'owner', 'synced');
       startSession(createTestConfig());
-      refuse();
       const mark = () => (useDocumentRegistry.getState().getRecord('doc-1') as { syncState?: string }).syncState;
+      refuse();
       expect(mark()).toBe('error');
-      useCollaborationStore.setState({ joinRefusal: meaning, isAdopted });
       _markSyncedHandshake();
-      expect(refusal()).toBe(then);
       expect(mark()).toBe('synced');
       useDocumentRegistry.getState().clearAll();
+    });
+
+    // What comes with a join would replace what the views show.
+    it('is joined by itself at a new connection, except to replace a copy that is not kept apart yet', () => {
+      startSession(createTestConfig());
+      const { shouldJoinDocument, onAuthenticated } = vi.mocked(UnifiedSyncProvider).mock.lastCall![1];
+      for (const [meaning, isAdopted, joins] of [
+        [null, false, true],
+        ['refused', false, true],
+        ['content-lost', false, false],
+        ['unlisted', false, false],
+        ['back', false, false],
+        ['content-lost', true, true],
+        ['unlisted', true, true],
+        ['back', true, true],
+      ] as const) {
+        useCollaborationStore.setState({ joinRefusal: meaning, isAdopted });
+        expect([meaning, isAdopted, shouldJoinDocument!('doc-1')]).toEqual([meaning, isAdopted, joins]);
+        // Not joined, there's no refusal to ask about, so the connection counts as one.
+        const { joinRefusals } = useCollaborationStore.getState();
+        onAuthenticated!(true);
+        expect(useCollaborationStore.getState().joinRefusals).toBe(joinRefusals + (joins ? 0 : 1));
+      }
+      useCollaborationStore.setState({ joinRefusal: null, isAdopted: false });
     });
   });
 

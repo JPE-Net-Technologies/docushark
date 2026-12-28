@@ -31,7 +31,7 @@ import { clearNotLive, setNotLive, useNotLiveStore } from '../store/notLive';
 import { usePendingSyncPages, pendingPagesForDoc } from '../store/pendingSyncPages';
 import { isKnownToRelay, useCollaborationStore } from './collaborationStore';
 import { EarlyEdits } from './earlyEdits';
-import { askAboutRefusal, keepCopyApart } from './refusedDocument';
+import { askAboutRefusal } from './refusedDocument';
 import { healOrphanedProseFragments, prosePageMetaChanged, synthesizeProsePageMeta } from './proseInvariant';
 import { useRelayOutOfReach } from './useRelayOutOfReach';
 import type { YjsDocument, CanvasPageMeta } from './YjsDocument';
@@ -129,7 +129,6 @@ export function useCollaborationSync(): void {
   const isIdbSynced = useCollaborationStore((state) => state.isIdbSynced);
   const joinRefusal = useCollaborationStore((state) => state.joinRefusal);
   const joinRefusals = useCollaborationStore((state) => state.joinRefusals);
-  const syncEpoch = useCollaborationStore((state) => state.syncEpoch);
   // A WS provider is attached only when the session has a token (engine ≠
   // provider, JP-108 step 3). Offline / pre-sign-in there is no provider, so
   // `isSynced` never flips — the adopt must instead key off the local
@@ -344,8 +343,6 @@ export function useCollaborationSync(): void {
     const isGone = joinRefusal === 'content-lost' || joinRefusal === 'unlisted';
     const adoptsUnsynced = isGone ? wasEverSynced(yjsDoc) : outOfReach && docId && isKnownToRelay(docId);
     if (hasProvider && !isSynced && !adoptsUnsynced) return;
-    // What this device has is kept apart before the views follow what came back.
-    if (joinRefusal === 'back') return;
 
     // JP-340: bind the active page's per-page surface first; its snapshot is what
     // loads into the render surface (`documentStore`). Other pages load lazily on
@@ -482,12 +479,6 @@ export function useCollaborationSync(): void {
       void askAboutRefusal(docId);
     });
   }, [joinRefusal, sessionEpoch]);
-
-  // It's back. At every sync until what's here has been kept apart.
-  useEffect(() => {
-    const { config } = useCollaborationStore.getState();
-    if (config && joinRefusal === 'back') void keepCopyApart(config.documentId);
-  }, [joinRefusal, syncEpoch, sessionEpoch]);
 
   // JP-340: re-bind the active page's per-page shape surface and load it into the
   // render surface (`documentStore`) on a page switch. In collab the Y.Doc rebind
@@ -849,6 +840,7 @@ export function useCollaborationSync(): void {
   // re-emit + clear markers — a cleared marker ends the REST body-withhold,
   // and a queued replay carrying the page's HTML before the CRDT handoff
   // lands would re-open the JP-282 double.
+  const syncEpoch = useCollaborationStore((s) => s.syncEpoch);
   useEffect(() => {
     if (!isActive || !hasProvider || syncEpoch === 0) return;
     if (useConnectionStore.getState().status !== 'authenticated') return;

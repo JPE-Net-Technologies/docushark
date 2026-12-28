@@ -22,10 +22,10 @@ import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { useNotificationStore } from '../store/notificationStore';
 import { loadDocumentFromStorage } from '../store/persistenceStore';
-import { getDocProvider } from '../store/relayDocumentStore';
+import { editorCopy, getDocProvider } from '../store/relayDocumentStore';
 import type { DocumentMetadata } from '../types/Document';
 import { isForeignRelayDoc } from '../types/DocumentRegistry';
-import { useCollaborationStore } from './collaborationStore';
+import { useCollaborationStore, waitsToBeJoined } from './collaborationStore';
 
 /** What the workspace has of a document. */
 export interface InWorkspace {
@@ -94,6 +94,8 @@ export async function askAboutRefusal(docId: string): Promise<void> {
     if (!hasContent) {
       joinedAgain = null;
       noteMissing(listed !== undefined);
+    } else if (waitsToBeJoined()) {
+      await joinOnceKeptApart(docId);
     } else if (!wasJoinedAgain) {
       joinedAgain = { sessionEpoch, syncEpoch, joinRefusals };
       collab().getSyncProvider()?.resync();
@@ -104,26 +106,26 @@ export async function askAboutRefusal(docId: string): Promise<void> {
 }
 
 /**
- * The workspace has the open document again, and not from here. The views are
- * about to follow that, so what this device had is kept apart first, as a
- * personal copy, if it's any different.
+ * The workspace has the open document again, and not from here. Keep what this
+ * device has as a personal copy, if it's any different, and join it then. If
+ * that fails (there may be no room for a copy), it stays as it was.
  */
-export async function keepCopyApart(docId: string): Promise<void> {
+export async function joinOnceKeptApart(docId: string): Promise<void> {
   const collab = useCollaborationStore.getState;
-  const { sessionEpoch } = collab();
+  const { sessionEpoch, joinRefusal: before } = collab();
+  const isStill = () => collab().sessionEpoch === sessionEpoch && collab().joinRefusal === 'back';
+  useCollaborationStore.setState({ joinRefusal: 'back' });
   try {
     flushAutoSaveNow();
-    const copy = loadDocumentFromStorage(docId);
+    const copy = loadDocumentFromStorage(docId) ?? editorCopy(docId);
     if (copy) {
       // Lazy, as it imports the stores that import this folder.
       const { keepQueuedWorkApart } = await import('../services/queuedSaves');
       await keepQueuedWorkApart(copy);
     }
-    if (collab().sessionEpoch === sessionEpoch && collab().joinRefusal === 'back') {
-      useCollaborationStore.setState({ joinRefusal: null });
-    }
+    if (isStill()) joinAgain();
   } catch (error) {
-    // It stays as it is, and this is tried again at the next sync.
-    console.warn('[collab] the copy here could not be kept apart:', error);
+    if (isStill()) useCollaborationStore.setState({ joinRefusal: before });
+    throw error;
   }
 }
