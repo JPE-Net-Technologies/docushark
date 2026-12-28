@@ -58,7 +58,6 @@ import { completeCloudSignIn } from '../../api/completeCloudSignIn';
 import { noticeSignedIn } from '../../api/signedInNotice';
 import {
   beginCloudSignIn,
-  CloudAuthError,
   type CloudSignInResult,
   type ResumedSignInHandle,
 } from '../../api/cloudAuth';
@@ -67,7 +66,8 @@ import {
   clearPendingSignIn,
   type PendingSignIn,
 } from '../../api/pendingSignIn';
-import { ensureSignInResumed } from '../../api/resumeInterruptedSignIn';
+import { ensureSignInResumed, getActiveResume, wasCancelled } from '../../api/resumeInterruptedSignIn';
+import { wasRefused } from '../../api/restoreCloudSession';
 import {
   RELAY_LOCATIONS,
   DEFAULT_RELAY_LOCATION,
@@ -138,6 +138,17 @@ export function CloudConnectPanel({ onClose, onBusyChange }: CloudConnectPanelPr
   /** Mirrors `phase` for the mount-only resume effect, which must not re-run on it. */
   const phaseRef = useRef<SignInPhase>('idle');
   phaseRef.current = phase;
+  const isOpen = useRef(true);
+  useEffect(() => {
+    isOpen.current = true;
+    return () => {
+      isOpen.current = false;
+    };
+  }, []);
+  /** Closes this window, and not one that was opened since. */
+  const closeSignedIn = useCallback(() => {
+    if (isOpen.current) onClose();
+  }, [onClose]);
 
   // Seed the URL fields once from persisted state (async since JP-100 moved
   // the connection record into IndexedDB). Guard against a late resolve after
@@ -166,6 +177,7 @@ export function CloudConnectPanel({ onClose, onBusyChange }: CloudConnectPanelPr
       if (!active) return;
       const valid =
         !!persisted?.jwt &&
+        !wasRefused(persisted.jwt) &&
         (persisted.jwtExpiresAt === null || persisted.jwtExpiresAt > Date.now());
       setHasStoredToken(valid);
     })();
@@ -270,19 +282,18 @@ export function CloudConnectPanel({ onClose, onBusyChange }: CloudConnectPanelPr
 
       await clearPendingSignIn();
       noticeSignedIn(workspaceName);
-      onClose();
+      closeSignedIn();
     },
-    [currentDocumentId, onClose],
+    [currentDocumentId, closeSignedIn],
   );
 
   /** Terminal failure handling shared by both paths. */
   const failSignIn = useCallback(async (err: unknown) => {
+    // Cancel has cleared up after itself, and closing the window keeps the grant.
+    // This comes seconds later, when the poll wakes: another may be under way.
+    if (wasCancelled(err)) return;
     handleRef.current = null;
     await clearPendingSignIn();
-    if (err instanceof CloudAuthError && err.code === 'cancelled') {
-      setPhase('idle');
-      return;
-    }
     const message = err instanceof Error ? err.message : 'Sign-in failed. Please try again.';
     setSignInError(message);
     setPhase('error');
@@ -313,13 +324,9 @@ export function CloudConnectPanel({ onClose, onBusyChange }: CloudConnectPanelPr
       try {
         await resume.done;
         // The notice came from there, as this window may not be open.
-        if (active) onClose();
+        closeSignedIn();
       } catch (err) {
-        if (!active) return;
-        if (err instanceof CloudAuthError && err.code === 'cancelled') {
-          setPhase('idle');
-          return;
-        }
+        if (!active || wasCancelled(err)) return;
         setSignInError(err instanceof Error ? err.message : 'Sign-in failed. Please try again.');
         setPhase('error');
       }
@@ -349,6 +356,7 @@ export function CloudConnectPanel({ onClose, onBusyChange }: CloudConnectPanelPr
       const persisted = await loadConnection();
       if (
         persisted?.jwt &&
+        !wasRefused(persisted.jwt) &&
         persisted.relayUrl === trimmedRelay &&
         (persisted.jwtExpiresAt === null || persisted.jwtExpiresAt > Date.now())
       ) {
@@ -360,7 +368,7 @@ export function CloudConnectPanel({ onClose, onBusyChange }: CloudConnectPanelPr
           documentId: currentDocumentId,
         });
         noticeSignedIn(persisted.workspaceName);
-        onClose();
+        closeSignedIn();
         return;
       }
 
@@ -382,11 +390,12 @@ export function CloudConnectPanel({ onClose, onBusyChange }: CloudConnectPanelPr
     } catch (err) {
       await failSignIn(err);
     }
-  }, [relayUrl, cloudUrl, currentDocumentId, onClose, finishWithToken, failSignIn]);
+  }, [relayUrl, cloudUrl, currentDocumentId, closeSignedIn, finishWithToken, failSignIn]);
 
   const handleCancelSignIn = useCallback(() => {
     handleRef.current?.cancel();
     handleRef.current = null;
+    getActiveResume()?.cancel();
     // An explicit Cancel is terminal, so the grant is dropped and will NOT be
     // resumed on the next mount. Contrast the unmount cleanup below, which only
     // stops the poll and deliberately leaves the grant standing (JP-455).

@@ -24,7 +24,10 @@ vi.mock('./pendingSignIn', () => ({
   clearPendingSignIn: h.clearPendingSignIn,
 }));
 vi.mock('./completeCloudSignIn', () => ({ completeCloudSignIn: h.completeCloudSignIn }));
-vi.mock('./cloudAuth', () => ({ resumeCloudSignIn: h.resumeCloudSignIn }));
+vi.mock('./cloudAuth', async () => {
+  const actual = await vi.importActual<typeof import('./cloudAuth')>('./cloudAuth');
+  return { CloudAuthError: actual.CloudAuthError, resumeCloudSignIn: h.resumeCloudSignIn };
+});
 vi.mock('./signedInNotice', () => ({ noticeSignedIn: h.noticeSignedIn }));
 vi.mock('../store/relayDocumentStore', () => ({
   useRelayDocumentStore: { getState: () => ({ authenticated: h.authenticated }) },
@@ -33,6 +36,7 @@ vi.mock('../store/persistenceStore', () => ({
   usePersistenceStore: { getState: () => ({ currentDocumentId: null }) },
 }));
 
+import { CloudAuthError } from './cloudAuth';
 import {
   ensureSignInResumed,
   getActiveResume,
@@ -144,5 +148,32 @@ describe('ensureSignInResumed', () => {
     expect(h.noticeSignedIn).not.toHaveBeenCalled();
     // Released, so a later attempt can start fresh rather than joining a corpse.
     expect(getActiveResume()).toBeNull();
+  });
+
+  it('leaves the stored grant and a newer resume alone when a cancelled one ends', async () => {
+    const first = deferred<never>();
+    h.resumeCloudSignIn.mockReturnValueOnce({ result: first.promise, cancel: vi.fn() });
+    const stopped = await ensureSignInResumed();
+    stopped!.cancel();
+
+    h.loadPendingSignIn.mockResolvedValue({ ...GRANT, deviceCode: 'NEXT' });
+    h.resumeCloudSignIn.mockReturnValueOnce({ result: new Promise(() => {}), cancel: vi.fn() });
+    const next = await ensureSignInResumed();
+    expect(next).not.toBe(stopped);
+
+    first.reject(new CloudAuthError('cancelled', 'Sign-in cancelled.'));
+    await expect(stopped!.done).rejects.toThrow('cancelled');
+    expect(h.clearPendingSignIn).not.toHaveBeenCalled();
+    expect(getActiveResume()).toBe(next);
+  });
+
+  it('drops a code that is still waiting once somebody is signed in', async () => {
+    const cancel = vi.fn();
+    h.resumeCloudSignIn.mockReturnValue({ result: new Promise(() => {}), cancel });
+    await ensureSignInResumed();
+    h.authenticated = true;
+    expect(await ensureSignInResumed()).toBeNull();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(h.clearPendingSignIn).toHaveBeenCalled();
   });
 });

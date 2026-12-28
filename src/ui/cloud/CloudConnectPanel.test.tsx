@@ -17,6 +17,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
+import { CloudAuthError } from '../../api/cloudAuth';
 import { CloudConnectPanel } from './CloudConnectPanel';
 
 const h = vi.hoisted(() => ({
@@ -28,6 +29,8 @@ const h = vi.hoisted(() => ({
   cloudSignedIn: false,
   beginCloudSignIn: vi.fn(),
   ensureSignInResumed: vi.fn(),
+  resumed: null as { cancel: () => void } | null,
+  refusedToken: null as string | null,
   savePendingSignIn: vi.fn(async () => {}),
   clearPendingSignIn: vi.fn(async () => {}),
   completeCloudSignIn: vi.fn(async () => {}),
@@ -81,9 +84,11 @@ vi.mock('../../api/pendingSignIn', () => ({
   savePendingSignIn: h.savePendingSignIn,
   clearPendingSignIn: h.clearPendingSignIn,
 }));
-vi.mock('../../api/resumeInterruptedSignIn', () => ({
-  ensureSignInResumed: h.ensureSignInResumed,
-}));
+vi.mock('../../api/resumeInterruptedSignIn', async () => {
+  const actual = await vi.importActual<typeof import('../../api/resumeInterruptedSignIn')>('../../api/resumeInterruptedSignIn');
+  return { wasCancelled: actual.wasCancelled, ensureSignInResumed: h.ensureSignInResumed, getActiveResume: () => h.resumed };
+});
+vi.mock('../../api/restoreCloudSession', () => ({ wasRefused: (token: string) => token === h.refusedToken }));
 // Child surfaces talk to the control plane; they aren't under test here.
 vi.mock('./WorkspaceSwitcher', () => ({ WorkspaceSwitcher: () => null }));
 vi.mock('../components/RichSelect', () => ({
@@ -114,7 +119,7 @@ function deferred<T>() {
 /** Starts a sign-in in the panel, as far as its code being on screen. */
 async function signInUpToTheCode() {
   const result = deferred<{ token: string; expiresAt: number; workspaceName?: string }>();
-  h.beginCloudSignIn.mockResolvedValue({
+  h.beginCloudSignIn.mockResolvedValueOnce({
     userCode: 'WXYZ-1234',
     verificationUri: 'http://web/auth/device',
     verificationUriComplete: 'http://web/auth/device?user_code=WXYZ-1234',
@@ -126,13 +131,16 @@ async function signInUpToTheCode() {
   const onClose = vi.fn();
   const onBusyChange = vi.fn();
   const panel = <CloudConnectPanel onClose={onClose} onBusyChange={onBusyChange} />;
-  const { rerender } = render(panel);
+  const { rerender, unmount } = render(panel);
   fireEvent.click(await screen.findByRole('button', { name: 'Sign in with DocuShark Cloud' }));
   await screen.findByText('WXYZ-1234');
   /** The person approves it in the other tab. */
   const approve = () =>
     act(async () => result.resolve({ token: 'JWT', expiresAt: Date.now() + 60_000, workspaceName: 'Harbour Survey' }));
-  return { onClose, onBusyChange, approve, rerender: () => rerender(<CloudConnectPanel onClose={onClose} onBusyChange={onBusyChange} />) };
+  /** What a stopped sign-in ends with, once its poll wakes. */
+  const pollEnds = () => act(async () => result.reject(new CloudAuthError('cancelled', 'Sign-in cancelled.')));
+  const again = () => rerender(<CloudConnectPanel onClose={onClose} onBusyChange={onBusyChange} />);
+  return { onClose, onBusyChange, approve, pollEnds, unmount, rerender: again };
 }
 
 beforeEach(() => {
@@ -142,6 +150,8 @@ beforeEach(() => {
   h.connState.user = null;
   h.connState.host = null;
   h.cloudSignedIn = false;
+  h.resumed = null;
+  h.refusedToken = null;
   h.loadConnection.mockResolvedValue(null);
   h.ensureSignInResumed.mockResolvedValue(null);
 });
@@ -229,6 +239,26 @@ describe('CloudConnectPanel — once signed in', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(h.beginCloudSignIn).not.toHaveBeenCalled();
     expect(h.notice.mock.calls).toEqual([['You’re signed in to Harbour Survey.']]);
+  });
+
+  it('asks for a code when the workspace has refused the saved session', async () => {
+    h.loadConnection.mockResolvedValue({ relayUrl: 'http://relay', jwt: 'JWT', jwtExpiresAt: null, workspaceName: 'Harbour Survey' });
+    h.refusedToken = 'JWT';
+    const { onClose } = await signInUpToTheCode();
+    expect(screen.queryByText('Saved session token — sign in to resume')).toBeNull();
+    expect(h.completeCloudSignIn).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('doesn’t close a window that was opened since', async () => {
+    const session = deferred<void>();
+    h.completeCloudSignIn.mockReturnValue(session.promise);
+    const { onClose, approve, unmount } = await signInUpToTheCode();
+    await approve();
+    unmount();
+    await act(async () => session.resolve());
+    expect(h.notice).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('stays open and says why when the session can’t be set up', async () => {
@@ -364,6 +394,48 @@ describe('CloudConnectPanel — grant lifecycle', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(h.clearPendingSignIn).toHaveBeenCalled());
+  });
+});
+
+describe('CloudConnectPanel — a sign-in that was stopped', () => {
+  it('Cancel stops one that was picked up after a reload', async () => {
+    const cancel = vi.fn();
+    h.resumed = { cancel };
+    h.ensureSignInResumed.mockResolvedValue({ grant: GRANT, done: new Promise(() => {}), cancel });
+    render(<CloudConnectPanel onClose={vi.fn()} />);
+    await screen.findByText('WXYZ-1234');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(h.clearPendingSignIn).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole('button', { name: 'Sign in with DocuShark Cloud' })).toBeTruthy();
+  });
+
+  it('leaves the next one alone when its poll ends', async () => {
+    const { pollEnds } = await signInUpToTheCode();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    h.beginCloudSignIn.mockResolvedValueOnce({
+      userCode: 'NEXT-5678',
+      verificationUri: 'http://web/auth/device',
+      verificationUriComplete: 'http://web/auth/device?user_code=NEXT-5678',
+      grant: { ...GRANT, deviceCode: 'NEXT', userCode: 'NEXT-5678' },
+      browserOpenFailed: false,
+      result: new Promise(() => {}),
+      cancel: vi.fn(),
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with DocuShark Cloud' }));
+    await screen.findByText('NEXT-5678');
+    h.clearPendingSignIn.mockClear();
+
+    await pollEnds();
+    expect(screen.getByText('NEXT-5678')).toBeTruthy();
+    expect(h.clearPendingSignIn).not.toHaveBeenCalled();
+  });
+
+  it('is kept for later when the window was closed', async () => {
+    const { unmount, pollEnds } = await signInUpToTheCode();
+    unmount();
+    await pollEnds();
+    expect(h.clearPendingSignIn).not.toHaveBeenCalled();
   });
 });
 
