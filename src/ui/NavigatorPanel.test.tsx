@@ -25,6 +25,7 @@ import { useNotificationStore } from '../store/notificationStore';
 import { usePendingPageDeletes } from '../store/pendingPageDeleteStore';
 import { useSessionStore } from '../store/sessionStore';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
+import { closeDocument, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
 
 let c1 = '';
 let c2 = '';
@@ -50,7 +51,10 @@ beforeEach(() => {
   c3 = usePageStore.getState().createPage('Three');
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  closeDocument();
+});
 
 const rowNames = () => Array.from(document.querySelectorAll('.navigator-row-name')).map((el) => el.textContent);
 
@@ -76,6 +80,16 @@ describe('the Navigator', () => {
     const threeRow = screen.getByRole('button', { name: 'Three' }).closest('.navigator-block-inner')!;
     fireEvent.keyDown(threeRow.querySelector('.navigator-drag-handle')!, { key: 'ArrowUp' });
     expect(usePageStore.getState().pageOrder).toEqual([c3, c1, c2]);
+  });
+
+  it('offers to refresh the pages from their source only where they can be edited', () => {
+    useRichTextPagesStore.getState().setPageMirror('p2', { provider: 'notion', externalId: 'n1', syncedAt: 1 });
+    const refresh = () => screen.queryByTitle('Refresh every notion page from its source');
+    act(openEditableDocument);
+    render(<NavigatorPanel />);
+    expect(refresh()).not.toBeNull();
+    act(() => openReadOnlyDocument('not-here-yet'));
+    expect(refresh()).toBeNull();
   });
 });
 
