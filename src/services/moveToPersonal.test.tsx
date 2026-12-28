@@ -57,18 +57,20 @@ import { usePendingSyncPages } from '../store/pendingSyncPages';
 import { initializePersistence, loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { useReferenceStore } from '../store/referenceStore';
 import { REFUSED_SAVES_KEY } from '../store/refusedSaves';
+import { useNotificationStore } from '../store/notificationStore';
 import { getDocProvider, useRelayDocumentStore } from '../store/relayDocumentStore';
-import { useTransferStore } from '../store/transferStore';
+import { isTransferRunning, useTransferStore } from '../store/transferStore';
 import { useWhiteboardStore } from '../store/whiteboardStore';
 import { useWorkspaceDirectory } from '../store/workspaceDirectoryStore';
 import {
-  RelaySocket, autosave, box, closeApp, draw, drawn, inWorkspace, notices, openSaved, reconnect, relay, savedDocument, settle, startApp,
+  RelaySocket, autosave, box, closeApp, draw, drawn, inWorkspace, lose, notices, openSaved, reconnect, relay, savedDocument, settle, startApp,
   writtenInWorkspace, ydocOf,
 } from '../test/workspaceRelay';
 import { useConfirmStore } from '../ui/confirm/confirmStore';
 import { canMoveToPersonal, useDocumentBrowserModel } from '../ui/settings/useDocumentBrowserModel';
 import { resetTransferService } from './DocumentTransferService';
 import { startDocumentTransfers } from './documentTransfers';
+import { putCopyBack } from './putCopyBack';
 
 const FILE = 'a'.repeat(64);
 const OTHER_FILE = 'b'.repeat(64);
@@ -326,13 +328,17 @@ describe('everything typed is in the personal copy', () => {
       useWhiteboardStore.getState().addNote(0, 0);
       useReferenceStore.getState().addReference({ id: 'knuth', type: 'book', title: 'TAOCP' } as never);
     });
+    await autosave();
+    expect(loadDocumentFromStorage(id)).toHaveProperty('upToDateAt');
     await move(id);
 
     const [copy] = personal();
     expect(Object.values(copy!.whiteboard!.boards).flatMap((board) => board.noteOrder)).toHaveLength(1);
     expect(copy!.references!.itemOrder).toEqual(['knuth']);
     expect(copy).toMatchObject({ name: 'Plan', tags: ['plan'], pdfSettings: { margin: 7 }, isRelayDocument: false });
-    for (const mark of ['ownerId', 'ownerName', 'sharedWith', 'collectionId', 'serverVersion']) expect(copy).not.toHaveProperty(mark);
+    for (const mark of ['ownerId', 'ownerName', 'sharedWith', 'collectionId', 'serverVersion', 'upToDateAt', 'isInSyncData']) {
+      expect(copy).not.toHaveProperty(mark);
+    }
   });
 });
 
@@ -497,6 +503,117 @@ describe('a step before that fails', () => {
     expect(notices().join()).toMatch(/“Plan” is still in your workspace.*couldn’t get the latest of it/);
   });
 
+  describe('it can’t go live on this device, or its content is lost: it says so at once', () => {
+    /** Ask for the move, and give it a moment, not the time a document gets to be in step. */
+    const moveAtOnce = async (id: string) => {
+      const ended = await startMove(id);
+      await settle(1_000);
+      expect(isTransferRunning(useTransferStore.getState().phase)).toBe(false);
+      await ended();
+    };
+    const STOPPED = '“Plan” is still in your workspace, as it was. This device couldn’t get the latest of it. Check your connection and try again.';
+    const LOST = '“Plan” wasn’t moved: your workspace has lost its content. Open it, put a copy back, and try again.';
+
+    it('the workspace is out of reach, and has been since it was opened', async () => {
+      relay.letsIn = false;
+      act(() => RelaySocket.open.forEach((socket) => socket.drop()));
+      const id = await openSaved();
+      await settle(10_000);
+      expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+      await moveAtOnce(id);
+      expectNothingMoved(id);
+      expect(notices()).toContain(STOPPED);
+      expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+    });
+
+    it('that shows only while the move waits for it', async () => {
+      relay.letsIn = false;
+      act(() => RelaySocket.open.forEach((socket) => socket.drop()));
+      const id = await openSaved();
+      const ended = await startMove(id);
+      expect(activeDocReadOnlyReason()).toBe('moving-to-personal');
+      expect(isTransferRunning(useTransferStore.getState().phase)).toBe(true);
+      await settle(10_000);
+      expect(isTransferRunning(useTransferStore.getState().phase)).toBe(false);
+      await ended();
+      expectNothingMoved(id);
+      expect(notices()).toContain(STOPPED);
+    });
+
+    it('it’s open, and the workspace has lost its content', async () => {
+      const id = await openSaved();
+      await settle();
+      lose(id);
+      await reconnect();
+      expect(activeDocReadOnlyReason()).toBe('content-lost');
+      await moveAtOnce(id);
+      expect(personal()).toEqual([]);
+      expect(notices()).toContain(LOST);
+      expect(notices().join()).not.toContain('still in your workspace');
+      expect(activeDocReadOnlyReason()).toBe('content-lost');
+      expect(drawn()).toEqual(['theirs']);
+    });
+
+    it.each([true, false])('it’s closed, and the workspace has lost its content (a copy at hand: %s)', async (hasCopy) => {
+      const id = await openSaved();
+      await settle();
+      act(() => usePersistenceStore.getState().newDocument());
+      if (!hasCopy) {
+        act(() => {
+          useRelayDocumentStore.setState({ documentCache: {} });
+          useDocumentRegistry.getState().invalidateContent(id);
+        });
+      }
+      lose(id);
+      await moveAtOnce(id);
+      expect(personal()).toEqual([]);
+      expect(notices()).toContain(LOST);
+    });
+
+    it('it’s closed, and its content is there again a moment later, as with a relay that has only just started', async () => {
+      const id = await openSaved();
+      await settle();
+      act(() => usePersistenceStore.getState().newDocument());
+      act(() => {
+        useRelayDocumentStore.setState({ documentCache: {} });
+        useDocumentRegistry.getState().invalidateContent(id);
+      });
+      const { rest } = relay;
+      let asked = 0;
+      relay.rest = (path, method) => (method === 'GET' && path.endsWith(id) && (asked += 1) === 1 ? 404 : rest?.(path, method));
+      await moveAtOnce(id);
+      expect(asked).toBe(2);
+      expectNothingMoved(id);
+      expect(notices()).toContain(STOPPED);
+    });
+
+    it('it’s open, and no longer in the workspace’s list either', async () => {
+      const id = await openSaved();
+      await settle();
+      relay.docs.delete(id);
+      await reconnect();
+      expect(useCollaborationStore.getState().joinRefusal).toBe('unlisted');
+      await moveAtOnce(id);
+      expect(personal()).toEqual([]);
+      expect(notices()).toContain('“Plan” wasn’t moved: it can’t be opened in your workspace.');
+    });
+
+    it('and once a copy has been put back, it moves', async () => {
+      const id = await openSaved();
+      await settle();
+      draw('mine');
+      await autosave();
+      lose(id);
+      await reconnect();
+      await act(() => putCopyBack());
+      await settle(1_000);
+      expect(activeDocReadOnlyReason()).toBeNull();
+      act(() => useNotificationStore.getState().dismissAll());
+      await move(id);
+      expectMoved(id);
+    });
+  });
+
   it('it’s closed, and its copy here has a save that the workspace refused', async () => {
     const id = await openSaved();
     await settle();
@@ -530,7 +647,7 @@ describe('a step before that fails', () => {
     });
     const { rest } = relay;
     relay.rest = (path, method) => (method === 'GET' && path.endsWith(id) ? status : rest?.(path, method));
-    if (status === 410) relay.docs.delete(id);
+    if (status !== 403) relay.docs.delete(id);
     await move(id);
     expect(personal()).toEqual([]);
     expect(notices().join()).toContain('“Plan” wasn’t moved: it can’t be opened in your workspace.');

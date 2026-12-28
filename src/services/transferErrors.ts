@@ -15,6 +15,8 @@ export type MoveStop =
   | 'signed_out'
   /** The workspace doesn't have it. */
   | 'not_there'
+  /** The workspace lists it, and has lost its content. */
+  | 'content_lost'
   /** This device doesn't have everything the workspace does, or can't tell. */
   | 'not_in_step'
   /** It isn't open, and the copy here has work that the workspace refused, or hasn't been sent. */
@@ -177,6 +179,9 @@ const STILL_THERE: Partial<Record<TransferErrorCode, string>> = {
  */
 export function notMovedText(name: string, code: TransferErrorCode | undefined, isListed: boolean): string {
   if (!isListed || code === 'not_there') return `“${name}” wasn’t moved: it can’t be opened in your workspace.`;
+  if (code === 'content_lost') {
+    return `“${name}” wasn’t moved: your workspace has lost its content. Open it, put a copy back, and try again.`;
+  }
   const why = (code && STILL_THERE[code]) ?? 'Something went wrong. Try again in a moment.';
   return `“${name}” is still in your workspace, as it was. ${why}`;
 }
