@@ -578,6 +578,18 @@ describe('a step before that fails', () => {
     expect(drawn()).toEqual(['something else']);
   });
 
+  it('another document takes its place right before the copy, while its session is still up', async () => {
+    const id = await openSaved({ body: withFile() });
+    await settle();
+    const { fetched } = files();
+    const end = await startMove(id);
+    void fetched.then(() => usePersistenceStore.setState({ currentDocumentId: 'another' }));
+    await end();
+    expect(isInWorkspace(id)).toBe(true);
+    expect(personal()).toEqual([]);
+    expect(notices().join()).toMatch(/“Plan” is still in your workspace.*Another document was opened/);
+  });
+
   it('a writing page has something this version can’t read', async () => {
     const id = await openSaved({ body: savedDocument(['theirs'], ['before']) });
     await settle();
@@ -714,6 +726,18 @@ describe('the workspace’s answer gets lost', () => {
     };
     await move(id);
     expect(personal().map(shapesOf)).toEqual([['mine', 'theirs']]);
+  });
+
+  it.each([403, 500])('and the second one is answered %s, with the document still there: the first may yet delete it', async (status) => {
+    const id = await openAndDrawn();
+    onDelete = () => {
+      onDelete = () => status;
+      return lost();
+    };
+    await move(id);
+    expect(isInWorkspace(id)).toBe(true);
+    expect(personal().map(shapesOf)).toEqual([['mine', 'theirs']]);
+    expect(notices().join()).toMatch(/“Plan”.*may still be there/);
   });
 
   it('before the workspace heard: it’s asked again', async () => {
