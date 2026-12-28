@@ -146,10 +146,11 @@ beforeEach(() => {
   useCollaborationStore.setState({ isActive: false, isSynced: false, syncEpoch: 0, isIdbSynced: false, config: null });
   relayHas(box('theirs'));
 });
-afterEach(() => {
+afterEach(async () => {
   act(() => collab().stopSession());
   collab()._markSyncedHandshake(); // a refusal outlasts its session, until something syncs
   vi.useRealTimers();
+  await vi.dynamicImportSettled(); // the end of a session loads what it resets
 });
 
 describe('a workspace document opened while the relay is out of reach, with a sign-in', () => {
