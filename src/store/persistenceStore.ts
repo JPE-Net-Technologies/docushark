@@ -1440,12 +1440,22 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         } = doc;
         const localDoc: DiagramDocument = { ...rest, isRelayDocument: false };
 
+        const key = STORAGE_KEYS.DOCUMENT_PREFIX + localDoc.id;
+        const before = localStorage.getItem(key);
         saveDocumentToStorage(localDoc);
         const metadata = getDocumentMetadata(localDoc);
 
-        set((state) => ({
-          documents: { ...state.documents, [localDoc.id]: metadata },
-        }));
+        const { documents } = get();
+        try {
+          set({ documents: { ...documents, [localDoc.id]: metadata } });
+        } catch (error) {
+          // No room to list it. Left stored, it would be in no list, and count
+          // as kept (`queuedSaves.ts`).
+          if (before === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, before);
+          set({ documents });
+          throw error;
+        }
 
         useDocumentRegistry.getState().registerLocal(metadata);
       },

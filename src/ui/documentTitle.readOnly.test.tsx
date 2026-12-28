@@ -11,6 +11,7 @@ import { MobileDocumentInfo } from './mobile/MobileDocumentInfo';
 import { usePersistenceStore, UNTITLED_DOCUMENT_NAME } from '../store/persistenceStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { setMovingToTrash } from '../store/movingToTrash';
+import { clearNotLive } from '../store/notLive';
 import { useDocumentNamingStore } from '../services/documentNaming';
 import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument, READ_ONLY_REASONS } from '../test/openDocument';
 
@@ -69,6 +70,31 @@ describe.each(READ_ONLY_REASONS)('the title of a read-only document (%s)', (why)
     expect(nameField()).toBeNull();
     expect(screen.queryByRole('button', { name: 'Rename' })).toBeNull();
     expect(screen.getByText(notice)).toBeTruthy();
+  });
+});
+
+// "All changes saved", with a green tick, contradicts "The workspace has lost
+// this document's content".
+describe.each(READ_ONLY_REASONS)('the save status of a read-only document (%s)', (why) => {
+  beforeEach(() => openReadOnlyDocument(why));
+  afterEach(() => usePersistenceStore.setState({ isDirty: false }));
+  const isShown = why !== 'content-lost';
+
+  it('is beside the name, unless the workspace has lost the content', () => {
+    const { container } = render(<DocumentInfo />);
+    expect(container.querySelector('.document-status') !== null).toBe(isShown);
+    act(() => clearNotLive());
+    expect(container.querySelector('.document-status')).not.toBeNull();
+  });
+
+  it.each([['Saved', false], ['Unsaved changes', true]])('is in the phone’s title popover, unless the workspace has lost the content: %s', (status, isDirty) => {
+    usePersistenceStore.setState({ isDirty });
+    render(<MobileDocumentInfo />);
+    const title = screen.getByRole('button', { name: /^Document: Plan/ });
+    expect(title.getAttribute('aria-label')).toBe(`Document: Plan. ${isShown ? status : 'Content lost'}.`);
+    expect(title.classList.contains('is-dirty')).toBe(isShown && isDirty);
+    fireEvent.click(title);
+    expect(screen.queryByText(status) !== null).toBe(isShown);
   });
 });
 

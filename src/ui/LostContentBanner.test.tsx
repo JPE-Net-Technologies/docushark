@@ -26,7 +26,7 @@ import {
   autosave, box, closeApp, draw, drawn, fillStorage, inWorkspace, loadSyncData, lose, notices, openAgain, openFromList, openSaved, reconnect, relay,
   savedDocument, settle, signIn, someoneSaves, startApp, syncDataHere, writtenInWorkspace, ydocOf,
 } from '../test/workspaceRelay';
-import { copyIsFrom, type DiagramDocument } from '../types/Document';
+import { STORAGE_KEYS, copyIsFrom, type DiagramDocument } from '../types/Document';
 import { formatMoment } from '../utils/formatMoment';
 import { ConfirmDialogHost } from './confirm/ConfirmDialog';
 import { LostContentBanner } from './LostContentBanner';
@@ -777,7 +777,7 @@ describe('a document whose content the workspace has lost, and whose saved copy 
     expect(kept.references?.itemOrder ?? []).toEqual((theirs as unknown as DiagramDocument).references?.itemOrder ?? []);
   });
 
-  it('keeps nothing when the two are the same', async () => {
+  it('keeps nothing when the two are the same, and its time stays known', async () => {
     const id = 'same';
     const synced = await openedForAMoment(savedDocument(['theirs'], ['First'], id));
     await openFromList(id);
@@ -786,6 +786,61 @@ describe('a document whose content the workspace has lost, and whose saved copy 
     expect(collab()).toMatchObject({ isAdopted: true, joinRefusal: 'content-lost' });
     expect([keptApart(), notices()]).toEqual([[], []]);
     expect(banner()).toContain(formatMoment(Date.now() - DAY));
+    await autosave();
+    await putBack();
+    expect(question()).toBeNull();
+    expect(relay.saves).toHaveLength(1);
+  });
+
+  it('is known to be lost with no room to note that the two are the same', async () => {
+    const id = 'same-full';
+    const synced = await openedForAMoment(savedDocument(['theirs'], ['First'], id));
+    await openFromList(id);
+    fillStorage();
+    loadSyncData(id, synced);
+    await settle();
+    expect(activeDocReadOnlyReason()).toBe('content-lost');
+    expect(notices()).toEqual([]);
+    await putBack();
+    expect(relay.saves).toHaveLength(1);
+  });
+
+  it('is kept, once, and the document held back, while there is no room to note that', async () => {
+    const id = 'noted';
+    const synced = await openedForAMoment(savedDocument(['theirs', 'colleague'], ['First'], id));
+    await openFromList(id);
+    const makeRoom = fillStorage(`${STORAGE_KEYS.DOCUMENT_PREFIX}${id}`);
+    loadSyncData(id, synced);
+    await settle();
+    expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+    expect(drawn()).toEqual(['colleague', 'theirs']);
+    makeRoom();
+    await reconnect();
+    expect(activeDocReadOnlyReason()).toBe('content-lost');
+    expect(banner()).toContain('This device has a copy.');
+    expect(keptApart()).toEqual([['Plan (other version)', 'colleague', 'theirs']]);
+  });
+
+  it('isn’t taken for kept when the list of documents had no room for it, though the copy itself did', async () => {
+    const id = 'listed';
+    const synced = await openedForAMoment(savedDocument(['theirs', 'colleague'], ['First'], id));
+    await openFromList(id);
+    const makeRoom = fillStorage(STORAGE_KEYS.DOCUMENT_INDEX);
+    loadSyncData(id, synced);
+    await settle();
+    expect(drawn()).toEqual(['colleague', 'theirs']);
+    expect(shapesOf(id)).toEqual(['colleague', 'theirs']);
+    expect(Object.keys(localStorage).filter((key) => key.startsWith(`${STORAGE_KEYS.DOCUMENT_PREFIX}${id}-`))).toEqual([]);
+
+    makeRoom();
+    await reconnect();
+    await autosave();
+    expect(activeDocReadOnlyReason()).toBe('content-lost');
+    expect(shapesOf(id)).toEqual(['theirs']);
+    expect(keptApart()).toEqual([['Plan (other version)', 'colleague', 'theirs']]);
+    // Documents has it, and so does the next start.
+    expect(useDocumentRegistry.getState().getRecord(colleagues()!.id)?.type).toBe('local');
+    expect(localStorage.getItem(STORAGE_KEYS.DOCUMENT_INDEX)).toContain(colleagues()!.id);
   });
 
   it.each([

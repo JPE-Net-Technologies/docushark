@@ -167,6 +167,8 @@ export function DocumentInfo() {
  */
 function SaveStatusButton() {
   const { isDirty, status, saveNow } = useAutoSave();
+  // "All changes saved" contradicts that the workspace has lost the content.
+  if (useActiveDocReadOnlyReason() === 'content-lost') return null;
   const saveKeys = commandShortcut('file.save') ?? '';
   const saveStatusLabel =
     status === 'saving'

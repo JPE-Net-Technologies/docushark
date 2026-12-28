@@ -280,11 +280,11 @@ export async function reconnect(): Promise<void> {
 
 /** Makes room again, if it was filled. */
 let makeRoom = () => {};
-/** This browser has no room left for anything that grows. Returns what makes room again. */
-export function fillStorage(): () => void {
+/** This browser has no room left for anything that grows, or for `only` that. Returns what makes room again. */
+export function fillStorage(only?: string): () => void {
   const store = Storage.prototype.setItem;
   const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
-    if (value.length > (this.getItem(key)?.length ?? 0)) throw new DOMException('full', 'QuotaExceededError');
+    if ((only === undefined || key === only) && value.length > (this.getItem(key)?.length ?? 0)) throw new DOMException('full', 'QuotaExceededError');
     store.call(this, key, value);
   });
   return (makeRoom = () => full.mockRestore());

@@ -109,9 +109,15 @@ async function keepSavedCopy(docId: string): Promise<void> {
   if (!saved || saved.isInSyncData) return;
   // Lazy, as it imports the stores that import this folder.
   const { keepSavedCopyApart } = await import('../services/queuedSaves');
-  if (await keepSavedCopyApart(saved, shared)) return;
+  const isSame = await keepSavedCopyApart(saved, shared);
   const stored = loadDocumentFromStorage(docId);
-  if (stored) saveDocumentToStorage({ ...stored, upToDateAt: 'unknown', isInSyncData: true });
+  if (!stored) return;
+  try {
+    saveDocumentToStorage({ ...stored, ...(!isSame && { upToDateAt: 'unknown' }), isInSyncData: true });
+  } catch (error) {
+    // Of the same copy, only its time is lost with the next save then.
+    if (!isSame) throw error;
+  }
 }
 
 /** When the document was last joined once more: the session, its last sync, and the refusal before it. */
