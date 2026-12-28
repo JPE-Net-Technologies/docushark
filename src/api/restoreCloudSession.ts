@@ -24,7 +24,8 @@ import { loadConnection } from './relayConnection';
 import { attemptTokenRefreshOutcome } from './tokenRefresh';
 import { RelayClient } from './relayClient';
 import { RestDocumentProvider } from './restDocumentProvider';
-import { userFromRelayToken, workspaceIdFromRelayToken } from './relayTokenUser';
+import { workspaceIdFromRelayToken } from './relayTokenUser';
+import { takeOnUserOf } from './sessionUser';
 import { relayFetch } from '../platform/relayFetch';
 import { rememberWorkspaceId } from '../store/activeWorkspace';
 import {
@@ -128,8 +129,14 @@ export function standUpRestProvider(
   token: string,
   opts: { fetchList?: boolean } = {},
 ): void {
-  const fetchList = opts.fetchList ?? true;
   const relayStore = useRelayDocumentStore.getState();
+  // First, because what somebody may do with a document goes by who they are. The live WS
+  // path sets the user from MESSAGE_AUTH_RESPONSE, but a REST-only session never gets one.
+  const changed = takeOnUserOf(token);
+  // What another person could do with these documents doesn't hold for this one.
+  if (changed === 'person') relayStore.clearRelayDocuments();
+  // With another role, the list says again what may be done with each document.
+  const fetchList = (opts.fetchList ?? true) || changed !== null;
   const client = new RelayClient({
     baseUrl: relayUrl,
     token,
@@ -162,16 +169,6 @@ export function standUpRestProvider(
   }
 
   relayStore.setAuthenticated(true, { skipFetch: !fetchList });
-
-  // Populate the authenticated user from the token. The live WS path sets this
-  // from MESSAGE_AUTH_RESPONSE, but a REST-only session never gets one — leaving
-  // `connectionStore.user` null, which silently no-ops identity-gated surfaces
-  // (the document-browser transfer bails on `!currentUser?.id`). Don't clobber a
-  // richer user a live WS session may already have set.
-  if (!conn.user) {
-    const user = userFromRelayToken(token);
-    if (user) conn.setUser(user);
-  }
 
   // Keep the token renewing while no socket session does. That session's
   // monitor acts only while its socket is authenticated, so with a local

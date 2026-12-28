@@ -243,6 +243,17 @@ describe('ensureCollabSessionForDoc', () => {
     expect(useConnectionStore.getState().isTokenValid()).toBe(true);
   });
 
+  it('a token another tab saved says who this is now, and with which role', async () => {
+    const jwt = `x.${btoa(JSON.stringify({ sub: 'ben', wsp: [{ id: 'ws-b', role: 'viewer' }] }))}.x`;
+    connection = { relayUrl: 'http://relay.example:9876', jwt, jwtExpiresAt: Date.now() + 60_000 };
+    useConnectionStore.getState().setUser({ id: 'ada', username: 'Ada Okafor', role: 'owner' });
+
+    await ensureCollabSessionForDoc('doc-9');
+
+    expect(useConnectionStore.getState().user).toEqual({ id: 'ben', username: 'ben', role: 'viewer' });
+    useConnectionStore.getState().setUser(null);
+  });
+
   it('does NOT restore an EXPIRED persisted token (stays engine-only)', async () => {
     connection = {
       relayUrl: 'http://relay.example:9876',

@@ -7,41 +7,25 @@ description: Export a document as a PDF, a picture or a .docushark file, back up
 
 | To get | Do this |
 |---|---|
-| A PDF of the whole document | **Share → Export to PDF…** |
+| A PDF of your writing, with the diagrams in it | **Share → Export to PDF…** |
 | A picture (PNG or SVG) of a diagram | Select the shapes, right-click, and choose **Export Selection…** (or **Export Frame…** on a frame) |
 | The editable document as one file | **Share → Download a copy**, or select it in **Documents** and click **Export** |
-| A copy of everything, for a new computer | **Settings → Backup & Restore** |
+| A backup of your documents and settings on this device | **Settings → Backup & Restore** |
 | Shapes from Mermaid, draw.io or Excalidraw | **Tools → Import diagram…** |
 
 ## PDF {#pdf}
 
-**Share → Export to PDF…** (also in **Tools**, and **PDF** beside **Paper** while [Paper Mode](./write#paper-mode) is on) prints the whole document: every prose and canvas page in order, with the formatting, tables, equations, images, embedded diagrams, code and task lists. Fields show their values, and the [document font](./write#document-font) is embedded, so the PDF looks the same wherever it's opened.
+**Share → Export to PDF…** (also in **Tools**, and **PDF** beside **Paper** while [Paper Mode](./write#paper-mode) is on) prints your writing pages in order, with their formatting, tables, equations, images, code, task lists and the [diagrams you've put in them](./write#diagrams). Fields show their values, and the [document font](./write#document-font) is embedded, so the PDF looks the same wherever it's opened.
 
-Pages break where they would in a printed book:
+**Canvas pages aren't printed** unless you turn them on: under **Advanced options → Embed Diagram**, tick **Enable**. Every canvas page with something on it is then added, before or after the writing, so a diagram that's also in your writing prints twice. A PDF always has all the writing pages; you can't yet pick some of them.
 
-- A heading moves to the next page rather than sit alone at the foot of one, unless what follows it is a page tall on its own (a full-page image, say).
-- A table that runs onto another page repeats its header row at the top.
-- Long code blocks and tall table rows continue on the next page.
-
-Chinese, Japanese and Korean text prints in Noto Sans. The first export that needs it downloads the font, about 10 MB for Chinese and Japanese and 6 MB for Korean, and keeps it, so later exports work offline. Lines in these languages break between characters, as they do on screen. Bold and italic text in them prints in the regular weight.
-
-Emoji and equations print as small pictures, as they look on screen. They can't be selected or searched in the PDF.
-
-Some text can't go into a PDF yet: scripts that join or reorder their letters, such as Arabic, Hebrew and the Indic scripts. When a PDF leaves something out, the export says what.
-
-Diagrams print as shapes and text rather than as pictures, so they stay sharp at any zoom and their labels can be selected and searched. A few things print differently from the canvas:
-
-- An equation, or a label in Chinese, Japanese or Korean, with emoji, or in a script such as Arabic or Hebrew, prints as a picture of the label. It looks the same, but it can't be selected or searched.
-- A class or entity name too long for its box is set smaller to fit, where the canvas narrows its letters.
-- Shadows are left out, and a gradient or pattern fill prints in its first colour.
-
-Pick a **preset** to start from:
+Start from a **preset**:
 
 - **Report**, the default: a table of contents, "Page X of Y" numbers, bookmarks and high-quality images.
 - **Paper**: wide margins, plain page numbers and print-quality images, with no cover or contents.
 - **Handout**: narrow margins and nothing extra, for the smallest file.
 
-A preset sets the margins, the cover, contents, page numbers and bookmarks, and the image quality. It leaves the page size and orientation as they are. Change any of them under **Advanced options**, and the preset shows as Custom. **See these pages in Paper Mode** shows the document as these pages in the editor before you export, when the writing is on screen in the Relaxed layout.
+A preset sets the margins, the cover, contents, page numbers and bookmarks, and the image quality. It leaves the page size and orientation as they are. Change anything a preset sets, and it shows as Custom. **See these pages in Paper Mode** shows the pages in the editor before you export, when the writing is on screen in the Relaxed layout.
 
 The dialog sets:
 
@@ -50,7 +34,23 @@ The dialog sets:
 - Under **Advanced options**:
   - **Margins**, **page numbers**, a **table of contents**, and a **PDF outline**, the bookmarks a PDF reader shows beside the pages.
   - A **cover page** with a title, version, author, date, description and your logo.
-  - How diagrams appear, including whether they keep the canvas's dark background in the dark theme. **One page per frame** prints each [frame](./draw#frames) on a canvas page, with what's in it, on a page of its own, top to bottom; shapes outside every frame are left out, and a canvas page without frames prints whole.
+  - **Embed Diagram**, which adds the canvas pages: where they go, their scale, and whether they keep the canvas's dark background in the dark theme. **One page per frame** prints each [frame](./draw#frames) on a canvas page, with what's in it, on a page of its own, top to bottom; shapes outside every frame are left out, and a canvas page without frames prints whole.
+
+### What looks different in a PDF {#pdf-differences}
+
+**Languages.** Some scripts can't go into a PDF's text yet: those that join or reorder their letters, such as Arabic, Hebrew, Thai and the Indic scripts. In your writing those characters are left out and the rest of the line is kept, and the export says so. Labels in diagrams do print them, as a picture of the label. Chinese, Japanese and Korean print in Noto Sans, in the regular weight. The first export that needs it downloads the font, about 10 MB for Chinese and Japanese and 6 MB for Korean, and keeps it, so later exports work offline.
+
+**Attached files and linked images.** A file attached in your writing prints as its name and size. An image still linked to a website is left out; upload it to have it printed.
+
+**Page breaks** fall where they would in a printed book. A heading moves to the next page rather than sit alone at the foot of one. A table that runs onto another page repeats its header row, and long code blocks and tall table rows continue on the next page.
+
+**Emoji and equations** print as small pictures, as they look on screen, which can't be selected or searched.
+
+**Diagrams** print as shapes and text rather than as pictures, so they stay sharp at any zoom and their labels can be selected and searched, except that:
+
+- An equation, or a label in Chinese, Japanese or Korean, with emoji, or in a script such as Arabic or Hebrew, prints as a picture of the label.
+- A class or entity name too long for its box is set smaller to fit, where the canvas narrows its letters.
+- Shadows are left out, and a gradient or pattern fill prints in its first colour.
 
 ## Pictures: PNG and SVG {#images}
 
@@ -63,18 +63,28 @@ Both let you choose a background, or none, and how much space to leave around th
 
 ## .docushark files {#docushark-files}
 
-A `.docushark` file holds one whole document, with its images and attached files, ready to open in DocuShark.
+A `.docushark` file holds one whole document, with its images and attached files, ready to open in DocuShark. For a workspace document, [make it available offline](./organize#offline) first: a file that isn't on this device yet is left out.
 
 - **Export:** **Share → Download a copy** saves the open document as a file. To export several, in **Documents**, point at a document's card and tick the box that appears; tick others to add them. Then click **Export** in the bar. Each document downloads as its own file, and DocuShark asks first when you've picked several.
 - **Import:** in **Documents**, click **Import**, beside **New**. (On a phone, it's **Import a document…** in the menu beside **New**.) The file opens as a new document, files and all.
 
 To work on a document with someone, [sharing it in your workspace](./share#share-a-document) is usually better than sending a file.
 
-## Back up everything {#backup}
+## Back up this device {#backup}
 
-**Settings → Backup & Restore** saves everything on this device to one `.docushark-backup` file: your local documents, their images and files, your settings, style profiles, recent colours, shape and icon libraries, and panel layouts. Choose what to include, check the size, and click **Export Backup**. Documents in your workspace are kept there, not in the backup.
+**Settings → Backup & Restore** saves your work on this device to one `.docushark-backup` file. Choose what to include, check the size, and click **Export Backup**. Make one before you move to a new computer.
 
-To restore, import the backup, see what it holds, and choose to **Merge** it with what's already here or **Replace** everything. Make a backup before you move to a new computer.
+- **It holds** your local documents and the workspace documents you've opened on this device, with their images and files; your settings, style profiles and recent colours; and your own shape libraries and icons.
+- **It leaves out** the Trash, collections, your spelling dictionary, workspace documents you've never opened here, and your theme, layout and interface size.
+
+To restore, import the backup, see what it holds, and choose:
+
+- **Merge** adds what's in the backup. For a document, style profile or shape library in both places, you choose whether to keep what's here, replace it, or keep both. Settings and recent colours from the backup take the place of yours.
+- **Replace** first deletes the documents, files, style profiles and shape libraries on this device, then restores the backup. Workspace documents stay in your workspace, but changes and files that haven't synced yet are lost.
+
+::: warning
+**Replace** starts straight away and can't be undone. If you aren't sure, choose **Merge**, or export a backup of this device first.
+:::
 
 ## Import {#import}
 
@@ -86,7 +96,14 @@ To restore, import the backup, see what it holds, and choose to **Merge** it wit
 | draw.io | `.drawio` |
 | Mermaid | `.mmd` and `.mermaid` (flowcharts, class, ER, state and sequence diagrams) |
 
-Choose **Tools → Import diagram…**, drop the file onto the canvas, or paste Mermaid text straight onto it. DocuShark lays out the result and joins the connectors to the shapes' edges, so it lands tidy. Nodes keep their shapes: a database comes in as a cylinder, a hexagon as a hexagon, and from draw.io so do documents, processes, clouds, notes and actors. One DocuShark has no shape for comes in as a box with its label. From Mermaid, a subgraph becomes a group, a class a UML class with its attributes and methods, an ER entity an ERD entity with its attributes and crow's-foot relationships, and a state diagram's states rounded boxes joined by their transitions, with start and end points, choices, forks and joins, and a composite state a group. A sequence diagram's participants become lifelines, each message an arrow at its own height (as Mermaid draws it: calls, replies, asynchronous and lost messages), with activation bars, notes, and loops and alternatives as frames. If the source uses something DocuShark can't convert yet, such as a Mermaid Gantt chart, the import still finishes and a short report lists what was left out.
+Choose **Tools → Import diagram…**, drop the file onto the canvas, or paste Mermaid text straight onto it. DocuShark lays out the result and joins the connectors to the shapes' edges.
+
+- **Flowcharts** keep their nodes' shapes: a database comes in as a cylinder and a hexagon as a hexagon, and from draw.io so do documents, processes, clouds, notes and actors. A shape DocuShark doesn't have comes in as a box with its label. A Mermaid subgraph becomes a group.
+- **Class diagrams** become UML classes with their attributes and methods, and **ER diagrams** ERD entities with their attributes and crow's-foot relationships.
+- **State diagrams** become rounded boxes joined by their transitions, with start and end points, choices, forks and joins. A composite state becomes a group.
+- **Sequence diagrams** become lifelines, with each message an arrow at its own height, activation bars, notes, and loops and alternatives as frames.
+
+If the source uses something DocuShark can't convert yet, such as a Mermaid Gantt chart, the import still finishes and a short report lists what was left out.
 
 Everything else has its own way in:
 

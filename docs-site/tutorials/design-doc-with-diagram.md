@@ -1,15 +1,13 @@
 ---
 title: "Tutorial: A design doc with a diagram"
-description: Write a short design doc and draw its architecture beside it in one DocuShark document, with connectors, auto-layout and a PDF at the end.
+description: Write a short design doc, draw its architecture beside it and put the diagram in the text, with connectors, auto-layout and a PDF at the end.
 ---
 
 # Tutorial: A design doc with a diagram
 
-This tutorial shows what makes DocuShark different: **the writing and the diagram in one document, side by side.** In about fifteen minutes you'll write a short design doc and draw the architecture that goes with it, with no switching between apps and no pasted screenshots.
+In about fifteen minutes you'll write a short design doc for a URL shortener, draw its architecture beside it, and put the diagram in the text, where it follows every change you make on the canvas. You'll finish with a PDF.
 
-**You'll build** a one-page "URL Shortener" design doc: a written spec beside a live architecture diagram.
-
-**You'll learn** Write and Split, drawing shapes and connectors, auto-layout, and exporting the result.
+Use a computer with a wide window, in DocuShark's Relaxed layout, the one it starts with.
 
 ## 1. Create the document
 
@@ -48,7 +46,7 @@ Don't fuss over alignment; step 6 tidies it.
 ## 5. Connect the boxes
 
 1. Choose **Connector** (`C`).
-2. Drag from **Browser** to **API**. The connector finds its own path, and stays attached when you move either box.
+2. Drag from **Browser** to **API**. It stays attached when you move either box. For connectors that turn at right angles and go around the boxes, choose **Orthogonal** from the arrow beside the Connector tool first.
 3. Connect **API** to **Database**, and **API** to **Cache**, the same way.
 4. Choose **Select** (`V`) and double-click a connector to label it: type `HTTPS` on Browser → API and `read` on API → Cache, pressing **Enter** after each.
 
@@ -58,23 +56,23 @@ See [Connectors](/guide/draw#connectors) for routing styles and arrowheads.
 
 Select **Browser**, press `Ctrl+Shift+A` to select everything connected to it, then `Ctrl+Shift+L`. DocuShark arranges the boxes in an even flow from top to bottom and re-routes the connectors. (**Auto-layout selection (left to right)**, in the command palette under `Ctrl+K`, lays it out in a row instead.)
 
-## 7. Read it as one document
+## 7. Put the diagram in the text
 
-Scroll your writing with the diagram beside it: the spec and its architecture are one thing now. Edit the text and the diagram stays put; move a box and the text doesn't budge. There's nothing to keep in sync by hand.
+1. In your writing, click at the end of the **Requirements** list.
+2. Click an empty spot on the canvas, and press `Ctrl+A` to select the whole diagram.
+3. Choose **Insert in writing** on the bar above it.
+
+The diagram appears after the list. Now move a box or change a label on the canvas: the picture in the text changes too. See [Diagrams in your writing](/guide/write#diagrams).
 
 ## 8. Share it or export it
 
 DocuShark saves as you go. To hand the doc on:
 
 - **Work on it together:** move it into your workspace and share it. See [Share and collaborate](/guide/share).
-- **A PDF:** choose **Share → Export to PDF…**. It holds the spec and the diagram, page by page.
+- **A PDF:** choose **Share → Export to PDF…**. It holds the spec, with the diagram where you put it.
 - **A picture of the diagram:** click the canvas, press `Ctrl+A`, right-click a box and choose **Export Selection…** for a PNG or SVG.
 
 See [Export and import](/guide/export-import).
-
-## What you learned
-
-You built a document that holds both a written spec and its live diagram, the core of working in DocuShark: Write and Split, shapes and connectors, auto-layout, and export.
 
 ## Next steps
 

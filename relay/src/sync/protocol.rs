@@ -4,16 +4,18 @@
 //! The single `MESSAGE_SYNC` prefix byte *replaces* the y-protocols
 //! top-level message tag, so the body is a bare y-protocols **sync**
 //! message — `yrs::sync::SyncMessage`, not the top-level `yrs::sync::Message`.
-//! We decode it with `SyncMessage::decode_v1` (lib0-v1, wire-compatible with
+//! We decode it as a `SyncMessage` (lib0-v1, wire-compatible with
 //! the JS `y-protocols/sync` client) and drive the authoritative `Doc`.
 
+use std::sync::Mutex;
+
 use yrs::sync::SyncMessage;
-use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
-use yrs::{Doc, ReadTxn, Transact, Update};
+use yrs::{Doc, ReadTxn, Transact};
 
 use crate::server::protocol::MESSAGE_SYNC;
-use crate::sync::decode_guard::guard_decode;
+use crate::sync::decode_guard::{apply_update, decode_sync_message, Applied, Source};
+use crate::sync::places::Places;
 
 /// What a single inbound sync frame produced. Both fields are already
 /// `MESSAGE_SYNC`-prefixed and ready to put on the wire.
@@ -24,6 +26,10 @@ pub struct SyncOutcome {
     pub reply: Option<Vec<u8>>,
     /// Fan out to the *other* clients on the same `(workspace, doc)`.
     pub broadcast: Option<Vec<u8>>,
+    /// Some of what came builds on changes the document doesn't have, and was
+    /// left out. The reply asks for them, unless the sender has just sent all it
+    /// has.
+    pub missing: bool,
 }
 
 /// Failure decoding or applying a sync frame. Non-fatal: the caller logs
@@ -32,6 +38,15 @@ pub struct SyncOutcome {
 pub enum SyncError {
     Decode(String),
     Apply(String),
+    /// It could be read, and isn't fit to apply or to pass on.
+    Refused(String),
+}
+
+impl std::fmt::Display for SyncError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (SyncError::Decode(why) | SyncError::Apply(why) | SyncError::Refused(why)) = self;
+        f.write_str(why)
+    }
 }
 
 /// Decode one inbound sync `body` (the bytes *after* the `MESSAGE_SYNC`
@@ -44,35 +59,36 @@ pub enum SyncError {
 ///
 /// `body` is attacker-controlled: it arrives straight off a peer's WebSocket
 /// (chunked frames funnel here too, after reassembly). Both decodes therefore
-/// go through [`guard_decode`], which turns a `yrs` decoder panic on malformed
-/// input into an ordinary `SyncError::Decode` — see JP-476.
-pub fn process_sync_message(doc: &Doc, body: &[u8]) -> Result<SyncOutcome, SyncError> {
-    let msg = guard_decode("sync frame", || SyncMessage::decode_v1(body))
-        .map_err(SyncError::Decode)?;
-    match msg {
+/// go through `decode_guard`, so malformed input is an ordinary
+/// `SyncError::Decode`. `places` are those of `doc`.
+pub fn process_sync_message(doc: &Doc, places: &Mutex<Places>, body: &[u8]) -> Result<SyncOutcome, SyncError> {
+    let (update, is_everything) = match decode_sync_message(body)? {
         SyncMessage::SyncStep1(sv) => {
             let update = doc.transact().encode_state_as_update_v1(&sv);
-            Ok(SyncOutcome {
+            return Ok(SyncOutcome {
                 reply: Some(frame_sync(SyncMessage::SyncStep2(update))),
-                broadcast: None,
-            })
+                ..SyncOutcome::default()
+            });
         }
-        SyncMessage::SyncStep2(update) | SyncMessage::Update(update) => {
-            let decoded = guard_decode("sync update", || Update::decode_v1(&update))
-                .map_err(SyncError::Decode)?;
-            doc.transact_mut()
-                .apply_update(decoded)
-                .map_err(|e| SyncError::Apply(e.to_string()))?;
-            Ok(SyncOutcome {
-                reply: None,
-                broadcast: Some(frame_sync(SyncMessage::Update(update))),
-            })
-        }
-    }
+        SyncMessage::SyncStep2(update) => (update, true),
+        SyncMessage::Update(update) => (update, false),
+    };
+    let Applied { missing, changed } = apply_update(doc, places, &update, Source::Message)?;
+    // What went in is what the others can take in, if there is any.
+    let update = changed.unwrap_or(update);
+    Ok(SyncOutcome {
+        missing,
+        reply: (missing && !is_everything).then(|| initial_sync_step1(doc)),
+        broadcast: (!missing || update != NOTHING).then(|| frame_sync(SyncMessage::Update(update))),
+    })
 }
 
-/// Build the relay-initiated `SyncStep1` frame sent to a client on join, so
-/// it converges onto the relay's authoritative state.
+/// An update without blocks or deletions.
+const NOTHING: [u8; 2] = [0, 0];
+
+/// Build the relay-initiated `SyncStep1` frame that asks a client for what the
+/// relay doesn't have: on join, so that it converges onto the relay's
+/// authoritative state, and when it builds on something that's missing.
 pub fn initial_sync_step1(doc: &Doc) -> Vec<u8> {
     let sv = doc.transact().state_vector();
     frame_sync(SyncMessage::SyncStep1(sv))
@@ -103,6 +119,11 @@ mod tests {
     use yrs::updates::decoder::Decode;
     use yrs::updates::encoder::Encode;
     use yrs::{Any, Doc, Map, StateVector, Transact, Update};
+
+    /// Handle a message for a document of which nothing is known yet.
+    fn process_sync_message(doc: &Doc, body: &[u8]) -> Result<SyncOutcome, SyncError> {
+        super::process_sync_message(doc, &Mutex::default(), body)
+    }
 
     /// A doc carrying a single shape keyed by `id` in the `shapes` map.
     fn doc_with_shape(id: &str) -> Doc {
@@ -277,8 +298,8 @@ mod tests {
         let err = process_sync_message(&doc, &body)
             .expect_err("an out-of-range client id must be rejected");
         assert!(
-            matches!(err, SyncError::Decode(_)),
-            "expected a decode error, got {err:?}"
+            matches!(err, SyncError::Refused(_)),
+            "expected a refusal, got {err:?}"
         );
     }
 
@@ -299,9 +320,234 @@ mod tests {
         let err = process_sync_message(&doc, &body)
             .expect_err("an out-of-range client id must be rejected");
         assert!(
-            matches!(err, SyncError::Decode(_)),
-            "expected a decode error, got {err:?}"
+            matches!(err, SyncError::Refused(_)),
+            "expected a refusal, got {err:?}"
         );
+    }
+
+    // ============================================================
+    // What a message declares is checked before it's decoded
+    // ============================================================
+
+    /// A sync frame: its kind (0 asks for state, 2 carries an update), then `payload`.
+    fn frame(kind: u64, payload: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        write_varuint(&mut body, kind);
+        write_varuint(&mut body, payload.len() as u64);
+        body.extend_from_slice(payload);
+        body
+    }
+
+    /// An update that sets `key` in the `shapes` map to the encoded `value`.
+    fn update_setting(key: &str, value: &[u8]) -> Vec<u8> {
+        let mut update = vec![1, 1, 7, 0]; // one client, one block; client 7 from its first change
+        update.push(0b0010_1000); // a value, under a key of its parent
+        update.push(1); // the parent is a named root
+        write_varuint(&mut update, 6);
+        update.extend_from_slice(b"shapes");
+        write_varuint(&mut update, key.len() as u64);
+        update.extend_from_slice(key.as_bytes());
+        update.push(1); // one value
+        update.extend_from_slice(value);
+        update.push(0); // nothing deleted
+        update
+    }
+
+    fn refusal(body: &[u8]) -> String {
+        match process_sync_message(&doc_with_shape("s1"), body) {
+            Err(SyncError::Refused(why)) => why,
+            other => panic!("expected the message to be refused, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_state_request_naming_more_clients_than_it_holds_is_refused() {
+        let naming = |clients: u32| {
+            let mut known = Vec::new();
+            write_varuint(&mut known, clients as u64);
+            known.extend_from_slice(&[1, 1, 2, 2]); // two of them
+            frame(0, &known)
+        };
+        process_sync_message(&doc_with_shape("s1"), &naming(2)).expect("as many as it holds");
+        assert!(refusal(&naming(3)).contains("more than it holds"));
+        assert!(refusal(&naming(u32::MAX)).contains("more than it holds"));
+    }
+
+    #[test]
+    fn an_update_deleting_more_ranges_than_it_holds_is_refused() {
+        let mut update = vec![0, 1, 7]; // no blocks; one client's deletions, client 7
+        write_varuint(&mut update, u32::MAX as u64);
+        update.extend_from_slice(&[0, 1]); // one range
+        assert!(refusal(&frame(2, &update)).contains("more than it holds"));
+    }
+
+    #[test]
+    fn a_deletion_past_the_last_clock_is_refused() {
+        let deleting = |from: u32, len: u32| {
+            let mut update = vec![0, 1, 7, 1]; // no blocks; client 7's deletions, in one range
+            write_varuint(&mut update, from as u64);
+            write_varuint(&mut update, len as u64);
+            frame(2, &update)
+        };
+        process_sync_message(&doc_with_shape("s1"), &deleting(5, u32::MAX - 5)).expect("up to the last clock");
+        assert!(refusal(&deleting(5, u32::MAX - 4)).contains("past the last clock"));
+    }
+
+    #[test]
+    fn a_list_or_map_declaring_more_than_it_holds_is_refused() {
+        for kind in [117u8, 118] {
+            let mut value = vec![kind];
+            write_varuint(&mut value, 1 << 40);
+            assert!(refusal(&frame(2, &update_setting("s2", &value))).contains("more than it holds"));
+        }
+    }
+
+    #[test]
+    fn a_value_nested_past_the_limit_is_refused() {
+        // Lists of one, each in the next, around a null.
+        let nested = |depth: usize| {
+            let mut value = [117u8, 1].repeat(depth);
+            value.push(126);
+            frame(2, &update_setting("s2", &value))
+        };
+        let doc = doc_with_shape("s1");
+        process_sync_message(&doc, &nested(100)).expect("as deep as is let through");
+        assert!(refusal(&nested(101)).contains("too deep"));
+        assert!(refusal(&nested(200_000)).contains("too deep"));
+    }
+
+    /// What the relay puts in a document itself, a stored one or an agent's shape,
+    /// it has read as JSON, which may nest deeper than a message.
+    #[test]
+    fn a_value_as_deep_as_json_is_read_stops_nobody_from_writing() {
+        // A relay from before took it from there.
+        let depth = (1..).take_while(|&depth| serde_json::from_str::<serde_json::Value>(&nested_json(depth)).is_ok()).last().unwrap();
+        let value = (0..depth).fold(Any::Null, |inside, _| Any::Array([inside].into()));
+        let doc = doc_with_shape("s1");
+        doc.get_or_insert_map("shapes").insert(&mut doc.transact_mut(), "deep", value);
+        process_sync_message(&doc, &frame(2, &update_setting("s2", &[126]))).expect("an editor's change goes in");
+        let state = doc.transact().encode_state_as_update_v1(&StateVector::default());
+        crate::sync::binary::live_doc_from_update(&state).expect("and it can be loaded again");
+    }
+
+    fn nested_json(depth: usize) -> String {
+        format!("{}1{}", "[".repeat(depth), "]".repeat(depth))
+    }
+
+    /// As it does when it moves a shape that an agent drew, or undoes its deletion.
+    #[test]
+    fn an_editor_can_send_back_whatever_the_relay_makes_of_json() {
+        let read = |depth| crate::sync::hydration::json_to_any(&serde_json::from_str(&nested_json(depth)).unwrap());
+        assert_eq!(serde_json::to_string(&read(100)).unwrap(), nested_json(100), "all of it");
+        for depth in [100, 101, 127] {
+            let editor = Doc::new();
+            editor.get_or_insert_map("shapes").insert(&mut editor.transact_mut(), "deep", read(depth));
+            let update = editor.transact().encode_state_as_update_v1(&StateVector::default());
+            process_sync_message(&doc_with_shape("s1"), &frame(2, &update)).unwrap_or_else(|e| panic!("{depth} deep: {e}"));
+        }
+    }
+
+    #[test]
+    fn text_that_is_not_utf8_is_refused() {
+        let not_text = [0xF0u8, 0x9F];
+        let string = |bytes: &[u8]| {
+            let mut value = vec![119u8, bytes.len() as u8];
+            value.extend_from_slice(bytes);
+            value
+        };
+        // As a value, as a key inside a value, and as the key it's set under.
+        let mut keyed = vec![118u8, 1, 2];
+        keyed.extend_from_slice(&not_text);
+        keyed.push(126);
+        let mut under = update_setting("kk", &[126]);
+        let at = under.windows(2).position(|pair| pair == b"kk").unwrap();
+        under[at..at + 2].copy_from_slice(&not_text);
+        for update in [update_setting("s2", &string(&not_text)), update_setting("s2", &keyed), under] {
+            assert!(refusal(&frame(2, &update)).contains("not text"));
+        }
+        process_sync_message(&doc_with_shape("s1"), &frame(2, &update_setting("s2", &string("🦈".as_bytes()))))
+            .expect("text is let through");
+    }
+
+    #[test]
+    fn an_update_with_everything_a_document_has_is_read_as_the_library_reads_it() {
+        use yrs::{Array, Text, Xml, XmlElementPrelim, XmlFragment, XmlTextPrelim};
+        let doc = Doc::new();
+        let shapes = doc.get_or_insert_map("shapes");
+        let order = doc.get_or_insert_array("order");
+        let prose = doc.get_or_insert_xml_fragment("prose");
+        let words = {
+            let mut txn = doc.transact_mut();
+            let every = [
+                ("nothing", Any::Null),
+                ("missing", Any::Undefined),
+                ("yes", Any::Bool(true)),
+                ("no", Any::Bool(false)),
+                ("whole", Any::Number(-117.0)),
+                ("half", Any::Number(0.5)),
+                ("tenth", Any::Number(0.1)),
+                ("big", Any::BigInt(i64::MIN)),
+                ("words", Any::String("🦈 é 117 118".into())),
+                ("empty", Any::String("".into())),
+                ("bytes", Any::Buffer(vec![0u8, 117, 118, 255].into())),
+            ];
+            let map: std::collections::HashMap<String, Any> =
+                every.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+            // Bytes are only ever part of a value.
+            for (key, value) in every.into_iter().filter(|(key, _)| *key != "bytes") {
+                shapes.insert(&mut txn, key, value);
+            }
+            shapes.insert(&mut txn, "map", Any::Map(map.clone().into()));
+            let list: Vec<Any> = map.values().cloned().chain([Any::Map(map.clone().into()), Any::Array(vec![].into())]).collect();
+            shapes.insert(&mut txn, "list", Any::Array(list.into()));
+            order.insert_range(&mut txn, 0, ["a", "b", "c", "d", "e"]);
+            let paragraph = prose.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
+            paragraph.insert_attribute(&mut txn, "id", "p1");
+            let words = paragraph.insert(&mut txn, 0, XmlTextPrelim::new("one two 🦈 three"));
+            words.format(&mut txn, 0, 3, [("bold".into(), Any::Bool(true))].into());
+            words
+        };
+        {
+            // Deletions in several places, so the delete set has several ranges.
+            let mut txn = doc.transact_mut();
+            order.remove(&mut txn, 1);
+            order.remove(&mut txn, 2);
+            words.remove_range(&mut txn, 3, 4);
+            shapes.remove(&mut txn, "half");
+        }
+        let update = doc.transact().encode_state_as_update_v1(&StateVector::default());
+
+        let relay = Doc::new();
+        process_sync_message(&relay, &frame(2, &update)).expect("a whole document is let through");
+        let read = relay.transact().encode_state_as_update_v1(&StateVector::default());
+        assert_eq!(Update::decode_v1(&read).unwrap(), Update::decode_v1(&update).unwrap());
+        let missing = relay.get_or_insert_map("shapes").get(&relay.transact(), "map").is_none();
+        assert!(!missing, "the map came through");
+    }
+
+    /// A transaction commits as it's dropped, by a panic too, and a second panic
+    /// in that commit would end the process instead of the connection.
+    #[test]
+    fn a_panic_in_a_transaction_reaches_the_caller_when_the_commit_panics_too() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let doc = doc_with_shape("s1");
+        let shapes = doc.get_or_insert_map("shapes");
+        let working = || {
+            catch_unwind(AssertUnwindSafe(|| {
+                crate::sync::decode_guard::in_transaction(&doc, |txn| -> () {
+                    shapes.insert(txn, "s2", "half done");
+                    panic!("in the work")
+                })
+            }))
+        };
+        assert!(working().is_err(), "the caller has the panic to contain");
+
+        let commits = doc.observe_transaction_cleanup(|_, _| panic!("in the commit")).unwrap();
+        assert!(working().is_err(), "and when the commit panics as well");
+
+        drop(commits);
+        let asks = frame(0, &StateVector::default().encode_v1());
+        assert!(process_sync_message(&doc, &asks).unwrap().reply.is_some(), "and the document isn't left locked");
     }
 
     /// The relay must survive the frame *and stay usable* — the JP-476 failure

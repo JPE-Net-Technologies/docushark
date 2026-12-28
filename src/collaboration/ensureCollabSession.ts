@@ -22,6 +22,7 @@ import { isOfflineFirstEngineEnabled } from './offlineFirstEngine';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
 import { useConnectionStore, clearReconnectTerminal } from '../store/connectionStore';
+import { takeOnUserOf } from '../api/sessionUser';
 import { loadConnection } from '../api/relayConnection';
 import { restUrlToWsUrl } from '../api/completeCloudSignIn';
 
@@ -198,6 +199,8 @@ export async function ensureCollabSessionForDoc(docId: string): Promise<void> {
   // NOT reset the store, so the assertion sticks — mirroring completeCloudSignIn.
   if (restoredFromDisk && token) {
     useConnectionStore.getState().setToken(token, expiresAt);
+    // Another tab may have saved it, for another person or workspace.
+    takeOnUserOf(token);
   }
 }
 
