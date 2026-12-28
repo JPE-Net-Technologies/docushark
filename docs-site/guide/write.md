@@ -134,7 +134,9 @@ PDFs, spreadsheets, images, audio, video and any other file can live in a docume
 
 **On the canvas**, drag files from your computer onto it, or click **Embed files** (the paperclip) in the canvas's tool row. Each file becomes a card with a preview, which you can move and resize like any shape. Several files dropped at once arrange themselves in a grid.
 
-**Open a file** by clicking its chip or double-clicking its card. The viewer shows the file with its size and type, and a **Download** button. Close it with **×** at its top right, or with `Escape`. In a PDF's immersive reading, the last button in the strip at the top brings the viewer's controls back. On a large screen, the pop-out button detaches the viewer into a floating panel you can move and resize, so you can read while you write.
+**Open a file** by clicking its chip or double-clicking its card. It opens beside your writing or your diagram, so you can read it while you work. When both are on screen, it takes the diagram's place until you close it; in a wide window, a file opened from the canvas sits beside them both. Drag the divider to give it more or less room, and close it with **×** at its top right, or with `Escape` while you're in it.
+
+**Float** puts the file in a window you can move and resize, and **Full screen** gives it the whole page. **Dock** brings it back beside your work. The next file opens the way you chose last. On a phone a file always fills the screen, and in a narrow window it fills the screen instead of docking. In a PDF's immersive reading, which full screen offers, the last button in the strip at the top brings the viewer's controls back.
 
 | File | What the viewer offers |
 |---|---|

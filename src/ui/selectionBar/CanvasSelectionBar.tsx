@@ -29,6 +29,7 @@ import { getPreviewStyle } from '../StyleProfilePanel';
 import { useOfferedProfiles, useSelectionStyle } from '../styleProfile/ProfileDepartures';
 import { useProfileActions } from '../styleProfile/useProfileActions';
 import { tip } from '../TooltipLayer';
+import { useFileView } from '../useFileView';
 import {
   colorSlots,
   colorUpdate,
@@ -82,6 +83,7 @@ export function CanvasSelectionBar({ canvasWidth, canvasHeight }: CanvasSize) {
   const { mobileActive } = useMobileAdaptation();
   const readOnly = useActiveDocReadOnly();
   const gesture = useCanvasGesture();
+  const covered = useFileView()?.placement === 'instead-of-canvas';
 
   const selected = useMemo(
     () => Array.from(selectedIds).map((id) => shapes[id]).filter((shape): shape is Shape => shape !== undefined),
@@ -96,6 +98,7 @@ export function CanvasSelectionBar({ canvasWidth, canvasHeight }: CanvasSize) {
     !gesture &&
     !readOnly &&
     !mobileActive &&
+    !covered &&
     !isCanvasHidden(mode, focus, band);
   if (!shown) return null;
 
