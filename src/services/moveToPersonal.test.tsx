@@ -42,6 +42,7 @@ vi.mock('../collaboration/syncRoom', async (importOriginal) => ({
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { ensureProseSchema } from '../collaboration/proseSchema';
 import type { BlobSyncResult } from '../collaboration/BlobSyncService';
+import { webClient } from '../api/webClient';
 import { blobStorage } from '../storage/BlobStorage';
 import { STORAGE_KEYS, type DiagramDocument } from '../types/Document';
 import { activeDocReadOnlyReason, useDocumentRegistry } from '../store/documentRegistry';
@@ -237,12 +238,14 @@ describe('everything typed is in the personal copy', () => {
       ydocOf(id).getMap('shapes:p2').set('colleague', box('colleague'));
       ydocOf(id).getArray('shapeOrder:p2').push(['colleague']);
       paragraph(ydocOf(id), 'and newer', 'w2');
+      ydocOf(id).getMap('metadata').set('tags', ['theirs']);
     });
     sendAll(id);
     await move(id);
 
     expect(personal()[0]?.pages['p2']?.shapeOrder).toEqual(['colleague']);
     expect(textOf(personal()[0], 'w2')).toBe('olderand newer');
+    expect(personal()[0]?.tags).toEqual(['theirs']);
   });
 
   it('what came in while its files were being fetched', async () => {
@@ -383,10 +386,13 @@ describe('nothing is deleted until the personal copy is stored', () => {
     ['fails', 500],
     ['wants a new sign-in', 401],
   ])('and then the workspace %s', async (_case, status) => {
+    const linkOff = vi.spyOn(webClient, 'revokeShareLink').mockResolvedValue({} as never);
     const id = await openAndTyped();
     onDelete = () => status;
     await move(id);
     expectNothingMoved(id);
+    // Its published link still works.
+    expect(linkOff).not.toHaveBeenCalled();
     expect(notices().join()).toContain('“Plan” is still in your workspace');
     await expectStillOpen(id);
   });
@@ -627,13 +633,17 @@ describe('in the editor', () => {
     const id = await openSaved({ body: savedDocument(['theirs'], ['before']) });
     await settle();
     draw('mine');
-    let during: unknown;
+    const linkOff = vi.spyOn(webClient, 'revokeShareLink').mockResolvedValue({} as never);
+    const during: unknown[] = [];
     onDelete = async () => {
-      during = activeDocReadOnlyReason();
+      const { renameDocumentById, setDocumentTags } = usePersistenceStore.getState();
+      during.push(activeDocReadOnlyReason(), await renameDocumentById(id, 'New'), await setDocumentTags(id, ['new']));
       return undefined;
     };
     await move(id);
-    expect(during).toBe('moving-to-personal');
+    const refused = { ok: false, reason: 'moving-to-personal' };
+    expect(during).toEqual(['moving-to-personal', refused, refused]);
+    expect(linkOff).toHaveBeenCalledTimes(1);
 
     const [copy] = personal();
     expect(openId()).toBe(copy!.id);

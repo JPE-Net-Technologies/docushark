@@ -1007,7 +1007,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         title: `Move “${record.name}” to Personal?`,
         message: `${whoLosesIt(record, currentUser?.id)} It stays on this device only.`,
         details: 'Its earlier versions are deleted, and a link you published stops working.',
-        confirmLabel: 'Move to Personal',
+        confirmLabel: 'Move to personal',
         danger: true,
       });
       // Another transfer can have started while the question was open.
