@@ -14,6 +14,8 @@ import { applyUpdate, Doc, encodeStateAsUpdate, XmlElement, XmlText } from 'yjs'
 /** This device's sync data, by room, as y-indexeddb keeps it, and how long it takes to load. */
 const rooms = vi.hoisted(() => new Map<string, Uint8Array[]>());
 const loading = vi.hoisted(() => ({ takes: 0 }));
+/** What happens while a move reads the sync data that other tabs wrote. */
+const reading = vi.hoisted(() => ({ meanwhile: null as null | (() => void) }));
 vi.mock('y-indexeddb', () => ({
   IndexeddbPersistence: class {
     readonly whenSynced: Promise<void>;
@@ -35,6 +37,7 @@ vi.mock('y-indexeddb', () => ({
 vi.mock('../collaboration/syncRoom', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../collaboration/syncRoom')>()),
   clearRoomIf: async (room: string, decide: (updates: Uint8Array[]) => boolean) => {
+    reading.meanwhile?.();
     if (!decide(rooms.get(room) ?? [])) return false;
     rooms.delete(room);
     return true;
@@ -160,6 +163,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   rooms.clear();
   loading.takes = 0;
+  reading.meanwhile = null;
   deletedInWorkspace.clear();
   onDelete = null;
   await startApp();
@@ -540,6 +544,18 @@ describe('a step before that fails', () => {
       expect(notices()).toContain(STOPPED);
     });
 
+    it('the connection goes right before the copy is taken', async () => {
+      const id = await openSaved();
+      await settle();
+      reading.meanwhile = () => {
+        relay.letsIn = false;
+        RelaySocket.open.forEach((socket) => socket.drop());
+      };
+      await moveAtOnce(id);
+      expectNothingMoved(id);
+      expect(notices()).toContain(STOPPED);
+    });
+
     it('it’s open, and the workspace has lost its content', async () => {
       const id = await openSaved();
       await settle();
@@ -585,6 +601,24 @@ describe('a step before that fails', () => {
       expect(asked).toBe(2);
       expectNothingMoved(id);
       expect(notices()).toContain(STOPPED);
+    });
+
+    it('it’s closed, and no longer in the workspace’s list, which this device doesn’t know yet', async () => {
+      const id = await openSaved();
+      await settle();
+      act(() => usePersistenceStore.getState().newDocument());
+      act(() => {
+        useRelayDocumentStore.setState({ documentCache: {} });
+        useDocumentRegistry.getState().invalidateContent(id);
+      });
+      const { rest } = relay;
+      relay.rest = (path, method) => {
+        if (method === 'GET' && path.endsWith(id)) relay.docs.delete(id);
+        return rest?.(path, method);
+      };
+      await moveAtOnce(id);
+      expect(listedAs(id)).toBe('remote');
+      expect(notices()).toContain('“Plan” wasn’t moved: it can’t be opened in your workspace.');
     });
 
     it('it’s open, and no longer in the workspace’s list either', async () => {
