@@ -13,7 +13,7 @@ With nothing typed, the palette lists the actions you picked recently, then ever
 
 | Action | Shortcut |
 |---|---|
-| Command palette | `Ctrl+K` |
+| Command palette (in **Documents**, the search box) | `Ctrl+K` |
 | Keyboard shortcuts (when you aren't typing) | `?` |
 | Open the documentation | `F1` |
 | Save now (DocuShark also saves as you go) | `Ctrl+S` |

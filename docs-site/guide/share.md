@@ -5,27 +5,38 @@ description: Workspaces, editing together live, sharing a document and inviting 
 
 # Share and collaborate
 
-Put a document in a workspace and you can share it, edit it with other people at the same time, and let an AI agent work on it with you. Local documents stay on your device and never touch the network unless you move them.
+Put a document in a workspace and you can share it, edit it with other people at the same time, and let an AI agent work on it with you. A local document stays on your device: nobody else, and no agent, can reach it until you move it to a workspace.
 
 ## Workspaces {#workspaces}
 
 A workspace keeps your documents in the cloud and in step across every device you use. Sharing, live editing and AI agents all work on workspace documents.
 
-**Sign in.** In **Documents**, click **Sign in with DocuShark Cloud**, or **Sign in to sync** at the top left. A browser tab opens on a page showing a short code: check it matches the one in DocuShark, and approve. DocuShark connects on its own, and the top left then shows your workspace.
+**Sign in.**
 
-While you're signed in, **New** creates documents in your workspace. To move an existing document in, open the **⋯** menu on its card and choose **Move to Cloud**; **Move to personal** brings one back to this device. A moved document keeps its tags but leaves its collection behind ([Organize](./organize#collections-and-tags)).
+1. In **Documents**, click **Sign in to sync** at the top left, then **Sign in to DocuShark Cloud**.
+2. Click **Sign in with DocuShark Cloud**. A browser tab opens: sign in there with Google or GitHub.
+3. Check that the code matches the one in DocuShark, and click **Authorize device**.
+4. If you don't have a workspace yet, the same tab asks you to name one.
+
+DocuShark connects on its own, and the top left then shows your workspace. If somebody invited you to theirs, open their link first: you join their workspace, and don't need one of your own.
+
+While you're signed in, **New** creates documents in your workspace. To move an existing document in, click **Move to Cloud** on its card in Documents (on a touch screen, it's in the card's **⋯** menu). A moved document keeps its tags but leaves its collection behind ([Organize](./organize#collections-and-tags)).
+
+::: warning Move to personal
+**Move to personal**, in the same place, takes a document out of the workspace **for everyone**. It stays on this device only. The people it was shared with lose it, its earlier versions are deleted, and a link you published stops working.
+:::
 
 ## Edit together {#edit-together}
 
 Open a workspace document and you join everyone else who has it open:
 
-- Changes appear as people make them: shapes, text, pages, everything.
+- Changes appear as people make them: shapes, text and pages. Notes on the [whiteboard](./draw#whiteboard) are the exception: they stay on the device they were written on. Those a document already has when you move it to a workspace go along with it.
 - You see each person's pointer with their name, and what they've selected, in their colour.
 - The people in the document appear at the top of the window.
 
 Edits merge on their own, even when two people change the same thing at once, so there's never a "their version or yours" choice to make. **Undo** takes back only your own changes.
 
-**When the connection drops,** keep working. Your changes wait on this device, even if you close the app, and sync when the connection returns. While the connection is down, the status bar shows **Offline**, or **Reconnecting…** while it tries again; for documents you need on a trip, see [Offline](./organize#offline).
+**When the connection drops,** keep working. Your changes wait on this device, even if you close DocuShark, and sync when you're connected and signed in with the document open. DocuShark reopens the document you had open; open any other you changed, so that its changes go too. While the connection is down, the status bar shows **Offline**, or **Reconnecting…** while it tries again; for documents you need on a trip, see [Offline](./organize#offline).
 
 If changes aren't syncing, check the status bar, make sure the document is in your workspace (local documents don't sync), and if all else fails, sign out and back in. A large document takes a moment to arrive the first time you open it; after that, changes are quick.
 
@@ -35,13 +46,15 @@ If changes aren't syncing, check the status bar, make sure the document is in yo
 
 **Share**, at the top of the editor, holds every way to hand a document on: **Share with people…**, **Publish a link…** ([below](#publish)), **Export to PDF…** and **Download a copy** ([files](./export-import#docushark-files)). The same actions are in **Tools**, under **Share**. Only documents in your workspace can be shared with people; for one that's only on this device, the menu says how to move it.
 
-Open the access panel with **Share → Share with people…**, or from Documents with **Manage access** in a document card's **⋯** menu or by clicking the people on a document's row. Then, if you own the document:
+Open the access panel with **Share → Share with people…**, or from Documents with **Manage access** in a document card's **⋯** menu or by clicking the people on a document's row. The document's owner and the workspace's owners can change who has access:
 
-1. Pick a person from your workspace, and choose **Can view** or **Can edit**.
-2. Click **Add**. Change or remove anyone's access in the same list.
-3. Click **Save**. Nothing changes until you do, and the button counts your pending changes.
+1. Check that the person is in your workspace. If they aren't in the list, [invite them](#invite) first. To let them edit, they need to be a **Member**: a **Viewer** can only read, whatever you choose next.
+2. Pick them, and choose **Can view** or **Can edit**.
+3. Click **Add**. Change or remove anyone's access in the same list.
+4. Click **Save changes**. Nothing changes until you do, and the button counts your pending changes.
+5. Tell them: DocuShark doesn't. They find the document under **Shared with me** in their Documents.
 
-You can share only with people already in your workspace, so [invite them](#invite) first. Someone who has left the workspace is marked **former member**: they can no longer open the document. **Remove their access**, below the list of people, clears everyone who has left at once; like any change there, it takes effect when you save.
+Someone who has left the workspace is marked **former member**: they can no longer open the document. **Remove their access**, below the list of people, clears everyone who has left at once; like any change there, it takes effect when you save.
 
 The panel reads top to bottom in the order access works: the **workspace** (its owners can manage everything), the **collection** (which grants nothing yet), and **this document** (its owner, and anyone it's shared with). Each person is labelled **via workspace** or **shared directly**.
 
@@ -62,21 +75,24 @@ The panel reads top to bottom in the order access works: the **workspace** (its 
 
 The **Workspace** section of the access panel lists everyone in your workspace and their role. As the workspace's owner, you can:
 
-- **Create invite link** for a **Member**, who can edit documents shared with them, or a **Viewer**, who can only read, even on a document shared with them to edit. Anyone with the link can join until it expires or you revoke it.
+- **Create invite link** for a **Member**, who can make documents and edit the ones shared with them, or a **Viewer**, who can only read, even on a document shared with them to edit. Send the link yourself: DocuShark doesn't e-mail it. It works once, for one person, within 7 days.
 - **Copy** or **revoke** a pending invite.
+- **Change somebody's role** by removing them and inviting them again.
 - **Remove a member.** They lose access to the workspace and everything shared with them, though copies already on their device stay there. Unsaved changes they had made to a shared document go to their **Trash**, where they can restore them as a personal copy. You can invite them again later.
 
 ## Connect an AI agent {#connect-an-ai-agent}
 
 DocuShark speaks [MCP](https://modelcontextprotocol.io), the open standard for connecting AI agents to tools. Connect the agent you already use, such as Claude, ChatGPT or Cursor, and ask it to *draft an architecture RFC with a system diagram* or *turn these notes into an outlined document*: it writes straight into a DocuShark document, diagrams, references and all.
 
-**1. Get your endpoint.** Pick your workspace's location for the address to give your agent:
+**1. Copy the endpoint,** the address to give your agent:
 
-<RegionSelector />
+```text
+https://yyz.relay.docushark.app/mcp
+```
 
-It's the location you chose when you created your workspace; Toronto (`yyz`) is the default.
+(If you host your own relay, it's your relay's address instead; see [Self-hosting](/developer/self-hosting).)
 
-**2. Add it to your agent** as a remote, or custom, MCP server. The first time the agent connects, DocuShark asks you to sign in to your workspace, with no token to copy. That's also the only way that works for claude.ai on the web. Clients configured with JSON, such as Cursor, follow this shape, with your endpoint as the URL:
+**2. Add it to your agent** as a remote, or custom, MCP server. The first time the agent connects, DocuShark asks you to sign in to your workspace, with no token to copy. That's also the only way that works for claude.ai on the web. Clients configured with JSON, such as Cursor, follow this shape:
 
 ```json
 {
@@ -88,10 +104,10 @@ It's the location you chose when you created your workspace; Toronto (`yyz`) is 
 }
 ```
 
-A script without a browser can send a token instead, as an `Authorization: Bearer <your-token>` header. Signing in is simpler whenever you can use it.
+On a relay you host yourself, a script without a browser can send a token instead: see [Authentication](/developer/mcp-tools#authentication).
 
 **3. Check it works.** Ask your agent: *"Create a DocuShark document called Hello with a short intro paragraph."* Then open [DocuShark](https://app.docushark.app): the document is there. DocuShark's tools appear in your agent with a `docushark_` prefix, such as `docushark_create_document`.
 
-Agents write to your workspace documents. They can read your local documents for context, but never change them. Ready-made recipes for common jobs, such as an architecture RFC, a diagram from a description, or notes into a structured document, load on their own in Claude; for other agents, paste a recipe into the system prompt. See [AI agents and recipes](/developer/mcp-agent-recipes) for the recipes and every tool.
+Agents work on the documents in your workspace. They can't reach the ones kept only on your device. Ready-made recipes for common jobs, such as an architecture RFC, a diagram from a description, or notes into a structured document, load on their own in Claude; for other agents, paste a recipe into the system prompt. See [AI agents and recipes](/developer/mcp-agent-recipes) for the recipes and every tool.
 
 **See what an agent changed.** Shapes and paragraphs an agent adds, changes or moves are outlined in violet, with an **Agent** tag, until you select the shape or put your cursor in the paragraph; otherwise the highlight fades out over ten minutes. Some changes to text aren't highlighted: a page the agent creates; the first text it writes into an empty page while someone has the document open; and a paragraph whose words stay the same when the agent rewrites the page around it, for example turning it into a list item or a quote. The highlight is only on your screen: exports and copies never carry it, and what you've seen is remembered on each device. To work without it, turn off **Highlight agent changes** in [Appearance](./make-it-yours#appearance).
