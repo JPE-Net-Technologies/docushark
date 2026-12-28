@@ -66,7 +66,7 @@ function createMockDeps(overrides: Partial<TransferServiceDeps> = {}): TransferS
     deleteFromHost: vi.fn().mockResolvedValue(undefined),
     isOnHost: vi.fn().mockResolvedValue(true),
     removeDocument: vi.fn((id: string) => void documents.delete(id)),
-    openWhole: vi.fn().mockResolvedValue(undefined),
+    openDocument: vi.fn().mockResolvedValue(undefined),
     takeWhole: vi.fn(async (id: string) => documents.get(id)!),
     isAuthenticated: vi.fn(() => true),
     updateMetadata: vi.fn(),

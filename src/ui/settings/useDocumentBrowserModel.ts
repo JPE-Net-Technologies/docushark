@@ -12,7 +12,7 @@
  */
 
 import { useState, useCallback, useMemo, useEffect } from 'react';
-import { maybeInWorkspaceText, stillInWorkspaceText, transferErrorText, type TransferErrorCode } from '../../services/transferErrors';
+import { maybeInWorkspaceText, notMovedText, transferErrorText, type TransferErrorCode } from '../../services/transferErrors';
 import { activeDocReadOnlyReason, useDocumentRegistry, type ReadOnlyReason } from '../../store/documentRegistry';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
 import {
@@ -59,8 +59,8 @@ import { tagsMatch } from '../../types/DocumentTags';
 import { isSyncedDocument, type DocumentRecord } from '../../types/DocumentRegistry';
 import { confirmDialog, promptDialog } from '../confirm/confirmStore';
 import { openDocumentById } from '../../services/openDocument';
-import { peopleForRecord } from '../home/PeopleStack';
-import { resolvePersonName, UNKNOWN_PERSON } from '../../store/workspaceDirectoryStore';
+import { peopleWith } from '../home/PeopleStack';
+import { UNKNOWN_PERSON } from '../../store/workspaceDirectoryStore';
 
 /** Document type axis the nav rail / filter row toggles. `'shared'` (JP-444)
  *  is relay-backed docs owned by someone other than the signed-in user. */
@@ -1028,7 +1028,8 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         if (open === docId || (open === null && !isDirty)) loadDocument(personal.id);
       }
       if (!result.success) {
-        const text = isMaybeThere ? maybeInWorkspaceText(record.name) : stillInWorkspaceText(record.name, result.code);
+        const isListed = useDocumentRegistry.getState().hasDocument(docId);
+        const text = isMaybeThere ? maybeInWorkspaceText(record.name) : notMovedText(record.name, result.code, isListed);
         useTransferStore.getState().fail(text);
         const { useNotificationStore } = await import('../../store/notificationStore');
         useNotificationStore.getState().error(text, isMaybeThere ? { category: 'permanent' } : {});
@@ -1619,7 +1620,7 @@ function cantChangeNote(reason: string): string | null {
 
 /** Who loses a workspace document that is taken out of it, for the question before. */
 function whoLosesIt(record: DocumentRecord, userId: string | undefined): string {
-  const others = peopleForRecord(record, resolvePersonName).filter(({ id }) => id !== userId);
+  const others = peopleWith(record).filter(({ id }) => id !== userId);
   if (others.length === 0) return 'It leaves the workspace for everyone who can open it there.';
   const named = others.filter(({ name }) => name !== UNKNOWN_PERSON).slice(0, 3).map(({ name }) => name);
   const rest = others.length - named.length;

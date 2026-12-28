@@ -13,6 +13,8 @@
 export type MoveStop =
   /** Nobody is signed in to the workspace. */
   | 'signed_out'
+  /** The workspace doesn't have it, or not for this person. */
+  | 'not_there'
   /** This device doesn't have everything the workspace does, or can't tell. */
   | 'not_in_step'
   /** It isn't open, and the copy here has work that the workspace refused, or hasn't been sent. */
@@ -72,7 +74,7 @@ export class TransferTimeoutError extends Error {
 
 /** A move to Personal that stops here. Nothing has changed yet. */
 export class MoveStoppedError extends Error {
-  constructor(readonly code: MoveStop) {
+  constructor(readonly code: MoveStop | 'files_failed') {
     super(`The move to Personal stopped: ${code}`);
     this.name = 'MoveStoppedError';
   }
@@ -168,8 +170,13 @@ const STILL_THERE: Partial<Record<TransferErrorCode, string>> = {
   timeout: `Your workspace can’t be reached. ${TRY_AGAIN}`,
 };
 
-/** What to tell the user about a move to Personal that didn't happen: the document is where it was, and why. */
-export function stillInWorkspaceText(name: string, code: TransferErrorCode | undefined): string {
+/**
+ * What to tell the user about a move to Personal that didn't happen: the
+ * document is where it was, and why. Unless it isn't listed any more, deleted
+ * by somebody meanwhile, say. What became of it is told when that's noticed.
+ */
+export function notMovedText(name: string, code: TransferErrorCode | undefined, isListed: boolean): string {
+  if (!isListed || code === 'not_there') return `“${name}” wasn’t moved: it can’t be opened in your workspace.`;
   const why = (code && STILL_THERE[code]) ?? 'Something went wrong. Try again in a moment.';
   return `“${name}” is still in your workspace, as it was. ${why}`;
 }
@@ -178,6 +185,6 @@ export function stillInWorkspaceText(name: string, code: TransferErrorCode | und
 export function maybeInWorkspaceText(name: string): string {
   return (
     `Your workspace didn’t say whether it took “${name}” out, so it may still be there. ` +
-    'A complete copy is on this device, as a personal document: look in Documents before you delete either.'
+    'This device has a copy of it, as a personal document: look at both in Documents before you delete either.'
   );
 }

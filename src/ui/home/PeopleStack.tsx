@@ -61,6 +61,14 @@ export function peopleForRecord(
   return out;
 }
 
+/** The people with a document, by the names and the owners the workspace's directory has now. */
+export function peopleWith(record: DocumentRecord): Person[] {
+  const { members, workspaceId } = useWorkspaceDirectory.getState();
+  // The roster of another workspace says nothing about this document.
+  const roster = 'workspaceId' in record && record.workspaceId === workspaceId ? Object.values(members) : [];
+  return peopleForRecord(record, resolvePersonName, roster.filter((m) => m.role === 'owner'));
+}
+
 /** Stable small hash → hue, so a user's avatar color never shifts. */
 export function personHue(id: string): number {
   let h = 0;
@@ -88,12 +96,8 @@ export function PeopleStack({ record, onOpenAccess }: PeopleStackProps) {
   // showing UUIDs until something else happens to re-render the row.
   const members = useWorkspaceDirectory((s) => s.members);
   const membersOf = useWorkspaceDirectory((s) => s.workspaceId);
-  const people = useMemo(() => {
-    // The roster of another workspace says nothing about this document.
-    const roster = 'workspaceId' in record && record.workspaceId === membersOf ? Object.values(members) : [];
-    // `resolvePersonName` reads the store itself; `members` makes its answer a fresh one.
-    return peopleForRecord(record, resolvePersonName, roster.filter((m) => m.role === 'owner'));
-  }, [record, members, membersOf]);
+  // It reads the store itself; `members` makes its answer a fresh one.
+  const people = useMemo(() => peopleWith(record), [record, members, membersOf]);
 
   if (people.length === 0) {
     return (

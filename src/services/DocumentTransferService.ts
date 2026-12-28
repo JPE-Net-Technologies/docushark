@@ -124,14 +124,14 @@ export interface TransferServiceDeps {
   saveToHost: (doc: DiagramDocument, opts?: { overrideTombstone?: boolean }) => Promise<void>;
   /** Remove a document from local storage, and from the store's list */
   removeDocument: (id: string) => void;
-  /** Open a relay document, and wait until this device has everything of it. */
-  openWhole: (docId: string) => Promise<void>;
-  /** The open relay document with everything there is of it now. Whatever follows at once has the latest. */
-  takeWhole: (docId: string) => Promise<DiagramDocument>;
+  /** Open a relay document, if it isn't open. */
+  openDocument: (docId: string) => Promise<void>;
+  /** The open relay document with everything there is of it, once that's here, `within` so many ms. Whatever follows at once has the latest. */
+  takeWhole: (docId: string, within?: number) => Promise<DiagramDocument>;
   /** Delete from relay host, and what this device keeps for it. One that is gone already counts as deleted. */
   deleteFromHost: (docId: string) => Promise<void>;
-  /** Whether the relay says it still has a document. */
-  isOnHost: (docId: string) => Promise<boolean>;
+  /** Whether the relay still has a document. Null when it doesn't say. */
+  isOnHost: (docId: string) => Promise<boolean | null>;
   /** Check if authenticated with host */
   isAuthenticated: () => boolean;
   /** Update metadata in store */
@@ -174,8 +174,8 @@ function filesOf(doc: DiagramDocument): string {
 }
 
 /** The document as a personal one, under an id of its own, without the workspace's marks. */
-function asPersonal(doc: DiagramDocument): DiagramDocument {
-  const personal: DiagramDocument = { ...doc, id: nanoid(), isRelayDocument: false, modifiedAt: Date.now() };
+function asPersonal(doc: DiagramDocument, id: string): DiagramDocument {
+  const personal: DiagramDocument = { ...doc, id, isRelayDocument: false, modifiedAt: Date.now() };
   delete personal.ownerId;
   delete personal.ownerName;
   delete personal.lockedBy;
@@ -518,11 +518,26 @@ export class DocumentTransferService {
    * it was. A step that fails throws, or says why.
    */
   private async executeToPersonal(record: TransferRecord, timeout: number): Promise<TransferResult> {
-    await this.deps.openWhole(record.documentId);
+    await this.deps.openDocument(record.documentId);
+    await this.storePersonal(record);
+    const { isGone, code } = await this.deleteThere(record, timeout);
+    if (isGone === false) return { success: false, code };
+    const personal = this.deps.loadDocument(record.personalId!);
+    return {
+      ...(isGone ? { success: true } : { success: false, unsettled: true, code }),
+      ...(personal ? { document: personal } : {}),
+    };
+  }
 
+  /**
+   * Store all there is of the document as the personal copy, in the place of an
+   * earlier one, and read it back: the workspace's goes next. It stops with
+   * nothing changed when any of it is missing.
+   */
+  private async storePersonal(record: TransferRecord, within?: number): Promise<void> {
     // Its files first. Fetching them takes a while, and others may go on
     // writing meanwhile, so the copy that's kept is taken after that.
-    let doc = await this.deps.takeWhole(record.documentId);
+    let doc = await this.deps.takeWhole(record.documentId, within);
     let files: string;
     do {
       files = filesOf(doc);
@@ -531,23 +546,14 @@ export class DocumentTransferService {
           console.error('[TransferService] Could not download the files:', error);
           return false;
         });
-        if (!secured) return { success: false, code: 'files_failed' };
+        if (!secured) throw new MoveStoppedError('files_failed');
       }
-      doc = await this.deps.takeWhole(record.documentId);
+      doc = await this.deps.takeWhole(record.documentId, within);
     } while (filesOf(doc) !== files);
 
-    const personal = asPersonal(doc);
-    record.personalId = personal.id;
+    record.personalId ??= nanoid();
+    const personal = asPersonal(doc, record.personalId);
     this.savePendingTransfer(record);
-    this.storePersonal(personal);
-
-    const { isGone, code } = await this.deleteThere(record.documentId, timeout);
-    if (isGone === null) return { success: false, unsettled: true, code, document: personal };
-    return isGone ? { success: true, document: personal } : { success: false, code };
-  }
-
-  /** Store the personal copy, and read it back: the workspace's goes next. */
-  private storePersonal(personal: DiagramDocument): void {
     try {
       this.deps.saveDocument(personal);
     } catch (error) {
@@ -560,11 +566,15 @@ export class DocumentTransferService {
   }
 
   /**
-   * Have the relay delete a document, and say whether it's gone. Null when that
-   * can't be known: then the personal copy may be the only one there is, and it
-   * isn't removed on a guess.
+   * Have the relay delete the document, and say whether it's gone. Null when
+   * that can't be known: then the personal copy may be the only one there is,
+   * and it isn't removed on a guess.
    */
-  private async deleteThere(docId: string, timeout: number): Promise<{ isGone: boolean | null; code: TransferErrorCode }> {
+  private async deleteThere(
+    record: TransferRecord,
+    timeout: number
+  ): Promise<{ isGone: boolean | null; code: TransferErrorCode }> {
+    const docId = record.documentId;
     let isUnanswered = false;
     for (let isAgain = false; ; isAgain = true) {
       try {
@@ -573,20 +583,25 @@ export class DocumentTransferService {
       } catch (error) {
         console.warn('[TransferService] The delete failed:', error);
         const code = transferErrorCode(error);
-        const isRefused = code === 'forbidden' || code === 'unauthorized';
+        // Refused, the document wasn't deleted. Not by this request: an earlier
+        // one can have failed once it had deleted it.
+        const isRefused = !isAgain && (code === 'forbidden' || code === 'unauthorized');
         // The relay's own answer to each: nothing is still under way, so what
-        // it has now, it keeps. (It can fail once the document was deleted.)
+        // it has now, it keeps.
         isUnanswered ||= !wasAnswered(error);
         if (!isUnanswered && (isRefused || (await this.isOnHost(docId)))) return { isGone: false, code };
-        if (isAgain) return { isGone: null, code };
-        // Asked again, the relay deletes it now, or says that it's gone.
-        await new Promise((resolve) => setTimeout(resolve, DELETE_AGAIN_AFTER));
+        // Asked again, the relay deletes it now, or says that it's gone. What
+        // was written since goes into the personal copy first. If it can't, the
+        // document has to be gone: it's closed here once that's known.
+        if (!isAgain) await new Promise((resolve) => setTimeout(resolve, DELETE_AGAIN_AFTER));
+        const isStored = await this.storePersonal(record, isAgain ? 0 : undefined).then(() => true, () => false);
+        if (isAgain || (!isStored && (await this.isOnHost(docId)) !== false)) return { isGone: null, code };
       }
     }
   }
 
-  private isOnHost(docId: string): Promise<boolean> {
-    const tooLong = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), HOST_ANSWERS_WITHIN));
+  private isOnHost(docId: string): Promise<boolean | null> {
+    const tooLong = new Promise<null>((resolve) => setTimeout(() => resolve(null), HOST_ANSWERS_WITHIN));
     return Promise.race([this.deps.isOnHost(docId), tooLong]);
   }
 

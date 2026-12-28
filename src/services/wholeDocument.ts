@@ -11,6 +11,7 @@
 import { DOMSerializer, type Schema } from '@tiptap/pm/model';
 import { yXmlFragmentToProseMirrorRootNode } from 'y-prosemirror';
 import { applyUpdate, Doc as YDoc, encodeStateAsUpdate } from 'yjs';
+import { RelayError } from '../api/relayClient';
 import { collabIdbRoom } from '../collaboration/collabRoom';
 import { isCollabContentDoc, useCollaborationStore } from '../collaboration/collaborationStore';
 import { ensureProseSchema } from '../collaboration/proseSchema';
@@ -24,7 +25,12 @@ import { relaySessionUsable } from '../store/connectionStore';
 import { pendingPagesForDoc } from '../store/pendingSyncPages';
 import { NoRoomToOpenError, usePersistenceStore, withNotesFromHere } from '../store/persistenceStore';
 import { holdsRefusedSave } from '../store/refusedSaves';
-import { RelayDocumentUnavailableOfflineError, editorCopy, useRelayDocumentStore } from '../store/relayDocumentStore';
+import {
+  RelayDocumentAccessRevokedError,
+  RelayDocumentUnavailableOfflineError,
+  editorCopy,
+  useRelayDocumentStore,
+} from '../store/relayDocumentStore';
 import type { DiagramDocument } from '../types/Document';
 import { MoveStoppedError } from './transferErrors';
 
@@ -45,9 +51,9 @@ function isInStep(docId: string): boolean {
   );
 }
 
-async function becomesInStep(docId: string): Promise<boolean> {
+async function becomesInStep(docId: string, within: number): Promise<boolean> {
   for (let waited = 0; !isInStep(docId); waited += 100) {
-    if (!isOpen(docId) || waited >= IN_STEP_WITHIN_MS) return false;
+    if (!isOpen(docId) || waited >= within) return false;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return true;
@@ -72,27 +78,23 @@ async function bringInOtherTabs(docId: string): Promise<void> {
   }
 }
 
-/**
- * Open a workspace document, if it isn't open, and wait until everything of it
- * is here. Its session brings in what this device hasn't sent.
- */
-export async function openWhole(docId: string): Promise<void> {
+/** Open a workspace document, if it isn't open. Its session brings in what this device hasn't sent. */
+export async function openToMove(docId: string): Promise<void> {
   if (!relaySessionUsable()) throw new MoveStoppedError('signed_out');
-  if (!isOpen(docId)) {
-    // Opening it replaces the copy stored here, which alone has these.
-    if (getSyncStateManager().hasPendingChanges(docId) || holdsRefusedSave(docId)) throw new MoveStoppedError('unsent');
-    try {
-      const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId);
-      usePersistenceStore.getState().loadRemoteDocument(doc);
-    } catch (error) {
-      if (error instanceof NoRoomToOpenError) throw new MoveStoppedError('no_room');
-      if (error instanceof DocumentVersionError) throw new MoveStoppedError('unreadable');
-      if (error instanceof RelayDocumentUnavailableOfflineError) throw new MoveStoppedError('not_in_step');
-      throw error;
-    }
+  if (isOpen(docId)) return;
+  // Opening it replaces the copy stored here, which alone has these.
+  if (getSyncStateManager().hasPendingChanges(docId) || holdsRefusedSave(docId)) throw new MoveStoppedError('unsent');
+  try {
+    const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId);
+    usePersistenceStore.getState().loadRemoteDocument(doc);
+  } catch (error) {
+    if (error instanceof NoRoomToOpenError) throw new MoveStoppedError('no_room');
+    if (error instanceof DocumentVersionError) throw new MoveStoppedError('unreadable');
+    if (error instanceof RelayDocumentUnavailableOfflineError) throw new MoveStoppedError('not_in_step');
+    const isGone = error instanceof RelayError && [404, 410].includes(error.status);
+    if (isGone || error instanceof RelayDocumentAccessRevokedError) throw new MoveStoppedError('not_there');
+    throw error;
   }
-  if (!(await becomesInStep(docId))) throw new MoveStoppedError(isOpen(docId) ? 'not_in_step' : 'closed');
-  await bringInOtherTabs(docId);
 }
 
 /** The text of these writing pages, as they're stored. A page without any shared text isn't in it. */
@@ -119,13 +121,14 @@ function readText(shared: YDoc, pageIds: string[], schema: Schema): Record<strin
 }
 
 /**
- * The open document as it is now. Nothing that arrives is let in between
- * reading it and the answer, so what follows at once has the latest.
+ * The open document as it is now, once everything of it is here. Nothing that
+ * arrives is let in between reading it and the answer, so what follows at once
+ * has the latest.
  */
-export async function takeWhole(docId: string): Promise<DiagramDocument> {
+export async function takeWhole(docId: string, within = IN_STEP_WITHIN_MS): Promise<DiagramDocument> {
   const schema = await ensureProseSchema();
-  if (!isOpen(docId)) throw new MoveStoppedError('closed');
-  if (!isInStep(docId)) throw new MoveStoppedError('not_in_step');
+  if (await becomesInStep(docId, within)) await bringInOtherTabs(docId);
+  if (!isInStep(docId)) throw new MoveStoppedError(isOpen(docId) ? 'not_in_step' : 'closed');
   // As before any switch, for a page deletion waiting out its Undo. Nothing
   // waits on a save: this reads the open document itself.
   runBeforeDocumentSwitch();

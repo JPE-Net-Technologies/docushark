@@ -43,6 +43,7 @@ vi.mock('../collaboration/syncRoom', async (importOriginal) => ({
 
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { ensureProseSchema } from '../collaboration/proseSchema';
+import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import type { BlobSyncResult } from '../collaboration/BlobSyncService';
 import { webClient } from '../api/webClient';
 import { blobStorage } from '../storage/BlobStorage';
@@ -50,13 +51,16 @@ import { STORAGE_KEYS, type DiagramDocument } from '../types/Document';
 import { activeDocReadOnlyReason, useDocumentRegistry } from '../store/documentRegistry';
 import { useConnectionStore } from '../store/connectionStore';
 import { useHistoryStore } from '../store/historyStore';
+import { usePageStore } from '../store/pageStore';
+import { requestPageDelete } from '../store/pendingPageDeleteStore';
 import { usePendingSyncPages } from '../store/pendingSyncPages';
-import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
+import { initializePersistence, loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { useReferenceStore } from '../store/referenceStore';
 import { REFUSED_SAVES_KEY } from '../store/refusedSaves';
 import { getDocProvider, useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useTransferStore } from '../store/transferStore';
 import { useWhiteboardStore } from '../store/whiteboardStore';
+import { useWorkspaceDirectory } from '../store/workspaceDirectoryStore';
 import {
   RelaySocket, autosave, box, closeApp, draw, drawn, inWorkspace, notices, openSaved, reconnect, relay, savedDocument, settle, startApp,
   writtenInWorkspace, ydocOf,
@@ -67,6 +71,7 @@ import { resetTransferService } from './DocumentTransferService';
 import { startDocumentTransfers } from './documentTransfers';
 
 const FILE = 'a'.repeat(64);
+const OTHER_FILE = 'b'.repeat(64);
 
 /** What the workspace does with a delete, when that isn't to delete it. A thrown error is a connection that broke. */
 let onDelete: null | (() => number | undefined | Promise<number | undefined>);
@@ -287,6 +292,32 @@ describe('everything typed is in the personal copy', () => {
     expect(shapesOf(personal()[0])).toContain('late');
   });
 
+  it('a picture a colleague added while the files were being fetched, with its file', async () => {
+    const id = await openSaved({ body: withFile() });
+    await settle();
+    const { fetched, here } = files();
+    const end = await startMove(id);
+    void fetched.then(() => {
+      ydocOf(id).getMap('shapes:p1').set('picture', { ...box('picture'), blobRef: OTHER_FILE });
+      ydocOf(id).getArray('shapeOrder:p1').push(['picture']);
+      sendAll(id);
+    });
+    await end();
+    expect(shapesOf(personal()[0])).toEqual(['picture', 'theirs']);
+    expect([...here]).toEqual([FILE, OTHER_FILE]);
+  });
+
+  it('and not a page that was deleted a moment ago, its Undo still on offer', async () => {
+    const body = savedDocument(['theirs']);
+    const second = { ...body.pages['p1']!, id: 'p2', name: 'Page 2', shapes: {}, shapeOrder: [] };
+    const id = await openSaved({ body: { ...body, pages: { ...body.pages, p2: second }, pageOrder: ['p1', 'p2'] } });
+    await settle();
+    act(() => void requestPageDelete('canvas', 'p2', 'Page 2'));
+    expect(usePageStore.getState().pageOrder).toContain('p2');
+    await move(id);
+    expect(personal()[0]!.pageOrder).toEqual(['p1']);
+  });
+
   it('its notes, references, tags and settings, and none of the workspace’s own marks', async () => {
     const body = { ...savedDocument(['theirs']), tags: ['plan'], collectionId: 'shelf', pdfSettings: { margin: 7 } } as unknown as DiagramDocument;
     const id = await openSaved({ body });
@@ -479,6 +510,47 @@ describe('a step before that fails', () => {
     expect(openId()).toBeNull();
   });
 
+  it('it’s closed, and a save of it is still queued here', async () => {
+    const id = await openSaved();
+    await settle();
+    act(() => usePersistenceStore.getState().newDocument());
+    vi.spyOn(getSyncStateManager(), 'hasPendingChanges').mockImplementation((other) => other === id);
+    await move(id);
+    expectNothingMoved(id);
+    expect(notices().join()).toMatch(/“Plan” is still in your workspace.*changes to it that your workspace doesn’t have/);
+  });
+
+  it.each([410, 404, 403])('it’s closed, and can’t be opened there any more (%s)', async (status) => {
+    const id = await openSaved();
+    await settle();
+    act(() => usePersistenceStore.getState().newDocument());
+    act(() => {
+      useRelayDocumentStore.setState({ documentCache: {} });
+      useDocumentRegistry.getState().invalidateContent(id);
+    });
+    const { rest } = relay;
+    relay.rest = (path, method) => (method === 'GET' && path.endsWith(id) ? status : rest?.(path, method));
+    if (status !== 403) relay.docs.delete(id);
+    await move(id);
+    expect(personal()).toEqual([]);
+    expect(notices().join()).toContain('“Plan” wasn’t moved: it can’t be opened in your workspace.');
+    expect(notices().join()).not.toContain('still in your workspace');
+  });
+
+  it('a colleague deletes it while its files are being fetched', async () => {
+    const id = await openSaved({ body: withFile() });
+    await settle();
+    const { fetched } = files();
+    const end = await startMove(id);
+    void fetched.then(() => deleteInWorkspace(id, 'you'));
+    await end();
+    expect(personal()).toEqual([]);
+    expect(notices()).toEqual([
+      '“Plan” was deleted, or replaced by a restored version. Your copy is in Trash.',
+      '“Plan” wasn’t moved: it can’t be opened in your workspace.',
+    ]);
+  });
+
   it('it’s closed, and there’s no room to open the latest of it', async () => {
     const id = await openSaved();
     await settle();
@@ -555,6 +627,90 @@ describe('the workspace’s answer gets lost', () => {
     expectMoved(id);
   });
 
+  /** A colleague writes, and it arrives here. */
+  function colleagueWrites(id: string, text: string): void {
+    act(() => paragraph(ydocOf(id), text));
+    sendAll(id);
+  }
+  it.each([
+    ['no answer', lost, 1000],
+    ['silence', () => new Promise<undefined>(() => {}), 20_000],
+  ])('and what others wrote before it’s asked again is in the personal copy (%s)', async (_case, first, after) => {
+    const id = await openSaved({ body: savedDocument(['theirs'], ['before']) });
+    await settle();
+    onDelete = () => {
+      onDelete = null;
+      return first();
+    };
+    const end = await startMove(id);
+    await settle(after);
+    colleagueWrites(id, 'meanwhile');
+    await end();
+    expect(isInWorkspace(id)).toBe(false);
+    expect(personal().map((doc) => textOf(doc))).toEqual(['beforemeanwhile']);
+  });
+
+  it('and what others wrote until the end is in it, when both stay', async () => {
+    const id = await openSaved({ body: savedDocument(['theirs'], ['before']) });
+    await settle();
+    onDelete = () => new Promise(() => {});
+    const end = await startMove(id);
+    await settle(40_000);
+    colleagueWrites(id, 'while it’s asked again');
+    await end();
+    expect(isInWorkspace(id)).toBe(true);
+    expect(personal().map((doc) => textOf(doc))).toEqual(['beforewhile it’s asked again']);
+  });
+
+  it('and isn’t asked again when what’s there now can’t be copied: another document was opened', async () => {
+    const id = await openAndDrawn();
+    let asks = 0;
+    onDelete = () => {
+      asks += 1;
+      return lost();
+    };
+    const end = await startMove(id);
+    await settle(1000);
+    act(() => usePersistenceStore.getState().newDocument());
+    draw('something else');
+    await end();
+    expect(asks).toBe(1);
+    expect(isInWorkspace(id)).toBe(true);
+    expect(notices().join()).toMatch(/“Plan”.*may still be there/);
+    expect(drawn()).toEqual(['something else']);
+  });
+
+  it('after the document was deleted, and then it wants a new sign-in: the only copy stays', async () => {
+    const id = await openAndDrawn();
+    onDelete = () => {
+      onDelete = () => 401;
+      relay.docs.delete(id);
+      deletedInWorkspace.add(id);
+      return lost();
+    };
+    await move(id);
+    expect(personal().map(shapesOf)).toEqual([['mine', 'theirs']]);
+    expect(notices().join()).toMatch(/“Plan”.*may still be there/);
+  });
+
+  it.each([
+    ['it never says whether it’s there', () => new Promise<undefined>(() => {}), null],
+    ['then it wants a new sign-in', () => 401, () => 401],
+  ])('after the document was deleted, it says that something failed, and %s: the only copy stays', async (_what, onGet, next) => {
+    const id = await openAndDrawn();
+    const { rest } = relay;
+    relay.rest = (path, method) =>
+      deletedInWorkspace.has(id) && method === 'GET' && path.endsWith(id) ? onGet() : rest?.(path, method);
+    onDelete = () => {
+      onDelete = next;
+      relay.docs.delete(id);
+      deletedInWorkspace.add(id);
+      return 500;
+    };
+    await move(id);
+    expect(personal().map(shapesOf)).toEqual([['mine', 'theirs']]);
+  });
+
   it('before the workspace heard: it’s asked again', async () => {
     const id = await openAndDrawn();
     onDelete = () => {
@@ -621,13 +777,17 @@ describe('the question before it', () => {
     ['nobody else', {}, 'for everyone who can open it there.'],
     ['one person', { sharedWith: people('Ana') }, 'for everyone: Ana will lose it.'],
     ['its owner, too', { ownerId: 'user-Ben', ownerName: 'Ben', sharedWith: people('Ana') }, 'for everyone: Ben and Ana will lose it.'],
+    ['the workspace’s owner, who can open every document', { sharedWith: people('Ana') }, 'for everyone: Ana and Olga will lose it.', ['Olga']],
     ['many', { sharedWith: people('Ana', 'Ben', 'Cem', 'Dee', 'Eli') }, 'for everyone: Ana, Ben, Cem and 2 other people will lose it.'],
     // Never an account's id.
     ['somebody unknown', { sharedWith: [{ ...people('Ana')[0]!, userName: 'user-Ana' }] }, 'for everyone: 1 other person will lose it.'],
-  ])('says who loses the document (%s), and that its link stops', async (_who, record, who) => {
+  ])('says who loses the document (%s), and that its link stops', async (_who, record, who, owners = [] as string[]) => {
     const id = await openSaved();
     await settle();
     act(() => useDocumentRegistry.getState().updateRecord(id, record as never));
+    const { workspaceId } = useDocumentRegistry.getState().getRecord(id) as { workspaceId: string };
+    const members = owners.map((name) => ({ userId: `user-${name}`, displayName: name, role: 'owner' }));
+    act(() => useWorkspaceDirectory.setState({ workspaceId, members: Object.fromEntries(members.map((one) => [one.userId, one])) as never }));
     const { result } = renderHook(() => useDocumentBrowserModel());
     act(() => void result.current.handleMoveToPersonal(id));
     await settle(25);
@@ -718,6 +878,73 @@ describe('in the editor', () => {
     await settle(1000);
     expect(isInWorkspace(copy!.id)).toBe(true);
     expect(asked()).toBeNull();
+  });
+});
+
+describe('another tab, open since before the move, writes its list last, and DocuShark starts again', () => {
+  /** What the other tab's writes and a new start come to. `meanwhile`: what somebody does with the document first. */
+  async function startAgain(meanwhile: (copy: DiagramDocument) => void = () => {}, isFull = false): Promise<DiagramDocument> {
+    const id = await openSaved();
+    await settle();
+    draw('mine');
+    await autosave();
+    const lists: string[] = [STORAGE_KEYS.DOCUMENT_INDEX, 'docushark-document-registry'];
+    const others = lists.map((key) => [key, localStorage.getItem(key)!] as const);
+    await move(id);
+    const copy = personal()[0]!;
+    meanwhile(copy);
+    act(() => usePersistenceStore.getState().newDocument(undefined, { discardOpen: true }));
+    others.forEach(([key, list]) => localStorage.setItem(key, list));
+    await act(async () => {
+      await usePersistenceStore.persist.rehydrate();
+      await useDocumentRegistry.persist.rehydrate();
+    });
+    if (isFull) refuseToStore((key) => lists.includes(key));
+    startDocumentTransfers();
+    vi.mocked(Storage.prototype.setItem).mockRestore?.();
+    act(() => initializePersistence());
+    await settle();
+    return copy;
+  }
+
+  it('the personal copy is listed all the same, and opens', async () => {
+    const { id } = await startAgain();
+    expect(listedAs(id)).toBe('local');
+    expect(personal().map(shapesOf)).toEqual([['mine', 'theirs']]);
+    expect(openId()).toBe(id);
+    expect(drawn()).toEqual(['mine', 'theirs']);
+  });
+
+  it('and so it is when there’s no room to write the list down', async () => {
+    const { id } = await startAgain(undefined, true);
+    expect(listedAs(id)).toBe('local');
+    expect(openId()).toBe(id);
+  });
+
+  it.each([
+    ['moved to Trash', (id: string) => void usePersistenceStore.getState().deleteDocument(id)],
+    ['deleted for good', (id: string) => usePersistenceStore.getState().permanentlyDeleteDocument(id)],
+  ])('one that was %s stays so, though the other tab had it open, and saved it again', async (_what, deleteIt) => {
+    const { id } = await startAgain((copy) => {
+      act(() => deleteIt(copy.id));
+      localStorage.setItem(STORAGE_KEYS.DOCUMENT_PREFIX + copy.id, JSON.stringify(copy));
+    });
+    expect(listedAs(id)).toBeUndefined();
+    expect(personal()).toEqual([]);
+  });
+
+  it('one that went back to a workspace is that workspace’s to list', async () => {
+    const { id } = await startAgain((copy) =>
+      localStorage.setItem(STORAGE_KEYS.DOCUMENT_PREFIX + copy.id, JSON.stringify({ ...copy, isRelayDocument: true })),
+    );
+    expect(listedAs(id)).toBeUndefined();
+    expect(personal()).toEqual([]);
+  });
+
+  it('and nothing else stored here is listed as a personal document', async () => {
+    const other = { ...savedDocument(['another'], [], 'another'), isRelayDocument: true };
+    await startAgain(() => localStorage.setItem(`${STORAGE_KEYS.DOCUMENT_PREFIX}another`, JSON.stringify(other)));
+    expect(personal().map(shapesOf)).toEqual([['mine', 'theirs']]);
   });
 });
 

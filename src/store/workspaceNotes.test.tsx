@@ -247,7 +247,7 @@ describe('notes sent by another device: the document went to Personal there, and
       loadDocument: loadDocumentFromStorage, saveDocument: saveDocumentToStorage, getCurrentUser: () => ({ id: 'u', displayName: 'U' }),
       saveToHost: async () => {}, deleteFromHost: async () => {}, isAuthenticated: () => true, updateMetadata: () => {},
       isOnHost: async () => false, removeDocument: () => {},
-      openWhole: async (id) => usePersistenceStore.getState().loadRemoteDocument(await useRelayDocumentStore.getState().loadRelayDocument(id)),
+      openDocument: async (id) => usePersistenceStore.getState().loadRemoteDocument(await useRelayDocumentStore.getState().loadRelayDocument(id)),
       takeWhole: async (id) => loadDocumentFromStorage(id)!,
     });
     const { document: personal } = await service.transferToPersonal('x');

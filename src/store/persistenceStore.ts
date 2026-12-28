@@ -51,6 +51,7 @@ import { useHistoryStore } from './historyStore';
 import { isActiveDocReadOnly, useDocumentRegistry } from './documentRegistry';
 import { isMovingToTrash } from './movingToTrash';
 import { isMovingToPersonal } from './transferStore';
+import { forgetMovedDocument } from './movedDocuments';
 import { belongsToAnotherWorkspace, documentWorkspaceId } from './documentWorkspace';
 import { useTrashStore } from './trashStore';
 import { isRemoteDocument, isCachedDocument, isSyncedDocument } from '../types/DocumentRegistry';
@@ -662,6 +663,7 @@ export function deleteDocumentFromStorage(id: string): void {
   try {
     const key = `${STORAGE_KEYS.DOCUMENT_PREFIX}${id}`;
     localStorage.removeItem(key);
+    forgetMovedDocument(id);
   } catch (error) {
     console.error('Failed to delete document from localStorage:', error);
   }
