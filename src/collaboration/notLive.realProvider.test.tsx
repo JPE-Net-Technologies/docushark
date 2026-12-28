@@ -368,13 +368,20 @@ describe('a workspace document the workspace has nothing of', () => {
     expect(loadDocumentFromStorage(copy!.id)!.pages['p1']!.name).toBe('Moorings');
   });
 
-  it('comes back with what was done here kept apart when its stored copy has gone, too', async () => {
+  it('is held back, too, while its stored copy has gone and there is no room for one', async () => {
     const id = await openGone();
     draw('mine');
     await autosave();
     localStorage.removeItem(`docushark-doc-${id}`); // another tab, making room
+    const makeRoom = fillStorage(); // with something else, by now
+    expect(usePersistenceStore.getState().isDirty).toBe(false);
     someoneSaves(savedDocument(['theirs', 'newer'], [], id));
     await settle();
+    expect(collab().joinRefusal).toBe('unlisted');
+    expect(drawn()).toEqual(['mine', 'theirs']);
+
+    makeRoom();
+    await reconnect();
     expect(collab()).toMatchObject({ isAdopted: true, joinRefusal: null });
     expect(personalCopies()).toEqual([['Plan (my changes)', 'mine', 'theirs']]);
   });
