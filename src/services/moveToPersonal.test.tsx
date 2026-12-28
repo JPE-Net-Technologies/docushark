@@ -9,7 +9,7 @@
  */
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applyUpdate, encodeStateAsUpdate, XmlElement, XmlText, type Doc } from 'yjs';
+import { applyUpdate, Doc, encodeStateAsUpdate, XmlElement, XmlText } from 'yjs';
 
 /** This device's sync data, by room, as y-indexeddb keeps it. */
 const rooms = vi.hoisted(() => new Map<string, Uint8Array[]>());
@@ -27,6 +27,15 @@ vi.mock('y-indexeddb', () => ({
     async destroy() {
       this.doc.off('update', this.keep);
     }
+  },
+}));
+
+vi.mock('../collaboration/syncRoom', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../collaboration/syncRoom')>()),
+  clearRoomIf: async (room: string, decide: (updates: Uint8Array[]) => boolean) => {
+    if (!decide(rooms.get(room) ?? [])) return false;
+    rooms.delete(room);
+    return true;
   },
 }));
 
@@ -92,7 +101,7 @@ const asked = () => useConfirmStore.getState().current;
 async function startMove(id: string, answer = true): Promise<() => Promise<void>> {
   const { result, unmount } = renderHook(() => useDocumentBrowserModel());
   let isDone = false;
-  act(() => void result.current.handleMoveToPersonal(id).then(() => (isDone = true)));
+  act(() => void result.current.handleMoveToPersonal(id).catch(() => {}).then(() => (isDone = true)));
   await settle(25);
   if (asked()) act(() => useConfirmStore.getState()._resolve(answer));
   return async () => {
@@ -296,6 +305,17 @@ function files({ fails = false } = {}) {
   };
   return { fetched, here };
 }
+
+it('has what another tab of this browser typed and hasn’t sent', async () => {
+  const id = await openSaved({ body: savedDocument(['theirs'], ['before']) });
+  await settle();
+  const elsewhere = new Doc();
+  applyUpdate(elsewhere, encodeStateAsUpdate(ydocOf(id)));
+  elsewhere.on('update', (update: Uint8Array) => [...rooms.values()][0]!.push(update));
+  paragraph(elsewhere, 'in the other tab');
+  await move(id);
+  expect(textOf(personal()[0])).toBe('beforein the other tab');
+});
 
 it('has the notes another tab of this browser saved, too', async () => {
   const id = await openSaved();
@@ -529,6 +549,24 @@ describe('the workspace’s answer gets lost', () => {
     expect(openId()).toBe(personal()[0]!.id);
     expect(localStorage.getItem('docushark-pending-transfer')).toBeNull();
   });
+});
+
+it('stays when this device’s storage fills up as the document is deleted', async () => {
+  const id = await openSaved();
+  await settle();
+  draw('mine');
+  let isFull = false;
+  refuseToStore(() => isFull);
+  onDelete = () => {
+    isFull = true;
+    return undefined;
+  };
+  await move(id);
+  expect(isInWorkspace(id)).toBe(false);
+  // As it's listed at the next start.
+  const listed = JSON.parse(localStorage.getItem(STORAGE_KEYS.DOCUMENT_INDEX)!).state.documents as Record<string, { isRelayDocument?: boolean }>;
+  const [copy] = Object.keys(listed).filter((other) => !listed[other]!.isRelayDocument);
+  expect(shapesOf(loadDocumentFromStorage(copy!)!)).toEqual(['mine', 'theirs']);
 });
 
 it('is a success when somebody else deleted the document meanwhile', async () => {

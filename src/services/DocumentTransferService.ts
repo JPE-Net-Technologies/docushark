@@ -149,7 +149,7 @@ export interface TransferServiceDeps {
 
 const TRANSFER_STORAGE_KEY = 'docushark-pending-transfer';
 const DEFAULT_TIMEOUT = 30000;
-/** How long after a delete that got no answer it's asked again. */
+/** How long after a delete that may have worked the relay is asked again. */
 const DELETE_AGAIN_AFTER = 3000;
 /** How long the relay gets to say whether it has a document. */
 const HOST_ANSWERS_WITHIN = 10000;
@@ -346,11 +346,13 @@ export class DocumentTransferService {
 
     try {
       const executeResult = await this.execute(record, skipServerSync, timeout, overrideTombstone);
-      if (executeResult.unsettled) {
-        // There's nothing to take back: the personal copy may be the only one.
+      if (record.direction === 'to-personal' && (executeResult.success || executeResult.unsettled)) {
+        // The personal copy may be the only one now. Whatever fails from here
+        // on, nothing takes it back.
+        delete record.personalId;
         this.clearPendingTransfer();
         this.currentTransfer = null;
-        onProgress?.('failed');
+        onProgress?.(executeResult.success ? 'committed' : 'failed');
         return executeResult;
       }
       if (!executeResult.success) {
@@ -563,6 +565,7 @@ export class DocumentTransferService {
    * isn't removed on a guess.
    */
   private async deleteThere(docId: string, timeout: number): Promise<{ isGone: boolean | null; code: TransferErrorCode }> {
+    let isUnanswered = false;
     for (let isAgain = false; ; isAgain = true) {
       try {
         await Promise.race([this.deps.deleteFromHost(docId), this.timeoutPromise(timeout, 'Server delete timed out')]);
@@ -570,13 +573,13 @@ export class DocumentTransferService {
       } catch (error) {
         console.warn('[TransferService] The delete failed:', error);
         const code = transferErrorCode(error);
-        if (code === 'forbidden' || code === 'unauthorized') return { isGone: false, code };
+        const isRefused = code === 'forbidden' || code === 'unauthorized';
+        // The relay's own answer to each: nothing is still under way, so what
+        // it has now, it keeps. (It can fail once the document was deleted.)
+        isUnanswered ||= !wasAnswered(error);
+        if (!isUnanswered && (isRefused || (await this.isOnHost(docId)))) return { isGone: false, code };
         if (isAgain) return { isGone: null, code };
-        // The relay answered, so nothing of it is still under way: what it has
-        // now, it keeps. It can fail after the document was deleted, though.
-        if (wasAnswered(error) && (await this.isOnHost(docId))) return { isGone: false, code };
-        // Without an answer it may have been deleted, or be yet to be. Asked
-        // again, the relay deletes it now, or says that it's gone.
+        // Asked again, the relay deletes it now, or says that it's gone.
         await new Promise((resolve) => setTimeout(resolve, DELETE_AGAIN_AFTER));
       }
     }
@@ -592,14 +595,14 @@ export class DocumentTransferService {
    * Finalizes the transfer and updates metadata.
    */
   private commit(record: TransferRecord): TransferResult {
-    const doc = this.deps.loadDocument(record.personalId ?? record.documentId);
+    const doc = this.deps.loadDocument(record.documentId);
     if (!doc) {
       return { success: false, error: 'Document disappeared during commit' };
     }
 
     // Update metadata in store
     const metadata = getDocumentMetadata(doc);
-    this.deps.updateMetadata(doc.id, metadata);
+    this.deps.updateMetadata(record.documentId, metadata);
 
     // Mark complete
     record.state = 'committed';

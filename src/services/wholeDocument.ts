@@ -11,15 +11,17 @@
 import { DOMSerializer, type Schema } from '@tiptap/pm/model';
 import { yXmlFragmentToProseMirrorRootNode } from 'y-prosemirror';
 import { applyUpdate, Doc as YDoc, encodeStateAsUpdate } from 'yjs';
+import { collabIdbRoom } from '../collaboration/collabRoom';
 import { isCollabContentDoc, useCollaborationStore } from '../collaboration/collaborationStore';
 import { ensureProseSchema } from '../collaboration/proseSchema';
+import { clearRoomIf } from '../collaboration/syncRoom';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { DocumentVersionError } from '../migrations/documentMigrations';
 import { resolveDrawOrder } from '../shapes/GroupHierarchy';
 import { deriveBlobReferences } from '../storage/AssetBundler';
 import { runBeforeDocumentSwitch } from '../store/autoSaveGuard';
 import { relaySessionUsable } from '../store/connectionStore';
-import { pendingPagesForDoc, usePendingSyncPages } from '../store/pendingSyncPages';
+import { pendingPagesForDoc } from '../store/pendingSyncPages';
 import { NoRoomToOpenError, usePersistenceStore, withNotesFromHere } from '../store/persistenceStore';
 import { holdsRefusedSave } from '../store/refusedSaves';
 import { RelayDocumentUnavailableOfflineError, editorCopy, useRelayDocumentStore } from '../store/relayDocumentStore';
@@ -43,21 +45,31 @@ function isInStep(docId: string): boolean {
   );
 }
 
-function becomesInStep(docId: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const look = () => {
-      if (isInStep(docId)) end(true);
-      else if (!isOpen(docId)) end(false);
-    };
-    const end = (inStep: boolean) => {
-      clearTimeout(timer);
-      stops.forEach((stop) => stop());
-      resolve(inStep);
-    };
-    const timer = setTimeout(() => end(false), IN_STEP_WITHIN_MS);
-    const stops = [useCollaborationStore, usePendingSyncPages, usePersistenceStore].map((store) => store.subscribe(look));
-    look();
-  });
+async function becomesInStep(docId: string): Promise<boolean> {
+  for (let waited = 0; !isInStep(docId); waited += 100) {
+    if (!isOpen(docId) || waited >= IN_STEP_WITHIN_MS) return false;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return true;
+}
+
+/**
+ * Bring in what another tab of this browser has written down and not sent: the
+ * sync data kept here, which holds it, goes with the document.
+ */
+async function bringInOtherTabs(docId: string): Promise<void> {
+  const { config, getYjsDocument } = useCollaborationStore.getState();
+  const shared = getYjsDocument()?.getDoc();
+  if (!config || !shared) return;
+  try {
+    await clearRoomIf(collabIdbRoom(config.serverUrl, docId), (updates) => {
+      updates.forEach((update) => applyUpdate(shared, update));
+      return false;
+    });
+  } catch (error) {
+    // As when the document opens without it: a browser that keeps no database.
+    console.warn('[wholeDocument] this device’s sync data can’t be read:', error);
+  }
 }
 
 /**
@@ -80,6 +92,7 @@ export async function openWhole(docId: string): Promise<void> {
     }
   }
   if (!(await becomesInStep(docId))) throw new MoveStoppedError(isOpen(docId) ? 'not_in_step' : 'closed');
+  await bringInOtherTabs(docId);
 }
 
 /** The text of these writing pages, as they're stored. A page without any shared text isn't in it. */
@@ -123,12 +136,12 @@ export async function takeWhole(docId: string): Promise<DiagramDocument> {
   // Notes don't sync: another tab's are in the stored copy.
   const doc = withNotesFromHere(open);
   // A page that isn't open here is older in the stores than in the Y.Doc.
-  for (const page of Object.values(doc.pages)) {
-    const now = shared.readPageShapes(page.id);
-    if (!now) continue;
-    page.shapes = now.shapes;
-    page.shapeOrder = resolveDrawOrder(now.shapes, now.order).order;
-  }
+  doc.pages = Object.fromEntries(
+    Object.entries(doc.pages).map(([id, page]) => {
+      const now = shared.readPageShapes(id);
+      return [id, now ? { ...page, shapes: now.shapes, shapeOrder: resolveDrawOrder(now.shapes, now.order).order } : page];
+    }),
+  );
   if (doc.richTextPages) {
     const { pages } = doc.richTextPages;
     const text = readText(shared.getDoc(), Object.keys(pages), schema);
