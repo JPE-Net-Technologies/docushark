@@ -481,13 +481,17 @@ function CanvasContainerView({
   }, [updateCanvasSize]);
 
   /**
+   * The canvas takes the keyboard as a press on it starts (InputHandler), and
+   * not again with the events that end the press: a double-click has opened a
+   * file by then, which has the keyboard. A tap's mousedown comes that late
+   * too, and the browser focuses what it lands on unless it's told not to.
+   */
+  const handleMouseDown = useCallback((e: React.MouseEvent) => e.preventDefault(), []);
+
+  /**
    * Handle focus for keyboard events.
    * Canvas needs tabIndex to be focusable.
    */
-  const handleCanvasClick = useCallback(() => {
-    canvasRef.current?.focus();
-  }, []);
-
   const handleFocus = useCallback(() => {
     setIsFocused(true);
   }, []);
@@ -605,7 +609,7 @@ function CanvasContainerView({
       <canvas
         ref={canvasRef}
         tabIndex={0}
-        onClick={handleCanvasClick}
+        onMouseDown={handleMouseDown}
         onFocus={handleFocus}
         onBlur={handleBlur}
         onContextMenu={handleContextMenu}
