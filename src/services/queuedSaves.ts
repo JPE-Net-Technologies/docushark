@@ -220,12 +220,6 @@ export async function keepSavedCopyApart(saved: DiagramDocument, shared: YjsDocu
   const hasText = hasWriting(saved) || Object.keys(shared.getProsePageList().pages).length > 0;
   const schema = hasText ? await ensureProseSchema() : null;
   if (isSameWork(saved, followingSyncData(saved, shared, schema), schema)) return true;
-  // Opened before, from the same body maybe, it has been kept already.
-  const isKept = Object.keys(usePersistenceStore.getState().documents).some((id) => {
-    const copy = id.startsWith(`${saved.id}-`) ? loadDocumentFromStorage(id) : null;
-    return copy !== null && isSameWork({ ...copy, name: saved.name }, saved, schema);
-  });
-  if (isKept) return false;
   await keepAsPersonal(
     saved,
     'other version',
