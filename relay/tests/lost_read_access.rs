@@ -571,6 +571,8 @@ async fn a_restored_document_stops_reaching_the_readers_its_delete_left_joined()
         .expect("restore")
         .status();
     assert_eq!(restored, StatusCode::OK, "restore");
+    // The restored document has none of what she wrote, so neither has she.
+    alice.doc = Doc::new();
 
     bob.expect_told_access_removed().await;
     reaches_only_the_kept(&mut alice, &mut olive, &mut bob, "after").await;
