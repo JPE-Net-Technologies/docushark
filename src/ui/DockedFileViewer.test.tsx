@@ -204,13 +204,25 @@ describe('a docked file', () => {
     fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize the file' }), { key: 'ArrowLeft' });
     const width = useUIPreferencesStore.getState().filePaneWidth;
     expect(width).toBeGreaterThan(0);
-    expect(pane()!.style.flex).toBe(`0 0 ${width}px`);
+    // It gives way when the row is short of room, so its buttons stay in the window.
+    expect(pane()!.style.flex).toBe(`0 1 ${width}px`);
 
     close();
     act(() => useUIPreferencesStore.getState().setDefaultLayout('technician'));
     open();
     expect(pane()!.style.flex).toBe('');
     expect(screen.queryByRole('separator', { name: 'Resize the file' })).toBeNull();
+  });
+
+  it('is resized from the width it has, where that’s less than it was given', () => {
+    // Made 960 px wide, then left with 660 by the Pages sidebar.
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(660);
+    act(() => useUIPreferencesStore.getState().setFilePaneWidth(960));
+    openFromWriting();
+    const divider = screen.getByRole('separator', { name: 'Resize the file' });
+    expect(divider.getAttribute('aria-valuenow')).toBe('660');
+    fireEvent.keyDown(divider, { key: 'ArrowRight' });
+    expect(useUIPreferencesStore.getState().filePaneWidth).toBe(644);
   });
 
   it('can float or fill the screen instead, and the choice holds for the next file', () => {

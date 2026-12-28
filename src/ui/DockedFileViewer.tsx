@@ -55,7 +55,7 @@ export function DockedFileViewer({ file, fills }: DockedFileViewerProps) {
         className="file-pane"
         data-focus-region="file"
         aria-label={`File: ${file.label || file.fileName}`}
-        style={!fills && width !== null ? { flex: `0 0 ${width}px` } : undefined}
+        style={!fills && width !== null ? { flex: `0 1 ${width}px` } : undefined}
         onKeyDown={onKeyDown}
       >
         <FileViewerContent descriptor={file} onClose={close} headerExtras={<FileViewButtons />} />

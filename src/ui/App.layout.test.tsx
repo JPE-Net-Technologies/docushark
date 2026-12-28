@@ -310,6 +310,12 @@ describe('the Pages sidebar docked (DSK-301)', () => {
       expect(page.querySelector('[data-testid="canvas"]')).toBe(engine);
     });
 
+    it('has room beside a canvas that was made wide, which gives way', async () => {
+      useUIPreferencesStore.setState({ relaxedSplitCanvasWidth: 960 });
+      const page = await renderIn('relaxed', { focus: 'split' });
+      expect((canvas(page) as HTMLElement).style.flex).toBe('0 1 960px');
+    });
+
     it('sits beside the canvas it was opened from', async () => {
       const page = await renderIn('relaxed', { focus: 'diagram' });
       await openFrom('canvas');

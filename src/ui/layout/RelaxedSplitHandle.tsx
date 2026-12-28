@@ -47,14 +47,14 @@ export function SplitHandle({ width, onWidth, min, max, label }: SplitHandleProp
   // Live width of the pane (the gutter's next sibling). Tracked so a
   // drag/nudge starting from the responsive (`null`) default seeds from the
   // actual rendered width, and so aria-valuenow stays accurate while responsive.
-  const [measuredWidth, setMeasuredWidth] = useState(FALLBACK_WIDTH);
+  const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
 
   // Keep `measuredWidth` in sync with the pane's rendered width.
   useLayoutEffect(() => {
     const el = gutterRef.current?.nextElementSibling as HTMLElement | null | undefined;
     if (!el) return;
-    const update = () => setMeasuredWidth(el.offsetWidth || FALLBACK_WIDTH);
+    const update = () => setMeasuredWidth(el.offsetWidth || null);
     update();
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(update);
@@ -62,8 +62,11 @@ export function SplitHandle({ width, onWidth, min, max, label }: SplitHandleProp
     return () => ro.disconnect();
   }, []);
 
-  // Effective width as a number, whether explicit (dragged) or responsive.
-  const effectiveWidth = width ?? measuredWidth;
+  // Effective width as a number, whether explicit (dragged) or responsive. A
+  // pane gives way where the row is short of room: the divider moves from where
+  // it is then, not from where the explicit width would put it.
+  const shownWidth = measuredWidth ?? width ?? FALLBACK_WIDTH;
+  const effectiveWidth = Math.min(width ?? shownWidth, shownWidth);
 
   // Double-click resets the split to the responsive ~50/50 default.
   const handleDoubleClick = useCallback(() => {

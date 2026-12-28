@@ -763,11 +763,12 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
           <div
             className={canvasWrapperClass}
             data-focus-region="canvas"
-            // An explicit (dragged) width wins; when null the responsive
-            // `.canvas-area-wrapper--secondary` CSS clamp owns the ~50/50 split.
+            // An explicit (dragged) width wins, as long as the row has the room;
+            // when null the responsive `.canvas-area-wrapper--secondary` CSS
+            // clamp owns the ~50/50 split.
             style={
               canvasIsSecondary && relaxedSplitCanvasWidth != null
-                ? { flex: `0 0 ${relaxedSplitCanvasWidth}px` }
+                ? { flex: `0 1 ${relaxedSplitCanvasWidth}px` }
                 : undefined
             }
           >
