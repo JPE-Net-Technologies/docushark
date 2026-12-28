@@ -8,8 +8,9 @@
  * gone with the next copy from the workspace.
  */
 import { act } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyUpdate, encodeStateAsUpdate } from 'yjs';
+import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { useConnectionStore } from '../store/connectionStore';
 import { activeDocReadOnlyReason, useDocumentRegistry } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
@@ -267,8 +268,7 @@ describe('a workspace document whose join is refused, as one the relay does not 
 
     relay.knows = true;
     const syncData = encodeStateAsUpdate(ydoc());
-    act(() => signIn());
-    act(() => collab().switchDocument(id));
+    await signIn(id);
     act(() => applyUpdate(ydoc(), syncData)); // which this device keeps
     await settle();
     expect(inWorkspace(id)).toEqual(['signed out', 'theirs']);
@@ -307,6 +307,7 @@ describe('a workspace document the workspace has nothing of', () => {
   it('stays open and editable through the check of the offline copies, and through a lost connection', async () => {
     const id = await openGone();
     draw('mine');
+    vi.spyOn(RelayDocumentCache, 'getCachedIds').mockReturnValue([id]); // there's no IndexedDB here for one
     await act(async () => {
       await useRelayDocumentStore.getState().fetchDocumentList();
       await useRelayDocumentStore.getState().refreshStaleCachedDocuments();

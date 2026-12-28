@@ -13,6 +13,7 @@ import { Doc as YDoc, XmlElement, XmlText, applyUpdate, encodeStateAsUpdate } fr
 import { standUpRestProvider } from '../api/restoreCloudSession';
 import { resetSyncStateManager } from '../collaboration/SyncStateManager';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
+import { ensureCollabSessionForDoc } from '../collaboration/ensureCollabSession';
 import {
   MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE, MESSAGE_DOC_EVENT, MESSAGE_ERROR, MESSAGE_JOIN_DOC, MESSAGE_SYNC, encodeMessage,
 } from '../collaboration/protocol';
@@ -222,13 +223,17 @@ export async function startApp(): Promise<void> {
   vi.useFakeTimers();
   useUserStore.setState({ currentUser: { id: 'me', username: 'Me', displayName: 'Me', role: 'member' } as never });
   act(() => usePersistenceStore.getState().newDocument());
-  signIn();
+  await signIn();
   renderHook(() => useCollaborationSync());
   renderHook(() => useAutoSaveInstall());
 }
-export function signIn(): void {
-  useConnectionStore.getState().setToken(TOKEN, Date.now() + HOUR);
-  standUpRestProvider(RELAY_URL, TOKEN, { fetchList: false });
+/** Sign in as `completeCloudSignIn` does, with this workspace document open. */
+export async function signIn(openDocId?: string): Promise<void> {
+  await act(async () => {
+    useConnectionStore.getState().setToken(TOKEN, Date.now() + HOUR);
+    standUpRestProvider(RELAY_URL, TOKEN, { fetchList: false });
+    if (openDocId) await ensureCollabSessionForDoc(openDocId);
+  });
 }
 
 /** Close it, and leave nothing of it to the next test. */
