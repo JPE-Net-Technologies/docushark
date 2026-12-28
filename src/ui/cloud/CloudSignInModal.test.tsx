@@ -92,4 +92,15 @@ describe('CloudSignInModal', () => {
     fireEvent.click(screen.getByLabelText('Close'));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('Escape in a question over it is the question’s', () => {
+    const { onClose } = renderModal();
+    render(
+      <div role="alertdialog">
+        <button type="button">Keep it</button>
+      </div>,
+    );
+    fireEvent.keyDown(screen.getByText('Keep it'), { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });
