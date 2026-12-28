@@ -16,7 +16,7 @@ const h = vi.hoisted(() => ({
   completeCloudSignIn: vi.fn(async () => {}),
   resumeCloudSignIn: vi.fn(),
   noticeSignedIn: vi.fn(),
-  authenticated: false,
+  signedIn: false,
 }));
 
 vi.mock('./pendingSignIn', () => ({
@@ -30,7 +30,7 @@ vi.mock('./cloudAuth', async () => {
 });
 vi.mock('./signedInNotice', () => ({ noticeSignedIn: h.noticeSignedIn }));
 vi.mock('../store/relayDocumentStore', () => ({
-  useRelayDocumentStore: { getState: () => ({ authenticated: h.authenticated }) },
+  isCloudSignedIn: () => h.signedIn,
 }));
 vi.mock('../store/persistenceStore', () => ({
   usePersistenceStore: { getState: () => ({ currentDocumentId: null }) },
@@ -68,7 +68,7 @@ function deferred<T>() {
 beforeEach(() => {
   vi.clearAllMocks();
   __resetActiveResumeForTests();
-  h.authenticated = false;
+  h.signedIn = false;
   h.loadPendingSignIn.mockResolvedValue(GRANT);
 });
 
@@ -80,7 +80,7 @@ describe('ensureSignInResumed', () => {
   });
 
   it('drops the grant without polling when already signed in', async () => {
-    h.authenticated = true;
+    h.signedIn = true;
     expect(await ensureSignInResumed()).toBeNull();
     expect(h.resumeCloudSignIn).not.toHaveBeenCalled();
     expect(h.clearPendingSignIn).toHaveBeenCalled();
@@ -171,7 +171,7 @@ describe('ensureSignInResumed', () => {
     const cancel = vi.fn();
     h.resumeCloudSignIn.mockReturnValue({ result: new Promise(() => {}), cancel });
     await ensureSignInResumed();
-    h.authenticated = true;
+    h.signedIn = true;
     expect(await ensureSignInResumed()).toBeNull();
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(h.clearPendingSignIn).toHaveBeenCalled();

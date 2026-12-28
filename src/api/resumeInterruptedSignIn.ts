@@ -22,7 +22,7 @@ import { CloudAuthError, resumeCloudSignIn, type CloudSignInResult } from './clo
 import { loadPendingSignIn, clearPendingSignIn, type PendingSignIn } from './pendingSignIn';
 import { completeCloudSignIn } from './completeCloudSignIn';
 import { noticeSignedIn } from './signedInNotice';
-import { useRelayDocumentStore } from '../store/relayDocumentStore';
+import { isCloudSignedIn } from '../store/relayDocumentStore';
 import { usePersistenceStore } from '../store/persistenceStore';
 
 export interface ActiveResume {
@@ -55,7 +55,7 @@ let starting: Promise<ActiveResume | null> | null = null;
  */
 export function ensureSignInResumed(): Promise<ActiveResume | null> {
   // Signed in some other way meanwhile: its code has nothing left to do.
-  if (useRelayDocumentStore.getState().authenticated) active?.cancel();
+  if (isCloudSignedIn()) active?.cancel();
   if (active) return Promise.resolve(active);
   if (starting) return starting;
   starting = start().finally(() => {
@@ -77,7 +77,7 @@ async function start(): Promise<ActiveResume | null> {
 
   // Already signed in — the grant is moot (e.g. a cached token was reused, or
   // another surface completed first). Drop it rather than poll a dead code.
-  if (useRelayDocumentStore.getState().authenticated) {
+  if (isCloudSignedIn()) {
     await clearPendingSignIn();
     return null;
   }
