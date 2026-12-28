@@ -18,10 +18,11 @@
  * Callers observe `done` purely to drive UI; the session is stood up either way.
  */
 
-import { resumeCloudSignIn, type CloudSignInResult } from './cloudAuth';
+import { CloudAuthError, resumeCloudSignIn, type CloudSignInResult } from './cloudAuth';
 import { loadPendingSignIn, clearPendingSignIn, type PendingSignIn } from './pendingSignIn';
 import { completeCloudSignIn } from './completeCloudSignIn';
-import { useRelayDocumentStore } from '../store/relayDocumentStore';
+import { noticeSignedIn } from './signedInNotice';
+import { isCloudSignedIn } from '../store/relayDocumentStore';
 import { usePersistenceStore } from '../store/persistenceStore';
 
 export interface ActiveResume {
@@ -53,6 +54,8 @@ let starting: Promise<ActiveResume | null> | null = null;
  * nothing to resume (no grant, an expired one, or we're already signed in).
  */
 export function ensureSignInResumed(): Promise<ActiveResume | null> {
+  // Signed in some other way meanwhile: its code has nothing left to do.
+  if (isCloudSignedIn()) active?.cancel();
   if (active) return Promise.resolve(active);
   if (starting) return starting;
   starting = start().finally(() => {
@@ -63,13 +66,18 @@ export function ensureSignInResumed(): Promise<ActiveResume | null> {
   return starting;
 }
 
+/** Whether a sign-in ended because somebody stopped it here. */
+export function wasCancelled(error: unknown): boolean {
+  return error instanceof CloudAuthError && error.code === 'cancelled';
+}
+
 async function start(): Promise<ActiveResume | null> {
   const pending = await loadPendingSignIn();
   if (!pending) return null;
 
   // Already signed in — the grant is moot (e.g. a cached token was reused, or
   // another surface completed first). Drop it rather than poll a dead code.
-  if (useRelayDocumentStore.getState().authenticated) {
+  if (isCloudSignedIn()) {
     await clearPendingSignIn();
     return null;
   }
@@ -89,14 +97,16 @@ async function start(): Promise<ActiveResume | null> {
         ...(result.workspaceSlug !== undefined ? { workspaceSlug: result.workspaceSlug } : {}),
       });
       await clearPendingSignIn();
+      noticeSignedIn(result.workspaceName);
       return result;
     } catch (err) {
       // Terminal: denied, expired, or a transport failure. The grant is spent
-      // either way — keeping it would retry a code that cannot succeed.
-      await clearPendingSignIn();
+      // either way — keeping it would retry a code that cannot succeed. Not when
+      // it was cancelled: that shows up late, and another may be stored by then.
+      if (!wasCancelled(err)) await clearPendingSignIn();
       throw err;
     } finally {
-      active = null;
+      if (active?.grant === pending) active = null;
     }
   })();
 

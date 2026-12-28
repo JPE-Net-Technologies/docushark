@@ -180,19 +180,6 @@
   border-radius: 6px;
 }
 
-/* Post-sign-in confirmation beat (JP-420): a short "Connected to …" state
-   before the signed-in view takes over. */
-.cloud-connect__success {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 28px 12px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--success);
-}
-
 .cloud-connect__error {
   display: flex;
   align-items: flex-start;
