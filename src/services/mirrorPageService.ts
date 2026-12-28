@@ -30,13 +30,14 @@ import { useCollaborationStore } from '../collaboration/collaborationStore';
 import type { YjsDocument } from '../collaboration/YjsDocument';
 import { usePersistenceStore } from '../store/persistenceStore';
 import { useRichTextPagesStore } from '../store/richTextPagesStore';
+import { mayAddToWorkspace } from '../store/workspaceRole';
 import type { PageMirrorMeta } from '../types/PageMirror';
 import { buildPageFamilyIndex, externalKey, subtreeInsertionIndex } from './pageFamilies';
 
 /** A mirror operation the user can understand failed — message is UI-ready. */
 export class MirrorPageError extends Error {
   constructor(
-    public readonly code: 'no_live_doc' | 'not_a_mirror' | 'fetch_failed' | 'doc_changed',
+    public readonly code: 'no_live_doc' | 'not_a_mirror' | 'fetch_failed' | 'doc_changed' | 'views_only',
     message: string,
   ) {
     super(message);
@@ -254,6 +255,9 @@ export async function importAsNewDocument(
   opts: { onStage?: (stage: MirrorAddStage) => void } = {},
   deps: ImportAsNewDocumentDeps = {},
 ): Promise<MirrorPageResult> {
+  if (!mayAddToWorkspace()) {
+    throw new MirrorPageError('views_only', 'You can only view this workspace, so nothing can be imported into it.');
+  }
   opts.onStage?.('fetching');
   const fetched = await (deps.fetchResource ?? defaultFetch)(provider, externalId);
   opts.onStage?.('adding');

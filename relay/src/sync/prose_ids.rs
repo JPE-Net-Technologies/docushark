@@ -261,6 +261,11 @@ fn in_order_matches_within<'a>(a: &[&'a str], b: &[&'a str], caps: MatchCaps) ->
     match_in_order(a, b, caps, 0)
 }
 
+/// [`in_order_matches_within`] the usual limits.
+pub(super) fn in_order_matches(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
+    in_order_matches_within(a, b, MATCH_CAPS).0
+}
+
 /// [`in_order_matches_within`], `depth` splits down.
 fn match_in_order<'a>(a: &[&'a str], b: &[&'a str], caps: MatchCaps, depth: usize) -> (Vec<(usize, usize)>, bool) {
     let (n, m) = (a.len(), b.len());

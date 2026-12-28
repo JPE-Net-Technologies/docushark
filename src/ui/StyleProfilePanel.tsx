@@ -438,7 +438,7 @@ export function StyleProfilePanel({ picker = false, onApplied, currentProfileId 
           >
             Duplicate
           </button>
-          {actions.canSync && !menuProfile.id.startsWith('default-') && (
+          {actions.canAdd && !menuProfile.id.startsWith('default-') && (
             <button
               className="style-profile-context-menu-item"
               onClick={() => {

@@ -644,6 +644,11 @@ pub struct ServerState {
     /// DSK-232: state requests refused by that bucket or by a connection's
     /// backlog. Read by `/metrics`.
     state_request_rejections: AtomicU64,
+    /// Sync messages refused because they don't fit the document, and those
+    /// that built on changes the relay didn't have. An editor sends none of the
+    /// first, and few of the second. Read by `/metrics`.
+    sync_refused: AtomicU64,
+    sync_incomplete: AtomicU64,
     /// DSK-232: how long a connection may stay unauthenticated, and how long a
     /// frame may take to reach a client.
     client_deadlines: ClientDeadlines,
@@ -1004,6 +1009,8 @@ impl ServerState {
             rate_limit_rejections,
             state_request_limiter,
             state_request_rejections: AtomicU64::new(0),
+            sync_refused: AtomicU64::new(0),
+            sync_incomplete: AtomicU64::new(0),
             client_deadlines: ClientDeadlines::default(),
             shutdown_timing: ShutdownTiming::default(),
             close_wait: CLOSE_WAIT,
@@ -2593,6 +2600,8 @@ impl ServerState {
         // ahead of every persist path so a tombstone-zeroing can't be permanent.
         // We back up + still persist (the relay can't always distinguish poison
         // from a genuine delete), so a real edit still goes through.
+        let loaded_without_some = handle.take_loaded_without_some();
+        let mut back_up = loaded_without_some;
         if self.poison_guard {
             let mut reason: Option<String> = None;
 
@@ -2665,6 +2674,7 @@ impl ServerState {
 
             // Where a test lands a write before the backup below.
             self.at_window("before-backup", handle);
+            back_up |= reason.is_some() || fresh_wipe.is_some();
             if let Some(reason) = reason {
                 self.snapshot_zeroing_reports.fetch_add(1, Ordering::Relaxed);
                 // One Sentry issue per kind of wipe, whichever document (DSK-306).
@@ -2684,8 +2694,6 @@ impl ServerState {
                         )
                     },
                 );
-                let kept = self.back_up_before_wipe(ws, doc_id, prior_json.as_ref(), &live);
-                self.version_points.fetch_add(kept, Ordering::Relaxed);
             } else if let Some(prior) = fresh_wipe {
                 self.snapshot_quiet_wipes.fetch_add(1, Ordering::Relaxed);
                 log::info!(
@@ -2695,9 +2703,20 @@ impl ServerState {
                     doc_id.as_str(),
                     FRESH_SHAPE_WINDOW.as_secs() / 60,
                 );
-                let kept = self.back_up_before_wipe(ws, doc_id, prior_json.as_ref(), &live);
-                self.version_points.fetch_add(kept, Ordering::Relaxed);
             }
+        }
+        if loaded_without_some {
+            // An editor that has what's missing sends it again. If none comes,
+            // this version is all there is of it.
+            log::info!(
+                "{}/{} was loaded without some of what's stored; keeping that as a version first",
+                ws.as_str(),
+                doc_id.as_str(),
+            );
+        }
+        if back_up {
+            let kept = self.back_up_before_wipe(ws, doc_id, prior_json.as_ref(), &live);
+            self.version_points.fetch_add(kept, Ordering::Relaxed);
         }
 
         // JP-108: persist the whole Y.Doc as a binary sidecar *first*, before
@@ -4197,6 +4216,8 @@ async fn metrics_handler(State(state): State<Arc<ServerState>>, headers: HeaderM
     let active_viewers = state.active_viewer_count().await;
     let rate_limit_rejections = state.rate_limit_rejections();
     let state_request_rejections = state.state_request_rejections.load(Ordering::Relaxed);
+    let sync_refused = state.sync_refused.load(Ordering::Relaxed);
+    let sync_incomplete = state.sync_incomplete.load(Ordering::Relaxed);
     let version_points = state.version_points.load(Ordering::Relaxed);
     let snapshot_zeroing_reports = state.snapshot_zeroing_reports.load(Ordering::Relaxed);
     let snapshot_quiet_wipes = state.snapshot_quiet_wipes.load(Ordering::Relaxed);
@@ -4276,6 +4297,12 @@ async fn metrics_handler(State(state): State<Arc<ServerState>>, headers: HeaderM
          # HELP relay_state_request_rejections_total Sync state requests refused by the per-workspace state-request bucket or a connection's backlog.\n\
          # TYPE relay_state_request_rejections_total counter\n\
          relay_state_request_rejections_total {state_request_rejections}\n\
+         # HELP relay_sync_refused_total Sync messages refused because they don't fit the document they're for.\n\
+         # TYPE relay_sync_refused_total counter\n\
+         relay_sync_refused_total {sync_refused}\n\
+         # HELP relay_sync_incomplete_total Sync messages that built on changes the relay didn't have.\n\
+         # TYPE relay_sync_incomplete_total counter\n\
+         relay_sync_incomplete_total {sync_incomplete}\n\
          # HELP relay_version_points_total Recovery points captured this process (periodic + session-end + poison guard).\n\
          # TYPE relay_version_points_total counter\n\
          relay_version_points_total {version_points}\n\
@@ -4529,10 +4556,13 @@ async fn blob_upload_handler(
         Ok(c) => c,
         Err((status, msg)) => return (status, msg).into_response(),
     };
-    let (ws, _role, claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
+    let (ws, role, claim_limits) = match resolve_blob_workspace(&state, &claims, None).await {
         Ok(w) => w,
         Err(resp) => return resp,
     };
+    if let Err(e) = permissions::check_workspace_write(role) {
+        return (StatusCode::FORBIDDEN, permissions::to_error_string(&e)).into_response();
+    }
 
     // RB-1b (JP-299): acquire a permit *before* buffering the body so a burst of
     // concurrent uploads can't OOM the pod — worst-case upload RAM is bounded to
@@ -5884,6 +5914,14 @@ async fn handle_sync(client_id: u64, data: &[u8], state: &Arc<ServerState>) {
     match handle {
         Some(handle) => match handle.handle_sync_message(&data[1..]) {
             Ok(outcome) => {
+                if outcome.missing {
+                    state.sync_incomplete.fetch_add(1, Ordering::Relaxed);
+                    log::info!(
+                        "sync message builds on changes the relay doesn't have (doc {} ws {})",
+                        doc_id.as_str(),
+                        workspace_id.as_str()
+                    );
+                }
                 if let Some(reply) = outcome.reply {
                     send_to_client(client_id, reply, state).await;
                 }
@@ -5892,6 +5930,15 @@ async fn handle_sync(client_id: u64, data: &[u8], state: &Arc<ServerState>) {
                     // don't cross-talk.
                     state.broadcast_to_doc(&workspace_id, &doc_id, update, Some(client_id));
                 }
+            }
+            // What isn't fit for the relay isn't fit for the other clients
+            // either.
+            Err(crate::sync::SyncError::Refused(why)) => {
+                // No editor sends one, so the first is an error, to be looked at.
+                // Whoever sends one can send many, which `/metrics` counts.
+                let first = state.sync_refused.fetch_add(1, Ordering::Relaxed) == 0;
+                let level = if first { log::Level::Error } else { log::Level::Warn };
+                log::log!(level, "sync message refused (doc {} ws {}): {why}", doc_id.as_str(), workspace_id.as_str());
             }
             Err(e) => {
                 // The frame didn't decode as a Yjs sync message. Valid clients
@@ -6579,6 +6626,58 @@ mod tests {
 
     fn shape_json(id: &str) -> serde_json::Value {
         serde_json::json!({ "id": id, "type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10 })
+    }
+
+    /// What a relay from before stored past a change that was lost isn't in the open
+    /// document. The first save keeps it as a version, and an editor that has it all
+    /// puts it back.
+    #[tokio::test]
+    async fn what_a_document_is_loaded_without_is_kept_as_a_version() {
+        // The guard against wipes has no say in it.
+        for guard in [true, false] {
+            let mut state = test_server_state_with(TenancyConfig::default(), false).await;
+            Arc::get_mut(&mut state).expect("nobody else has it yet").poison_guard = guard;
+            kept_as_a_version(state).await;
+        }
+    }
+
+    async fn kept_as_a_version(state: Arc<ServerState>) {
+        use yrs::updates::{decoder::Decode, encoder::Encode};
+        use yrs::{sync::SyncMessage, Transact, Update};
+        let (ws, doc_id, _) = resident_doc_with(&state, "gap-doc", &["s1", "s3"]).await;
+        state.sync_registry().evict(&ws, &doc_id);
+        let on_p1 = |doc: yrs::Doc| DocHandle::from_decoded(doc, Some("p1".to_string()));
+        let (editor, older) = (on_p1(yrs::Doc::new()), yrs::Doc::new());
+        for id in ["s1", "s2", "s3"] {
+            let frame = editor.insert_shapes("p1", &[(id.to_string(), shape_json(id))]).unwrap();
+            let Ok(SyncMessage::Update(update)) = SyncMessage::decode_v1(&frame[1..]) else { panic!("an update") };
+            if id != "s2" {
+                older.transact_mut().apply_update(Update::decode_v1(&update).unwrap()).unwrap();
+            }
+        }
+        let store = state.doc_store();
+        let body = store.get_document(&ws, &doc_id).unwrap();
+        let sidecar = on_p1(older).encode_binary(body["serverVersion"].as_u64().unwrap());
+        store.persist_ydoc_binary(&ws, &doc_id, &sidecar).unwrap();
+
+        let has = |handle: &DocHandle| ["s1", "s2", "s3"].map(|id| handle.has_shape("p1", id));
+        let handle = state.sync_registry().ensure(&ws, &doc_id, &body, Some(&sidecar), state.poison_guard);
+        assert_eq!(has(&handle), [true, false, false]);
+        let versions = |edit: &str| {
+            handle.insert_shapes("p1", &[(edit.to_string(), shape_json(edit))]).unwrap();
+            handle.mark_dirty();
+            state.snapshot_doc(&ws, &doc_id, &handle);
+            store.list_recovery_points(&ws, &doc_id)
+        };
+        let kept = versions("s4");
+        let version = store.read_recovery_point(&ws, &doc_id, &kept.last().expect("a version").id).unwrap();
+        assert_eq!(version, sidecar);
+        assert_eq!(has(&DocHandle::from_sidecar_bytes(&version, None).unwrap()), [true, false, true]);
+        assert_eq!(versions("s5").len(), kept.len(), "once");
+
+        let everything = editor.encode_binary(0)[16..].to_vec();
+        handle.handle_sync_message(&SyncMessage::SyncStep2(everything).encode_v1()).unwrap();
+        assert_eq!(has(&handle), [true; 3]);
     }
 
     /// DSK-306: emptying a page of shapes drawn moments ago (a drawing undone)
@@ -9328,6 +9427,25 @@ mod tests {
         handle_join_doc(client_id, &encode_message(MESSAGE_JOIN_DOC, &req).unwrap(), &state).await;
         while rx.try_recv().is_ok() {}
         (state, client_id, rx)
+    }
+
+    /// What isn't fit for the relay isn't passed on. What it takes is, and so is
+    /// what it can't read.
+    #[tokio::test]
+    async fn a_refused_message_is_not_passed_on() {
+        let (state, sender, _rx) = joined(TenancyConfig::default()).await;
+        let mut passed_on = state.broadcast_tx.subscribe();
+
+        // An update that names client 1 twice.
+        handle_sync(sender, &[MESSAGE_SYNC, 2, 8, 2, 0, 1, 0, 0, 1, 0, 0], &state).await;
+        assert!(passed_on.try_recv().is_err(), "a refused message was passed on");
+
+        // One that changes nothing, and one that ends too soon.
+        for frame in [&[MESSAGE_SYNC, 2, 2, 0, 0][..], &[MESSAGE_SYNC, 2, 1, 1]] {
+            handle_sync(sender, frame, &state).await;
+            let message = passed_on.try_recv().expect("passed on");
+            assert_eq!((message.data.as_slice(), message.exclude_client), (frame, Some(sender)));
+        }
     }
 
     fn is_rate_limit_error(frame: &[u8]) -> bool {

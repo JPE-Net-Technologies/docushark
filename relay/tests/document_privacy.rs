@@ -561,6 +561,113 @@ async fn flag_off_a_workspace_viewer_writes_on_no_surface() {
     );
 }
 
+/// Nor to the workspace itself, where there's no document to hold access to: a new document, a
+/// file, the collections, the saved styles. A member may do each.
+#[tokio::test]
+async fn a_workspace_viewer_adds_nothing_to_the_workspace() {
+    for enforce in [false, true] {
+        let h = Harness::start(enforce).await;
+        let bytes = b"a file".to_vec();
+        let hash = blob_hash(&bytes);
+        let send = |role: WorkspaceRole, method: reqwest::Method, path: String, body: Vec<u8>| {
+            let request = reqwest::Client::new()
+                .request(method, format!("{}{path}", h.base))
+                .bearer_auth(h.token("dave", role))
+                .header("content-type", "application/json")
+                .body(body);
+            async move {
+                let answer = request.send().await.expect("send");
+                (answer.status(), answer.text().await.unwrap_or_default())
+            }
+        };
+        let page = json!({ "p1": { "id": "p1", "shapes": {}, "shapeOrder": [] } });
+        let document = json!({ "id": "new-doc", "name": "New", "pageOrder": ["p1"], "activePageId": "p1", "pages": page });
+        let link = json!({ "url": "https://files.example.com/a.txt", "authorization": "Bearer x", "source": "test" });
+        // What to send, and how a member is answered: storing by link and from an address isn't
+        // set up here.
+        let adds = [
+            (reqwest::Method::PUT, "/api/docs/new-doc".to_string(), document.to_string().into_bytes(), StatusCode::OK),
+            (reqwest::Method::PUT, "/api/collections".to_string(), json!({ "collections": [{ "id": "c1", "name": "Moorings", "order": 0 }] }).to_string().into_bytes(), StatusCode::OK),
+            (reqwest::Method::PUT, "/api/v1/style-profiles".to_string(), json!({ "profiles": [] }).to_string().into_bytes(), StatusCode::OK),
+            (reqwest::Method::POST, format!("/api/blobs/{hash}"), bytes.clone(), StatusCode::OK),
+            (reqwest::Method::POST, format!("/api/v1/blobs/{hash}/upload-url"), json!({ "size": 6, "mime": "text/plain" }).to_string().into_bytes(), StatusCode::CONFLICT),
+            (reqwest::Method::POST, format!("/api/v1/blobs/{hash}/finalize"), json!({ "size": 6 }).to_string().into_bytes(), StatusCode::CONFLICT),
+            (reqwest::Method::POST, "/api/v1/blobs/ingest-from-url".to_string(), link.to_string().into_bytes(), StatusCode::FORBIDDEN),
+        ];
+        for (method, path, body, _) in adds.clone() {
+            let (status, said) = send(WorkspaceRole::Viewer, method, path.clone(), body).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {said}");
+            assert!(said.contains("ERR_EDIT_FORBIDDEN"), "{path}: {said}");
+        }
+        let created = h.mcp("dave", WorkspaceRole::Viewer, "docushark_create_document", json!({ "name": "New" })).await;
+        assert!(created.as_ref().is_err_and(|e| e.starts_with("ERR_EDIT_FORBIDDEN")), "{created:?}");
+
+        assert!(h.list_doc_ids("olga", WorkspaceRole::Owner).await.is_empty(), "no document was made");
+        let (_, collections) = send(WorkspaceRole::Viewer, reqwest::Method::GET, "/api/collections".into(), vec![]).await;
+        assert!(!collections.contains("Moorings"), "{collections}");
+        assert_eq!(h.head_blob("dave", &hash).await, StatusCode::NOT_FOUND, "no file was stored");
+
+        for (method, path, body, answer) in adds {
+            let (status, said) = send(WorkspaceRole::Member, method, path.clone(), body).await;
+            assert_eq!(status, answer, "a member, {path}: {said}");
+            assert!(!said.contains("ERR_EDIT_FORBIDDEN"), "a member, {path}: {said}");
+        }
+        h.mcp("dave", WorkspaceRole::Member, "docushark_create_document", json!({ "name": "New" })).await.expect("a member's new document");
+    }
+}
+
+/// Nor may they change a document of their own, from when they were a Member.
+#[tokio::test]
+async fn a_workspace_viewer_changes_nothing_about_their_own_document() {
+    for enforce in [false, true] {
+        let h = Harness::start(enforce).await;
+        h.create_doc_with_page("dave", "own-doc").await;
+        let version = h.seed_version("own-doc").await;
+        let changes = [
+            ("POST", "share".to_string(), json!({ "shares": [{ "userId": "bob", "userName": "Bob", "permission": "edit" }] })),
+            ("POST", "publish".into(), json!({})),
+            ("DELETE", "publish".into(), json!({})),
+            ("PUT", "collection".into(), json!({ "collectionId": null })),
+            ("PUT", "details".into(), json!({ "name": "Changed" })),
+            ("POST", "recovery/capture".into(), json!({})),
+            ("POST", format!("recovery/{version}/restore"), json!({})),
+            ("POST", "transfer".into(), json!({ "newOwnerId": "bob", "newOwnerName": "Bob" })),
+        ];
+        let before = h.stored("own-doc").await;
+        for (method, what, body) in &changes {
+            let answer = reqwest::Client::new()
+                .request(method.parse().unwrap(), format!("{}/api/docs/own-doc/{what}", h.base))
+                .bearer_auth(h.token("dave", WorkspaceRole::Viewer))
+                .json(body)
+                .send()
+                .await
+                .expect("send");
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{method} {what}: {}", answer.text().await.unwrap_or_default());
+        }
+        assert_eq!(h.delete_doc("dave", WorkspaceRole::Viewer, "own-doc").await, StatusCode::FORBIDDEN);
+        assert_eq!(h.stored("own-doc").await, before);
+        assert!(h.post_as("dave", WorkspaceRole::Member, "/api/docs/own-doc/share", changes[0].2.clone()).await.is_success(), "as a member they may");
+    }
+}
+
+/// Somebody who was made a Viewer since can't bring back a document they deleted before, and
+/// isn't told anything else than before when they save it.
+#[tokio::test]
+async fn a_workspace_viewer_brings_no_document_back() {
+    let h = Harness::start(true).await;
+    let doc = h.create_doc("dave", WorkspaceRole::Member, "doc-alpha").await;
+    assert!(h.delete_doc("dave", WorkspaceRole::Member, &doc).await.is_success());
+    assert_eq!(h.put_doc("dave", WorkspaceRole::Viewer, &doc).await, StatusCode::GONE, "it's deleted");
+    let body = json!({ "id": doc, "name": "Back", "pageOrder": ["p1"], "activePageId": "p1", "pages": { "p1": { "id": "p1", "shapes": {}, "shapeOrder": [] } } });
+    let back = |role| {
+        let request = reqwest::Client::new().put(format!("{}/api/docs/{doc}?overrideTombstone=true", h.base)).bearer_auth(h.token("dave", role)).json(&body);
+        async move { request.send().await.expect("put").status() }
+    };
+    assert_eq!(back(WorkspaceRole::Viewer).await, StatusCode::FORBIDDEN);
+    assert!(h.list_doc_ids("olga", WorkspaceRole::Owner).await.is_empty());
+    assert!(back(WorkspaceRole::Member).await.is_success(), "its owner may, as a member");
+}
+
 /// With enforcement off, deleting a document still takes its owner (or a
 /// workspace owner), as on REST: the off switch grants members Editor, not
 /// Owner.

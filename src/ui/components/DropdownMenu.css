@@ -2,8 +2,8 @@
 
 .dropdown-menu__panel {
   position: fixed;
-  /* Above every host surface: DocumentsHome overlay (9000), toasts (9999),
-     dialogs (10000–10100). The panel is portaled to <body>, so it competes in
+  /* Above every host surface: DocumentsHome overlay (9000), dialogs
+     (10000–10070), toasts (10060). The panel is portaled to <body>, so it competes in
      the root stacking context and must outrank whichever surface opened it. */
   z-index: 10200;
   min-width: 200px;

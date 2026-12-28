@@ -37,6 +37,7 @@ vi.mock('../store/persistenceStore', () => ({
 }));
 vi.mock('../store/notificationStore', () => ({ useNotificationStore: { getState: () => ({ info: h.info }) } }));
 
+import { useStyleProfileStore } from '../store/styleProfileStore';
 import { completeCloudSignIn } from './completeCloudSignIn';
 import { attemptTokenRefreshOutcome, registerTokenRefresher, sessionEpochNow, __resetForTests } from './tokenRefresh';
 
@@ -83,6 +84,39 @@ describe('signing in with a workspace document open (DSK-320)', () => {
     await completeCloudSignIn({ ...base, token, documentId: 'plan' });
     expect(h.newDocument).not.toHaveBeenCalled();
     expect(h.ensureCollabSessionForDoc).toHaveBeenCalledWith('plan');
+  });
+});
+
+describe('the saved styles on this device', () => {
+  const style = (scope: 'local' | 'workspace') => ({ id: scope, name: scope, properties: { fill: null, stroke: null, strokeWidth: 1, opacity: 1 }, createdAt: 1, favorite: false, scope });
+  const kept = () => useStyleProfileStore.getState().profiles.filter((p) => !p.id.startsWith('default-')).map((p) => p.name);
+  const token = `x.${btoa(JSON.stringify({ wsp: [{ id: 'ws-b', role: 'member' }] }))}.x`;
+  beforeEach(() => {
+    useStyleProfileStore.setState({ profiles: [style('local'), style('workspace')] });
+    return () => localStorage.clear();
+  });
+
+  it('lose the last workspace’s before another’s token is in use, and keep your own', async () => {
+    localStorage.setItem('docushark-last-workspace-id', 'ws-a');
+    const atToken: string[][] = [];
+    h.setToken.mockImplementationOnce(() => void atToken.push(kept()));
+    await completeCloudSignIn({ ...base, token });
+    expect(atToken).toEqual([['local']]);
+  });
+
+  it('stay when it’s the same workspace again, as after a lapsed session', async () => {
+    localStorage.setItem('docushark-last-workspace-id', 'ws-b');
+    await completeCloudSignIn({ ...base, token });
+    expect(kept()).toEqual(['local', 'workspace']);
+  });
+
+  it('stay when the sign-in fails', async () => {
+    localStorage.setItem('docushark-last-workspace-id', 'ws-a');
+    h.saveConnection.mockImplementationOnce(async () => {
+      throw new Error('quota');
+    });
+    await expect(completeCloudSignIn({ ...base, token })).rejects.toThrow('quota');
+    expect(kept()).toEqual(['local', 'workspace']);
   });
 });
 
