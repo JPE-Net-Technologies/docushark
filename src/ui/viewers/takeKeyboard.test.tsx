@@ -5,8 +5,8 @@
  * Page Down did nothing.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
-import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 vi.mock('pdfjs-dist/web/pdf_viewer.css', () => ({}));
 vi.mock('./pdf/PdfReader.css', () => ({}));
@@ -21,12 +21,17 @@ import { PdfViewer } from './PdfViewer';
 import { SpreadsheetViewer } from './SpreadsheetViewer';
 import { TextViewer } from './TextViewer';
 
-/** Lets the file's bytes through. */
+/** The file's bytes, and what lets them through. */
+let bytes: Promise<void>;
 let arrive: () => void;
 const measured = vi.fn();
 
 beforeEach(() => {
-  const bytes = new Promise<void>((resolve) => (arrive = resolve));
+  bytes = new Promise<void>((resolve) => (arrive = resolve));
+  // React gives way to other work once it has been busy for 5 ms. On this clock
+  // that's after every step, as on a slow machine: what it does late, is late.
+  let now = performance.now();
+  vi.spyOn(performance, 'now').mockImplementation(() => (now += 10));
   const words = 'time,temperature\n00:00,6.1\n00:10,6.2';
   vi.stubGlobal('fetch', async () => {
     await bytes;
@@ -39,6 +44,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 /** The writing, and an open file that has the keyboard, as its host leaves it. */
@@ -65,9 +71,17 @@ const loaded = (scroller: string) => {
   });
 };
 
+/** The PDF reader comes into a file that's open already, once its bytes are there. */
+function Arriving({ children }: { children: ReactNode }) {
+  const [here, setHere] = useState(false);
+  useEffect(() => void bytes.then(() => setHere(true)), []);
+  return here ? children : null;
+}
+
 const files = [
   ['a text', <TextViewer blobUrl="blob:a" fileName="a.txt" />, '.text-viewer-content'],
   ['a spreadsheet', <SpreadsheetViewer blobUrl="blob:a" fileName="a.csv" />, '.spreadsheet-scroll-container'],
+  ['a PDF, in its pages', <Arriving><PdfViewer blobUrl="blob:a" fileName="a.pdf" /></Arriving>, '.pdf-reader__container'],
 ] as const;
 
 describe('reading a file with the keyboard', () => {
@@ -89,14 +103,17 @@ describe('reading a file with the keyboard', () => {
     expect((await loaded('.spreadsheet-scroll-container')).sized).toBe(true);
   });
 
-  it('the pages of a PDF take it, which are what scrolls', () => {
-    // The reader comes into a file that's open already, once its bytes are there.
-    const view = render(<Page>{null}</Page>);
-    view.rerender(
+  it('the pages of a PDF take it back when the find bar is closed', () => {
+    render(
       <Page>
-        <PdfViewer blobUrl="blob:pdf" fileName="a.pdf" />
+        <PdfViewer blobUrl="blob:a" fileName="a.pdf" />
       </Page>,
     );
-    expect(document.activeElement).toBe(document.querySelector('.pdf-reader__container'));
+    const pages = document.querySelector('.pdf-reader__container')!;
+    fireEvent.keyDown(pages, { key: 'f', ctrlKey: true });
+    const field = screen.getByLabelText('Find in document');
+    expect(document.activeElement).toBe(field);
+    fireEvent.keyDown(field, { key: 'Escape' });
+    expect(document.activeElement).toBe(pages);
   });
 });

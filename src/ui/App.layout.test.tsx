@@ -324,6 +324,21 @@ describe('the Pages sidebar docked (DSK-301)', () => {
       expect(page.querySelector('.file-pane')).not.toBeNull();
     });
 
+    it.each([
+      [1439, 'takes the place of'],
+      [1440, 'sits beside'],
+    ])('in a window %i px wide, %s the canvas it was opened from in Split', async (width, where) => {
+      const wide = vi.spyOn(window, 'matchMedia').mockImplementation((query) => {
+        const least = /^\(min-width: (\d+)px\)$/.exec(query);
+        return { matches: least !== null && width >= Number(least[1]), addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList;
+      });
+      const page = await renderIn('relaxed', { focus: 'split' });
+      await openFrom('canvas');
+      expect(page.querySelector('.file-pane')).not.toBeNull();
+      expect(canvas(page).className.includes('is-collapsed')).toBe(where === 'takes the place of');
+      wide.mockRestore();
+    });
+
     it('takes the canvas’s place beside the docked writing, whose handle resizes both', async () => {
       const page = await renderIn('technician');
       await openFrom('prose');

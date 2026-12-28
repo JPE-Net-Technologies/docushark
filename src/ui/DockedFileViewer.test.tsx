@@ -240,6 +240,20 @@ describe('a docked file', () => {
     expect(screen.queryByRole('separator', { name: 'Resize the file' })).toBeNull();
   });
 
+  it('is never too narrow to read, and leaves the writing room to be', () => {
+    // A row 1280 px wide, where the writing takes what the file leaves.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { width: this.className === 'app-main' ? 1280 : 0 } as DOMRect;
+    });
+    openFromWriting();
+    writing().parentElement!.style.flexGrow = '1';
+    const divider = screen.getByRole('separator', { name: 'Resize the file' });
+    fireEvent.keyDown(divider, { key: 'End' });
+    expect(useUIPreferencesStore.getState().filePaneWidth).toBe(1280 - 320);
+    fireEvent.keyDown(divider, { key: 'Home' });
+    expect(useUIPreferencesStore.getState().filePaneWidth).toBe(320);
+  });
+
   it('is resized from the width it has, where that’s less than it was given', () => {
     // Made 960 px wide, then left with 660 by the Pages sidebar.
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(660);
@@ -249,6 +263,21 @@ describe('a docked file', () => {
     expect(divider.getAttribute('aria-valuenow')).toBe('660');
     fireEvent.keyDown(divider, { key: 'ArrowRight' });
     expect(useUIPreferencesStore.getState().filePaneWidth).toBe(644);
+  });
+
+  it.each<[string, number, boolean, string[]]>([
+    ['a phone: nothing but the full screen it has', 390, true, []],
+    ['a narrow window: no pane, for want of room', 600, false, ['Float']],
+  ])('offers only what fits, on %s', (_window, width, phone, offered) => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query) => ({ matches: phone && query === '(pointer: coarse)', addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList,
+    );
+    useUIPreferencesStore.setState({ mobilePreviewAccepted: true });
+    openFromWriting();
+    expect(document.querySelector('.file-viewer-modal .file-viewer-content')).not.toBeNull();
+    const ways = ['Dock', 'Float', 'Full screen'].filter((name) => screen.queryByRole('button', { name }));
+    expect(ways).toEqual(offered);
   });
 
   it('can float or fill the screen instead, and the choice holds for the next file', () => {

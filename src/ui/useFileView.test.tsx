@@ -8,7 +8,7 @@ import { act, cleanup, render } from '@testing-library/react';
 import { DEFAULT_FILE_SHAPE, type Shape } from '../shapes/Shape';
 import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
-import { useFileView, type FileView } from './useFileView';
+import { readCanvasCovered, useFileView, type FileView } from './useFileView';
 
 const card = {
   ...DEFAULT_FILE_SHAPE,
@@ -36,6 +36,8 @@ function Reader() {
 const update = (change: object) => act(() => useDocumentStore.getState().updateShape('f1', change as Partial<Shape>));
 
 beforeEach(() => {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
   useDocumentStore.setState({ shapes: { f1: card }, shapeOrder: ['f1'] });
   useSessionStore.getState().openFileViewer('f1');
   render(<Reader />);
@@ -67,5 +69,14 @@ describe('the open file’s card', () => {
     expect(view!.file.preview).toBeUndefined();
     update({ label: 'March' });
     expect(view!.file.label).toBe('March');
+  });
+
+  it('gives a command the canvas back as soon as it’s deleted, before anything is drawn', () => {
+    act(() => useSessionStore.getState().setRelaxedFocus('split'));
+    expect(readCanvasCovered()).toBe(true);
+    act(() => {
+      useDocumentStore.getState().deleteShape('f1');
+      expect(readCanvasCovered()).toBe(false);
+    });
   });
 });

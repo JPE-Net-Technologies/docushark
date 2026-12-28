@@ -4,6 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { openPage, showCanvas } from './openPage';
+import { readCurrentPage } from './pagesOnScreen';
 import { usePageStore } from '../../store/pageStore';
 import { useRichTextPagesStore } from '../../store/richTextPagesStore';
 import { useSessionStore } from '../../store/sessionStore';
@@ -111,6 +112,17 @@ describe('openPage in every layout (DSK-263)', () => {
     useSessionStore.setState({ editorFullscreen: true });
     openPage('prose', 'w1');
     expect(useSessionStore.getState()).toMatchObject({ lastSurface: 'prose', editorFullscreen: true });
+  });
+
+  it('has the page commands act on the writing while a docked file is in the canvas’s place', () => {
+    const session = useSessionStore.getState();
+    session.setRelaxedFocus('split');
+    openPage('canvas', diagram);
+    expect(readCurrentPage()).toEqual({ kind: 'canvas', id: diagram });
+    session.openFileViewerFor({ blobRef: 'a', fileName: 'manual.pdf', mimeType: 'application/pdf' } as never);
+    expect(readCurrentPage()?.kind).toBe('prose');
+    session.closeFileViewer();
+    expect(readCurrentPage()?.kind).toBe('canvas');
   });
 
   it('closes a file docked in the canvas’s place to show a diagram, and no other file', () => {
