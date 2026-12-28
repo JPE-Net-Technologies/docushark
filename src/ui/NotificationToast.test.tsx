@@ -192,4 +192,14 @@ describe('NotificationToast', () => {
       expect(useNotificationStore.getState().notifications).toHaveLength(0);
     });
   });
+
+  it('leaves the focus where it was when one of its buttons is pressed, and its text can still be selected', () => {
+    act(() => {
+      useNotificationStore.getState().error('It couldn’t be saved.', { duration: 0 });
+    });
+    render(<NotificationToast />);
+    // `fireEvent` answers false when the press's own effect, taking the focus, was prevented.
+    expect(fireEvent.mouseDown(screen.getByLabelText('Dismiss notification'))).toBe(false);
+    expect(fireEvent.mouseDown(screen.getByText('It couldn’t be saved.'))).toBe(true);
+  });
 });
