@@ -242,4 +242,4 @@ The whiteboard is a layer of sticky notes for brainstorming, kept apart from you
 - Each note's colour button offers sixteen colours and your recent ones; the text adjusts to stay readable.
 - The **×** on a note deletes it.
 
-Close the whiteboard with `Escape`, by clicking outside it, or with `Ctrl+I`. Notes are kept with the document on this device. They don't sync to a workspace, and PDFs, pictures and published links leave them out: the whiteboard is for drafting. A `.docushark` file and a [backup](./export-import#backup) keep them.
+Close the whiteboard with `Escape`, by clicking outside it, or with `Ctrl+I`. Notes are kept with the document on this device. Moving the document to a workspace takes its notes along, where others can see them; later ones don't sync. PDFs, pictures and published links leave notes out: the whiteboard is for drafting. A `.docushark` file and a [backup](./export-import#backup) keep them.

@@ -30,7 +30,7 @@ While you're signed in, **New** creates documents in your workspace. To move an 
 
 Open a workspace document and you join everyone else who has it open:
 
-- Changes appear as people make them: shapes, text and pages. Notes on the [whiteboard](./draw#whiteboard) are the exception: they stay on the device they were written on.
+- Changes appear as people make them: shapes, text and pages. Notes on the [whiteboard](./draw#whiteboard) are the exception: they stay on the device they were written on. Those a document already has when you move it to a workspace go along with it.
 - You see each person's pointer with their name, and what they've selected, in their colour.
 - The people in the document appear at the top of the window.
 

@@ -25,7 +25,7 @@ Start from a **preset**:
 - **Paper**: wide margins, plain page numbers and print-quality images, with no cover or contents.
 - **Handout**: narrow margins and nothing extra, for the smallest file.
 
-A preset sets the margins, the cover, contents, page numbers and bookmarks, and the image quality. It leaves the page size and orientation as they are. Change any of them, and the preset shows as Custom. **See these pages in Paper Mode** shows the pages in the editor before you export, when the writing is on screen in the Relaxed layout.
+A preset sets the margins, the cover, contents, page numbers and bookmarks, and the image quality. It leaves the page size and orientation as they are. Change anything a preset sets, and it shows as Custom. **See these pages in Paper Mode** shows the pages in the editor before you export, when the writing is on screen in the Relaxed layout.
 
 The dialog sets:
 
@@ -79,7 +79,7 @@ To work on a document with someone, [sharing it in your workspace](./share#share
 
 To restore, import the backup, see what it holds, and choose:
 
-- **Merge** adds what's in the backup. For anything in both places, you choose whether to keep what's here, replace it, or keep both.
+- **Merge** adds what's in the backup. For a document, style profile or shape library in both places, you choose whether to keep what's here, replace it, or keep both. Settings and recent colours from the backup take the place of yours.
 - **Replace** first deletes the documents, files, style profiles and shape libraries on this device, then restores the backup. Workspace documents stay in your workspace, but changes and files that haven't synced yet are lost.
 
 ::: warning
