@@ -244,8 +244,12 @@ describe('CloudConnectPanel — once signed in', () => {
   it('asks for a code when the workspace has refused the saved session', async () => {
     h.loadConnection.mockResolvedValue({ relayUrl: 'http://relay', jwt: 'JWT', jwtExpiresAt: null, workspaceName: 'Harbour Survey' });
     h.refusedToken = 'JWT';
-    const { onClose } = await signInUpToTheCode();
+    render(<CloudConnectPanel onClose={vi.fn()} />);
+    await act(async () => {}); // the saved session is read
     expect(screen.queryByText('Saved session token — sign in to resume')).toBeNull();
+    cleanup();
+
+    const { onClose } = await signInUpToTheCode();
     expect(h.completeCloudSignIn).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
