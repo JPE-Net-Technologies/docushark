@@ -2566,8 +2566,10 @@ export async function putBackOnHost(
   try {
     await saveToHost(doc, version, { textFollows });
   } catch (error) {
-    if (error instanceof VersionConflictError) return false;
-    throw error;
+    if (!(error instanceof VersionConflictError)) throw error;
+    // Live with the other copy by now, maybe: the news of that can be quicker than this answer.
+    if (isInStep(doc.id)) useDocumentRegistry.getState().setSyncState(doc.id, 'synced');
+    return false;
   }
   forgetRefusedSave(doc.id, doc.modifiedAt);
   try {

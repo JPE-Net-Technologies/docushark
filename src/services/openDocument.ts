@@ -65,6 +65,7 @@ export async function openDocumentById(docId: string): Promise<void> {
         .warning(
           'Couldn’t open this document. The workspace has lost its content, and this device has no copy of it. ' +
             'If it was open on another device, open it there.',
+          { category: 'permanent' },
         );
       return;
     }

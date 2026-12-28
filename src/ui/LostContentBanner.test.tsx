@@ -14,7 +14,7 @@ import { ensureProseSchema } from '../collaboration/proseSchema';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { useCollectionStore } from '../store/collectionStore';
 import { useConnectionStore } from '../store/connectionStore';
-import { activeDocReadOnlyReason } from '../store/documentRegistry';
+import { activeDocReadOnlyReason, useDocumentRegistry } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
 import { useNotLiveStore } from '../store/notLive';
 import { usePageStore } from '../store/pageStore';
@@ -296,6 +296,7 @@ describe('a document whose content the workspace has lost', () => {
     stop();
     expect(reasons).toEqual([]);
     expect(relay.joins).toBe(joins);
+    expect(useDocumentRegistry.getState().getRecord(id)).toMatchObject({ syncState: 'synced' });
     expect(keptApart()).toEqual([['Plan (my changes)', 'mine', 'theirs']]);
     expect(notices()).toHaveLength(1);
     expect(inWorkspace(id)).toEqual(['mine', 'newer', 'since', 'theirs']);

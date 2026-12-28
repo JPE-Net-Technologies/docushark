@@ -14,6 +14,7 @@ import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { useConnectionStore } from '../store/connectionStore';
 import { activeDocReadOnlyReason, useDocumentRegistry } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
+import { useNotificationStore } from '../store/notificationStore';
 import { usePageStore } from '../store/pageStore';
 import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
@@ -301,6 +302,7 @@ describe('a workspace document the workspace has nothing of', () => {
     expect(collab().joinRefusal).toBe('unlisted');
     expect(activeDocReadOnlyReason()).toBeNull();
     expect(notices()).toEqual([NOTICE]);
+    expect(useNotificationStore.getState().notifications[0]).toMatchObject({ category: 'permanent' }); // not "may be temporary"
     draw('mine');
     await autosave();
     await reconnect(); // its content is still nowhere

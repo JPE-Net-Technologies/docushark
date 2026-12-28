@@ -755,11 +755,11 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
             });
           }
 
-          // The relay's word on who this is, and the directory that names them.
-          // (Its `username` is the account id: tokens carry no name.)
-          // It isn't joined on this connection by itself, so it's asked for.
+          // The document isn't joined on this connection by itself: ask what the workspace has of it now.
           if (success && waitsToBeJoined()) set((state) => ({ joinRefusals: state.joinRefusals + 1 }));
 
+          // The relay's word on who this is, and the directory that names them.
+          // (Its `username` is the account id: tokens carry no name.)
           if (success && user) {
             config.user.id = user.id;
             announceLocalUser(user.id);

@@ -120,9 +120,10 @@ describe('openDocumentById', () => {
   });
 
   it.each([
-    ['listed', { 'remote-1': { id: 'remote-1' } }, 'The workspace has lost its content, and this device has no copy of it.'],
-    ['not listed either', {}, 'Check your connection'],
-  ])('says so when the content is nowhere, neither in the workspace nor here (%s)', async (_, relayDocuments, says) => {
+    // Nor does it say that this may be temporary.
+    ['listed', { 'remote-1': { id: 'remote-1' } }, 'The workspace has lost its content, and this device has no copy of it.', [{ category: 'permanent' }]],
+    ['not listed either', {}, 'Check your connection', []],
+  ])('says so when the content is nowhere, neither in the workspace nor here (%s)', async (_, relayDocuments, says, options) => {
     seedRegistry('remote-1', 'remote');
     useRelayDocumentStore.setState({
       relayDocuments,
@@ -137,8 +138,7 @@ describe('openDocumentById', () => {
 
     await openDocumentById('remote-1');
 
-    expect(warning).toHaveBeenCalledTimes(1);
-    expect(String(warning.mock.calls[0]?.[0])).toContain(says);
+    expect(warning.mock.calls).toEqual([[expect.stringContaining(says), ...options]]);
   });
 
   it('never rejects — callers are UI affordances with nothing to do with a throw', async () => {

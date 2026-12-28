@@ -60,7 +60,7 @@ export function noteMissing(isListed: boolean): void {
   if (!isListed && joinRefusal !== 'unlisted') {
     useNotificationStore
       .getState()
-      .warning('This document isn’t in the workspace any more. Your changes are kept on this device only.');
+      .warning('This document isn’t in the workspace any more. Your changes are kept on this device only.', { category: 'permanent' });
   }
   useCollaborationStore.setState({ joinRefusal: isListed ? 'content-lost' : 'unlisted' });
 }
