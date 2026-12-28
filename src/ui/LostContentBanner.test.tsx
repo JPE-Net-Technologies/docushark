@@ -197,6 +197,22 @@ describe('a document whose content the workspace has lost', () => {
     expect(inWorkspace(id)).toEqual(['mine', 'newer', 'theirs']);
   });
 
+  // The version it goes onto is the one before the content was found missing.
+  it('never replaces a copy that another device puts back while the workspace is asked', async () => {
+    const id = await openLost();
+    await settle();
+    let asked = 0;
+    relay.rest = () => {
+      if ((asked += 1) === 2) someoneSaves(savedDocument(['newer'], [], id));
+      return undefined;
+    };
+    await putBack();
+    await settle();
+    expect(relay.saves).toEqual([]);
+    expect(inWorkspace(id)).toEqual(['newer']);
+    expect(keptApart()).toEqual([['Plan (my changes)', 'theirs']]);
+  });
+
   // The other device's save is news in itself, so the document may come back from there meanwhile.
   it.each([0, 1, 2, 3])('keeps one copy apart, not two, whichever answer takes its time (%s)', async (slow) => {
     const id = await openLost();
@@ -213,6 +229,76 @@ describe('a document whose content the workspace has lost', () => {
     expect(keptApart()).toEqual([['Plan (my changes)', 'mine', 'theirs']]);
     expect(activeDocReadOnlyReason()).toBeNull();
     expect(collab().isAdopted).toBe(true);
+  });
+
+  // The relay tells everybody of a save, whoever sent it, and that can be quicker than its answer.
+  it.each([
+    ['as it was opened', [], false],
+    ['drawn on while it opened', [], true],
+    ['with writing', ['First'], false],
+  ])('leaves no copy apart when the news of its own save comes first (%s)', async (_, text, isDrawnOn) => {
+    await ensureProseSchema();
+    const id = await openLost({ body: savedDocument(['theirs'], text) });
+    if (isDrawnOn) draw('early');
+    await settle();
+    relay.savingTakes = 2_000;
+    await putBack();
+    await settle();
+    expect(activeDocReadOnlyReason()).toBeNull(); // live by the news alone
+    await settle(3_000);
+    expect(relay.saves).toHaveLength(1);
+    expect(keptApart()).toEqual([]);
+    expect(notices()).toEqual([]);
+    expect(activeDocReadOnlyReason()).toBeNull();
+    expect(collab()).toMatchObject({ isAdopted: true, joinRefusal: null });
+    expect(inWorkspace(id)).toEqual([...(isDrawnOn ? ['early'] : []), 'theirs']);
+  });
+
+  it('is the document again without the news of that, too', async () => {
+    const id = await openLost();
+    await settle();
+    relay.tells = false;
+    await putBack();
+    expect(activeDocReadOnlyReason()).toBeNull();
+    expect(inWorkspace(id)).toEqual(['theirs']);
+  });
+
+  it('keeps what was done since the news, once the answer comes', async () => {
+    const id = await openLost();
+    await settle();
+    relay.savingTakes = 5_000;
+    await putBack();
+    await settle();
+    draw('later');
+    await autosave();
+    expect(Object.keys(loadDocumentFromStorage(id)!.pages['p1']!.shapes)).toEqual(['theirs', 'later']);
+    await settle(5_000);
+    expect(Object.keys(loadDocumentFromStorage(id)!.pages['p1']!.shapes)).toEqual(['theirs', 'later']);
+  });
+
+  it('goes on as it is when the answer that another device was faster comes after the news of it', async () => {
+    const id = await openLost();
+    draw('mine');
+    await settle();
+    relay.savingTakes = 2_000;
+    relay.rest = (_, method) => {
+      if (method === 'PUT') someoneSaves(savedDocument(['theirs', 'newer'], [], id));
+      return undefined;
+    };
+    await putBack();
+    await settle();
+    expect(activeDocReadOnlyReason()).toBeNull();
+    draw('since');
+    const { joins } = relay;
+    const reasons: unknown[] = [];
+    const stop = useNotLiveStore.subscribe(() => reasons.push(activeDocReadOnlyReason()));
+    await settle(3_000);
+    stop();
+    expect(reasons).toEqual([]);
+    expect(relay.joins).toBe(joins);
+    expect(keptApart()).toEqual([['Plan (my changes)', 'mine', 'theirs']]);
+    expect(notices()).toHaveLength(1);
+    expect(inWorkspace(id)).toEqual(['mine', 'newer', 'since', 'theirs']);
   });
 
   it('goes live by itself when another device puts its copy back, and what was here is kept apart first', async () => {

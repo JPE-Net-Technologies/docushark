@@ -149,6 +149,15 @@ describe('a workspace document whose join is refused, as one the relay does not 
     expect(inWorkspace(id)).toEqual(['theirs']);
   });
 
+  it('is asked for once more though the document open before it just was', async () => {
+    relay.knows = false;
+    await openSaved();
+    while (relay.joins < 2) await act(async () => void (await vi.advanceTimersToNextTimerAsync()));
+    await openSaved(); // before the second refusal of that one is here
+    await settle();
+    expect(relay.joins).toBe(4);
+  });
+
   it('is asked about again at the next connection when the workspace could not say', async () => {
     relay.knows = false;
     const id = await openSaved();

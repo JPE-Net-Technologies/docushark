@@ -58,6 +58,10 @@ export const relay = {
   knows: true,
   /** What REST answers a request, when that isn't what it asks for. Called before anything else. */
   rest: null as null | ((path: string, method: string) => number | undefined | Promise<number | undefined>),
+  /** Whether everybody hears of a save. A connection that is behind can miss it. */
+  tells: true,
+  /** How long it takes to answer a save. Who hears of it has by then. */
+  savingTakes: 0,
   joins: 0,
   /** The whole documents it was sent, each with the version it was to replace. */
   saves: [] as Array<{ id: string; onto: number | null; body: DiagramDocument }>,
@@ -77,7 +81,7 @@ function store(id: string, body: DiagramDocument, by: string): number {
   const version = kept.version + 1;
   relay.docs.set(id, { ...kept, version, live: null, body, modifiedAt: body.modifiedAt });
   const event = { eventType: 'updated', docId: id, userId: by, metadata: list().find((listed) => listed.id === id) };
-  RelaySocket.open.forEach((socket) => socket.tell(event));
+  if (relay.tells) RelaySocket.open.forEach((socket) => socket.tell(event));
   return version;
 }
 /** Somebody else's device puts its copy of a document in the workspace. */
@@ -97,10 +101,11 @@ async function fetchFromWorkspace(input: string | URL, init?: { method?: string;
     const body = JSON.parse(init.body!) as DiagramDocument;
     relay.saves.push({ id, onto: named === null ? null : Number(named), body });
     const currentVersion = kept?.version ?? 0;
-    if (named !== null && Number(named) !== currentVersion) {
-      return answer({ error: 'version conflict', errorCode: 'VERSION_CONFLICT', currentVersion }, 409);
-    }
-    return answer({ success: true, newVersion: store(id, body, 'me') });
+    const response = named !== null && Number(named) !== currentVersion
+      ? answer({ error: 'version conflict', errorCode: 'VERSION_CONFLICT', currentVersion }, 409)
+      : answer({ success: true, newVersion: store(id, body, 'me') });
+    if (relay.savingTakes > 0) await new Promise((done) => setTimeout(done, relay.savingTakes));
+    return response;
   }
   // Nobody has had these open, so there's no sync data to download (`/ydoc`).
   return kept?.body ? answer({ ...kept.body, serverVersion: kept.version }) : answer({ error: 'not found' }, 404);
@@ -218,7 +223,7 @@ export async function startApp(): Promise<void> {
   vi.spyOn(secureStore, 'setItem').mockResolvedValue();
   localStorage.clear();
   relay.docs.clear();
-  Object.assign(relay, { letsIn: true, knows: true, rest: null, joins: 0, saves: [] });
+  Object.assign(relay, { letsIn: true, knows: true, rest: null, tells: true, savingTakes: 0, joins: 0, saves: [] });
   await relayFetch(RELAY_URL); // it's loaded with the first request
   vi.useFakeTimers();
   useUserStore.setState({ currentUser: { id: 'me', username: 'Me', displayName: 'Me', role: 'member' } as never });

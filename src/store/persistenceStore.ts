@@ -2571,7 +2571,8 @@ export async function putBackOnHost(
   }
   forgetRefusedSave(doc.id, doc.modifiedAt);
   try {
-    saveDocumentToStorage(doc);
+    // The news of this save can be quicker than its answer. Live by then, it may have been changed since.
+    if (!isInStep(doc.id)) saveDocumentToStorage(doc);
     // The editor has its content, wherever that came from, so it can be saved from here on.
     if (usePersistenceStore.getState().currentDocumentId === doc.id) usePersistenceStore.setState({ relayDocContentPending: false });
   } catch (error) {
