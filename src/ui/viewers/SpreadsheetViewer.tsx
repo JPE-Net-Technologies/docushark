@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { takeKeyboard } from './takeKeyboard';
 import './SpreadsheetViewer.css';
 
@@ -123,10 +123,10 @@ export function SpreadsheetViewer({ blobUrl, fileName: _fileName }: SpreadsheetV
 
   // The grid is there once it has rows, a render after the loading ends.
   const hasRows = data.length > 0;
-  useEffect(() => takeKeyboard(containerRef.current), [hasRows]);
+  useLayoutEffect(() => takeKeyboard(containerRef.current), [hasRows]);
 
   // Track container size with ResizeObserver
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 

@@ -55,9 +55,14 @@ function Page({ children }: { children: ReactNode }) {
   );
 }
 
+/** Let the file load, and say what has the keyboard, and what was measured, at the moment it's on the page. */
 const loaded = (scroller: string) => {
   arrive();
-  return waitFor(() => expect(document.querySelector(scroller)).not.toBeNull());
+  return waitFor(() => {
+    const it = document.querySelector(scroller);
+    expect(it).not.toBeNull();
+    return { it, keyboard: document.activeElement, sized: measured.mock.calls.some(([el]) => el === it) };
+  });
 };
 
 const files = [
@@ -68,25 +73,26 @@ const files = [
 describe('reading a file with the keyboard', () => {
   it.each(files)('%s scrolls with it as soon as it has loaded', async (_what, viewer, scroller) => {
     render(<Page>{viewer}</Page>);
-    await loaded(scroller);
-    expect(document.activeElement).toBe(document.querySelector(scroller));
+    const { it, keyboard } = await loaded(scroller);
+    expect(keyboard).toBe(it);
   });
 
   it.each(files)('%s leaves it with someone who went back to type', async (_what, viewer, scroller) => {
     render(<Page>{viewer}</Page>);
     act(() => screen.getByText('In the writing').focus());
-    await loaded(scroller);
-    expect(document.activeElement).toBe(screen.getByText('In the writing'));
+    const { keyboard } = await loaded(scroller);
+    expect(keyboard).toBe(screen.getByText('In the writing'));
   });
 
   it('a spreadsheet’s grid is measured when it appears, so its rows fill a tall window', async () => {
     render(<Page>{files[1][1]}</Page>);
-    await loaded('.spreadsheet-scroll-container');
-    expect(measured).toHaveBeenCalledWith(document.querySelector('.spreadsheet-scroll-container'));
+    expect((await loaded('.spreadsheet-scroll-container')).sized).toBe(true);
   });
 
   it('the pages of a PDF take it, which are what scrolls', () => {
-    render(
+    // The reader comes into a file that's open already, once its bytes are there.
+    const view = render(<Page>{null}</Page>);
+    view.rerender(
       <Page>
         <PdfViewer blobUrl="blob:pdf" fileName="a.pdf" />
       </Page>,

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { takeKeyboard } from './takeKeyboard';
 import './TextViewer.css';
 
@@ -44,7 +44,7 @@ export function TextViewer({ blobUrl, fileName: _fileName }: TextViewerProps) {
     };
   }, [blobUrl]);
 
-  useEffect(() => takeKeyboard(contentRef.current), [loading]);
+  useLayoutEffect(() => takeKeyboard(contentRef.current), [loading]);
 
   // Sync scroll between gutter and content
   const handleContentScroll = useCallback(() => {

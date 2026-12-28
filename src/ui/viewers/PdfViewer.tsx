@@ -15,7 +15,7 @@
  * for a minimal floating strip while immersive.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Bookmark, Minimize2, TriangleAlert } from 'lucide-react';
 import { Icon } from '../icons';
 import { useActiveDocReadOnly, useActiveDocumentId } from '../../store/documentRegistry';
@@ -190,7 +190,7 @@ export function PdfViewer({
 
   // The pages take the keyboard, so scrolling and the shortcuts work at once.
   const pagesRef = controller.containerRef;
-  useEffect(() => takeKeyboard(pagesRef.current), [pagesRef]);
+  useLayoutEffect(() => takeKeyboard(pagesRef.current), [pagesRef]);
 
   const closeFindBar = useCallback(() => {
     setShowFind(false);
