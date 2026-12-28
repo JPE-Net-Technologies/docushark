@@ -21,6 +21,7 @@
 import { resumeCloudSignIn, type CloudSignInResult } from './cloudAuth';
 import { loadPendingSignIn, clearPendingSignIn, type PendingSignIn } from './pendingSignIn';
 import { completeCloudSignIn } from './completeCloudSignIn';
+import { noticeSignedIn } from './signedInNotice';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { usePersistenceStore } from '../store/persistenceStore';
 
@@ -89,6 +90,7 @@ async function start(): Promise<ActiveResume | null> {
         ...(result.workspaceSlug !== undefined ? { workspaceSlug: result.workspaceSlug } : {}),
       });
       await clearPendingSignIn();
+      noticeSignedIn(result.workspaceName);
       return result;
     } catch (err) {
       // Terminal: denied, expired, or a transport failure. The grant is spent

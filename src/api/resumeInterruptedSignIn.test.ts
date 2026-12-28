@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   clearPendingSignIn: vi.fn(async () => {}),
   completeCloudSignIn: vi.fn(async () => {}),
   resumeCloudSignIn: vi.fn(),
+  noticeSignedIn: vi.fn(),
   authenticated: false,
 }));
 
@@ -24,6 +25,7 @@ vi.mock('./pendingSignIn', () => ({
 }));
 vi.mock('./completeCloudSignIn', () => ({ completeCloudSignIn: h.completeCloudSignIn }));
 vi.mock('./cloudAuth', () => ({ resumeCloudSignIn: h.resumeCloudSignIn }));
+vi.mock('./signedInNotice', () => ({ noticeSignedIn: h.noticeSignedIn }));
 vi.mock('../store/relayDocumentStore', () => ({
   useRelayDocumentStore: { getState: () => ({ authenticated: h.authenticated }) },
 }));
@@ -112,6 +114,8 @@ describe('ensureSignInResumed', () => {
     );
     expect(h.clearPendingSignIn).toHaveBeenCalled();
     expect(getActiveResume()).toBeNull();
+    // Said here, as the sign-in window may not be open.
+    expect(h.noticeSignedIn.mock.calls).toEqual([['Alpha']]);
   });
 
   it('prefers the region-resolved relay URL from the token response', async () => {
@@ -137,6 +141,7 @@ describe('ensureSignInResumed', () => {
     await expect(active!.done).rejects.toThrow('access_denied');
     expect(h.clearPendingSignIn).toHaveBeenCalled();
     expect(h.completeCloudSignIn).not.toHaveBeenCalled();
+    expect(h.noticeSignedIn).not.toHaveBeenCalled();
     // Released, so a later attempt can start fresh rather than joining a corpse.
     expect(getActiveResume()).toBeNull();
   });

@@ -7,9 +7,9 @@
  *
  *  - the in-flight grant was destroyed by the panel's unmount cleanup, so an
  *    interrupted sign-in stranded an already-authorized device; and
- *  - the backdrop-dismiss guard covered only the polling window, leaving
- *    `success` and the WS connect dismissable — exactly when the signed-in view
- *    hasn't painted and a click-out looks reasonable to the user.
+ *  - the backdrop-dismiss guard covered only the polling window, leaving the
+ *    WS connect dismissable — exactly when the panel still looks unfinished and
+ *    a click-out looks reasonable to the user.
  *
  * The mocks follow the `vi.hoisted` + per-module `vi.mock` shape already used
  * by `src/api/restoreCloudSession.test.ts`.
@@ -32,6 +32,7 @@ const h = vi.hoisted(() => ({
   clearPendingSignIn: vi.fn(async () => {}),
   completeCloudSignIn: vi.fn(async () => {}),
   loadConnection: vi.fn(async () => null as unknown),
+  notice: vi.fn(),
 }));
 
 vi.mock('../../store/connectionStore', () => ({
@@ -52,7 +53,7 @@ vi.mock('../../store/persistenceStore', () => ({
   usePersistenceStore: (sel: (s: unknown) => unknown) => sel({ currentDocumentId: null }),
 }));
 vi.mock('../../store/notificationStore', () => ({
-  useNotificationStore: { getState: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }) },
+  useNotificationStore: { getState: () => ({ success: h.notice, error: vi.fn(), info: vi.fn() }) },
 }));
 vi.mock('../../services/removeWorkspace', () => ({ removeCurrentWorkspace: vi.fn() }));
 vi.mock('../../api/webClient', () => ({
@@ -110,8 +111,33 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+/** Starts a sign-in in the panel, as far as its code being on screen. */
+async function signInUpToTheCode() {
+  const result = deferred<{ token: string; expiresAt: number; workspaceName?: string }>();
+  h.beginCloudSignIn.mockResolvedValue({
+    userCode: 'WXYZ-1234',
+    verificationUri: 'http://web/auth/device',
+    verificationUriComplete: 'http://web/auth/device?user_code=WXYZ-1234',
+    grant: GRANT,
+    browserOpenFailed: false,
+    result: result.promise,
+    cancel: vi.fn(),
+  });
+  const onClose = vi.fn();
+  const onBusyChange = vi.fn();
+  const panel = <CloudConnectPanel onClose={onClose} onBusyChange={onBusyChange} />;
+  const { rerender } = render(panel);
+  fireEvent.click(await screen.findByRole('button', { name: 'Sign in with DocuShark Cloud' }));
+  await screen.findByText('WXYZ-1234');
+  /** The person approves it in the other tab. */
+  const approve = () =>
+    act(async () => result.resolve({ token: 'JWT', expiresAt: Date.now() + 60_000, workspaceName: 'Harbour Survey' }));
+  return { onClose, onBusyChange, approve, rerender: () => rerender(<CloudConnectPanel onClose={onClose} onBusyChange={onBusyChange} />) };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  h.completeCloudSignIn.mockResolvedValue(undefined);
   h.connState.status = 'disconnected';
   h.connState.user = null;
   h.connState.host = null;
@@ -140,7 +166,7 @@ describe('CloudConnectPanel — resuming an interrupted sign-in', () => {
     expect(h.beginCloudSignIn).not.toHaveBeenCalled();
   });
 
-  it('does NOT redeem the token itself — the resume service owns that', async () => {
+  it('closes once signed in, and leaves the token and the notice to the resume service', async () => {
     const done = deferred<{ workspaceName?: string }>();
     h.ensureSignInResumed.mockResolvedValue({
       grant: GRANT,
@@ -148,17 +174,20 @@ describe('CloudConnectPanel — resuming an interrupted sign-in', () => {
       cancel: vi.fn(),
     });
 
-    render(<CloudConnectPanel onClose={vi.fn()} successBeatMs={10_000} />);
+    const onClose = vi.fn();
+    render(<CloudConnectPanel onClose={onClose} />);
     await screen.findByText('WXYZ-1234');
+    expect(onClose).not.toHaveBeenCalled();
 
     await act(async () => {
       done.resolve({ workspaceName: 'Workspace Alpha' });
     });
 
-    await waitFor(() => expect(screen.getByText('Connected to Workspace Alpha')).toBeTruthy());
+    expect(onClose).toHaveBeenCalledTimes(1);
     // Boot may already have committed the session; a second call here would
     // redeem the same token twice.
     expect(h.completeCloudSignIn).not.toHaveBeenCalled();
+    expect(h.notice).not.toHaveBeenCalled();
   });
 
   it('surfaces a terminal resume failure as an error, not a silent reset', async () => {
@@ -182,47 +211,68 @@ describe('CloudConnectPanel — resuming an interrupted sign-in', () => {
   });
 });
 
+describe('CloudConnectPanel — once signed in', () => {
+  it('closes, and a notice names the workspace', async () => {
+    const { onClose, approve } = await signInUpToTheCode();
+    expect(onClose).not.toHaveBeenCalled();
+    await approve();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(h.notice.mock.calls).toEqual([['You’re signed in to Harbour Survey.']]);
+  });
+
+  it('closes when a saved session is used again', async () => {
+    h.loadConnection.mockResolvedValue({ relayUrl: 'http://relay', jwt: 'JWT', jwtExpiresAt: null, workspaceName: 'Harbour Survey' });
+    const onClose = vi.fn();
+    render(<CloudConnectPanel onClose={onClose} />);
+    await screen.findByText('Saved session token — sign in to resume');
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with DocuShark Cloud' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(h.beginCloudSignIn).not.toHaveBeenCalled();
+    expect(h.notice.mock.calls).toEqual([['You’re signed in to Harbour Survey.']]);
+  });
+
+  it('stays open and says why when the session can’t be set up', async () => {
+    h.completeCloudSignIn.mockRejectedValue(new Error('No room to save the session.'));
+    const { onClose, approve } = await signInUpToTheCode();
+    await approve();
+    expect(await screen.findByText('No room to save the session.')).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(h.notice).not.toHaveBeenCalled();
+  });
+
+  it('shows the workspace to whoever opens it signed in, and stays open', async () => {
+    h.cloudSignedIn = true;
+    h.connState.user = { id: 'u1', username: 'justin', role: 'owner' };
+    const onClose = vi.fn();
+    render(<CloudConnectPanel onClose={onClose} />);
+    expect(await screen.findByRole('button', { name: 'Sign out' })).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
 describe('CloudConnectPanel — dismissal guard', () => {
-  it('stays busy during the success beat, when phase has LEFT the poll window', async () => {
-    // The discriminating case. Under the old `onBusyChange(isAwaiting)` rule
-    // this window reported NOT busy, so a backdrop click during the "Connected"
-    // beat — before the signed-in view paints — dismissed the panel.
-    const onBusyChange = vi.fn();
-    const result = deferred<{ token: string; expiresAt: number; workspaceName?: string }>();
-    h.beginCloudSignIn.mockResolvedValue({
-      userCode: 'WXYZ-1234',
-      verificationUri: 'http://web/auth/device',
-      verificationUriComplete: 'http://web/auth/device?user_code=WXYZ-1234',
-      grant: GRANT,
-      browserOpenFailed: false,
-      result: result.promise,
-      cancel: vi.fn(),
-    });
+  it('stays busy, with the code on screen, until the session stands', async () => {
+    const session = deferred<void>();
+    h.completeCloudSignIn.mockReturnValue(session.promise);
+    const { onClose, onBusyChange, approve, rerender } = await signInUpToTheCode();
+    await approve();
 
-    render(
-      <CloudConnectPanel onClose={vi.fn()} onBusyChange={onBusyChange} successBeatMs={10_000} />,
-    );
-    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with DocuShark Cloud' }));
-    await screen.findByText('WXYZ-1234');
-
-    await act(async () => {
-      result.resolve({ token: 'JWT', expiresAt: Date.now() + 60_000, workspaceName: 'Alpha' });
-    });
-
-    // phase === 'success' (not 'awaiting'), so this asserts the widened window.
-    await waitFor(() => expect(screen.getByText('Connected to Alpha')).toBeTruthy());
-    // Let the busy effect flush. Without this the assertion races the passive
-    // effect and passes even against the old rule — which is exactly how this
-    // test read as green while proving nothing.
-    await act(async () => {
-      await Promise.resolve();
-    });
+    // The stores say "signed in" before the rest of it is done.
+    h.cloudSignedIn = true;
+    h.connState.user = { id: 'u1', username: 'justin', role: 'owner' };
+    await act(async () => rerender());
+    expect(screen.getByText('WXYZ-1234')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull();
     expect(onBusyChange).toHaveBeenLastCalledWith(true);
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => session.resolve());
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('stays busy during the WS connect, with no device-code poll running', async () => {
-    // Second discriminating case: `phase` is idle, so only `isConnecting` can
-    // hold the guard open. Old rule reported not-busy here too.
+    // `phase` is idle, so only `isConnecting` can hold the guard open. The rule
+    // before JP-455 reported not-busy here.
     const onBusyChange = vi.fn();
     h.connState.status = 'connecting';
 
