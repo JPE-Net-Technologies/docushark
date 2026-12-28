@@ -24,14 +24,14 @@ import { loadConnection } from './relayConnection';
 import { attemptTokenRefreshOutcome } from './tokenRefresh';
 import { RelayClient } from './relayClient';
 import { RestDocumentProvider } from './restDocumentProvider';
-import { userFromRelayToken, workspaceIdFromRelayToken } from './relayTokenUser';
+import { workspaceIdFromRelayToken } from './relayTokenUser';
+import { takeOnUserOf } from './sessionUser';
 import { relayFetch } from '../platform/relayFetch';
 import { rememberWorkspaceId } from '../store/activeWorkspace';
 import {
   startTokenExpirationMonitor,
   stopTokenExpirationMonitor,
   useConnectionStore,
-  type AuthenticatedUser,
 } from '../store/connectionStore';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useNotificationStore } from '../store/notificationStore';
@@ -129,8 +129,14 @@ export function standUpRestProvider(
   token: string,
   opts: { fetchList?: boolean } = {},
 ): void {
-  const fetchList = opts.fetchList ?? true;
   const relayStore = useRelayDocumentStore.getState();
+  // First, because what somebody may do with a document goes by who they are. The live WS
+  // path sets the user from MESSAGE_AUTH_RESPONSE, but a REST-only session never gets one.
+  const changed = takeOnUserOf(token);
+  // What another person could do with these documents doesn't hold for this one.
+  if (changed === 'person') relayStore.clearRelayDocuments();
+  // With another role, the list says again what may be done with each document.
+  const fetchList = (opts.fetchList ?? true) || changed !== null;
   const client = new RelayClient({
     baseUrl: relayUrl,
     token,
@@ -162,12 +168,6 @@ export function standUpRestProvider(
     /* malformed relayUrl — leave host unset (registration falls back to 'unknown') */
   }
 
-  // The live WS path sets the user from MESSAGE_AUTH_RESPONSE, but a REST-only
-  // session never gets one. Before the documents' side is told: what somebody
-  // may do with a document goes by the role.
-  const user = userOfSession(token, conn.user);
-  if (user?.id !== conn.user?.id || user?.role !== conn.user?.role) conn.setUser(user);
-
   relayStore.setAuthenticated(true, { skipFetch: !fetchList });
 
   // Keep the token renewing while no socket session does. That session's
@@ -176,19 +176,6 @@ export function standUpRestProvider(
   // renewed: the editor went on as if signed out of the workspace (DSK-289).
   // A live socket session keeps its own monitor.
   if (useConnectionStore.getState().status !== 'authenticated') startRestSessionTokenMonitor(relayUrl);
-}
-
-/**
- * Who somebody is, and what they are in the workspace, as the token says. The user
- * known so far may be another person, or have the role they have in the workspace
- * they came from. A name that's known stays with its person, and so does the role
- * where the token names no workspace: that relay has only one.
- */
-function userOfSession(token: string, known: AuthenticatedUser | null): AuthenticatedUser | null {
-  const user = userFromRelayToken(token);
-  if (!user || user.id !== known?.id) return user ?? known;
-  const role = workspaceIdFromRelayToken(token) === null ? known.role : user.role;
-  return { id: user.id, username: known.username, ...(role !== undefined ? { role } : {}) };
 }
 
 /**

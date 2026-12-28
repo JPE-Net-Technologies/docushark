@@ -87,6 +87,26 @@ describe('the role follows the workspace', () => {
     spy.mockRestore();
   });
 
+  it('another person starts without what the first could do with the documents', () => {
+    takesOn(token('ada', 'harbour', 'owner'));
+    useRelayDocumentStore.setState({ relayDocuments: { d1: { id: 'd1' } as never } });
+    takesOn(token('ben', 'harbour', 'member'));
+    expect(useRelayDocumentStore.getState().relayDocuments).toEqual({});
+    expect(useRelayDocumentStore.getState().authenticated).toBe(true);
+  });
+
+  it('the same person keeps the list, and has it read again only when their role is another', () => {
+    const told = vi.spyOn(useRelayDocumentStore.getState(), 'setAuthenticated');
+    takesOn(token('ada', 'harbour', 'owner'));
+    useRelayDocumentStore.setState({ relayDocuments: { d1: { id: 'd1' } as never } });
+    takesOn(token('ada', 'harbour', 'owner'));
+    expect(told).toHaveBeenLastCalledWith(true, { skipFetch: true });
+    takesOn(token('ada', 'harbour', 'viewer'));
+    expect(told).toHaveBeenLastCalledWith(true, { skipFetch: false });
+    expect(Object.keys(useRelayDocumentStore.getState().relayDocuments)).toEqual(['d1']);
+    told.mockRestore();
+  });
+
   it('a renewed token with nothing new in it tells nobody', () => {
     takesOn(token('ada', 'harbour', 'owner'));
     const before = useConnectionStore.getState().user;
