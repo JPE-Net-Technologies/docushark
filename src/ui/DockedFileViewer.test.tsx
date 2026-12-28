@@ -20,7 +20,9 @@ import type { FileViewerMode } from './fileViewerMode';
 import { FileViewerHost } from './FileViewerHost';
 import { useFileView } from './useFileView';
 import { cycleFocusRegion } from './layout/focusRegions';
+import type { Shape } from '../shapes/Shape';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { useDocumentStore } from '../store/documentStore';
 import { useSessionStore } from '../store/sessionStore';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 
@@ -155,6 +157,29 @@ describe('an open file and its document', () => {
     openFromWriting();
     openDocument('d1');
     expect(pane()).not.toBeNull();
+  });
+});
+
+describe('a file opened from its card', () => {
+  const card = { ...file('manual.txt'), id: 'f1', type: 'file' } as unknown as Shape;
+  const onPage = (shapes: Record<string, Shape>) => act(() => useDocumentStore.setState({ shapes }));
+  afterEach(() => onPage({}));
+
+  it.each<FileViewerMode>(['docked', 'floating', 'modal'])('closes when the card goes, and stays closed when it comes back: %s', (mode) => {
+    showAs(mode);
+    render(<Page />);
+    onPage({ f1: card });
+    act(() => useSessionStore.getState().openFileViewer('f1'));
+    expect(content()).not.toBeNull();
+
+    // Deleted, or another page opened, which has shapes of its own.
+    onPage({});
+    expect(content()).toBeNull();
+    writing().focus();
+    // Undone, or the page opened again, while someone types.
+    onPage({ f1: card });
+    expect(content()).toBeNull();
+    expect(document.activeElement).toBe(writing());
   });
 });
 

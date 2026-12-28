@@ -36,6 +36,9 @@ export function FileViewerHost() {
   const focus = useSessionStore((s) => s.relaxedFocus);
   const fullscreen = useSessionStore((s) => s.editorFullscreen);
   const placement = view?.placement ?? null;
+  // Its card was deleted, or another page opened. Left open, the file would be
+  // back with the card, and take the keyboard from whatever has it by then.
+  const cardIsGone = useSessionStore((s) => s.viewingFile !== null) && view === null;
   const last = useRef({ documentId, layout, focus, placement });
   useLayoutEffect(() => {
     const before = last.current;
@@ -47,8 +50,8 @@ export function FileViewerHost() {
     // The writing's full screen asks for the writing alone: a file that was docked, which
     // none is in full screen, goes.
     const writingAskedFor = fullscreen && before.placement !== null;
-    if (leftItsDocument || canvasAskedFor || writingAskedFor) close();
-  }, [documentId, layout, focus, fullscreen, placement, close]);
+    if (leftItsDocument || canvasAskedFor || writingAskedFor || cardIsGone) close();
+  }, [documentId, layout, focus, fullscreen, placement, cardIsGone, close]);
 
   if (!view || view.mode === 'docked') return null;
   const Viewer = view.mode === 'floating' ? FloatingFileViewer : FileViewerModal;
