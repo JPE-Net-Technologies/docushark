@@ -27,6 +27,7 @@ import {
   useDocumentRegistry,
 } from './documentRegistry';
 import { act, renderHook } from '@testing-library/react';
+import { useConnectionStore } from './connectionStore';
 import { setMovingToTrash } from './movingToTrash';
 import { clearNotLive, setNotLive } from './notLive';
 import type { ExternalDocument } from '../types/DocumentRegistry';
@@ -276,7 +277,18 @@ describe('the read-only gate says why (activeDocReadOnlyReason)', () => {
     expect(answers()).toEqual([null, null]);
   });
 
+  it('says to sign in first of a document that isn’t fully here, to somebody who is signed out', () => {
+    useConnectionStore.setState({ token: null });
+    expect(readOnlyExplanation('not-here-yet')).toBe(
+      'This document isn’t fully on this device yet. You can edit it once you’re signed in.',
+    );
+    expect(cannotAddNotice('not-here-yet')).toBe(
+      'This document isn’t fully on this device yet, so nothing can be added to it. You can edit it once you’re signed in.',
+    );
+  });
+
   it('each reason has its words, and one that keeps it from going live says when that ends', () => {
+    useConnectionStore.setState({ token: 'signed in' });
     expect(readOnlyNotice('view-only')).toBe('This document is view only');
     expect(readOnlyNotice('moving-to-trash')).toBe('This document is moving to Trash');
     expect(readOnlyNotice('not-here-yet')).toBe('This document isn’t fully on this device yet');

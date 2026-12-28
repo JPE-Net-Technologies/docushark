@@ -4,32 +4,35 @@
  *
  * Only when somebody asks for it. Whichever device's copy goes back first
  * becomes the document for everybody, so the person is asked again if the
- * workspace's list says that it was changed after this copy was made. And the
- * save names the version in that list: if another device was faster, the relay
- * refuses it, and this copy is kept apart.
+ * workspace's list says that it was changed after this copy was made, or if
+ * nothing says when that was. And the save names the version in that list: if
+ * another device was faster, the relay refuses it, and this copy is kept apart.
+ *
+ * Asked, too, if the copy goes back with text that isn't in the sync data here.
+ * A device that has the document open has it in its own, and the two add up.
  *
  * The document takes no edits meanwhile, as before (`notLive.ts`).
  */
-import { DOMSerializer } from '@tiptap/pm/model';
 import { askWorkspaceFor, joinAgain, joinOnceKeptApart, noteMissing } from '../collaboration/refusedDocument';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
+import { proseHtml } from '../collaboration/proseHtml';
 import { ensureProseSchema } from '../collaboration/proseSchema';
 import type { YjsDocument } from '../collaboration/YjsDocument';
 import { resolveDrawOrder } from '../shapes/GroupHierarchy';
 import { useNotificationStore } from '../store/notificationStore';
+import { pendingPagesForDoc } from '../store/pendingSyncPages';
 import {
   createDocumentFromPageStore,
+  isProseHtmlEmpty,
   loadDocumentFromStorage,
   putBackOnHost,
   usePersistenceStore,
 } from '../store/persistenceStore';
-import { copyIsFrom, type DiagramDocument } from '../types/Document';
+import { isStorageFull } from '../store/storageFull';
+import { copyIsFrom, type CopyTime, type DiagramDocument } from '../types/Document';
 import { confirmDialog } from '../ui/confirm/confirmStore';
 import { formatMoment, formatMoments } from '../utils/formatMoment';
 import { transferErrorCode } from './transferErrors';
-
-/** When this device's copy of a document is from: when it last had everything the workspace did. */
-export type CopyTime = number | 'unknown';
 
 /** When the copy of the open document on this device is from. Null when there's no copy. */
 export function timeOfCopyHere(docId: string): CopyTime | null {
@@ -46,12 +49,7 @@ async function sharedText(doc: DiagramDocument, shared: YjsDocument): Promise<Re
   );
   if (withText.length === 0) return {};
   const schema = await ensureProseSchema();
-  const html = (pageId: string) => {
-    const out = document.createElement('div');
-    out.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(schema.nodeFromJSON(shared.getProse(pageId)).content));
-    return out.innerHTML;
-  };
-  return Object.fromEntries(withText.map((pageId) => [pageId, html(pageId)]));
+  return Object.fromEntries(withText.map((pageId) => [pageId, proseHtml(shared, pageId, schema)]));
 }
 
 /**
@@ -84,21 +82,31 @@ async function copyHere(docId: string): Promise<{ doc: DiagramDocument; textFoll
   return { doc, textFollows: new Set(Object.keys(text)) };
 }
 
+/** Whether the copy goes back with text that isn't in the sync data here. Pages made here offline are handed over apart. */
+function bringsText({ id: docId, richTextPages }: DiagramDocument, textFollows: ReadonlySet<string>): boolean {
+  const apart = new Set([...textFollows, ...pendingPagesForDoc(docId)]);
+  return Object.entries(richTextPages?.pages ?? {}).some(([id, { content }]) => !apart.has(id) && !isProseHtmlEmpty(content));
+}
+
+const TEXT_TWICE = 'If the document is open on another device, its text can end up in it twice. Close it there first, or put the copy back from there.';
+
 /** Whether to put back a copy that isn't known to have everything the workspace last did. */
-function askFirst(copy: CopyTime, changedAt: number): Promise<boolean> {
+function askIfOlder(copy: CopyTime, changedAt: number, canDouble: boolean): Promise<boolean> {
   const [here, there] = copy === 'unknown' ? [null, formatMoment(changedAt)] : formatMoments(copy, changedAt);
+  const newer = 'Another device may have a newer copy. The one that is put back becomes the document for everybody.';
   return confirmDialog({
     title: 'Put this copy back?',
     message: here
       ? `This device’s copy is from ${here}. The workspace says the document was changed later, on ${there}.`
       : `The workspace says the document was last changed on ${there}. It isn’t known when this device’s copy is from.`,
-    details: 'Another device may have a newer copy. The one that is put back becomes the document for everybody.',
+    details: canDouble ? `${newer} ${TEXT_TWICE}` : newer,
     confirmLabel: 'Put this copy back',
   });
 }
 
 /** What a person can do about a copy that couldn't be put back. */
 function whatToDo(error: unknown): string {
+  if (isStorageFull(error)) return 'There’s no room left on this device. Free some space and try again.';
   switch (transferErrorCode(error)) {
     case 'storage_full':
       return 'The workspace has no storage left for it.';
@@ -128,9 +136,13 @@ export async function putCopyBack(): Promise<void> {
     let isBack = false;
     if (!hasContent) {
       if (!listed) return noteMissing(false);
-      const isOlder = time === 'unknown' || listed.modifiedAt > time;
-      if (isOlder && !((await askFirst(time, listed.modifiedAt)) && isLost())) return;
       const { doc, textFollows } = await copyHere(docId);
+      const isOlder = time === 'unknown' || listed.modifiedAt > time;
+      const canDouble = bringsText(doc, textFollows);
+      const isAgreed = isOlder
+        ? askIfOlder(time, listed.modifiedAt, canDouble)
+        : !canDouble || confirmDialog({ title: 'Put this copy back?', message: TEXT_TWICE, confirmLabel: 'Put this copy back' });
+      if (!((await isAgreed) && isLost())) return;
       isBack = await putBackOnHost(doc, listed.serverVersion ?? 0, textFollows);
       if (!isLost()) return;
     }

@@ -21,6 +21,7 @@ import { useCollaborationSync } from '../collaboration/useCollaborationSync';
 import { useAutoSaveInstall } from '../hooks/useAutoSave';
 import { relayFetch } from '../platform/relayFetch';
 import { secureStore } from '../platform/secureStore';
+import { openDocumentById } from '../services/openDocument';
 import type { Shape } from '../shapes/Shape';
 import { cancelPendingAutoSave } from '../store/autoSaveGuard';
 import { useConnectionStore } from '../store/connectionStore';
@@ -243,6 +244,7 @@ export async function signIn(openDocId?: string): Promise<void> {
 
 /** Close it, and leave nothing of it to the next test. */
 export function closeApp(): void {
+  makeRoom();
   cleanup();
   cancelPendingAutoSave();
   useCollaborationStore.getState().stopSession();
@@ -276,6 +278,39 @@ export async function reconnect(): Promise<void> {
   await settle();
 }
 
+/** Makes room again, if it was filled. */
+let makeRoom = () => {};
+/** This browser has no room left for anything that grows. Returns what makes room again. */
+export function fillStorage(): () => void {
+  const store = Storage.prototype.setItem;
+  const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+    if (value.length > (this.getItem(key)?.length ?? 0)) throw new DOMException('full', 'QuotaExceededError');
+    store.call(this, key, value);
+  });
+  return (makeRoom = () => full.mockRestore());
+}
+
+/**
+ * Open another document, let something happen meanwhile, and open this one again
+ * from the list. `synced` is what its sync data on this device has by then.
+ */
+export async function openAgain(id: string, meanwhile: () => void = () => undefined): Promise<void> {
+  const synced = syncDataHere();
+  await openSaved({ body: savedDocument() });
+  await settle();
+  meanwhile();
+  await openFromList(id);
+  loadSyncData(id, synced);
+}
+/** What the open document's sync data on this device has. */
+export const syncDataHere = () => encodeStateAsUpdate(useCollaborationStore.getState().getYjsDocument()!.getDoc());
+export async function openFromList(id: string): Promise<void> {
+  await act(async () => {
+    await useRelayDocumentStore.getState().fetchDocumentList();
+    await openDocumentById(id);
+  });
+}
+
 export const box = (id: string) =>
   ({ id, type: 'rectangle', x: 0, y: 0, width: 10, height: 10, rotation: 0, opacity: 1, fill: '#111111' }) as unknown as Shape;
 export const draw = (id: string) => act(() => useDocumentStore.getState().addShape(box(id)));
@@ -303,8 +338,7 @@ export async function openSaved({ body = savedDocument(), permission = 'owner' a
   return body.id;
 }
 /** This device had the open document live before: its sync data loads. */
-export function loadSyncData(id: string): void {
-  const update = encodeStateAsUpdate(ydocOf(id));
+export function loadSyncData(id: string, update = encodeStateAsUpdate(ydocOf(id))): void {
   act(() => applyUpdate(useCollaborationStore.getState().getYjsDocument()!.getDoc(), update));
 }
 /** The workspace loses a document's content. */

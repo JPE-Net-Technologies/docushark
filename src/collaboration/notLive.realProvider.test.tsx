@@ -19,10 +19,11 @@ import { usePageStore } from '../store/pageStore';
 import { loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import {
-  autosave, closeApp, draw, drawn, inWorkspace, lose, notices, openSaved, reconnect, relay, savedDocument, settle, signIn,
-  someoneSaves, startApp,
+  autosave, closeApp, draw, drawn, fillStorage, inWorkspace, loadSyncData, lose, notices, openSaved, reconnect, relay, savedDocument,
+  settle, signIn, someoneSaves, startApp, syncDataHere,
 } from '../test/workspaceRelay';
 import { useCollaborationStore } from './collaborationStore';
+import { ensureCollabSessionForDoc } from './ensureCollabSession';
 import { getSyncStateManager } from './SyncStateManager';
 
 beforeEach(() => startApp());
@@ -346,6 +347,38 @@ describe('a workspace document the workspace has nothing of', () => {
     expect(relay.saves).toEqual([]);
   });
 
+  it('is held back while there is no room for what was done here, saved or not, and that is kept apart once there is', async () => {
+    const id = await openGone();
+    const makeRoom = fillStorage();
+    draw('mine');
+    act(() => usePageStore.getState().renamePage('p1', 'Moorings'));
+    await autosave();
+    expect(storedHere(id)).toEqual(['theirs']); // the save found no room either
+    someoneSaves(savedDocument(['theirs', 'newer'], [], id));
+    await settle();
+    expect(collab().joinRefusal).toBe('unlisted');
+    expect(drawn()).toEqual(['mine', 'theirs']);
+    expect(notices()).toContainEqual(expect.stringContaining('There’s no room on this device for your changes to “Plan”.'));
+
+    makeRoom();
+    await reconnect();
+    expect(collab()).toMatchObject({ isAdopted: true, joinRefusal: null });
+    expect(personalCopies()).toEqual([['Plan (my changes)', 'mine', 'theirs']]);
+    const [copy] = Object.values(usePersistenceStore.getState().documents).filter(({ isRelayDocument }) => !isRelayDocument);
+    expect(loadDocumentFromStorage(copy!.id)!.pages['p1']!.name).toBe('Moorings');
+  });
+
+  it('comes back with what was done here kept apart when its stored copy has gone, too', async () => {
+    const id = await openGone();
+    draw('mine');
+    await autosave();
+    localStorage.removeItem(`docushark-doc-${id}`); // another tab, making room
+    someoneSaves(savedDocument(['theirs', 'newer'], [], id));
+    await settle();
+    expect(collab()).toMatchObject({ isAdopted: true, joinRefusal: null });
+    expect(personalCopies()).toEqual([['Plan (my changes)', 'mine', 'theirs']]);
+  });
+
   it('merges when it comes back if it had been live here: its sync data has all that was done', async () => {
     const id = await openSaved();
     await settle();
@@ -360,5 +393,46 @@ describe('a workspace document the workspace has nothing of', () => {
     expect(personalCopies()).toEqual([]);
     expect(inWorkspace(id)).toEqual(['mine', 'newer']);
     expect(relay.saves).toEqual([]);
+  });
+});
+
+describe('a refusal that passes', () => {
+  it.each([['live here before', true], ['never live here', false]])('ends with this browser’s storage full, too (%s)', async (_, wasLive) => {
+    const id = await openSaved();
+    if (wasLive) await settle();
+    relay.knows = false;
+    if (wasLive) await reconnect();
+    else await settle();
+    expect(collab().joinRefusal).toBe('refused');
+    fillStorage();
+    relay.knows = true;
+    await reconnect();
+    expect(collab()).toMatchObject({ isAdopted: true, joinRefusal: null });
+    expect(activeDocReadOnlyReason()).toBeNull();
+    expect(mark(id)).toBe('synced');
+    draw('mine');
+    await settle();
+    expect(inWorkspace(id)).toEqual(['mine', 'theirs']);
+  });
+
+  it('is over with its session: opened again without a connection, the document can be edited, as its sync data is here', async () => {
+    const id = await openSaved();
+    await settle();
+    Object.assign(relay, { knows: false, rest: () => 503 }); // a relay that has only just started
+    await reconnect();
+    expect(collab().joinRefusal).toBe('refused');
+    Object.assign(relay, { knows: true, letsIn: false });
+    await reconnect();
+    const synced = syncDataHere();
+    act(() => usePersistenceStore.getState().newDocument());
+    await settle();
+    await act(async () => {
+      usePersistenceStore.getState().loadRemoteDocument(loadDocumentFromStorage(id)!);
+      await ensureCollabSessionForDoc(id);
+    });
+    loadSyncData(id, synced);
+    await settle(20_000);
+    expect(collab().isAdopted).toBe(true);
+    expect(activeDocReadOnlyReason()).toBeNull();
   });
 });

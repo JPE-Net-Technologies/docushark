@@ -37,6 +37,7 @@ vi.mock('./TiptapEditorContext', () => ({
 }));
 
 import { DocumentEditorToolbar } from './DocumentEditorToolbar';
+import { useConnectionStore } from '../store/connectionStore';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 
 beforeEach(() => {
@@ -94,6 +95,7 @@ describe('DocumentEditorToolbar', () => {
     ['not-here-yet', 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.'],
     ['content-lost', 'The workspace has lost this document’s content. You can edit it once a copy has been put back.'],
   ])('on a document that can’t go live (%s), says why and until when, for as long as that lasts', (reason, says) => {
+    useConnectionStore.setState({ token: 'signed in' });
     vi.useFakeTimers();
     // Neither of the view-only notice's ways to go applies: this one is news.
     useUIPreferencesStore.setState({ viewOnlyNoticeDismissed: true });

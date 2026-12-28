@@ -8,7 +8,7 @@
  */
 
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
 import type { DiagramDocument, DocumentMetadata } from '../types/Document';
 import { tagsEqual } from '../types/DocumentTags';
 import {
@@ -31,8 +31,10 @@ import {
 } from '../types/DocumentRegistry';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { activeWorkspaceId } from './activeWorkspace';
+import { useConnectionStore } from './connectionStore';
 import { isMovingToTrash, useMovingToTrash } from './movingToTrash';
 import { useWhyNotLive, whyNotLive, type NotLiveReason } from './notLive';
+import { storageThatCanBeFull } from './storageFull';
 
 /**
  * JP-117: resolve the relay a doc belongs to, first-set and never clobbered.
@@ -736,6 +738,8 @@ export const useDocumentRegistry = create<DocumentRegistryState & DocumentRegist
     }),
     {
       name: 'docushark-document-registry',
+      // An index of what is stored and listed elsewhere.
+      storage: createJSONStorage(() => storageThatCanBeFull),
       // v2 (JP-370): relay records gained `workspaceId`. Pre-v2 remote/cached
       // entries have none, so they'd be filtered out of the (now
       // workspace-scoped) browser anyway; drop them on merge so the registry
@@ -931,21 +935,22 @@ export function isNotLive(reason: ReadOnlyReason | null): reason is NotLiveReaso
 }
 
 /** When a document that can't go live can be edited: what a person can do about it. */
-const EDITABLE_ONCE: Readonly<Record<NotLiveReason, string>> = {
-  'not-here-yet': 'You can edit it once your workspace can be reached.',
-  'content-lost': 'You can edit it once a copy has been put back.',
-};
+function editableOnce(reason: NotLiveReason): string {
+  if (reason === 'content-lost') return 'You can edit it once a copy has been put back.';
+  const isSignedIn = useConnectionStore.getState().token !== null;
+  return `You can edit it once ${isSignedIn ? 'your workspace can be reached' : 'you’re signed in'}.`;
+}
 
 /** Why the document can't be edited, for a surface that says that and no more. */
 export function readOnlyExplanation(reason: ReadOnlyReason): string {
   const notice = readOnlyNotice(reason);
-  return isNotLive(reason) ? `${notice}. ${EDITABLE_ONCE[reason]}` : notice;
+  return isNotLive(reason) ? `${notice}. ${editableOnce(reason)}` : notice;
 }
 
 /** What every surface that adds to the document says when it can't. */
 export function cannotAddNotice(reason: ReadOnlyReason): string {
   const notice = `${readOnlyNotice(reason)}, so nothing can be added to it.`;
-  return isNotLive(reason) ? `${notice} ${EDITABLE_ONCE[reason]}` : notice;
+  return isNotLive(reason) ? `${notice} ${editableOnce(reason)}` : notice;
 }
 
 /**

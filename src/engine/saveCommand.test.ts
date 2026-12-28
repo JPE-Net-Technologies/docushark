@@ -23,6 +23,7 @@ vi.mock('../store/documentRegistry', async (importOriginal) => ({
 
 import { commandShortcut, dispatchKey } from './CommandRegistry';
 import { useNotificationStore } from '../store/notificationStore';
+import { usePersistenceStore } from '../store/persistenceStore';
 
 function modS(): KeyboardEvent {
   return new KeyboardEvent('keydown', { key: 's', ctrlKey: true, cancelable: true });
@@ -31,6 +32,7 @@ function modS(): KeyboardEvent {
 beforeEach(() => {
   vi.clearAllMocks();
   doc.readOnly = null;
+  usePersistenceStore.setState({ relayDocContentPending: false });
   vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
 });
 
@@ -80,9 +82,11 @@ describe('Save now on Mod+S (DSK-203)', () => {
 
   it.each([
     ['not-here-yet', 'This document isn’t fully on this device yet, so there is nothing to save.'],
-    ['content-lost', 'The workspace has lost this document’s content, so there is nothing to save.'],
-  ])('on a document that can’t go live (%s), saves only what was still waiting, and says why', (reason, message) => {
+    ['content-lost', 'The workspace has lost this document’s content. The copy on this device is saved.'],
+    ['content-lost', 'The workspace has lost this document’s content, so there is nothing to save.', true],
+  ])('on a document that can’t go live (%s), saves only what was still waiting, and says why: %s', (reason, message, hasNoCopy = false) => {
     doc.readOnly = reason;
+    usePersistenceStore.setState({ relayDocContentPending: hasNoCopy });
     const info = vi.spyOn(useNotificationStore.getState(), 'info');
     expect(dispatchKey(modS(), 'global')).toBe(true);
     expect(save).not.toHaveBeenCalled(); // its saved copy would count as newer than it is

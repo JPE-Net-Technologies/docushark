@@ -149,11 +149,17 @@ export interface DiagramDocument {
   serverVersion?: number;
   /**
    * When this device's copy of a workspace document last had everything the
-   * workspace did (ms), if it was saved here since without the workspace. Read
-   * it with {@link copyIsFrom}. A device's own note: no body sent to the relay
-   * has it (`serializeDocForRest`).
+   * workspace did. Read it with {@link copyIsFrom}. This and the next are a
+   * device's own notes: no body sent to the relay has them
+   * (`serializeDocForRest`).
    */
-  upToDateAt?: number;
+  upToDateAt?: CopyTime;
+  /**
+   * That the document's sync data on this device has everything in this copy:
+   * it was saved from views that followed that. A copy without this can have
+   * more, as one that came whole from the workspace (`refusedDocument.ts`).
+   */
+  isInSyncData?: true;
 
   // Whiteboard fields (Phase 18.3)
   /** Whiteboard state for sticky notes */
@@ -316,12 +322,16 @@ export function createDocument(name: string, docId: string, pageId: string): Dia
   };
 }
 
+/** When a device's copy of a workspace document last had everything the workspace did (ms). */
+export type CopyTime = number | 'unknown';
+
 /**
- * When a device's copy of a workspace document last had everything the workspace
- * did. `modifiedAt` alone says when it was last saved here, with or without that.
+ * When a copy is from. `modifiedAt` alone says when it was last saved here, with
+ * or without what the workspace had by then: a copy that an earlier version
+ * saved says no more than that.
  */
-export function copyIsFrom(copy: DiagramDocument): number {
-  return copy.upToDateAt ?? copy.modifiedAt;
+export function copyIsFrom(copy: DiagramDocument): CopyTime {
+  return copy.upToDateAt ?? 'unknown';
 }
 
 /**

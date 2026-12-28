@@ -18,10 +18,10 @@ import { activeDocReadOnlyReason, useDocumentRegistry } from '../store/documentR
 import { useDocumentStore } from '../store/documentStore';
 import { useNotLiveStore } from '../store/notLive';
 import { usePageStore } from '../store/pageStore';
-import { loadDocumentFromStorage, saveDocumentPdfSettings, usePersistenceStore } from '../store/persistenceStore';
+import { loadDocumentFromStorage, saveDocumentPdfSettings, saveDocumentToStorage, usePersistenceStore } from '../store/persistenceStore';
 import {
-  autosave, box, closeApp, draw, drawn, inWorkspace, loadSyncData, lose, notices, openSaved, reconnect, relay, savedDocument,
-  settle, signIn, someoneSaves, startApp, writtenInWorkspace, ydocOf,
+  autosave, box, closeApp, draw, drawn, fillStorage, inWorkspace, loadSyncData, lose, notices, openAgain, openFromList, openSaved, reconnect, relay,
+  savedDocument, settle, signIn, someoneSaves, startApp, syncDataHere, writtenInWorkspace, ydocOf,
 } from '../test/workspaceRelay';
 import { copyIsFrom, type DiagramDocument } from '../types/Document';
 import { formatMoment } from '../utils/formatMoment';
@@ -243,6 +243,7 @@ describe('a document whose content the workspace has lost', () => {
     await settle();
     relay.savingTakes = 2_000;
     await putBack();
+    if (text.length > 0) await answer('Put this copy back');
     await settle();
     expect(activeDocReadOnlyReason()).toBeNull(); // live by the news alone
     await settle(3_000);
@@ -498,6 +499,29 @@ describe('how old the copy on this device is', () => {
     expect(copyIsFrom(stored(id))).toBe(stored(id).modifiedAt);
   });
 
+  it('isn’t known of a copy that an earlier version saved, so that is asked about', async () => {
+    const id = await openLost();
+    const { upToDateAt: _from, ...copy } = stored(id);
+    saveDocumentToStorage({ ...copy, modifiedAt: Date.now() }); // offline, maybe
+    await settle();
+    expect(banner()).toContain('This device has a copy.');
+    await putBack();
+    expect(question()!.textContent).toContain('It isn’t known when this device’s copy is from.');
+    await answer('Cancel');
+    expect(relay.saves).toEqual([]);
+  });
+
+  it('is when it was put back, if nothing was heard of it since', async () => {
+    const id = await openLost();
+    await settle();
+    // The save is taken, and the connection goes.
+    relay.tells = false;
+    relay.rest = (_, method) => void (method === 'PUT' && (relay.letsIn = false));
+    await putBack();
+    expect(relay.saves).toHaveLength(1);
+    expect(copyIsFrom(stored(id))).toBeGreaterThan(lastWeek);
+  });
+
   it('is of no concern to a personal document', async () => {
     draw('mine');
     act(() => usePersistenceStore.getState().saveDocumentAs('Mine'));
@@ -531,22 +555,27 @@ describe('a document whose content the workspace has lost, and whose sync data t
   it('shows that, which is the newest there is here, and puts it back page by page, its text once', async () => {
     await ensureProseSchema();
     const id = await openSaved({ body: { ...twoPages(['old']), modifiedAt: lastWeek } });
-    // Synced since the saved copy was made: a page that isn't open, too.
+    await autosave();
+    // Synced since the page was opened, which it isn't here.
     const shared = ydocOf(id);
     shared.getMap('shapes:p2').set('new', box('new'));
+    shared.getMap('shapes:p2').set('old', { ...box('old'), x: 50 });
     shared.getArray('shapeOrder:p2').push(['new']);
+    relay.docs.get(id)!.modifiedAt = Date.now();
     loadSyncData(id);
-    lose(id);
+    await openAgain(id, () => lose(id));
     await settle();
     expect(collab().isAdopted).toBe(true);
     expect(activeDocReadOnlyReason()).toBe('content-lost');
+    expect(banner()).toContain('This device has a copy from ');
+    expect([keptApart(), notices()]).toEqual([[], []]); // the saved copy is only older
     expect(usePageStore.getState().pages['p2']!.shapeOrder).toEqual(['old']); // what the stores have of it
     await autosave();
     expect(relay.saves).toEqual([]);
 
     await putBack();
     const [sent] = relay.saves;
-    expect(sent!.body.pages['p2']).toMatchObject({ shapeOrder: ['old', 'new'], shapes: { new: { id: 'new' } } });
+    expect(sent!.body.pages['p2']).toMatchObject({ shapeOrder: ['old', 'new'], shapes: { new: { id: 'new' }, old: { x: 50 } } });
     // The relay would make new text of it, beside the text that the sync brings.
     expect(sent!.body.richTextPages!.pages['w1']!.content).toBe('');
     await settle();
@@ -576,12 +605,36 @@ describe('a document whose content the workspace has lost, and whose sync data t
     expect(Object.keys(loadDocumentFromStorage(id)!.pages['p1']!.shapes).sort()).toEqual(['later', 'theirs']);
   });
 
-  it('sends the text with the copy when it’s only in the saved one', async () => {
+  it('sends the text with the copy when it’s only in the saved one, and asks before it does', async () => {
     const id = await openLost({ body: twoPages([]) });
     await settle();
     expect(collab().isAdopted).toBe(false);
     await putBack();
+    // Another device can have the document open, with that text in its sync data.
+    expect(question()!.textContent).toContain('its text can end up in it twice');
+    expect(question()!.textContent).not.toContain('This device’s copy is from');
+    await answer('Cancel');
+    expect(relay.saves).toEqual([]);
+
+    relay.docs.get(id)!.modifiedAt = Date.now() - DAY;
+    await putBack();
+    expect(question()!.textContent).toContain('This device’s copy is from');
+    expect(question()!.textContent).toContain('its text can end up in it twice');
+    await answer('Put this copy back');
     await settle();
+    expect(writtenInWorkspace(id, 'w1')).toEqual(['First', 'Second']);
+  });
+
+  it('has its text once when it’s open here while another device puts the same text back', async () => {
+    await ensureProseSchema();
+    const id = await openSaved({ body: savedDocument(['theirs'], ['First', 'Second']) });
+    await settle();
+    lose(id);
+    await reconnect();
+    expect(collab()).toMatchObject({ isAdopted: true, joinRefusal: 'content-lost' });
+    someoneSaves(savedDocument(['theirs'], ['First', 'Second'], id));
+    await settle();
+    expect(activeDocReadOnlyReason()).toBeNull();
     expect(writtenInWorkspace(id, 'w1')).toEqual(['First', 'Second']);
   });
 
@@ -622,5 +675,206 @@ describe('a document whose content the workspace has lost, and whose sync data t
     expect(inWorkspace(id)).toEqual(['mine', 'newer', 'theirs']);
     expect(keptApart()).toEqual([]);
     expect(relay.saves).toEqual([]);
+  });
+});
+
+/**
+ * The workspace's copy is saved here as soon as a document opens; what syncs
+ * comes a moment later, if the connection holds.
+ */
+describe('a document whose content the workspace has lost, and whose saved copy here has more than its sync data', () => {
+  const shapesOf = (id: string) => Object.keys(loadDocumentFromStorage(id)!.pages['p1']!.shapes).sort();
+  const textOf = (id: string) => loadDocumentFromStorage(id)!.richTextPages!.pages['w1']!.content;
+  const colleagues = () => Object.values(usePersistenceStore.getState().documents).find(({ name }) => name === 'Plan (other version)');
+
+  /**
+   * Live here once. A colleague works on it while it's closed here. It's opened
+   * for a moment, too short to sync, and then its content is lost. What had
+   * synced here is returned.
+   */
+  async function openedForAMoment(theirs: DiagramDocument): Promise<Uint8Array> {
+    const { id } = theirs;
+    await ensureProseSchema();
+    await openSaved({ body: { ...savedDocument(['theirs'], ['First'], id), modifiedAt: lastWeek } });
+    await autosave();
+    const synced = syncDataHere();
+    await openSaved({ body: savedDocument() });
+    await settle();
+    Object.assign(relay.docs.get(id)!, { body: { ...theirs, modifiedAt: Date.now() - DAY }, live: null, version: 2, modifiedAt: Date.now() - DAY });
+    await openFromList(id);
+    expect(shapesOf(id)).toEqual(Object.keys(theirs.pages['p1']!.shapes).sort());
+    await openSaved({ body: savedDocument() });
+    await settle();
+    lose(id);
+    return synced;
+  }
+
+  it('keeps that copy apart before the older one is shown, and asks before that one goes back', async () => {
+    const id = 'briefly';
+    const synced = await openedForAMoment(savedDocument(['theirs', 'colleague'], ['First', 'Second'], id));
+    await openFromList(id);
+    expect(drawn()).toEqual(['colleague', 'theirs']);
+    loadSyncData(id, synced);
+    await settle();
+    expect(activeDocReadOnlyReason()).toBe('content-lost');
+    expect(drawn()).toEqual(['theirs']); // as the document's sync data has it
+    const other = colleagues()!;
+    expect(shapesOf(other.id)).toEqual(['colleague', 'theirs']);
+    expect(textOf(other.id)).toBe('<p>First</p><p>Second</p>');
+    expect(loadDocumentFromStorage(other.id)).not.toHaveProperty('upToDateAt');
+    expect(notices()).toEqual([
+      'This device had two versions of “Plan”. One is open now. The other is in “Plan (other version)”, a local document.',
+    ]);
+
+    // The time it was saved is that of the other one.
+    await autosave();
+    expect(shapesOf(id)).toEqual(['theirs']);
+    expect(banner()).toContain('This device has a copy.');
+    await putBack();
+    expect(question()!.textContent).toContain('It isn’t known when this device’s copy is from.');
+    await answer('Put this copy back');
+    expect(inWorkspace(id)).toEqual(['theirs']);
+    expect(writtenInWorkspace(id, 'w1')).toEqual(['First']);
+  });
+
+  it.each([
+    ['a shape less', savedDocument([], ['First'], 'less')],
+    ['other text', savedDocument(['theirs'], ['First, corrected'], 'text')],
+    ['another name for a page', { ...savedDocument(['theirs'], ['First'], 'page'), pages: { p1: { ...savedDocument().pages['p1']!, name: 'Moorings' } } }],
+    ['a reference', { ...savedDocument(['theirs'], ['First'], 'reference'), references: { items: { r1: { id: 'r1', type: 'book', title: 'Tides' } }, itemOrder: ['r1'] } }],
+    ['one more page', { ...savedDocument(['theirs'], ['First'], 'pages'), pages: { p1: savedDocument().pages['p1']!, p2: { ...savedDocument([]).pages['p1']!, id: 'p2' } }, pageOrder: ['p1', 'p2'] }],
+  ])('keeps it for %s, too', async (_, theirs) => {
+    const synced = await openedForAMoment(theirs as unknown as DiagramDocument);
+    await openFromList(theirs.id);
+    loadSyncData(theirs.id, synced);
+    await settle();
+    expect(activeDocReadOnlyReason()).toBe('content-lost');
+    const kept = loadDocumentFromStorage(colleagues()!.id)!;
+    expect(Object.values(kept.pages).map(({ name, shapeOrder }) => [name, shapeOrder])).toEqual(
+      Object.values(theirs.pages).map(({ name, shapeOrder }) => [name, shapeOrder]),
+    );
+    expect(kept.richTextPages!.pages['w1']!.content).toBe(theirs.richTextPages!.pages['w1']!.content);
+    expect(kept.references?.itemOrder ?? []).toEqual((theirs as unknown as DiagramDocument).references?.itemOrder ?? []);
+  });
+
+  it('keeps nothing when the two are the same', async () => {
+    const id = 'same';
+    const synced = await openedForAMoment(savedDocument(['theirs'], ['First'], id));
+    await openFromList(id);
+    loadSyncData(id, synced);
+    await settle();
+    expect(collab()).toMatchObject({ isAdopted: true, joinRefusal: 'content-lost' });
+    expect([keptApart(), notices()]).toEqual([[], []]);
+    expect(banner()).toContain(formatMoment(Date.now() - DAY));
+  });
+
+  it.each([
+    ['a page', { ...savedDocument(['theirs'], ['First'], 'slow-page'), pages: { p1: savedDocument().pages['p1']!, p2: { ...savedDocument(['dock']).pages['p1']!, id: 'p2' } }, pageOrder: ['p1', 'p2'] }],
+    ['a page’s name', { ...savedDocument(['theirs'], ['First'], 'slow-name'), pages: { p1: { ...savedDocument().pages['p1']!, name: 'Moorings' } } }],
+  ])('loses nothing of it to a save while the workspace takes its time to answer: %s', async (_, theirs) => {
+    const synced = await openedForAMoment(theirs as unknown as DiagramDocument);
+    await openFromList(theirs.id);
+    let answer = () => {};
+    relay.rest = () => new Promise((done) => (answer = () => done(undefined)));
+    loadSyncData(theirs.id, synced);
+    draw('early');
+    await autosave();
+    relay.rest = null;
+    answer();
+    await settle();
+    expect(activeDocReadOnlyReason()).toBe('content-lost');
+    expect(Object.values(loadDocumentFromStorage(colleagues()!.id)!.pages).map(({ name }) => name)).toEqual(Object.values(theirs.pages).map(({ name }) => name));
+    expect(drawn()).toEqual(['early', 'theirs']);
+  });
+
+  it('waits for the sync data, when that takes longer to load than the workspace to answer', async () => {
+    const id = 'slowly';
+    const synced = await openedForAMoment(savedDocument(['theirs', 'colleague'], ['First'], id));
+    await openFromList(id);
+    act(() => useCollaborationStore.setState({ isIdbSynced: false }));
+    await settle(5_000);
+    expect(activeDocReadOnlyReason()).not.toBe('content-lost');
+    loadSyncData(id, synced);
+    act(() => useCollaborationStore.setState({ isIdbSynced: true }));
+    await settle();
+    expect(activeDocReadOnlyReason()).toBe('content-lost');
+    expect(shapesOf(colleagues()!.id)).toEqual(['colleague', 'theirs']);
+  });
+
+  it('keeps it once, however often the document is opened', async () => {
+    const id = 'often';
+    const synced = await openedForAMoment(savedDocument(['theirs', 'colleague'], ['First'], id));
+    for (let i = 0; i < 3; i += 1) {
+      await openFromList(id);
+      loadSyncData(id, synced);
+      await autosave();
+      expect(activeDocReadOnlyReason()).toBe('content-lost');
+      expect(keptApart()).toEqual([['Plan (other version)', 'colleague', 'theirs']]);
+      await openSaved({ body: savedDocument() });
+      await settle();
+    }
+  });
+
+  it('shows that copy, and saves nothing over it, for as long as there is no room for another', async () => {
+    const id = 'full';
+    const synced = await openedForAMoment(savedDocument(['theirs', 'colleague'], ['First'], id));
+    await openFromList(id);
+    const makeRoom = fillStorage();
+    loadSyncData(id, synced);
+    await autosave();
+    expect(activeDocReadOnlyReason()).not.toBeNull();
+    expect(drawn()).toEqual(['colleague', 'theirs']);
+    expect(shapesOf(id)).toEqual(['colleague', 'theirs']);
+    expect(notices()).toEqual([expect.stringContaining('There’s no room on this device')]);
+    makeRoom();
+    await reconnect();
+    expect(activeDocReadOnlyReason()).toBe('content-lost');
+    expect(keptApart()).toEqual([['Plan (other version)', 'colleague', 'theirs']]);
+  });
+
+  it('keeps it, too, when the workspace doesn’t list the document any more', async () => {
+    const id = 'unlisted';
+    const synced = await openedForAMoment(savedDocument(['theirs', 'colleague'], ['First'], id));
+    await openFromList(id);
+    loadSyncData(id, synced);
+    relay.docs.delete(id);
+    await settle();
+    expect(activeDocReadOnlyReason()).toBeNull();
+    draw('mine');
+    await autosave();
+    expect(shapesOf(id)).toEqual(['mine', 'theirs']);
+    expect(keptApart()).toEqual([['Plan (other version)', 'colleague', 'theirs']]);
+  });
+});
+
+describe('a document whose content the workspace has lost, with this browser’s storage full', () => {
+  it.each([['live here before', true], ['never live here', false]])('is the document again once its copy is put back (%s)', async (_, wasLive) => {
+    const id = await openSaved({ body: { ...savedDocument(), modifiedAt: lastWeek } });
+    if (wasLive) await settle();
+    lose(id);
+    if (wasLive) await reconnect();
+    await settle();
+    fillStorage();
+    await putBack();
+    if (question()) await answer('Put this copy back');
+    await settle();
+    expect(relay.saves).toHaveLength(1);
+    expect(notices()).toEqual([]);
+    expect(activeDocReadOnlyReason()).toBeNull();
+    draw('later');
+    await settle();
+    expect(inWorkspace(id)).toEqual(['later', 'theirs']);
+  });
+
+  it('is the document again when another device puts its copy back', async () => {
+    const id = await openSaved();
+    await settle();
+    lose(id);
+    await reconnect();
+    fillStorage();
+    someoneSaves(savedDocument(['theirs', 'newer'], [], id));
+    await settle();
+    expect(activeDocReadOnlyReason()).toBeNull();
+    expect(drawn()).toEqual(['newer', 'theirs']);
   });
 });

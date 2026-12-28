@@ -570,6 +570,7 @@ function teardownSession(
     yjsDoc = null;
   }
   staleBindingReported = null;
+  refusedJoin = null; // another session asks for itself
   clearNotLive();
 
   if (opts.preserveAuth) {

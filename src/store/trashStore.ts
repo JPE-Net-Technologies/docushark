@@ -53,7 +53,7 @@ import { useCollectionStore } from './collectionStore';
  * whole, so its files stay alive.
  */
 export function asPersonalCopy(doc: DiagramDocument): DiagramDocument {
-  const { ownerId: _owner, sharedWith: _shares, ...rest } = doc;
+  const { ownerId: _owner, sharedWith: _shares, upToDateAt: _from, isInSyncData: _synced, ...rest } = doc;
   return { ...rest, id: nanoid() };
 }
 

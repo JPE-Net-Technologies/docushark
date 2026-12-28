@@ -60,7 +60,10 @@ export class RestDocumentProvider {
   async getDocument(
     docId: string,
   ): Promise<{ document: DiagramDocument; serverVersion?: number }> {
-    const document = await this.client.getDocument(docId);
+    // Another device's own note, if one ever got there, says nothing here.
+    const { isInSyncData: _elsewhere, ...body } = await this.client.getDocument(docId);
+    // Kept on this device, it's a copy from then.
+    const document: DiagramDocument = { ...body, upToDateAt: body.modifiedAt };
     const serverVersion = (document as { serverVersion?: unknown }).serverVersion;
     return typeof serverVersion === 'number'
       ? { document, serverVersion }

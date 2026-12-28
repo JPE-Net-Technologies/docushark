@@ -561,8 +561,13 @@ export function loadDocumentPdfSettings(id: string): import('../types/PDFExport'
  * `before`, the copy there was, had everything.
  */
 function stampChange(doc: DiagramDocument, before: DiagramDocument = doc): void {
-  if (doc.isRelayDocument && !isInStep(doc.id)) doc.upToDateAt = copyIsFrom(before);
   doc.modifiedAt = Date.now();
+  if (!doc.isRelayDocument) return;
+  const isUpToDate = isInStep(doc.id);
+  doc.upToDateAt = isUpToDate ? doc.modifiedAt : copyIsFrom(before);
+  // Saved from views that follow the sync data, with nothing more in `before`.
+  const followsSyncData = isCollabContentDoc(doc.id) && useCollaborationStore.getState().isAdopted;
+  if (isUpToDate || (followsSyncData && before.isInSyncData)) doc.isInSyncData = true;
 }
 
 /**
@@ -730,7 +735,7 @@ export const UNTITLED_DOCUMENT_NAME = 'Untitled Document';
  * nothing in them but spaces and line breaks read as empty. Anything else is
  * content, with or without text, such as a formula or a blank table (DSK-317).
  */
-function isProseHtmlEmpty(html: string): boolean {
+export function isProseHtmlEmpty(html: string): boolean {
   if (!html) return true;
   const rest = html.replace(/<\/?(p|br)\b[^>]*>/gi, '').replace(/&nbsp;/gi, ' ');
   return rest.trim().length === 0;
@@ -2574,7 +2579,7 @@ export async function putBackOnHost(
   forgetRefusedSave(doc.id, doc.modifiedAt);
   try {
     // The news of this save can be quicker than its answer. Live by then, it may have been changed since.
-    if (!isInStep(doc.id)) saveDocumentToStorage(doc);
+    if (!isInStep(doc.id)) saveDocumentToStorage({ ...doc, upToDateAt: doc.modifiedAt });
     // The editor has its content, wherever that came from, so it can be saved from here on.
     if (usePersistenceStore.getState().currentDocumentId === doc.id) usePersistenceStore.setState({ relayDocContentPending: false });
   } catch (error) {

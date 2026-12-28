@@ -9,6 +9,7 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import { CanvasToolbar } from './CanvasToolbar';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { setMovingToTrash, useMovingToTrashStore } from '../store/movingToTrash';
+import { useConnectionStore } from '../store/connectionStore';
 import { clearNotLive, setNotLive } from '../store/notLive';
 
 const ID = 'doc-x';
@@ -77,6 +78,7 @@ describe('the canvas toolbar on a read-only document', () => {
     ['not-here-yet', 'Can’t be edited yet', 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.'],
     ['content-lost', 'Content lost', 'The workspace has lost this document’s content. You can edit it once a copy has been put back.'],
   ] as const)('says why it can’t go live (%s), and until when, and gives the tools back when it can', (reason, label, description) => {
+    useConnectionStore.setState({ token: 'signed in' });
     openWorkspaceDocument('owner');
     render(<CanvasToolbar />);
 

@@ -14,18 +14,20 @@
  *   would be a new document, this person's own, whoever's it was.
  *
  * Until it goes live, the views follow what this device last synced of it, if it
- * did (`useCollaborationSync.ts`): the newest there is here.
+ * did (`useCollaborationSync.ts`). That's the newest there is here as a rule. A
+ * saved copy that has more is kept apart first.
  */
 import { RelayError } from '../api/relayClient';
 import { flushAutoSaveNow } from '../store/autoSaveGuard';
 import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { useNotificationStore } from '../store/notificationStore';
-import { loadDocumentFromStorage } from '../store/persistenceStore';
+import { loadDocumentFromStorage, saveDocumentToStorage, usePersistenceStore } from '../store/persistenceStore';
 import { editorCopy, getDocProvider } from '../store/relayDocumentStore';
-import type { DocumentMetadata } from '../types/Document';
+import type { DiagramDocument, DocumentMetadata } from '../types/Document';
 import { isForeignRelayDoc } from '../types/DocumentRegistry';
 import { useCollaborationStore, waitsToBeJoined } from './collaborationStore';
+import { wasEverSynced } from './wasEverSynced';
 
 /** What the workspace has of a document. */
 export interface InWorkspace {
@@ -65,6 +67,53 @@ export function noteMissing(isListed: boolean): void {
   useCollaborationStore.setState({ joinRefusal: isListed ? 'content-lost' : 'unlisted' });
 }
 
+/** The open document as this device has it, with work that found no room in storage. */
+function copyToKeep(docId: string): DiagramDocument | null {
+  flushAutoSaveNow();
+  const unsaved = usePersistenceStore.getState().isDirty ? editorCopy(docId) : null;
+  return unsaved ?? loadDocumentFromStorage(docId) ?? editorCopy(docId);
+}
+
+/** Once the sync data on this device has loaded, or its session has ended. */
+async function syncDataLoaded(): Promise<void> {
+  const { sessionEpoch } = useCollaborationStore.getState();
+  const isOver = () => {
+    const now = useCollaborationStore.getState();
+    return now.isIdbSynced || !now.isActive || now.sessionEpoch !== sessionEpoch;
+  };
+  if (isOver()) return;
+  await new Promise<void>((resolve) => {
+    const stop = useCollaborationStore.subscribe(() => {
+      if (!isOver()) return;
+      stop();
+      resolve();
+    });
+  });
+}
+
+/**
+ * The views are about to follow the sync data on this device. The copy saved
+ * here can have more: the workspace's is stored as soon as a document opens, and
+ * the connection can go before the rest has come. Showing the older one would
+ * save it over that. So the copy is kept as a personal one first, and nothing is
+ * known then of when the one that's shown is from.
+ */
+async function keepSavedCopy(docId: string): Promise<void> {
+  const { sessionEpoch, getYjsDocument } = useCollaborationStore.getState();
+  await syncDataLoaded();
+  const { isAdopted, sessionEpoch: now } = useCollaborationStore.getState();
+  const shared = getYjsDocument();
+  if (now !== sessionEpoch || isAdopted || !shared || !wasEverSynced(shared)) return;
+  // As it's saved: what was drawn here since is made again on what's shown (`earlyEdits.ts`).
+  const saved = loadDocumentFromStorage(docId);
+  if (!saved || saved.isInSyncData) return;
+  // Lazy, as it imports the stores that import this folder.
+  const { keepSavedCopyApart } = await import('../services/queuedSaves');
+  if (await keepSavedCopyApart(saved, shared)) return;
+  const stored = loadDocumentFromStorage(docId);
+  if (stored) saveDocumentToStorage({ ...stored, upToDateAt: 'unknown', isInSyncData: true });
+}
+
 /** When the document was last joined once more: the session, its last sync, and the refusal before it. */
 let joinedAgain: { sessionEpoch: number; syncEpoch: number; joinRefusals: number } | null = null;
 
@@ -89,10 +138,15 @@ export async function askAboutRefusal(docId: string): Promise<void> {
   try {
     const { listed, hasContent } = await askWorkspaceFor(docId);
     // It was closed meanwhile, or has synced.
-    const { joinRefusal } = collab();
-    if (collab().sessionEpoch !== sessionEpoch || joinRefusal === null || joinRefusal === 'back') return;
+    const isSettled = () => {
+      const { joinRefusal } = collab();
+      return collab().sessionEpoch !== sessionEpoch || joinRefusal === null || joinRefusal === 'back';
+    };
+    if (isSettled()) return;
     if (!hasContent) {
       joinedAgain = null;
+      await keepSavedCopy(docId);
+      if (isSettled()) return;
       noteMissing(listed !== undefined);
     } else if (waitsToBeJoined()) {
       await joinOnceKeptApart(docId);
@@ -116,10 +170,8 @@ export async function joinOnceKeptApart(docId: string): Promise<void> {
   const isStill = () => collab().sessionEpoch === sessionEpoch && collab().joinRefusal === 'back';
   useCollaborationStore.setState({ joinRefusal: 'back' });
   try {
-    flushAutoSaveNow();
-    const copy = loadDocumentFromStorage(docId) ?? editorCopy(docId);
+    const copy = copyToKeep(docId);
     if (copy) {
-      // Lazy, as it imports the stores that import this folder.
       const { keepQueuedWorkApart } = await import('../services/queuedSaves');
       await keepQueuedWorkApart(copy);
     }

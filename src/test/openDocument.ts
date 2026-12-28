@@ -3,6 +3,7 @@
  * (`activeDocReadOnlyReason` in `src/store/documentRegistry.ts`): the document
  * registry, the documents moving to Trash, and the one that can't go live.
  */
+import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry, type ReadOnlyReason } from '../store/documentRegistry';
 import { setMovingToTrash, useMovingToTrashStore } from '../store/movingToTrash';
 import { clearNotLive, setNotLive } from '../store/notLive';
@@ -43,7 +44,8 @@ export function openEditableDocument(): void {
 
 /**
  * Open a document that can't be edited here: one shared with this person as a
- * viewer, or an editable one on its way to Trash or that can't go live.
+ * viewer, or an editable one on its way to Trash or that can't go live. This
+ * person is signed in: the words for the last go by that.
  */
 export function openReadOnlyDocument(why: ReadOnlyReason = 'view-only'): void {
   if (why === 'view-only') {
@@ -54,6 +56,7 @@ export function openReadOnlyDocument(why: ReadOnlyReason = 'view-only'): void {
     return;
   }
   openEditableDocument();
+  useConnectionStore.setState({ token: 'signed in' });
   if (why === 'moving-to-trash') setMovingToTrash(OPEN_DOC_ID, true);
   else setNotLive(OPEN_DOC_ID, why);
 }
@@ -62,5 +65,6 @@ export function openReadOnlyDocument(why: ReadOnlyReason = 'view-only'): void {
 export function closeDocument(): void {
   useDocumentRegistry.setState({ entries: {}, activeDocumentId: null });
   useMovingToTrashStore.setState({ moving: {} });
+  useConnectionStore.setState({ token: null });
   clearNotLive();
 }

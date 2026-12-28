@@ -82,6 +82,7 @@ import { orderForNewFrame, titledIfFrame } from '../shapes/frames';
 import { useWhiteboardStore } from '../store/whiteboardStore';
 import { activeDocReadOnlyReason, isActiveDocReadOnly, isNotLive, getActiveDocumentRecord, readOnlyNotice } from '../store/documentRegistry';
 import { useNotificationStore } from '../store/notificationStore';
+import { usePersistenceStore } from '../store/persistenceStore';
 import { flushAutoSaveNow, requestSaveNow } from '../store/autoSaveGuard';
 import { relaySessionUsable } from '../store/connectionStore';
 import { opener } from '../platform/opener';
@@ -431,7 +432,10 @@ function buildCommands(): Command[] {
         }
         // What was drawn while it opened may still be waiting for the autosave.
         if (isNotLive(readOnly)) flushAutoSaveNow();
-        useNotificationStore.getState().info(`${readOnlyNotice(readOnly)}, so there is nothing to save.`);
+        const hasCopy = readOnly === 'content-lost' && !usePersistenceStore.getState().relayDocContentPending;
+        useNotificationStore
+          .getState()
+          .info(`${readOnlyNotice(readOnly)}${hasCopy ? '. The copy on this device is saved.' : ', so there is nothing to save.'}`);
       },
     },
 

@@ -65,10 +65,10 @@ describe('serializeDocForRest (JP-423)', () => {
     expect(doc.richTextPages?.pages['rt-b']?.content).toBe('<p>beta</p>');
   });
 
-  it("leaves out this device's own note of how old its copy is", () => {
-    const doc = { ...makeDoc(), upToDateAt: 5 };
+  it.each([{ upToDateAt: 5 }, { upToDateAt: 'unknown' as const }, { isInSyncData: true as const }])("leaves out this device's own note on its copy: %o", (note) => {
+    const doc = { ...makeDoc(), ...note };
     expect(serializeDocForRest(doc)).toEqual(makeDoc());
-    expect(doc.upToDateAt).toBe(5);
+    expect(doc).toMatchObject(note);
   });
 
   it('returns the input by reference when nothing is pending', () => {

@@ -29,6 +29,7 @@ vi.mock('../TiptapEditorContext', () => ({
 }));
 
 import { MobileProseToolbar } from './MobileProseToolbar';
+import { useConnectionStore } from '../../store/connectionStore';
 import { useRichTextPagesStore } from '../../store/richTextPagesStore';
 import type { PageMirrorMeta } from '../../types/PageMirror';
 
@@ -104,6 +105,7 @@ describe('MobileProseToolbar on a mirror page (DSK-197)', () => {
     ['content-lost', true, 'The workspace has lost this document’s content. You can edit it once a copy has been put back.'],
     ['content-lost', false, 'The workspace has lost this document’s content. You can edit it once a copy has been put back.'],
   ])('says why a document can’t go live (%s), and until when (an editor: %s)', (reason, hasEditor, says) => {
+    useConnectionStore.setState({ token: 'signed in' });
     // Its text shows without an editor as a rule, and a phone has no tooltips.
     Object.assign(h, { reason, hasEditor });
     openPage();
