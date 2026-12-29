@@ -154,6 +154,7 @@ export function DocumentsHome({
     newDocumentTarget,
     canCreateInWorkspace,
     viewsOnly,
+    workspaceFull,
     handleNewDocument,
     handleNewWorkspaceDocument,
     handleNewLocalDocument,
@@ -499,7 +500,7 @@ export function DocumentsHome({
       id: 'new-workspace',
       label: canCreateInWorkspace
         ? 'New workspace document'
-        : `New workspace document (${viewsOnly ? 'you can only view this workspace' : 'sign in or go online'})`,
+        : `New workspace document (${viewsOnly ? 'you can only view this workspace' : workspaceFull ? 'your workspace is full' : 'sign in or go online'})`,
       icon: <Cloud size={16} aria-hidden="true" />,
       disabled: !canCreateInWorkspace,
       checked: newDocumentTarget === 'workspace',

@@ -765,7 +765,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [storageBytes, docBytes, blobBytes, activeEditors]
+                required: [storageBytes, docBytes, blobBytes, activeEditors, activeConnections]
                 properties:
                   storageBytes:
                     type: integer
@@ -789,9 +789,20 @@ paths:
                     description: Per-document size ceiling; null = none.
                   activeEditors:
                     type: integer
+                    description: |
+                      People editing now, each counted once however many
+                      tabs and devices they use.
                   editorLimit:
                     type: [integer, 'null']
-                    description: Concurrent-editor cap; null = unlimited.
+                    description: Cap on the people editing at once; null = unlimited.
+                  activeConnections:
+                    type: integer
+                    description: Live connections, editors and viewers together.
+                  connectionLimit:
+                    type: [integer, 'null']
+                    description: |
+                      Cap on live connections, never below `editorLimit`;
+                      null = unlimited.
 
   /api/v1/blobs/{hash}/upload-url:
     parameters:
@@ -1025,6 +1036,11 @@ paths:
         Token verification follows `token-format.md`. A token whose region
         does not match the relay's configured region gets an AUTH_RESPONSE
         with `error: "forbidden"`, and the socket stays open.
+
+        A workspace with as many connections as it may have refuses AUTH with
+        `ERR_WORKSPACE_CONNECTION_LIMIT`. One with as many people editing as it
+        may have refuses another owner's or member's with `ERR_EDITOR_LIMIT`.
+        The token is good: keep it, close the socket and try again later.
 
         A JOIN_DOC frame is answered with an ERROR frame (the connection stays
         open) when the document is unknown (`ERR_UNKNOWN_DOC`) or deleted

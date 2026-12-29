@@ -53,7 +53,8 @@ pub const DEFAULT_WRITES_BURST: u32 = 80;
 pub const DEFAULT_READS_PER_SEC: u32 = 100;
 /// Default burst size for the per-workspace MCP read bucket.
 pub const DEFAULT_READS_BURST: u32 = 200;
-/// Default cap on concurrent authenticated WS connections per workspace.
+/// Default cap on concurrent authenticated WS connections per workspace, for a
+/// token without `connection_limit`. `0` = no limit.
 pub const DEFAULT_MAX_WS_CONNECTIONS_PER_WORKSPACE: u32 = 25;
 /// Default cap on a single WS *inbound* frame's payload size (bytes). An
 /// over-cap frame is gracefully rejected (MESSAGE_ERROR, connection kept) and
@@ -509,7 +510,10 @@ pub struct LimitsConfig {
     pub reads_per_sec: u32,
     /// Burst capacity for the per-workspace MCP read bucket.
     pub reads_burst: u32,
-    /// Cap on concurrent authenticated WS connections per workspace.
+    /// Fallback cap on concurrent authenticated WS connections per workspace,
+    /// editors and viewers together, used when the JWT claim omits
+    /// `connection_limit`. `0` = no limit. A workspace whose editor limit is
+    /// higher gets that many.
     pub max_ws_connections_per_workspace: u32,
     /// Cap on a single WS frame's payload size (bytes).
     pub max_ws_payload_bytes: usize,
@@ -528,9 +532,10 @@ pub struct LimitsConfig {
     /// Fallback per-workspace storage byte quota (JP-81), used when the
     /// JWT claim omits `quota_bytes`. `0` = unlimited.
     pub storage_quota_bytes: u64,
-    /// Fallback per-workspace concurrent-editor cap (JP-81), used when the
-    /// JWT claim omits `editor_limit`. `0` = unlimited. Viewers are never
-    /// counted here; the total-connection ceiling above still applies.
+    /// Fallback per-workspace cap on the people editing at once (JP-81), used
+    /// when the JWT claim omits `editor_limit`. `0` = unlimited. Each person
+    /// counts once, by the token's `sub`, and viewers never do; the
+    /// total-connection ceiling above still applies.
     pub max_editors_per_workspace: u32,
     /// Fallback per-document serialized-JSON size ceiling (JP-443), used when
     /// the JWT claim omits `max_doc_bytes`. `0` = no ceiling. Enforced on
@@ -635,16 +640,19 @@ impl Default for TenancyConfig {
 
 impl TenancyConfig {
     /// JP-130: true when this is a `shared` pod whose per-workspace limit
-    /// fallback is unlimited (`0`) on either axis. In that state a token that
-    /// omits the `wsp[]` limit claim resolves to *unlimited* storage/editors —
-    /// a fail-open the control plane should close by setting a non-zero
-    /// `RELAY_STORAGE_QUOTA_BYTES` / `RELAY_MAX_EDITORS_PER_WORKSPACE` fallback.
+    /// fallback is unlimited (`0`) on any axis. In that state a token that
+    /// omits the `wsp[]` limit claim resolves to *unlimited*
+    /// storage/editors/connections — a fail-open the control plane should close
+    /// by setting a non-zero `RELAY_STORAGE_QUOTA_BYTES` /
+    /// `RELAY_MAX_EDITORS_PER_WORKSPACE` /
+    /// `[tenancy.limits].max_ws_connections_per_workspace` fallback.
     /// A `dedicated` pod keeps the unlimited fallback by design (the claim omits
     /// and the pod's own config governs), so it is never flagged.
     pub fn shared_fallback_unlimited(&self) -> bool {
         matches!(self.mode, TenancyMode::Shared)
             && (self.limits.storage_quota_bytes == 0
-                || self.limits.max_editors_per_workspace == 0)
+                || self.limits.max_editors_per_workspace == 0
+                || self.limits.max_ws_connections_per_workspace == 0)
     }
 }
 
@@ -1367,20 +1375,23 @@ mod tests {
 
     #[test]
     fn shared_fallback_unlimited_flags_fail_open() {
-        // JP-130: shared + unlimited fallback (either axis 0) is a fail-open.
+        // JP-130: shared + unlimited fallback (any axis 0) is a fail-open.
         let mut cfg = TenancyConfig {
             mode: TenancyMode::Shared,
             ..TenancyConfig::default()
         };
-        assert!(cfg.shared_fallback_unlimited()); // both 0 by default
+        assert!(cfg.shared_fallback_unlimited()); // storage and editors are 0 by default
 
-        // A non-zero floor on both axes clears it.
+        // A non-zero floor on every axis clears it.
         cfg.limits.storage_quota_bytes = 26_214_400;
         cfg.limits.max_editors_per_workspace = 2;
         assert!(!cfg.shared_fallback_unlimited());
 
-        // Either axis unlimited still flags.
+        // Any axis unlimited still flags.
         cfg.limits.max_editors_per_workspace = 0;
+        assert!(cfg.shared_fallback_unlimited());
+        cfg.limits.max_editors_per_workspace = 2;
+        cfg.limits.max_ws_connections_per_workspace = 0;
         assert!(cfg.shared_fallback_unlimited());
 
         // Dedicated keeps the unlimited fallback by design — never flagged.

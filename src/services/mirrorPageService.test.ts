@@ -400,6 +400,22 @@ describe('mirror writes follow the open document (DSK-192)', () => {
       expect(useRichTextPagesStore.getState().pageOrder).toEqual([pageId, typed, stored]);
     });
 
+    it.each([
+      ['now', { workspaceFull: 'connections' as const }],
+      ['a moment ago, with no document open since', { refusedForRoomAt: Date.now() }],
+    ])('makes nothing when the workspace was full %s: the page could not be written into the document', async (_when, full) => {
+      const { create } = newDocumentOpens('doc-new');
+      const fetchResource = vi.fn(async () => fetched());
+      useConnectionStore.setState(full);
+      try {
+        await expect(importAsNewDocument('notion', 'p-1', {}, { fetchResource })).rejects.toThrow(/workspace is full/);
+      } finally {
+        useConnectionStore.setState({ workspaceFull: null, refusedForRoomAt: null });
+      }
+      expect(create).not.toHaveBeenCalled();
+      expect(fetchResource).not.toHaveBeenCalled();
+    });
+
     it('waits for the new session to adopt before writing into it', async () => {
       // Bound at once, adopted later: the relay's page list and name replace
       // anything written in between, which is what the local stack showed.

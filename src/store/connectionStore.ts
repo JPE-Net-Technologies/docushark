@@ -12,6 +12,7 @@ import { create } from 'zustand';
 import type { Notification, NotificationOptions } from './notificationStore';
 import { rememberWorkspaceId } from './activeWorkspace';
 import { workspaceIdFromRelayToken } from '../api/relayTokenUser';
+import type { WorkspaceFull } from '../collaboration/workspaceFull';
 
 // ============ Types ============
 
@@ -73,6 +74,16 @@ interface ConnectionState {
   tokenExpiresAt: number | null;
   /** Error message (if status is 'error') */
   error: string | null;
+  /**
+   * Set while the workspace has no room for this connection and the provider
+   * keeps trying. It stays through each try, until one ends some other way.
+   */
+  workspaceFull: WorkspaceFull | null;
+  /**
+   * When this workspace last had no room, until it lets this person in. Leaving
+   * the document clears `workspaceFull`, and makes no room.
+   */
+  refusedForRoomAt: number | null;
   /** Number of reconnection attempts */
   reconnectAttempts: number;
   /** Timestamp of last successful connection */
@@ -85,8 +96,8 @@ interface ConnectionState {
 
 /** Connection actions */
 interface ConnectionActions {
-  /** Set connection status */
-  setStatus: (status: ConnectionStatus, error?: string) => void;
+  /** Set connection status; `workspaceFull` when an error means there's no room */
+  setStatus: (status: ConnectionStatus, error?: string, workspaceFull?: WorkspaceFull) => void;
   /** Set host info (on connect attempt) */
   setHost: (host: HostInfo | null) => void;
   /** Set authentication method */
@@ -119,6 +130,8 @@ const initialState: ConnectionState = {
   token: null,
   tokenExpiresAt: null,
   error: null,
+  workspaceFull: null,
+  refusedForRoomAt: null,
   reconnectAttempts: 0,
   lastConnectedAt: null,
   autoReconnect: true,
@@ -134,7 +147,7 @@ export const useConnectionStore = create<ConnectionState & ConnectionActions>()(
   (set, get) => ({
     ...initialState,
 
-    setStatus: (status, error) => {
+    setStatus: (status, error, workspaceFull) => {
       const updates: Partial<ConnectionState> = { status };
 
       if (error !== undefined) {
@@ -142,6 +155,13 @@ export const useConnectionStore = create<ConnectionState & ConnectionActions>()(
       } else if (status !== 'error') {
         updates.error = null;
       }
+
+      // Only the end of a try says whether there's room.
+      if (status === 'authenticated' || status === 'error' || status === 'disconnected') {
+        updates.workspaceFull = workspaceFull ?? null;
+      }
+      if (workspaceFull) updates.refusedForRoomAt = Date.now();
+      else if (status === 'authenticated') updates.refusedForRoomAt = null;
 
       // Track last successful connection
       if (status === 'authenticated') {
@@ -164,7 +184,8 @@ export const useConnectionStore = create<ConnectionState & ConnectionActions>()(
     },
 
     setToken: (token, expiresAt = null) => {
-      set({ token, tokenExpiresAt: expiresAt });
+      const anotherWorkspace = workspaceIdFromRelayToken(token) !== workspaceIdFromRelayToken(get().token);
+      set({ token, tokenExpiresAt: expiresAt, ...(anotherWorkspace && { refusedForRoomAt: null }) });
       // JP-390: setToken is the universal token sink (live WS auth + cold-boot
       // restore), so record the workspace here. It survives token loss as the
       // scope fallback so an expired-token boot still lists cached relay docs.
@@ -269,6 +290,30 @@ function relaySessionUsableFrom(s: { token: string | null; tokenExpiresAt: numbe
  */
 export function relaySessionUsable(): boolean {
   return relaySessionUsableFrom(useConnectionStore.getState());
+}
+
+/** How long a refusal counts once nothing asks again. A document that's open asks every half minute. */
+const FULL_LATELY_MS = 120_000;
+
+/** The rule itself, for the hook and the imperative reader. */
+function workspaceFullLatelyFrom(s: Pick<ConnectionState, 'workspaceFull' | 'refusedForRoomAt'>): boolean {
+  return s.workspaceFull !== null || (s.refusedForRoomAt !== null && Date.now() < s.refusedForRoomAt + FULL_LATELY_MS);
+}
+
+/**
+ * Whether the workspace had no room a moment ago: what's made in it or moved to
+ * it now would have no live connection, and couldn't be edited until it has one.
+ */
+export function useWorkspaceFullLately(): boolean {
+  const workspaceFull = useConnectionStore((s) => s.workspaceFull);
+  const refusedForRoomAt = useConnectionStore((s) => s.refusedForRoomAt);
+  useRerenderAt(refusedForRoomAt === null ? null : refusedForRoomAt + FULL_LATELY_MS);
+  return workspaceFullLatelyFrom({ workspaceFull, refusedForRoomAt });
+}
+
+/** Imperative form of {@link useWorkspaceFullLately}, for callers outside React. */
+export function workspaceFullLately(): boolean {
+  return workspaceFullLatelyFrom(useConnectionStore.getState());
 }
 
 /**
@@ -486,6 +531,11 @@ function dismissReconnectToast(): void {
   reconnectToastId = null;
 }
 
+function dismissSignInErrorToast(): void {
+  if (signInErrorToastId) connectionNotif?.dismiss(signInErrorToastId);
+  signInErrorToastId = null;
+}
+
 /**
  * The user cancelled reconnecting (Cancel on the toast). Stop showing the toast
  * and go `offline` so the banner takes over. Latched until a successful reconnect
@@ -543,6 +593,17 @@ export function initConnectionNotifications(): () => void {
     previousStatus = status;
 
     const { setReconnectPhase } = useConnectionStore.getState();
+
+    // No room in the workspace isn't an outage: the banner says so, and the
+    // provider keeps trying. Any toast about a lost connection is out of date.
+    if (state.workspaceFull) {
+      dismissReconnectToast();
+      dismissSignInErrorToast();
+      reconnectTerminal = false;
+      setReconnectPhase('online');
+      return;
+    }
+
     const muted = Date.now() < connectionToastMuteUntil;
     const gaveUp = status === 'error' && !!error && /max reconnect/i.test(error);
 
@@ -555,10 +616,7 @@ export function initConnectionNotifications(): () => void {
         setTimeout(() => connectionNotif?.dismiss(id), RECONNECTED_TOAST_MS);
       }
       // Clear any first-connect error toast — we're authenticated now.
-      if (signInErrorToastId) {
-        connectionNotif?.dismiss(signInErrorToastId);
-        signInErrorToastId = null;
-      }
+      dismissSignInErrorToast();
       reconnectTerminal = false;
       everAuthenticated = true;
       if (muted) connectionToastMuteUntil = 0;

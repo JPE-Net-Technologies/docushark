@@ -51,7 +51,8 @@
   background: var(--success);
 }
 .title-bar-online-connecting .title-bar-online-dot,
-.title-bar-online-reconnecting .title-bar-online-dot {
+.title-bar-online-reconnecting .title-bar-online-dot,
+.title-bar-online-full .title-bar-online-dot {
   background: var(--warning);
 }
 .title-bar-online-offline .title-bar-online-dot {
