@@ -209,11 +209,13 @@ export function DocumentsHome({
   // content rather than squeezing it). Open state only matters at <=640px — the
   // toggle + backdrop are display:none above that, where the rail is docked.
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  // Close the drawer on Escape while it's open.
+  // Close the drawer on Escape while it's open, unless that was for a dialog
+  // over it, or for the sheet of a collection's actions.
   useEffect(() => {
     if (!sidebarOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSidebarOpen(false);
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[aria-modal="true"]')) return;
+      setSidebarOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

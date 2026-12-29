@@ -172,3 +172,20 @@ describe('DropdownMenu — action sheet on a phone (DSK-196)', () => {
     expect(screen.getByRole('menuitem', { name: /Move to collection/ }).textContent).toContain('Specs');
   });
 });
+
+describe.each([['the menu', false], ['its sheet', true]])('a colour beside an entry of %s', (_, mobile) => {
+  beforeEach(() => {
+    cleanup();
+    h.mobile = mobile;
+  });
+
+  it('is only ever a colour', () => {
+    renderMenu([
+      menuAction({ id: 'blue', label: 'Blue', swatchColor: '#3b82f6', onSelect: vi.fn() }),
+      menuAction({ id: 'odd', label: 'Odd', swatchColor: 'url(//example.test/x)', onSelect: vi.fn() }),
+    ]);
+    openMenu();
+    const drawn = ['Blue', 'Odd'].map((name) => screen.getByRole('menuitem', { name }).querySelector<HTMLElement>('[class$="__swatch"]')!.style.cssText);
+    expect(drawn).toEqual(['background-color: rgb(59, 130, 246);', '']);
+  });
+});

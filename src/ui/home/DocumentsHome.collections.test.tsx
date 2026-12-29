@@ -4,6 +4,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+
+const h = vi.hoisted(() => ({ phone: false }));
+vi.mock('../layout/useMobileAdaptation', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../layout/useMobileAdaptation')>();
+  return { ...mod, readMobileActive: () => h.phone };
+});
+
 import { useCollaborationStore } from '../../collaboration/collaborationStore';
 import { switchWorkspace } from '../../services/switchWorkspace';
 import { useCollectionStore } from '../../store/collectionStore';
@@ -16,6 +23,7 @@ import { closeWorkspaces, holdBack, openWorkspaces, relay, settled, signInTo } f
 import { useCloudSignInStore } from '../cloud/cloudSignInStore';
 import { ConfirmDialogHost } from '../confirm/ConfirmDialog';
 import { useConfirmStore } from '../confirm/confirmStore';
+import { DOCUMENTS_COMPACT_QUERY } from '../layout/useMediaQuery';
 import { DocumentsHome } from './DocumentsHome';
 
 const known = () => waitFor(() => expect(collectionsHere()).toBe('known'));
@@ -57,8 +65,9 @@ const localDocument = (id: string) =>
   act(() => useDocumentRegistry.getState().registerLocal({ id, name: id, pageCount: 1, createdAt: 1, modifiedAt: 1 }));
 
 beforeEach(() => {
+  h.phone = false;
   vi.stubGlobal('matchMedia', (query: string) => ({
-    matches: false, media: query, onchange: null, addEventListener: () => {}, removeEventListener: () => {},
+    matches: h.phone && query === DOCUMENTS_COMPACT_QUERY, media: query, onchange: null, addEventListener: () => {}, removeEventListener: () => {},
     addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
   }));
   useDocumentRegistry.getState().reset();
@@ -335,6 +344,27 @@ describe('a new collection', () => {
     await create();
     await waitFor(() => expect(messages()).toEqual(['“Specs” wasn’t created. You can’t change this workspace’s collections.']));
     expect([title(), listed().join()]).toEqual(['All documents', 'A collection 1']);
+  });
+});
+
+describe('on a phone, where the sidebar is a drawer', () => {
+  const drawer = () => screen.getByRole('button', { name: /navigation$/ }).getAttribute('aria-expanded') === 'true';
+  const escape = () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+
+  it.each<[string, () => unknown, () => HTMLElement | null]>([
+    ['a collection’s actions', () => fireEvent.click(actionsOf('Ideas')!), () => screen.queryByRole('dialog', { name: 'Ideas' })],
+    ['a question', () => fireEvent.click(screen.getByRole('button', { name: 'New collection' })), () => screen.queryByRole('textbox', { name: 'Collection name' })],
+  ])('Escape closes %s, and only the next one the drawer', async (_, ask, asked) => {
+    h.phone = true;
+    mine('Ideas');
+    open();
+    fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+    ask();
+    await waitFor(() => expect(asked()).toBeTruthy());
+    escape();
+    expect([asked(), drawer()]).toEqual([null, true]);
+    escape();
+    expect(drawer()).toBe(false);
   });
 });
 

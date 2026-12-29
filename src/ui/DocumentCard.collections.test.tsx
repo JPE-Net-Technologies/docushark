@@ -2,7 +2,8 @@
  * Per-card "Move to collection" menu (JP-365) — single-document collection
  * assignment, which used to be possible only via multi-select bulk actions.
  * Since JP-385 the menu lives inside the card's overflow ("More actions")
- * menu as a submenu, so every test opens it through the kebab.
+ * menu as a submenu, so every test opens it through the kebab. And the chip on
+ * a card that says which collection it's in.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -154,5 +155,43 @@ describe('DocumentCard — Move to collection', () => {
 
     expect(screen.getByRole('menuitem', { name: 'Team Space' })).toBeTruthy();
     expect(screen.queryByRole('menuitem', { name: 'My Local' })).toBeNull();
+  });
+
+  it('says while the workspace’s collections aren’t known that they aren’t', () => {
+    render(
+      <DocumentCard record={remoteRecord} collections={[]} collectionsNote="Loading…" onAssignCollection={vi.fn()} />,
+    );
+    openCollectionMenu();
+    expect(screen.getByRole('note').textContent).toBe('Loading…');
+  });
+
+  it('isn’t there when there’s nothing to choose', () => {
+    render(<DocumentCard record={remoteRecord} collections={[]} onAssignCollection={vi.fn()} onRename={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    expect(screen.getByRole('menuitem', { name: 'Rename' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Move to collection' })).toBeNull();
+  });
+
+  it('gives a collection’s whole name as a tooltip, since it may be cut short', () => {
+    render(<DocumentCard record={record} collections={collections} onAssignCollection={vi.fn()} />);
+    openCollectionMenu();
+    expect(screen.getByRole('menuitem', { name: 'Work' }).title).toBe('Work');
+  });
+});
+
+describe('DocumentCard — the collection it’s in', () => {
+  beforeEach(() => cleanup());
+
+  it('is a name with the collection’s colour beside it, and none for a value that isn’t one', () => {
+    const dotOf = (color?: string) => {
+      cleanup();
+      render(<DocumentCard record={record} collectionAccent={{ name: 'Work', color }} />);
+      const chip = screen.getByTitle('Collection: Work');
+      expect(chip.textContent).toBe('Work');
+      expect(chip.style.cssText).toBe('');
+      return chip.querySelector<HTMLElement>('.document-card__collection-dot')!.style.cssText;
+    };
+    expect(dotOf('#f59e0b')).toBe('background-color: rgb(245, 158, 11);');
+    expect([dotOf('url(//example.test/x)'), dotOf()]).toEqual(['', '']);
   });
 });

@@ -159,8 +159,3 @@ export function useCollectionsHere(): CollectionsStatus {
   const read = useLastRead();
   return statusOf(workspaceId, shown, read);
 }
-
-/** Whether anybody has asked for them since this workspace became the active one. */
-export function areCollectionsAsked(): boolean {
-  return useLastRead.getState().last?.workspaceId === activeWorkspaceId();
-}
