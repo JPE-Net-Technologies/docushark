@@ -61,6 +61,7 @@ async function expectUntouched(id: string): Promise<void> {
   expect(inWorkspace(id)).toEqual(['mine', 'theirs']);
   expect(store().documents[id]?.isRelayDocument).toBe(true);
   expect(listedAs(id)).toBe('remote');
+  expect(useDocumentRegistry.getState().activeDocumentId).toBe(id);
   expect(relay.saves.filter((save) => save.id === id)).toEqual([]);
 }
 

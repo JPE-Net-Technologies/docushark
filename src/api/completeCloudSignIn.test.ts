@@ -90,6 +90,14 @@ describe('signing in with a workspace document open (DSK-320)', () => {
     expect(h.ensureCollabSessionForDoc.mock.calls).toEqual([['notes']]);
   });
 
+  it('joins nothing when it began with none, whatever is open', async () => {
+    registerOpenDocumentIdSource(() => 'notes');
+    h.getRecord.mockReturnValue({ type: 'cached', workspaceId: 'ws-b' });
+    await completeCloudSignIn({ ...base, token });
+    registerOpenDocumentIdSource(null);
+    expect(h.ensureCollabSessionForDoc).not.toHaveBeenCalled();
+  });
+
   it('goes on with one of the same workspace', async () => {
     h.getRecord.mockReturnValue({ type: 'cached', workspaceId: 'ws-b' });
     await completeCloudSignIn({ ...base, token, documentId: 'plan' });

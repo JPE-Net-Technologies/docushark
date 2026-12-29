@@ -105,6 +105,7 @@ describe('createRelayDocumentAs (JP-13)', () => {
     const openId = usePersistenceStore.getState().currentDocumentId;
     expect(openId).toBeTruthy();
     expect(usePersistenceStore.getState().documents[openId!]?.isRelayDocument).toBeFalsy();
+    expect(useDocumentRegistry.getState().activeDocumentId).toBe(openId);
   });
 
   it('returns ok:false without pushing when not authenticated', async () => {
