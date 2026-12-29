@@ -195,6 +195,10 @@ describe('SelectionBar', () => {
     );
     expect(offered({ selectedToMove: [doc('r1', 'editor')] })).toEqual(['Harbour Survey:', 'Specs', NEW]);
     expect(offered({ selectedToMove: [doc('l1')] })).toEqual(['This device:', 'Work', NEW]);
+    // Where a workspace wouldn't take a new one.
+    const mayChangeWorkspaceCollections = false;
+    expect(offered({ selectedToMove: [doc('r1', 'editor')], mayChangeWorkspaceCollections })).toEqual(['Harbour Survey:', 'Specs']);
+    expect(offered({ selectedToMove: [doc('l1')], mayChangeWorkspaceCollections })).toContain(NEW);
   });
 
   it('isn’t offered when they can’t move any of the selection', () => {
@@ -274,6 +278,21 @@ describe('DocumentList — Move to collection', () => {
     const over = { mayChangeWorkspaceCollections: false };
     expect(offeredFor(doc('theirs', 'editor'), over)).toEqual([true, false]);
     expect(offeredFor(doc('mine'), over)).toEqual([true, true]);
+  });
+
+  it('says on a workspace’s document that its collections aren’t known yet', () => {
+    const noteFor = (record: DocumentRecord, over: Partial<DocumentBrowserModel>) => {
+      offeredFor(record, over);
+      return cards[cards.length - 1]!['collectionsNote'];
+    };
+    const theirs = doc('theirs', 'editor');
+    expect(noteFor(theirs, { collectionsStatus: 'loading' })).toBe('Loading the workspace’s collections…');
+    // Nothing is being loaded without a way there.
+    const couldNot = 'The workspace’s collections couldn’t be loaded.';
+    expect(noteFor(theirs, { collectionsStatus: 'loading', canReachWorkspace: false })).toBe(couldNot);
+    expect(noteFor(theirs, { collectionsStatus: 'failed' })).toBe(couldNot);
+    expect(noteFor(theirs, { collectionsStatus: 'known' })).toBeUndefined();
+    expect(noteFor(doc('mine'), { collectionsStatus: 'loading' })).toBeUndefined();
   });
 
   it('isn’t for a document on its way to Trash', () => {

@@ -13,7 +13,7 @@ vi.mock('../layout/useMobileAdaptation', async (importOriginal) => {
   return { ...mod, readMobileActive: () => h.mobile };
 });
 
-import { DropdownMenu, menuAction, MENU_SEPARATOR, type DropdownMenuEntry } from './DropdownMenu';
+import { DropdownMenu, menuAction, menuColors, MENU_SEPARATOR, type DropdownMenuEntry } from './DropdownMenu';
 
 function entries(onRename = vi.fn(), onPick = vi.fn()): DropdownMenuEntry[] {
   return [
@@ -173,19 +173,34 @@ describe('DropdownMenu — action sheet on a phone (DSK-196)', () => {
   });
 });
 
-describe.each([['the menu', false], ['its sheet', true]])('a colour beside an entry of %s', (_, mobile) => {
+describe.each([['the menu', false], ['its sheet', true]])('%s', (_, mobile) => {
   beforeEach(() => {
     cleanup();
     h.mobile = mobile;
   });
 
-  it('is only ever a colour', () => {
+  it('draws only colours beside its entries, and in a row of them', () => {
+    const NOT_ONE = 'url(//example.test/x)';
     renderMenu([
       menuAction({ id: 'blue', label: 'Blue', swatchColor: '#3b82f6', onSelect: vi.fn() }),
-      menuAction({ id: 'odd', label: 'Odd', swatchColor: 'url(//example.test/x)', onSelect: vi.fn() }),
+      menuAction({ id: 'odd', label: 'Odd', swatchColor: NOT_ONE, onSelect: vi.fn() }),
+      menuColors('Colour', ['#3b82f6', NOT_ONE].map((color) => ({ label: `Use ${color}`, color, checked: false, onSelect: vi.fn() }))),
     ]);
     openMenu();
-    const drawn = ['Blue', 'Odd'].map((name) => screen.getByRole('menuitem', { name }).querySelector<HTMLElement>('[class$="__swatch"]')!.style.cssText);
-    expect(drawn).toEqual(['background-color: rgb(59, 130, 246);', '']);
+    const drawn = [...document.querySelectorAll<HTMLElement>('[class$="__swatch"], [role="menuitemradio"]')].map((el) => el.style.cssText);
+    const blue = 'background-color: rgb(59, 130, 246);';
+    expect(drawn).toEqual([blue, '', blue, '']);
+  });
+
+  it('gives the focus back before an action runs only when it’s told to', () => {
+    const ran: Array<string | null> = [];
+    const onSelect = () => ran.push(document.activeElement!.getAttribute('title'));
+    for (const refocusOnSelect of [true, false]) {
+      renderMenu([menuAction({ id: 'rename', label: 'Rename', onSelect })], { refocusOnSelect });
+      openMenu();
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+      cleanup();
+    }
+    expect(ran).toEqual(['More actions', null]);
   });
 });

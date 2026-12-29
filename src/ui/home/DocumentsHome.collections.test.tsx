@@ -14,6 +14,7 @@ vi.mock('../layout/useMobileAdaptation', async (importOriginal) => {
 import { useCollaborationStore } from '../../collaboration/collaborationStore';
 import { switchWorkspace } from '../../services/switchWorkspace';
 import { useCollectionStore } from '../../store/collectionStore';
+import { useConnectionStore } from '../../store/connectionStore';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { useNotificationStore } from '../../store/notificationStore';
 import { useRelayDocumentStore } from '../../store/relayDocumentStore';
@@ -60,6 +61,10 @@ const actionsOf = (name: string) =>
   [...document.querySelectorAll('.dh-collection-row')]
     .find((row) => row.querySelector('.dh-nav-label')!.textContent === name)!
     .querySelector<HTMLElement>('[title="Collection actions"]');
+/** Ask for a new collection, and answer what's asked. */
+const start = () => fireEvent.click(screen.getByRole('button', { name: 'New collection' }));
+const name = (value: string) => fireEvent.change(screen.getByRole('textbox', { name: 'Collection name' }), { target: { value } });
+const create = () => act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Create' })));
 const messages = () => useNotificationStore.getState().notifications.map((n) => n.message);
 const localDocument = (id: string) =>
   act(() => useDocumentRegistry.getState().registerLocal({ id, name: id, pageCount: 1, createdAt: 1, modifiedAt: 1 }));
@@ -95,6 +100,22 @@ describe('the sidebar', () => {
     expect(listed(place('Harbour Survey'))).toEqual(['Early 1', 'Late 0']);
     expect(listed(place('This device'))).toEqual(['Ideas 0', 'Reading 0']);
     expect(screen.getAllByRole('button', { name: 'New collection' })).toHaveLength(1);
+    expect(screen.queryByText('No collections yet')).toBeNull();
+    // Whole, in tooltips, for a name that's cut short.
+    expect(['Harbour Survey', 'Early', 'Ideas'].map((whole) => screen.queryAllByTitle(whole).length > 0)).toEqual([true, true, true]);
+  });
+
+  it('goes before the list’s own sections, when it’s grouped, in the same order', async () => {
+    relay.workspaces['ws-a']!.collections = [{ id: 'ca', name: 'A collection', order: 5 }];
+    const ideas = mine('Ideas');
+    localDocument('note');
+    act(() => useCollectionStore.getState().assignDocument('note', ideas));
+    await signIn();
+    useUIPreferencesStore.getState().setDocumentBrowserGroupBy('collection');
+    open();
+    await screen.findByRole('group', { name: 'Harbour Survey' });
+    const sections = [...document.querySelectorAll('.document-browser__section-title')].map((section) => section.textContent);
+    expect(sections).toEqual(['A collection', 'Ideas', 'Unassigned']);
   });
 
   it('has nothing for this device while there are no personal ones', async () => {
@@ -111,6 +132,32 @@ describe('the sidebar', () => {
     expect(places()).toEqual([]);
     expect(listed()).toEqual(['Ideas 0', 'Reading 0']);
     expect(screen.queryByText('No collections yet')).toBeNull();
+  });
+
+  it('shows none that an earlier version stored without saying whose they are, until they’re read', async () => {
+    await signIn();
+    const theirs = { id: 'theirs', name: 'Whose?', order: 0, createdAt: 1, scope: 'workspace' as const };
+    act(() => useCollectionStore.setState({ workspaceId: null, collections: { theirs } }));
+    const held = holdBack(({ path }) => path === '/api/collections');
+    open();
+    await screen.findByRole('group', { name: 'Harbour Survey' });
+    expect(listed()).toEqual([]);
+    expect(within(place('Harbour Survey')).getByRole('status').textContent).toBe('Loading…');
+    held.release();
+    await waitFor(() => expect(listed()).toEqual(['A collection 1']));
+  });
+
+  it('keeps the workspace’s, with its documents, when the session has lapsed', async () => {
+    await signIn();
+    open();
+    await screen.findByRole('group', { name: 'Harbour Survey' });
+    act(() => {
+      useRelayDocumentStore.getState().setProvider(null);
+      useRelayDocumentStore.setState({ authenticated: false });
+      useConnectionStore.setState({ tokenExpiresAt: 1 });
+    });
+    expect(places()).toEqual(['Harbour Survey']);
+    expect([listed(), actionsOf('A collection')]).toEqual([['A collection 1'], null]);
   });
 
   it('says what the icon of each place means', async () => {
@@ -168,8 +215,19 @@ describe('a chosen collection', () => {
     expect(where()).toBeUndefined();
     choose('Specs', place('Harbour Survey'));
     expect([title(), where()]).toEqual(['Specs', 'in Harbour Survey']);
+    expect(document.querySelector<HTMLElement>('.dh-crumb strong')!.title).toBe('Specs');
     choose('Specs', place('This device'));
     expect([title(), where()]).toEqual(['Specs', 'on this device']);
+  });
+
+  it('is marked in the sidebar while its documents are on the screen, not the Trash', () => {
+    mine('Ideas');
+    open();
+    choose('Ideas');
+    const marked = () => document.querySelectorAll('.dh-collection[aria-current="page"]').length;
+    expect(marked()).toBe(1);
+    fireEvent.click(screen.getByRole('button', { name: /^Trash/ }));
+    expect(marked()).toBe(0);
   });
 
   it('keeps its own capitals in the search field', async () => {
@@ -292,6 +350,16 @@ describe('after a switch', () => {
     act(() => useCloudSignInStore.setState({ isOpen: false }));
   });
 
+  it('asks for a new sign-in when there’s no way to the workspace, rather than load for ever', async () => {
+    await signIn();
+    open();
+    await screen.findByRole('group', { name: 'Harbour Survey' });
+    act(() => useRelayDocumentStore.getState().setProvider(null));
+    await act(() => takeOnSessionIn('ws-b'));
+    expect(collectionsHere()).toBe('loading');
+    expect(within(place('North Pier')).getByRole('status').textContent).toBe('Sign in again to see these.');
+  });
+
   it('says there are none only once that’s known', async () => {
     relay.workspaces['ws-b']!.collections = [];
     await signIn();
@@ -303,10 +371,6 @@ describe('after a switch', () => {
 });
 
 describe('a new collection', () => {
-  const start = () => fireEvent.click(screen.getByRole('button', { name: 'New collection' }));
-  const name = (value: string) => fireEvent.change(screen.getByRole('textbox', { name: 'Collection name' }), { target: { value } });
-  const create = () => act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Create' })));
-
   it('goes to the workspace, named in the question, or to this device, and is then the chosen one', async () => {
     await signIn();
     open();
@@ -337,10 +401,16 @@ describe('a new collection', () => {
     expect(useUIPreferencesStore.getState().documentBrowserGroupBy).toBe('none');
   });
 
-  it('has a name no longer than a workspace takes', async () => {
+  it('has a name no longer than a workspace takes, as has one that’s renamed', async () => {
+    mine('Ideas');
     open();
+    const longest = async () => (await screen.findByRole<HTMLInputElement>('textbox', { name: 'Collection name' })).maxLength;
     start();
-    expect((await screen.findByRole<HTMLInputElement>('textbox', { name: 'Collection name' })).maxLength).toBe(120);
+    expect(await longest()).toBe(120);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(actionsOf('Ideas')!);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename…' }));
+    expect(await longest()).toBe(120);
   });
 
   it('goes again, with the list, when it couldn’t be created', async () => {
@@ -354,6 +424,32 @@ describe('a new collection', () => {
     await create();
     await waitFor(() => expect(messages()).toEqual(['“Specs” wasn’t created. You can’t change this workspace’s collections.']));
     expect([title(), listed().join()]).toEqual(['All documents', 'A collection 1']);
+  });
+});
+
+describe('a selection', () => {
+  const select = (name: string) => {
+    const card = [...document.querySelectorAll<HTMLElement>('.document-card')].find((c) => c.textContent!.includes(name))!;
+    fireEvent.click(within(card).getByTitle('Select'));
+  };
+
+  it('goes by the documents in it that they can change, and so does a new collection for it', async () => {
+    relay.workspaces['ws-a']!.viewOnly = ['loose'];
+    localDocument('note');
+    await signIn();
+    open();
+    await screen.findByRole('group', { name: 'Harbour Survey' });
+    select('loose');
+    expect(screen.queryByRole('button', { name: 'Add to collection' })).toBeNull();
+    select('note');
+    fireEvent.click(screen.getByRole('button', { name: 'Add to collection' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '+ New collection…' }));
+    await screen.findByRole('textbox', { name: 'Collection name' });
+    name('Notes');
+    await create();
+    const { collections, assignments } = useCollectionStore.getState();
+    const made = Object.values(collections).find((c) => c.name === 'Notes')!;
+    expect([made.scope, assignments['note'], assignments['loose']]).toEqual(['local', made.id, undefined]);
   });
 });
 
