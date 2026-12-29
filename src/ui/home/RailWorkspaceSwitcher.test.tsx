@@ -73,6 +73,14 @@ describe('the workspace menu', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
+  it.each(['Create your own workspace', 'Open web account'])('has the keyboard again after "%s"', async (name) => {
+    await openMenu([workspace('Harbour Survey', 'member')]);
+    const item = screen.getByRole('menuitem', { name });
+    item.focus();
+    fireEvent.click(item);
+    expect(document.activeElement).toBe(screen.getByRole('button', { expanded: false }));
+  });
+
   it('does not offer it to somebody who has one, is signed out, or whose workspaces could not be read', async () => {
     await openMenu([workspace('Harbour Survey', 'member'), workspace('Mine', 'owner')]);
     expect(screen.getByText('Mine')).toBeDefined();

@@ -133,6 +133,13 @@ export function RailWorkspaceSwitcher({
     };
   }, [open, loadWorkspaces]);
 
+  /** Put the menu away for something elsewhere. Its button takes the keyboard back: the item chosen is about to go. */
+  const leaveFor = (action: () => void) => () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+    action();
+  };
+
   const handleSwitch = useCallback(
     async (ws: WorkspaceSummary) => {
       if (ws.id === activeId || switchingId) return;
@@ -228,10 +235,7 @@ export function RailWorkspaceSwitcher({
                 <button
                   className="dh-swmenu-item"
                   role="menuitem"
-                  onClick={() => {
-                    setOpen(false);
-                    onCreateWorkspace();
-                  }}
+                  onClick={leaveFor(onCreateWorkspace)}
                 >
                   <span className="dh-swmenu-ws-avatar dh-swmenu-ws-avatar--new">
                     <Plus size={14} aria-hidden="true" />
@@ -246,12 +250,7 @@ export function RailWorkspaceSwitcher({
           <button
             className="dh-swmenu-item"
             role="menuitem"
-            onClick={() => {
-              setOpen(false);
-              // The window gives the keyboard back to where it was, and this item is about to go.
-              triggerRef.current?.focus();
-              openCloudSignIn();
-            }}
+            onClick={leaveFor(openCloudSignIn)}
           >
             {signedIn ? (
               <Cloud size={15} aria-hidden="true" />
@@ -265,10 +264,7 @@ export function RailWorkspaceSwitcher({
           <button
             className="dh-swmenu-item"
             role="menuitem"
-            onClick={() => {
-              setOpen(false);
-              onOpenWebAccount();
-            }}
+            onClick={leaveFor(onOpenWebAccount)}
           >
             <ExternalLink size={15} aria-hidden="true" />
             <span className="dh-swmenu-label">Open web account</span>
