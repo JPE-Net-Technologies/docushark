@@ -157,8 +157,8 @@ function changeCollections(change: CollectionChange): void {
       // What else was to be done to a collection that isn't there can't be done either.
       const isThere = mine.defs.some((def) => def.id === change.id);
       mine.changes = mine.changes.filter((other) => other !== change && (isThere || other.id !== change.id));
-      // One of several alike, such as colours tried one after the other: the last of them says it.
-      if (mine.changes.some(({ failed }) => failed === change.failed)) return show(mine);
+      // A later one to the same thing, such as the next colour tried, takes its place and says how it goes.
+      if (mine.changes.some(({ id, failed }) => id === change.id && failed === change.failed)) return;
       const isFull = error instanceof RelayError && error.status === 400 && mine.defs.length >= MAX_COLLECTIONS;
       const reason = isFull
         ? 'This workspace has as many collections as it can hold.'

@@ -328,9 +328,16 @@ describe('after a switch', () => {
   it('says they couldn’t be loaded, and has them after Try again', async () => {
     await signIn();
     open();
-    relay.instead = ({ path }) => (path === '/api/collections' ? 503 : undefined);
+    await act(settled);
+    let asked = 0;
+    relay.instead = ({ path }) => {
+      if (path === '/api/docs') asked += 1;
+      return path === '/api/collections' ? 503 : undefined;
+    };
     await switchTo('ws-b');
     await screen.findByText('These couldn’t be loaded.');
+    await act(settled);
+    expect(asked).toBe(1);
     expect(screen.queryByText('No collections yet')).toBeNull();
     relay.instead = () => undefined;
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -363,7 +370,10 @@ describe('after a switch', () => {
   it('asks for them itself when nothing has, as while there’s no connection at the start', async () => {
     await signIn();
     // Stored by a version that didn't say whose they are, and not read since.
-    act(() => useCollectionStore.setState({ workspaceId: null }));
+    act(() => {
+      useCollectionStore.setState({ workspaceId: null });
+      useRelayDocumentStore.getState().setHostConnected(false);
+    });
     collectionsAsked('another');
     relay.instead = () => 'unreachable';
     open();
@@ -593,7 +603,8 @@ describe('what somebody may do with a collection', () => {
       fireEvent.click(actionsOf(name)!);
       fireEvent.click(screen.getByRole('menuitem', { name: /^Delete collection/ }));
       const asked = (await screen.findByRole('alertdialog')).querySelector('p')!.textContent;
-      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Cancel' })));
+      expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'New collection' }));
       return asked;
     };
     expect(await question('A collection')).toBe('It goes for everyone in Harbour Survey. The documents in it stay.');
