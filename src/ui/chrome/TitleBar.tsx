@@ -15,15 +15,17 @@
 import { useEffect, useState } from 'react';
 import { useConnectionStore } from '../../store/connectionStore';
 import { useSavedWorkspace } from '../cloud/useSavedWorkspace';
+import { useWorkspaceFullMessage } from '../cloud/useWorkspaceFullMessage';
 import { WindowControls } from './WindowControls';
 import './TitleBar.css';
 
-type OnlineState = 'online' | 'connecting' | 'reconnecting' | 'offline' | 'local';
+type OnlineState = 'online' | 'connecting' | 'reconnecting' | 'full' | 'offline' | 'local';
 
 const ONLINE_LABELS: Record<OnlineState, string> = {
   online: 'Online',
   connecting: 'Connecting…',
   reconnecting: 'Reconnecting…',
+  full: 'Workspace full',
   offline: 'Offline',
   local: 'Local',
 };
@@ -31,6 +33,7 @@ const ONLINE_LABELS: Record<OnlineState, string> = {
 export function TitleBar() {
   const status = useConnectionStore((s) => s.status);
   const reconnectPhase = useConnectionStore((s) => s.reconnectPhase);
+  const fullMessage = useWorkspaceFullMessage();
   const token = useConnectionStore((s) => s.token);
   const [isMac, setIsMac] = useState(false);
   // None while signed out, so a local user shows no workspace.
@@ -50,11 +53,13 @@ export function TitleBar() {
   let onlineState: OnlineState;
   if (!token) onlineState = 'local';
   else if (status === 'authenticated') onlineState = 'online';
+  else if (fullMessage) onlineState = 'full';
   else if (reconnectPhase === 'reconnecting') onlineState = 'reconnecting';
   else if (status === 'connecting' || status === 'connected') onlineState = 'connecting';
   else onlineState = 'offline';
 
   const label = ONLINE_LABELS[onlineState];
+  const detail = fullMessage ?? `Connection: ${label}`;
 
   return (
     <div className="title-bar" data-tauri-drag-region>
@@ -67,7 +72,7 @@ export function TitleBar() {
       <div className="title-bar-info" data-tauri-drag-region>
         <span
           className={`title-bar-online title-bar-online-${onlineState}`}
-          title={`Connection: ${label}`}
+          title={detail}
           aria-label={`Connection: ${label}`}
         >
           <span className="title-bar-online-dot" aria-hidden="true" />

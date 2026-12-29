@@ -41,6 +41,7 @@ import {
 import { useConnectionStore } from '../../store/connectionStore';
 import { useIsCloudSignedIn } from '../../store/relayDocumentStore';
 import { useCollaborationStore, useIsRelaySessionLive } from '../../collaboration';
+import { useWorkspaceFullMessage } from './useWorkspaceFullMessage';
 import { usePersistenceStore } from '../../store/persistenceStore';
 import { useNotificationStore } from '../../store/notificationStore';
 import { removeCurrentWorkspace } from '../../services/removeWorkspace';
@@ -97,6 +98,7 @@ export function CloudConnectPanel({ onClose, onBusyChange }: CloudConnectPanelPr
   const status = useConnectionStore((s) => s.status);
   const user = useConnectionStore((s) => s.user);
   const host = useConnectionStore((s) => s.host);
+  const fullMessage = useWorkspaceFullMessage();
   const collabError = useCollaborationStore((s) => s.error);
   const signOut = useCollaborationStore((s) => s.signOut);
   const currentDocumentId = usePersistenceStore((s) => s.currentDocumentId);
@@ -527,7 +529,7 @@ export function CloudConnectPanel({ onClose, onBusyChange }: CloudConnectPanelPr
             <dd>
               {sessionLive
                 ? 'This document is syncing.'
-                : 'Nothing open yet — open a cloud document to sync it.'}
+                : (fullMessage ?? 'Nothing open yet — open a cloud document to sync it.')}
             </dd>
           </div>
         </dl>

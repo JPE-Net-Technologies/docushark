@@ -183,6 +183,13 @@ export function isRateLimitError(error: string): boolean {
 }
 
 /**
+ * AUTH refusals of a workspace that has as many connections, or as many
+ * editors, as it may. The token is good: close the socket and try again later.
+ */
+export const ERR_WORKSPACE_CONNECTION_LIMIT = 'ERR_WORKSPACE_CONNECTION_LIMIT';
+export const ERR_EDITOR_LIMIT = 'ERR_EDITOR_LIMIT';
+
+/**
  * True ONLY for a view/read denial (JP-370 private-doc enforcement on JOIN_DOC):
  * the caller may not read this document. Deliberately narrower than
  * {@link isPermissionError} — a transient {@link ERR_NOT_AUTHENTICATED} (token

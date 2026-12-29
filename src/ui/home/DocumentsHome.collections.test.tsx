@@ -503,11 +503,14 @@ describe('what somebody may do with a collection', () => {
     expect(actionsOf('A collection')).toBeNull();
   });
 
-  it('stays while only the connection for live editing drops: changes don’t go over that', async () => {
+  it.each<[string, () => void]>([
+    ['drops', () => useRelayDocumentStore.getState().setHostConnected(false)],
+    ['has no room', () => useConnectionStore.getState().setStatus('error', 'full', 'connections')],
+  ])('stays while only the connection for live editing %s: changes don’t go over that', async (_, happen) => {
     await signIn();
     open();
     await screen.findByRole('group', { name: 'Harbour Survey' });
-    act(() => useRelayDocumentStore.getState().setHostConnected(false));
+    act(happen);
     fireEvent.click(actionsOf('A collection')!);
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'Pink' }));
     await waitFor(() => expect(relay.workspaces['ws-a']!.collections[0]!.color).toBe('#ec4899'));
