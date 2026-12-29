@@ -158,7 +158,7 @@ it('a failure says so, and the backup stays chosen', async () => {
 
 it('the same file can be chosen again, and by keyboard', async () => {
   // A browser reports a choice only when it changes the field.
-  const emptied = vi.spyOn(HTMLInputElement.prototype, 'value', 'set');
+  const emptied = vi.spyOn(input(), 'value', 'set');
   await choose(holding([doc('d1', 'Survey')]));
   expect(emptied).toHaveBeenCalledWith('');
   emptied.mockRestore();
