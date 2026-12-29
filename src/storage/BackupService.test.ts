@@ -19,6 +19,7 @@ import type { DiagramDocument } from '../types/Document';
 import { STORAGE_KEYS, getDocumentMetadata } from '../types/Document';
 import { onBeforeDocumentSwitch, registerAutoSaveFlush, registerSaveNow } from '../store/autoSaveGuard';
 import { usePersistenceStore, loadDocumentFromStorage, saveDocumentToStorage } from '../store/persistenceStore';
+import { useCollectionStore } from '../store/collectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { useTrashStore } from '../store/trashStore';
 import { usePageStore } from '../store/pageStore';
@@ -751,6 +752,17 @@ describe('BackupImportService', () => {
       expect(listed()).toEqual(['Made since', 'Survey', 'Survey (restored)']);
       expect(inTrash()).toEqual(['Survey, second season']);
       expect(result.trashed).toBe(1);
+    });
+
+    it('a document that goes back stays in its collection', async () => {
+      seedTestDocument('d1', 'Survey');
+      const file = await backup();
+      seedTestDocument('d1', 'Survey, second season');
+      useCollectionStore.setState({ assignments: { d1: 'fieldwork' } });
+      await replace(file);
+      expect(nameHere('d1')).toBe('Survey');
+      expect(useCollectionStore.getState().assignments).toEqual({ d1: 'fieldwork' });
+      useCollectionStore.setState({ assignments: {} });
     });
 
     it('a document in Trash that a backup brings back isn’t overwritten by restoring it from there', async () => {

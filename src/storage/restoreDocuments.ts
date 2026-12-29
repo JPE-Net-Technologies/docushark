@@ -8,7 +8,7 @@
 
 import type { DiagramDocument, DocumentMetadata } from '../types/Document';
 import { isSyncedDocument } from '../types/DocumentRegistry';
-import { flushAutoSaveNow, requestSaveNow, runBeforeDocumentSwitch } from '../store/autoSaveGuard';
+import { requestSaveNow, runBeforeDocumentSwitch } from '../store/autoSaveGuard';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import {
   asLocalDocument,
@@ -70,7 +70,6 @@ function personalDocumentsBut(ids: ReadonlySet<string>): DocumentMetadata[] {
 /** Finish and save what's open. False when it couldn't be saved: only the editor has the latest edits then. */
 function saveWhatIsOpen(): boolean {
   runBeforeDocumentSwitch();
-  flushAutoSaveNow();
   if (usePersistenceStore.getState().isDirty) requestSaveNow();
   return !usePersistenceStore.getState().isDirty;
 }
