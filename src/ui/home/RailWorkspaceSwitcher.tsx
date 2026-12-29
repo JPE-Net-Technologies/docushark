@@ -17,6 +17,7 @@ import {
   HardDrive,
   Loader2,
   LogIn,
+  Plus,
 } from 'lucide-react';
 import { webClient, type WorkspaceSummary } from '../../api/webClient';
 import { switchWorkspace } from '../../services/switchWorkspace';
@@ -35,6 +36,8 @@ export interface RailWorkspaceSwitcherProps {
   isConnectedToHost: boolean;
   /** Open the docushark-web account portal in the system browser. */
   onOpenWebAccount: () => void;
+  /** Open the page that sets up a workspace of their own, in the system browser. */
+  onCreateWorkspace: () => void;
 }
 
 /** Two-letter initials for the avatar tile ("Acme Docs" → "AD"). */
@@ -49,6 +52,7 @@ export function RailWorkspaceSwitcher({
   signedIn,
   isConnectedToHost,
   onOpenWebAccount,
+  onCreateWorkspace,
 }: RailWorkspaceSwitcherProps) {
   const { name: wsName, slug: wsSlug } = useSavedWorkspace();
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
@@ -84,6 +88,8 @@ export function RailWorkspaceSwitcher({
   }, [loadWorkspaces]);
 
   const active = workspaces.find((w) => w.id === activeId);
+  // Somebody who has only joined other people's. An empty roster says nothing: it couldn't be read.
+  const ownsNone = workspaces.length > 0 && !workspaces.some((w) => w.role === 'owner');
 
   // Position the dropdown under the trigger in viewport space (the surface
   // clips overflow, so the menu is fixed-position + clamped). Re-clamps on
@@ -126,6 +132,13 @@ export function RailWorkspaceSwitcher({
       document.removeEventListener('keydown', onKey);
     };
   }, [open, loadWorkspaces]);
+
+  /** Put the menu away for something elsewhere. Its button takes the keyboard back: the item chosen is about to go. */
+  const leaveFor = (action: () => void) => () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+    action();
+  };
 
   const handleSwitch = useCallback(
     async (ws: WorkspaceSummary) => {
@@ -218,6 +231,18 @@ export function RailWorkspaceSwitcher({
                   </button>
                 );
               })}
+              {ownsNone && (
+                <button
+                  className="dh-swmenu-item"
+                  role="menuitem"
+                  onClick={leaveFor(onCreateWorkspace)}
+                >
+                  <span className="dh-swmenu-ws-avatar dh-swmenu-ws-avatar--new">
+                    <Plus size={14} aria-hidden="true" />
+                  </span>
+                  <span className="dh-swmenu-label">Create your own workspace</span>
+                </button>
+              )}
               <div className="dh-swmenu-sep" aria-hidden="true" />
             </>
           )}
@@ -225,12 +250,7 @@ export function RailWorkspaceSwitcher({
           <button
             className="dh-swmenu-item"
             role="menuitem"
-            onClick={() => {
-              setOpen(false);
-              // The window gives the keyboard back to where it was, and this item is about to go.
-              triggerRef.current?.focus();
-              openCloudSignIn();
-            }}
+            onClick={leaveFor(openCloudSignIn)}
           >
             {signedIn ? (
               <Cloud size={15} aria-hidden="true" />
@@ -244,10 +264,7 @@ export function RailWorkspaceSwitcher({
           <button
             className="dh-swmenu-item"
             role="menuitem"
-            onClick={() => {
-              setOpen(false);
-              onOpenWebAccount();
-            }}
+            onClick={leaveFor(onOpenWebAccount)}
           >
             <ExternalLink size={15} aria-hidden="true" />
             <span className="dh-swmenu-label">Open web account</span>

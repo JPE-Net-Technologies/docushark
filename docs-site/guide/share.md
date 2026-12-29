@@ -18,7 +18,7 @@ A workspace keeps your documents in the cloud and in step across every device yo
 3. Check that the code matches the one in DocuShark, and click **Authorize device**.
 4. If you don't have a workspace yet, the same tab asks you to name one.
 
-DocuShark connects on its own, and the top left then shows your workspace. If somebody invited you to theirs, open their link first: you join their workspace, and don't need one of your own.
+DocuShark connects on its own, and the top left then shows your workspace. If somebody invited you to theirs, open their link first: you join their workspace, and don't need one of your own. To have your own as well, click the workspace's name at the top left of Documents and choose **Create your own workspace**.
 
 While you're signed in, **New** creates documents in your workspace. To move an existing document in, click **Move to Cloud** on its card in Documents (on a touch screen, it's in the card's **⋯** menu). A moved document keeps its tags but leaves its collection behind ([Organize](./organize#collections-and-tags)).
 
