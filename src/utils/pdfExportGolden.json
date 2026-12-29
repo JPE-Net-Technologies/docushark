@@ -1,132 +1,147 @@
 {
   "corpus-as-pages": {
-    "pages": 26,
+    "pages": 29,
     "text": [
       [
         "Table of Contents",
-        "Title 18....................................................................................................................................",
-        "t 19..........................................................................................................................................",
-        "Page 1 of 26"
+        "Title 21....................................................................................................................................",
+        "t 22.........................................................................................................................................",
+        "Page 1 of 29"
       ],
       [
         "see (Knuth, 1997) here",
-        "Page 2 of 26"
+        "Page 2 of 29"
       ],
       [
         "see [1, 2] here",
-        "Page 3 of 26"
+        "Page 3 of 29"
       ],
       [
         "Knuth, D.",
-        "Page 4 of 26"
+        "Page 4 of 29"
       ],
       [
         "The Acme Inc. ships",
-        "Page 5 of 26"
+        "Page 5 of 29"
+      ],
+      [
+        "where x^2 holds",
+        "Page 6 of 29"
+      ],
+      [
+        "E = mc^2",
+        "Page 7 of 29"
       ],
       [
         "notes.pdf (12.1 KB)",
-        "Page 6 of 26"
+        "Page 8 of 29"
       ],
       [
         "see spec.pdf for details",
-        "Page 7 of 26"
+        "Page 9 of 29"
       ],
       [
         "row.csv",
-        "Page 8 of 26"
+        "Page 10 of 29"
+      ],
+      [
+        "\\alpha",
+        "Page 11 of 29"
       ],
       [
         "done",
         "todo",
-        "Page 9 of 26"
+        "Page 12 of 29"
       ],
       [
         "one",
         "nested",
-        "Page 10 of 26"
+        "Page 13 of 29"
       ],
       [
         "WARNING",
         "heads up",
-        "Page 11 of 26"
+        "Page 14 of 29"
       ],
       [
         "Fig 1",
-        "Page 12 of 26"
+        "Page 15 of 29"
       ],
       [
-        "Page 13 of 26"
+        "Page 16 of 29"
       ],
       [
         "Wide C",
         "tall b c",
         "d e",
-        "Page 14 of 26"
+        "Page 17 of 29"
       ],
       [
         "all three and hi and warn",
-        "Page 15 of 26"
+        "Page 18 of 29"
       ],
       [
         "before",
         "after",
-        "Page 16 of 26"
+        "Page 19 of 29"
       ],
       [
         "fn main() {}",
-        "Page 17 of 26"
+        "Page 20 of 29"
       ],
       [
         "Title",
         "body",
-        "Page 18 of 26"
+        "Page 21 of 29"
       ],
       [
         "t",
         "x",
         "let c;",
-        "Page 19 of 26"
+        "Page 22 of 29"
       ],
       [
         "3.c",
-        "Page 20 of 26"
+        "Page 23 of 29"
       ],
       [
         "line one",
         "line two",
         "after",
-        "Page 21 of 26"
+        "Page 24 of 29"
       ],
       [
         "see the docs",
-        "Page 22 of 26"
+        "Page 25 of 29"
       ],
       [
-        "Page 23 of 26"
+        "Page 26 of 29"
       ],
       [
         "Ranges 1–10 — see §2 for the café ≤ limit.",
-        "Page 24 of 26"
+        "Page 27 of 29"
       ],
       [
         "see (Reamer, 2024) §4 here",
-        "Page 25 of 26"
+        "Page 28 of 29"
       ],
       [
         "Fish & chips <yes>",
-        "Page 26 of 26"
+        "Page 29 of 29"
       ]
     ],
     "links": [
       [
         {
-          "page": 18
+          "page": 21
         },
         {
-          "page": 19
+          "page": 22
         }
       ],
+      [],
+      [],
+      [],
       [],
       [],
       [],
@@ -166,12 +181,12 @@
     "outline": [
       {
         "title": "Title",
-        "page": 18,
+        "page": 21,
         "items": []
       },
       {
         "title": "t",
-        "page": 19,
+        "page": 22,
         "items": []
       }
     ]
@@ -434,6 +449,19 @@
     ],
     "outline": []
   },
+  "corpus/inline_atom_is_a_paragraphs_only_child": {
+    "pages": 1,
+    "text": [
+      [
+        "\\alpha",
+        "Page 1 of 1"
+      ]
+    ],
+    "links": [
+      []
+    ],
+    "outline": []
+  },
   "corpus/link_mark_with_href": {
     "pages": 1,
     "text": [
@@ -454,6 +482,32 @@
           "url": "https://example.com/"
         }
       ]
+    ],
+    "outline": []
+  },
+  "corpus/math_block_alone": {
+    "pages": 1,
+    "text": [
+      [
+        "E = mc^2",
+        "Page 1 of 1"
+      ]
+    ],
+    "links": [
+      []
+    ],
+    "outline": []
+  },
+  "corpus/math_inline_mid_sentence": {
+    "pages": 1,
+    "text": [
+      [
+        "where x^2 holds",
+        "Page 1 of 1"
+      ]
+    ],
+    "links": [
+      []
     ],
     "outline": []
   },

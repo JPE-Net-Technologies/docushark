@@ -44,7 +44,7 @@ import {
 } from './protocol';
 
 import { useConnectionStore, type ConnectionStatus, type AuthenticatedUser } from '../store/connectionStore';
-import { WORKSPACE_FULL_MESSAGES, workspaceFullFrom, type WorkspaceFull } from './workspaceFull';
+import { WORKSPACE_FULL_REASONS, workspaceFullFrom, type WorkspaceFull } from './workspaceFull';
 
 // ============ JP-309: large-update chunking ============
 
@@ -757,7 +757,7 @@ export class UnifiedSyncProvider {
    */
   private waitForRoom(full: WorkspaceFull): void {
     this.closeSocket();
-    this.setStatus('error', WORKSPACE_FULL_MESSAGES[full], full);
+    this.setStatus('error', WORKSPACE_FULL_REASONS[full], full);
     this.scheduleReconnect(true);
   }
 
@@ -887,9 +887,10 @@ export class UnifiedSyncProvider {
   /**
    * Re-join and re-request state on the open socket. The relay answers the join
    * with its own SyncStep1, whose reply carries anything it missed, and answers
-   * our SyncStep1 with its state.
+   * our SyncStep1 with its state. Also to try again after a refused join, which
+   * isn't retried by itself (`refusedDocument.ts`).
    */
-  private resync(): void {
+  resync(): void {
     const docId = this.currentDocId ?? this.options.documentId;
     if (!docId || !this.joinDocument(docId)) return;
     this.sendSyncStep1();

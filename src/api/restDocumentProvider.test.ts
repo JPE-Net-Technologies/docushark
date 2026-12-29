@@ -92,6 +92,14 @@ describe('RestDocumentProvider', () => {
     expect('serverVersion' in result).toBe(false);
   });
 
+  it("getDocument says from when the copy is, and leaves out another device's note on its own", async () => {
+    const { client } = makeStubClient({
+      getDocument: async (id: string) => ({ id, modifiedAt: 7, upToDateAt: 3, isInSyncData: true }) as unknown as DiagramDocument,
+    });
+    const { document } = await new RestDocumentProvider(client).getDocument('doc-1');
+    expect(document).toEqual({ id: 'doc-1', modifiedAt: 7, upToDateAt: 7 });
+  });
+
   it('saveDocument threads expectedVersion and returns { newVersion }', async () => {
     const { client, calls } = makeStubClient();
     const provider = new RestDocumentProvider(client);

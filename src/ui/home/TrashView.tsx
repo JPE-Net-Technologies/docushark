@@ -14,7 +14,8 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, Flame, RotateCcw, Trash2, Cloud, HardDrive } from 'lucide-react';
-import { useTrashStore, getTrashReclaimableBytes } from '../../store/trashStore';
+import { useTrashStore, getTrashReclaimableBytes, notRestored } from '../../store/trashStore';
+import { useNotificationStore } from '../../store/notificationStore';
 import type { TrashItem } from '../../storage/TrashStorage';
 import { formatFileSize } from '../../utils/byteSize';
 
@@ -46,6 +47,10 @@ export function TrashView({ onBack }: TrashViewProps) {
   const restore = useTrashStore((s) => s.restore);
   const purge = useTrashStore((s) => s.purge);
   const emptyAll = useTrashStore((s) => s.emptyAll);
+
+  const restoreItem = async (item: TrashItem) => {
+    if (!(await restore(item.id))) useNotificationStore.getState().error(notRestored(item.id, item.name));
+  };
 
   const [confirmEmpty, setConfirmEmpty] = useState(false);
   const [reclaimable, setReclaimable] = useState<number | null>(null);
@@ -148,7 +153,7 @@ export function TrashView({ onBack }: TrashViewProps) {
                   <span className="trash-actions">
                     <button
                       className="trash-action"
-                      onClick={() => void restore(item.id)}
+                      onClick={() => void restoreItem(item)}
                       title={
                         item.kind === 'stranded'
                           ? 'Keep as a local document (the relay copy is gone)'

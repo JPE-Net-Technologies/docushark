@@ -13,12 +13,12 @@
  * to date over REST first. That may work where sockets are blocked, or while
  * the relay restarts.
  *
- * Not when the relay answered and is taking its time, or refused the document:
- * a document it doesn't have is saved over REST, and its sync data may be old.
+ * Not when the relay answered and is taking its time, or refused the document.
+ * The workspace is asked what that means then (`refusedDocument.ts`).
  */
 
 import { useEffect, useState } from 'react';
-import { useConnectionStore } from '../store/connectionStore';
+import { useConnectionStore, type ConnectionStatus } from '../store/connectionStore';
 import { useCollaborationStore } from './collaborationStore';
 import { mergeRelayYdoc } from './prefetchYdoc';
 
@@ -26,6 +26,8 @@ import { mergeRelayYdoc } from './prefetchYdoc';
 export const RELAY_WAIT_MS = 15_000;
 /** How long REST gets to bring the sync data up to date. */
 const CATCH_UP_MS = 3_000;
+
+const hasFailed = (status: ConnectionStatus) => status === 'error' || status === 'disconnected';
 
 /** `waiting`: the views are waiting for the relay. The answer is about this `session` alone. */
 export function useRelayOutOfReach(waiting: boolean, session: number): boolean {
@@ -49,12 +51,12 @@ export function useRelayOutOfReach(waiting: boolean, session: number): boolean {
         });
       }
     };
-    // The attempt may have failed already, while this device's sync data loaded.
-    if (!navigator.onLine || useConnectionStore.getState().status === 'error') giveUp();
+    // An attempt can fail before this, while the device's own data still loads.
+    if (!navigator.onLine || hasFailed(useConnectionStore.getState().status)) giveUp();
     const timer = setTimeout(giveUp, RELAY_WAIT_MS);
     window.addEventListener('offline', giveUp);
     const unsubscribe = useConnectionStore.subscribe((state, before) => {
-      if (state.status !== before.status && (state.status === 'error' || state.status === 'disconnected')) giveUp();
+      if (state.status !== before.status && hasFailed(state.status)) giveUp();
     });
     return () => {
       clearTimeout(timer);

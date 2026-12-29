@@ -21,6 +21,7 @@ function makeMockYjs() {
     getShapeOrder: vi.fn(() => [] as string[]),
     // JP-340 per-page binding surface.
     hasAnyShapes: vi.fn(() => false),
+    pagesWithShapes: vi.fn((): string[] => []),
     rebindActivePage: vi.fn(() => ({ shapes: [] as Shape[], order: [] as string[] })),
     // JP-335 pending-page handoff surface (and DSK-260's duplicate seed).
     seedPageShapes: vi.fn(),
@@ -202,6 +203,7 @@ function startSyncedSession(docId = 'doc-1'): void {
  *  takes the `hasAnyShapes` branch and loads the active page's snapshot. */
 function adoptShapes(shapes: Shape[], order: string[] = shapes.map((s) => s.id)): void {
   currentYjs.hasAnyShapes.mockReturnValue(true);
+  currentYjs.pagesWithShapes.mockReturnValue(['page-1']);
   currentYjs.rebindActivePage.mockReturnValue({ shapes, order });
 }
 

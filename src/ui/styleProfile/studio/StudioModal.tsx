@@ -15,7 +15,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X, Cloud, Eraser } from 'lucide-react';
 import { useStyleProfileStore, type StyleProfile } from '../../../store/styleProfileStore';
-import { pushStyleProfiles } from '../../../store/styleProfileSync';
+import { pushStyleProfile } from '../../../store/styleProfileSync';
+import { mayChangeStyles } from '../../../store/workspaceRole';
 import { renderProfileSwatch } from '../profilePreview';
 import {
   resolveStudioFamilies,
@@ -160,9 +161,9 @@ export function StudioModal({
 
   const handleForget = useCallback(
     (key: StudioKey['key']) => {
-      if (!profile || readOnly) return;
+      if (!profile || readOnly || (profile.scope === 'workspace' && !mayChangeStyles())) return;
       updateProfile(profile.id, { properties: forgetKey(profile.properties, key) });
-      if (profile.scope === 'workspace') void pushStyleProfiles();
+      void pushStyleProfile(profile.id);
     },
     [profile, readOnly, updateProfile],
   );

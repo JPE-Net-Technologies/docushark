@@ -64,7 +64,7 @@ Choose **Insert → Insert table**, or type `/table`, for a three-by-three table
 
 ## Images, figures and galleries {#images}
 
-Choose **Insert → Upload image**, type `/image`, or paste a screenshot or copied picture. The image is saved into the document where your cursor is. Each image can be up to 10 MB.
+Choose **Insert → Upload image**, type `/image`, or paste a screenshot or copied picture. The image is saved into the document where your cursor is. Each image can be up to 10 MB, and one larger than 2,000 pixels across or down is scaled to fit.
 
 - Drag an image's handles to resize it; it keeps its proportions.
 - Click **Caption** on an image to give it a caption, which makes it a figure. Click it again to remove the caption.
@@ -75,8 +75,8 @@ Choose **Insert → Upload image**, type `/image`, or paste a screenshot or copi
 
 Equations use LaTeX.
 
-- **Inline:** type `$E = mc^2$` with dollar signs on both sides, or choose **Insert → Insert inline equation**.
-- **On its own line:** type `$$` before and after, or choose **Insert → Insert block equation**, write the equation, and press `Ctrl+Enter` to insert it.
+- **Inline:** type `$E = mc^2$` with dollar signs on both sides, or choose **Insert → Insert inline equation**. Leave no space just inside the dollar signs: `$5 now and $10 later` stays text.
+- **On its own line:** type `$$` before and after, or choose **Insert → Insert block equation**, write the equation, and press `Ctrl+Enter` to insert it. It takes both closing dollar signs; with one, the line stays as you typed it.
 
 Shape labels on the canvas can be equations too; see [Draw](./draw#text-and-labels).
 
@@ -108,7 +108,7 @@ Each document keeps its own reference library, and citations in the text stay li
 
 **Add references:**
 
-- **Paste a DOI** (`10.xxxx/…` or a `doi.org` link) anywhere in your writing. DocuShark looks it up, adds the reference, and turns what you pasted into a citation. If the lookup is slow, the pasted text stays until it finishes, and a reference you already have isn't added twice.
+- **Paste a DOI** (`10.xxxx/…` or a `doi.org` link) anywhere in your writing. DocuShark looks it up at doi.org, adds the reference, and turns what you pasted into a citation. Only the DOI is sent. If the lookup is slow, the pasted text stays until it finishes, and a reference you already have isn't added twice.
 - **Insert → Manage references** adds a reference by DOI, imports **BibTeX** or **CSL-JSON**, sets the citation style, and lists or removes references.
 - **From a PDF:** open an attached PDF and click **Cite**. DocuShark finds the paper's DOI and adds the reference. If it can't find one, paste the DOI yourself, or add a basic reference from the file's details and complete it later.
 
@@ -128,18 +128,20 @@ Fields show their values in exports, never the braces, and everyone in a shared 
 
 ## Files {#files}
 
-PDFs, spreadsheets, images, audio, video and any other file can live in a document and travel with it.
+PDFs, spreadsheets, images, audio, video and any other file can live in a document. They go with it when you [download a copy](./export-import#docushark-files); a PDF of your writing shows an attached file's name and size, not the file.
 
 **In your writing**, choose **Insert → Attach file** (or type `/file`). The file appears as a small chip that can sit mid-sentence or in a table cell; click it to open the file.
 
 **On the canvas**, drag files from your computer onto it, or click **Embed files** (the paperclip) in the canvas's tool row. Each file becomes a card with a preview, which you can move and resize like any shape. Several files dropped at once arrange themselves in a grid.
 
-**Open a file** by clicking its chip or double-clicking its card. The viewer shows the file with its size and type, and a **Download** button. Close it with **×** at its top right, or with `Escape`. In a PDF's immersive reading, the last button in the strip at the top brings the viewer's controls back. On a large screen, the pop-out button detaches the viewer into a floating panel you can move and resize, so you can read while you write.
+**Open a file** by clicking its chip or double-clicking its card. It opens beside your writing or your diagram, so you can read it while you work. When both are on screen, it takes the diagram's place until you close it; in a wide window, a file opened from the canvas sits beside them both. Drag the divider to give it more or less room, and close it with **×** at its top right, or with `Escape` while you're in it.
+
+**Float** puts the file in a window you can move and resize, and **Full screen** gives it the whole page. **Dock** brings it back beside your work. The next file opens the way you chose last. On a phone a file always fills the screen, and in a narrow window it fills the screen instead of docking. In a PDF's immersive reading, which full screen offers, the last button in the strip at the top brings the viewer's controls back.
 
 | File | What the viewer offers |
 |---|---|
 | PDF | Continuous scrolling, text selection, search (`Ctrl+F`), the outline, zoom, bookmarks (`B`) and an immersive full-screen mode |
-| Spreadsheet (`.xlsx`, `.csv`) | Every sheet, with tabs, fast on large data |
+| Spreadsheet (`.xlsx`, `.csv`) | Every sheet, each in its own tab |
 | Image | Full resolution, with zoom and pan |
 | Audio and video | A player, for the formats your system plays |
 | Text (`.txt`, `.md`, `.log` and similar) | The text with line numbers |
@@ -149,11 +151,11 @@ The PDF viewer reopens on the page you left. It can **dim pages** in the dark th
 
 **Replace a file** while keeping its place: right-click its card and choose **Replace File**, or use **Replace** in Properties or the viewer. The **Storage** page, opened from the storage card at the bottom of the **Documents** sidebar, lists every file with its size and the documents that use it, and clears files nothing uses any more.
 
-Each file can be up to 50 MB. In a shared document, files sync to everyone, with a progress notice while they transfer.
+A file attached in your writing can be up to 150 MB, and one on the canvas up to 50 MB. In a shared document, files sync to everyone, with a progress notice while they transfer.
 
 ## Copy and paste {#copy-and-paste}
 
-**From Word, Google Docs and the web,** pasting keeps the structure: headings, bold and italics, links, lists and tables. Styling that wouldn't suit your document, such as the source's black text, is left out, so pasted text stays readable in the dark theme; colours chosen on purpose are kept. Pasted images are saved into your document. Two kinds can't be, and DocuShark tells you when that happens: images in a selection copied from desktop Word (add them with **Upload image**), and images from a website that blocks copying (they stay linked to that website).
+**From Word, Google Docs and the web,** pasting keeps the structure: headings, bold and italics, links, lists and tables. Styling that wouldn't suit your document, such as the source's black text, is left out, so pasted text stays readable in the dark theme; colours chosen on purpose are kept. Pasted images are saved into your document. Two kinds can't be, and DocuShark tells you when that happens: images in a selection copied from desktop Word (add them with **Upload image**), and images from a website that blocks copying. Those stay linked: they load from that website each time, and a PDF leaves them out. Upload the image instead to keep it.
 
 **Paste without formatting** with `Ctrl+Shift+V` (`Cmd+Shift+V` on a Mac), or from the right-click menu.
 
@@ -175,11 +177,12 @@ The page setup is in **Aa** at the end of **Home**:
 
 The setup belongs to the document, so everyone working in a shared document sees the same pages, and [Export to PDF](./export-import#pdf) uses it too. Until you choose, a document uses the paper of its last PDF export, or else the usual paper where you are: Letter in the United States, Canada, Mexico, the Philippines and much of Latin America, A4 everywhere else.
 
-The pages are the PDF's own. Text is set in the PDF's fonts and sizes, so its lines wrap where the PDF's do, and the pages break exactly where the PDF's will: a heading moves to the next page with its text, and long code blocks and tables continue on the next page. Each page shows the number the PDF prints, counting the cover and the table of contents when the export adds them. When you edit, the pages catch up a moment after you stop typing.
+The pages are the PDF's own. Text is set in the PDF's fonts and sizes, so its lines wrap and its pages break where the PDF's do: a heading moves to the next page with its text, and long code blocks and tables continue on the next page. Each page shows the number the PDF prints, counting the cover and the table of contents when the export adds them. When you edit, the pages catch up a moment after you stop typing.
 
 A few things differ from the PDF:
 
-- Diagrams that the PDF embeds aren't shown, so when an export adds them, the PDF's page numbers differ. A note above the pages says so.
+- It shows the writing page you have open, not the whole document.
+- Diagrams in your writing are shown. The canvas pages that [**Embed Diagram**](./export-import#pdf) adds aren't, and when they come before the writing, the PDF's page numbers and breaks differ from these. A note above the pages says so.
 - A table's header row isn't drawn again at the top of each new page, as it is in the PDF.
 - A table row taller than a page isn't split between pages.
 - Where a page is wider than the writing column, as in Split, the pages shrink to fit, down to half size. Past that, and in Safari before 26.4 and other apps built on its older WebKit, scroll sideways to see a whole page.

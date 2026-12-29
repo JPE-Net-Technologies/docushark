@@ -134,6 +134,10 @@ export class FallbackDoc implements PdfDoc {
     return [...this.missing.entries()].sort((a, b) => b[1] - a[1]).map(([label]) => label);
   }
 
+  noteLeftOut(label: string): void {
+    this.count(label, 1);
+  }
+
   // ─── Fonts and metrics ────────────────────────────────────────────────────
 
   setFont(fontName: string, fontStyle?: string): unknown {

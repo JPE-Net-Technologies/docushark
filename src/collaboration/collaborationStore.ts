@@ -54,10 +54,11 @@ import { RestDocumentProvider } from '../api/restDocumentProvider';
 import { clearJwt, saveConnection } from '../api/relayConnection';
 import { useNotificationStore } from '../store/notificationStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { clearNotLive, setNotLive } from '../store/notLive';
 import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
 import { useCollectionStore } from '../store/collectionStore';
 import { useStyleProfileStore } from '../store/styleProfileStore';
-import { isRemoteDocument, isForeignRelayDoc } from '../types/DocumentRegistry';
+import { isForeignRelayDoc } from '../types/DocumentRegistry';
 import { mutateDocument } from '../store/writeProvenance';
 import type { JSONContent } from '@tiptap/core';
 import type { Shape } from '../shapes/Shape';
@@ -104,6 +105,18 @@ export interface RemoteUser extends AwarenessUserState {
 }
 
 /**
+ * What it means that the relay didn't let a document in, as one it doesn't
+ * know. The workspace is asked for that (`refusedDocument.ts`):
+ *
+ * - `'refused'`: not known yet, or a passing thing;
+ * - `'content-lost'`: the workspace lists it, and has nothing else of it;
+ * - `'unlisted'`: the workspace has nothing of it at all;
+ * - `'back'`: after either of those the workspace has it again, and not from
+ *   here. It's joined once what this device has is kept apart.
+ */
+export type JoinRefusal = 'refused' | 'content-lost' | 'unlisted' | 'back';
+
+/**
  * Collaboration store state
  */
 interface CollaborationState {
@@ -145,6 +158,15 @@ interface CollaborationState {
    * write before the adopt is replaced by it.
    */
   isAdopted: boolean;
+  /** Null when the relay didn't refuse the document in this session, or has synced it since. */
+  joinRefusal: JoinRefusal | null;
+  /**
+   * Count of the refusals, and of the connections on which the document wasn't
+   * joined for what an earlier one meant ({@link waitsToBeJoined}). As
+   * `syncEpoch`, it's monotonic across sessions, so an effect that depends on
+   * it runs for each one.
+   */
+  joinRefusals: number;
   /** Connection error message */
   error: string | null;
   /** Remote users currently viewing the document */
@@ -185,8 +207,9 @@ interface CollaborationActions {
    * merges at the next sign-in. Without the engine it was saved whole, over
    * whatever the document had become since.
    *
-   * Not one the relay refused, or that this device never had the sync data of:
-   * the work on it isn't in its Y.Doc. That one is saved whole, as before.
+   * Not one whose views don't follow its Y.Doc, unless they will without the
+   * token: this device has its sync data, and the relay didn't refuse it. The
+   * work on any other isn't in its Y.Doc. That one is saved whole, as before.
    */
   signOut: () => void;
   /**
@@ -547,6 +570,8 @@ function teardownSession(
     yjsDoc = null;
   }
   staleBindingReported = null;
+  refusedJoin = null; // another session asks for itself
+  clearNotLive();
 
   if (opts.preserveAuth) {
     // Intentional doc-leave, staying signed in: KEEP the relay document list +
@@ -566,6 +591,7 @@ function teardownSession(
     isSynced: false,
     isIdbSynced: false,
     isAdopted: false,
+    joinRefusal: null,
     error: null,
     remoteUsers: [],
     config: null,
@@ -586,6 +612,8 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
     syncEpoch: 0,
     isIdbSynced: false,
     isAdopted: false,
+    joinRefusal: null,
+    joinRefusals: 0,
     error: null,
     remoteUsers: [],
     config: null,
@@ -617,6 +645,8 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
       if (get().isActive) {
         get().stopSession();
       }
+      // The document is opening, also after a sign-out, which had no session to end.
+      clearNotLive();
 
       // Set host info in connection store
       useConnectionStore.getState().setHost({
@@ -736,6 +766,9 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
             });
           }
 
+          // The document isn't joined on this connection by itself: ask what the workspace has of it now.
+          if (success && waitsToBeJoined()) set((state) => ({ joinRefusals: state.joinRefusals + 1 }));
+
           // The relay's word on who this is, and the directory that names them.
           // (Its `username` is the account id: tokens carry no name.)
           if (success && user) {
@@ -786,7 +819,7 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
           // ('cached') are valid join targets. Unknown ids (e.g. a doc not
           // yet registered at startup) default to allowed.
           const record = useDocumentRegistry.getState().getRecord(docId);
-          return !record || record.type !== 'local';
+          return (!record || record.type !== 'local') && !waitsToBeJoined();
         },
       });
 
@@ -885,9 +918,11 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
     signOut: () => {
       const { isActive, isAdopted, isIdbSynced, config } = get();
       // Without the token, the views follow the sync data this device has.
-      const followsYdoc = isAdopted || (isIdbSynced && yjsDoc?.hasAnyShapes() === true);
-      if (!isActive || !config || !followsYdoc || !isKnownToRelay(config.documentId)) {
+      const willFollow = config && isIdbSynced && yjsDoc?.hasAnyShapes() === true && isKnownToRelay(config.documentId);
+      if (!isActive || !config || !(isAdopted || willFollow)) {
         get().stopSession();
+        // It stays open, and what it's missing can't come without a sign-in.
+        if (config) setNotLive(config.documentId, 'not-here-yet');
         return;
       }
       endConnection();
@@ -899,7 +934,7 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
         url: config.serverUrl,
       });
       // `isSynced` stays, as when a connection drops: an empty page can be written in.
-      set({ config: withoutToken, connectionStatus: 'disconnected', error: null, remoteUsers: [] });
+      set({ config: withoutToken, connectionStatus: 'disconnected', joinRefusal: null, error: null, remoteUsers: [] });
       dropWorkspaceLibraries();
     },
 
@@ -1220,7 +1255,10 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
 
     _markSyncedHandshake: () => {
       refusedJoin = null;
-      set((state) => ({ isSynced: true, syncEpoch: state.syncEpoch + 1 }));
+      const { config, joinRefusal } = get();
+      // The refusal marked it in the registry as well.
+      if (config && joinRefusal !== null) useDocumentRegistry.getState().setSyncState(config.documentId, 'synced');
+      set((state) => ({ isSynced: true, joinRefusal: null, syncEpoch: state.syncEpoch + 1 }));
     },
 
     _setIdbSynced: (synced: boolean) => {
@@ -1229,6 +1267,8 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
 
     _setAdopted: (adopted: boolean) => {
       set({ isAdopted: adopted });
+      // It's here now. That its content was lost is for the workspace to settle.
+      if (adopted && get().joinRefusal !== 'content-lost') clearNotLive();
     },
 
     _setError: (error: string | null) => {
@@ -1295,6 +1335,16 @@ export function isKnownToRelay(docId: string): boolean {
 }
 
 /**
+ * Whether the open document isn't joined by itself. The workspace had lost it,
+ * and the views show this device's copy, not its Y.Doc. What comes with a join
+ * changes them at once, so the copy is kept apart first (`refusedDocument.ts`).
+ */
+export function waitsToBeJoined(): boolean {
+  const { isAdopted, joinRefusal } = useCollaborationStore.getState();
+  return !isAdopted && joinRefusal !== null && joinRefusal !== 'refused';
+}
+
+/**
  * Handle a relay JOIN_DOC error frame. Extracted from the inline provider
  * `onError` so it's unit-testable (the UnifiedSyncProvider mock discards the
  * options object). The relay gives three distinct signals:
@@ -1312,7 +1362,16 @@ export function isKnownToRelay(docId: string): boolean {
  *     and evicted the cache). A genuine deletion arrives as ERR_DELETED, above.
  */
 export function handleRelayJoinError(error: string, docId: string | null): void {
-  if (isUnknownDocError(error)) refusedJoin = docId;
+  if (isUnknownDocError(error)) {
+    refusedJoin = docId;
+    if (docId && useCollaborationStore.getState().config?.documentId === docId) {
+      // What an earlier one meant stands until the workspace says otherwise.
+      useCollaborationStore.setState(({ joinRefusal, joinRefusals }) => ({
+        joinRefusal: joinRefusal === null || joinRefusal === 'back' ? 'refused' : joinRefusal,
+        joinRefusals: joinRefusals + 1,
+      }));
+    }
+  }
   if (isDeletedDocError(error) && docId) {
     const record = useDocumentRegistry.getState().getRecord(docId);
     if (record) {
@@ -1415,22 +1474,24 @@ export function initializeCRDTFromState(
  * identity loss). See JP-108 "relay sole writer".
  *
  * Deliberately does NOT require `isSynced`: an offline (unsynced) edit must also
- * stay off the REST queue, or the clobber returns on reconnect. The one
- * exception is an **errored** doc — the relay has no record of it (rejected
- * JOIN_DOC), so the CRDT can't own it; REST stays its durability fallback (the
- * "saved locally only" safety net).
+ * stay off the REST queue, or the clobber returns on reconnect. Nor does a
+ * refusal by the relay make an exception. Saved whole, this device's copy
+ * replaced newer work, or became a new document, this person's own, where the
+ * workspace had none any more. What is done about one that can't go live is in
+ * `refusedDocument.ts`.
  */
 export function isCollabContentDoc(docId: string): boolean {
-  const collab = useCollaborationStore.getState();
-  if (!collab.isActive || collab.config?.documentId !== docId) return false;
+  const { isActive, config } = useCollaborationStore.getState();
+  return isActive && config?.documentId === docId;
+}
 
-  // An errored doc (relay rejected JOIN_DOC / has no record) can't be CRDT-owned
-  // — keep it on the REST path. `syncState` lives on RemoteDocument only.
-  const record = useDocumentRegistry.getState().getRecord(docId);
-  if (record && isRemoteDocument(record) && record.syncState === 'error') {
-    return false;
-  }
-  return true;
+/**
+ * Whether the views have everything the workspace does of the open document,
+ * now: they follow its Y.Doc, and that is in sync on this connection.
+ */
+export function isInStep(docId: string): boolean {
+  const { isAdopted, getSyncProvider } = useCollaborationStore.getState();
+  return isCollabContentDoc(docId) && isAdopted && getSyncProvider()?.isSynced() === true;
 }
 
 // Re-export types for backwards compatibility

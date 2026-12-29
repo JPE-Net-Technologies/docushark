@@ -27,6 +27,7 @@ import { getDocProvider, isCloudSignedIn, useRelayDocumentStore } from './relayD
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { useDocumentRegistry } from './documentRegistry';
 import { useNotificationStore } from './notificationStore';
+import { useConnectionStore } from './connectionStore';
 import type { DocumentMetadata } from '../types/Document';
 import type { RelayCollectionDef } from '../api/relayClient';
 
@@ -68,6 +69,62 @@ beforeEach(() => {
   notifyGetState.mockReturnValue({ warning: warningSpy });
   // Default: no registry record (docScopeOf falls back to isRelayDocument).
   registryGetState.mockReturnValue({ getRecord: () => undefined });
+});
+
+describe('somebody who only views the workspace', () => {
+  const infoSpy = vi.fn();
+  const names = () => Object.values(useCollectionStore.getState().collections).map((c) => `${c.name} (${c.scope})`);
+
+  beforeEach(() => {
+    infoSpy.mockClear();
+    notifyGetState.mockReturnValue({ warning: warningSpy, info: infoSpy });
+    const theirs = useCollectionStore.getState().createCollection('Theirs', undefined, 'workspace');
+    const mine = useCollectionStore.getState().createCollection('Mine', undefined, 'local');
+    useConnectionStore.setState({ user: { id: 'dev', username: 'dev', role: 'viewer' } });
+    ids = { theirs, mine };
+    return () => useConnectionStore.setState({ user: null });
+  });
+  let ids = { theirs: '', mine: '' };
+
+  it('makes collections on the device', async () => {
+    const provider = makeProvider([]);
+    getDocProviderMock.mockReturnValue(provider);
+    syncedActions.createCollection('Reading list');
+    await flush();
+    expect(names()).toContain('Reading list (local)');
+    expect(provider.setCollections).not.toHaveBeenCalled();
+    expect(infoSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['make', () => syncedActions.createCollection('New', undefined, 'workspace')],
+    ['rename', () => syncedActions.renameCollection(ids.theirs, 'Changed')],
+    ['recolour', () => syncedActions.recolorCollection(ids.theirs, '#ff0000')],
+    ['delete', () => syncedActions.deleteCollection(ids.theirs)],
+  ])('can’t %s one of the workspace’s, and is told', async (_what, change) => {
+    const provider = makeProvider([{ id: ids.theirs, name: 'Theirs', order: 0 }]);
+    getDocProviderMock.mockReturnValue(provider);
+    const before = structuredClone(useCollectionStore.getState().collections);
+    change();
+    await flush();
+    expect(useCollectionStore.getState().collections).toEqual(before);
+    expect(provider.setCollections).not.toHaveBeenCalled();
+    expect(infoSpy).toHaveBeenCalledWith('You can only view this workspace, so its collections stay as they are.');
+  });
+
+  it('changes their own as ever, and sends nothing', async () => {
+    const provider = makeProvider([{ id: ids.theirs, name: 'Theirs', order: 0 }]);
+    getDocProviderMock.mockReturnValue(provider);
+    syncedActions.renameCollection(ids.mine, 'Mine, renamed');
+    syncedActions.reorderCollections([ids.mine, ids.theirs]);
+    await flush();
+    expect(names()).toContain('Mine, renamed (local)');
+    syncedActions.deleteCollection(ids.mine);
+    await flush();
+    expect(names()).toEqual(['Theirs (workspace)']);
+    expect(provider.setCollections).not.toHaveBeenCalled();
+    expect(infoSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('collectionSync write-through (JP-159)', () => {

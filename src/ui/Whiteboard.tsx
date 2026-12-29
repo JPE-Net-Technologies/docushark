@@ -12,7 +12,7 @@
 import React, { useCallback, useEffect, useState, useRef, useLayoutEffect } from 'react';
 import { NotebookPen } from 'lucide-react';
 import { useWhiteboardStore } from '../store/whiteboardStore';
-import { isActiveDocReadOnly, useActiveDocReadOnlyReason } from '../store/documentRegistry';
+import { isActiveDocReadOnly, readOnlyExplanation, readOnlyLabel, useActiveDocReadOnlyReason } from '../store/documentRegistry';
 import { StickyNote } from './StickyNote';
 import { device } from '../platform/device';
 import { clampToViewport } from './contextMenuUtils';
@@ -218,8 +218,8 @@ export const Whiteboard: React.FC = () => {
           <div className="whiteboard-header-left">
             <h2 className="whiteboard-title">Whiteboard</h2>
             {readOnlyReason && (
-              <span className="whiteboard-readonly">
-                {readOnlyReason === 'moving-to-trash' ? 'Moving to Trash' : 'View only'}
+              <span className="whiteboard-readonly" title={readOnlyExplanation(readOnlyReason)}>
+                {readOnlyLabel(readOnlyReason)}
               </span>
             )}
             {activeBoard && (
@@ -303,8 +303,10 @@ export const Whiteboard: React.FC = () => {
               </div>
             </div>
           )}
+          {/* By board too: a duplicated board's notes have the ids of the first's,
+              and a note's element keeps the text it was made with. */}
           {noteOrder.map((noteId) => (
-            <StickyNote key={noteId} id={noteId} readOnly={readOnly} />
+            <StickyNote key={`${activeBoardId}/${noteId}`} id={noteId} readOnly={readOnly} />
           ))}
         </div>
 

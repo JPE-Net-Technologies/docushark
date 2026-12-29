@@ -28,7 +28,9 @@ import {
   RelayDocumentUnavailableOfflineError,
   type DocumentProvider,
 } from './relayDocumentStore';
+import { RelayError } from '../api/relayClient';
 import type { DiagramDocument } from '../types/Document';
+import { saveDocumentToStorage } from './persistenceStore';
 
 function doc(id: string, modifiedAt: number): DiagramDocument {
   return {
@@ -83,5 +85,49 @@ describe('loadRelayDocument — offline open (JP-422)', () => {
     setOnline(true);
     await useRelayDocumentStore.getState().loadRelayDocument('d');
     expect(getDocument).toHaveBeenCalledWith('d');
+  });
+});
+
+describe('loadRelayDocument — content that is nowhere in the workspace', () => {
+  const answers = (status: number) => getDocument.mockRejectedValueOnce(new RelayError(status, '/api/docs/d', 'no'));
+  const load = (opts?: { orCopyHere?: boolean }) => useRelayDocumentStore.getState().loadRelayDocument('d', opts);
+  const store = (modifiedAt: number, isRelayDocument = true) => saveDocumentToStorage({ ...doc('d', modifiedAt), isRelayDocument });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    cacheMock.get.mockResolvedValue(null);
+    // The list has a later time than any copy here.
+    useRelayDocumentStore.setState({ documentCache: {}, relayDocuments: { d: { modifiedAt: 500 } as never }, loadingDocs: new Set() });
+    useRelayDocumentStore.getState().setProvider(provider);
+  });
+
+  it.each([
+    ['the stored one, the newer', 100, 200, 200],
+    ['the offline one, the newer', 200, 100, 200],
+    ['the only one, stored', null, 100, 100],
+    ['the only one, offline', 100, null, 100],
+  ])('gives the copy this device has when it may: %s', async (_, offline, stored, expected) => {
+    if (offline) cacheMock.get.mockResolvedValue(doc('d', offline));
+    if (stored) store(stored);
+    answers(404);
+    expect((await load({ orCopyHere: true })).modifiedAt).toBe(expected);
+  });
+
+  it('fails without a copy, with a personal document of that id, and for whoever wants the workspace’s copy', async () => {
+    answers(404);
+    await expect(load({ orCopyHere: true })).rejects.toMatchObject({ status: 404 });
+    store(200, false);
+    answers(404);
+    await expect(load({ orCopyHere: true })).rejects.toMatchObject({ status: 404 });
+    store(200);
+    answers(404);
+    await expect(load()).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('fails when the workspace couldn’t say, whatever is here', async () => {
+    store(200);
+    answers(503);
+    await expect(load({ orCopyHere: true })).rejects.toMatchObject({ status: 503 });
   });
 });

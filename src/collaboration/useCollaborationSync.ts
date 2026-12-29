@@ -26,9 +26,13 @@ import { applyRemoteDocumentName, applyRemoteDocumentTags } from '../store/persi
 import { isAutoSaveSuppressed } from '../store/autoSaveGuard';
 import { getProvenance, runWithProvenance } from '../store/writeProvenance';
 import { useConnectionStore } from '../store/connectionStore';
+import { useRelayDocumentStore } from '../store/relayDocumentStore';
+import { clearNotLive, setNotLive, useNotLiveStore } from '../store/notLive';
 import { usePendingSyncPages, pendingPagesForDoc } from '../store/pendingSyncPages';
 import { isKnownToRelay, useCollaborationStore } from './collaborationStore';
 import { EarlyEdits } from './earlyEdits';
+import { askAboutRefusal } from './refusedDocument';
+import { wasEverSynced } from './wasEverSynced';
 import { healOrphanedProseFragments, prosePageMetaChanged, synthesizeProsePageMeta } from './proseInvariant';
 import { useRelayOutOfReach } from './useRelayOutOfReach';
 import type { YjsDocument, CanvasPageMeta } from './YjsDocument';
@@ -115,6 +119,8 @@ export function useCollaborationSync(): void {
   const isActive = useCollaborationStore((state) => state.isActive);
   const isSynced = useCollaborationStore((state) => state.isSynced);
   const isIdbSynced = useCollaborationStore((state) => state.isIdbSynced);
+  const joinRefusal = useCollaborationStore((state) => state.joinRefusal);
+  const joinRefusals = useCollaborationStore((state) => state.joinRefusals);
   // A WS provider is attached only when the session has a token (engine ≠
   // provider, JP-108 step 3). Offline / pre-sign-in there is no provider, so
   // `isSynced` never flips — the adopt must instead key off the local
@@ -154,10 +160,18 @@ export function useCollaborationSync(): void {
   // re-binds + loads on every change, so every page is live-editable and
   // live-rendering (no off-page guard needed — that was the JP-341 stopgap).
   const activePageId = usePageStore((state) => state.activePageId);
+  // A page made offline keeps what's drawn on it until the relay has it, with
+  // or without the adopt below, which can wait for the relay while it's open.
+  const onOfflinePage = usePendingSyncPages(({ pending }) => activePageId !== null && activePageId in pending);
 
   // Subscribe to remote CRDT changes and apply to local store
   useEffect(() => {
-    earlyEditsRef.current.begin(isActive ? useCollaborationStore.getState().config?.documentId : undefined);
+    // Signing out of a document that isn't here yet leaves it open, without a
+    // session: what was noted is still to go into it.
+    const openDocId = isActive
+      ? useCollaborationStore.getState().config?.documentId
+      : useNotLiveStore.getState().documentId;
+    earlyEditsRef.current.begin(openDocId ?? undefined);
     if (!isActive) {
       initializedRef.current = false;
       useCollaborationStore.getState()._setAdopted(false);
@@ -212,10 +226,17 @@ export function useCollaborationSync(): void {
       });
     });
 
+    // Until the views follow this Y.Doc, they show the saved copy, and that whole.
+    // What's in the Y.Doc by then can be older: this device's sync data, loading.
+    // The adopt below takes everything over that the rest of these handle.
+    const onceFollowed = (apply: () => void) => () => {
+      if (initializedRef.current) apply();
+    };
+
     // Handle remote document-name changes (CRDT-native rename). The name lives
     // in the Y.Doc `metadata` map (`title`); apply it to local state without
     // writing back (applyRemoteDocumentName is local-only, so no loop).
-    const unsubMeta = yjsDoc.onMetadataChange(() => {
+    const unsubMeta = yjsDoc.onMetadataChange(onceFollowed(() => {
       const docId = useCollaborationStore.getState().config?.documentId;
       const name = yjsDoc.getName(); // raw, no "Untitled" default
       if (docId && name) applyRemoteDocumentName(docId, name);
@@ -223,33 +244,33 @@ export function useCollaborationSync(): void {
       // (applyRemoteDocumentTags is local-only + idempotent, so no echo loop).
       const tags = yjsDoc.getTags();
       if (docId && tags !== undefined) applyRemoteDocumentTags(docId, tags);
-    });
+    }));
 
     // Handle remote reference-library changes (JP-89). Coarse bulk reload from
     // the merged Y.Doc snapshot — `runWithProvenance('remote-apply')` so the
     // local referenceStore→Y.Doc subscription below skips it (no echo loop).
-    const unsubRefs = yjsDoc.onReferenceChange(() => {
+    const unsubRefs = yjsDoc.onReferenceChange(onceFollowed(() => {
       runWithProvenance('remote-apply', () => {
         useReferenceStore.getState().loadReferences(yjsDoc.getReferenceLibrary());
       });
-    });
+    }));
 
     // Handle remote field-library changes (Phase 3b). Same coarse bulk-reload
     // pattern as references — `remote-apply` so the local fieldStore→Y.Doc
     // subscription below skips it (no echo loop).
-    const unsubFields = yjsDoc.onFieldChange(() => {
+    const unsubFields = yjsDoc.onFieldChange(onceFollowed(() => {
       runWithProvenance('remote-apply', () => {
         useFieldStore.getState().loadFields(yjsDoc.getFieldLibrary());
       });
-    });
+    }));
 
     // Handle remote document-settings changes (DSK-246). Same coarse reload —
     // `remote-apply` so the local settings→Y.Doc subscription below skips it.
-    const unsubSettings = yjsDoc.onSettingsChange(() => {
+    const unsubSettings = yjsDoc.onSettingsChange(onceFollowed(() => {
       runWithProvenance('remote-apply', () => {
         useDocumentSettingsStore.getState().loadRemote(yjsDoc.getSettings());
       });
-    });
+    }));
 
     // Handle remote prose page-LIST changes (JP-339). Coarse bulk-merge from the
     // merged Y.Doc snapshot — `remote-apply` so the local richTextPagesStore→Y.Doc
@@ -258,26 +279,26 @@ export function useCollaborationSync(): void {
     // and without clobbering prose. Skipped when the list is empty: an empty map
     // is "the relay has no prose page list" (a never-had-prose doc), where the
     // local default-page bootstrap (`rt-page-1`) must stand, not be wiped.
-    const unsubProsePages = yjsDoc.onProsePagesChange(() => {
+    const unsubProsePages = yjsDoc.onProsePagesChange(onceFollowed(() => {
       const list = yjsDoc.getProsePageList();
       if (list.pageOrder.length === 0) return;
       runWithProvenance('remote-apply', () => {
         useRichTextPagesStore.getState().applyRemoteProsePageList(list);
       });
-    });
+    }));
 
     // Handle remote canvas page-LIST changes (JP-339). Coarse bulk-merge from the
     // merged Y.Doc snapshot — `remote-apply` so the local pageStore→Y.Doc
     // subscription below skips it. The merge preserves each page's shapes, so an
     // MCP-added tab appears live without reload. Skipped when empty (the local
     // JSON-loaded pages stand).
-    const unsubCanvasPages = yjsDoc.onCanvasPagesChange(() => {
+    const unsubCanvasPages = yjsDoc.onCanvasPagesChange(onceFollowed(() => {
       const list = yjsDoc.getCanvasPageList();
       if (list.pageOrder.length === 0) return;
       runWithProvenance('remote-apply', () => {
         usePageStore.getState().applyRemoteCanvasPageList(list);
       });
-    });
+    }));
 
     return () => {
       unsubShapes();
@@ -303,18 +324,30 @@ export function useCollaborationSync(): void {
   // Adopting earlier would clobber the views with a partial Y.Doc.
   useEffect(() => {
     if (!isActive || !isIdbSynced) return;
+    const isGone = joinRefusal === 'content-lost' || joinRefusal === 'unlisted';
     if (initializedRef.current) {
+      // It was live here, and is gone from the workspace. If it comes back from
+      // another device, that merges with what's here as if it hadn't been.
+      if (isGone) adoptedEarlyRef.current = true;
       // Adopted before the relay answered: its state has merged only now.
-      const early = isSynced && adoptedEarlyRef.current ? getYjsDocument() : null;
-      if (early) healProse(early);
+      const early = isSynced && joinRefusal === null && adoptedEarlyRef.current ? getYjsDocument() : null;
+      if (early) {
+        adoptedEarlyRef.current = false;
+        healProse(early);
+      }
       return;
     }
-    // Online: also wait for the relay's authoritative state before adopting.
-    const docId = useCollaborationStore.getState().config?.documentId;
-    if (hasProvider && !isSynced && !(outOfReach && docId && isKnownToRelay(docId))) return;
-
     const yjsDoc = getYjsDocument();
     if (!yjsDoc) return;
+    // Online: also wait for the relay's authoritative state before adopting.
+    // There is none to wait for if the workspace has lost the content: what it
+    // last synced here is the best there is then.
+    const docId = useCollaborationStore.getState().config?.documentId;
+    const isOutOfReach = outOfReach && docId && isKnownToRelay(docId);
+    if (hasProvider && !isSynced && !isGone && !isOutOfReach) return;
+    // If the relay never told this device of the document, its Y.Doc has pages
+    // made here offline at most. Adopted, those would seem to be all there is.
+    const isWhole = isSynced || wasEverSynced(yjsDoc);
 
     // JP-340: bind the active page's per-page surface first; its snapshot is what
     // loads into the render surface (`documentStore`). Other pages load lazily on
@@ -323,13 +356,13 @@ export function useCollaborationSync(): void {
     // is empty but other pages aren't still adopts (and marks initialized).
     // Before that, what was drawn on a page made offline with a build from before
     // DSK-318, and is only in the saved copy.
-    if (docId) pendingPagesForDoc(docId).forEach((pageId) => seedMissingShapes(yjsDoc, pageId));
+    if (docId && isWhole) pendingPagesForDoc(docId).forEach((pageId) => seedMissingShapes(yjsDoc, pageId));
     const initialPageId = usePageStore.getState().activePageId;
     const activeSnapshot = initialPageId
       ? yjsDoc.rebindActivePage(initialPageId)
       : { shapes: [], order: [] };
 
-    if (yjsDoc.hasAnyShapes()) {
+    if (isWhole && yjsDoc.hasAnyShapes()) {
       // The Y.Doc is the complete truth — replace the views with it. Safe in
       // both modes: online it's the idb+relay merge, offline it's the persisted
       // state for this exact doc's room.
@@ -357,13 +390,6 @@ export function useCollaborationSync(): void {
         // preserving each page's shapes.
         adoptCanvasPageList(yjsDoc);
       });
-      // Adopt the relay's authoritative document name too (CRDT-native rename),
-      // so a joining client picks up a rename made before it connected.
-      const name = yjsDoc.getName(); // raw, no "Untitled" default
-      if (docId && name) applyRemoteDocumentName(docId, name);
-      // …and the authoritative tags (JP-388), for the same joining-client case.
-      const joinTags = yjsDoc.getTags();
-      if (docId && joinTags !== undefined) applyRemoteDocumentTags(docId, joinTags);
       initializedRef.current = true;
     } else if (isSynced || isKnownAndEmpty(yjsDoc, initialPageId, earlyEditsRef.current)) {
       // The Y.Doc is empty AND the relay confirmed its state (`isSynced`), now or
@@ -403,6 +429,13 @@ export function useCollaborationSync(): void {
     // new identity; the engine will adopt once it goes online and syncs.
 
     if (initializedRef.current) {
+      // Adopt the relay's authoritative document name too (CRDT-native rename),
+      // so a joining client picks up a rename made before it connected.
+      const name = yjsDoc.getName(); // raw, no "Untitled" default
+      if (docId && name) applyRemoteDocumentName(docId, name);
+      // …and the authoritative tags (JP-388), for the same joining-client case.
+      const joinTags = yjsDoc.getTags();
+      if (docId && joinTags !== undefined) applyRemoteDocumentTags(docId, joinTags);
       // JP-402: the adopted/seeded Y.Doc is now the established baseline — drop any
       // undo steps captured during seed/adopt so the user can't undo into an empty
       // or seed document.
@@ -414,7 +447,43 @@ export function useCollaborationSync(): void {
       useCollaborationStore.getState()._setAdopted(true);
       earlyEditsRef.current.replay(yjsDoc);
     }
-  }, [isActive, isSynced, isIdbSynced, hasProvider, outOfReach, getYjsDocument, sessionEpoch]);
+  }, [isActive, isSynced, isIdbSynced, hasProvider, outOfReach, joinRefusal, onOfflinePage, getYjsDocument, sessionEpoch]);
+
+  // The document can't go live now, and the views don't follow its Y.Doc, so
+  // edits would be lost: it takes none until they do (`notLive.ts`). After the
+  // adopt above, which may just have happened, so the store is read fresh. One
+  // whose content the workspace lost takes none either way, until a copy has
+  // been put back. One the workspace has nothing of at all does: nothing there
+  // can replace them. Once a session has ended, it's for whatever ended it to
+  // say.
+  const waitIsOver = !hasProvider || outOfReach || joinRefusal === 'refused' || joinRefusal === 'back';
+  useEffect(() => {
+    const { isAdopted, config } = useCollaborationStore.getState();
+    if (!config) return;
+    if (isIdbSynced && joinRefusal === 'content-lost') setNotLive(config.documentId, 'content-lost');
+    else if (isIdbSynced && waitIsOver && joinRefusal !== 'unlisted' && !isAdopted && !onOfflinePage) setNotLive(config.documentId, 'not-here-yet');
+    else clearNotLive();
+  }, [isIdbSynced, waitIsOver, joinRefusal, onOfflinePage, sessionEpoch]);
+
+  // What a refusal means is asked at every one, so at every connection.
+  useEffect(() => {
+    const { config, joinRefusal: refusal } = useCollaborationStore.getState();
+    if (config && refusal !== null && refusal !== 'back') void askAboutRefusal(config.documentId);
+  }, [joinRefusals, sessionEpoch]);
+
+  // And when the list has another version of a document that had no content:
+  // somebody else may have put a copy back.
+  useEffect(() => {
+    const docId = useCollaborationStore.getState().config?.documentId;
+    if (!docId || (joinRefusal !== 'content-lost' && joinRefusal !== 'unlisted')) return undefined;
+    const listedVersion = () => useRelayDocumentStore.getState().relayDocuments[docId]?.serverVersion;
+    let known = listedVersion();
+    return useRelayDocumentStore.subscribe(() => {
+      if (listedVersion() === known) return;
+      known = listedVersion();
+      void askAboutRefusal(docId);
+    });
+  }, [joinRefusal, sessionEpoch]);
 
   // JP-340: re-bind the active page's per-page shape surface and load it into the
   // render surface (`documentStore`) on a page switch. In collab the Y.Doc rebind

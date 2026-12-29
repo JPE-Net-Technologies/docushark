@@ -23,24 +23,38 @@ import './RelaxedSplitHandle.css';
 const MIN_CANVAS = 280;
 const MAX_CANVAS = 960;
 /** aria/fallback width used before the pane has been measured. */
-const FALLBACK_CANVAS = 480;
+const FALLBACK_WIDTH = 480;
 /** Keyboard nudge step for arrow-key resizing (px). */
 const KEY_STEP = 16;
 
 export function RelaxedSplitHandle() {
   const width = useUIPreferencesStore((s) => s.relaxedSplitCanvasWidth);
   const setWidth = useUIPreferencesStore((s) => s.setRelaxedSplitCanvasWidth);
-  // Live width of the secondary canvas pane (the gutter's next sibling). Tracked so a
+  return <SplitHandle width={width} onWidth={setWidth} min={MIN_CANVAS} max={MAX_CANVAS} label="Resize prose editor" />;
+}
+
+interface SplitHandleProps {
+  /** The pane's explicit width, or null while its CSS sets it. */
+  width: number | null;
+  onWidth: (width: number | null) => void;
+  min: number;
+  max: number | (() => number);
+  label: string;
+}
+
+/** The divider on the left edge of the pane rendered right after it: Split's canvas, or a docked file. */
+export function SplitHandle({ width, onWidth, min, max, label }: SplitHandleProps) {
+  // Live width of the pane (the gutter's next sibling). Tracked so a
   // drag/nudge starting from the responsive (`null`) default seeds from the
   // actual rendered width, and so aria-valuenow stays accurate while responsive.
-  const [measuredWidth, setMeasuredWidth] = useState(FALLBACK_CANVAS);
+  const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
 
   // Keep `measuredWidth` in sync with the pane's rendered width.
   useLayoutEffect(() => {
     const el = gutterRef.current?.nextElementSibling as HTMLElement | null | undefined;
     if (!el) return;
-    const update = () => setMeasuredWidth(el.offsetWidth || FALLBACK_CANVAS);
+    const update = () => setMeasuredWidth(el.offsetWidth || null);
     update();
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(update);
@@ -48,16 +62,19 @@ export function RelaxedSplitHandle() {
     return () => ro.disconnect();
   }, []);
 
-  // Effective width as a number, whether explicit (dragged) or responsive.
-  const effectiveWidth = width ?? measuredWidth;
+  // Effective width as a number, whether explicit (dragged) or responsive. A
+  // pane gives way where the row is short of room: the divider moves from where
+  // it is then, not from where the explicit width would put it.
+  const shownWidth = measuredWidth ?? width ?? FALLBACK_WIDTH;
+  const effectiveWidth = Math.min(width ?? shownWidth, shownWidth);
 
   // Double-click resets the split to the responsive ~50/50 default.
   const handleDoubleClick = useCallback(() => {
-    setWidth(null);
-  }, [setWidth]);
+    onWidth(null);
+  }, [onWidth]);
 
-  // The canvas is docked right, so the handle is on its left edge: dragging
-  // left (and ArrowLeft) widens it and narrows the prose. A drag or key from
+  // The pane is on the right, so the handle is on its left edge: dragging
+  // left (and ArrowLeft) widens it and narrows what's beside it. A drag or key from
   // the responsive default starts from the measured width.
   return (
     <div ref={gutterRef} className="relaxed-split-gutter">
@@ -65,12 +82,12 @@ export function RelaxedSplitHandle() {
         <EdgeResizeHandle
           edge="left"
           size={effectiveWidth}
-          min={MIN_CANVAS}
-          max={MAX_CANVAS}
+          min={min}
+          max={max}
           step={KEY_STEP}
-          onResize={setWidth}
+          onResize={onWidth}
           onReset={handleDoubleClick}
-          label="Resize prose editor"
+          label={label}
         />
       </Tooltip>
     </div>

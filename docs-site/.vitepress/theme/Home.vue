@@ -220,7 +220,7 @@ function openSearch() {
           </div>
         </div>
         <div class="foot-bottom">
-          <span>© 2026 JPE-Net Technologies · AGPL-3.0</span>
+          <span>© 2026 JPE Net Technologies · AGPL-3.0</span>
           <span>docs.docushark.app</span>
         </div>
       </div>

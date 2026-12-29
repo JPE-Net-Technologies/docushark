@@ -25,8 +25,9 @@ import { DEFAULT_WORKSPACE_ID } from '../../store/activeWorkspace';
 import { useConnectionStore } from '../../store/connectionStore';
 import { useNotificationStore } from '../../store/notificationStore';
 import { RoleBadge, type BadgeRole } from '../components/RoleBadge';
-import { loadConnection, WORKSPACE_URL_BASE } from '../../api/relayConnection';
+import { WORKSPACE_URL_BASE } from '../../api/relayConnection';
 import { openCloudSignIn } from '../cloud/cloudSignInStore';
+import { useSavedWorkspace } from '../cloud/useSavedWorkspace';
 import { clampToViewport } from '../contextMenuUtils';
 
 export interface RailWorkspaceSwitcherProps {
@@ -49,8 +50,7 @@ export function RailWorkspaceSwitcher({
   isConnectedToHost,
   onOpenWebAccount,
 }: RailWorkspaceSwitcherProps) {
-  const [wsName, setWsName] = useState<string | null>(null);
-  const [wsSlug, setWsSlug] = useState<string | null>(null);
+  const { name: wsName, slug: wsSlug } = useSavedWorkspace();
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -63,21 +63,6 @@ export function RailWorkspaceSwitcher({
   // switch (which swaps the token) re-highlights without a refetch.
   const token = useConnectionStore((s) => s.token);
   const activeId = workspaceIdFromRelayToken(token) ?? DEFAULT_WORKSPACE_ID;
-
-  // Workspace display identity from the persisted connection record — same
-  // source the connect modal shows. Keyed on `signedIn` (not a status) so a
-  // REST-only sign-in still refreshes it.
-  useEffect(() => {
-    let cancelled = false;
-    void loadConnection().then((c) => {
-      if (cancelled) return;
-      setWsName(c?.workspaceName ?? null);
-      setWsSlug(c?.workspaceSlug ?? null);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [signedIn]);
 
   // The user's workspace roster — feeds both the meta line (role · region for
   // the active entry) and the dropdown list. Best-effort: a failed fetch just
@@ -242,6 +227,8 @@ export function RailWorkspaceSwitcher({
             role="menuitem"
             onClick={() => {
               setOpen(false);
+              // The window gives the keyboard back to where it was, and this item is about to go.
+              triggerRef.current?.focus();
               openCloudSignIn();
             }}
           >

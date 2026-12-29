@@ -12,11 +12,13 @@
  *   anchor, drawn with the given `textAlign`/`textBaseline` (connector mid-path,
  *   group 9-grid). The background pill follows the anchor.
  *
- * LaTeX labels (text starting with `=`) are delegated to the existing
- * `renderLatexText` path unchanged.
+ * A label starting with `=` is LaTeX. It's drawn as a picture of the equation,
+ * placed and backed as text is, or as its source while there's no picture.
  */
 
-import { isLatexText, renderLatexText } from '../../utils/textUtils';
+import { extractLatex, isLatexText } from '../../utils/textUtils';
+import { labelEquation } from '../../utils/equationLabel';
+import { KATEX_SETTINGS, drawPicture, type EquationPicture } from '../../utils/equationPicture';
 import { getMeasurer } from './measureCache';
 import { layoutLabel } from './layoutLabel';
 import type { LabelSpec, LabelOverflow } from './LabelSpec';
@@ -61,8 +63,6 @@ export interface LabelRenderInput {
   /** Label offset from the anchor origin. */
   offsetX: number;
   offsetY: number;
-  /** Async re-render hook for LaTeX. */
-  requestRender?: (() => void) | undefined;
 }
 
 /** Default padding around the background pill, matching the historical values. */
@@ -71,7 +71,7 @@ const BG_PAD_Y = 8;
 const BG_BORDER_COLOR = 'rgba(0, 0, 0, 0.2)';
 
 /**
- * Compute the top-left corner of the background pill.
+ * Compute the top-left corner of the background pill, or of an equation.
  * Box-anchored pills are centered; point-anchored pills follow the text
  * align/baseline so the pill hugs the drawn text.
  */
@@ -115,8 +115,56 @@ function pillCorner(
   return { x, y };
 }
 
+/** The pill behind the label, when it has one, for content `width` by `height`. */
+function drawPill(ctx: CanvasRenderingContext2D, input: LabelRenderInput, width: number, height: number): void {
+  if (!input.spec.background || !input.background) return;
+  const padX = input.backgroundPadX ?? BG_PAD_X;
+  const padY = input.backgroundPadY ?? BG_PAD_Y;
+  const bgWidth = width + padX;
+  const bgHeight = height + padY;
+  const { x: bgX, y: bgY } = pillCorner(input.anchor, bgWidth, bgHeight, padX, padY);
+
+  ctx.fillStyle = input.background;
+  if (input.backgroundRound) {
+    ctx.beginPath();
+    ctx.roundRect(bgX, bgY, bgWidth, bgHeight, input.backgroundRadius ?? 4);
+    ctx.fill();
+  } else {
+    ctx.fillRect(bgX, bgY, bgWidth, bgHeight);
+  }
+  if (input.backgroundBorder) {
+    ctx.strokeStyle = BG_BORDER_COLOR;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bgX, bgY, bgWidth, bgHeight);
+  }
+}
+
+/** Draw an equation where one line of text would go. */
+function drawEquation(
+  ctx: CanvasRenderingContext2D,
+  input: LabelRenderInput,
+  picture: EquationPicture,
+  maxWidth: number,
+  maxHeight: number
+): void {
+  const { anchor, spec, fontSize } = input;
+  const width = picture.width * fontSize;
+  const height = (picture.ascent + picture.depth) * fontSize;
+  drawPill(ctx, input, width, height);
+
+  let { x, y } = pillCorner(anchor, width, height, 0, 0);
+  if (!anchor) {
+    if (spec.align === 'left') x = -maxWidth / 2;
+    else if (spec.align === 'right') x = maxWidth / 2 - width;
+    if (spec.verticalAlign === 'top') y = -maxHeight / 2;
+    else if (spec.verticalAlign === 'bottom') y = maxHeight / 2 - height;
+  }
+  drawPicture(ctx, picture, x, y + picture.ascent * fontSize, fontSize);
+}
+
 export function renderLabel(ctx: CanvasRenderingContext2D, input: LabelRenderInput): void {
-  const { text, spec, boxWidth, boxHeight, fontSize, color, anchor } = input;
+  const { spec, boxWidth, boxHeight, fontSize, anchor } = input;
+  let { text, color } = input;
   if (!text) return;
 
   const insetW = spec.insetRatio?.w ?? 1;
@@ -128,11 +176,16 @@ export function renderLabel(ctx: CanvasRenderingContext2D, input: LabelRenderInp
   ctx.save();
   ctx.translate(input.offsetX, input.offsetY);
 
-  // LaTeX: preserve the existing image-based rendering path.
   if (isLatexText(text)) {
-    renderLatexText(ctx, text, maxWidth, maxHeight, fontSize, fontFamily, color, input.requestRender);
-    ctx.restore();
-    return;
+    text = extractLatex(text);
+    const { picture, state } = labelEquation(text, color);
+    if (picture) {
+      drawEquation(ctx, input, picture, maxWidth, maxHeight);
+      ctx.restore();
+      return;
+    }
+    // Until its picture is ready, or if it can't be made: its source, as text.
+    if (state === 'unreadable') color = KATEX_SETTINGS.errorColor;
   }
 
   const layout = layoutLabel(
@@ -150,29 +203,13 @@ export function renderLabel(ctx: CanvasRenderingContext2D, input: LabelRenderInp
     getMeasurer(ctx)
   );
 
-  // Background pill.
-  if (spec.background && input.background) {
-    const padX = input.backgroundPadX ?? BG_PAD_X;
-    const padY = input.backgroundPadY ?? BG_PAD_Y;
-    // Box-anchored pills clamp to the inset box; point-anchored pills don't.
-    const bgWidth = anchor ? layout.totalWidth + padX : Math.min(layout.totalWidth + padX, maxWidth + padX);
-    const bgHeight = anchor ? layout.totalHeight + padY : Math.min(layout.totalHeight + padY, maxHeight + padY);
-    const { x: bgX, y: bgY } = pillCorner(anchor, bgWidth, bgHeight, padX, padY);
-
-    ctx.fillStyle = input.background;
-    if (input.backgroundRound) {
-      ctx.beginPath();
-      ctx.roundRect(bgX, bgY, bgWidth, bgHeight, input.backgroundRadius ?? 4);
-      ctx.fill();
-    } else {
-      ctx.fillRect(bgX, bgY, bgWidth, bgHeight);
-    }
-    if (input.backgroundBorder) {
-      ctx.strokeStyle = BG_BORDER_COLOR;
-      ctx.lineWidth = 1;
-      ctx.strokeRect(bgX, bgY, bgWidth, bgHeight);
-    }
-  }
+  // Background pill. Box-anchored pills clamp to the inset box; point-anchored pills don't.
+  drawPill(
+    ctx,
+    input,
+    anchor ? layout.totalWidth : Math.min(layout.totalWidth, maxWidth),
+    anchor ? layout.totalHeight : Math.min(layout.totalHeight, maxHeight)
+  );
 
   ctx.fillStyle = color;
   ctx.font = `${layout.fontSize}px ${fontFamily}`;

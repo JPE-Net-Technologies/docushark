@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState, useCallback, lazy, Suspense } fro
 import './App.css';
 import './mobile/mobile.css';
 import { CanvasContainer } from './CanvasContainer';
+import { DockedFileViewer } from './DockedFileViewer';
 import { FileViewerHost } from './FileViewerHost';
+import { useFileView } from './useFileView';
 import { PropertyPanel } from './PropertyPanel';
 import { LayerPanel } from './LayerPanel';
 import { NavigatorPanel } from './NavigatorPanel';
@@ -56,6 +58,7 @@ import { BlobSyncToastBridge } from './BlobSyncToastBridge';
 import { ErrorBoundary } from './ErrorBoundary';
 import { DocumentEditorLoading } from './DocumentEditorLoading';
 import { ConnectionStatusBanner } from './ConnectionStatusBanner';
+import { LostContentBanner } from './LostContentBanner';
 import { registerNetworkStatusWatcher } from '../services/networkStatusWatcher';
 import { registerConnectionWakeWatcher } from '../services/connectionWakeWatcher';
 import { CommandPalette } from './CommandPalette';
@@ -79,24 +82,14 @@ import { ensureSignInResumed } from '../api/resumeInterruptedSignIn';
 import { initConnectionNotifications } from '../store/connectionStore';
 import { registerTokenRefresher } from '../api/tokenRefresh';
 import { createCloudTokenRefresher } from '../api/cloudTokenRefresher';
-import { useRelayDocumentStore, isCloudSignedIn, handleReplayFailure, saveStamp } from '../store/relayDocumentStore';
+import { useRelayDocumentStore, handleReplayFailure, saveStamp } from '../store/relayDocumentStore';
 import { rebuildConnectorRoutes } from '../engine/selectionLayout';
 import { registerRelayListAutoRefresh } from '../services/relayListAutoRefresh';
 import { useTrashStore } from '../store/trashStore';
-import { ensureDocBlobsLocal } from '../store/offlineAvailability';
 import { keepQueuedWorkApart } from '../services/queuedSaves';
-import { useUserStore } from '../store/userStore';
 import { useConnectionStore } from '../store/connectionStore';
 import { windowControls } from '../platform/window';
-import {
-  initTransferService,
-  getTransferService,
-} from '../services/DocumentTransferService';
-import {
-  loadDocumentFromStorage,
-  saveDocumentToStorage,
-} from '../store/persistenceStore';
-import { getDocumentMetadata } from '../types/Document';
+import { startDocumentTransfers } from '../services/documentTransfers';
 import { useAutoSaveInstall } from '../hooks/useAutoSave';
 import { useCollaborationSync } from '../collaboration';
 import { isCollabContentDoc } from '../collaboration/collaborationStore';
@@ -316,14 +309,18 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
   // The canvas wrapper is rendered once for every layout (so the engine never
   // remounts on a layout switch). In Relaxed it becomes a resizable secondary
   // pane in split focus, or hides in write focus; elsewhere it stays dominant.
-  const canvasIsSecondary = isRelaxed && regions.primary === 'document' && regions.split;
+  // A docked file can take the canvas's place, or a pane of its own beside what's on screen.
+  const fileView = useFileView();
+  const dockedFile = fileView?.placement ? fileView : null;
+  const canvasIsCovered = dockedFile?.placement === 'instead-of-canvas';
+  const canvasIsSecondary = isRelaxed && regions.primary === 'document' && regions.split && !canvasIsCovered;
   // Shared with StatusBar, which drops its canvas-only readouts when the canvas
   // is hidden — the two must agree on what "no canvas" means.
-  const canvasIsHidden = isCanvasHidden(activeMode, relaxedFocus, band);
+  const canvasIsHidden = canvasIsCovered || isCanvasHidden(activeMode, relaxedFocus, band);
   const relaxedSplitCanvasWidth = useUIPreferencesStore((s) => s.relaxedSplitCanvasWidth);
   const canvasWrapperClass = [
     'canvas-area-wrapper',
-    canvasIsSecondary && 'canvas-area-wrapper--secondary',
+    (canvasIsSecondary || dockedFile) && 'canvas-area-wrapper--secondary',
     canvasIsHidden && 'is-collapsed',
   ]
     .filter(Boolean)
@@ -529,46 +526,7 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
     });
     syncManager.initialize().catch(console.error);
 
-    // Initialize the two-phase document transfer service. Reads/writes
-    // localStorage directly so it can roll back without touching the
-    // editor's current-doc state.
-    initTransferService({
-      loadDocument: (id) => loadDocumentFromStorage(id),
-      saveDocument: (doc) => {
-        saveDocumentToStorage(doc);
-        const metadata = getDocumentMetadata(doc);
-        usePersistenceStore.setState((state) => ({
-          documents: { ...state.documents, [doc.id]: metadata },
-        }));
-      },
-      getCurrentUser: () => {
-        const user = useUserStore.getState().currentUser;
-        if (!user?.id) return null;
-        return {
-          id: user.id,
-          displayName: user.displayName || user.username || 'Unknown',
-        };
-      },
-      saveToHost: async (doc, opts) => {
-        await useRelayDocumentStore.getState().saveToHost(doc, undefined, opts);
-      },
-      deleteFromHost: (id) => useRelayDocumentStore.getState().deleteFromHost(id),
-      ensureBlobsAvailableLocally: (doc) => ensureDocBlobsLocal(doc),
-      // Transfer runs over the REST `saveToHost`, so a usable cloud session
-      // (REST-only cached OR live WS) is sufficient — gating on the live WS
-      // status blocked the first transfer after a REST-only sign-in.
-      isAuthenticated: () => isCloudSignedIn(),
-      updateMetadata: (docId, metadata) => {
-        usePersistenceStore.setState((state) => ({
-          documents: { ...state.documents, [docId]: metadata },
-        }));
-      },
-    });
-
-    // Reconcile any transfer that was interrupted by a crash/reload.
-    getTransferService()
-      ?.recoverPendingTransfer()
-      .catch((err) => console.error('[App] Transfer recovery failed:', err));
+    startDocumentTransfers();
 
     // Rescue any pre-v2 team documents into the local document store
     // (Tauri-only, one-shot, gated by a localStorage flag).
@@ -600,9 +558,9 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
           // JP-455: a sign-in interrupted by this restart (an evicted PWA, a
           // navigation) left a still-live grant. Pick the poll back up so the
           // authorize page's "it will finish signing in automatically" promise
-          // holds. Deliberately silent and non-blocking — no modal is opened,
-          // matching the existing rule that the user chooses when to re-pair;
-          // if it succeeds they simply find themselves signed in.
+          // holds. Non-blocking — no modal is opened, matching the existing
+          // rule that the user chooses when to re-pair; if it succeeds, a
+          // notice says so.
           if (result.status !== 'restored') {
             void ensureSignInResumed().catch((err) => {
               console.error('[App] Resuming interrupted sign-in failed:', err);
@@ -642,6 +600,7 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
     >
       <MobilePreviewGate />
       <ConnectionStatusBanner />
+      <LostContentBanner />
         {/* Custom-chrome title bar stays in the document browser — it carries the
             desktop window controls. The editor app bar (document title, layouts,
             export…) is editor-only, so it's hidden while the browser is open
@@ -707,7 +666,7 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
               <div
                 className={`document-area-wrapper${
                   regions.primary === 'canvas' ? ' is-collapsed' : ''
-                }${canvasIsSecondary ? ' document-area-wrapper--split' : ''}`}
+                }${canvasIsSecondary || dockedFile ? ' document-area-wrapper--split' : ''}`}
               >
                 <ErrorBoundary sectionName="Document Editor">
                   <Suspense fallback={<DocumentEditorLoading />}>
@@ -757,11 +716,12 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
           <div
             className={canvasWrapperClass}
             data-focus-region="canvas"
-            // An explicit (dragged) width wins; when null the responsive
-            // `.canvas-area-wrapper--secondary` CSS clamp owns the ~50/50 split.
+            // An explicit (dragged) width wins, as long as the row has the room;
+            // when null the responsive `.canvas-area-wrapper--secondary` CSS
+            // clamp owns the ~50/50 split.
             style={
               canvasIsSecondary && relaxedSplitCanvasWidth != null
-                ? { flex: `0 0 ${relaxedSplitCanvasWidth}px` }
+                ? { flex: `0 1 ${relaxedSplitCanvasWidth}px` }
                 : undefined
             }
           >
@@ -787,6 +747,13 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
               </ErrorBoundary>
             )}
           </div>
+
+          {/* The file someone is reading, docked. */}
+          {dockedFile && (
+            <ErrorBoundary sectionName="File">
+              <DockedFileViewer file={dockedFile.file} fills={canvasIsCovered && !isRelaxed} />
+            </ErrorBoundary>
+          )}
 
           {layersAt === 'panel' && layersPanelState.dock === 'right' && renderOwnLayersPanel('right')}
 
@@ -878,8 +845,10 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
         {/* Shape Search (Ctrl+F) */}
         <ShapeSearchPanel isOpen={isSearchOpen} onClose={() => setIsSearchOpen(false)} />
 
-        {/* Whiteboard overlay (Ctrl+I) */}
-        <Whiteboard />
+        {/* Whiteboard overlay (Ctrl+I). What a note holds comes with the document. */}
+        <ErrorBoundary sectionName="Whiteboard">
+          <Whiteboard />
+        </ErrorBoundary>
 
       {/* Toast notifications (incl. the blob-sync progress bridge) */}
       <NotificationToast />

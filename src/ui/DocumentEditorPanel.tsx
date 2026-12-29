@@ -555,8 +555,9 @@ export function DocumentEditorPanel({
     (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isFullscreen && onToggleFullscreen) {
         // An open list (a code block's language, say) closes itself, and full
-        // screen stays (DSK-93).
-        if (isEscapeForMenuAbove(e, null)) return;
+        // screen stays (DSK-93). So does a file, which fills the screen here:
+        // it would dock beside the writing if that left first.
+        if (isEscapeForMenuAbove(e, null) || document.querySelector('.file-viewer-overlay')) return;
         onToggleFullscreen();
       }
     },

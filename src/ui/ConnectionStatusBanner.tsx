@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useConnectionStore } from '../store/connectionStore';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
-import { WORKSPACE_FULL_MESSAGES } from '../collaboration/workspaceFull';
+import { isNotLive, readOnlyExplanation, useActiveDocReadOnlyReason } from '../store/documentRegistry';
+import { useWorkspaceFullMessage } from './cloud/useWorkspaceFullMessage';
 import './ConnectionStatusBanner.css';
 
 /**
@@ -22,6 +23,9 @@ import './ConnectionStatusBanner.css';
 export function ConnectionStatusBanner() {
   const phase = useConnectionStore((s) => s.reconnectPhase);
   const workspaceFull = useConnectionStore((s) => s.workspaceFull);
+  const fullMessage = useWorkspaceFullMessage();
+  // A document that can't go live takes no changes: there are none to keep.
+  const readOnlyReason = useActiveDocReadOnlyReason();
   const [dismissed, setDismissed] = useState(false);
 
   // A fresh offline transition re-shows the banner even if a prior one was
@@ -48,9 +52,8 @@ export function ConnectionStatusBanner() {
         ⚠
       </span>
       <span className="connection-banner__message">
-        {workspaceFull
-          ? WORKSPACE_FULL_MESSAGES[workspaceFull]
-          : 'Workspace connection lost. Your changes are saved locally.'}
+        {fullMessage ??
+          `Workspace connection lost. ${isNotLive(readOnlyReason) ? readOnlyExplanation(readOnlyReason) : 'Your changes are saved locally.'}`}
       </span>
       <div className="connection-banner__actions">
         {!workspaceFull && (

@@ -22,7 +22,7 @@ import { useCollaborationStore } from './collaborationStore';
 import { registerOpenDocumentIdSource } from './openDocumentSource';
 import { resetSyncStateManager } from './SyncStateManager';
 import { decodeMessageType, decodePayload, encodeMessage, MESSAGE_AUTH, MESSAGE_AUTH_RESPONSE } from './protocol';
-import { useConnectionStore } from '../store/connectionStore';
+import { useConnectionStore, workspaceFullLately } from '../store/connectionStore';
 import { isCloudSignedIn, useRelayDocumentStore } from '../store/relayDocumentStore';
 import { registerTokenRefresher, __resetForTests as resetTokenRefresh } from '../api/tokenRefresh';
 
@@ -126,17 +126,16 @@ afterEach(() => {
 });
 
 describe.each([
-  [FULL, /^This workspace is full right now: too many people and devices are connected\. /],
-  ['ERR_EDITOR_LIMIT', /^Too many people are editing in this workspace right now\. /],
+  [FULL, /^This workspace is full right now: too many people and devices are connected\.$/],
+  ['ERR_EDITOR_LIMIT', /^Too many people are editing in this workspace right now\.$/],
 ])('a workspace refusing with %s', (code, why) => {
-  it('is explained in words, which say that nothing is lost', () => {
+  it('is explained in words', () => {
     startSession();
     refuse(code);
 
     const { status, error } = useConnectionStore.getState();
     expect(status).toBe('error');
     expect(error).toMatch(why);
-    expect(error).toMatch(/saved on this device/);
   });
 
   it('leaves the person signed in, with the same token', () => {
@@ -218,6 +217,43 @@ describe('while the workspace is full', () => {
 
     expect(sockets()).toHaveLength(1);
     expect(isCloudSignedIn()).toBe(true);
+  });
+
+  it('leaving the document makes no room: the refusal counts for two minutes more', async () => {
+    startSession();
+    refuse(FULL);
+    await nextTry();
+    refuse(FULL);
+    useCollaborationStore.getState().leaveDocument();
+
+    expect(useConnectionStore.getState().workspaceFull).toBeNull();
+    await vi.advanceTimersByTimeAsync(2 * MINUTE - 1_000);
+    expect(workspaceFullLately()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(workspaceFullLately()).toBe(false);
+  });
+
+  it('being let in ends it', async () => {
+    startSession();
+    refuse(FULL);
+    await nextTry();
+    letIn();
+    useCollaborationStore.getState().leaveDocument();
+
+    expect(workspaceFullLately()).toBe(false);
+  });
+
+  it('says nothing of another workspace', () => {
+    const tokenFor = (id: string, tag: string) => `x.${btoa(JSON.stringify({ wsp: [{ id, role: 'member' }], tag }))}.x`;
+    startSession();
+    useConnectionStore.getState().setToken(tokenFor('ws-1', 'first'), Date.now() + HOUR);
+    refuse(FULL);
+    useCollaborationStore.getState().leaveDocument();
+
+    useConnectionStore.getState().setToken(tokenFor('ws-1', 'renewed'), Date.now() + HOUR);
+    expect(workspaceFullLately()).toBe(true);
+    useConnectionStore.getState().setToken(tokenFor('ws-2', 'switched'), Date.now() + HOUR);
+    expect(workspaceFullLately()).toBe(false);
   });
 
   it('coming back to the app tries at once', () => {

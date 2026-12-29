@@ -8,25 +8,29 @@
  *
  *  - **Saving is explicit, and says so.** The old dialog mutated a local list
  *    and only pushed on "Save Changes", which is easy to miss on the way out;
- *    the pending-change count is now stated next to the button.
+ *    the pending-change count is now stated next to the button, and the panel
+ *    asks before it closes on changes that aren't saved.
  *  - **Provenance is shown.** A row says whether access comes from ownership,
  *    from being a workspace owner/admin (who hold owner rights on every
  *    document), or from a direct share — the question the split UI never answered.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
+import { whatWentWrongWithDocument } from '../../api/whatWentWrong';
 import { useUserStore } from '../../store/userStore';
-import { useRelayDocumentStore } from '../../store/relayDocumentStore';
-import { useDocumentRegistry } from '../../store/documentRegistry';
+import { getEffectivePermission, useRelayDocumentStore } from '../../store/relayDocumentStore';
+import { handedOver } from '../../store/handedOver';
+import { useNotificationStore } from '../../store/notificationStore';
 import { confirmDialog } from '../confirm/confirmStore';
 import { RichSelect, type RichSelectItem } from '../components/RichSelect';
 import { InitialsAvatar } from '../components/InitialsAvatar';
 import { RoleBadge } from '../components/RoleBadge';
-import { resolvePersonName } from '../../store/workspaceDirectoryStore';
+import { resolvePersonName, UNKNOWN_PERSON, usePersonName } from '../../store/workspaceDirectoryStore';
 import type { WorkspaceMember } from '../../api/webClient';
-import type { Permission, RemoteDocument } from '../../types/DocumentRegistry';
-import type { DocumentShare } from '../../types/Document';
+import type { RemoteDocument } from '../../types/DocumentRegistry';
+import { makeOwnerQuestion, type OwnerNow } from './makeOwnerQuestion';
+import { hasLeft } from './hasLeft';
 
 type SharePermission = 'view' | 'edit' | 'none';
 
@@ -47,64 +51,89 @@ interface ShareRow {
   permission: SharePermission;
 }
 
+/** Said to whoever may not, and when the workspace refuses it. */
+const OWNERS_ONLY = 'Only the document’s owner or the workspace’s owner can change who has access.';
+
 export interface DocumentRungProps {
   documentId: string;
   record: RemoteDocument;
   roster: WorkspaceMember[];
+  /** The roster hasn't come yet: nobody's role is known. */
+  rosterLoading: boolean;
+  /** Told when there are changes here that closing the panel would lose, and when there are none any more. */
+  onUnsavedChange: (unsaved: boolean) => void;
 }
 
-export function DocumentRung({ documentId, record, roster }: DocumentRungProps) {
+export function DocumentRung({ documentId, record, roster, rosterLoading, onUnsavedChange }: DocumentRungProps) {
   const currentUser = useUserStore((s) => s.currentUser);
-  const updateRecord = useDocumentRegistry((s) => s.updateRecord);
   const updateDocumentShares = useRelayDocumentStore((s) => s.updateDocumentShares);
   const transferDocumentOwnership = useRelayDocumentStore((s) => s.transferDocumentOwnership);
   const metadata = useRelayDocumentStore((s) => s.relayDocuments[documentId]);
 
-  const [shares, setShares] = useState<ShareRow[]>([]);
-  const [dirty, setDirty] = useState(false);
+  // The relay replaces the whole share list on a save, so it can't be edited
+  // before the workspace's listing has brought it: a save would drop every
+  // share not on the screen (DSK-94).
+  const sharesLoaded = metadata !== undefined;
+  const canManage = record.permission === 'owner' && sharesLoaded;
+
+  // What's been changed here and not saved, by person. Kept apart from the saved
+  // list, which is read again now and then: coming back to the window does it.
+  const [changes, setChanges] = useState<Record<string, ShareRow>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [addUserId, setAddUserId] = useState('');
   const [addPermission, setAddPermission] = useState<'view' | 'edit'>('view');
 
-  // Seed from server state. Owner and self are represented separately (owner as
-  // its own row, self as "You"), so they're excluded from the editable list.
-  useEffect(() => {
-    const existing: DocumentShare[] = metadata?.sharedWith ?? [];
-    setShares(
-      existing
+  // As the workspace has them. Owner and self are represented separately (owner
+  // as its own row, self as "You"), so they're excluded from the editable list.
+  const savedShares = useMemo(
+    () =>
+      (metadata?.sharedWith ?? [])
         .filter((s) => s.userId !== record.ownerId && s.userId !== currentUser?.id)
         // JP-459: `userName` on a stored share is an account UUID on anything
         // written before names were resolved at display time. Resolve it here,
         // once, so every use below (rows, confirm copy, transfer) reads a person.
-        .map((s) => ({
+        .map((s): ShareRow => ({
           userId: s.userId,
           username: resolvePersonName(s.userId, s.userName),
           permission: s.permission,
         })),
+    // The roster isn't read here: it brings the names `resolvePersonName` looks up.
+    [metadata, record.ownerId, currentUser?.id, roster],
+  );
+
+  /** The changes that would make a difference if they were saved, by somebody who still may. */
+  const unsaved = useMemo(() => {
+    if (!canManage) return [];
+    const saved = new Map(savedShares.map((s) => [s.userId, s.permission]));
+    return Object.values(changes).filter(
+      (c) => c.userId !== record.ownerId && c.permission !== (saved.get(c.userId) ?? 'none'),
     );
-    setDirty(false);
-  }, [metadata, record.ownerId, currentUser?.id]);
+  }, [canManage, changes, savedShares, record.ownerId]);
+
+  const shares = useMemo(() => {
+    const rows = new Map(savedShares.map((s) => [s.userId, s]));
+    for (const row of unsaved) rows.set(row.userId, row);
+    return [...rows.values()];
+  }, [savedShares, unsaved]);
+
+  const change = useCallback((rows: ShareRow[]) => {
+    setChanges((prev) => ({ ...prev, ...Object.fromEntries(rows.map((row) => [row.userId, row])) }));
+    setError(null);
+    setSaved(null);
+  }, []);
 
   /**
    * The document's owner as a person. `ownerName` is often absent (docs created
-   * by MCP, or before display names were stamped) and falls back to the raw
-   * `ownerId` — showing a customer `c6df1e26-508b-…` owns it. The roster holds
-   * the real name against the same id, so prefer it and keep the id as a last
-   * resort rather than a headline.
+   * by MCP, or before display names were stamped), or the raw `ownerId`; the
+   * roster holds the real name against the same id. Never the id itself.
    */
-  const ownerLabel = useMemo(() => {
-    const fromRoster = roster.find((m) => m.userId === record.ownerId);
-    return fromRoster?.displayName || record.ownerName || record.ownerId || 'Unknown';
-  }, [roster, record.ownerId, record.ownerName]);
+  const ownerLabel = usePersonName(record.ownerId, record.ownerName);
 
-  const rosterIds = useMemo(() => new Set(roster.map((m) => m.userId)), [roster]);
   /** A share held by someone no longer in the workspace — an orphaned grant. */
-  const isFormerMember = useCallback(
-    (userId: string) => roster.length > 0 && !rosterIds.has(userId),
-    [roster.length, rosterIds],
-  );
+  const isFormerMember = useCallback((userId: string) => hasLeft(userId, roster), [roster]);
+  const ownerLeft = isFormerMember(record.ownerId);
 
   /**
    * Workspace owners hold owner rights on EVERY document in the workspace —
@@ -126,24 +155,6 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
     );
   }, [roster, shares, record.ownerId, inheritedOwners]);
 
-  const pendingCount = useMemo(() => {
-    const original = new Map(
-      (metadata?.sharedWith ?? []).map((s) => [s.userId, s.permission as SharePermission]),
-    );
-    let n = 0;
-    for (const row of shares) {
-      if (original.get(row.userId) !== row.permission) n += 1;
-    }
-    return n;
-  }, [shares, metadata]);
-
-  const setPermission = useCallback((userId: string, permission: SharePermission) => {
-    setShares((prev) => prev.map((s) => (s.userId === userId ? { ...s, permission } : s)));
-    setDirty(true);
-    setError(null);
-    setSaved(null);
-  }, []);
-
   // Grants held by people who have left the workspace (DSK-17). They're inert:
   // a token for this workspace needs live membership, so these people can't
   // open the document. Still listed, they inflate who has access.
@@ -153,27 +164,32 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
   );
 
   /** Mark every former member's grant for removal; Save writes it, as any change here. */
-  const removeFormerMembers = useCallback(() => {
-    const gone = new Set(formerRows.map((s) => s.userId));
-    setShares((prev) => prev.map((s) => (gone.has(s.userId) ? { ...s, permission: 'none' } : s)));
-    setDirty(true);
-    setError(null);
-    setSaved(null);
-  }, [formerRows]);
+  const removeFormerMembers = useCallback(
+    () => change(formerRows.map((s) => ({ ...s, permission: 'none' }))),
+    [formerRows, change],
+  );
 
   const handleAdd = useCallback(() => {
     const member = roster.find((m) => m.userId === addUserId);
     if (!member || shares.some((s) => s.userId === member.userId)) return;
-    setShares((prev) => [
-      ...prev,
-      { userId: member.userId, username: member.displayName, permission: addPermission },
-    ]);
-    setDirty(true);
-    setError(null);
-    setSaved(null);
+    change([{ userId: member.userId, username: member.displayName, permission: addPermission }]);
     setAddUserId('');
     setAddPermission('view');
-  }, [roster, addUserId, addPermission, shares]);
+  }, [roster, addUserId, addPermission, shares, change]);
+
+  const onScreen = useRef(false);
+  useEffect(() => {
+    onScreen.current = true;
+    return () => {
+      onScreen.current = false;
+    };
+  }, []);
+  const failed = useCallback((what: string, error: unknown) => {
+    const said = `${what} ${whatWentWrongWithDocument(error, 'Try again in a moment.', OWNERS_ONLY)}`;
+    // Closed meanwhile: nothing here is left to say it.
+    if (onScreen.current) setError(said);
+    else useNotificationStore.getState().error(said);
+  }, []);
 
   const handleSave = useCallback(async () => {
     setSaving(true);
@@ -194,48 +210,69 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
         }));
       await updateDocumentShares(documentId, next);
       setSaved(`Saved — ${next.length} ${next.length === 1 ? 'person has' : 'people have'} access`);
-      setDirty(false);
+      // Only what went with this save: a row changed since is still unsaved.
+      setChanges((now) => Object.fromEntries(Object.entries(now).filter(([id, row]) => row !== changes[id])));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save access');
+      failed(`Who has access to “${record.name}” couldn’t be saved.`, err);
     } finally {
       setSaving(false);
     }
-  }, [shares, documentId, updateDocumentShares]);
+  }, [shares, changes, roster, documentId, record.name, updateDocumentShares, failed]);
+
+  /** Whose the document is now, and what they can do with it once it's `to`'s. */
+  const ownerNow = useCallback(
+    (to: ShareRow): OwnerNow => {
+      if (!metadata || !currentUser || !record.ownerId) return { who: 'nobody' };
+      if (record.ownerId.startsWith('service:')) return { who: 'integration' };
+      const after = handedOver(metadata, { id: to.userId, name: to.username }, currentUser.id);
+      const role = roster.find((m) => m.userId === record.ownerId)?.role;
+      if (record.ownerId === currentUser.id) {
+        return { who: 'you', afterwards: getEffectivePermission(after, currentUser.id, role ?? currentUser.role) };
+      }
+      return {
+        who: 'somebody',
+        name: ownerLabel === UNKNOWN_PERSON ? null : ownerLabel,
+        left: ownerLeft,
+        afterwards: getEffectivePermission(after, record.ownerId, role),
+      };
+    },
+    [metadata, currentUser, record.ownerId, roster, ownerLabel, ownerLeft],
+  );
 
   const handleTransfer = useCallback(
     async (row: ShareRow) => {
-      const ok = await confirmDialog({
-        title: `Make ${row.username} the owner?`,
-        message: 'They become this document’s owner immediately.',
-        details: 'You lose owner rights and become an editor. This cannot be undone.',
-        confirmLabel: 'Transfer ownership',
-        danger: true,
-      });
-      if (!ok) return;
+      const others = unsaved.some((c) => c.userId !== row.userId);
+      if (!(await confirmDialog(makeOwnerQuestion(row.username, ownerNow(row), others)))) return;
       setSaving(true);
       setError(null);
+      setSaved(null);
       try {
-        await transferDocumentOwnership(documentId, row.userId, row.username);
-        updateRecord(documentId, {
-          permission: 'editor' as Permission,
-          ownerId: row.userId,
-          ownerName: row.username,
-        });
+        // As in a save: a real name, or the id, never "Unknown user".
+        const name = roster.find((m) => m.userId === row.userId)?.displayName || row.userId;
+        await transferDocumentOwnership(documentId, row.userId, name);
         setSaved(`${row.username} now owns this document`);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Could not transfer ownership');
+        failed(`${row.username} couldn’t be made the owner of “${record.name}”.`, err);
       } finally {
         setSaving(false);
       }
     },
-    [documentId, transferDocumentOwnership, updateRecord],
+    [documentId, record.name, roster, unsaved, ownerNow, transferDocumentOwnership, failed],
   );
 
-  // The relay replaces the whole share list on a save, so it can't be edited
-  // before the workspace's listing has brought it: a save would drop every
-  // share not on the screen (DSK-94).
-  const sharesLoaded = metadata !== undefined;
-  const canManage = record.permission === 'owner' && sharesLoaded;
+  /** Whether somebody could do anything with being the owner: not from outside the workspace, and not as a Viewer. */
+  const canOwn = useCallback(
+    (userId: string) =>
+      !rosterLoading && !isFormerMember(userId) && roster.find((m) => m.userId === userId)?.role !== 'viewer',
+    [roster, rosterLoading, isFormerMember],
+  );
+
+  // A save on its way isn't lost by closing the panel.
+  const wouldBeLost = unsaved.length > 0 && !saving;
+  useEffect(() => {
+    onUnsavedChange(wouldBeLost);
+    return () => onUnsavedChange(false);
+  }, [wouldBeLost, onUnsavedChange]);
 
   return (
     <div className="access-rung__content">
@@ -248,7 +285,9 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
               {record.ownerId === currentUser?.id ? (
                 <span className="access-person__you">You</span>
               ) : null}
+              {ownerLeft ? <FormerMemberFlag /> : null}
             </span>
+            {ownerLeft ? <FormerMemberNote /> : null}
           </span>
           <RoleBadge role="owner" />
         </li>
@@ -261,7 +300,7 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
               {m.email ? <span className="access-person__sub">{m.email}</span> : null}
             </span>
             {/* The ladder's whole point: say WHERE this access comes from. */}
-            <span className="access-via">via workspace</span>
+            <span className="access-via">owns the workspace</span>
           </li>
         ))}
 
@@ -274,22 +313,15 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
             <span className="access-person__id">
               <span className="access-person__name">
                 {row.username}
-                {isFormerMember(row.userId) ? (
-                  <span className="access-person__flag" title="No longer in this workspace">
-                    Former member
-                  </span>
-                ) : null}
+                {isFormerMember(row.userId) ? <FormerMemberFlag /> : null}
               </span>
-              {/* Said on the row, not only in a tooltip a touch screen never shows (DSK-17). */}
-              {isFormerMember(row.userId) ? (
-                <span className="access-person__sub access-person__sub--note">Left the workspace, so they can no longer open this document</span>
-              ) : null}
+              {isFormerMember(row.userId) ? <FormerMemberNote /> : null}
             </span>
             <span className="access-via access-via--direct">shared directly</span>
             {canManage ? (
               <RichSelect
                 value={row.permission}
-                onChange={(p) => setPermission(row.userId, p)}
+                onChange={(permission) => change([{ ...row, permission }])}
                 items={PERMISSION_ITEMS}
                 ariaLabel={`Access for ${row.username}`}
                 minWidth={128}
@@ -297,7 +329,7 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
             ) : (
               <RoleBadge role={row.permission === 'edit' ? 'edit' : 'view'} />
             )}
-            {canManage && row.permission === 'edit' ? (
+            {canManage && row.permission === 'edit' && canOwn(row.userId) ? (
               <button
                 type="button"
                 className="access-panel__btn access-panel__btn--compact"
@@ -365,16 +397,16 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
               type="button"
               className="access-panel__btn access-panel__btn--primary"
               onClick={() => void handleSave()}
-              disabled={!dirty || saving}
+              disabled={unsaved.length === 0 || saving}
             >
               {saving ? (
                 <Loader2 size={14} className="access-panel__spin" aria-hidden="true" />
               ) : null}
-              {dirty ? `Save ${pendingCount} change${pendingCount === 1 ? '' : 's'}` : 'Save changes'}
+              {unsaved.length > 0 ? `Save ${unsaved.length} change${unsaved.length === 1 ? '' : 's'}` : 'Save changes'}
             </button>
             {/* Stated, not implied: the old dialog let people walk away from
                 unsaved permission edits with no signal at all. */}
-            {dirty ? (
+            {unsaved.length > 0 ? (
               <span className="access-save__note">Nothing changes until you save.</span>
             ) : null}
           </div>
@@ -382,7 +414,7 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
       ) : (
         <p className="access-panel__hint">
           {sharesLoaded
-            ? 'Only the document’s owner can change who has access.'
+            ? OWNERS_ONLY
             : 'Who has access shows here, and can be changed, once the workspace’s documents have loaded.'}
         </p>
       )}
@@ -398,6 +430,21 @@ export function DocumentRung({ documentId, record, roster }: DocumentRungProps) 
         </p>
       ) : null}
     </div>
+  );
+}
+
+function FormerMemberFlag() {
+  return (
+    <span className="access-person__flag" title="No longer in this workspace">
+      Former member
+    </span>
+  );
+}
+
+/** Said on the row, not only in a tooltip a touch screen never shows (DSK-17). */
+function FormerMemberNote() {
+  return (
+    <span className="access-person__sub access-person__sub--note">Left the workspace, so they can no longer open this document</span>
   );
 }
 

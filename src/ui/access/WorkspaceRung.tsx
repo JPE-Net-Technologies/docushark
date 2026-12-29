@@ -11,7 +11,8 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Copy, Link2, Loader2, Trash2, UserPlus } from 'lucide-react';
-import { webClient, type WorkspaceMember, type WorkspaceInvite } from '../../api/webClient';
+import { webClient, WebClientError, type WorkspaceMember, type WorkspaceInvite } from '../../api/webClient';
+import { whatWentWrong } from '../../api/whatWentWrong';
 import { useNotificationStore } from '../../store/notificationStore';
 import { confirmDialog } from '../confirm/confirmStore';
 import { RichSelect, type RichSelectItem } from '../components/RichSelect';
@@ -89,7 +90,7 @@ export function WorkspaceRung({ roster, currentUserId, onRosterChange }: Workspa
     } catch (err) {
       useNotificationStore
         .getState()
-        .error(err instanceof Error ? err.message : 'Could not create an invite link');
+        .error(whatWentWrong(err, 'The invite link couldn’t be created. Try again in a moment.'));
     } finally {
       setCreating(false);
     }
@@ -103,27 +104,30 @@ export function WorkspaceRung({ roster, currentUserId, onRosterChange }: Workspa
     } catch (err) {
       useNotificationStore
         .getState()
-        .error(err instanceof Error ? err.message : 'Could not revoke the invite');
+        .error(whatWentWrong(err, 'The invite link couldn’t be turned off. Try again in a moment.'));
     }
   }, []);
 
   const handleRemoveMember = useCallback(
     async (member: WorkspaceMember) => {
       const ok = await confirmDialog({
-        title: `Remove ${member.displayName}?`,
-        message: 'They lose access to this workspace and every document shared with them in it.',
-        details: 'They keep any local copies already on their device. You can re-invite them later.',
-        confirmLabel: 'Remove member',
+        title: `Remove ${member.displayName} from the workspace?`,
+        message: 'They lose access to every document in it, their own included. Those stay in the workspace, and you can still open them.',
+        details: 'Links they published stop working. They may keep copies that are already on their devices. You can invite them again later.',
+        confirmLabel: 'Remove from workspace',
         danger: true,
       });
       if (!ok) return;
       try {
-        await webClient.removeMember(member.userId);
+        await webClient.removeMember(member.userId).catch((err: unknown) => {
+          // Gone already: the list is from before.
+          if (!(err instanceof WebClientError && err.code === 'not_a_member')) throw err;
+        });
         onRosterChange(roster.filter((m) => m.userId !== member.userId));
       } catch (err) {
         useNotificationStore
           .getState()
-          .error(err instanceof Error ? err.message : 'Could not remove the member');
+          .error(whatWentWrong(err, `${member.displayName} couldn’t be removed. Try again in a moment.`));
       }
     },
     [roster, onRosterChange],
@@ -154,8 +158,8 @@ export function WorkspaceRung({ roster, currentUserId, onRosterChange }: Workspa
                 type="button"
                 className="access-icon-btn access-icon-btn--danger"
                 onClick={() => void handleRemoveMember(m)}
-                title={`Remove ${m.displayName}`}
-                aria-label={`Remove ${m.displayName}`}
+                title={`Remove ${m.displayName} from the workspace`}
+                aria-label={`Remove ${m.displayName} from the workspace`}
               >
                 <Trash2 size={14} aria-hidden="true" />
               </button>

@@ -460,6 +460,70 @@ describe('images (DSK-44)', () => {
     expect(output).toMatch(/\/SMask/);
   });
 
+  /** Where the page's only picture is: its corners in the document's unit, clockwise from its own top left. */
+  function cornersOf(doc: jsPDF): Array<[number, number]> {
+    const lines = content(doc).split('\n').map((line) => line.trim());
+    const end = lines.findIndex((line) => line.endsWith(' Do'));
+    const matrices = lines
+      .slice(lines.lastIndexOf('q', end), end)
+      .filter((line) => line.endsWith(' cm'))
+      .map((line) => line.split(/\s+/).slice(0, 6).map(Number) as [number, number, number, number, number, number]);
+    const k = doc.internal.scaleFactor;
+    // A picture fills the unit square, which the last matrix set moves first.
+    return ([[0, 1], [1, 1], [1, 0], [0, 0]] as Array<[number, number]>).map((corner) => {
+      const [x, y] = matrices.reduceRight(([u, v], [a, b, c, d, e, f]): [number, number] => [u * a + v * c + e, u * b + v * d + f], corner);
+      return [x / k, doc.internal.pageSize.getHeight() - y / k];
+    });
+  }
+
+  /** The same corners as a canvas puts them, for a box `w` by `h` at (x, y) in a context moved to (100, 120), turned and doubled. */
+  function cornersOnCanvas(degrees: number, x: number, y: number, w: number, h: number): Array<[number, number]> {
+    const [cos, sin] = [Math.cos((degrees * Math.PI) / 180), Math.sin((degrees * Math.PI) / 180)];
+    return ([[x, y], [x + w, y], [x + w, y + h], [x, y + h]] as Array<[number, number]>).map(([u, v]) => [
+      100 + 2 * (u * cos - v * sin),
+      120 + 2 * (u * sin + v * cos),
+    ]);
+  }
+
+  function expectCorners(actual: Array<[number, number]>, expected: Array<[number, number]>): void {
+    actual.forEach(([x, y], i) => {
+      expect(x).toBeCloseTo(expected[i]![0], 1);
+      expect(y).toBeCloseTo(expected[i]![1], 1);
+    });
+  }
+
+  it.each([0, 30, 90, 180, 315])('turns a picture by %i degrees with its shape, about the same point', (degrees) => {
+    stubCanvas();
+    const doc = new jsPDF({ unit: 'mm' });
+    const ctx = pdfCanvasContext(doc);
+    ctx.translate(100, 120);
+    ctx.rotate((degrees * Math.PI) / 180);
+    ctx.scale(2, 2);
+    ctx.drawImage(image('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg"/>', 24), -10, -4, 20, 8);
+    expectCorners(cornersOf(doc), cornersOnCanvas(degrees, -10, -4, 20, 8));
+  });
+
+  it('turns a label drawn as a picture with its shape too', async () => {
+    vi.stubGlobal('OffscreenCanvas', class {
+      getContext() {
+        return { font: '', measureText: () => ({ width: 30 }) };
+      }
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      measureText: () => ({ width: 30, fontBoundingBoxAscent: 9, fontBoundingBoxDescent: 3 }), scale() {}, fillText() {},
+    } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(PNG);
+    const { doc, ctx } = await fontDoc('mm');
+    ctx.font = '10px "Inter"';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.translate(100, 120);
+    ctx.rotate(Math.PI / 3);
+    ctx.scale(2, 2);
+    ctx.fillText('数据库', 0, 0);
+    expectCorners(cornersOf(doc), cornersOnCanvas(60, -15, -6, 30, 12));
+  });
+
   it('gives a picture no more pixels than it has', () => {
     const sizes = stubCanvas();
     const ctx = pdfCanvasContext(new jsPDF({ unit: 'pt' }), { imageDpi: 144 });

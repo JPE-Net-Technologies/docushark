@@ -20,8 +20,10 @@
 import { useCollaborationStore } from './collaborationStore';
 import { isOfflineFirstEngineEnabled } from './offlineFirstEngine';
 import { useDocumentRegistry } from '../store/documentRegistry';
+import { clearNotLive } from '../store/notLive';
 import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
 import { useConnectionStore, clearReconnectTerminal } from '../store/connectionStore';
+import { takeOnUserOf } from '../api/sessionUser';
 import { loadConnection } from '../api/relayConnection';
 import { restUrlToWsUrl } from '../api/completeCloudSignIn';
 
@@ -99,6 +101,10 @@ export async function ensureCollabSessionForDoc(docId: string): Promise<void> {
   if (!docId) return;
 
   const collab = useCollaborationStore.getState();
+
+  // Without a session, what was said of a document when signing out ended its
+  // last one is over: a document is opening. At once, as the session takes a moment.
+  if (!collab.isActive) clearNotLive();
 
   // Already the live engine for this doc. Two same-doc cases force a restart
   // WITH the fresh token (switchDocument re-keys the same `host:docId` room and
@@ -198,6 +204,8 @@ export async function ensureCollabSessionForDoc(docId: string): Promise<void> {
   // NOT reset the store, so the assertion sticks — mirroring completeCloudSignIn.
   if (restoredFromDisk && token) {
     useConnectionStore.getState().setToken(token, expiresAt);
+    // Another tab may have saved it, for another person or workspace.
+    takeOnUserOf(token);
   }
 }
 

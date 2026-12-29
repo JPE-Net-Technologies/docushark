@@ -11,15 +11,13 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { PictureInPicture2 } from 'lucide-react';
-import { Icon } from './icons';
-import { useSessionStore } from '../store/sessionStore';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 import {
   clampPanelBounds,
   resolveViewerPanelBounds,
   type PanelBounds,
 } from './floatingPosition';
+import { FileViewButtons } from './FileViewButtons';
 import { FileViewerContent } from './FileViewerContent';
 import type { FileDescriptor } from './fileDescriptor';
 import { measureContentAnchor } from './contentAnchor';
@@ -43,8 +41,6 @@ function viewportSize() {
 }
 
 export function FloatingFileViewer({ descriptor, onClose }: FloatingFileViewerProps) {
-
-  const setFileViewerMode = useSessionStore((s) => s.setFileViewerMode);
   const storedBounds = useUIPreferencesStore((s) => s.floatingViewerBounds);
   const setStoredBounds = useUIPreferencesStore((s) => s.setFloatingViewerBounds);
 
@@ -147,15 +143,7 @@ export function FloatingFileViewer({ descriptor, onClose }: FloatingFileViewerPr
         descriptor={descriptor}
         onClose={onClose}
         headerPointerDown={(e) => beginGesture(e, 'move')}
-        headerExtras={
-          <button
-            className="file-viewer-action-btn"
-            onClick={() => setFileViewerMode('modal')}
-            title="Dock back to full-screen"
-          >
-            <Icon icon={PictureInPicture2} size={14} />
-          </button>
-        }
+        headerExtras={<FileViewButtons />}
       />
       <div
         className="floating-file-viewer__resize floating-file-viewer__resize--right"

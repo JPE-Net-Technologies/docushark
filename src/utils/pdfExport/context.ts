@@ -10,6 +10,7 @@ import type { RichTextContent } from '../../types/RichText';
 import type { Shape } from '../../shapes/Shape';
 import type { ImagesWait } from '../drawnImages';
 import type { PdfDoc } from './doc';
+import type { PdfEquations } from './math';
 import { type BreakAt, type Pager, withBlockId } from './pager';
 import { PDF_STYLE } from './style';
 
@@ -57,6 +58,8 @@ export interface TextSegment {
   link?: string;
   /** Index of the inline child it came from, for page-break positions (DSK-252) */
   source?: number;
+  /** The equation it is (a `mathInline` or `mathBlock` node). `text` is then its LaTeX, for where it can't be drawn. */
+  equation?: JSONContent;
 }
 
 /**
@@ -88,10 +91,12 @@ export interface PDFRenderContext {
   showPageNumbers: boolean;
   pageNumberFormat: 'numeric' | 'x-of-y';
   images: Map<string, string>; // blobId -> dataURL
+  /** The equations of the pages being laid out, set and measured. */
+  equations: PdfEquations;
   imageCompression: ImageCompression;
   /** Pixels to the inch for what the export draws as pictures (DSK-42): the quality's DPI. */
   imageDpi: number;
-  /** What's left of the time its diagrams may wait for icons and file previews, set by the first of them. */
+  /** What's left of the time its diagrams may wait for icons, file previews and equations, set by the first of them. */
   imagesWait?: ImagesWait;
   /** Map from rich-text page ID to PDF page number (for internal link resolution) */
   pageIdToPdfPage: Record<string, number>;

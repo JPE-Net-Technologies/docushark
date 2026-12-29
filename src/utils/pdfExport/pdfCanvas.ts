@@ -28,7 +28,9 @@
  * - A label with characters the PDF font can't draw (CJK, emoji, Arabic) is
  *   drawn as a picture of that label, made by the browser, in its box.
  * - Images are drawn as PNGs at the export's resolution. jsPDF asks for a
- *   JPEG, which loses transparency, and can't read an SVG icon.
+ *   JPEG, which loses transparency, and can't read an SVG icon. One on a
+ *   turned shape is placed here: jsPDF turns it by the sine of the angle, and
+ *   about the wrong point.
  * - Shadows and filters are skipped. A pattern fill falls back to its base
  *   colour (`createPattern` gives null, as for an image not yet loaded), and
  *   a gradient to its first stop.
@@ -51,6 +53,8 @@ interface PdfMatrix {
   shy: number;
   shx: number;
   sy: number;
+  tx: number;
+  ty: number;
 }
 
 /** What jsPDF's context keeps per save level, as far as this reads it. */
@@ -325,6 +329,19 @@ export function pdfCanvasContext(doc: jsPDF, options: PdfCanvasOptions = {}): Pd
       });
     };
 
+  /** Draw a PNG in a box, turned as the transform turns it. */
+  const placePng = (png: string, x: number, y: number, w: number, h: number): unknown => {
+    const { sx, shy, shx, sy, tx, ty } = layerOf().transform;
+    if (shy === 0 && shx === 0) return ctx2d.drawImage(png as unknown as CanvasImageSource, x, y, w, h);
+    const width = w * Math.hypot(sx, shy);
+    const height = h * Math.hypot(shx, sy);
+    // `addImage` takes the box as it is unturned, and turns it about its lower left corner, against the clock.
+    const left = x * sx + (y + h) * shx + tx;
+    const bottom = x * shy + (y + h) * sy + ty;
+    const rotation = (-Math.atan2(shy, sx) * 180) / Math.PI;
+    return doc.addImage({ imageData: png, format: 'PNG', x: left, y: bottom - height, width, height, rotation });
+  };
+
   /**
    * Draw `text` as a picture the browser makes, in the box the text would
    * fill. False where there's no real canvas to make it with.
@@ -363,7 +380,7 @@ export function pdfCanvasContext(doc: jsPDF, options: PdfCanvasOptions = {}): Pd
     draw.textAlign = 'left';
     draw.textBaseline = 'alphabetic';
     draw.fillText(text, 0, ascent, width);
-    painted('image', () => ctx2d.drawImage(canvas.toDataURL('image/png') as unknown as CanvasImageSource, left, base - ascent, width, ascent + descent));
+    painted('image', () => placePng(canvas.toDataURL('image/png'), left, base - ascent, width, ascent + descent));
     return true;
   };
 
@@ -427,7 +444,7 @@ export function pdfCanvasContext(doc: jsPDF, options: PdfCanvasOptions = {}): Pd
     if (crop) draw.drawImage(image, crop[0], crop[1], crop[2], crop[3], 0, 0, canvas.width, canvas.height);
     else draw.drawImage(image, 0, 0, canvas.width, canvas.height);
     const png = canvas.toDataURL('image/png');
-    return painted('image', () => (ctx2d.drawImage as (...a: unknown[]) => unknown).call(ctx2d, png, dx, dy, dw, dh));
+    return painted('image', () => placePng(png, dx, dy, dw, dh));
   };
 
   const restore = (): unknown => {

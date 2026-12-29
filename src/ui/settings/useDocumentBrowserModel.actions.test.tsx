@@ -203,7 +203,7 @@ describe('useDocumentBrowserModel — delete + rename policy (JP-385)', () => {
 // The open document renames through the live editor path, which refuses on a
 // read-only document: the card's rename (a field open when the document turned
 // read-only) says why, as it does for any other document, instead of nothing.
-describe('renaming the open document from Documents', () => {
+describe('changing the open document’s details from Documents', () => {
   beforeEach(() => {
     cleanup();
     useNotificationStore.getState().dismissAll();
@@ -214,6 +214,8 @@ describe('renaming the open document from Documents', () => {
   it.each([
     ['view-only', 'Couldn’t rename — the document is view only.'],
     ['moving-to-trash', 'Couldn’t rename — the document is moving to Trash.'],
+    ['not-here-yet', 'Couldn’t rename — the document isn’t fully on this device yet.'],
+    ['content-lost', 'Couldn’t rename — the workspace has lost this document’s content.'],
   ] as const)('read-only (%s): leaves the name, and says why', async (why, message) => {
     openReadOnlyDocument(why);
     const { result } = renderHook(() => useDocumentBrowserModel());
@@ -223,6 +225,18 @@ describe('renaming the open document from Documents', () => {
     await waitFor(() => expect(toastMessages().map((n) => n.message)).toEqual([message]));
     expect(toastMessages()[0]!.severity).toBe('error');
     expect(usePersistenceStore.getState().currentDocumentName).toBe('Plan');
+  });
+
+  it.each([
+    ['view-only', 'Couldn’t update tags — the document is view only.'],
+    ['moving-to-trash', 'Couldn’t update tags — the document is moving to Trash.'],
+    ['not-here-yet', 'Couldn’t update tags — the document isn’t fully on this device yet.'],
+    ['content-lost', 'Couldn’t update tags — the workspace has lost this document’s content.'],
+  ] as const)('read-only (%s): keeps its tags as well, and says why', async (why, message) => {
+    openReadOnlyDocument(why);
+    const { result } = renderHook(() => useDocumentBrowserModel());
+    await act(async () => void (await result.current.handleSetTags(OPEN_DOC_ID, ['field work'])));
+    expect(toastMessages().map((n) => n.message)).toEqual([message]);
   });
 
   it('editable (for contrast): renames', async () => {

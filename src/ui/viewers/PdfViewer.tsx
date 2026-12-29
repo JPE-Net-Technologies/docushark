@@ -15,7 +15,7 @@
  * for a minimal floating strip while immersive.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Bookmark, Minimize2, TriangleAlert } from 'lucide-react';
 import { Icon } from '../icons';
 import { useActiveDocReadOnly, useActiveDocumentId } from '../../store/documentRegistry';
@@ -39,6 +39,7 @@ import { exportPdfPageAsPngFile } from './pdf/exportPageImage';
 import { importFilesAtViewportCenter } from '../../services/canvasImportSeam';
 import { useNotificationStore } from '../../store/notificationStore';
 import { useSessionStore } from '../../store/sessionStore';
+import { takeKeyboard } from './takeKeyboard';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './pdf/PdfReader.css';
 
@@ -187,16 +188,15 @@ export function PdfViewer({
   // Reader chrome state + keyboard
   // ---------------------------------------------------------------------------
 
-  // Focus the reader so keyboard scrolling and shortcuts work immediately.
-  useEffect(() => {
-    rootRef.current?.focus();
-  }, []);
+  // The pages take the keyboard, so scrolling and the shortcuts work at once.
+  const pagesRef = controller.containerRef;
+  useLayoutEffect(() => takeKeyboard(pagesRef.current), [pagesRef]);
 
   const closeFindBar = useCallback(() => {
     setShowFind(false);
     controller.closeFind();
-    rootRef.current?.focus();
-  }, [controller]);
+    pagesRef.current?.focus({ preventScroll: true });
+  }, [controller, pagesRef]);
 
   const toggleFindBar = useCallback(() => {
     if (showFind) closeFindBar();
@@ -287,7 +287,7 @@ export function PdfViewer({
           {/* pdf.js container contract: absolutely-positioned scroll container
               with a `.pdfViewer` child. Always mounted — the controller binds
               on mount; loading/error panels overlay it. */}
-          <div className="pdf-reader__container" ref={controller.containerRef}>
+          <div className="pdf-reader__container" ref={controller.containerRef} tabIndex={0}>
             <div className="pdfViewer" ref={controller.viewerRef} />
           </div>
 

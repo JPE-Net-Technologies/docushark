@@ -635,7 +635,7 @@ export function NavigatorPanel({ variant = 'panel', onPick, docked = false }: Na
           <div className="navigator-section-head">
             <h3>Writing</h3>
             <div className="navigator-head-actions">
-              {docProviders.map((p) => (
+              {!readOnly && docProviders.map((p) => (
                 <button
                   key={p}
                   type="button"

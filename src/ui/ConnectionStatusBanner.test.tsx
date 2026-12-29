@@ -13,6 +13,7 @@ vi.mock('../collaboration/collaborationStore', () => ({
 
 import { ConnectionStatusBanner } from './ConnectionStatusBanner';
 import { useConnectionStore, type ConnectionStatus } from '../store/connectionStore';
+import { closeDocument, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
 
 describe('ConnectionStatusBanner', () => {
   beforeEach(() => {
@@ -71,6 +72,35 @@ describe('ConnectionStatusBanner', () => {
     expect(screen.queryByText(/workspace is full/)).toBeTruthy();
     act(() => setStatus('authenticated'));
     expect(screen.queryByText(/workspace is full/)).toBeNull();
+  });
+
+  it('promises that changes are kept only where the document takes some', () => {
+    useConnectionStore.getState().setReconnectPhase('offline');
+    openEditableDocument();
+    const { unmount } = render(<ConnectionStatusBanner />);
+    expect(screen.getByText('Workspace connection lost. Your changes are saved locally.')).toBeTruthy();
+    unmount();
+    for (const [reason, says] of [
+      ['not-here-yet', 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.'],
+      ['content-lost', 'The workspace has lost this document’s content. You can edit it once a copy has been put back.'],
+    ] as const) {
+      openReadOnlyDocument(reason);
+      const banner = render(<ConnectionStatusBanner />);
+      expect(screen.getByText(`Workspace connection lost. ${says}`)).toBeTruthy();
+      banner.unmount();
+    }
+    closeDocument();
+  });
+
+  it('promises nothing in a full workspace either, for a document that takes no changes', () => {
+    openReadOnlyDocument('not-here-yet');
+    useConnectionStore.getState().setStatus('error', 'Full', 'connections');
+    render(<ConnectionStatusBanner />);
+    expect(screen.getByRole('status').textContent).toContain(
+      'too many people and devices are connected. This document isn’t fully on this device yet. ' +
+        'You can edit it once your workspace has room. DocuShark keeps trying.',
+    );
+    closeDocument();
   });
 
   it('Reconnect retries and opens the relay quick-connect menu', () => {

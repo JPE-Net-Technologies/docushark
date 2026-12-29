@@ -61,7 +61,7 @@ vi.mock('../store/notificationStore', () => ({
   useNotificationStore: { getState: () => ({ info }) },
 }));
 
-import { restoreCloudSession } from './restoreCloudSession';
+import { restoreCloudSession, wasRefused } from './restoreCloudSession';
 import { activeWorkspaceId, clearRememberedWorkspaceId } from '../store/activeWorkspace';
 
 const b64url = (o: unknown) =>
@@ -232,6 +232,8 @@ describe('restoreCloudSession', () => {
       await vi.waitFor(() => expect(info).toHaveBeenCalled());
       expect(setProvider).toHaveBeenCalledWith(null);
       expect(setAuthenticated).toHaveBeenCalledWith(false);
+      // Signing in with it again would only be refused again.
+      expect([wasRefused(future.jwt), wasRefused('another')]).toEqual([true, false]);
     });
   });
 

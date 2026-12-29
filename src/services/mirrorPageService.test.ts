@@ -9,11 +9,12 @@ import StarterKit from '@tiptap/starter-kit';
 
 import { YjsDocument } from '../collaboration/YjsDocument';
 import { registerProseSchema, __resetProseSchemaForTests } from '../collaboration/proseSchema';
-import { useRichTextPagesStore } from '../store/richTextPagesStore';
 import { useConnectionStore } from '../store/connectionStore';
+import { useRichTextPagesStore } from '../store/richTextPagesStore';
 import { usePersistenceStore } from '../store/persistenceStore';
 import { useCollaborationStore, type CollaborationConfig } from '../collaboration/collaborationStore';
 import type { FetchedMirrorContent } from '../api/webClient';
+import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
 import {
   addMirrorPage,
   canAddMirrorPage,
@@ -311,11 +312,12 @@ describe('mirror writes follow the open document (DSK-192)', () => {
     registerProseSchema(schema);
     yjsDoc = new YjsDocument();
     useRichTextPagesStore.setState({ pages: {}, pageOrder: [], activePageId: null });
-    useCollaborationStore.setState({ isActive: true, config: boundTo('doc-A'), getYjsDocument: () => yjsDoc });
+    useCollaborationStore.setState({ isActive: true, isAdopted: true, config: boundTo('doc-A'), getYjsDocument: () => yjsDoc });
   });
   afterEach(() => {
-    useCollaborationStore.setState({ isActive: false, config: null, getYjsDocument: realGetYjsDocument });
+    useCollaborationStore.setState({ isActive: false, isAdopted: false, config: null, getYjsDocument: realGetYjsDocument });
     usePersistenceStore.setState({ currentDocumentId: null });
+    closeDocument();
     yjsDoc.destroy();
     __resetProseSchemaForTests();
   });
@@ -398,14 +400,17 @@ describe('mirror writes follow the open document (DSK-192)', () => {
       expect(useRichTextPagesStore.getState().pageOrder).toEqual([pageId, typed, stored]);
     });
 
-    it('makes nothing while the workspace is full: the page could not be written into the document', async () => {
+    it.each([
+      ['now', { workspaceFull: 'connections' as const }],
+      ['a moment ago, with no document open since', { refusedForRoomAt: Date.now() }],
+    ])('makes nothing when the workspace was full %s: the page could not be written into the document', async (_when, full) => {
       const { create } = newDocumentOpens('doc-new');
       const fetchResource = vi.fn(async () => fetched());
-      useConnectionStore.setState({ workspaceFull: 'connections' });
+      useConnectionStore.setState(full);
       try {
         await expect(importAsNewDocument('notion', 'p-1', {}, { fetchResource })).rejects.toThrow(/workspace is full/);
       } finally {
-        useConnectionStore.setState({ workspaceFull: null });
+        useConnectionStore.setState({ workspaceFull: null, refusedForRoomAt: null });
       }
       expect(create).not.toHaveBeenCalled();
       expect(fetchResource).not.toHaveBeenCalled();
@@ -458,6 +463,19 @@ describe('mirror writes follow the open document (DSK-192)', () => {
       expect(useRichTextPagesStore.getState().pageOrder).toEqual([]);
     });
 
+    it('imports nothing for somebody who only views the workspace, and says so', async () => {
+      const create = vi.fn(async () => ({ ok: true as const, docId: 'd' }));
+      const fetchResource = vi.fn(async () => fetched());
+      usePersistenceStore.setState({ newWorkspaceDocument: create });
+      useConnectionStore.setState({ user: { id: 'dev', username: 'dev', role: 'viewer' } });
+      await expect(importAsNewDocument('notion', 'p-1', {}, { fetchResource })).rejects.toThrow(
+        'You can only view this workspace, so nothing can be imported into it.',
+      );
+      expect(fetchResource).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      useConnectionStore.setState({ user: null });
+    });
+
     it('gives up when the new document never binds', async () => {
       newDocumentOpens('doc-new', 10_000);
       await expect(
@@ -505,5 +523,48 @@ describe('mirror writes follow the open document (DSK-192)', () => {
     await expect(addMirrorPage('notion', 'p-1', { fetchResource })).rejects.toMatchObject({ code: 'doc_changed' });
 
     expect(useRichTextPagesStore.getState().pageOrder).toEqual([]);
+  });
+
+  // The page's text went into this device's Y.Doc all the same, and was there
+  // twice for everybody once the document's own copy arrived.
+  describe('and a document that takes no edits', () => {
+    beforeEach(() => {
+      usePersistenceStore.setState({ currentDocumentId: OPEN_DOC_ID });
+      useCollaborationStore.setState({ config: boundTo(OPEN_DOC_ID) });
+    });
+    const text = (pageId: string) => yjsDoc.getDoc().getXmlFragment(`prose:${pageId}`).toString();
+
+    it.each([
+      ['still opening', () => { openEditableDocument(); useCollaborationStore.setState({ isAdopted: false }); }, /still opening/],
+      ['not fully here yet', () => openReadOnlyDocument('not-here-yet'), /isn’t fully on this device yet, so no page can be added or refreshed\.$/],
+      ['view only', () => openReadOnlyDocument('view-only'), /view only/],
+      ['moving to Trash', () => openReadOnlyDocument('moving-to-trash'), /moving to Trash/],
+    ])('gets none while it is %s, and says why', async (_, turn, why) => {
+      openEditableDocument();
+      const { pageId } = await addMirrorPage('notion', 'p-1', { fetchResource: async () => fetched() });
+      const before = text(pageId);
+      const newer = vi.fn(async () => fetched({ title: 'Newer', proseHtml: '<p>newer</p>' }));
+      turn();
+
+      expect(canAddMirrorPage()).toBe(false);
+      await expect(refreshMirrorPage(pageId, { fetchResource: newer })).rejects.toMatchObject({ code: 'no_live_doc', message: expect.stringMatching(why) });
+      await expect(addMirrorPage('notion', 'p-2', { fetchResource: newer })).rejects.toMatchObject({ code: 'no_live_doc' });
+      expect(newer).not.toHaveBeenCalled();
+      expect(text(pageId)).toBe(before);
+      expect(useRichTextPagesStore.getState().pageOrder).toEqual([pageId]);
+      expect(useRichTextPagesStore.getState().pages[pageId]!.name).toBe('Team Handbook');
+    });
+
+    it('gets none when it stops taking edits while the page is loading', async () => {
+      openEditableDocument();
+      const { pageId } = await addMirrorPage('notion', 'p-1', { fetchResource: async () => fetched() });
+      const before = text(pageId);
+      const fetchResource = async () => {
+        openReadOnlyDocument('not-here-yet');
+        return fetched({ proseHtml: '<p>newer</p>' });
+      };
+      await expect(refreshMirrorPage(pageId, { fetchResource })).rejects.toMatchObject({ code: 'doc_changed' });
+      expect(text(pageId)).toBe(before);
+    });
   });
 });

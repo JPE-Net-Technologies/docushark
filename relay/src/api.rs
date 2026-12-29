@@ -33,8 +33,8 @@ use crate::server::style_profiles::{
 };
 use crate::server::protocol::ShareEntry;
 use crate::server::permissions::{
-    check_delete_permission, check_read_permission, check_write_permission, to_error_string,
-    PermissionError, Principal,
+    check_delete_permission, check_read_permission, check_workspace_write, check_write_permission,
+    to_error_string, PermissionError, Principal,
 };
 use crate::server::blobs::{BlobStore, SaveBlobError};
 use crate::server::documents::{StorageUnreadable, WorkspaceUnavailable};
@@ -66,6 +66,16 @@ async fn resolve_workspace(
     }
     state.ensure_workspace_restored(&ws).await.map_err(unavailable)?;
     Ok((ws, role, limits))
+}
+
+/// [`resolve_workspace`], for a request that adds to the workspace itself.
+async fn resolve_workspace_to_add(
+    state: &Arc<ServerState>,
+    claims: &OidcClaims,
+) -> Result<(WorkspaceId, WorkspaceRole, ClaimLimits), axum::response::Response> {
+    let resolved = resolve_workspace(state, claims).await?;
+    check_workspace_write(resolved.1).map_err(|e| permission_error_response(&e))?;
+    Ok(resolved)
 }
 
 /// Restore the document a request names from object storage if this machine
@@ -1124,7 +1134,7 @@ async fn blob_upload_url_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, role, limits) = match resolve_workspace(&state, &claims).await {
+    let (ws, role, limits) = match resolve_workspace_to_add(&state, &claims).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -1227,7 +1237,7 @@ async fn blob_finalize_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, role, limits) = match resolve_workspace(&state, &claims).await {
+    let (ws, role, limits) = match resolve_workspace_to_add(&state, &claims).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -3119,7 +3129,7 @@ async fn set_collections_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, _role, _limits) = match resolve_workspace(&state, &claims).await {
+    let (ws, _role, _limits) = match resolve_workspace_to_add(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
@@ -3193,7 +3203,7 @@ async fn set_style_profiles_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, _role, limits) = match resolve_workspace(&state, &claims).await {
+    let (ws, _role, limits) = match resolve_workspace_to_add(&state, &claims).await {
         Ok(ws) => ws,
         Err(resp) => return resp,
     };
@@ -3640,7 +3650,7 @@ async fn blob_ingest_from_url_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let (ws, _role, limits) = match resolve_workspace(&state, &claims).await {
+    let (ws, _role, limits) = match resolve_workspace_to_add(&state, &claims).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };

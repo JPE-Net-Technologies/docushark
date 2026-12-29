@@ -30,8 +30,9 @@ import { WifiOff, RefreshCw, Users } from 'lucide-react';
 import { useSessionStore } from '../store/sessionStore';
 import { useDocumentStore } from '../store/documentStore';
 import { useConnectionStore } from '../store/connectionStore';
+import { isNotLive, readOnlyExplanation, useActiveDocReadOnlyReason } from '../store/documentRegistry';
 import { useSharedDocOffline } from '../collaboration/sharedDocOffline';
-import { WORKSPACE_FULL_MESSAGES } from '../collaboration/workspaceFull';
+import { useWorkspaceFullMessage } from './cloud/useWorkspaceFullMessage';
 import { useBreakpoint } from './layout/useBreakpoint';
 import { useActiveSurface } from './layout/useActiveSurface';
 import { ProseReadout } from './DocumentStats';
@@ -77,22 +78,24 @@ export function StatusBar() {
   // it stays visible the whole time you're offline — including a doc opened
   // offline-from-start where no provider ever attaches and no toast can fire.
   const sharedOffline = useSharedDocOffline();
+  // One that can't go live takes no changes, so none are kept or sent.
+  const readOnlyReason = useActiveDocReadOnlyReason();
   const connStatus = useConnectionStore((s) => s.status);
   const reconnectPhase = useConnectionStore((s) => s.reconnectPhase);
-  const workspaceFull = useConnectionStore((s) => s.workspaceFull);
+  const fullMessage = useWorkspaceFullMessage();
   const reconnecting =
     connStatus === 'connecting' ||
     connStatus === 'authenticating' ||
     reconnectPhase === 'reconnecting';
-  const connection = workspaceFull
-    ? { state: 'full', icon: Users, label: 'Workspace full', title: WORKSPACE_FULL_MESSAGES[workspaceFull] }
+  const connection = fullMessage
+    ? { state: 'full', icon: Users, label: 'Workspace full', title: fullMessage }
     : reconnecting
       ? { state: 'reconnecting', icon: RefreshCw, label: 'Reconnecting…', title: 'Reconnecting to the workspace…' }
       : {
           state: 'offline',
           icon: WifiOff,
           label: 'Offline',
-          title: "You're offline. Changes are saved on this device and will sync when you reconnect.",
+          title: `You're offline. ${isNotLive(readOnlyReason) ? readOnlyExplanation(readOnlyReason) : 'Changes are saved on this device and will sync when you reconnect.'}`,
         };
 
   const syncStatusText = useMemo(() => {

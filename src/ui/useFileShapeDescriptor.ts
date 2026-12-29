@@ -16,14 +16,16 @@ import { describeFileShape, type FileDescriptor } from './fileDescriptor';
 
 /** `null` when the shape is absent or isn't a file. */
 export function useFileShapeDescriptor(shapeId: string): FileDescriptor | null {
-  const shape = useDocumentStore((state) => state.shapes[shapeId]);
+  // Changes with what the viewer shows of the shape, not with the shape: that is
+  // another object on every step of a drag, and App draws again with this hook.
+  const shown = useDocumentStore((state) => JSON.stringify(describeFileShape(state.shapes[shapeId])));
 
   return useMemo(
     () =>
-      describeFileShape(shape, {
+      describeFileShape(useDocumentStore.getState().shapes[shapeId], {
         onReplace: async (file: File) => (await replaceFileContents(shapeId, file)).success,
         onRecover: async (file: File) => (await reuploadMissingBlob(shapeId, file)).success,
       }),
-    [shape, shapeId],
+    [shown, shapeId],
   );
 }

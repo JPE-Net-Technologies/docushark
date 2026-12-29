@@ -16,12 +16,8 @@ export function workspaceFullFrom(error: string): WorkspaceFull | null {
   return null;
 }
 
-/** What the person kept out reads, wherever the connection state shows. */
-export const WORKSPACE_FULL_MESSAGES: Record<WorkspaceFull, string> = {
-  connections:
-    'This workspace is full right now: too many people and devices are connected. ' +
-    'Your changes are saved on this device, and DocuShark keeps trying.',
-  editors:
-    'Too many people are editing in this workspace right now. ' +
-    'Your changes are saved on this device, and DocuShark keeps trying.',
+/** Why there's no room. What becomes of the open document goes after it (`useWorkspaceFullMessage`). */
+export const WORKSPACE_FULL_REASONS: Record<WorkspaceFull, string> = {
+  connections: 'This workspace is full right now: too many people and devices are connected.',
+  editors: 'Too many people are editing in this workspace right now.',
 };

@@ -58,6 +58,14 @@
   position: relative;
 }
 
+/* The keyboard's ring goes inside: the file's edges are cut off. */
+.file-viewer-content:focus-visible,
+.pdf-reader__container:focus-visible,
+.spreadsheet-scroll-container:focus-visible,
+.text-viewer-content:focus-visible {
+  outline-offset: -2px;
+}
+
 /* File info popover — storage properties at a glance */
 .file-viewer-info {
   position: absolute;

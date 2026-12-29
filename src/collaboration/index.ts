@@ -21,6 +21,8 @@ export {
   subscribeToRemoteChanges,
   initializeCRDTFromState,
   isCollabContentDoc,
+  isInStep,
+  waitsToBeJoined,
   isRelaySessionLive,
   useIsRelaySessionLive,
 } from './collaborationStore';

@@ -23,8 +23,9 @@ import {
   type ExtractStyleOptions,
 } from '../../store/styleProfileStore';
 import { confirmDialog } from '../confirm/confirmStore';
-import { pushStyleProfiles, pullStyleProfiles } from '../../store/styleProfileSync';
+import { pushStyleProfile, removeStyleProfile, pullStyleProfiles } from '../../store/styleProfileSync';
 import { isCloudSignedIn } from '../../store/relayDocumentStore';
+import { mayAddToWorkspace, mayChangeStyles } from '../../store/workspaceRole';
 import { useNotificationStore } from '../../store/notificationStore';
 import type { Shape } from '../../shapes/Shape';
 
@@ -110,19 +111,25 @@ export function useProfileActions(selectedShapes: Shape[]) {
     [firstShape, addProfile, extractOptions, linkToSaved]
   );
 
+  /** Whether this style is one to change: a personal one always, the workspace's by role. */
+  const mayChange = useCallback(
+    (profileId: string) => getProfile(profileId)?.scope !== 'workspace' || mayChangeStyles(),
+    [getProfile],
+  );
+
   /**
    * Push after mutating a profile that lives in the workspace, so an edit isn't
    * silently local-only. A no-op for local profiles — the whole point of the
    * scope split is that they never touch the network.
    */
   const pushIfSynced = useCallback((profileId: string) => {
-    if (getProfile(profileId)?.scope === 'workspace') void pushStyleProfiles();
-  }, [getProfile]);
+    void pushStyleProfile(profileId);
+  }, []);
 
   /** Update = non-destructive merge into the existing profile (master memory). */
   const updateProfileFromShape = useCallback(
     (profileId: string) => {
-      if (!firstShape) return;
+      if (!firstShape || !mayChange(profileId)) return;
       const existing = getProfile(profileId);
       const extracted = extractStyleFromShape(firstShape, extractOptions);
       updateProfile(profileId, {
@@ -131,13 +138,13 @@ export function useProfileActions(selectedShapes: Shape[]) {
       linkToSaved(getProfile(profileId));
       pushIfSynced(profileId);
     },
-    [firstShape, getProfile, updateProfile, extractOptions, pushIfSynced, linkToSaved]
+    [firstShape, getProfile, updateProfile, extractOptions, pushIfSynced, linkToSaved, mayChange]
   );
 
   /** Reset = replace the profile from this shape (counterpart to Update/merge). */
   const resetProfileFromShape = useCallback(
     async (profile: StyleProfile) => {
-      if (!firstShape) return;
+      if (!firstShape || !mayChange(profile.id)) return;
       const ok = await confirmDialog({
         title: `Reset "${profile.name}"?`,
         message: "Replace this profile entirely with the selected shape's current style.",
@@ -161,6 +168,7 @@ export function useProfileActions(selectedShapes: Shape[]) {
 
   const deleteProfileById = useCallback(
     async (profile: StyleProfile) => {
+      if (!mayChange(profile.id)) return;
       const ok = await confirmDialog({
         title: `Delete "${profile.name}"?`,
         confirmLabel: 'Delete',
@@ -171,9 +179,9 @@ export function useProfileActions(selectedShapes: Shape[]) {
       deleteProfile(profile.id);
       // A deleted workspace profile has to leave the registry too, or the next
       // device to sign in pulls it straight back.
-      if (wasSynced) void pushStyleProfiles();
+      if (wasSynced) void removeStyleProfile(profile.id);
     },
-    [deleteProfile]
+    [deleteProfile, mayChange]
   );
 
   /**
@@ -196,7 +204,7 @@ export function useProfileActions(selectedShapes: Shape[]) {
         if (!ok) return;
       }
       useStyleProfileStore.getState().setProfileScope(profile.id, scope);
-      await pushStyleProfiles();
+      await (scope === 'workspace' ? pushStyleProfile(profile.id) : removeStyleProfile(profile.id));
     },
     []
   );
@@ -219,6 +227,8 @@ export function useProfileActions(selectedShapes: Shape[]) {
     applicableNames,
     /** Whether workspace sync is available at all (signed in to Cloud). */
     canSync: isCloudSignedIn(),
+    /** Whether this person may save theirs to the workspace. */
+    canAdd: isCloudSignedIn() && mayAddToWorkspace(),
     setProfileScope,
     refreshFromWorkspace,
     applyProfile,
@@ -230,9 +240,12 @@ export function useProfileActions(selectedShapes: Shape[]) {
     duplicateProfile,
     deleteProfileById,
     renameProfile: (id: string, name: string) => {
+      if (!mayChange(id)) return;
       renameProfile(id, name);
       pushIfSynced(id);
     },
-    toggleFavorite,
+    toggleFavorite: (id: string) => {
+      if (mayChange(id)) toggleFavorite(id);
+    },
   };
 }

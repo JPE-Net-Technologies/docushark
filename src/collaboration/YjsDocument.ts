@@ -435,12 +435,14 @@ export class YjsDocument {
    * to decide whether the Y.Doc holds authoritative content to adopt.
    */
   hasAnyShapes(): boolean {
-    for (const [name] of this.doc.share) {
-      if (name.startsWith('shapes:') && this.doc.getMap(name).size > 0) {
-        return true;
-      }
-    }
-    return false;
+    return this.pagesWithShapes().length > 0;
+  }
+
+  /** Every page in the Y.Doc that carries shapes, in its page list or not. */
+  pagesWithShapes(): string[] {
+    return [...this.doc.share.keys()]
+      .filter((name) => name.startsWith('shapes:') && this.doc.getMap(name).size > 0)
+      .map((name) => name.slice('shapes:'.length));
   }
 
   // ============ Prose (CRDT-native, JP-193) ============

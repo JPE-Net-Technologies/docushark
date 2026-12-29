@@ -79,6 +79,11 @@ interface ConnectionState {
    * keeps trying. It stays through each try, until one ends some other way.
    */
   workspaceFull: WorkspaceFull | null;
+  /**
+   * When this workspace last had no room, until it lets this person in. Leaving
+   * the document clears `workspaceFull`, and makes no room.
+   */
+  refusedForRoomAt: number | null;
   /** Number of reconnection attempts */
   reconnectAttempts: number;
   /** Timestamp of last successful connection */
@@ -126,6 +131,7 @@ const initialState: ConnectionState = {
   tokenExpiresAt: null,
   error: null,
   workspaceFull: null,
+  refusedForRoomAt: null,
   reconnectAttempts: 0,
   lastConnectedAt: null,
   autoReconnect: true,
@@ -154,6 +160,8 @@ export const useConnectionStore = create<ConnectionState & ConnectionActions>()(
       if (status === 'authenticated' || status === 'error' || status === 'disconnected') {
         updates.workspaceFull = workspaceFull ?? null;
       }
+      if (workspaceFull) updates.refusedForRoomAt = Date.now();
+      else if (status === 'authenticated') updates.refusedForRoomAt = null;
 
       // Track last successful connection
       if (status === 'authenticated') {
@@ -176,7 +184,8 @@ export const useConnectionStore = create<ConnectionState & ConnectionActions>()(
     },
 
     setToken: (token, expiresAt = null) => {
-      set({ token, tokenExpiresAt: expiresAt });
+      const anotherWorkspace = workspaceIdFromRelayToken(token) !== workspaceIdFromRelayToken(get().token);
+      set({ token, tokenExpiresAt: expiresAt, ...(anotherWorkspace && { refusedForRoomAt: null }) });
       // JP-390: setToken is the universal token sink (live WS auth + cold-boot
       // restore), so record the workspace here. It survives token loss as the
       // scope fallback so an expired-token boot still lists cached relay docs.
@@ -281,6 +290,30 @@ function relaySessionUsableFrom(s: { token: string | null; tokenExpiresAt: numbe
  */
 export function relaySessionUsable(): boolean {
   return relaySessionUsableFrom(useConnectionStore.getState());
+}
+
+/** How long a refusal counts once nothing asks again. A document that's open asks every half minute. */
+const FULL_LATELY_MS = 120_000;
+
+/** The rule itself, for the hook and the imperative reader. */
+function workspaceFullLatelyFrom(s: Pick<ConnectionState, 'workspaceFull' | 'refusedForRoomAt'>): boolean {
+  return s.workspaceFull !== null || (s.refusedForRoomAt !== null && Date.now() < s.refusedForRoomAt + FULL_LATELY_MS);
+}
+
+/**
+ * Whether the workspace had no room a moment ago: what's made in it or moved to
+ * it now would have no live connection, and couldn't be edited until it has one.
+ */
+export function useWorkspaceFullLately(): boolean {
+  const workspaceFull = useConnectionStore((s) => s.workspaceFull);
+  const refusedForRoomAt = useConnectionStore((s) => s.refusedForRoomAt);
+  useRerenderAt(refusedForRoomAt === null ? null : refusedForRoomAt + FULL_LATELY_MS);
+  return workspaceFullLatelyFrom({ workspaceFull, refusedForRoomAt });
+}
+
+/** Imperative form of {@link useWorkspaceFullLately}, for callers outside React. */
+export function workspaceFullLately(): boolean {
+  return workspaceFullLatelyFrom(useConnectionStore.getState());
 }
 
 /**

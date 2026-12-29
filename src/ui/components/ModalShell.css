@@ -2,11 +2,10 @@
  * ModalShell — shared dialog chrome (JP-456).
  *
  * z-index note: 10050 matches the established top-dialog layer used by
- * `CloudSignInModal` and `ConfirmDialog` — above the Documents surface (9000),
- * settings modals (10000) and toasts (9999). Staying level with `ConfirmDialog`
- * rather than above it is deliberate: a confirm raised FROM a shell dialog
- * mounts later and therefore paints on top, which is what we want. Going higher
- * here would push destructive confirms behind the dialog that raised them.
+ * `CloudSignInModal` — above the Documents surface (9000) and settings modals
+ * (10000). Toasts (10060) and `ConfirmDialog` (10070) are above it on purpose:
+ * going higher here would push what a shell dialog says, and the confirms it
+ * raises, behind it.
  */
 
 .modal-shell__overlay {

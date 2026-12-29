@@ -396,8 +396,8 @@ mod tool_hint_tests {
     }
 
     /// A tool that needs less than Editor access on a private document must not
-    /// change it. `create_document` is the one ungated write: there is no
-    /// document to hold access to yet.
+    /// change it. `create_document` asks for no document's permission: there is
+    /// none to hold access to yet, so it asks for the role instead.
     #[test]
     fn tools_callable_without_editor_access_are_read_only() {
         for d in descriptors() {
@@ -2753,6 +2753,10 @@ fn build_new_document(name: &str) -> Value {
 fn create_document(ctx: &ToolContext, args: &Value) -> Result<ToolOutcome, String> {
     let parsed: CreateDocumentArgs =
         serde_json::from_value(args.clone()).map_err(invalid_args)?;
+    // The token without a person behind it has no role, and may.
+    if let Some(role) = ctx.user_role {
+        crate::server::permissions::check_workspace_write(role).map_err(|e| crate::server::permissions::to_error_string(&e))?;
+    }
     let name = parsed
         .name
         .map(|n| n.trim().to_string())

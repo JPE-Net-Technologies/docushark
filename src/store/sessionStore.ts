@@ -146,12 +146,6 @@ export interface SessionState {
    * the viewer keeps tracking live edits to the shape.
    */
   viewingFile: ViewedFile | null;
-  /**
-   * How the file viewer hosts its content: full-screen modal or the floating
-   * side panel. Sticky for the session — opening another file keeps the mode.
-   * Mobile-adapted viewports coerce to 'modal' at render (fileViewerMode.ts).
-   */
-  fileViewerMode: 'modal' | 'floating';
   /** Snapping settings */
   snapSettings: SnapSettings;
   /** Active snap guides for visual feedback */
@@ -260,7 +254,6 @@ export interface SessionActions {
   /** Open a file that isn't a shape — a prose chip describes itself. */
   openFileViewerFor: (descriptor: FileDescriptor) => void;
   closeFileViewer: () => void;
-  setFileViewerMode: (mode: 'modal' | 'floating') => void;
   isViewingFile: () => boolean;
 
   // Snapping
@@ -368,7 +361,6 @@ const initialState: SessionState = {
   editingTextId: null,
   propertiesRequested: false,
   viewingFile: null,
-  fileViewerMode: 'modal',
   snapSettings: { ...DEFAULT_SNAP_SETTINGS },
   snapGuides: {},
   emphasizedShapeId: null,
@@ -515,10 +507,6 @@ export const useSessionStore = create<SessionState & SessionActions>()((set, get
 
   closeFileViewer: () => {
     set({ viewingFile: null });
-  },
-
-  setFileViewerMode: (mode: 'modal' | 'floating') => {
-    set({ fileViewerMode: mode });
   },
 
   isViewingFile: (): boolean => {

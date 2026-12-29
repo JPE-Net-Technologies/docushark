@@ -36,7 +36,7 @@ use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
     Xml,
-    Any, Array, Doc, GetString, Map, ReadTxn, StateVector, Text, Transact, Update,
+    Any, Array, Doc, GetString, Map, ReadTxn, StateVector, Transact, Update,
     XmlElementPrelim, XmlFragment, XmlOut, XmlTextPrelim,
 };
 
@@ -243,25 +243,25 @@ impl LocalDoc {
         SyncMessage::Update(update).encode_v1()
     }
 
-    /// Insert prose text into a page's `prose:<page>` fragment (a Text type,
-    /// not a shape) and return the incremental `Update` frame. Prose is invisible
+    /// Put a paragraph at the start of a page's `prose:<page>` fragment and
+    /// return the incremental `Update` frame. Prose is invisible
     /// to the relay's shapes-only JSON flatten, so it only survives eviction via
     /// the binary sidecar (JP-108).
     fn insert_prose_update(&self, page: &str, text: &str) -> Vec<u8> {
         let before = self.doc.transact().state_vector();
         // Grab the shared-type handle before opening a txn (get_or_insert_*
         // transacts internally; doing it under a live txn deadlocks).
-        let prose = self.doc.get_or_insert_text(format!("prose:{page}"));
+        let prose = self.doc.get_or_insert_xml_fragment(format!("prose:{page}"));
         {
             let mut txn = self.doc.transact_mut();
-            prose.insert(&mut txn, 0, text);
+            prose.insert(&mut txn, 0, XmlElementPrelim::new("paragraph", [XmlTextPrelim::new(text).into()]));
         }
         let update = self.doc.transact().encode_state_as_update_v1(&before);
         SyncMessage::Update(update).encode_v1()
     }
 
     fn prose_text(&self, page: &str) -> String {
-        let prose = self.doc.get_or_insert_text(format!("prose:{page}"));
+        let prose = self.doc.get_or_insert_xml_fragment(format!("prose:{page}"));
         prose.get_string(&self.doc.transact())
     }
 
@@ -725,7 +725,7 @@ async fn prose_survives_eviction_via_binary_sidecar() {
     join_and_sync(&mut b, &local_b, "prose-doc").await;
     assert_eq!(
         local_b.prose_text("p1"),
-        "hello from prose",
+        "<paragraph>hello from prose</paragraph>",
         "prose did not survive eviction — binary Y.Doc sidecar not used on re-hydrate"
     );
 

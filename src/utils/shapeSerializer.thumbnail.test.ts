@@ -5,7 +5,7 @@
  * came out in its shape's own fill: invisible. New shapes all start with one.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { generateThumbnail } from './shapeSerializer';
+import { generateReadyThumbnail, generateThumbnail } from './shapeSerializer';
 import { rectangleHandler } from '../shapes/Rectangle';
 import type { RectangleShape, Shape } from '../shapes/Shape';
 
@@ -48,4 +48,27 @@ describe('library thumbnails resolve Automatic colours (DSK-30)', () => {
     const shape = rect({ labelColor: '#123456' });
     expect(drawn(shape)).toEqual(shape);
   });
+});
+
+describe('a canvas that can’t be read back', () => {
+  it('gives no preview, and doesn’t throw', () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      { scale: () => {}, clearRect: () => {}, translate: () => {} } as unknown as CanvasRenderingContext2D,
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(() => {
+      throw new DOMException('The operation is insecure.', 'SecurityError');
+    });
+    vi.spyOn(rectangleHandler, 'render').mockImplementation(() => {});
+    expect(generateThumbnail([rect({})], { r: rect({}) as Shape }, 64)).toBe('');
+  });
+});
+
+it('a group that lost its list of shapes has no preview, and saving it doesn’t fail for that', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+    { scale: () => {}, clearRect: () => {}, translate: () => {} } as unknown as CanvasRenderingContext2D,
+  );
+  const broken = { ...rect({}), type: 'group' } as unknown as Shape;
+  expect(await generateReadyThumbnail([broken], { r: broken }, 64)).toBe('');
+  expect(warn).toHaveBeenCalled();
 });

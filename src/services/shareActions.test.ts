@@ -10,6 +10,8 @@ import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useUserStore } from '../store/userStore';
 import type { DocumentRecord } from '../types/DocumentRegistry';
 import { useAccessPanelStore } from '../ui/access/accessPanelStore';
+import { registerAutoSaveFlush } from '../store/autoSaveGuard';
+import { clearNotLive, setNotLive } from '../store/notLive';
 import { currentShareActions, downloadCopy, SHARE_BLOCK_REASONS, shareBlock } from './shareActions';
 
 const download = vi.hoisted(() => vi.fn(async () => {}));
@@ -155,5 +157,22 @@ describe('the Share commands', () => {
     expect(save).toHaveBeenCalledTimes(1);
     expect(download).toHaveBeenCalledWith(DOC);
     expect(save.mock.invocationCallOrder[0]).toBeLessThan(download.mock.invocationCallOrder[0]!);
+  });
+
+  it.each(['not-here-yet', 'content-lost'] as const)('downloads one that can’t go live (%s) with what was drawn while it opened, and saves nothing else', async (reason) => {
+    // Saved with nothing new in it, its copy would count as newer than the workspace's.
+    open({ type: 'remote', permission: 'owner' });
+    setNotLive(DOC, reason);
+    const save = vi.fn();
+    const flush = vi.fn();
+    registerAutoSaveFlush(flush);
+    usePersistenceStore.setState({ saveDocument: save });
+    await downloadCopy();
+    clearNotLive();
+    registerAutoSaveFlush(() => {});
+    expect(save).not.toHaveBeenCalled();
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(flush.mock.invocationCallOrder[0]).toBeLessThan(download.mock.invocationCallOrder[0]!);
+    expect(download).toHaveBeenCalledWith(DOC);
   });
 });

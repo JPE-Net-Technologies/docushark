@@ -11,6 +11,7 @@ const base: ScreenInputs = {
   band: 'wide',
   documentVisible: true,
   fullscreen: false,
+  covered: false,
   last: null,
 };
 const at = (inputs: Partial<ScreenInputs>) => litPages({ ...base, ...inputs }, 'w1', 'd1');
@@ -42,6 +43,11 @@ describe('litPages', () => {
       canvas: null,
       current: { kind: 'prose', id: 'w1' },
     });
+  });
+
+  it('shows no diagram while a docked file is in the canvas’s place', () => {
+    expect(viewsShown({ ...base, focus: 'split', covered: true })).toEqual({ prose: true, canvas: false });
+    expect(at({ mode: 'technician', covered: true, last: 'canvas' })).toMatchObject({ canvas: null, current: { kind: 'prose' } });
   });
 
   it("falls back to the other kind's page when a kind has none open", () => {

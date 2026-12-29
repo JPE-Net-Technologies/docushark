@@ -24,7 +24,8 @@ import { loadConnection } from './relayConnection';
 import { attemptTokenRefreshOutcome } from './tokenRefresh';
 import { RelayClient } from './relayClient';
 import { RestDocumentProvider } from './restDocumentProvider';
-import { userFromRelayToken, workspaceIdFromRelayToken } from './relayTokenUser';
+import { workspaceIdFromRelayToken } from './relayTokenUser';
+import { takeOnUserOf } from './sessionUser';
 import { relayFetch } from '../platform/relayFetch';
 import { rememberWorkspaceId } from '../store/activeWorkspace';
 import {
@@ -128,8 +129,14 @@ export function standUpRestProvider(
   token: string,
   opts: { fetchList?: boolean } = {},
 ): void {
-  const fetchList = opts.fetchList ?? true;
   const relayStore = useRelayDocumentStore.getState();
+  // First, because what somebody may do with a document goes by who they are. The live WS
+  // path sets the user from MESSAGE_AUTH_RESPONSE, but a REST-only session never gets one.
+  const changed = takeOnUserOf(token);
+  // What another person could do with these documents doesn't hold for this one.
+  if (changed === 'person') relayStore.clearRelayDocuments();
+  // With another role, the list says again what may be done with each document.
+  const fetchList = (opts.fetchList ?? true) || changed !== null;
   const client = new RelayClient({
     baseUrl: relayUrl,
     token,
@@ -139,7 +146,9 @@ export function standUpRestProvider(
       // refresher is registered). On success the provider is rebuilt with the
       // fresh token; only on failure is it dropped, with a prompt to sign in.
       void renewRestSession(relayUrl).then((renewed) => {
-        if (!renewed) endRestSession();
+        if (renewed) return;
+        refusedToken = token;
+        endRestSession();
       });
     },
   });
@@ -162,16 +171,6 @@ export function standUpRestProvider(
   }
 
   relayStore.setAuthenticated(true, { skipFetch: !fetchList });
-
-  // Populate the authenticated user from the token. The live WS path sets this
-  // from MESSAGE_AUTH_RESPONSE, but a REST-only session never gets one — leaving
-  // `connectionStore.user` null, which silently no-ops identity-gated surfaces
-  // (the document-browser transfer bails on `!currentUser?.id`). Don't clobber a
-  // richer user a live WS session may already have set.
-  if (!conn.user) {
-    const user = userFromRelayToken(token);
-    if (user) conn.setUser(user);
-  }
 
   // Keep the token renewing while no socket session does. That session's
   // monitor acts only while its socket is authenticated, so with a local
@@ -211,6 +210,14 @@ async function renewRestSession(relayUrl: string): Promise<boolean> {
   if (!fresh) return false;
   standUpRestProvider(relayUrl, fresh, { fetchList: false });
   return true;
+}
+
+/** The last token the workspace refused and that couldn't be renewed. */
+let refusedToken: string | null = null;
+
+/** Whether signing in with a saved token again would only be refused again. */
+export function wasRefused(token: string): boolean {
+  return token === refusedToken;
 }
 
 /** The REST-only session can't go on: drop it and prompt a re-sign-in. */

@@ -36,6 +36,7 @@ vi.mock('../api/relayConnection', () => ({
 // token-aware reopen reads a realistic in-memory relay identity.
 import { ensureCollabSessionForDoc, chooseRelaySessionToken } from './ensureCollabSession';
 import { useConnectionStore } from '../store/connectionStore';
+import { clearNotLive, setNotLive, whyNotLive } from '../store/notLive';
 
 describe('ensureCollabSessionForDoc', () => {
   beforeEach(() => {
@@ -58,6 +59,22 @@ describe('ensureCollabSessionForDoc', () => {
 
     expect(collab.switchDocument).not.toHaveBeenCalled();
     expect(collab.startSession).not.toHaveBeenCalled();
+  });
+
+  it('a document opened with no session is opening: what signing out said of it is over at once', async () => {
+    setNotLive('doc-1', 'not-here-yet');
+    const opening = ensureCollabSessionForDoc('doc-1');
+    expect(whyNotLive('doc-1')).toBeNull(); // not only once the session has started
+    await opening;
+  });
+
+  it('a running session goes on saying that its document isn’t fully here', async () => {
+    setNotLive('doc-1', 'not-here-yet');
+    collab.isActive = true;
+    collab.config = { documentId: 'doc-1', serverUrl: 'ws://x/ws' };
+    await ensureCollabSessionForDoc('doc-1');
+    expect(whyNotLive('doc-1')).toBe('not-here-yet');
+    clearNotLive();
   });
 
   it('JP-392: restarts a token-less same-doc session once a valid token is available', async () => {
@@ -241,6 +258,17 @@ describe('ensureCollabSessionForDoc', () => {
     // expiry monitor + REST subscription stay coherent.
     expect(useConnectionStore.getState().token).toBe('disk-token');
     expect(useConnectionStore.getState().isTokenValid()).toBe(true);
+  });
+
+  it('a token another tab saved says who this is now, and with which role', async () => {
+    const jwt = `x.${btoa(JSON.stringify({ sub: 'ben', wsp: [{ id: 'ws-b', role: 'viewer' }] }))}.x`;
+    connection = { relayUrl: 'http://relay.example:9876', jwt, jwtExpiresAt: Date.now() + 60_000 };
+    useConnectionStore.getState().setUser({ id: 'ada', username: 'Ada Okafor', role: 'owner' });
+
+    await ensureCollabSessionForDoc('doc-9');
+
+    expect(useConnectionStore.getState().user).toEqual({ id: 'ben', username: 'ben', role: 'viewer' });
+    useConnectionStore.getState().setUser(null);
   });
 
   it('does NOT restore an EXPIRED persisted token (stays engine-only)', async () => {

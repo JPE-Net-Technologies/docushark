@@ -14,8 +14,8 @@
 
 import { useEffect, useState } from 'react';
 import { useConnectionStore } from '../../store/connectionStore';
-import { WORKSPACE_FULL_MESSAGES } from '../../collaboration/workspaceFull';
-import { loadConnection } from '../../api/relayConnection';
+import { useSavedWorkspace } from '../cloud/useSavedWorkspace';
+import { useWorkspaceFullMessage } from '../cloud/useWorkspaceFullMessage';
 import { WindowControls } from './WindowControls';
 import './TitleBar.css';
 
@@ -33,10 +33,11 @@ const ONLINE_LABELS: Record<OnlineState, string> = {
 export function TitleBar() {
   const status = useConnectionStore((s) => s.status);
   const reconnectPhase = useConnectionStore((s) => s.reconnectPhase);
-  const workspaceFull = useConnectionStore((s) => s.workspaceFull);
+  const fullMessage = useWorkspaceFullMessage();
   const token = useConnectionStore((s) => s.token);
   const [isMac, setIsMac] = useState(false);
-  const [workspaceName, setWorkspaceName] = useState<string | null>(null);
+  // None while signed out, so a local user shows no workspace.
+  const { name: workspaceName } = useSavedWorkspace();
 
   useEffect(() => {
     // Lightweight UA sniff for the macOS traffic-light gap. We don't need
@@ -46,37 +47,19 @@ export function TitleBar() {
     setIsMac(/mac|iphone|ipad|ipod/.test(ua));
   }, []);
 
-  // The workspace name lives in the persisted connection record (written by
-  // completeCloudSignIn), not in a reactive store. Re-read it whenever sign-in
-  // state flips — by the time the token is set the name is already persisted.
-  // Cleared when signed out (no token), so a local user shows no workspace.
-  useEffect(() => {
-    if (!token) {
-      setWorkspaceName(null);
-      return undefined;
-    }
-    let cancelled = false;
-    void loadConnection().then((conn) => {
-      if (!cancelled) setWorkspaceName(conn?.workspaceName ?? null);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [token]);
-
   // WS-live status. No token → purely local (neutral). With a token: authed is
   // a live session; connecting/reconnecting are transient; anything else is a
   // dropped connection.
   let onlineState: OnlineState;
   if (!token) onlineState = 'local';
   else if (status === 'authenticated') onlineState = 'online';
-  else if (workspaceFull) onlineState = 'full';
+  else if (fullMessage) onlineState = 'full';
   else if (reconnectPhase === 'reconnecting') onlineState = 'reconnecting';
   else if (status === 'connecting' || status === 'connected') onlineState = 'connecting';
   else onlineState = 'offline';
 
   const label = ONLINE_LABELS[onlineState];
-  const detail = workspaceFull ? WORKSPACE_FULL_MESSAGES[workspaceFull] : `Connection: ${label}`;
+  const detail = fullMessage ?? `Connection: ${label}`;
 
   return (
     <div className="title-bar" data-tauri-drag-region>
