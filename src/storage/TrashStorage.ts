@@ -217,11 +217,10 @@ export function moveToTrash(
 
     // Deleted, brought back from a backup and deleted again, a document comes
     // here twice, and each version can hold work the other doesn't: the earlier
-    // one gets an id of its own. Stranded again (DSK-282), or moved while an
-    // earlier move waits for its answer, it's the same document further on, and
-    // takes the place of the one before.
+    // one gets an id of its own. Stranded again (DSK-282), it's the same
+    // document further on, and takes the place of the one before.
     const earlier = listed.find((item) => item.id === doc.id);
-    const isFurtherOn = earlier?.pendingSince !== undefined || (options.kind === 'stranded' && earlier?.kind === 'stranded');
+    const isFurtherOn = options.kind === 'stranded' && earlier?.kind === 'stranded';
     const apart = earlier && previous !== null && previous !== body && !isFurtherOn ? underOwnId(earlier, previous) : null;
     if (apart) {
       apartKey = `${TRASH_PREFIX}${apart.item.id}`;

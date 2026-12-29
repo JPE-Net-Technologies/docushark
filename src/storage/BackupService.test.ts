@@ -520,6 +520,7 @@ describe('BackupImportService', () => {
       expect(nameHere('d1')).toBe('Survey');
       expect(result).toMatchObject({ success: true, trashed: 1, warnings: [] });
       expect(inTrash()).toEqual(['Survey, second season']);
+      expect(useTrashStore.getState().items).toEqual(getTrashItems());
       // Taken out of Trash again, it doesn't go over the restored one.
       const { id } = getTrashItems()[0]!;
       expect(id).not.toBe('d1');
