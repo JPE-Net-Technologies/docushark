@@ -33,6 +33,14 @@ it('is never what the other one is called, and stays what it was', async () => {
   expect(result.current).toEqual(['Harbour Survey', 'Harbour Survey']);
 });
 
+it('is nothing rather than what the other one is called, for a tab that never knew', async () => {
+  await saveConnection(RELAY, null, { workspaceName: 'North Pier', workspaceSlug: 'ws-b' });
+  useConnectionStore.getState().setToken(`x.${btoa(JSON.stringify({ sub: 'dev', wsp: [{ id: 'ws-new', role: 'member' }] }))}.x`);
+  const { result } = renderHook(() => [useActiveWorkspaceName(), useSavedWorkspace().name]);
+  await settled();
+  expect(result.current).toEqual([null, null]);
+});
+
 it('is that of the other one once this tab goes there too, and nothing when nobody is signed in', async () => {
   await signInTo('ws-a');
   const { result } = renderHook(() => [useActiveWorkspaceName(), useSavedWorkspace().name]);
