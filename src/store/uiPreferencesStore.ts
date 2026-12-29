@@ -184,11 +184,6 @@ export interface UIPreferencesState {
   /** Per-collection collapsed state in the browser (collectionId -> collapsed). */
   documentBrowserCollapsed: Record<string, boolean>;
   /**
-   * Whether the one-time "how storage works" toast has been shown after a
-   * Cloud workspace connect. Persisted so it fires at most once per browser.
-   */
-  storageInfoToastSeen: boolean;
-  /**
    * Whether the one-time "install DocuShark" PWA hint has been shown/dismissed.
    * Persisted so the install toast nags at most once per browser. Web-only.
    */
@@ -281,8 +276,6 @@ export interface UIPreferencesActions {
   setDocumentBrowserGroupBy: (groupBy: DocumentBrowserGroupBy) => void;
   /** Toggle a collection's collapsed state in the document browser */
   toggleDocumentBrowserGroupCollapsed: (collectionId: string) => void;
-  /** Record that the one-time storage-info toast has been shown. */
-  markStorageInfoToastSeen: () => void;
   /** Record that the one-time install-app PWA hint has been shown/dismissed. */
   markInstallAppHintSeen: () => void;
   /** Permanently dismiss the "View only" notice (JP-464). */
@@ -442,7 +435,6 @@ const initialState: UIPreferencesState = {
   documentBrowserSort: 'modified-desc',
   documentBrowserGroupBy: 'none',
   documentBrowserCollapsed: {},
-  storageInfoToastSeen: false,
   installAppHintSeen: false,
   viewOnlyNoticeDismissed: false,
   ribbonHomeOrder: null,
@@ -629,8 +621,6 @@ export const useUIPreferencesStore = create<UIPreferencesState & UIPreferencesAc
         });
       },
 
-      markStorageInfoToastSeen: () => set({ storageInfoToastSeen: true }),
-
       markInstallAppHintSeen: () => set({ installAppHintSeen: true }),
 
       dismissViewOnlyNotice: () => set({ viewOnlyNoticeDismissed: true }),
@@ -812,7 +802,6 @@ export const useUIPreferencesStore = create<UIPreferencesState & UIPreferencesAc
         documentBrowserSort: state.documentBrowserSort,
         documentBrowserGroupBy: state.documentBrowserGroupBy,
         documentBrowserCollapsed: state.documentBrowserCollapsed,
-        storageInfoToastSeen: state.storageInfoToastSeen,
         installAppHintSeen: state.installAppHintSeen,
         viewOnlyNoticeDismissed: state.viewOnlyNoticeDismissed,
         ribbonHomeOrder: state.ribbonHomeOrder,

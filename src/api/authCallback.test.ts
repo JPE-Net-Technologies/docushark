@@ -12,6 +12,9 @@ vi.mock('./relayConnection', () => ({
   DEFAULT_CLOUD_BASE_URL: 'https://cloud.test',
 }));
 
+const notices = vi.hoisted(() => ({ noticeSignedIn: vi.fn(), noticeNotSignedIn: vi.fn() }));
+vi.mock('./signedInNotice', () => notices);
+
 import {
   parseAuthCallback,
   parseImportIntent,
@@ -87,6 +90,8 @@ describe('authCallback', () => {
     beforeEach(() => {
       completeCloudSignIn.mockClear();
       loadConnection.mockClear();
+      notices.noticeSignedIn.mockClear();
+      notices.noticeNotSignedIn.mockClear();
       loadConnection.mockResolvedValue(null);
       // jsdom: pushState updates window.location.{pathname,href,search}.
       window.history.pushState({}, '', '/');
@@ -128,6 +133,33 @@ describe('authCallback', () => {
       });
       // Handoff code is scrubbed from the URL.
       expect(window.location.search).toBe('');
+    });
+
+    it('says which workspace this is, and offers its documents unless an import opens one', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => ({
+        ok: true,
+        json: async () => ({ token: 'tok', expires_at: 1700, relay_url: 'https://relay.test', workspace_name: 'Harbour Survey' }),
+      })));
+      window.history.pushState({}, '', '/auth/callback?handoff_code=abc123');
+      await handleAuthCallbackIfPresent();
+      window.history.pushState({}, '', '/auth/callback?handoff_code=abc123&import=notion:1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d');
+      await handleAuthCallbackIfPresent();
+      expect(notices.noticeSignedIn.mock.calls).toEqual([
+        ['Harbour Survey', { toDocuments: true }],
+        ['Harbour Survey', { toDocuments: false }],
+      ]);
+      expect(notices.noticeNotSignedIn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the website sent an error', '/auth/callback?error=access_denied', { ok: true, json: async () => ({}) }],
+      ['the code was refused', '/auth/callback?handoff_code=abc123', { ok: false, status: 400, json: async () => ({ error: 'invalid_code' }) }],
+    ])('says so when somebody comes back without being signed in: %s', async (_, url, answer) => {
+      vi.stubGlobal('fetch', vi.fn(async () => answer));
+      window.history.pushState({}, '', url);
+      await handleAuthCallbackIfPresent();
+      expect(notices.noticeNotSignedIn).toHaveBeenCalledOnce();
+      expect(notices.noticeSignedIn).not.toHaveBeenCalled();
     });
 
     it('bails without signing in when the consume payload is missing relay_url', async () => {

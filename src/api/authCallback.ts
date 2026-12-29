@@ -19,7 +19,7 @@
 
 import { completeCloudSignIn } from './completeCloudSignIn';
 import { loadConnection, DEFAULT_CLOUD_BASE_URL } from './relayConnection';
-import { showStorageInfoToastOnce } from './storageInfoToast';
+import { noticeNotSignedIn, noticeSignedIn } from './signedInNotice';
 
 /**
  * The web one-click handoff is live (docushark-web bridge deployed). The
@@ -166,6 +166,7 @@ export async function handleAuthCallbackIfPresent(): Promise<boolean> {
       '[authCallback] web OAuth returned no handoff code:',
       error ?? 'missing handoff_code',
     );
+    noticeNotSignedIn();
     return true;
   }
 
@@ -186,11 +187,12 @@ export async function handleAuthCallbackIfPresent(): Promise<boolean> {
       ...(workspaceName !== undefined ? { workspaceName } : {}),
       ...(workspaceSlug !== undefined ? { workspaceSlug } : {}),
     });
-    // First-connect explainer of the storage model (once per browser).
-    showStorageInfoToastOnce();
+    // An import opens its document itself.
+    noticeSignedIn(workspaceName, { toDocuments: !importIntent });
     if (importIntent) void runImportIntent(importIntent);
   } catch (err) {
     console.warn('[authCallback] handoff consume failed:', err);
+    noticeNotSignedIn();
   }
   return true;
 }
