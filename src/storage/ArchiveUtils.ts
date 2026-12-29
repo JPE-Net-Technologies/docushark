@@ -11,10 +11,13 @@ import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import type {
   ArchiveManifest,
   ArchiveEntry,
+  ArchiveFileDetails,
   ArchiveType,
   ArchiveContents,
 } from './ArchiveTypes';
+import { sniffMimeType } from '../utils/fileUtils';
 import { loadDocumentFromStorage } from '../store/persistenceStore';
+import { blobStorage } from './BlobStorage';
 import { notifyDownloaded } from '../utils/downloadUtils';
 import { findBlobReferences } from './AssetBundler';
 
@@ -52,6 +55,41 @@ export function readArchiveZip(data: Uint8Array): ArchiveEntry[] {
     entries.push({ path, data: fileData });
   }
   return entries;
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
+/** Say what the archive's files are. Their bytes alone don't: an SVG picture without its type isn't drawn. */
+export async function addFileDetails(entries: ArchiveEntry[], checksums: Record<string, string>): Promise<void> {
+  const details: ArchiveFileDetails = {};
+  for (const id of entries.flatMap(({ path }) => fileIdOf(path) ?? [])) {
+    const known = await blobStorage.getBlobMetadata(id);
+    if (known) details[id] = { name: known.name, type: known.type };
+  }
+  const data = encodeJSON(details);
+  entries.push({ path: 'files.json', data });
+  checksums['files.json'] = await computeChecksum(data);
+}
+
+/** What an archive says about its files: nothing, in one from before it did. */
+export function readFileDetails(entries: ArchiveEntry[]): ArchiveFileDetails {
+  const entry = entries.find(({ path }) => path === 'files.json');
+  return entry ? decodeJSON<ArchiveFileDetails>(entry.data) : {};
+}
+
+/** The file an entry holds, by its hash; null when it isn't one. */
+export function fileIdOf(path: string): string | null {
+  return /^blobs\/(.+)\.bin$/.exec(path)?.[1] ?? null;
+}
+
+/** Store a file from an archive, unless it's here already. Says whether it wasn't. */
+export async function storeArchivedFile(id: string, data: Uint8Array, details: ArchiveFileDetails): Promise<boolean> {
+  if (await blobStorage.getBlobMetadata(id)) return false;
+  const { name = id, type = sniffMimeType(data) ?? '' } = details[id] ?? {};
+  await blobStorage.saveBlob(new Blob([data as BlobPart], { type }), name);
+  return true;
 }
 
 // ---------------------------------------------------------------------------

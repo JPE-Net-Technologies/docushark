@@ -5,6 +5,8 @@
  * the future per-document archive export (Phase 16.8).
  */
 
+import type { DiagramDocument } from '../types/Document';
+
 // ---------------------------------------------------------------------------
 // Archive Manifest
 // ---------------------------------------------------------------------------
@@ -60,6 +62,9 @@ export interface ArchiveEntry {
   /** Raw bytes. */
   data: Uint8Array;
 }
+
+/** What each file in an archive is, by its hash (`files.json`). Backups made before 2026-12-29 have none. */
+export type ArchiveFileDetails = Record<string, { name: string; type: string }>;
 
 // ---------------------------------------------------------------------------
 // Backup Export Options
@@ -119,7 +124,7 @@ export interface BackupSizeEstimate {
 export type RestoreMode = 'merge' | 'replace';
 
 export interface RestoreOptions {
-  /** 'merge' adds to existing data; 'replace' wipes and restores. */
+  /** 'merge' adds to what's here; 'replace' puts the backup in its place. Neither changes what the backup doesn't hold. */
   mode: RestoreMode;
   /** Per-conflict resolution choices (keyed by conflict id). */
   conflictResolutions: Record<string, ConflictResolution>;
@@ -185,6 +190,11 @@ export interface ArchiveValidationResult {
   conflicts: RestoreConflict[];
 }
 
+export interface BackupValidationResult extends ArchiveValidationResult {
+  /** The documents in it. */
+  documents: DiagramDocument[];
+}
+
 // ---------------------------------------------------------------------------
 // Restore Result
 // ---------------------------------------------------------------------------
@@ -204,6 +214,8 @@ export interface RestoreResult {
     uiPreferences: boolean;
     iconPresets: boolean;
   };
+  /** How many documents went to Trash: those not in the backup (Replace), and what stood in the place of one that is. */
+  trashed: number;
   /** Any non-fatal warnings during restore. */
   warnings: string[];
   /** Duration in milliseconds. */

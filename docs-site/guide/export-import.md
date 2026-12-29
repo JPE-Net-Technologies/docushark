@@ -79,11 +79,17 @@ To work on a document with someone, [sharing it in your workspace](./share#share
 
 To restore, import the backup, see what it holds, and choose:
 
-- **Merge** adds what's in the backup. For a document, style profile or shape library in both places, you choose whether to keep what's here, replace it, or keep both. Settings and recent colours from the backup take the place of yours.
-- **Replace** first deletes the documents, files, style profiles and shape libraries on this device, then restores the backup. Workspace documents stay in your workspace, but changes and files that haven't synced yet are lost.
+- **Merge** adds what's in the backup. For a document, style profile or shape library that's in both places and different, you choose whether to keep what's here, replace it, or keep both. Settings and recent colours from the backup take the place of yours.
+- **Replace** puts the backup in place of what's here. It asks first, and says how many documents that changes.
+
+What happens to your documents:
+
+- **What you have now isn't lost.** A document that goes back to an older version, or isn't in the backup when you choose **Replace**, moves to the [Trash](./organize#history-and-trash) as it is now.
+- **Workspace documents stay as they are**, in your workspace and on this device. One from a workspace that isn't open here comes back as a personal copy. On a new computer, sign in to your workspace before you restore.
+- **A backup changes only what it holds.** One with just your settings leaves your documents alone.
 
 ::: warning
-**Replace** starts straight away and can't be undone. If you aren't sure, choose **Merge**, or export a backup of this device first.
+Settings, recent colours, style profiles and shape libraries don't go to the Trash: **Replace** overwrites yours for good. Export a backup of this device first if you may want them back.
 :::
 
 ## Import {#import}

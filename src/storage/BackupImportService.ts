@@ -1,15 +1,21 @@
 /**
  * Full application backup import/restore service.
  *
- * Validates and restores a `.docushark-backup` archive, supporting
- * both "merge" (add to existing data) and "replace" (wipe and restore) modes.
+ * Validates and restores a `.docushark-backup` archive, in two modes: "merge"
+ * adds to what's here, "replace" puts the backup in its place. Neither touches
+ * what the backup doesn't hold, and documents only ever go to Trash
+ * (`restoreDocuments.ts`). Files are never removed: the storage clean-up takes
+ * those that nothing uses.
  *
  * Uses ArchiveUtils for ZIP extraction and integrity validation.
  */
 
 import { blobStorage } from './BlobStorage';
 import {
+  fileIdOf,
   readArchiveZip,
+  readFileDetails,
+  storeArchivedFile,
   readFileAsUint8Array,
   validateChecksums,
   validateManifest,
@@ -17,31 +23,46 @@ import {
 } from './ArchiveUtils';
 import type { ArchiveEntry } from './ArchiveTypes';
 import type {
+  ArchiveFileDetails,
   ArchiveManifest,
-  ArchiveValidationResult,
+  BackupValidationResult,
   RestoreConflict,
   RestoreOptions,
   RestoreResult,
   ArchiveProgressCallback,
 } from './ArchiveTypes';
 import type { DiagramDocument } from '../types/Document';
-import { getDocumentMetadata } from '../types/Document';
-import {
-  usePersistenceStore,
-  saveDocumentToStorage,
-  loadDocumentFromStorage,
-  deleteDocumentFromStorage,
-} from '../store/persistenceStore';
+import { usePersistenceStore } from '../store/persistenceStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { useStyleProfileStore } from '../store/styleProfileStore';
 import { useColorPaletteStore } from '../store/colorPaletteStore';
 import { useIconLibraryStore } from '../store/iconLibraryStore';
-import { useIconPresetStore } from '../store/iconPresetStore';
+import type { IconMetadata } from './IconTypes';
+import { useIconPresetStore, type IconPreset } from '../store/iconPresetStore';
 import { useCustomShapeLibraryStore } from '../store/customShapeLibraryStore';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
-import { useDocumentRegistry } from '../store/documentRegistry';
-import type { CustomShapeLibrary } from '../storage/ShapeLibraryTypes';
+import type { CustomShapeItem, CustomShapeLibrary } from '../storage/ShapeLibraryTypes';
 import type { StyleProfile } from '../store/styleProfileStore';
+import { arrivalOf, restoreDocuments } from './restoreDocuments';
+
+/** The documents in a backup. Throws when one can't be read. */
+function documentsIn(entries: ArchiveEntry[]): DiagramDocument[] {
+  return entries
+    .filter(({ path }) => path.startsWith('documents/') && path.endsWith('.json'))
+    .map(({ path, data }) => {
+      const doc = decodeJSON<DiagramDocument | null>(data);
+      if (typeof doc?.id !== 'string') throw new Error(`${path} is not a document`);
+      return doc;
+    });
+}
+
+const same = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Those here, with the ones they don't have yet. */
+function withMissing<T extends { id: string }>(here: T[], incoming: T[]): T[] {
+  const ids = new Set(here.map(({ id }) => id));
+  return [...here, ...incoming.filter(({ id }) => !ids.has(id))];
+}
 
 // ---------------------------------------------------------------------------
 // Validation
@@ -51,7 +72,7 @@ import type { StyleProfile } from '../store/styleProfileStore';
  * Validate a backup file without restoring it.
  * Returns a summary of the archive contents and any conflicts with existing data.
  */
-export async function validateBackup(file: File): Promise<ArchiveValidationResult> {
+export async function validateBackup(file: File): Promise<BackupValidationResult> {
   const errors: string[] = [];
   const warnings: string[] = [];
   const conflicts: RestoreConflict[] = [];
@@ -70,6 +91,7 @@ export async function validateBackup(file: File): Promise<ArchiveValidationResul
       errors: [`Failed to read archive: ${err instanceof Error ? err.message : String(err)}`],
       warnings: [],
       conflicts: [],
+      documents: [],
     };
   }
 
@@ -82,6 +104,7 @@ export async function validateBackup(file: File): Promise<ArchiveValidationResul
       errors: ['Archive is missing manifest.json'],
       warnings: [],
       conflicts: [],
+      documents: [],
     };
   }
 
@@ -95,6 +118,7 @@ export async function validateBackup(file: File): Promise<ArchiveValidationResul
       errors: [`Invalid manifest: ${err instanceof Error ? err.message : String(err)}`],
       warnings: [],
       conflicts: [],
+      documents: [],
     };
   }
 
@@ -108,33 +132,26 @@ export async function validateBackup(file: File): Promise<ArchiveValidationResul
     errors.push(`Checksum mismatch for: ${mismatches.join(', ')}`);
   }
 
-  // Detect document conflicts
-  const existingDocs = usePersistenceStore.getState().documents;
-  for (const docId of manifest.contents.documentIds) {
-    const existing = existingDocs[docId];
-    if (existing) {
-      const docEntry = entries.find((e) => e.path === `documents/${docId}.json`);
-      let incomingModifiedAt = 0;
-      let incomingName = docId;
-      if (docEntry) {
-        try {
-          const doc = decodeJSON<DiagramDocument>(docEntry.data);
-          incomingModifiedAt = doc.modifiedAt;
-          incomingName = doc.name;
-        } catch {
-          // Use defaults
-        }
-      }
+  let documents: DiagramDocument[] = [];
+  try {
+    documents = documentsIn(entries);
+  } catch (err) {
+    errors.push(`A document in it can't be read: ${err instanceof Error ? err.message : String(err)}`);
+  }
 
-      conflicts.push({
-        id: `doc:${docId}`,
-        type: 'document',
-        existingName: existing.name,
-        incomingName,
-        existingModifiedAt: existing.modifiedAt,
-        incomingModifiedAt,
-      });
-    }
+  // Detect document conflicts: here, and not as in the backup
+  const existingDocs = usePersistenceStore.getState().documents;
+  for (const doc of documents) {
+    if (arrivalOf(doc) !== 'changed') continue;
+    const existing = existingDocs[doc.id];
+    conflicts.push({
+      id: `doc:${doc.id}`,
+      type: 'document',
+      existingName: existing?.name ?? doc.name,
+      incomingName: doc.name,
+      existingModifiedAt: existing?.modifiedAt ?? 0,
+      incomingModifiedAt: doc.modifiedAt,
+    });
   }
 
   // Detect style profile conflicts
@@ -147,7 +164,7 @@ export async function validateBackup(file: File): Promise<ArchiveValidationResul
 
       for (const incoming of incomingProfiles) {
         const existing = existingById.get(incoming.id);
-        if (existing) {
+        if (existing && !same(existing, incoming)) {
           conflicts.push({
             id: `profile:${incoming.id}`,
             type: 'style-profile',
@@ -173,7 +190,7 @@ export async function validateBackup(file: File): Promise<ArchiveValidationResul
 
       for (const incoming of incomingLibs) {
         const existing = existingById.get(incoming.id);
-        if (existing) {
+        if (existing && !same(existing, incoming)) {
           conflicts.push({
             id: `library:${incoming.id}`,
             type: 'shape-library',
@@ -195,6 +212,7 @@ export async function validateBackup(file: File): Promise<ArchiveValidationResul
     errors,
     warnings,
     conflicts,
+    documents,
   };
 }
 
@@ -228,6 +246,7 @@ export async function restoreBackup(
     uiPreferences: false,
     iconPresets: false,
   };
+  let trashed = 0;
 
   // ── Read archive ────────────────────────────────────────────────────
   progress({ phase: 'reading', current: 0, total: 1, detail: 'Reading archive' });
@@ -242,6 +261,7 @@ export async function restoreBackup(
     return {
       success: false,
       restored,
+      trashed,
       warnings: [`Failed to read archive: ${err instanceof Error ? err.message : String(err)}`],
       durationMs: Date.now() - startTime,
     };
@@ -252,6 +272,7 @@ export async function restoreBackup(
     return {
       success: false,
       restored,
+      trashed,
       warnings: ['Archive is missing manifest.json'],
       durationMs: Date.now() - startTime,
     };
@@ -263,6 +284,7 @@ export async function restoreBackup(
     return {
       success: false,
       restored,
+      trashed,
       warnings: [`Invalid manifest: ${err instanceof Error ? err.message : String(err)}`],
       durationMs: Date.now() - startTime,
     };
@@ -276,6 +298,7 @@ export async function restoreBackup(
     return {
       success: false,
       restored,
+      trashed,
       warnings: [`Checksum verification failed for: ${mismatches.join(', ')}`],
       durationMs: Date.now() - startTime,
     };
@@ -287,110 +310,53 @@ export async function restoreBackup(
     return options.categories[key] !== false;
   };
 
-  // ── Replace mode: wipe existing data ────────────────────────────────
-  if (options.mode === 'replace') {
-    await wipeExistingData(shouldRestore);
+  // Read every document before anything here changes.
+  let documents: DiagramDocument[];
+  try {
+    documents = shouldRestore('includeDocuments') ? documentsIn(entries) : [];
+  } catch (err) {
+    return {
+      success: false,
+      restored,
+      trashed,
+      warnings: [`A document in it can't be read: ${err instanceof Error ? err.message : String(err)}`],
+      durationMs: Date.now() - startTime,
+    };
   }
 
   // Index entries by path for quick lookup
   const entryMap = new Map(entries.map((e) => [e.path, e]));
 
-  // ── Restore blobs ───────────────────────────────────────────────────
+  // ── Restore files ───────────────────────────────────────────────────
   if (shouldRestore('includeBlobs')) {
-    const blobEntries = entries.filter((e) => e.path.startsWith('blobs/'));
-    progress({ phase: 'restoring-blobs', current: 0, total: blobEntries.length, detail: 'Restoring blobs' });
+    const blobEntries = entries.filter((e) => fileIdOf(e.path) !== null);
+    const details = fileDetails(entries);
+    progress({ phase: 'restoring-blobs', current: 0, total: blobEntries.length, detail: 'Restoring files' });
 
     for (let i = 0; i < blobEntries.length; i++) {
       const entry = blobEntries[i]!;
-      const blobId = entry.path.replace('blobs/', '').replace('.bin', '');
 
       try {
-        // Check if blob already exists (content-addressed deduplication)
-        const existingMeta = await blobStorage.getBlobMetadata(blobId);
-        if (!existingMeta) {
-          const blob = new Blob([entry.data.buffer as ArrayBuffer]);
-          await blobStorage.saveBlob(blob, blobId);
-        }
-        restored.blobs++;
+        if (await storeArchivedFile(fileIdOf(entry.path)!, entry.data, details)) restored.blobs++;
       } catch (err) {
-        warnings.push(`Failed to restore blob ${blobId}: ${err instanceof Error ? err.message : String(err)}`);
+        warnings.push(`A file couldn’t be restored: ${err instanceof Error ? err.message : String(err)}`);
       }
 
-      progress({ phase: 'restoring-blobs', current: i + 1, total: blobEntries.length, detail: `Blob ${i + 1}/${blobEntries.length}` });
-    }
-  }
-
-  // ── Restore shape library items ─────────────────────────────────────
-  if (shouldRestore('includeShapeLibraries')) {
-    const itemEntries = entries.filter((e) => e.path.startsWith('shape-library-items/'));
-
-    for (const entry of itemEntries) {
-      try {
-        const item = decodeJSON(entry.data);
-        await blobStorage.saveShapeItem(item as Parameters<typeof blobStorage.saveShapeItem>[0]);
-        restored.shapeLibraryItems++;
-      } catch (err) {
-        warnings.push(`Failed to restore shape library item: ${err instanceof Error ? err.message : String(err)}`);
-      }
+      progress({ phase: 'restoring-blobs', current: i + 1, total: blobEntries.length, detail: `File ${i + 1} of ${blobEntries.length}` });
     }
   }
 
   // ── Restore documents ───────────────────────────────────────────────
-  if (shouldRestore('includeDocuments')) {
-    const docEntries = entries.filter((e) => e.path.startsWith('documents/') && e.path.endsWith('.json'));
-    progress({ phase: 'restoring-documents', current: 0, total: docEntries.length, detail: 'Restoring documents' });
-
-    for (let i = 0; i < docEntries.length; i++) {
-      const entry = docEntries[i]!;
-
-      try {
-        const doc = decodeJSON<DiagramDocument>(entry.data);
-        const conflictId = `doc:${doc.id}`;
-        const resolution = options.conflictResolutions[conflictId];
-
-        if (options.mode === 'merge' && loadDocumentFromStorage(doc.id)) {
-          // Conflict exists in merge mode
-          if (resolution === 'keep-existing') {
-            // Skip this document
-            continue;
-          } else if (resolution === 'keep-both') {
-            // Import with a new ID (suffix name)
-            const { nanoid } = await import('nanoid');
-            doc.id = nanoid();
-            doc.name = `${doc.name} (restored)`;
-          }
-          // 'replace' or default: overwrite
-        }
-
-        saveDocumentToStorage(doc);
-
-        // Update persistence store's document index
-        const metadata = getDocumentMetadata(doc);
-        usePersistenceStore.setState((state) => ({
-          documents: {
-            ...state.documents,
-            [doc.id]: metadata,
-          },
-        }));
-
-        // Register in document registry
-        useDocumentRegistry.getState().registerLocal(metadata);
-
-        // Increment blob usage counts
-        if (doc.blobReferences) {
-          for (const blobId of doc.blobReferences) {
-            await blobStorage.incrementUsageCount(blobId).catch(() => {
-              // Non-fatal
-            });
-          }
-        }
-
-        restored.documents++;
-      } catch (err) {
-        warnings.push(`Failed to restore document: ${err instanceof Error ? err.message : String(err)}`);
-      }
-
-      progress({ phase: 'restoring-documents', current: i + 1, total: docEntries.length, detail: `Document ${i + 1}/${docEntries.length}` });
+  progress({ phase: 'restoring-documents', current: 0, total: 1, detail: 'Restoring documents' });
+  const outcome = restoreDocuments(documents, options);
+  restored.documents = outcome.restored.length;
+  trashed = outcome.trashed;
+  warnings.push(...outcome.warnings);
+  for (const { blobReferences = [] } of outcome.restored) {
+    for (const blobId of blobReferences) {
+      await blobStorage.incrementUsageCount(blobId).catch(() => {
+        // Non-fatal
+      });
     }
   }
 
@@ -418,8 +384,11 @@ export async function restoreBackup(
         const incomingProfiles = decodeJSON<StyleProfile[]>(profilesEntry.data);
 
         if (options.mode === 'replace') {
-          useStyleProfileStore.setState({ profiles: incomingProfiles });
-          restored.styleProfiles = incomingProfiles.length;
+          if (incomingProfiles.length > 0) {
+            useStyleProfileStore.getState().clearProfiles();
+            useStyleProfileStore.setState({ profiles: incomingProfiles });
+            restored.styleProfiles = incomingProfiles.length;
+          }
         } else {
           // Merge mode: handle conflicts per-profile
           const existingProfiles = useStyleProfileStore.getState().profiles;
@@ -475,8 +444,9 @@ export async function restoreBackup(
     const iconEntry = entryMap.get('icon-library.json');
     if (iconEntry) {
       try {
-        const customIcons = decodeJSON<unknown[]>(iconEntry.data);
-        useIconLibraryStore.setState((state) => ({ ...state, customIcons: customIcons as typeof state.customIcons }));
+        // Icons are files, which a restore never removes: they're only added.
+        const customIcons = decodeJSON<IconMetadata[]>(iconEntry.data);
+        useIconLibraryStore.setState((state) => ({ customIcons: withMissing(state.customIcons, customIcons) }));
         restored.iconLibrary = true;
       } catch (err) {
         warnings.push(`Failed to restore icon library: ${err instanceof Error ? err.message : String(err)}`);
@@ -491,9 +461,18 @@ export async function restoreBackup(
       try {
         const incomingLibs = decodeJSON<CustomShapeLibrary[]>(librariesEntry.data);
 
+        const items = await restoreShapeItems(entries, warnings);
+        restored.shapeLibraryItems = items.ids.size;
+
         if (options.mode === 'replace') {
-          useCustomShapeLibraryStore.setState({ libraries: incomingLibs });
-          restored.shapeLibraries = incomingLibs.length;
+          // Only once everything in the backup is stored.
+          if (incomingLibs.length > 0 && items.failed === 0) {
+            for (const { id } of await blobStorage.listAllShapeItems()) {
+              if (!items.ids.has(id)) await blobStorage.deleteShapeItem(id);
+            }
+            useCustomShapeLibraryStore.setState({ libraries: incomingLibs, selectedLibraryId: null });
+            restored.shapeLibraries = incomingLibs.length;
+          }
         } else {
           // Merge
           const existingLibs = useCustomShapeLibraryStore.getState().libraries;
@@ -523,6 +502,9 @@ export async function restoreBackup(
 
           useCustomShapeLibraryStore.setState({ libraries: merged });
         }
+        // Read the shapes again, for those that came and went.
+        useCustomShapeLibraryStore.setState({ isInitialized: false });
+        await useCustomShapeLibraryStore.getState().initialize();
       } catch (err) {
         warnings.push(`Failed to restore shape libraries: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -548,8 +530,8 @@ export async function restoreBackup(
     const presetsEntry = entryMap.get('icon-presets.json');
     if (presetsEntry) {
       try {
-        const presets = decodeJSON<unknown[]>(presetsEntry.data);
-        useIconPresetStore.setState((state) => ({ ...state, customPresets: presets as typeof state.customPresets }));
+        const presets = decodeJSON<IconPreset[]>(presetsEntry.data);
+        useIconPresetStore.setState((state) => ({ customPresets: withMissing(state.customPresets, presets) }));
         restored.iconPresets = true;
       } catch (err) {
         warnings.push(`Failed to restore icon presets: ${err instanceof Error ? err.message : String(err)}`);
@@ -562,45 +544,35 @@ export async function restoreBackup(
   return {
     success: true,
     restored,
+    trashed,
     warnings,
     durationMs: Date.now() - startTime,
   };
 }
 
-// ---------------------------------------------------------------------------
-// Replace mode: wipe existing data
-// ---------------------------------------------------------------------------
+/** What a backup's files are. Of an older one it's known at least which are icons: SVG, which their bytes don't say. */
+function fileDetails(entries: ArchiveEntry[]): ArchiveFileDetails {
+  const icons = entries.find(({ path }) => path === 'icon-library.json');
+  const fromIcons = (icons ? decodeJSON<IconMetadata[]>(icons.data) : []).flatMap(({ blobId, name, originalFilename }) =>
+    blobId ? [[blobId, { name: originalFilename ?? `${name}.svg`, type: 'image/svg+xml' }] as const] : [],
+  );
+  return { ...Object.fromEntries(fromIcons), ...readFileDetails(entries) };
+}
 
-async function wipeExistingData(
-  shouldRestore: (cat: string) => boolean
-): Promise<void> {
-  if (shouldRestore('includeDocuments')) {
-    const docs = usePersistenceStore.getState().documents;
-    for (const docId of Object.keys(docs)) {
-      deleteDocumentFromStorage(docId);
-    }
-    usePersistenceStore.setState({ documents: {} });
-  }
-
-  if (shouldRestore('includeBlobs')) {
-    const allBlobs = await blobStorage.listAllBlobs();
-    for (const blob of allBlobs) {
-      await blobStorage.deleteBlob(blob.id);
-    }
-  }
-
-  if (shouldRestore('includeStyleProfiles')) {
-    useStyleProfileStore.getState().clearProfiles();
-  }
-
-  if (shouldRestore('includeColorPalette')) {
-    useColorPaletteStore.getState().reset();
-  }
-
-  if (shouldRestore('includeShapeLibraries')) {
-    const { libraries } = useCustomShapeLibraryStore.getState();
-    for (const lib of libraries) {
-      await useCustomShapeLibraryStore.getState().deleteLibrary(lib.id);
+/** Store the shapes in the backup's libraries. */
+async function restoreShapeItems(entries: ArchiveEntry[], warnings: string[]): Promise<{ ids: Set<string>; failed: number }> {
+  const ids = new Set<string>();
+  let failed = 0;
+  for (const { path, data } of entries) {
+    if (!path.startsWith('shape-library-items/')) continue;
+    try {
+      const item = decodeJSON<CustomShapeItem>(data);
+      await blobStorage.saveShapeItem(item);
+      ids.add(item.id);
+    } catch (err) {
+      failed += 1;
+      warnings.push(`A library shape couldn’t be restored: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
+  return { ids, failed };
 }

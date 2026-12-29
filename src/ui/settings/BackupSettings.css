@@ -183,6 +183,9 @@
 
 /* File drop zone */
 .backup-dropzone {
+  display: block;
+  width: 100%;
+  font: inherit;
   border: 2px dashed var(--border-color);
   border-radius: 8px;
   padding: 24px;
@@ -200,6 +203,8 @@
 }
 
 .backup-dropzone-label {
+  display: block;
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: var(--text-secondary);
   margin: 0;
@@ -210,6 +215,7 @@
 }
 
 .backup-dropzone-hint {
+  display: block;
   font-size: 11px;
   color: var(--text-muted);
   margin: 4px 0 0;
@@ -243,6 +249,13 @@
 .backup-validation-item svg {
   vertical-align: -2px;
   margin-right: 6px;
+}
+
+.backup-validation-note {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 8px 0 0;
 }
 
 .backup-validation-error {
@@ -348,6 +361,13 @@
   border-radius: 8px;
   font-size: 13px;
   margin-bottom: 12px;
+}
+
+.backup-result-warnings {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: var(--text-primary);
+  line-height: 1.5;
 }
 
 .backup-result-success {

@@ -13,8 +13,12 @@
 
 import { blobStorage } from './BlobStorage';
 import {
+  addFileDetails,
   createArchiveZip,
+  fileIdOf,
   readArchiveZip,
+  readFileDetails,
+  storeArchivedFile,
   readFileAsUint8Array,
   collectBlobsForDocuments,
   computeChecksum,
@@ -109,6 +113,7 @@ export async function exportDocumentArchive(
 
     progress({ phase: 'collecting', current: i + 1, total: blobIdArray.length, detail: `Blob ${i + 1}/${blobIdArray.length}` });
   }
+  await addFileDetails(entries, checksums);
 
   // ── Build manifest ─────────────────────────────────────────────────
   const manifest: ArchiveManifest = {
@@ -392,22 +397,18 @@ export async function importDocumentArchive(
   }
 
   // ── Restore blobs ──────────────────────────────────────────────────
-  const blobEntries = entries.filter((e) => e.path.startsWith('blobs/'));
+  const blobEntries = entries.filter((e) => fileIdOf(e.path) !== null);
+  const details = readFileDetails(entries);
   let blobsRestored = 0;
 
   progress({ phase: 'restoring-blobs', current: 0, total: blobEntries.length, detail: 'Restoring blobs' });
 
   for (let i = 0; i < blobEntries.length; i++) {
     const entry = blobEntries[i]!;
-    const blobId = entry.path.replace('blobs/', '').replace('.bin', '');
+    const blobId = fileIdOf(entry.path)!;
 
     try {
-      // Content-addressed deduplication: skip if blob already exists
-      const existingMeta = await blobStorage.getBlobMetadata(blobId);
-      if (!existingMeta) {
-        const blob = new Blob([entry.data as BlobPart]);
-        await blobStorage.saveBlob(blob, blobId);
-      }
+      await storeArchivedFile(blobId, entry.data, details);
       blobsRestored++;
     } catch (err) {
       warnings.push(`Failed to restore blob ${blobId}: ${err instanceof Error ? err.message : String(err)}`);

@@ -22,7 +22,7 @@ const TRASH_PREFIX = 'docushark-trash-doc-';
 const DEFAULT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Maximum number of items in trash */
-const MAX_TRASH_ITEMS = 50;
+export const MAX_TRASH_ITEMS = 50;
 
 /**
  * How long a Move to Trash waits for the workspace's answer before its copy

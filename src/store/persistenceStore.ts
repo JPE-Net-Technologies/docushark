@@ -2260,7 +2260,8 @@ function refusedByGate(): Extract<DetailsResult, { ok: false }> | null {
   return { ok: false, reason: isNotLive(reason) ? reason : 'read-only' };
 }
 
-function isWorkspaceDocument(docId: string): boolean {
+/** Whether a workspace has it, as far as this device knows. */
+export function isWorkspaceDocument(docId: string): boolean {
   const record = useDocumentRegistry.getState().getRecord(docId);
   return (record && isSyncedDocument(record)) || loadDocumentFromStorage(docId)?.isRelayDocument === true;
 }

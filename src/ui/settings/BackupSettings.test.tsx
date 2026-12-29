@@ -1,0 +1,165 @@
+/**
+ * Restoring from Settings → Backup & Restore: a Replace asks first, with what
+ * it does to the documents here, and the page says what happened.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+
+vi.mock('../../storage/BackupImportService', () => ({ validateBackup: vi.fn(), restoreBackup: vi.fn() }));
+vi.mock('../../storage/BackupExportService', () => ({
+  estimateBackupSize: vi.fn(async () => ({ uncompressedBytes: 0 })),
+  createAndDownloadBackup: vi.fn(),
+  getLastBackupTimestamp: vi.fn(() => null),
+}));
+
+import type { BackupValidationResult, RestoreResult } from '../../storage/ArchiveTypes';
+import { restoreBackup, validateBackup } from '../../storage/BackupImportService';
+import { useDocumentRegistry } from '../../store/documentRegistry';
+import { saveDocumentToStorage, usePersistenceStore } from '../../store/persistenceStore';
+import { getDocumentMetadata, type DiagramDocument } from '../../types/Document';
+import { ConfirmDialogHost } from '../confirm/ConfirmDialog';
+import { BackupSettings } from './BackupSettings';
+import { listOf } from './replaceQuestion';
+
+const doc = (id: string, name: string, more: Partial<DiagramDocument> = {}): DiagramDocument => ({
+  id, name, version: 1, createdAt: 1, modifiedAt: 1, pages: {}, pageOrder: [], activePageId: '', blobReferences: [], ...more,
+});
+function put(...documents: DiagramDocument[]): void {
+  documents.forEach(saveDocumentToStorage);
+  usePersistenceStore.setState({ documents: Object.fromEntries(documents.map((d) => [d.id, getDocumentMetadata(d)])) });
+}
+
+const NOTHING = {
+  documentIds: [], blobCount: 0, blobTotalSize: 0, shapeLibraryCount: 0, shapeLibraryItemCount: 0, styleProfileCount: 0,
+  hasSettings: false, hasColorPalette: false, hasIconLibrary: false, hasUiPreferences: false, hasIconPresets: false,
+};
+function holding(documents: DiagramDocument[], contents: object = {}): BackupValidationResult {
+  return {
+    valid: true, errors: [], warnings: [], conflicts: [], documents,
+    manifest: {
+      version: 1, type: 'docushark-backup', createdAt: new Date(2026, 11, 14, 9).getTime(), appVersion: '1.0.0', checksums: {},
+      contents: { ...NOTHING, documentCount: documents.length, ...contents },
+    },
+  };
+}
+const DONE: RestoreResult = {
+  success: true, trashed: 0, warnings: [], durationMs: 5,
+  restored: {
+    documents: 0, blobs: 0, settings: false, styleProfiles: 0, colorPalette: false, shapeLibraries: 0, shapeLibraryItems: 0,
+    iconLibrary: false, uiPreferences: false, iconPresets: false,
+  },
+};
+
+const input = () => document.querySelector<HTMLInputElement>('input[type="file"]')!;
+async function choose(backup: BackupValidationResult): Promise<File> {
+  vi.mocked(validateBackup).mockResolvedValue(backup);
+  const file = new File(['x'], 'mine.docushark-backup');
+  fireEvent.change(input(), { target: { files: [file] } });
+  await screen.findByText(backup.valid ? 'This backup can be restored' : 'This file can’t be restored');
+  return file;
+}
+const press = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+async function askedToReplace() {
+  press(/^Replace Puts/);
+  press('Replace…');
+  return screen.findByRole('alertdialog');
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  put();
+  useDocumentRegistry.setState({ entries: {} });
+  vi.mocked(restoreBackup).mockReset().mockResolvedValue(DONE);
+  render(<><BackupSettings /><ConfirmDialogHost /></>);
+});
+afterEach(cleanup);
+
+describe('Replace', () => {
+  it('asks first, and does nothing when the answer is no', async () => {
+    put(doc('d1', 'Survey, second season'), doc('d2', 'Made since'), doc('d3', 'Made since too'));
+    await choose(holding([doc('d1', 'Survey')], { hasSettings: true, hasColorPalette: true, styleProfileCount: 2, shapeLibraryCount: 1 }));
+    const dialog = await askedToReplace();
+    expect(within(dialog).getByRole('heading').textContent).toBe('Replace what’s on this device?');
+    expect(dialog.textContent).toContain('2 documents here aren’t in the backup and move to Trash.');
+    expect(dialog.textContent).toContain('1 document goes back to how it was on December 14, 2026, and what you have now moves to Trash.');
+    expect(dialog.textContent).toContain('Your settings, recent colors, style profiles and shape libraries are replaced for good.');
+    expect(dialog.textContent).toContain('Workspace documents stay as they are.');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(restoreBackup).not.toHaveBeenCalled();
+    // And it can still be done.
+    expect(screen.getByRole('button', { name: 'Replace…' })).toBeTruthy();
+  });
+
+  it('goes ahead when the answer is yes, and says what it did', async () => {
+    put(doc('d2', 'Made since'));
+    const file = await choose(holding([doc('d1', 'Survey')]));
+    vi.mocked(restoreBackup).mockResolvedValue({ ...DONE, trashed: 1, restored: { ...DONE.restored, documents: 1, blobs: 2, settings: true } });
+    const dialog = await askedToReplace();
+    expect(dialog.textContent).not.toContain('for good');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Replace' }));
+    expect((await screen.findByRole('status')).textContent).toBe('Restored 1 document, 2 files and your settings. 1 document moved to Trash.');
+    expect(vi.mocked(restoreBackup).mock.calls[0]!.slice(0, 2)).toEqual([file, { mode: 'replace', conflictResolutions: {} }]);
+    // The backup is done with: pressing again would restore it again.
+    expect(screen.queryByRole('button', { name: 'Replace…' })).toBeNull();
+  });
+
+  it('says so when a backup holds no documents, and when none here change', async () => {
+    put(doc('d1', 'Survey'));
+    await choose(holding([], { hasSettings: true }));
+    expect((await askedToReplace()).textContent).toContain('The backup holds no documents, so yours stay.');
+    press('Cancel');
+    await choose(holding([doc('d1', 'Survey')]));
+    press('Replace…');
+    expect((await screen.findByRole('alertdialog')).textContent).toContain('The documents you have here stay as they are.');
+  });
+
+  it('says what Trash has no room for', async () => {
+    put(...Array.from({ length: 52 }, (_, n) => doc(`n${n}`, `Note ${n}`)));
+    await choose(holding([doc('d1', 'Survey')]));
+    expect((await askedToReplace()).textContent).toContain('Trash holds 50 documents, so the 2 oldest in it are deleted for good.');
+  });
+});
+
+it('Merge adds without asking, and lists everything that didn’t work', async () => {
+  await choose(holding([doc('d1', 'Survey')]));
+  vi.mocked(restoreBackup).mockResolvedValue({ ...DONE, warnings: ['“Survey” couldn’t be restored.', 'A file couldn’t be restored.'] });
+  press('Merge');
+  const said = await screen.findByRole('status');
+  expect(within(said).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['“Survey” couldn’t be restored.', 'A file couldn’t be restored.']);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(vi.mocked(restoreBackup).mock.calls[0]![1].mode).toBe('merge');
+});
+
+it('says how its workspace documents fare, also after signing in to the workspace', async () => {
+  const shared = doc('w1', 'Shared plan', { isRelayDocument: true });
+  await choose(holding([shared, doc('w2', 'Another', { isRelayDocument: true }), doc('d1', 'Survey')]));
+  expect(screen.getByText(/^2 documents in it came from a workspace that isn’t open here, and come back as personal copies\./)).toBeTruthy();
+  fireEvent.click(document.body);
+  await waitFor(() => {
+    useDocumentRegistry.getState().registerRemote(getDocumentMetadata(shared), 'relay.test', 'owner');
+    expect(screen.getByText(/^1 document in it is in your workspace already, and stays as it is\.$/)).toBeTruthy();
+  });
+  expect(screen.getByText(/^1 document in it came from a workspace that isn’t open here, and comes back as a personal copy\./)).toBeTruthy();
+});
+
+it('a failure says so, and the backup stays chosen', async () => {
+  await choose(holding([doc('d1', 'Survey')]));
+  vi.mocked(restoreBackup).mockResolvedValue({ ...DONE, success: false, warnings: ['Checksum verification failed for: documents/d1.json'] });
+  press('Merge');
+  expect((await screen.findByRole('alert')).textContent).toBe('Nothing was restored.Checksum verification failed for: documents/d1.json');
+  expect(screen.getByRole('button', { name: 'Merge' })).toBeTruthy();
+});
+
+it('the same file can be chosen again, and by keyboard', async () => {
+  await choose(holding([doc('d1', 'Survey')]));
+  expect(input().value).toBe('');
+  const zone = screen.getByRole('button', { name: /mine\.docushark-backup/ });
+  const opened = vi.spyOn(input(), 'click').mockImplementation(() => {});
+  fireEvent.click(zone);
+  expect(opened).toHaveBeenCalledTimes(1);
+});
+
+it('lists read as a sentence', () => {
+  expect([[], ['a'], ['a', 'b'], ['a', 'b', 'c']].map(listOf)).toEqual(['', 'a', 'a and b', 'a, b and c']);
+});
