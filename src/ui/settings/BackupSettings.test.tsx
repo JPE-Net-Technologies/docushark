@@ -193,6 +193,57 @@ it.each([
   expect(useNotificationStore.getState().notifications.map((n) => [n.severity, n.message])).toEqual([[severity, message]]);
 });
 
+describe('Settings opened again', () => {
+  const settle = () => act(async () => {});
+  /** A restore that runs until it's told to finish. */
+  async function running() {
+    await choose(holding([doc('d1', 'Survey')]));
+    let finish = (_: RestoreResult) => {};
+    vi.mocked(restoreBackup).mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+    press('Merge');
+    await screen.findByRole('button', { name: 'Restoring…' });
+    const report = vi.mocked(restoreBackup).mock.calls[0]![2]!;
+    act(() => report({ phase: 'restoring-blobs', current: 3, total: 10, detail: 'File 3 of 10' }));
+    return (result: RestoreResult) => act(async () => finish(result));
+  }
+
+  it('while it runs shows how it goes, and then what it did, once', async () => {
+    const finish = await running();
+    cleanup();
+    await settle();
+    render(<BackupSettings />);
+    expect(screen.getByText('File 3 of 10')).toBeTruthy();
+    await finish({ ...DONE, restored: { ...DONE.restored, documents: 2 } });
+    expect(screen.queryByText('File 3 of 10')).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('Restored 2 documents.');
+    expect(useNotificationStore.getState().notifications).toEqual([]);
+    cleanup();
+    await settle();
+    render(<BackupSettings />);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('lists everything that stayed out, which the message only points to', async () => {
+    const finish = await running();
+    cleanup();
+    await finish({ ...DONE, warnings: Array.from({ length: 60 }, (_, n) => `“Survey ${n}” couldn’t be restored.`) });
+    expect(useNotificationStore.getState().notifications.map(({ message }) => message)).toEqual([
+      'Nothing was restored. Settings → Backup & Restore lists what wasn’t, and why.',
+    ]);
+    render(<BackupSettings />);
+    expect(screen.getAllByRole('listitem')).toHaveLength(60);
+  });
+
+  it('or left open: another file chosen while it runs stays chosen', async () => {
+    const finish = await running();
+    fireEvent.change(input(), { target: { files: [new File(['x'], 'next.docushark-backup')] } });
+    await settle();
+    await finish(DONE);
+    expect(screen.getByText('next.docushark-backup')).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Merge' }).disabled).toBe(false);
+  });
+});
+
 it('Merge adds without asking, and lists everything that didn’t work', async () => {
   await choose(holding([doc('d1', 'Survey')]));
   vi.mocked(restoreBackup).mockResolvedValue({ ...DONE, warnings: ['“Survey” couldn’t be restored.', 'A file couldn’t be restored.'] });

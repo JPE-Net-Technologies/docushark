@@ -52,6 +52,24 @@ const FILE_ID = /[0-9a-f]{64}/g;
  */
 const USES_FILES = /^docushark-((trash-)?doc-|pdf-export$|kept-files$)/;
 
+/** How many times files are arriving now, and have arrived. */
+const arrivals = { now: 0, done: 0 };
+
+/**
+ * Do something that brings in files before what uses them, such as a backup's
+ * before its documents. Until it's done nothing is an orphan: those would look
+ * unused, and emptying the Trash meanwhile deleted them.
+ */
+export async function whileFilesArrive<T>(work: () => Promise<T>): Promise<T> {
+  arrivals.now += 1;
+  try {
+    return await work();
+  } finally {
+    arrivals.now -= 1;
+    arrivals.done += 1;
+  }
+}
+
 /**
  * Check if a blob is an icon (SVG file).
  */
@@ -113,7 +131,7 @@ export class BlobGarbageCollector {
     const { includeIcons = false } = options;
     const startTime = Date.now();
 
-    const orphans = await this.findOrphans(await this.getAllDocumentReferences(), includeIcons);
+    const orphans = await this.findOrphans(() => this.getAllDocumentReferences(), includeIcons);
 
     // Delete orphans
     let bytesFreed = 0;
@@ -151,7 +169,7 @@ export class BlobGarbageCollector {
 
     // Get all document references using incremental cache
     const orphans = (
-      await this.findOrphans(await this.getAllDocumentReferencesIncremental(onProgress), includeIcons)
+      await this.findOrphans(() => this.getAllDocumentReferencesIncremental(onProgress), includeIcons)
     ).filter((blob) => !only || only.has(blob.id));
 
     // Delete orphans in batches
@@ -195,13 +213,17 @@ export class BlobGarbageCollector {
    */
   async getOrphanedBlobs(options: GCOptions = {}): Promise<BlobMetadata[]> {
     const { includeIcons = false } = options;
-    return this.findOrphans(await this.getAllDocumentReferences(), includeIcons);
+    return this.findOrphans(() => this.getAllDocumentReferences(), includeIcons);
   }
 
   /** The stored files not in `referenced`, icons aside unless asked for. None when `referenced` is unknown. */
-  private async findOrphans(referenced: Set<string> | null, includeIcons: boolean): Promise<BlobMetadata[]> {
+  private async findOrphans(references: () => Promise<Set<string> | null>, includeIcons: boolean): Promise<BlobMetadata[]> {
+    const before = arrivals.done;
+    const referenced = await references();
     if (!referenced) return [];
     const allBlobs = await this.storage.listAllBlobs();
+    // Some of these may have come since the documents were read, or before their own.
+    if (arrivals.now > 0 || arrivals.done !== before) return [];
     return allBlobs.filter((blob) => !referenced.has(blob.id) && (includeIcons || !isIconBlob(blob)));
   }
 

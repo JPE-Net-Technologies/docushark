@@ -13,6 +13,7 @@ import { DEFAULT_BACKUP_OPTIONS } from './ArchiveTypes';
 import { createBackup, getLastBackupTimestamp } from './BackupExportService';
 import { validateBackup, restoreBackup } from './BackupImportService';
 import { arrivalOf, planReplace, workspaceDocumentsIn } from './restoreDocuments';
+import { BlobGarbageCollector } from './BlobGarbageCollector';
 import { blobStorage } from './BlobStorage';
 import { getStoredTrashDocument, getTrashItems, MAX_TRASH_ITEMS } from './TrashStorage';
 import type { DiagramDocument } from '../types/Document';
@@ -869,7 +870,7 @@ describe('BackupImportService', () => {
           expect(pagesInTrash()).toEqual([['And its last work finished']]);
         });
 
-        it('counts them in the question', async () => {
+        it('counts them in the question, and leaves an Undo open: the answer may be no', async () => {
           seedTestDocument('d1', 'Survey');
           const { documents } = await validateBackup(await backup());
           usePersistenceStore.getState().loadDocument('d1');
@@ -877,6 +878,7 @@ describe('BackupImportService', () => {
           const plan = planReplace(documents);
           done();
           expect(plan).toMatchObject({ changed: 1, missing: 0 });
+          expect(pageNames()).toEqual(['Typed just now']);
         });
 
         it.each([['goes back', 'd1', 'stays as it is'], ['isn’t in the backup', 'd2', 'is still here']])(
@@ -930,6 +932,19 @@ describe('BackupImportService', () => {
       expect(mockBlobStore.get('hash-of-a,b')).toMatchObject({ type: 'text/csv', name: 'tides.csv' });
       // Here already, they aren't stored twice.
       expect((await replace(file)).restored.blobs).toBe(0);
+    });
+
+    it('keeps the files it brings when Trash is emptied before their documents are here', async () => {
+      for (const text of ['chart', 'photo']) mockBlobStore.set(`hash-of-${text}`, { data: new TextEncoder().encode(text), type: 'image/png', name: text, usageCount: 1 });
+      const file = await backup();
+      mockBlobStore.clear();
+      const files = new BlobGarbageCollector(blobStorage);
+      const sweeps: Promise<{ blobsDeleted: number }>[] = [];
+      await restoreBackup(file, { mode: 'merge', conflictResolutions: {} }, ({ phase, current }) => {
+        if (phase === 'restoring-blobs' && current > 0) sweeps.push(files.collectGarbage());
+      });
+      expect((await Promise.all(sweeps)).map(({ blobsDeleted }) => blobsDeleted)).toEqual([0, 0]);
+      expect(mockBlobStore.size).toBe(2);
     });
 
     it('style profiles, shape libraries, icons and presets: replace changes only what the backup has, merge only adds', async () => {
@@ -1074,6 +1089,20 @@ describe('BackupImportService', () => {
         expect(shapes().map(({ id }) => id).sort()).toEqual(['gate', 'globe']);
       });
 
+      it.each(['replace', 'merge'] as const)('%s: a library made while it runs stays', async (mode) => {
+        putLibraries({ valves: ['gate'] });
+        const file = await backup();
+        putLibraries({ mine: ['pump'] });
+        vi.mocked(blobStorage.saveShapeItem).mockImplementationOnce(async (item) => {
+          mockShapeItems.set(item.id, item);
+          useCustomShapeLibraryStore.setState((s) => ({ libraries: [...s.libraries, library('made')], selectedLibraryId: 'made' }));
+          return item.id;
+        });
+        await (mode === 'replace' ? replace(file) : merge(file));
+        expect(libraries()).toEqual({ ...(mode === 'merge' ? { mine: ['pump'] } : {}), made: [], valves: ['gate'] });
+        expect(useCustomShapeLibraryStore.getState().selectedLibraryId).toBe('made');
+      });
+
       it('merge leaves a shape in the library that has it here', async () => {
         putLibraries({ valves: ['gate'] });
         const file = await backup();
@@ -1106,8 +1135,10 @@ describe('BackupImportService', () => {
         expect(profiles()).toEqual([['Harbour blue', 'workspace'], ['Harbour red', 'workspace'], ['Mine', 'local']]);
 
         putProfiles();
-        await run();
-        expect(profiles()).toEqual([['Harbour blue, as it was', 'local'], ['Mine', 'local']]);
+        for (let n = 0; n < 2; n++) {
+          await run();
+          expect(profiles()).toEqual([['Harbour blue, as it was', 'local'], ['Mine', 'local']]);
+        }
         const own = useStyleProfileStore.getState().profiles.find(({ name }) => name === 'Harbour blue, as it was')!;
         expect(own.id).not.toBe('w1');
         expect(own.collectionIds).toBeUndefined();

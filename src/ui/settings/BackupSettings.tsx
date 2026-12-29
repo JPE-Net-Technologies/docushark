@@ -25,8 +25,9 @@ import {
   createAndDownloadBackup,
   getLastBackupTimestamp,
 } from '../../storage/BackupExportService';
-import { validateBackup, restoreBackup } from '../../storage/BackupImportService';
+import { validateBackup } from '../../storage/BackupImportService';
 import { workspaceDocumentsIn } from '../../storage/restoreDocuments';
+import { forgetRestoreRun, isRestoreRunShown, runRestore, showRestoreRun, useRestoreRun } from '../../storage/restoreRun';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { useNotificationStore } from '../../store/notificationStore';
 import { confirmDialog } from '../confirm/confirmStore';
@@ -73,22 +74,13 @@ export function BackupSettings() {
   const [isValidating, setIsValidating] = useState(false);
   const [restoreMode, setRestoreMode] = useState<RestoreMode>('merge');
   const [conflictResolutions, setConflictResolutions] = useState<Record<string, ConflictResolution>>({});
-  const [isRestoring, setIsRestoring] = useState(false);
-  const [restoreProgress, setRestoreProgress] = useState<ArchiveProgress | null>(null);
-  const [restoreResult, setRestoreResult] = useState<RestoreResult | null>(null);
-  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const { isRunning: isRestoring, progress: restoreProgress, result: restoreResult, error: restoreError } = useRestoreRun();
   const [isDragActive, setIsDragActive] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   /** The file chosen last: an earlier one, still being read, has nothing more to say. */
   const chosen = useRef<File | null>(null);
-  const isGone = useRef(false);
-  useEffect(() => {
-    isGone.current = false;
-    return () => {
-      isGone.current = true;
-    };
-  }, []);
+  useEffect(showRestoreRun, []);
 
   // ── Estimate size on option change ──────────────────────────────────
   useEffect(() => {
@@ -155,8 +147,7 @@ export function BackupSettings() {
     chosen.current = file;
     setSelectedFile(file);
     setValidation(null);
-    setRestoreResult(null);
-    setRestoreError(null);
+    forgetRestoreRun();
     setConflictResolutions({});
     setIsValidating(true);
 
@@ -225,32 +216,12 @@ export function BackupSettings() {
     if (!selectedFile || !validation?.valid) return;
     if (restoreMode === 'replace' && !(await confirmDialog(replaceQuestion(validation)))) return;
 
-    setIsRestoring(true);
-    setRestoreError(null);
-    setRestoreResult(null);
-    setRestoreProgress(null);
-
-    try {
-      const result = await restoreBackup(
-        selectedFile,
-        { mode: restoreMode, conflictResolutions },
-        (progress) => {
-          setRestoreProgress(progress);
-        }
-      );
-      setRestoreResult(result);
-      if (isGone.current) sayElsewhere(result);
-      if (result.success) {
-        // Restored again, it would add the same copies once more.
-        setSelectedFile(null);
-        setValidation(null);
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Restore failed';
-      setRestoreError(message);
-      if (isGone.current) useNotificationStore.getState().error(message, { title: 'Backup not restored' });
-    } finally {
-      setIsRestoring(false);
+    const { result, error } = await runRestore(selectedFile, { mode: restoreMode, conflictResolutions });
+    if (!isRestoreRunShown()) sayElsewhere(result, error);
+    if (result?.success && chosen.current === selectedFile) {
+      // Restored again, it would add the same copies once more.
+      setSelectedFile(null);
+      setValidation(null);
     }
   }, [selectedFile, validation, restoreMode, conflictResolutions]);
 
@@ -508,22 +479,22 @@ export function BackupSettings() {
                 }
               </button>
             </div>
-
-            {/* Restore progress */}
-            {isRestoring && restoreProgress && (
-              <div className="backup-progress-container">
-                <div className="backup-progress-bar-track">
-                  <div
-                    className="backup-progress-bar-fill"
-                    style={{ width: `${restoreProgress.total > 0 ? (restoreProgress.current / restoreProgress.total) * 100 : 0}%` }}
-                  />
-                </div>
-                <div className="backup-progress-detail">
-                  {restoreProgress.detail ?? restoreProgress.phase}
-                </div>
-              </div>
-            )}
           </>
+        )}
+
+        {/* Restore progress, also after Settings was closed and opened again */}
+        {isRestoring && restoreProgress && (
+          <div className="backup-progress-container">
+            <div className="backup-progress-bar-track">
+              <div
+                className="backup-progress-bar-fill"
+                style={{ width: `${restoreProgress.total > 0 ? (restoreProgress.current / restoreProgress.total) * 100 : 0}%` }}
+              />
+            </div>
+            <div className="backup-progress-detail">
+              {restoreProgress.detail ?? restoreProgress.phase}
+            </div>
+          </div>
         )}
 
         {/* Restore result */}
@@ -559,11 +530,18 @@ function whatItDid({ success, restored, trashed, warnings }: RestoreResult): str
   return trashed > 0 ? `${said} ${countOf(trashed, 'document')} moved to Trash.` : said;
 }
 
-/** Settings was closed while it ran, so the page can't say how it went. */
-function sayElsewhere(result: RestoreResult): void {
-  const { success, warning } = useNotificationStore.getState();
-  if (result.success && result.warnings.length === 0) success(whatItDid(result), { title: 'Backup restored' });
-  else warning([whatItDid(result), ...result.warnings].join(' '), { title: 'Not everything was restored', duration: 0 });
+/** Settings was closed while it ran, so the page can't say how it went. It still has the list when it's opened again. */
+function sayElsewhere(result: RestoreResult | null, failure: string | null): void {
+  const { success, warning, error } = useNotificationStore.getState();
+  if (!result) {
+    error(failure ?? 'Restore failed', { title: 'Backup not restored' });
+  } else if (result.success && result.warnings.length === 0) {
+    success(whatItDid(result), { title: 'Backup restored' });
+  } else {
+    const warnings = result.warnings.join(' ');
+    const why = warnings.length <= 200 ? warnings : 'Settings → Backup & Restore lists what wasn’t, and why.';
+    warning(`${whatItDid(result)} ${why}`, { title: 'Not everything was restored', duration: 0 });
+  }
 }
 
 function RestoreOutcome({ result }: { result: RestoreResult }) {

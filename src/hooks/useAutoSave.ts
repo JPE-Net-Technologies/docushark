@@ -70,17 +70,18 @@ function performSave(): void {
       usePersistenceStore.getState().saveDocument();
       useRichTextStore.getState().clearDirty();
     });
+    pendingSave = false;
     setStatus('saved');
     onSaveListeners.forEach((fn) => fn());
     setTimeout(() => {
       if (status === 'saved') setStatus('idle');
     }, 2000);
   } catch (err) {
+    // It stays pending: there may be room by the time the document is left.
     setStatus('error');
     const error = err instanceof Error ? err : new Error(String(err));
     onErrorListeners.forEach((fn) => fn(error));
   }
-  pendingSave = false;
 }
 
 function scheduleDebouncedSave(): void {

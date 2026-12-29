@@ -515,11 +515,11 @@ describe('pending moves and the limit (DSK-315)', () => {
 
   it('a plain write over a pending move ends it: the item counts again', () => {
     for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
-    expect(trash('doc', { pending: true })).toBe(true);
+    expect(trash('doc', { pending: true, kind: 'stranded' })).toBe(true);
     expect(getTrashItems()).toHaveLength(51);
     // A strand replaces it, as when the document is deleted elsewhere
     // meanwhile: it counts at once, and for every later write.
-    expect(trash('doc')).toBe(true);
+    expect(trash('doc', { kind: 'stranded' })).toBe(true);
     expect(getTrashItems()).toHaveLength(50);
     expect(getTrashItem('old-0')).toBeUndefined();
     expect(trash('newest')).toBe(true);

@@ -8,7 +8,7 @@
 
 import type { DiagramDocument, DocumentMetadata } from '../types/Document';
 import { isSyncedDocument } from '../types/DocumentRegistry';
-import { requestSaveNow, runBeforeDocumentSwitch } from '../store/autoSaveGuard';
+import { cancelPendingAutoSave, requestSaveNow, runBeforeDocumentSwitch } from '../store/autoSaveGuard';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import {
   asLocalDocument,
@@ -67,9 +67,8 @@ function personalDocumentsBut(ids: ReadonlySet<string>): DocumentMetadata[] {
     .filter(({ id }) => !ids.has(id) && !isWorkspaceDocument(id));
 }
 
-/** Finish and save what's open. False when it couldn't be saved: only the editor has the latest edits then. */
+/** Save what's open. False when it couldn't be saved: only the editor has the latest edits then. */
 function saveWhatIsOpen(): boolean {
-  runBeforeDocumentSwitch();
   if (usePersistenceStore.getState().isDirty) requestSaveNow();
   return !usePersistenceStore.getState().isDirty;
 }
@@ -87,7 +86,8 @@ export interface ReplacePlan {
 }
 
 export function planReplace(documents: DiagramDocument[]): ReplacePlan {
-  // The open document's latest edits count too.
+  // The open document's latest edits count too. What still waits for an Undo
+  // goes on waiting: the answer may be no.
   saveWhatIsOpen();
   // A backup without documents says nothing about those here.
   if (documents.length === 0) return { changed: 0, missing: 0, dropped: 0, droppedToo: 0 };
@@ -112,6 +112,7 @@ export function restoreDocuments(
   documents: DiagramDocument[],
   { mode, conflictResolutions }: Pick<RestoreOptions, 'mode' | 'conflictResolutions'>,
 ): RestoredDocuments {
+  runBeforeDocumentSwitch();
   const saved = saveWhatIsOpen();
   const { currentDocumentId: open, adoptDocument, deleteDocument, loadDocument, newDocument } = usePersistenceStore.getState();
   const unsaved = saved ? null : open;
@@ -147,7 +148,9 @@ export function restoreDocuments(
   };
 
   for (const doc of documents) {
-    const arrival = arrivalOf(doc);
+    const stored = arrivalOf(doc);
+    // What's stored can be the backup's version while the editor has edits that found no room.
+    const arrival = stored === 'unchanged' && doc.id === unsaved ? 'changed' : stored;
     const choice = mode === 'replace' ? 'replace' : (conflictResolutions[`doc:${doc.id}`] ?? 'keep-existing');
     if (arrival === 'unchanged' || arrival === 'workspace' || (arrival === 'changed' && choice === 'keep-existing')) continue;
     try {
@@ -164,11 +167,12 @@ export function restoreDocuments(
     }
   }
 
-  // The editor still has the version that went to Trash. A document it can't
-  // show (from a newer DocuShark) mustn't stay under it either: the next save
-  // would write what's on screen over it.
-  if (open && outcome.restored.some(({ id }) => id === open) && !loadDocument(open)) {
-    newDocument(undefined, { discardOpen: true });
+  // The editor still has the version that went to Trash, and nothing may save
+  // it over the one that came back, as opening a document would do first. One
+  // the editor can't show (from a newer DocuShark) mustn't stay under it either.
+  if (open && outcome.restored.some(({ id }) => id === open)) {
+    cancelPendingAutoSave();
+    if (!loadDocument(open)) newDocument(undefined, { discardOpen: true });
   }
 
   if (mode === 'replace' && documents.length > 0) {

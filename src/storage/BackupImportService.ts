@@ -12,6 +12,7 @@
 
 import { nanoid } from 'nanoid';
 import type { StoreApi } from 'zustand';
+import { whileFilesArrive } from './BlobGarbageCollector';
 import { blobStorage } from './BlobStorage';
 import {
   fileIdOf,
@@ -72,7 +73,8 @@ function profilesIn({ data }: ArchiveEntry): { profiles: StyleProfile[]; favorit
     .map((profile): StyleProfile => {
       if (profile.scope !== 'workspace') return profile;
       const { collectionIds: _theirs, ...rest } = profile;
-      return { ...rest, id: nanoid(), scope: 'local' };
+      // The same id each time, so that merging the backup again doesn't add it again.
+      return { ...rest, id: `copy-of-${profile.id}`, scope: 'local' };
     });
   return { profiles, favorites: all.filter(({ id, favorite }) => favorite && isDefaultProfileId(id)).map(({ id }) => id) };
 }
@@ -277,13 +279,12 @@ export async function validateBackup(file: File): Promise<BackupValidationResult
 // Restore
 // ---------------------------------------------------------------------------
 
-/**
- * Restore a full backup archive.
- *
- * Restore order: blobs → shape library items → documents → settings/profiles/etc.
- * This ensures references are valid before the documents that use them are loaded.
- */
-export async function restoreBackup(
+/** Restore a full backup archive: its files, then the documents that use them, then the rest. */
+export function restoreBackup(...args: Parameters<typeof restore>): Promise<RestoreResult> {
+  return whileFilesArrive(() => restore(...args));
+}
+
+async function restore(
   file: File,
   options: RestoreOptions,
   onProgress?: ArchiveProgressCallback
@@ -598,25 +599,22 @@ async function restoreShapeLibraries(
   { mode, conflictResolutions }: RestoreOptions,
 ): Promise<{ libraries: number; items: number }> {
   if (incoming.length === 0) return { libraries: 0, items: 0 };
-  const { libraries: here, selectedLibraryId } = useCustomShapeLibraryStore.getState();
+  const here = useCustomShapeLibraryStore.getState().libraries;
   const stored = new Map((await blobStorage.listAllShapeItems()).map((item) => [item.id, item]));
 
-  const libraries = mode === 'replace' ? [] : [...here];
+  const brought: CustomShapeLibrary[] = [];
   const put: CustomShapeItem[] = [];
-  let restored = 0;
   for (const library of incoming) {
-    const at = libraries.findIndex(({ id }) => id === library.id);
-    const choice = at === -1 ? 'add' : (conflictResolutions[`library:${library.id}`] ?? 'keep-existing');
+    const isHere = mode !== 'replace' && here.some(({ id }) => id === library.id);
+    const choice = isHere ? (conflictResolutions[`library:${library.id}`] ?? 'keep-existing') : 'add';
     if (choice === 'keep-existing') continue;
     const id = choice === 'keep-both' ? nanoid() : library.id;
-    if (choice === 'replace') libraries[at] = library;
-    else libraries.push(choice === 'keep-both' ? { ...library, id, name: `${library.name} (restored)` } : library);
+    brought.push(choice === 'keep-both' ? { ...library, id, name: `${library.name} (restored)` } : library);
     for (const shape of shapes.filter(({ libraryId }) => libraryId === library.id)) {
       // A shape that another library here has stays there, and this one is its copy.
       const takesItsPlace = mode === 'replace' || (stored.get(shape.id)?.libraryId ?? id) === id;
       put.push({ ...shape, libraryId: id, id: takesItsPlace ? shape.id : nanoid() });
     }
-    restored += 1;
   }
 
   const written: CustomShapeItem[] = [];
@@ -625,8 +623,16 @@ async function restoreShapeLibraries(
       await blobStorage.saveShapeItem(item);
       written.push(item);
     }
+    // A library made while the shapes were stored stays.
+    const { libraries: now, selectedLibraryId } = useCustomShapeLibraryStore.getState();
+    const libraries = mode === 'replace' ? now.filter(({ id }) => !here.some((library) => library.id === id)) : [...now];
+    for (const library of brought) {
+      const at = libraries.findIndex(({ id }) => id === library.id);
+      if (at === -1) libraries.push(library);
+      else libraries[at] = library;
+    }
     const stays = libraries.some(({ id }) => id === selectedLibraryId);
-    if (restored > 0) change(useCustomShapeLibraryStore, { libraries, selectedLibraryId: stays ? selectedLibraryId : null });
+    if (brought.length > 0) change(useCustomShapeLibraryStore, { libraries, selectedLibraryId: stays ? selectedLibraryId : null });
   } catch (error) {
     for (const { id } of written) {
       const before = stored.get(id);
@@ -640,5 +646,5 @@ async function restoreShapeLibraries(
   for (const { id, libraryId } of stored.values()) {
     if (!kept.has(id) && replaced.has(libraryId)) await blobStorage.deleteShapeItem(id);
   }
-  return { libraries: restored, items: put.length };
+  return { libraries: brought.length, items: put.length };
 }
