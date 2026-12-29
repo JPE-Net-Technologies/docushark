@@ -104,7 +104,7 @@ describe('ConnectionStatusBanner', () => {
   });
 
   it('tells a viewer nothing about changes: they have none', () => {
-    openReadOnlyDocument('viewer');
+    openReadOnlyDocument('view-only');
     useConnectionStore.getState().setReconnectPhase('offline');
     const { unmount } = render(<ConnectionStatusBanner />);
     expect(screen.getByText('Workspace connection lost.')).toBeTruthy();
