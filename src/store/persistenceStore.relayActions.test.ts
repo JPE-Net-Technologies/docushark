@@ -118,6 +118,7 @@ describe('createRelayDocumentAs (JP-13)', () => {
     usePersistenceStore.getState().demoteCurrentDocumentToLocal();
     expect(useDocumentRegistry.getState().activeDocumentId).toBe(docId);
     expect(useDocumentRegistry.getState().getRecord(docId)?.type).toBe('local');
+    expect(loadDocumentFromStorage(docId)?.isRelayDocument).toBe(false);
   });
 
   it('returns ok:false without pushing when not authenticated', async () => {
