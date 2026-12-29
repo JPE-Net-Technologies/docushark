@@ -23,6 +23,7 @@ import {
   RelayDocumentUnavailableOfflineError,
 } from '../store/relayDocumentStore';
 import { useNotificationStore } from '../store/notificationStore';
+import { RelayError } from '../api/relayClient';
 import { cancelPendingAutoSave } from '../store/autoSaveGuard';
 
 /**
@@ -46,7 +47,9 @@ export async function openDocumentById(docId: string): Promise<void> {
   }
 
   try {
-    const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId);
+    // A document whose content the workspace lost opens with this device's copy,
+    // to be put back (`LostContentBanner`).
+    const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId, { orCopyHere: true });
     usePersistenceStore.getState().loadRemoteDocument(doc);
   } catch (error) {
     // Refused before anything moved (no room for its copy, or newer than this
@@ -56,6 +59,16 @@ export async function openDocumentById(docId: string): Promise<void> {
       return;
     }
     console.error('Failed to load relay document:', error);
+    if (error instanceof RelayError && error.status === 404 && useRelayDocumentStore.getState().relayDocuments[docId]) {
+      useNotificationStore
+        .getState()
+        .warning(
+          'Couldn’t open this document. The workspace has lost its content, and this device has no copy of it. ' +
+            'If it was open on another device, open it there.',
+          { category: 'permanent' },
+        );
+      return;
+    }
     // Being offline is a different problem with a different fix, and the user
     // can only act on the right one.
     const offline =

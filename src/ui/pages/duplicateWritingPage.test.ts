@@ -227,7 +227,8 @@ describe('duplicating in a shared document', () => {
   function share(doc: YjsDocument, ready = true): void {
     useCollaborationStore.setState({
       isActive: true,
-      isIdbSynced: ready,
+      isIdbSynced: true,
+      isAdopted: ready,
       config: { documentId: 'doc-1' } as never,
       getYjsDocument: () => doc,
       setProse: (pageId: string, json: JSONContent) => doc.setProse(pageId, json),
@@ -271,7 +272,9 @@ describe('duplicating in a shared document', () => {
     expect(isPagePendingSync('P')).toBe(false);
   });
 
-  it('waits until the shared content has loaded, and says so', () => {
+  // Its pages come from the shared document once the views follow it, and a copy
+  // made before that isn't one of them.
+  it('waits until the document has opened, and says so', () => {
     seedStore({});
     share(new YjsDocument(), false);
     const notify = vi.spyOn(useNotificationStore.getState(), 'notify');

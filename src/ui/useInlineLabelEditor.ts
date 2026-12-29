@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useSessionStore } from '../store/sessionStore';
 import { useDocumentStore } from '../store/documentStore';
+import { isNotLive, useActiveDocReadOnlyReason } from '../store/documentRegistry';
 import { pushHistory } from '../store/historyStore';
 import { isText, Shape } from '../shapes/Shape';
 import { shapeRegistry, type LabelEditTarget } from '../shapes/ShapeRegistry';
@@ -112,6 +113,15 @@ export function useInlineLabelEditor(): InlineLabelEditor {
     }
     stopTextEdit();
   }, [editingTextId, updateShape, stopTextEdit]);
+
+  // A document that turns out not to go live stops taking edits a moment after
+  // it opened (`notLive.ts`), and the canvas then ends this one. What
+  // was typed is kept, with what was drawn in that moment. Before the canvas's
+  // own effect, hence the layout effect.
+  const notLive = isNotLive(useActiveDocReadOnlyReason());
+  useLayoutEffect(() => {
+    if (notLive) handleSave();
+  }, [notLive, handleSave]);
 
   const handleCancel = useCallback(() => {
     stopTextEdit();

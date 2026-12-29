@@ -11,8 +11,9 @@ import { MobileDocumentInfo } from './mobile/MobileDocumentInfo';
 import { usePersistenceStore, UNTITLED_DOCUMENT_NAME } from '../store/persistenceStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { setMovingToTrash } from '../store/movingToTrash';
+import { clearNotLive } from '../store/notLive';
 import { useDocumentNamingStore } from '../services/documentNaming';
-import { OPEN_DOC_ID, closeDocument, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
+import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument, READ_ONLY_REASONS } from '../test/openDocument';
 
 beforeEach(() => {
   usePersistenceStore.setState({
@@ -29,9 +30,15 @@ afterEach(() => {
 
 const nameField = () => document.querySelector('input.document-name-input, input.mobile-doc-info-input');
 
-describe.each(['view-only', 'moving-to-trash'] as const)('the title of a read-only document (%s)', (why) => {
+describe.each(READ_ONLY_REASONS)('the title of a read-only document (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
-  const notice = why === 'view-only' ? 'This document is view only' : 'This document is moving to Trash';
+  const notice = {
+    'view-only': 'This document is view only',
+    'moving-to-trash': 'This document is moving to Trash',
+    'moving-to-personal': 'This document is moving to Personal',
+    'not-here-yet': 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.',
+    'content-lost': 'The workspace has lost this document’s content. You can edit it once a copy has been put back.',
+  }[why];
 
   it('in the toolbar: the name, with no way to rename it', () => {
     render(<DocumentInfo />);
@@ -64,6 +71,31 @@ describe.each(['view-only', 'moving-to-trash'] as const)('the title of a read-on
     expect(nameField()).toBeNull();
     expect(screen.queryByRole('button', { name: 'Rename' })).toBeNull();
     expect(screen.getByText(notice)).toBeTruthy();
+  });
+});
+
+// "All changes saved", with a green tick, contradicts "The workspace has lost
+// this document's content".
+describe.each(READ_ONLY_REASONS)('the save status of a read-only document (%s)', (why) => {
+  beforeEach(() => openReadOnlyDocument(why));
+  afterEach(() => usePersistenceStore.setState({ isDirty: false }));
+  const isShown = why !== 'content-lost';
+
+  it('is beside the name, unless the workspace has lost the content', () => {
+    const { container } = render(<DocumentInfo />);
+    expect(container.querySelector('.document-status') !== null).toBe(isShown);
+    act(() => clearNotLive());
+    expect(container.querySelector('.document-status')).not.toBeNull();
+  });
+
+  it.each([['Saved', false], ['Unsaved changes', true]])('is in the phone’s title popover, unless the workspace has lost the content: %s', (status, isDirty) => {
+    usePersistenceStore.setState({ isDirty });
+    render(<MobileDocumentInfo />);
+    const title = screen.getByRole('button', { name: /^Document: Plan/ });
+    expect(title.getAttribute('aria-label')).toBe(`Document: Plan. ${isShown ? status : 'Content lost'}.`);
+    expect(title.classList.contains('is-dirty')).toBe(isShown && isDirty);
+    fireEvent.click(title);
+    expect(screen.queryByText(status) !== null).toBe(isShown);
   });
 });
 

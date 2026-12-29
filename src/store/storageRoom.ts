@@ -38,19 +38,13 @@ import { pendingPagesForDoc, usePendingSyncPages } from './pendingSyncPages';
 import { useRelayDocumentStore } from './relayDocumentStore';
 import { forgetKeptFiles, readKeptFiles, writeKeptFiles } from './keptFiles';
 import { readRefusedSaves } from './refusedSaves';
+import { isStorageFull } from './storageFull';
 
 export { KEPT_FILES_KEY, forgetKeptFiles, keptFilesOf } from './keptFiles';
+export { isStorageFull } from './storageFull';
 
 /** A file's id, its content's hash, wherever it's written. */
 const FILE_ID = /[0-9a-f]{64}/g;
-
-/** Whether a write was refused because storage is full. */
-export function isStorageFull(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const { name, code } = error as { name?: unknown; code?: unknown };
-  // Firefox named it differently before it took the standard name.
-  return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED' || code === 22 || code === 1014;
-}
 
 /** Whether a document has a note on any of its boards. */
 export function hasNotes(doc: DiagramDocument | null): boolean {

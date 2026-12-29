@@ -40,7 +40,7 @@ The complete list. For the shortcuts most people actually use day to day — and
 
 | Action | Method |
 |--------|--------|
-| Next region (top bar → page strip → text → canvas) | `F6` |
+| Next region (top bar → page strip → text → canvas → docked file) | `F6` |
 | Previous region | `Shift+F6` |
 | Focus the canvas / the text | Command palette: **Move focus to the canvas**, **Move focus to the text** |
 

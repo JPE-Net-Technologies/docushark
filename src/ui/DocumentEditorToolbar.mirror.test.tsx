@@ -13,9 +13,9 @@ import { render, screen, cleanup, fireEvent, act } from '@testing-library/react'
 
 const h = vi.hoisted(() => ({ readOnly: false, dom: null as HTMLElement | null }));
 
-vi.mock('../store/documentRegistry', () => ({
-  useActiveDocReadOnly: () => h.readOnly,
-  useActiveDocMovingToTrash: () => false,
+vi.mock('../store/documentRegistry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../store/documentRegistry')>()),
+  useActiveDocReadOnlyReason: () => (h.readOnly ? 'view-only' : null),
 }));
 vi.mock('./TiptapEditorContext', () => ({
   useTiptapEditor: () => ({

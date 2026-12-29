@@ -16,6 +16,7 @@ import type {
   ProseMargins,
   SidePanelTabId,
 } from '../ui/layout/types';
+import type { FileViewerMode } from '../ui/fileViewerMode';
 import { LAYOUT_MODES } from '../ui/layout/types';
 import { LAYOUT_PRESETS } from '../ui/layout/modes';
 import type { MotionPreference } from '../platform/adaptiveBudget';
@@ -231,6 +232,10 @@ export interface UIPreferencesState {
    * into the viewport at render time.
    */
   floatingViewerBounds: { x: number; y: number; w: number; h: number } | null;
+  /** How an open file shows: the last way chosen, where the window has room for it (`resolveViewerMode`). */
+  fileViewerMode: FileViewerMode;
+  /** The docked file pane's width (px), or null for half the room until its divider is dragged. */
+  filePaneWidth: number | null;
   /**
    * Whether the user accepted the experimental mobile-preview layout (JP-332).
    * Persisted so the one-time prompt fires at most once per browser. Gates the
@@ -266,6 +271,8 @@ export interface UIPreferencesActions {
   setCollabIndicatorPos: (pos: { x: number; y: number }) => void;
   /** Pin the floating file viewer's bounds (viewport px). */
   setFloatingViewerBounds: (bounds: { x: number; y: number; w: number; h: number }) => void;
+  setFileViewerMode: (mode: FileViewerMode) => void;
+  setFilePaneWidth: (width: number | null) => void;
   /** Set the document browser view (list/grid) */
   setDocumentBrowserView: (view: DocumentBrowserView) => void;
   /** Set the document browser sort key */
@@ -445,6 +452,8 @@ const initialState: UIPreferencesState = {
   appearancePrefs: { ...initialAppearancePrefs, spellcheck: DEFAULT_SPELLCHECK_MODE, spellcheckChosen: false },
   collabIndicatorPos: null,
   floatingViewerBounds: null,
+  fileViewerMode: 'docked',
+  filePaneWidth: null,
   mobilePreviewAccepted: false,
   forceDesktopSite: false,
 };
@@ -603,6 +612,9 @@ export const useUIPreferencesStore = create<UIPreferencesState & UIPreferencesAc
       setFloatingViewerBounds: (bounds: { x: number; y: number; w: number; h: number }) => {
         set({ floatingViewerBounds: { ...bounds } });
       },
+
+      setFileViewerMode: (mode: FileViewerMode) => set({ fileViewerMode: mode }),
+      setFilePaneWidth: (width: number | null) => set({ filePaneWidth: width }),
 
       setDocumentBrowserView: (view) => set({ documentBrowserView: view }),
       setDocumentBrowserSort: (sort) => set({ documentBrowserSort: sort }),
@@ -810,6 +822,8 @@ export const useUIPreferencesStore = create<UIPreferencesState & UIPreferencesAc
         appearancePrefs: state.appearancePrefs,
         collabIndicatorPos: state.collabIndicatorPos,
         floatingViewerBounds: state.floatingViewerBounds,
+        fileViewerMode: state.fileViewerMode,
+        filePaneWidth: state.filePaneWidth,
         mobilePreviewAccepted: state.mobilePreviewAccepted,
         forceDesktopSite: state.forceDesktopSite,
       }),

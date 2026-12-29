@@ -3,7 +3,8 @@
  * chip opens it whatever the editor's editability, and a canvas viewer can be
  * open when the switch comes), so its header must not change the document:
  * Cite adds to the document's reference library, and Replace and Re-upload
- * write the file shape.
+ * write the file shape. And in an editable one: what the header asks is about
+ * the file on screen.
  *
  * Only the PDF parsing (`citePdf`), the blob layer and the PDF reader are
  * stubbed; the viewer, `citeMinimal`, `importReferences` and the reference
@@ -42,7 +43,7 @@ import { FileViewerContent } from './FileViewerContent';
 import { useReferenceStore } from '../store/referenceStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { setMovingToTrash } from '../store/movingToTrash';
-import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
+import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument, READ_ONLY_REASONS } from '../test/openDocument';
 import type { FileDescriptor } from './fileDescriptor';
 
 const pdf: FileDescriptor = {
@@ -80,7 +81,7 @@ async function openCitePrompt() {
   return screen.findByText('Add minimal reference instead');
 }
 
-describe.each(['view-only', 'moving-to-trash'] as const)('a read-only document (%s)', (why) => {
+describe.each(READ_ONLY_REASONS)('a read-only document (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
 
   it('a PDF opens to read: Download and the file info, no Cite and no Replace', async () => {
@@ -138,6 +139,30 @@ describe('an editable document (the same viewer, for contrast)', () => {
       fireEvent.click(minimal);
     });
     expect(references()).toBe(1);
+  });
+
+  // A docked or floating file leaves the page in reach, where another can be opened.
+  const second: FileDescriptor = { ...pdf, blobRef: 'b'.repeat(64), sourceId: 'b'.repeat(64), fileName: 'second.pdf' };
+
+  it('a second file is not asked about the first: its reference would get the first one’s title', async () => {
+    const view = render(<FileViewerContent descriptor={pdf} onClose={() => {}} />);
+    await openCitePrompt();
+    view.rerender(<FileViewerContent descriptor={second} onClose={() => {}} />);
+    expect(await screen.findByText('second.pdf')).toBeTruthy();
+    expect(screen.queryByText('Add minimal reference instead')).toBeNull();
+  });
+
+  it('a lookup that ends after a second file was opened doesn’t ask about that one', async () => {
+    let found: (result: Awaited<ReturnType<CitePdfModule['citePdf']>>) => void = () => {};
+    cite.impl = () => new Promise((resolve) => (found = resolve));
+    const view = render(<FileViewerContent descriptor={pdf} onClose={() => {}} />);
+    await act(async () => {
+      fireEvent.click(await screen.findByTitle(/Cite this PDF/));
+    });
+    view.rerender(<FileViewerContent descriptor={second} onClose={() => {}} />);
+    await act(async () => found({ status: 'no-doi', doi: null, title: 'A paper' }));
+    expect(screen.queryByText('Add minimal reference instead')).toBeNull();
+    expect((citeButton() as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('a missing file offers its re-upload', async () => {

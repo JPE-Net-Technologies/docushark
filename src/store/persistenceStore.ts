@@ -13,6 +13,7 @@ import {
   DiagramDocument,
   DocumentMetadata,
   STORAGE_KEYS,
+  copyIsFrom,
   getDocumentMetadata,
 } from '../types/Document';
 import { validateDocumentJSON } from '../types/DocumentValidation';
@@ -48,12 +49,15 @@ import { activeWorkspaceId } from './activeWorkspace';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { useSessionStore } from './sessionStore';
 import { useHistoryStore } from './historyStore';
-import { isActiveDocReadOnly, useDocumentRegistry } from './documentRegistry';
+import { activeDocReadOnlyReason, isActiveDocReadOnly, isNotLive, useDocumentRegistry } from './documentRegistry';
+import type { NotLiveReason } from './notLive';
 import { isMovingToTrash } from './movingToTrash';
+import { isMovingToPersonal } from './transferStore';
+import { forgetMovedDocument } from './movedDocuments';
 import { belongsToAnotherWorkspace, documentWorkspaceId } from './documentWorkspace';
 import { useTrashStore } from './trashStore';
 import { isRemoteDocument, isCachedDocument, isSyncedDocument } from '../types/DocumentRegistry';
-import { isCollabContentDoc, ensureCollabSessionForDoc, useCollaborationStore } from '../collaboration';
+import { isCollabContentDoc, isInStep, waitsToBeJoined, ensureCollabSessionForDoc, useCollaborationStore } from '../collaboration';
 import { registerOpenDocumentIdSource } from '../collaboration/openDocumentSource';
 import { useWhiteboardStore } from './whiteboardStore';
 import { mayBeElsewhere, sawCopy } from './notesElsewhere';
@@ -183,7 +187,10 @@ function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
     // server-side. The local cache `put` above keeps the bytes durable; on
     // reconnect, `uploadCollabBlobs` re-runs for the active doc (collaborationStore
     // onAuthenticated) so anything added offline still reaches the relay.
-    if (!isRelayAuthenticated()) {
+    //
+    // Nor for a document the relay refused: until it's in the workspace again,
+    // nothing there is about it (`refusedDocument.ts`).
+    if (!isRelayAuthenticated() || useCollaborationStore.getState().joinRefusal !== null) {
       return;
     }
     console.log('[JP-234] collab branch: triggering uploadCollabBlobs for', doc.id);
@@ -551,6 +558,26 @@ export function loadDocumentPdfSettings(id: string): import('../types/PDFExport'
 }
 
 /**
+ * Say that a copy changes now. Without the workspace, that makes the copy of a
+ * workspace document no newer than it was: it lacks what others did since
+ * `before`, the copy there was, had everything.
+ */
+function stampChange(doc: DiagramDocument, before: DiagramDocument = doc): void {
+  doc.modifiedAt = Date.now();
+  if (!doc.isRelayDocument) return;
+  if (isInStep(doc.id)) {
+    doc.upToDateAt = doc.modifiedAt;
+    doc.isInSyncData = true;
+    return;
+  }
+  doc.upToDateAt = copyIsFrom(before);
+  if (!isCollabContentDoc(doc.id) || !useCollaborationStore.getState().isAdopted) return;
+  // Saved from views that follow the sync data on this device, whatever `before` had.
+  if (before.isInSyncData) doc.isInSyncData = true;
+  else doc.upToDateAt = 'unknown';
+}
+
+/**
  * Drop the `pdfSettings` field from the saved document. After this, the
  * PDF export dialog will reseed from app-level factory defaults the next
  * time it opens for this document. Returns `false` when the document
@@ -563,7 +590,7 @@ export function clearDocumentPdfSettings(id: string): boolean {
   const doc = loadDocumentFromStorage(id);
   if (!doc) return false;
   delete doc.pdfSettings;
-  doc.modifiedAt = Date.now();
+  stampChange(doc);
   saveDocumentToStorage(doc);
 
   pushRelaySaveOrQueue(doc, 'clear pdfSettings');
@@ -592,7 +619,7 @@ export function saveDocumentPdfSettings(
   const doc = loadDocumentFromStorage(id);
   if (!doc) return false;
   doc.pdfSettings = pdfSettings;
-  doc.modifiedAt = Date.now();
+  stampChange(doc);
   saveDocumentToStorage(doc);
 
   pushRelaySaveOrQueue(doc, 'save pdfSettings');
@@ -661,6 +688,7 @@ export function deleteDocumentFromStorage(id: string): void {
   try {
     const key = `${STORAGE_KEYS.DOCUMENT_PREFIX}${id}`;
     localStorage.removeItem(key);
+    forgetMovedDocument(id);
   } catch (error) {
     console.error('Failed to delete document from localStorage:', error);
   }
@@ -715,7 +743,7 @@ export const UNTITLED_DOCUMENT_NAME = 'Untitled Document';
  * nothing in them but spaces and line breaks read as empty. Anything else is
  * content, with or without text, such as a formula or a blank table (DSK-317).
  */
-function isProseHtmlEmpty(html: string): boolean {
+export function isProseHtmlEmpty(html: string): boolean {
   if (!html) return true;
   const rest = html.replace(/<\/?(p|br)\b[^>]*>/gi, '').replace(/&nbsp;/gi, ' ');
   return rest.trim().length === 0;
@@ -1137,6 +1165,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // Another tab may have removed the stored copy these fields come from
         // (DSK-310): a workspace document stays one.
         if (!existingDoc && (isRelayDocId(docId) || isCollabContentDoc(docId))) doc.isRelayDocument = true;
+        if (existingDoc) stampChange(doc, existingDoc);
 
         // JP-384: never persist a pristine, never-saved "Untitled Document"
         // (default name + no content). The unload / boot-flush save would
@@ -1414,12 +1443,22 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         } = doc;
         const localDoc: DiagramDocument = { ...rest, isRelayDocument: false };
 
+        const key = STORAGE_KEYS.DOCUMENT_PREFIX + localDoc.id;
+        const before = localStorage.getItem(key);
         saveDocumentToStorage(localDoc);
         const metadata = getDocumentMetadata(localDoc);
 
-        set((state) => ({
-          documents: { ...state.documents, [localDoc.id]: metadata },
-        }));
+        const { documents } = get();
+        try {
+          set({ documents: { ...documents, [localDoc.id]: metadata } });
+        } catch (error) {
+          // No room to list it. Left stored, it would be in no list, and count
+          // as kept (`queuedSaves.ts`).
+          if (before === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, before);
+          set({ documents });
+          throw error;
+        }
 
         useDocumentRegistry.getState().registerLocal(metadata);
       },
@@ -1855,13 +1894,15 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       // Rename a document by id (any document, active or not, local or relay).
       renameDocumentById: async (docId: string, newName: string) => {
         // Trash keeps the copy it took when the move began: a later name
-        // would be lost with the document.
+        // would be lost with the document. So does a move to Personal.
+        if (isMovingToPersonal(docId)) return { ok: false, reason: 'moving-to-personal' };
         if (isMovingToTrash(docId)) return { ok: false, reason: 'moving-to-trash' };
         // Active doc takes the simpler path that also updates pageStore-driven
         // titles via the existing renameDocument action, which keeps to the
         // read-only gate.
         if (docId === get().currentDocumentId) {
-          if (isActiveDocReadOnly()) return { ok: false, reason: 'read-only' };
+          const refused = refusedByGate();
+          if (refused) return refused;
           get().renameDocument(newName);
           return { ok: true };
         }
@@ -1898,8 +1939,10 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       setDocumentTags: async (docId: string, tags: string[]) => {
         // As for a rename: the copy in Trash would lose them, and the open
         // document keeps to the read-only gate.
+        if (isMovingToPersonal(docId)) return { ok: false, reason: 'moving-to-personal' };
         if (isMovingToTrash(docId)) return { ok: false, reason: 'moving-to-trash' };
-        if (docId === get().currentDocumentId && isActiveDocReadOnly()) return { ok: false, reason: 'read-only' };
+        const refused = docId === get().currentDocumentId ? refusedByGate() : null;
+        if (refused) return refused;
         const normalized = normalizeTags(tags);
         if (docId !== get().currentDocumentId && isWorkspaceDocument(docId)) {
           const shown = useDocumentRegistry.getState().getRecord(docId)?.tags;
@@ -1915,7 +1958,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
         if (normalized.length === 0) delete doc.tags;
         else doc.tags = normalized;
-        doc.modifiedAt = Date.now();
+        stampChange(doc);
         saveDocumentToStorage(doc);
 
         // Update metadata + registry so chips/search reflect the edit immediately.
@@ -2183,6 +2226,9 @@ export function initializePersistence(): void {
         isAwaitingRelayLoad: true,
         relayDocContentPending: true,
       });
+      // It's the open document to the registry too, whose read-only gate took
+      // it for a new, unsaved one: what was drawn on it was never saved.
+      if (registry.hasDocument(lastDocId)) registry.setActiveDocument(lastDocId);
       // Bring up the local CRDT engine for the parked relay doc (JP-108 step 3).
       // If this device has persisted Y.Doc state in y-indexeddb (synced before,
       // but the localStorage cache was lost), the engine adopts it — recovering
@@ -2201,11 +2247,18 @@ type DetailsResult =
   | { ok: true }
   | {
       ok: false;
-      // `moving-to-trash`: the document is on its way to Trash; `read-only`:
-      // the open document can't be edited here (the read-only gate).
-      reason: 'not-found' | 'version-conflict' | 'network-error' | 'moving-to-trash' | 'read-only';
+      // `moving-to-…`: the document is on its way there; the last ones: the open
+      // document can't be edited here (the read-only gate), for now or at all.
+      reason: 'not-found' | 'version-conflict' | 'network-error' | 'moving-to-trash' | 'moving-to-personal' | NotLiveReason | 'read-only';
       message?: string;
     };
+
+/** The answer to a change of the open document's name or tags, when the read-only gate refuses it. */
+function refusedByGate(): Extract<DetailsResult, { ok: false }> | null {
+  const reason = activeDocReadOnlyReason();
+  if (reason === null) return null;
+  return { ok: false, reason: isNotLive(reason) ? reason : 'read-only' };
+}
 
 function isWorkspaceDocument(docId: string): boolean {
   const record = useDocumentRegistry.getState().getRecord(docId);
@@ -2327,6 +2380,9 @@ export async function reattachAwaitingRelayDocument(): Promise<void> {
     usePersistenceStore.setState({ isAwaitingRelayLoad: false });
     return;
   }
+  // The workspace had lost it. If it's there again, what this device has is kept
+  // apart before anything replaces it (`refusedDocument.ts`).
+  if (hydrated && waitsToBeJoined() && session.config?.documentId === docId) return;
 
   // If the locally-loaded copy has unsynced offline edits queued for replay,
   // do NOT overwrite the editor with the relay/server copy (JP-106): that
@@ -2340,7 +2396,8 @@ export async function reattachAwaitingRelayDocument(): Promise<void> {
   }
 
   try {
-    const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId);
+    // Without any content yet, this device's copy beats none, however old.
+    const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId, { orCopyHere: !hydrated });
 
     // JP-127: a save can fail or be interrupted (a stalled upload, a dropped
     // non-"Not connected" error) without ever reaching the durable sync queue,
@@ -2425,12 +2482,14 @@ const toldOfRefusedReattach = new Set<string>();
  * branch of `pushRelaySaveOrQueue` skips blob uploads while offline, so a file
  * added offline never reached the relay; this re-runs the (server-deduped) upload
  * once authenticated so it lands without needing a further edit. No-op for
- * non-collab docs (their bytes ride the REST save) or when still offline.
+ * non-collab docs (their bytes ride the REST save), when still offline, and for
+ * one the relay refused.
  */
 export async function uploadCollabBlobsOnConnect(): Promise<void> {
   const ps = usePersistenceStore.getState();
   const docId = ps.currentDocumentId;
   if (!docId || !isCollabContentDoc(docId) || !isRelayAuthenticated()) return;
+  if (useCollaborationStore.getState().joinRefusal !== null) return;
 
   const existing = loadDocumentFromStorage(docId);
   if (!existing?.isRelayDocument) return;
@@ -2508,6 +2567,45 @@ export async function syncCurrentDocToRelayOnConnect(): Promise<void> {
     getSyncStateManager().queueSave(pinned, homeRelay);
     console.warn('[persistence] on-connect relay sync failed; queued for replay:', err);
   }
+}
+
+/**
+ * Put a copy of a document back into the workspace, which lists it at `version`
+ * and has lost its content (`putCopyBack.ts`). False when the workspace has
+ * another version by now: another device was faster. The text of the pages in
+ * `textFollows` is left to the next sync.
+ */
+export async function putBackOnHost(
+  copy: DiagramDocument,
+  version: number,
+  textFollows: ReadonlySet<string>,
+): Promise<boolean> {
+  const { relayDocuments, saveToHost } = useRelayDocumentStore.getState();
+  // As every whole save: `pushRelaySaveOrQueue` says why.
+  const doc = stampCollectionMembership(
+    { ...copy, blobReferences: collectBlobReferences(copy) },
+    useCollectionStore.getState().assignments[copy.id],
+    relayDocuments[copy.id] !== undefined,
+  );
+  try {
+    await saveToHost(doc, version, { textFollows });
+  } catch (error) {
+    if (!(error instanceof VersionConflictError)) throw error;
+    // Live with the other copy by now, maybe: the news of that can be quicker than this answer.
+    if (isInStep(doc.id)) useDocumentRegistry.getState().setSyncState(doc.id, 'synced');
+    return false;
+  }
+  forgetRefusedSave(doc.id, doc.modifiedAt);
+  try {
+    // The news of this save can be quicker than its answer. Live by then, it may have been changed since.
+    if (!isInStep(doc.id)) saveDocumentToStorage({ ...doc, upToDateAt: doc.modifiedAt });
+    // The editor has its content, wherever that came from, so it can be saved from here on.
+    if (usePersistenceStore.getState().currentDocumentId === doc.id) usePersistenceStore.setState({ relayDocContentPending: false });
+  } catch (error) {
+    // No room for it here. The workspace has it.
+    console.warn('[persistence] the copy put back could not be stored here:', error);
+  }
+  return true;
 }
 
 /**

@@ -124,6 +124,17 @@ describe('the page strip', () => {
     view.unmount();
   });
 
+  it('puts the diagram’s tab out while a docked file is in the canvas’s place', () => {
+    const manual = { blobRef: 'a', sourceId: 'a', fileName: 'manual.pdf', mimeType: 'application/pdf' } as never;
+    act(() => session().setRelaxedFocus('split'));
+    render(<PageStrip />);
+    expect(lit()).toEqual(['Overview', 'Diagram 1']);
+    act(() => session().openFileViewerFor(manual));
+    expect(lit()).toEqual(['Overview']);
+    act(() => session().closeFileViewer());
+    expect(lit()).toEqual(['Overview', 'Diagram 1']);
+  });
+
   it('opens a page in the view it needs: a diagram switches Relaxed to the canvas', () => {
     render(<PageStrip />);
     fireEvent.click(tabNamed('Flow'));

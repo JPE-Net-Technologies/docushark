@@ -206,4 +206,6 @@
   padding: 6px 12px;
   font-size: 0.78rem;
   color: var(--text-secondary);
+  /* A document that isn't here yet says why and until when, on two lines. */
+  text-align: center;
 }

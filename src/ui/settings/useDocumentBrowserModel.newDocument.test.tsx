@@ -42,6 +42,7 @@ describe('New in the document browser (DSK-195)', () => {
     cleanup();
     h.signedIn = true;
     h.usable = true;
+    useConnectionStore.setState({ workspaceFull: null, refusedForRoomAt: null });
     useNotificationStore.getState().dismissAll();
     newDocument = vi.fn<(name?: string) => void>();
     newWorkspaceDocument = vi.fn<() => Promise<NewWorkspaceResult>>().mockResolvedValue({ ok: true, docId: 'doc-new' });
@@ -81,6 +82,34 @@ describe('New in the document browser (DSK-195)', () => {
 
     expect(newDocument).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(toastMessages().some((m) => /offline, so this is a local document/.test(m))).toBe(true));
+  });
+
+  it('creates a local document while the workspace is full, and says so', async () => {
+    // Made in the workspace, it couldn't be worked on until there's room.
+    useConnectionStore.setState({ workspaceFull: 'connections' });
+    const { result } = renderHook(() => useDocumentBrowserModel());
+    expect(result.current).toMatchObject({ canCreateInWorkspace: false, workspaceFull: true });
+
+    act(() => result.current.handleNewDocument());
+
+    expect(newDocument).toHaveBeenCalledTimes(1);
+    expect(newWorkspaceDocument).not.toHaveBeenCalled();
+    await waitFor(() => expect(toastMessages()).toEqual([expect.stringMatching(/workspace is full.*local document/)]));
+  });
+
+  it('does so again after the first, with nothing open that asks for room, and then no longer', () => {
+    vi.useFakeTimers();
+    try {
+      // The first New left the document that was refused.
+      useConnectionStore.setState({ workspaceFull: null, refusedForRoomAt: Date.now() });
+      const { result } = renderHook(() => useDocumentBrowserModel());
+      expect(result.current.newDocumentTarget).toBe('local');
+
+      act(() => void vi.advanceTimersByTime(121_000));
+      expect(result.current).toMatchObject({ newDocumentTarget: 'workspace', workspaceFull: false });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([true, false])('creates a local document for somebody who only views the workspace, and says so (online: %s)', async (online) => {

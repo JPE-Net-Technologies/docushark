@@ -10,10 +10,12 @@
  *   (the Documents card, and bulk tagging), which the copy in Trash then lost.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { usePersistenceStore } from './persistenceStore';
-import { useDocumentRegistry } from './documentRegistry';
+import { initializePersistence, usePersistenceStore } from './persistenceStore';
+import { activeDocReadOnlyReason, useDocumentRegistry } from './documentRegistry';
 import { setMovingToTrash } from './movingToTrash';
-import { OPEN_DOC_ID, closeDocument, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
+import { setNotLive } from './notLive';
+import { STORAGE_KEYS } from '../types/Document';
+import { closeDocument, OPEN_DOC_ID, openEditableDocument, openReadOnlyDocument, READ_ONLY_REASONS, workspaceRecord } from '../test/openDocument';
 
 beforeEach(() => {
   localStorage.clear();
@@ -31,7 +33,7 @@ afterEach(() => {
 
 const shownName = () => usePersistenceStore.getState().currentDocumentName;
 
-describe.each(['view-only', 'moving-to-trash'] as const)('the title of a read-only document (%s)', (why) => {
+describe.each(READ_ONLY_REASONS)('the title of a read-only document (%s)', (why) => {
   beforeEach(() => openReadOnlyDocument(why));
 
   it("can't be renamed", () => {
@@ -43,13 +45,13 @@ describe.each(['view-only', 'moving-to-trash'] as const)('the title of a read-on
 
   it("can't be renamed by id either, and says so", async () => {
     const result = await usePersistenceStore.getState().renameDocumentById(OPEN_DOC_ID, 'Renamed');
-    expect(result).toEqual({ ok: false, reason: why === 'view-only' ? 'read-only' : 'moving-to-trash' });
+    expect(result).toEqual({ ok: false, reason: why === 'view-only' ? 'read-only' : why });
     expect(shownName()).toBe('Plan');
   });
 
   it("can't be tagged", async () => {
     const result = await usePersistenceStore.getState().setDocumentTags(OPEN_DOC_ID, ['plans']);
-    expect(result).toEqual({ ok: false, reason: why === 'view-only' ? 'read-only' : 'moving-to-trash' });
+    expect(result).toEqual({ ok: false, reason: why === 'view-only' ? 'read-only' : why });
   });
 });
 
@@ -67,6 +69,35 @@ describe('a listed document on its way to Trash', () => {
   it("can't be tagged", async () => {
     const result = await usePersistenceStore.getState().setDocumentTags('other-doc', ['plans']);
     expect(result).toEqual({ ok: false, reason: 'moving-to-trash' });
+  });
+});
+
+// The last document reopens by name alone when its stored copy went to make
+// room. Nothing said it was open, so the gate took it for a new document, and
+// what was drawn on it was never saved.
+describe('a workspace document reopened at startup without its stored copy', () => {
+  function startWith(permission: 'owner' | 'viewer') {
+    useDocumentRegistry.setState({
+      entries: { [OPEN_DOC_ID]: { record: workspaceRecord(permission), isLoading: false } },
+      activeDocumentId: null,
+    });
+    usePersistenceStore.setState({ currentDocumentId: null, documents: {} });
+    localStorage.setItem(STORAGE_KEYS.CURRENT_DOCUMENT, OPEN_DOC_ID);
+    initializePersistence();
+    expect(usePersistenceStore.getState()).toMatchObject({ currentDocumentId: OPEN_DOC_ID, relayDocContentPending: true });
+  }
+  afterEach(() => usePersistenceStore.setState({ relayDocContentPending: false, isAwaitingRelayLoad: false }));
+
+  it('is the open one to the read-only gate too', () => {
+    startWith('owner');
+    expect(activeDocReadOnlyReason()).toBeNull();
+    setNotLive(OPEN_DOC_ID, 'not-here-yet');
+    expect(activeDocReadOnlyReason()).toBe('not-here-yet');
+  });
+
+  it("is view only when it's a viewer's", () => {
+    startWith('viewer');
+    expect(activeDocReadOnlyReason()).toBe('view-only');
   });
 });
 

@@ -55,6 +55,22 @@ describe('serializeDocForRest (JP-423)', () => {
     expect(serializeDocForRest(doc).tags).toEqual(['alpha', 'beta']);
   });
 
+  it('blanks the pages whose text follows by the sync as well', () => {
+    usePendingSyncPages.getState().markPending('rt-a', 'doc-1');
+    const doc = makeDoc();
+    expect(serializeDocForRest(doc, new Set(['rt-b', 'elsewhere'])).richTextPages?.pages).toMatchObject({
+      'rt-a': { content: '' },
+      'rt-b': { name: 'B', content: '' },
+    });
+    expect(doc.richTextPages?.pages['rt-b']?.content).toBe('<p>beta</p>');
+  });
+
+  it.each([{ upToDateAt: 5 }, { upToDateAt: 'unknown' as const }, { isInSyncData: true as const }])("leaves out this device's own note on its copy: %o", (note) => {
+    const doc = { ...makeDoc(), ...note };
+    expect(serializeDocForRest(doc)).toEqual(makeDoc());
+    expect(doc).toMatchObject(note);
+  });
+
   it('returns the input by reference when nothing is pending', () => {
     const doc = makeDoc();
     expect(serializeDocForRest(doc)).toBe(doc);

@@ -111,7 +111,8 @@
   border-radius: 10px;
 }
 
-.status-bar-conn--offline {
+.status-bar-conn--offline,
+.status-bar-conn--full {
   color: var(--warning);
   background: color-mix(in srgb, var(--warning) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);

@@ -36,6 +36,7 @@ vi.mock('../api/relayConnection', () => ({
 // token-aware reopen reads a realistic in-memory relay identity.
 import { ensureCollabSessionForDoc, chooseRelaySessionToken } from './ensureCollabSession';
 import { useConnectionStore } from '../store/connectionStore';
+import { clearNotLive, setNotLive, whyNotLive } from '../store/notLive';
 
 describe('ensureCollabSessionForDoc', () => {
   beforeEach(() => {
@@ -58,6 +59,22 @@ describe('ensureCollabSessionForDoc', () => {
 
     expect(collab.switchDocument).not.toHaveBeenCalled();
     expect(collab.startSession).not.toHaveBeenCalled();
+  });
+
+  it('a document opened with no session is opening: what signing out said of it is over at once', async () => {
+    setNotLive('doc-1', 'not-here-yet');
+    const opening = ensureCollabSessionForDoc('doc-1');
+    expect(whyNotLive('doc-1')).toBeNull(); // not only once the session has started
+    await opening;
+  });
+
+  it('a running session goes on saying that its document isn’t fully here', async () => {
+    setNotLive('doc-1', 'not-here-yet');
+    collab.isActive = true;
+    collab.config = { documentId: 'doc-1', serverUrl: 'ws://x/ws' };
+    await ensureCollabSessionForDoc('doc-1');
+    expect(whyNotLive('doc-1')).toBe('not-here-yet');
+    clearNotLive();
   });
 
   it('JP-392: restarts a token-less same-doc session once a valid token is available', async () => {

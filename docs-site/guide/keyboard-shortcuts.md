@@ -25,7 +25,7 @@ With nothing typed, the palette lists the actions you picked recently, then ever
 | Next page / previous page, writing pages then diagrams | `Alt+PgDn` / `Alt+PgUp` |
 | Rename the page you're on, also while writing | `F2` |
 | Find a page by name | `Ctrl+K`, then the name |
-| Move between the top bar, the page strip, your writing and the canvas | `F6` / `Shift+F6` |
+| Move between the top bar, the page strip, your writing, the canvas and a docked file | `F6` / `Shift+F6` |
 
 In a browser tab, `F6` belongs to the browser: use **Move focus to the canvas** and **Move focus to the text** in the command palette instead. The desktop app and an installed app pass `F6` to DocuShark. The desktop app also takes `Ctrl+PgDn` and `Ctrl+Tab` for the next page, and `Ctrl+PgUp` and `Ctrl+Shift+Tab` for the previous one; a browser keeps those for its own tabs. A Mac keyboard has no `PgUp` or `PgDn` keys (they're `Fn+↑` and `Fn+↓`), so finding the page with `Cmd+K` is often quicker there.
 

@@ -10,7 +10,7 @@ import { Editor } from '@tiptap/core';
 const h = vi.hoisted(() => ({ readOnly: false }));
 vi.mock('../store/documentRegistry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../store/documentRegistry')>()),
-  useActiveDocReadOnly: () => h.readOnly,
+  useActiveDocReadOnlyReason: () => (h.readOnly ? 'view-only' : null),
 }));
 import { extensions } from './TiptapEditor';
 import { TiptapEditorProvider } from './TiptapEditorContext';

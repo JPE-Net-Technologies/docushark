@@ -8,8 +8,8 @@
 .cloud-signin-overlay {
   position: fixed;
   inset: 0;
-  /* Above the Documents surface (9000), settings modals (10000) + toasts (9999)
-     — it portals to document.body but needs to win the z-stack regardless. */
+  /* Above the Documents surface (9000) + settings modals (10000) — it portals
+     to document.body but needs to win the z-stack regardless. */
   z-index: 10050;
   display: flex;
   align-items: center;
@@ -178,19 +178,6 @@
   background: var(--color-primary-alpha);
   border: 1px solid var(--color-primary-alpha);
   border-radius: 6px;
-}
-
-/* Post-sign-in confirmation beat (JP-420): a short "Connected to …" state
-   before the signed-in view takes over. */
-.cloud-connect__success {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 28px 12px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--success);
 }
 
 .cloud-connect__error {
@@ -426,7 +413,7 @@
   }
 }
 
-/* ── Remove Workspace (JP-237) — destructive zone, set apart from Disconnect ── */
+/* ── Remove from this device (JP-237) — destructive zone, set apart from Sign out ── */
 .cloud-connect__danger {
   margin-top: 12px;
   padding-top: 12px;
@@ -441,28 +428,6 @@
 
 .cloud-connect__btn--danger:not(:disabled):hover {
   filter: brightness(1.08);
-}
-
-.cloud-connect__confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--bg-tertiary);
-}
-
-.cloud-connect__confirm-text {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.45;
-  color: var(--text-secondary);
-}
-
-.cloud-connect__confirm-actions {
-  display: flex;
-  gap: 8px;
 }
 
 /* ── Workspace members + invites (JP-370) ───────────────────────────── */

@@ -19,20 +19,27 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   activeDocReadOnlyReason,
   isActiveDocReadOnly,
+  cannotAddNotice,
+  readOnlyExplanation,
+  readOnlyLabel,
   readOnlyNotice,
   useActiveDocReadOnlyReason,
   useDocumentRegistry,
 } from './documentRegistry';
 import { act, renderHook } from '@testing-library/react';
+import { useConnectionStore } from './connectionStore';
 import { setMovingToTrash } from './movingToTrash';
+import { clearNotLive, setNotLive } from './notLive';
 import type { ExternalDocument } from '../types/DocumentRegistry';
 import {
-  OPEN_DOC_ID,
   closeDocument,
+  OPEN_DOC_ID,
   openEditableDocument,
   openReadOnlyDocument,
+  READ_ONLY_REASONS,
   workspaceRecord,
 } from '../test/openDocument';
+import { useTransferStore } from './transferStore';
 
 function externalRecord(id: string): ExternalDocument {
   return {
@@ -221,6 +228,18 @@ describe('the read-only gate says why (activeDocReadOnlyReason)', () => {
     expect(activeDocReadOnlyReason()).toBeNull();
   });
 
+  it.each(READ_ONLY_REASONS.filter((why) => why !== 'moving-to-personal'))(
+    'on its way to Personal: that, whatever else is true (%s), and the other again when the move stops',
+    (why) => {
+      openReadOnlyDocument(why);
+      const { result } = renderHook(() => useActiveDocReadOnlyReason());
+      act(() => useTransferStore.getState().begin(OPEN_DOC_ID, 'to-personal'));
+      expect([activeDocReadOnlyReason(), result.current]).toEqual(['moving-to-personal', 'moving-to-personal']);
+      act(() => useTransferStore.getState().fail('no'));
+      expect([activeDocReadOnlyReason(), result.current]).toEqual([why, why]);
+    },
+  );
+
   it('the hook answers the same, and follows a change', () => {
     openEditableDocument();
     const { result } = renderHook(() => useActiveDocReadOnlyReason());
@@ -236,8 +255,72 @@ describe('the read-only gate says why (activeDocReadOnlyReason)', () => {
     expect(result.current).toBe('view-only');
   });
 
-  it('each reason has a sentence a surface can show', () => {
+  it('a workspace document that can’t go live: why, and editable once it can', () => {
+    openReadOnlyDocument('not-here-yet');
+    const { result } = renderHook(() => useActiveDocReadOnlyReason());
+    expect([activeDocReadOnlyReason(), result.current]).toEqual(['not-here-yet', 'not-here-yet']);
+    act(() => setNotLive(OPEN_DOC_ID, 'content-lost')); // the workspace has said why
+    expect([activeDocReadOnlyReason(), result.current]).toEqual(['content-lost', 'content-lost']);
+    act(() => clearNotLive());
+    expect([activeDocReadOnlyReason(), result.current]).toEqual([null, null]);
+  });
+
+  it('that is said of a workspace document alone, the one it is about, and only where it is what holds it back', () => {
+    const { result } = renderHook(() => useActiveDocReadOnlyReason());
+    const answers = () => [activeDocReadOnlyReason(), result.current];
+    const open = (record: object) =>
+      act(() => useDocumentRegistry.setState({ entries: { [OPEN_DOC_ID]: { record: record as never, isLoading: false } } }));
+    act(() => openReadOnlyDocument('not-here-yet'));
+
+    open({ ...workspaceRecord('owner'), type: 'cached' }); // its offline copy
+    expect(answers()).toEqual(['not-here-yet', 'not-here-yet']);
+    open(workspaceRecord('viewer'));
+    expect(answers()).toEqual(['view-only', 'view-only']);
+    open({ ...workspaceRecord('owner'), type: 'local' }); // moved to this device
+    expect(answers()).toEqual([null, null]);
+    open(workspaceRecord('owner'));
+    act(() => setMovingToTrash(OPEN_DOC_ID, true));
+    expect(answers()).toEqual(['moving-to-trash', 'moving-to-trash']);
+    act(() => setMovingToTrash(OPEN_DOC_ID, false));
+    act(() => setNotLive('another', 'not-here-yet'));
+    expect(answers()).toEqual([null, null]);
+    act(() => {
+      setNotLive(OPEN_DOC_ID, 'not-here-yet');
+      useDocumentRegistry.setState({ activeDocumentId: null }); // a new, unsaved document
+    });
+    expect(answers()).toEqual([null, null]);
+  });
+
+  it('says to sign in first of a document that isn’t fully here, to somebody who is signed out', () => {
+    useConnectionStore.setState({ token: null });
+    expect(readOnlyExplanation('not-here-yet')).toBe(
+      'This document isn’t fully on this device yet. You can edit it once you’re signed in.',
+    );
+    expect(cannotAddNotice('not-here-yet')).toBe(
+      'This document isn’t fully on this device yet, so nothing can be added to it. You can edit it once you’re signed in.',
+    );
+  });
+
+  it('each reason has its words, and one that keeps it from going live says when that ends', () => {
+    useConnectionStore.setState({ token: 'signed in' });
     expect(readOnlyNotice('view-only')).toBe('This document is view only');
     expect(readOnlyNotice('moving-to-trash')).toBe('This document is moving to Trash');
+    expect(readOnlyNotice('not-here-yet')).toBe('This document isn’t fully on this device yet');
+    expect(readOnlyExplanation('view-only')).toBe('This document is view only');
+    expect(readOnlyExplanation('not-here-yet')).toBe(
+      'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.',
+    );
+    expect(cannotAddNotice('moving-to-trash')).toBe('This document is moving to Trash, so nothing can be added to it.');
+    expect(cannotAddNotice('not-here-yet')).toBe(
+      'This document isn’t fully on this device yet, so nothing can be added to it. You can edit it once your workspace can be reached.',
+    );
+    expect(readOnlyLabel('not-here-yet')).toBe('Can’t be edited yet');
+    expect(readOnlyExplanation('content-lost')).toBe(
+      'The workspace has lost this document’s content. You can edit it once a copy has been put back.',
+    );
+    expect(cannotAddNotice('content-lost')).toBe(
+      'The workspace has lost this document’s content, so nothing can be added to it. You can edit it once a copy has been put back.',
+    );
+    expect(readOnlyLabel('content-lost')).toBe('Content lost');
   });
 });

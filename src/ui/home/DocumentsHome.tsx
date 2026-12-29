@@ -67,6 +67,8 @@ import { loadConnection, DEFAULT_CLOUD_BASE_URL } from '../../api/relayConnectio
 import { RailWorkspaceSwitcher } from './RailWorkspaceSwitcher';
 import { useIntegrationHubStore, workspaceIntegrationState } from '../../store/integrationHubStore';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
+import { workspaceIdFromRelayToken } from '../../api/relayTokenUser';
+import { useConnectionStore } from '../../store/connectionStore';
 import type { IntegrationProvider } from '../../api/webClient';
 import { importAsNewDocument } from '../../services/mirrorPageService';
 import { MirrorResourcePicker } from '../integrations/MirrorResourcePicker';
@@ -152,6 +154,7 @@ export function DocumentsHome({
     newDocumentTarget,
     canCreateInWorkspace,
     viewsOnly,
+    workspaceFull,
     handleNewDocument,
     handleNewWorkspaceDocument,
     handleNewLocalDocument,
@@ -309,6 +312,9 @@ export function DocumentsHome({
   // The last read failed (offline, say): the Storage page says so rather than
   // calculating for ever (DSK-310).
   const [relayUsageFailed, setRelayUsageFailed] = useState(false);
+  // A switch keeps the session signed in, and one workspace's numbers aren't another's.
+  const workspaceId = useConnectionStore((s) => workspaceIdFromRelayToken(s.token));
+  useEffect(() => setRelayUsage(null), [workspaceId]);
   // Keyed on `mainView` too (JP-443): returning from the storage view — where
   // a document may have been moved to personal or deleted to free space —
   // re-polls, so the meter (and the at-cap callout) reflects the freed bytes.
@@ -342,7 +348,7 @@ export function DocumentsHome({
     return () => {
       cancelled = true;
     };
-  }, [signedIn, mainView]);
+  }, [signedIn, mainView, workspaceId]);
 
   // JP-443: the cloud workspace is at (or over) its storage quota — new
   // uploads and growing saves are being refused by the relay. Drives the
@@ -366,9 +372,10 @@ export function DocumentsHome({
       cancelled = true;
     };
   }, []);
-  const openWebAccount = () => {
-    void opener.openExternalUrl(`${cloudBaseUrl.replace(/\/+$/, '')}/account`);
+  const openWebsite = (path: string) => {
+    void opener.openExternalUrl(`${cloudBaseUrl.replace(/\/+$/, '')}${path}`);
   };
+  const openWebAccount = () => openWebsite('/account');
 
   // Keep the Trash nav count accurate on open (other surfaces mutate the bin).
   useEffect(() => {
@@ -493,7 +500,7 @@ export function DocumentsHome({
       id: 'new-workspace',
       label: canCreateInWorkspace
         ? 'New workspace document'
-        : `New workspace document (${viewsOnly ? 'you can only view this workspace' : 'sign in or go online'})`,
+        : `New workspace document (${viewsOnly ? 'you can only view this workspace' : workspaceFull ? 'your workspace is full' : 'sign in or go online'})`,
       icon: <Cloud size={16} aria-hidden="true" />,
       disabled: !canCreateInWorkspace,
       checked: newDocumentTarget === 'workspace',
@@ -590,6 +597,7 @@ export function DocumentsHome({
             signedIn={signedIn}
             isConnectedToHost={isConnectedToHost}
             onOpenWebAccount={openWebAccount}
+            onCreateWorkspace={() => openWebsite('/onboard')}
           />
           <button
             className="dh-manage"

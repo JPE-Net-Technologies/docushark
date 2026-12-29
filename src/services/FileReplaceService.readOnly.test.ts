@@ -44,6 +44,8 @@ afterEach(() => closeDocument());
 describe.each([
   ['view-only', 'This document is view only, so nothing can be added to it.'],
   ['moving-to-trash', 'This document is moving to Trash, so nothing can be added to it.'],
+  ['not-here-yet', 'This document isn’t fully on this device yet, so nothing can be added to it. You can edit it once your workspace can be reached.'],
+  ['content-lost', 'The workspace has lost this document’s content, so nothing can be added to it. You can edit it once a copy has been put back.'],
 ] as const)('a read-only document (%s)', (why, notice) => {
   beforeEach(() => openReadOnlyDocument(why));
 

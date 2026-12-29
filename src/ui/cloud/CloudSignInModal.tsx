@@ -1,8 +1,7 @@
 /**
  * Cloud sign-in modal — overlay + centered card chrome around
  * <CloudConnectPanel/>. Mirrors `confirm/ConfirmDialog` (portal mount lives in
- * <CloudSignInHost/>), but the focus trap is widened beyond buttons because the
- * panel also has inputs, links, and a `<details>` disclosure.
+ * <CloudSignInHost/>).
  *
  * While a device-code sign-in is pending (the panel reports busy via
  * `onBusyChange`), a backdrop click does NOT dismiss — an accidental click-out
@@ -12,17 +11,13 @@
  * button also still work).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isEscapeForMenuAbove } from '../components/escapeLayers';
 import { useBackdropDismiss } from '../components/useBackdropDismiss';
+import { useDialogKeys } from '../components/useDialogKeys';
+import { useReturnFocus } from '../components/useReturnFocus';
 import { Cloud, X } from 'lucide-react';
 import { CloudConnectPanel } from './CloudConnectPanel';
 import bannerUrl from '../../assets/cloud-signin-banner.webp';
 import './CloudSignInModal.css';
-
-/** Focusable controls inside the modal — wider than ConfirmDialog's button-only
- *  trap (inputs / links / the Advanced `<summary>`). */
-const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
 
 interface CloudSignInModalProps {
   onClose: () => void;
@@ -36,34 +31,12 @@ export function CloudSignInModal({ onClose }: CloudSignInModalProps) {
   // animation end so a later blocked click can re-trigger it.
   const [pulsing, setPulsing] = useState(false);
 
+  useReturnFocus();
+  // A question this window asks ("Leave …?") keeps its own Escape.
+  useDialogKeys(dialogRef, onClose);
   useEffect(() => {
     closeRef.current?.focus();
-
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        // The location select's open list takes its own Escape (DSK-93).
-        if (isEscapeForMenuAbove(e, dialogRef.current)) return;
-        e.preventDefault();
-        onClose();
-        return;
-      }
-      if (e.key === 'Tab') {
-        const focusables = dialogRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE);
-        if (!focusables || focusables.length === 0) return;
-        const first = focusables[0]!;
-        const last = focusables[focusables.length - 1]!;
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    document.addEventListener('keydown', handleKey, true);
-    return () => document.removeEventListener('keydown', handleKey, true);
-  }, [onClose]);
+  }, []);
 
   // A press on the backdrop itself (not a drag from inside the card, and not
   // one that only dismissed the location select's open list, DSK-93).

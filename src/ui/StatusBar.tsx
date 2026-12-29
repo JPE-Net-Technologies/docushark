@@ -26,11 +26,13 @@
  */
 
 import { useMemo } from 'react';
-import { WifiOff, RefreshCw } from 'lucide-react';
+import { WifiOff, RefreshCw, Users } from 'lucide-react';
 import { useSessionStore } from '../store/sessionStore';
 import { useDocumentStore } from '../store/documentStore';
 import { useConnectionStore } from '../store/connectionStore';
+import { isNotLive, readOnlyExplanation, useActiveDocReadOnlyReason } from '../store/documentRegistry';
 import { useSharedDocOffline } from '../collaboration/sharedDocOffline';
+import { useWorkspaceFullMessage } from './cloud/useWorkspaceFullMessage';
 import { useBreakpoint } from './layout/useBreakpoint';
 import { useActiveSurface } from './layout/useActiveSurface';
 import { ProseReadout } from './DocumentStats';
@@ -76,12 +78,25 @@ export function StatusBar() {
   // it stays visible the whole time you're offline — including a doc opened
   // offline-from-start where no provider ever attaches and no toast can fire.
   const sharedOffline = useSharedDocOffline();
+  // One that can't go live takes no changes, so none are kept or sent.
+  const readOnlyReason = useActiveDocReadOnlyReason();
   const connStatus = useConnectionStore((s) => s.status);
   const reconnectPhase = useConnectionStore((s) => s.reconnectPhase);
+  const fullMessage = useWorkspaceFullMessage();
   const reconnecting =
     connStatus === 'connecting' ||
     connStatus === 'authenticating' ||
     reconnectPhase === 'reconnecting';
+  const connection = fullMessage
+    ? { state: 'full', icon: Users, label: 'Workspace full', title: fullMessage }
+    : reconnecting
+      ? { state: 'reconnecting', icon: RefreshCw, label: 'Reconnecting…', title: 'Reconnecting to the workspace…' }
+      : {
+          state: 'offline',
+          icon: WifiOff,
+          label: 'Offline',
+          title: `You're offline. ${isNotLive(readOnlyReason) ? readOnlyExplanation(readOnlyReason) : 'Changes are saved on this device and will sync when you reconnect.'}`,
+        };
 
   const syncStatusText = useMemo(() => {
     if (!blobSyncProgress) return null;
@@ -114,19 +129,12 @@ export function StatusBar() {
 
       {/* Right Section: ambient state, then the canvas's counts */}
       <div className="status-bar-section status-bar-right">
-        {/* Ambient connection status — offline / reconnecting */}
+        {/* Ambient connection status — offline / reconnecting / no room */}
         {sharedOffline && (
           <>
-            <span
-              className={`status-bar-conn status-bar-conn--${reconnecting ? 'reconnecting' : 'offline'}`}
-              title={
-                reconnecting
-                  ? 'Reconnecting to the workspace…'
-                  : "You're offline. Changes are saved on this device and will sync when you reconnect."
-              }
-            >
-              <Icon icon={reconnecting ? RefreshCw : WifiOff} size={13} />
-              <span>{reconnecting ? 'Reconnecting…' : 'Offline'}</span>
+            <span className={`status-bar-conn status-bar-conn--${connection.state}`} title={connection.title}>
+              <Icon icon={connection.icon} size={13} />
+              <span>{connection.label}</span>
             </span>
             {(editingGroupId || syncStatusText || describesCanvas) && <div className="status-bar-divider" />}
           </>

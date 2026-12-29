@@ -6,11 +6,16 @@
  * `DocumentPermissionsDialog` (per-document shares, its own modal in a different
  * visual language, which dead-ended by telling you to go find the other one).
  *
- * **The structure is the inheritance chain.** Read top to bottom:
+ * **The structure is the inheritance chain**, starting with what was asked about.
+ * Opened from a document:
  *
- *     Workspace     → who is in it, and who that makes an owner of everything
- *     Collection    → placeholder; collections don't carry grants yet
- *     This document → the owner plus explicitly shared people
+ *     This document        → the owner plus explicitly shared people
+ *     Anyone with the link → whether it's published
+ *     Collection           → placeholder; collections don't carry grants yet
+ *     Workspace            → who is in it, and who that makes an owner of everything
+ *
+ * So the first bin somebody meets there takes a person off the document, not out of
+ * the workspace. Opened from the workspace, there's no document, and it comes first.
  *
  * That shape is chosen because it makes provenance legible without knowing the
  * data model, and because a future access policy is simply another rung that
@@ -40,10 +45,12 @@ import { userFromRelayToken } from '../../api/relayTokenUser';
 import { useConnectionStore } from '../../store/connectionStore';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { useAccessPanelStore, type AccessScope } from './accessPanelStore';
-import { useWorkspaceDirectory } from '../../store/workspaceDirectoryStore';
+import { UNKNOWN_PERSON, usePersonName, useWorkspaceDirectory } from '../../store/workspaceDirectoryStore';
+import { confirmDialog } from '../confirm/confirmStore';
 import { WorkspaceRung } from './WorkspaceRung';
 import { DocumentRung } from './DocumentRung';
 import { PublishRung } from './PublishRung';
+import { hasLeft } from './hasLeft';
 import type { RemoteDocument } from '../../types/DocumentRegistry';
 import './AccessPanel.css';
 
@@ -84,6 +91,11 @@ function Rung({ name, summary, granting, muted = false, rungRef, children }: Run
       </div>
     </li>
   );
+}
+
+/** A placeholder until collections carry grants, so the shape is visible. */
+function CollectionRung({ summary }: { summary: string }) {
+  return <Rung name="Collection" summary={summary} granting={false} muted />;
 }
 
 export function AccessPanel({ scope, documentId, focus = null, onClose }: AccessPanelProps) {
@@ -140,16 +152,39 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
   // model at all, so say so rather than rendering an inert rung.
   const showDocumentRung = scope === 'document' && documentId !== null;
 
-  // Same problem as the signed-in card: `ownerName` is frequently missing and
-  // falls back to a UUID. Resolve against the roster before putting a name in
-  // front of a customer.
+  // Same problem as the signed-in card: `ownerName` is frequently missing, or a
+  // UUID. The roster names them before either is put in front of a customer.
+  const ownerName = usePersonName(remote?.ownerId, remote?.ownerName);
   const ownerSummary = useMemo(() => {
     if (!remote) return 'Only workspace documents can be shared';
     if (remote.ownerId === signedInAs) return 'You own it';
-    const fromRoster = roster.find((m) => m.userId === remote.ownerId);
-    const name = fromRoster?.displayName || remote.ownerName;
-    return name ? `${name} owns it` : 'Its owner isn’t known here';
-  }, [remote, roster, signedInAs]);
+    if (hasLeft(remote.ownerId, roster)) return 'Its owner has left the workspace';
+    return ownerName === UNKNOWN_PERSON ? 'Its owner isn’t known here' : `${ownerName} owns it`;
+  }, [remote, roster, signedInAs, ownerName]);
+
+  // Changes under "This document" that aren't saved go with the panel, however it's
+  // closed (the X, Escape, a click outside), so it asks first.
+  const unsaved = useRef(false);
+  const noteUnsaved = useCallback((now: boolean) => {
+    unsaved.current = now;
+  }, []);
+  const asking = useRef(false);
+  const requestClose = useCallback(async () => {
+    if (asking.current) return;
+    if (unsaved.current) {
+      asking.current = true;
+      const discard = await confirmDialog({
+        title: 'Discard changes?',
+        message: 'Your changes to who has access to this document aren’t saved yet.',
+        confirmLabel: 'Discard changes',
+        cancelLabel: 'Keep editing',
+        danger: true,
+      });
+      asking.current = false;
+      if (!discard) return;
+    }
+    onClose();
+  }, [onClose]);
 
   const subtitle = showDocumentRung ? (record?.name ?? 'Document') : undefined;
 
@@ -157,7 +192,7 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
     <ModalShell
       title="Access"
       subtitle={subtitle}
-      onClose={onClose}
+      onClose={requestClose}
       className="access-panel"
     >
       {loading ? (
@@ -180,37 +215,16 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
       ) : null}
 
       <ol className="access-ladder">
-        <Rung
-          name="Workspace"
-          summary={
-            owners.length > 0
-              ? `${roster.length} ${roster.length === 1 ? 'member' : 'members'} · ${owners.length} with full access`
-              : `${roster.length} ${roster.length === 1 ? 'member' : 'members'}`
-          }
-          granting
-        >
-          <WorkspaceRung roster={roster} currentUserId={signedInAs} onRosterChange={setRoster} />
-        </Rung>
-
-        <Rung
-          name="Collection"
-          summary={showDocumentRung ? 'Collections don’t grant access yet' : 'Not available yet'}
-          granting={false}
-          muted
-        />
-
         {showDocumentRung ? (
-          <Rung
-            name="This document"
-            summary={
-              remote
-                ? ownerSummary
-                : 'Only workspace documents can be shared'
-            }
-            granting={!!remote}
-          >
+          <Rung name="This document" summary={ownerSummary} granting={!!remote}>
             {remote ? (
-              <DocumentRung documentId={documentId!} record={remote} roster={roster} />
+              <DocumentRung
+                documentId={documentId!}
+                record={remote}
+                roster={roster}
+                rosterLoading={loading}
+                onUnsavedChange={noteUnsaved}
+              />
             ) : (
               <p className="access-panel__hint">
                 This document is on this device only. Move it to the workspace to
@@ -235,6 +249,22 @@ export function AccessPanel({ scope, documentId, focus = null, onClose }: Access
             />
           </Rung>
         ) : null}
+
+        {showDocumentRung ? <CollectionRung summary="Collections don’t grant access yet" /> : null}
+
+        <Rung
+          name="Workspace"
+          summary={
+            owners.length > 0
+              ? `${roster.length} ${roster.length === 1 ? 'member' : 'members'} · ${owners.length} with full access`
+              : `${roster.length} ${roster.length === 1 ? 'member' : 'members'}`
+          }
+          granting
+        >
+          <WorkspaceRung roster={roster} currentUserId={signedInAs} onRosterChange={setRoster} />
+        </Rung>
+
+        {showDocumentRung ? null : <CollectionRung summary="Not available yet" />}
       </ol>
     </ModalShell>
   );

@@ -36,8 +36,10 @@ function plan(shapes: object[], text: string, more: object = {}): DiagramDocumen
     ...more,
   } as unknown as DiagramDocument;
 }
-const workspaceHas = (answer: () => Promise<unknown>) =>
-  useRelayDocumentStore.getState().setProvider({ getDocument: answer } as unknown as DocumentProvider);
+const workspaceHas = (answer: () => Promise<unknown>, listed: string[] = ['plan']) =>
+  useRelayDocumentStore
+    .getState()
+    .setProvider({ getDocument: answer, listDocuments: async () => listed.map((id) => ({ id })) } as unknown as DocumentProvider);
 const personal = () => useDocumentRegistry.getState().getLocalDocuments();
 const said = () => useNotificationStore.getState().notifications.map((n) => n.message);
 
@@ -53,9 +55,17 @@ beforeEach(() => {
 
 describe('a queued save', () => {
   it('is left to be sent when the workspace doesn’t have the document', async () => {
-    workspaceHas(async () => Promise.reject(new RelayError(404, '/api/docs/plan', 'not found')));
+    workspaceHas(async () => Promise.reject(new RelayError(404, '/api/docs/plan', 'not found')), ['another']);
     expect(await keepQueuedWorkApart(plan([shape('mine')], ''))).toBe(false);
     expect(personal()).toEqual([]);
+  });
+
+  // Sent, it would be the document for everybody, and another device may have a newer copy.
+  it('waits when the workspace lists the document and has lost its content', async () => {
+    workspaceHas(async () => Promise.reject(new RelayError(404, '/api/docs/plan', 'not found')));
+    await expect(keepQueuedWorkApart(plan([shape('mine')], ''))).rejects.toMatchObject({ status: 404 });
+    expect(personal()).toEqual([]);
+    expect(said()).toEqual([]);
   });
 
   it('of a document the workspace has becomes a personal copy, and says so', async () => {

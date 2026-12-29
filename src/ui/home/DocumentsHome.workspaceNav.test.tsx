@@ -8,7 +8,10 @@ import { DocumentsHome } from './DocumentsHome';
 import { clearRememberedWorkspaceId } from '../../store/activeWorkspace';
 import { useConnectionStore } from '../../store/connectionStore';
 import { useDocumentRegistry } from '../../store/documentRegistry';
+import { useRelayDocumentStore } from '../../store/relayDocumentStore';
+import { saveConnection } from '../../api/relayConnection';
 import { webClient } from '../../api/webClient';
+import { opener } from '../../platform/opener';
 
 const signInTo = (id: string) =>
   useConnectionStore.getState().setToken(`x.${btoa(JSON.stringify({ wsp: [{ id, role: 'member' }] }))}.x`, null);
@@ -42,6 +45,7 @@ afterEach(async () => {
   // Its answer lands before the page goes.
   await act(async () => {});
   cleanup();
+  useRelayDocumentStore.getState().setProvider(null);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -97,5 +101,50 @@ describe("the sidebar's workspace entries (DSK-94)", () => {
     act(() => useConnectionStore.getState().reset());
     expect(entry('Cloud')).toBeUndefined();
     expect(entry('Offline')).toBeDefined();
+  });
+});
+
+describe("the workspace menu's way to one of their own", () => {
+  it('opens the page that sets one up, on the site this device signed in to', async () => {
+    await saveConnection('https://relay.example', 'token', { cloudBaseUrl: 'https://site.example/' });
+    vi.spyOn(webClient, 'listWorkspaces').mockResolvedValue([
+      { id: 'ws-a', name: 'Harbour Survey', slug: null, region: 'yyz', role: 'member' },
+    ]);
+    const open = vi.spyOn(opener, 'openExternalUrl').mockResolvedValue(true);
+    signInTo('ws-a');
+    render(<DocumentsHome onLeaveToEditor={() => {}} />);
+    await act(async () => {});
+    await act(async () => fireEvent.click(document.querySelector('.dh-switch')!));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Create your own workspace' }));
+    expect(open.mock.calls).toEqual([['https://site.example/onboard']]);
+  });
+});
+
+describe('after switching to another workspace', () => {
+  it('nothing of the one before stays in the sidebar: not its name, nor its storage', async () => {
+    const answers: ((usage: object) => void)[] = [];
+    const getUsage = () => new Promise((resolve) => answers.push(resolve));
+    // As a switch does it: the name is saved first, then the token changes, and the session stays signed in.
+    const switchTo = async (id: string, workspaceName: string) => {
+      await act(async () => {
+        await saveConnection('https://relay.test', id, { workspaceName });
+        signInTo(id);
+        useRelayDocumentStore.getState().setProvider({ getUsage } as never);
+      });
+    };
+    const sidebar = () => document.querySelector('.dh-switch')!.textContent! + document.querySelector('.dh-storage')!.textContent!;
+
+    await switchTo('ws-a', 'Harbour Survey');
+    render(<DocumentsHome onLeaveToEditor={() => {}} />);
+    await act(async () => answers[0]!({ storageBytes: 3 * 1024 ** 3, storageQuota: 9 * 1024 ** 3 }));
+    expect(sidebar()).toContain('Harbour Survey');
+    expect(sidebar()).toContain('3.00 GB');
+
+    await switchTo('ws-b', 'Tidewater Trust');
+    expect(sidebar()).toContain('Tidewater Trust');
+    expect(sidebar()).not.toContain('Harbour Survey');
+    expect(sidebar()).not.toContain('3.00 GB');
+    await act(async () => answers[1]!({ storageBytes: 5 * 1024 ** 3, storageQuota: 9 * 1024 ** 3 }));
+    expect(sidebar()).toContain('5.00 GB');
   });
 });

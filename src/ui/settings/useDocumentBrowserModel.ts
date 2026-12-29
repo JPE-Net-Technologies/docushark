@@ -12,20 +12,21 @@
  */
 
 import { useState, useCallback, useMemo, useEffect } from 'react';
-import { transferErrorCode, transferErrorText, type TransferErrorCode } from '../../services/transferErrors';
-import { activeDocReadOnlyReason, useDocumentRegistry, type ReadOnlyReason } from '../../store/documentRegistry';
+import { maybeInWorkspaceText, notMovedText, transferErrorText, type TransferErrorCode } from '../../services/transferErrors';
+import { activeDocReadOnlyReason, readOnlyNotice, useDocumentRegistry, type ReadOnlyReason } from '../../store/documentRegistry';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
 import {
   usePersistenceStore,
   loadDocumentFromStorage,
   saveDocumentToStorage,
-  NoRoomToOpenError,
 } from '../../store/persistenceStore';
 import {
   useConnectionStore,
   useIsRelayAuthenticated,
   useRelaySessionUsable,
   relaySessionUsable,
+  useWorkspaceFullLately,
+  workspaceFullLately,
 } from '../../store/connectionStore';
 import {
   useRelayDocumentStore,
@@ -60,6 +61,8 @@ import { tagsMatch } from '../../types/DocumentTags';
 import { isSyncedDocument, type DocumentRecord } from '../../types/DocumentRegistry';
 import { confirmDialog, promptDialog } from '../confirm/confirmStore';
 import { openDocumentById } from '../../services/openDocument';
+import { peopleWith } from '../home/PeopleStack';
+import { UNKNOWN_PERSON } from '../../store/workspaceDirectoryStore';
 
 /** Document type axis the nav rail / filter row toggles. `'shared'` (JP-444)
  *  is relay-backed docs owned by someone other than the signed-in user. */
@@ -274,6 +277,8 @@ export interface DocumentBrowserModel {
   canCreateInWorkspace: boolean;
   /** Their role lets them only view the workspace: nothing is made in it. */
   viewsOnly: boolean;
+  /** The workspace had no room for one more connection a moment ago, so nothing is made in it now. */
+  workspaceFull: boolean;
   handleNewDocument: () => void;
   /** The New menu's explicit workspace choice; a no-op when unavailable. */
   handleNewWorkspaceDocument: () => void;
@@ -330,7 +335,6 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   const isLoadingList = useRelayDocumentStore((s) => s.isLoadingList);
   const relayStoreError = useRelayDocumentStore((s) => s.error);
   const fetchDocumentList = useRelayDocumentStore((s) => s.fetchDocumentList);
-  const loadRelayDocument = useRelayDocumentStore((s) => s.loadRelayDocument);
   const deleteFromHost = useRelayDocumentStore((s) => s.deleteFromHost);
   const trashRelayDocument = useRelayDocumentStore((s) => s.trashRelayDocument);
   const isAvailableOffline = useRelayDocumentStore((s) => s.isAvailableOffline);
@@ -556,8 +560,11 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   // New creates where you are working (DSK-195): a workspace document when
   // signed in with a usable relay session, unless the Local filter is on, and a
   // local document otherwise. "New local document" stays an explicit choice.
+  // A full workspace has no live connection to give, and a new document has no
+  // copy here to work on without one.
   const viewsOnly = !mayAddToWorkspace(currentUser?.role);
-  const canCreateInWorkspace = signedIn && relaySessionUsable && !viewsOnly;
+  const workspaceFull = useWorkspaceFullLately();
+  const canCreateInWorkspace = signedIn && relaySessionUsable && !viewsOnly && !workspaceFull;
   const newDocumentTarget: 'workspace' | 'local' =
     canCreateInWorkspace && filterMode !== 'local' ? 'workspace' : 'local';
 
@@ -586,14 +593,16 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
             .info(
               viewsOnly
                 ? 'You can only view this workspace, so this is a local document.'
-                : "You're offline, so this is a local document. Move it to your workspace when you're back online.",
+                : workspaceFull
+                  ? "Your workspace is full right now, so this is a local document. Move it to your workspace when there's room."
+                  : "You're offline, so this is a local document. Move it to your workspace when you're back online.",
             );
         });
       }
       return;
     }
     createInWorkspace();
-  }, [newDocumentTarget, newDocument, createInWorkspace, signedIn, filterMode, viewsOnly]);
+  }, [newDocumentTarget, newDocument, createInWorkspace, signedIn, filterMode, viewsOnly, workspaceFull]);
 
   /** The New menu's explicit choices: workspace (when available) and local. */
   const handleNewWorkspaceDocument = useCallback(() => {
@@ -697,13 +706,9 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
           actionLabel: 'Undo',
           onAction: () => {
             void (async () => {
-              const { useTrashStore } = await import('../../store/trashStore');
+              const { useTrashStore, notRestored } = await import('../../store/trashStore');
               const restored = await useTrashStore.getState().restore(docId);
-              if (!restored) {
-                useNotificationStore
-                  .getState()
-                  .error('Couldn’t restore — the document is no longer in the Trash.');
-              }
+              if (!restored) useNotificationStore.getState().error(notRestored(docId, record.name));
             })();
           },
           duration: 8000,
@@ -861,6 +866,12 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   const handlePublishToRelay = useCallback(
     async (docId: string) => {
       if (!currentUser?.id) return;
+      // Moved now, it couldn't be edited until there's room: there it needs a live connection first.
+      if (workspaceFullLately()) {
+        const { useNotificationStore } = await import('../../store/notificationStore');
+        useNotificationStore.getState().warning("Your workspace is full right now. Move the document when there's room.");
+        return;
+      }
       if (isTransferRunning(useTransferStore.getState().phase)) {
         const { useNotificationStore } = await import('../../store/notificationStore');
         useNotificationStore.getState().warning('A document transfer is already in progress.');
@@ -1003,37 +1014,36 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         useNotificationStore.getState().error('Transfer service not ready');
         return;
       }
-      try {
-        // Pull the latest snapshot from the relay into localStorage so the
-        // transfer service can read it as the source-of-truth before
-        // mutating its relay-side fields.
-        const doc = await loadRelayDocument(docId);
-        usePersistenceStore.getState().loadRemoteDocument(doc);
-      } catch (error) {
-        const { useNotificationStore } = await import('../../store/notificationStore');
-        // No room for the latest copy: the transfer would read an older one, so the move stops (DSK-315).
-        const detail =
-          error instanceof NoRoomToOpenError
-            ? `this browser’s storage has no room for the latest copy of “${error.documentName}”. ` +
-              'Settings → Storage shows what uses the space.'
-            : friendlyTransferError(
-                error instanceof Error ? error.message : 'Failed to fetch relay document',
-                transferErrorCode(error),
-              );
-        useNotificationStore.getState().error(`Move to Personal failed: ${detail}`);
-        return;
-      }
+      const isAgreed = await confirmDialog({
+        title: `Move “${record.name}” to Personal?`,
+        message: `${whoLosesIt(record, currentUser?.id)} It stays on this device only.`,
+        details: 'Its earlier versions are deleted, and a link you published stops working.',
+        confirmLabel: 'Move to personal',
+        danger: true,
+      });
+      // Another transfer can have started while the question was open.
+      if (!isAgreed || isTransferRunning(useTransferStore.getState().phase)) return;
 
       useTransferStore.getState().begin(docId, 'to-personal');
       const result = await service.transferToPersonal(docId, {
         onProgress: (phase) => useTransferStore.getState().setPhase(phase),
       });
+      const personal = result.document;
+      const isMaybeThere = result.unsettled === true;
+      if (personal && (result.success || isMaybeThere)) {
+        // The list only ever registers *remote* docs, so this is what shows it.
+        useDocumentRegistry.getState().registerLocal(getDocumentMetadata(personal));
+        // It takes the place of the document, which was left if it was deleted,
+        // unless something else was opened meanwhile.
+        const { currentDocumentId: open, isDirty, loadDocument } = usePersistenceStore.getState();
+        if (open === docId || (open === null && !isDirty)) loadDocument(personal.id);
+      }
       if (!result.success) {
-        useTransferStore.getState().fail(friendlyTransferError(result.error, result.code));
+        const isListed = useDocumentRegistry.getState().hasDocument(docId);
+        const text = isMaybeThere ? maybeInWorkspaceText(record.name) : notMovedText(record.name, result.code, isListed);
+        useTransferStore.getState().fail(text);
         const { useNotificationStore } = await import('../../store/notificationStore');
-        useNotificationStore
-          .getState()
-          .error(`Move to Personal failed: ${friendlyTransferError(result.error, result.code)}`);
+        useNotificationStore.getState().error(text, isMaybeThere ? { category: 'permanent' } : {});
         return;
       }
       // The doc is now personal; a workspace collection can't hold it (JP-366).
@@ -1041,19 +1051,12 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       // the client-side assignment too so the store doesn't keep counting it
       // as a member (mirrors handlePublishToRelay's clear in the other direction).
       useCollectionStore.getState().assignDocument(docId, null);
-
-      // The doc was just DELETEd from the relay, so refresh the remote list
-      // (it'll be absent from it now) and then re-register the converted doc as
-      // Local. fetchDocumentList only ever registers *remote* docs, so without
-      // this registerLocal the now-personal doc would vanish from the browser
-      // even though its data is safely in localStorage.
-      await fetchDocumentList();
-      if (result.document) {
-        useDocumentRegistry.getState().registerLocal(getDocumentMetadata(result.document));
-      }
       useTransferStore.getState().reset();
+      // As for any deleted document: nothing else ever removes its sync data.
+      await purgeLocalDocRoom(docId);
+      await fetchDocumentList();
     },
-    [entries, loadRelayDocument, fetchDocumentList]
+    [entries, currentUser, fetchDocumentList]
   );
 
   const handleExport = useCallback(() => {
@@ -1443,6 +1446,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     newDocumentTarget,
     canCreateInWorkspace,
     viewsOnly,
+    workspaceFull,
     handleNewDocument,
     handleNewWorkspaceDocument,
     handleNewLocalDocument,
@@ -1621,14 +1625,27 @@ function stayingMessage(count: number, blocked: DeleteRefusal): string {
 
 /** Why a document's name or tags can't change now, for a toast; null for any other refusal. */
 function cantChangeNote(reason: string): string | null {
-  if (reason === 'moving-to-trash') return readOnlyNote('moving-to-trash');
+  if (reason === 'moving-to-trash' || reason === 'moving-to-personal') return readOnlyNote(reason);
+  if (reason === 'not-here-yet' || reason === 'content-lost') return readOnlyNote(reason);
   if (reason === 'read-only') return readOnlyNote('view-only');
   return null;
 }
 
+/** Who loses a workspace document that is taken out of it, for the question before. */
+function whoLosesIt(record: DocumentRecord, userId: string | undefined): string {
+  const others = peopleWith(record).filter(({ id }) => id !== userId);
+  if (others.length === 0) return 'It leaves the workspace for everyone who can open it there.';
+  const named = others.filter(({ name }) => name !== UNKNOWN_PERSON).slice(0, 3).map(({ name }) => name);
+  const rest = others.length - named.length;
+  if (rest > 0) named.push(rest === 1 ? '1 other person' : `${rest} other people`);
+  const last = named.pop();
+  const names = named.length > 0 ? `${named.join(', ')} and ${last}` : last;
+  return `It leaves the workspace for everyone: ${names} will lose it.`;
+}
+
 /** Why the read-only gate holds a document, as these toasts put it. */
 function readOnlyNote(reason: ReadOnlyReason): string {
-  return reason === 'moving-to-trash' ? 'the document is moving to Trash' : 'the document is view only';
+  return readOnlyNotice(reason).replace(/^(This|The)\b/, 'the');
 }
 
 /** Check if user can delete a document */
@@ -1693,7 +1710,8 @@ export function canPublishToRelay(record: DocumentRecord, relayUsable: boolean, 
 }
 
 /** Check if user can move a relay document back to personal. Gated on a usable
- *  relay session (valid cached token), not the live WS (see canPublishToRelay). */
+ *  relay session (valid cached token), not the live WS (see canPublishToRelay).
+ *  The workspace deletes nothing for a Viewer, their own documents included. */
 export function canMoveToPersonal(
   record: DocumentRecord,
   relayUsable: boolean,
@@ -1701,6 +1719,6 @@ export function canMoveToPersonal(
   userRole?: string
 ): boolean {
   if (record.type !== 'remote') return false;
-  if (!relayUsable) return false;
+  if (!relayUsable || !mayAddToWorkspace(userRole)) return false;
   return record.permission === 'owner' || record.ownerId === userId || managesWorkspace(userRole);
 }

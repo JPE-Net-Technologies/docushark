@@ -28,6 +28,8 @@ import {
 import { getProseSchema } from '../collaboration/proseSchema';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import type { YjsDocument } from '../collaboration/YjsDocument';
+import { workspaceFullLately } from '../store/connectionStore';
+import { activeDocReadOnlyReason, readOnlyNotice } from '../store/documentRegistry';
 import { usePersistenceStore } from '../store/persistenceStore';
 import { useRichTextPagesStore } from '../store/richTextPagesStore';
 import { mayAddToWorkspace } from '../store/workspaceRole';
@@ -66,12 +68,28 @@ export interface MirrorPageResult {
  * The live session's shared doc when it is bound to the document that is OPEN,
  * else null. A stale binding (a doc switch that kept the previous session)
  * would write the mirror into the previously open document (DSK-192).
+ *
+ * Null too for a document that takes no edits, and until its views follow the
+ * shared doc: a page written before that is there twice for everybody once the
+ * workspace's own copy of it arrives.
  */
 function boundYjsDoc(): YjsDocument | null {
   const collab = useCollaborationStore.getState();
   const yjsDoc = collab.getYjsDocument();
   const openDocId = usePersistenceStore.getState().currentDocumentId;
-  return collab.isActive && yjsDoc && collab.config?.documentId === openDocId ? yjsDoc : null;
+  if (!collab.isActive || !yjsDoc || collab.config?.documentId !== openDocId) return null;
+  return collab.isAdopted && activeDocReadOnlyReason() === null ? yjsDoc : null;
+}
+
+/** Why {@link boundYjsDoc} has none, and what can be done about it. */
+function whyNotBound(): string {
+  const reason = activeDocReadOnlyReason();
+  if (reason) return `${readOnlyNotice(reason)}, so no page can be added or refreshed.`;
+  const { isActive, isAdopted, config } = useCollaborationStore.getState();
+  if (isActive && !isAdopted && config?.documentId === usePersistenceStore.getState().currentDocumentId) {
+    return 'The document is still opening. Try again in a moment.';
+  }
+  return 'Mirror pages need a workspace document. Open one, or move this document to your workspace, and try again.';
 }
 
 /**
@@ -87,12 +105,7 @@ export function canAddMirrorPage(): boolean {
 function resolveYjsDoc(deps: MirrorPageDeps): YjsDocument {
   if (deps.yjsDoc) return deps.yjsDoc;
   const yjsDoc = boundYjsDoc();
-  if (!yjsDoc) {
-    throw new MirrorPageError(
-      'no_live_doc',
-      'Mirror pages need a workspace document. Open one, or move this document to your workspace, and try again.',
-    );
-  }
+  if (!yjsDoc) throw new MirrorPageError('no_live_doc', whyNotBound());
   return yjsDoc;
 }
 
@@ -201,22 +214,17 @@ const BIND_TIMEOUT_MS = 15_000;
 const BIND_POLL_MS = 100;
 
 /**
- * Ready to write into a document that was only just created: bound to its
- * session, and that session's Y.Doc adopted into the views. Before the adopt, a
- * new page would be replaced by the relay's page list a moment later, and the
- * rename by its name (both seen on the local stack).
+ * Resolve once a document that was only just created is ready for the mirror
+ * page. Written before its views follow the shared doc, the page would be
+ * replaced by the relay's page list a moment later, and the rename by its name
+ * (both seen on the local stack).
  */
-function newDocumentReady(): boolean {
-  return canAddMirrorPage() && useCollaborationStore.getState().isAdopted;
-}
-
-/** Resolve once the new document is ready for the mirror page. */
 function untilMirrorTarget(timeoutMs: number): Promise<void> {
-  if (newDocumentReady()) return Promise.resolve();
+  if (canAddMirrorPage()) return Promise.resolve();
   return new Promise((resolve, reject) => {
     const started = Date.now();
     const timer = setInterval(() => {
-      if (newDocumentReady()) {
+      if (canAddMirrorPage()) {
         clearInterval(timer);
         resolve();
       } else if (Date.now() - started >= timeoutMs) {
@@ -257,6 +265,12 @@ export async function importAsNewDocument(
 ): Promise<MirrorPageResult> {
   if (!mayAddToWorkspace()) {
     throw new MirrorPageError('views_only', 'You can only view this workspace, so nothing can be imported into it.');
+  }
+  if (workspaceFullLately()) {
+    throw new MirrorPageError(
+      'no_live_doc',
+      "Your workspace is full right now, so the page was not imported. Try again when there's room.",
+    );
   }
   opts.onStage?.('fetching');
   const fetched = await (deps.fetchResource ?? defaultFetch)(provider, externalId);

@@ -63,6 +63,7 @@ import { setMovingToTrash } from './movingToTrash';
 import { forgetKeptFiles } from './keptFiles';
 import { sawCopy, sawWorkspaceCopy } from './notesElsewhere';
 import { forgetRefusedSaves, hasRefusedSaveMark, holdsRefusedSave } from './refusedSaves';
+import { handedOver } from './handedOver';
 
 /**
  * The editor's mirror of the relay's document authorization (JP-458).
@@ -285,11 +286,16 @@ export interface DeleteFromHostOptions {
   /** What Trash took for it: the stored copy stays when it holds more (`dropStoredCopy`). */
   kept?: KeptCopy;
   /**
-   * Leave the document if it's open, before its stored copy goes. Move to
-   * Trash and Delete permanently pass it. Move to Personal doesn't: the open
-   * document is the personal copy.
+   * Leave the document if it's open, before its stored copy goes. Whoever
+   * deletes it from here passes it.
    */
   leaveOpenDocument?: boolean;
+  /**
+   * It's moving to Personal, and this device has all of it. One that is gone
+   * already counts as deleted. And its published link is turned off last, not
+   * first: a move that the workspace refuses leaves the document as it was.
+   */
+  movingToPersonal?: boolean;
 }
 
 /**
@@ -305,11 +311,11 @@ function leaveDeletedDocument(docId: string): void {
 }
 
 /**
- * The open document as the editor holds it, for Trash when its last save
+ * The open document as the editor holds it, for a copy of it when its last save
  * didn't reach storage (a full storage refused it, DSK-315): no stored copy
  * has that work. Null when it isn't open, or can't be read whole.
  */
-function editorCopy(docId: string): DiagramDocument | null {
+export function editorCopy(docId: string): DiagramDocument | null {
   const state = usePersistenceStore.getState();
   if (state.currentDocumentId !== docId || state.relayDocContentPending) return null;
   try {
@@ -406,7 +412,8 @@ export class NoRoomInTrashError extends Error {
  * With `kept`, what Trash took, the stored copy stays when it is newer, or when
  * it holds a refused save and isn't the copy Trash took: no other copy has that
  * work. Without it, the document was deleted on purpose and its copy goes. A
- * personal document with the same id (Move to Personal) keeps its copy.
+ * personal document with the same id (an earlier version's Move to Personal)
+ * keeps its copy.
  */
 function dropStoredCopy(docId: string, kept?: KeptCopy): void {
   const stored = loadDocumentFromStorage(docId);
@@ -747,18 +754,22 @@ interface RelayDocumentActions {
   /** Fetch document list from host. False when it wasn't taken over: not connected, or the workspace was left meanwhile. */
   fetchDocumentList: () => Promise<boolean>;
 
-  /** Load a relay document's content */
-  loadRelayDocument: (docId: string) => Promise<DiagramDocument>;
+  /**
+   * Load a relay document's content. `orCopyHere`: the copy this device has,
+   * however old, of one that is nowhere in the workspace.
+   */
+  loadRelayDocument: (docId: string, opts?: { orCopyHere?: boolean }) => Promise<DiagramDocument>;
 
   /** 
    * Save a document to host as relay document.
-   * Uses optimistic locking if expectedVersion is provided.
+   * Uses optimistic locking if expectedVersion is provided. The text of the
+   * pages in `textFollows` is left out: it comes by sync.
    * @throws VersionConflictError if version mismatch detected
    */
   saveToHost: (
     doc: DiagramDocument,
     expectedVersion?: number,
-    opts?: { overrideTombstone?: boolean },
+    opts?: { overrideTombstone?: boolean; textFollows?: ReadonlySet<string> },
   ) => Promise<{ newVersion?: number }>;
 
   /**
@@ -1011,7 +1022,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       }
     },
 
-    loadRelayDocument: async (docId) => {
+    loadRelayDocument: async (docId, opts) => {
       const registry = useDocumentRegistry.getState();
       const workspaceId = activeWorkspaceId();
 
@@ -1180,6 +1191,16 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
           throw new RelayDocumentAccessRevokedError(docId);
         }
 
+        if (opts?.orCopyHere && e instanceof RelayError && e.status === 404) {
+          const stored = loadDocumentFromStorage(docId);
+          const isNewer = stored?.isRelayDocument && stored.modifiedAt > (persistentCached?.modifiedAt ?? 0);
+          const copy = isNewer ? stored : persistentCached;
+          if (copy) {
+            registry.setDocumentLoading(docId, false);
+            return copy;
+          }
+        }
+
         registry.setDocumentLoading(docId, false, e instanceof Error ? e.message : 'Failed to load');
         throw e;
       }
@@ -1260,7 +1281,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         if (tokenWorkspaceId() !== workspaceId) throw new Error('The workspace was switched during the save');
         sawCopy(doc);
         const saveResult = await docProvider.saveDocument(
-          serializeDocForRest(docToSave),
+          serializeDocForRest(docToSave, opts?.textFollows),
           expectedVersion,
           opts,
         );
@@ -1347,19 +1368,25 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // so readers fail closed regardless; the row is the tidiness half.
       // This is the single choke point every delete path funnels through
       // (trash, browser, transfer), so no caller needs its own revoke.
-      try {
-        await within(webClient.revokeShareLink(docId), SHARE_LINK_REVOKE_WAIT_MS);
-      } catch {
-        /* self-host without a control plane, or transient — teardown covers readers */
-      }
+      const turnLinkOff = async () => {
+        try {
+          await within(webClient.revokeShareLink(docId), SHARE_LINK_REVOKE_WAIT_MS);
+        } catch {
+          /* self-host without a control plane, or transient — teardown covers readers */
+        }
+      };
+      if (!options?.movingToPersonal) await turnLinkOff();
 
       try {
         await docProvider.deleteDocument(docId);
       } catch (e) {
-        const error = e instanceof Error ? e.message : 'Failed to delete document';
-        set({ error });
-        throw e;
+        if (!options?.movingToPersonal || !deletedAlready(e)) {
+          const error = e instanceof Error ? e.message : 'Failed to delete document';
+          set({ error });
+          throw e;
+        }
       }
+      if (options?.movingToPersonal) void turnLinkOff();
 
       // The relay deleted it. What follows tidies this device, best-effort: a
       // failure here (an IndexedDB request refused) isn't a failed delete, and
@@ -1568,6 +1595,19 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         set({ error });
         throw e;
       }
+
+      // As the server left it, until the list is read again.
+      const before = get().relayDocuments[docId];
+      const me = useUserStore.getState().currentUser;
+      if (!before || !me) return;
+      const after = handedOver(before, { id: newOwnerId, name: newOwnerName }, me.id);
+      set((state) => ({ relayDocuments: { ...state.relayDocuments, [docId]: after } }));
+      useDocumentRegistry.getState().updateRecord(docId, {
+        ownerId: newOwnerId,
+        ownerName: newOwnerName,
+        sharedWith: after.sharedWith ?? [],
+        permission: getEffectivePermission(after, me.id, me.role),
+      });
     },
 
     handleDocumentEvent: (event) => {

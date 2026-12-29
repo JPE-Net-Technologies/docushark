@@ -4,7 +4,8 @@
  * two rows cost a third of a 375px-tall screen.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { useConnectionStore } from '../../store/connectionStore';
 import { DocumentsHome } from './DocumentsHome';
 import { DOCUMENTS_COMPACT_QUERY, SHORT_HEIGHT_QUERY } from '../layout/useMediaQuery';
 
@@ -58,5 +59,20 @@ describe('the Documents header', () => {
     const top = header();
     expect(top.classList.contains('dh-top--narrow')).toBe(false);
     expect(top.querySelectorAll('.dh-top-row')).toHaveLength(0);
+  });
+});
+
+describe('the New menu, when nothing can be made in the workspace', () => {
+  afterEach(() => useConnectionStore.setState({ workspaceFull: null }));
+
+  it.each([
+    [null, 'New workspace document (sign in or go online)'],
+    ['connections' as const, 'New workspace document (your workspace is full)'],
+  ])('says why (full: %s)', (workspaceFull, label) => {
+    useConnectionStore.setState({ workspaceFull });
+    screenMatching();
+    fireEvent.click(within(header()).getByRole('button', { name: 'Choose where to create the document' }));
+    const item = screen.getByRole('menuitem', { name: label });
+    expect(item.getAttribute('aria-disabled') ?? String((item as HTMLButtonElement).disabled)).toBe('true');
   });
 });
