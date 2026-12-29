@@ -5,6 +5,7 @@ import {
   clearJwt,
   clearConnection,
   __resetMigrationForTests,
+  workspaceNamed,
 } from './relayConnection';
 import * as secureKvStore from '../platform/secureKvStore';
 
@@ -110,6 +111,25 @@ describe('relayConnection', () => {
     expect(await named()).toEqual(['Tidewater', null, 'c']);
     await saveConnection(url, tokenOf('a'));
     expect(await named()).toEqual([null, null, 'a']);
+  });
+
+  it('remembers what the workspaces are called that this tab has been in, whatever another tab saves', async () => {
+    const url = 'http://relay.example:9876';
+    const tokenOf = (id: string) => `x.${btoa(JSON.stringify({ wsp: [{ id }] }))}.x`;
+    const anotherTabSaves = (id: string, workspaceName: string | null) =>
+      secureKvStore.setItem(LEGACY_KEY, JSON.stringify({ relayUrl: url, jwt: tokenOf(id), workspaceId: id, workspaceName }));
+    // One it has read.
+    await anotherTabSaves('dock', 'Dry Dock');
+    await loadConnection();
+    await anotherTabSaves('else', 'Elsewhere');
+    expect(workspaceNamed('dock')).toEqual({ name: 'Dry Dock', slug: null });
+    // One it saved itself, and never read.
+    await saveConnection(url, tokenOf('shore'), { workspaceName: 'Foreshore', workspaceSlug: 'shore' });
+    await anotherTabSaves('shore', null);
+    expect(workspaceNamed('shore')).toEqual({ name: 'Foreshore', slug: 'shore' });
+    // A record without a name doesn't say it has none.
+    await loadConnection();
+    expect(workspaceNamed('shore')).toEqual({ name: 'Foreshore', slug: 'shore' });
   });
 
   it('clearJwt keeps the URLs but drops the token + expiry + workspace identity', async () => {
