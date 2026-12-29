@@ -619,19 +619,37 @@ button.document-card__offline--action:focus-visible {
   position: relative;
 }
 
-/* Group chip */
+/* The collection it's in. Its colour is a dot beside the name: people choose it,
+   and no one colour of text can be read on all of them. */
 .document-card__collection-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  max-width: min(150px, 45%);
+  padding: 1px 7px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
   font-size: 10px;
   font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 10px;
-  color: white;
+  line-height: 1.5;
+}
+
+.document-card__collection-dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
   background: var(--text-muted);
-  max-width: 96px;
+}
+
+.document-card__collection-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex-shrink: 0;
 }
 
 /* Dark mode */

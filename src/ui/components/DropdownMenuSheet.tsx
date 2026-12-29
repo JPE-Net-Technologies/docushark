@@ -16,6 +16,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronRight } from 'lucide-react';
 import { MobileSheet } from '../mobile/MobileSheet';
 import type { DropdownMenuAction, DropdownMenuEntry } from './DropdownMenu';
+import { MenuColors, menuStops, moveAlongColors, moveMenuFocus } from './dropdownMenuParts';
 import './DropdownMenuSheet.css';
 
 export interface DropdownMenuSheetProps {
@@ -23,7 +24,7 @@ export interface DropdownMenuSheetProps {
   subtitle?: string | undefined;
   entries: DropdownMenuEntry[];
   /** Fires the action and closes (the menu's own selection path). */
-  onSelect: (action: DropdownMenuAction) => void;
+  onSelect: (action: { onSelect: () => void }) => void;
   onClose: () => void;
   /**
    * Opened from the keyboard: start on the first row, as the dropdown does.
@@ -42,11 +43,6 @@ interface SubmenuPage {
 function hasLeading(entry: DropdownMenuEntry): boolean {
   if (entry.kind === 'action') return Boolean(entry.action.icon) || entry.action.swatchColor !== undefined;
   return entry.kind === 'submenu' && Boolean(entry.icon);
-}
-
-function sheetItems(list: HTMLElement | null): HTMLButtonElement[] {
-  if (!list) return [];
-  return Array.from(list.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'));
 }
 
 export function DropdownMenuSheet({
@@ -70,7 +66,7 @@ export function DropdownMenuSheet({
   // the keyboard, it starts on the first row. A page change moves focus from a
   // tapped row, so it rings only for keyboard users.
   useEffect(() => {
-    const items = sheetItems(listRef.current);
+    const items = menuStops(listRef.current);
     if (!opened.current) {
       opened.current = true;
       if (focusFirstItem) items[0]?.focus({ preventScroll: true });
@@ -84,22 +80,15 @@ export function DropdownMenuSheet({
   }, [page]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    const items = sheetItems(listRef.current);
-    if (items.length === 0) return;
-    const current = items.indexOf(document.activeElement as HTMLButtonElement);
-    let next: number | null = null;
-    if (e.key === 'ArrowDown') next = current === -1 ? 0 : (current + 1) % items.length;
-    else if (e.key === 'ArrowUp') next = current === -1 ? items.length - 1 : (current - 1 + items.length) % items.length;
-    else if (e.key === 'Home') next = 0;
-    else if (e.key === 'End') next = items.length - 1;
-    else if (e.key === 'ArrowLeft' && page) {
-      e.preventDefault();
-      setPage(null);
-      return;
-    }
-    if (next === null) return;
+    if (moveAlongColors(e)) return;
+    const items = menuStops(listRef.current);
+    if (e.key === 'ArrowDown') moveMenuFocus(listRef.current, 1);
+    else if (e.key === 'ArrowUp') moveMenuFocus(listRef.current, -1);
+    else if (e.key === 'Home') items[0]?.focus({ preventScroll: true });
+    else if (e.key === 'End') items[items.length - 1]?.focus({ preventScroll: true });
+    else if (e.key === 'ArrowLeft' && page) setPage(null);
+    else return;
     e.preventDefault();
-    items[next]?.focus({ preventScroll: true });
   };
 
   // When any row in a list leads with an icon or swatch, a row without one
@@ -117,7 +106,7 @@ export function DropdownMenuSheet({
       {action.swatchColor !== undefined && (
         <span
           className="dropdown-sheet__swatch"
-          style={action.swatchColor ? { background: action.swatchColor } : undefined}
+          style={action.swatchColor ? { backgroundColor: action.swatchColor } : undefined}
         />
       )}
       {action.icon && <span className="dropdown-sheet__icon">{action.icon}</span>}
@@ -151,6 +140,9 @@ export function DropdownMenuSheet({
             {entry.text}
           </p>
         );
+      }
+      if (entry.kind === 'colors') {
+        return <MenuColors key={`colors-${i}`} label={entry.label} colors={entry.colors} onSelect={onSelect} />;
       }
       if (entry.kind === 'action') return renderAction(entry.action, alignLabels);
       // One level of pages, like the dropdown's one level of flyouts: a

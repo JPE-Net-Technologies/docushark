@@ -3,7 +3,6 @@ import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
 // Mock the relay-facing deps; use the REAL collectionStore and notifications.
 vi.mock('./relayDocumentStore', () => ({
   getDocProvider: vi.fn(),
-  isCloudSignedIn: vi.fn(() => true),
   useRelayDocumentStore: { getState: vi.fn() },
 }));
 vi.mock('../collaboration/SyncStateManager', () => ({
@@ -13,21 +12,21 @@ vi.mock('./documentRegistry', () => ({
   useDocumentRegistry: { getState: vi.fn() },
 }));
 
-import { syncedActions, reconcileFromRelay, assignDocumentsScoped } from './collectionSync';
+import { syncedActions, reconcileFromRelay, assignDocumentsScoped, mayMoveDocument } from './collectionSync';
 import { activeWorkspaceId } from './activeWorkspace';
 import { useCollectionStore } from './collectionStore';
-import { getDocProvider, isCloudSignedIn, useRelayDocumentStore } from './relayDocumentStore';
+import { getDocProvider, useRelayDocumentStore } from './relayDocumentStore';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { useDocumentRegistry } from './documentRegistry';
 import { useNotificationStore } from './notificationStore';
 import { useConnectionStore } from './connectionStore';
 import { collectionOfDocument, collectionsAsked, collectionsHere, leaveWorkspaceCollections } from './workspaceCollections';
 import type { DocumentMetadata } from '../types/Document';
+import type { DocumentRecord } from '../types/DocumentRegistry';
 import { RelayError, VersionConflictError, type RelayCollectionDef } from '../api/relayClient';
 
 const getDocProviderMock = getDocProvider as unknown as Mock;
 const relayGetState = useRelayDocumentStore.getState as unknown as Mock;
-const authedMock = isCloudSignedIn as unknown as Mock;
 const syncMgrMock = getSyncStateManager as unknown as Mock;
 const registryGetState = useDocumentRegistry.getState as unknown as Mock;
 
@@ -70,10 +69,13 @@ const state = () => useCollectionStore.getState();
 const names = () => Object.values(state().collections).sort((a, b) => a.order - b.order).map((c) => c.name);
 const placeOf = (docId: string) => state().assignments[docId];
 const said = () => useNotificationStore.getState().notifications.map((n) => n.message);
+const signedOut = () => getDocProviderMock.mockReturnValue(null);
 /** What a document is, as the document list has it. */
-function registryOf(types: Record<string, 'local' | 'remote' | 'cached'>) {
+const record = (id: string, type: 'local' | 'remote' | 'cached', permission = 'owner') =>
+  ({ id, name: id, type, ...(type === 'local' ? {} : { permission }) }) as DocumentRecord;
+function registryOf(types: Record<string, 'local' | 'remote' | 'cached'>, viewOnly: string[] = []) {
   registryGetState.mockReturnValue({
-    getRecord: (id: string) => (types[id] ? { type: types[id], name: id } : undefined),
+    getRecord: (id: string) => (types[id] ? record(id, types[id], viewOnly.includes(id) ? 'viewer' : 'editor') : undefined),
   });
 }
 
@@ -86,7 +88,6 @@ beforeEach(() => {
   leaveWorkspaceCollections();
   state().reset();
   useNotificationStore.getState().dismissAll();
-  authedMock.mockReturnValue(true);
   relayGetState.mockReturnValue({ isRelayDocument: () => true });
   syncMgrMock.mockReturnValue({ hasPendingChanges: () => false });
   // Default: no registry record (docScopeOf falls back to isRelayDocument).
@@ -270,7 +271,7 @@ describe('collectionSync scope (JP-366)', () => {
     const ws = syncedActions.createCollection('Shared');
     expect(state().collections[ws]?.scope).toBe('workspace');
 
-    authedMock.mockReturnValue(false);
+    signedOut();
     const local = syncedActions.createCollection('Personal');
     expect(state().collections[local]?.scope).toBe('local');
   });
@@ -309,6 +310,16 @@ describe('collectionSync scope (JP-366)', () => {
     expect(placeOf('wsDoc')).toBe('A');
     expect(placeOf('localDoc')).toBeUndefined();
     expect(said()).toHaveLength(1);
+  });
+
+  it('takes out of their collections those that are in one, and asks nothing about the rest', async () => {
+    const provider = makeProvider([A]);
+    await read([meta('wsDoc', 'A'), meta('loose')]);
+    registryOf({ wsDoc: 'remote', loose: 'remote' });
+    assignDocumentsScoped(['wsDoc', 'loose'], null);
+    expect(placeOf('wsDoc')).toBeUndefined();
+    await flush();
+    expect(provider.setDocumentCollection.mock.calls).toEqual([['wsDoc', null]]);
   });
 
   it('removal (null) bypasses the guard regardless of scope', async () => {
@@ -445,6 +456,18 @@ describe('a change that isn’t saved is undone, and said', () => {
     expect(['d1', 'd2', 'd3'].map(placeOf)).toEqual(['A', 'B', undefined]);
   });
 
+  it('doesn’t try those they can only view, and says so with the rest', async () => {
+    const provider = await workspace();
+    registryOf({ d1: 'remote', d2: 'remote', d3: 'cached' }, ['d1', 'd3']);
+    const places: Array<string | undefined> = [];
+    const stop = useCollectionStore.subscribe((s) => places.push(s.assignments['d1']));
+    syncedActions.assignDocuments(['d1', 'd2', 'd3'], 'B');
+    await vi.waitFor(() => expect(said()).toEqual(['2 of 3 documents weren’t moved. You can only view them.']));
+    stop();
+    expect(new Set(places)).toEqual(new Set(['A']));
+    expect(provider.setDocumentCollection.mock.calls).toEqual([['d2', 'B']]);
+  });
+
   it('gives no single reason for several with different ones', async () => {
     const provider = await workspace();
     provider.setDocumentCollection.mockRejectedValueOnce(refused).mockRejectedValue(new RelayError(500, '', 'io'));
@@ -454,7 +477,7 @@ describe('a change that isn’t saved is undone, and said', () => {
 
   it('without a session, nothing is even sent', async () => {
     const provider = await workspace();
-    authedMock.mockReturnValue(false);
+    signedOut();
     const before = shown();
     syncedActions.renameCollection('A', 'New');
     syncedActions.assignDocuments(['d1'], 'B');
@@ -683,5 +706,26 @@ describe('the collection a document is in, for a save of the whole of it', () =>
     });
     expect(collectionOfDocument('d1', undefined)).toBeUndefined();
     expect(collectionsHere()).toBe('loading');
+  });
+});
+
+describe('what may be moved to a collection, or out of one', () => {
+  const may = (...args: Parameters<typeof record>) => mayMoveDocument(record(...args));
+
+  it('is a personal document, signed in or not', () => {
+    signedOut();
+    expect(may('d', 'local')).toBe(true);
+  });
+
+  it.each(['remote', 'cached'] as const)('is a workspace’s (%s) for somebody who can edit it', (type) => {
+    makeProvider([]);
+    expect(['owner', 'editor', 'viewer', 'none'].map((permission) => may('d', type, permission))).toEqual([true, true, false, false]);
+  });
+
+  it('without a session, is one whose next save carries it there', () => {
+    signedOut();
+    expect(may('d', 'cached')).toBe(false);
+    syncMgrMock.mockReturnValue({ hasPendingChanges: (id: string) => id === 'd' });
+    expect([may('d', 'cached'), may('other', 'cached'), may('d', 'cached', 'viewer')]).toEqual([true, false, false]);
   });
 });

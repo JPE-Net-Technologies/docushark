@@ -24,6 +24,7 @@ import { nanoid } from 'nanoid';
 import { RelayError, VersionConflictError, type RelayCollectionDef } from '../api/relayClient';
 import { whatWentWrongWithDocument } from '../api/whatWentWrong';
 import type { DocumentMetadata } from '../types/Document';
+import { isSyncedDocument, type DocumentRecord } from '../types/DocumentRegistry';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import {
   useCollectionStore,
@@ -32,7 +33,7 @@ import {
   type CollectionScope,
 } from './collectionStore';
 import { useNotificationStore } from './notificationStore';
-import { getDocProvider, isCloudSignedIn, useRelayDocumentStore } from './relayDocumentStore';
+import { getDocProvider, useRelayDocumentStore } from './relayDocumentStore';
 import { useDocumentRegistry } from './documentRegistry';
 import {
   collectionsNotRead,
@@ -85,12 +86,22 @@ function serialize<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/**
+ * Whether there's a way to the workspace, which there is for as long as the
+ * session lasts. `isCloudSignedIn` also says no while the socket is down, and
+ * nothing here goes over that.
+ */
+export const reachesWorkspace = (): boolean => getDocProvider() !== null;
+
+/** What the relay answers a request without a session, and one for what isn't theirs to change. */
+const signedOut = () => new RelayError(401, '', 'signed out');
+const notTheirs = () => new RelayError(403, '', 'view only');
+
 /** The way to the workspace a change is for. Never to another: a change can wait its turn through a switch. */
 function wayTo(mine: KnownCollections) {
   if (mine !== knownHere()) throw left();
   const provider = getDocProvider();
-  // As the relay answers a request without a session.
-  if (!provider || !isCloudSignedIn()) throw new RelayError(401, '', 'signed out');
+  if (!provider) throw signedOut();
   return provider;
 }
 
@@ -186,18 +197,39 @@ async function sendMove(mine: KnownCollections, id: string, move: Move, before: 
   }
 }
 
-/** Send these documents to where they're on their way to, and say which didn't get there. */
-async function deliver(mine: KnownCollections, moves: Array<{ id: string; move: Move; before?: Move | undefined }>): Promise<void> {
+/**
+ * What the workspace would answer to moving a document, or null if it would
+ * take it. One with changes still to be sent needs no way there yet: its next
+ * save carries its collection.
+ */
+function refusalToMove(record: DocumentRecord | undefined): RelayError | null {
+  // One that isn't listed here, the relay has to say.
+  if (!record || !isSyncedDocument(record)) return null;
+  if (record.permission !== 'owner' && record.permission !== 'editor') return notTheirs();
+  return reachesWorkspace() || getSyncStateManager().hasPendingChanges(record.id) ? null : signedOut();
+}
+
+/** Whether a document can be put in a collection, or taken out of one. What the menus go by. */
+export const mayMoveDocument = (record: DocumentRecord): boolean => refusalToMove(record) === null;
+
+/**
+ * Send these documents to where they're on their way to, and say which didn't
+ * get there, with those that were `refused` before they were sent.
+ */
+async function deliver(
+  mine: KnownCollections,
+  moves: Array<{ id: string; move: Move; before?: Move | undefined }>,
+  refused: Array<{ id: string; to: string | null; error: unknown }> = [],
+): Promise<void> {
   const answers = moves.map(({ id, move, before }) => {
     move.sending = sendMove(mine, id, move, before).finally(() => (move.sending = null));
     return move.sending;
   });
   const errors = await Promise.all(answers);
   const undone = moves.flatMap(({ id, move }, i) => (errors[i] === null ? [] : [{ id, to: move.to, error: errors[i] }]));
-  if (undone.length === 0) return;
-  show(mine);
+  if (undone.length > 0) show(mine);
 
-  const told = undone.filter(({ error }) => error !== NEVER_CREATED);
+  const told = [...undone.filter(({ error }) => error !== NEVER_CREATED), ...refused];
   const [first] = told;
   if (!first) return;
   const isOne = told.length === 1;
@@ -209,9 +241,10 @@ async function deliver(mine: KnownCollections, moves: Array<{ id: string; move: 
     ),
   );
   const name = useDocumentRegistry.getState().getRecord(first.id)?.name;
+  const all = moves.length + refused.length;
   const which = isOne
     ? name ? `“${name}”` : 'The document'
-    : `${told.length === moves.length ? '' : `${told.length} of `}${moves.length} documents`;
+    : `${told.length === all ? '' : `${told.length} of `}${all} documents`;
   const what = first.to === null ? 'removed from ' + (isOne ? 'its collection' : 'their collections') : 'moved';
   useNotificationStore
     .getState()
@@ -221,14 +254,21 @@ async function deliver(mine: KnownCollections, moves: Array<{ id: string; move: 
 /** Move documents of the workspace to one of its collections, or out of theirs: on the screen now, and there. */
 function moveDocuments(documentIds: string[], to: string | null): void {
   const mine = knownHere();
-  const moves = documentIds.map((id) => {
-    const before = mine.moves.get(id);
-    const move: Move = { to, sending: null };
-    mine.moves.set(id, move);
-    return { id, move, before };
+  const { getRecord } = useDocumentRegistry.getState();
+  const refused = documentIds.flatMap((id) => {
+    const error = refusalToMove(getRecord(id));
+    return error ? [{ id, to, error }] : [];
   });
+  const moves = documentIds
+    .filter((id) => !refused.some((other) => other.id === id))
+    .map((id) => {
+      const before = mine.moves.get(id);
+      const move: Move = { to, sending: null };
+      mine.moves.set(id, move);
+      return { id, move, before };
+    });
   show(mine);
-  void deliver(mine, moves);
+  void deliver(mine, moves, refused);
 }
 
 /** The collection to change. None if it isn't there any more, or, having said why, if it isn't theirs to change. */
@@ -256,7 +296,7 @@ export const syncedActions = {
    * makes theirs on the device.
    */
   createCollection(name: string, color?: string, scope?: CollectionScope): string {
-    const resolvedScope: CollectionScope = scope ?? (isCloudSignedIn() && mayAddToWorkspace() ? 'workspace' : 'local');
+    const resolvedScope: CollectionScope = scope ?? (reachesWorkspace() && mayAddToWorkspace() ? 'workspace' : 'local');
     if (resolvedScope === 'local') return useCollectionStore.getState().createCollection(name, color, 'local');
     const trimmed = name.trim();
     if (!trimmed || !mayChangeCollections()) return '';
@@ -340,18 +380,20 @@ export function docScopeOf(documentId: string): CollectionScope {
  * a document and its collection share scope — a workspace document can only join
  * a workspace collection and a local document only a local collection. Matching
  * documents are assigned (and synced); mismatched ones are skipped with a
- * warning toast. Removal (`null`) is scope-agnostic and always applies.
+ * warning toast. Removal (`null`) is scope-agnostic, and for those that are in
+ * a collection.
  *
  * Every assign entry point (per-card, bulk, new-collection-for-doc) must go
  * through here — calling `syncedActions.assignDocuments` with a non-null target
  * directly would bypass the guard.
  */
 export function assignDocumentsScoped(documentIds: string[], collectionId: string | null): void {
+  const { collections, assignments } = useCollectionStore.getState();
   if (collectionId === null) {
-    syncedActions.assignDocuments(documentIds, null);
+    syncedActions.assignDocuments(documentIds.filter((id) => assignments[id] !== undefined), null);
     return;
   }
-  const collection = useCollectionStore.getState().collections[collectionId];
+  const collection = collections[collectionId];
   if (!collection) return;
   const target: CollectionScope = isWorkspaceCollection(collection) ? 'workspace' : 'local';
 

@@ -11,6 +11,7 @@
  * Interaction contract:
  * - Click / Enter / Space on the trigger toggles the menu.
  * - Arrow Up/Down move focus between enabled items (wrapping); Home/End jump.
+ *   A row of colours is one stop, and Left/Right move along it.
  * - ArrowRight (or hover/click) opens a submenu; ArrowLeft closes it back to
  *   its parent item; Escape closes everything and returns focus to the trigger.
  * - Selecting an action fires `onSelect` and closes the menu.
@@ -40,11 +41,14 @@ import { Check, ChevronRight } from 'lucide-react';
 import { placeFlyout, type FlyoutPlacement } from '../contextMenuUtils';
 import { readMobileActive } from '../layout/useMobileAdaptation';
 import { DropdownMenuSheet } from './DropdownMenuSheet';
+import { MenuColors, menuStops, moveAlongColors, moveMenuFocus, type DropdownMenuColor } from './dropdownMenuParts';
 import './DropdownMenu.css';
 
 export interface DropdownMenuAction {
   id: string;
   label: string;
+  /** Tooltip, for a label that may be cut short (a name somebody typed). */
+  title?: string | undefined;
   /** Leading 16px icon (lucide). */
   icon?: ReactNode | undefined;
   /** Destructive treatment (red), matching the confirm dialog's danger button. */
@@ -62,6 +66,7 @@ export type DropdownMenuEntry =
   | { kind: 'separator' }
   | { kind: 'heading'; label: string }
   | { kind: 'note'; text: string }
+  | { kind: 'colors'; label: string; colors: DropdownMenuColor[] }
   | {
       kind: 'submenu';
       id: string;
@@ -93,6 +98,15 @@ export function menuHeading(label: string): DropdownMenuEntry {
  */
 export function menuNote(text: string): DropdownMenuEntry {
   return { kind: 'note', text };
+}
+
+/**
+ * A row of colours, one of them chosen. Choosing another leaves the menu open,
+ * to look at it and try the next; on a phone, where the sheet covers what's
+ * coloured, it closes.
+ */
+export function menuColors(label: string, colors: DropdownMenuColor[]): DropdownMenuEntry {
+  return { kind: 'colors', label, colors };
 }
 
 export interface DropdownMenuProps {
@@ -148,6 +162,12 @@ export interface DropdownMenuProps {
   sheetTitle?: string | undefined;
   /** A line under the sheet title, e.g. the document's location and size. */
   sheetSubtitle?: string | undefined;
+  /**
+   * Give the focus back to the trigger before an action runs. For a menu whose
+   * actions open dialogs: a dialog gives the focus back to what had it, and the
+   * item that was chosen is gone by then.
+   */
+  refocusOnSelect?: boolean | undefined;
 }
 
 /** Grace period for travelling between the trigger and the portaled panel. */
@@ -156,26 +176,6 @@ const HOVER_CLOSE_DELAY_MS = 200;
 interface PanelPosition {
   top: number;
   left: number;
-}
-
-function focusableItems(panel: HTMLElement | null): HTMLButtonElement[] {
-  if (!panel) return [];
-  return Array.from(
-    panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
-  );
-}
-
-function moveFocus(panel: HTMLElement | null, delta: 1 | -1): void {
-  const items = focusableItems(panel);
-  if (items.length === 0) return;
-  const current = items.indexOf(document.activeElement as HTMLButtonElement);
-  const next =
-    current === -1
-      ? delta === 1
-        ? 0
-        : items.length - 1
-      : (current + delta + items.length) % items.length;
-  items[next]?.focus({ preventScroll: true });
 }
 
 export function DropdownMenu({
@@ -191,6 +191,7 @@ export function DropdownMenu({
   openOnHover = false,
   sheetTitle,
   sheetSubtitle,
+  refocusOnSelect = false,
 }: DropdownMenuProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   // Controlled only when the parent actually passes `open`; every existing
@@ -352,7 +353,7 @@ export function DropdownMenu({
   // that shifts the trigger and makes the menu chase its own position.
   useEffect(() => {
     if (!open || !autoFocusFirstItem || hoverOpenedRef.current) return;
-    focusableItems(panelRef.current)[0]?.focus({ preventScroll: true });
+    menuStops(panelRef.current)[0]?.focus({ preventScroll: true });
   }, [open, autoFocusFirstItem]);
 
   // Place the submenu next to its anchor item once both are rendered.
@@ -385,7 +386,7 @@ export function DropdownMenu({
 
   useEffect(() => {
     if (!openSubId) return;
-    focusableItems(subPanelRef.current)[0]?.focus({ preventScroll: true });
+    menuStops(subPanelRef.current)[0]?.focus({ preventScroll: true });
   }, [openSubId]);
 
   // Hover-close grace timer (JP-444): moving the pointer diagonally from the
@@ -437,32 +438,33 @@ export function DropdownMenu({
   }, [openSubId, closeSubmenu]);
 
   const handleSelect = useCallback(
-    (action: DropdownMenuAction) => {
-      closeAll(false);
+    (action: { onSelect: () => void }) => {
+      closeAll(refocusOnSelect);
       action.onSelect();
     },
-    [closeAll],
+    [closeAll, refocusOnSelect],
   );
 
   const handlePanelKeyDown = useCallback(
     (e: React.KeyboardEvent, panel: 'root' | 'sub') => {
       const el = panel === 'root' ? panelRef.current : subPanelRef.current;
+      if (moveAlongColors(e)) return;
       switch (e.key) {
         case 'ArrowDown':
           e.preventDefault();
-          moveFocus(el, 1);
+          moveMenuFocus(el, 1);
           break;
         case 'ArrowUp':
           e.preventDefault();
-          moveFocus(el, -1);
+          moveMenuFocus(el, -1);
           break;
         case 'Home':
           e.preventDefault();
-          focusableItems(el)[0]?.focus();
+          menuStops(el)[0]?.focus();
           break;
         case 'End': {
           e.preventDefault();
-          const items = focusableItems(el);
+          const items = menuStops(el);
           items[items.length - 1]?.focus();
           break;
         }
@@ -492,6 +494,7 @@ export function DropdownMenu({
       role="menuitem"
       className={`dropdown-menu__item ${action.danger ? 'dropdown-menu__item--danger' : ''}`}
       disabled={action.disabled}
+      title={action.title}
       onClick={(e) => {
         e.stopPropagation();
         handleSelect(action);
@@ -504,7 +507,7 @@ export function DropdownMenu({
       {action.swatchColor !== undefined && (
         <span
           className="dropdown-menu__swatch"
-          style={action.swatchColor ? { background: action.swatchColor } : undefined}
+          style={action.swatchColor ? { backgroundColor: action.swatchColor } : undefined}
         />
       )}
       {action.icon && <span className="dropdown-menu__icon">{action.icon}</span>}
@@ -531,6 +534,9 @@ export function DropdownMenu({
             {entry.text}
           </p>
         );
+      }
+      if (entry.kind === 'colors') {
+        return <MenuColors key={`colors-${i}`} label={entry.label} colors={entry.colors} onSelect={(chosen) => chosen.onSelect()} />;
       }
       if (entry.kind === 'action') {
         return renderAction(entry.action, panel);

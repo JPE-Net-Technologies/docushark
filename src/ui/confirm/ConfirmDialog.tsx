@@ -152,6 +152,7 @@ function PromptDialog({ request, onSubmit, onCancel }: PromptDialogProps) {
           value={value}
           onChange={(e) => setValue(e.target.value)}
           placeholder={request.placeholder}
+          maxLength={request.maxLength}
           aria-label={request.label ?? request.title}
         />
         {request.choice && (
@@ -174,6 +175,8 @@ function PromptDialog({ request, onSubmit, onCancel }: PromptDialogProps) {
                     choice === opt.value ? ' confirm-dialog__choice-btn--on' : ''
                   }`}
                   onClick={() => setChoice(opt.value)}
+                  // The label may be a name, cut short.
+                  title={opt.label}
                 >
                   {opt.label}
                 </button>
