@@ -2,6 +2,7 @@
  * Restoring from Settings → Backup & Restore: a Replace asks first, with what
  * it does to the documents here, and the page says what happened.
  */
+import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
@@ -230,7 +231,9 @@ describe('Settings opened again', () => {
     expect(useNotificationStore.getState().notifications.map(({ message }) => message)).toEqual([
       'Nothing was restored. Settings → Backup & Restore lists what wasn’t, and why.',
     ]);
-    render(<BackupSettings />);
+    // As in development, where React opens each page twice.
+    render(<StrictMode><BackupSettings /></StrictMode>);
+    await settle();
     expect(screen.getAllByRole('listitem')).toHaveLength(60);
   });
 
