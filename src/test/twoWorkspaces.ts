@@ -6,9 +6,11 @@
 import { vi } from 'vitest';
 import { completeCloudSignIn } from '../api/completeCloudSignIn';
 import type { RelayCollectionDef } from '../api/relayClient';
+import { saveConnection } from '../api/relayConnection';
 import { webClient } from '../api/webClient';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { useCollectionStore } from '../store/collectionStore';
+import { useConnectionStore } from '../store/connectionStore';
 import { useNotificationStore } from '../store/notificationStore';
 
 export interface FakeWorkspace {
@@ -98,6 +100,14 @@ export const signInTo = (id: string) =>
     relayUrl: 'http://relay.test', cloudBaseUrl: 'http://web.test', token: token(id), expiresAt: hourFromNow() * 1000,
     workspaceName: relay.workspaces[id]!.name, workspaceSlug: id,
   });
+
+/** Another tab has signed in to the workspace, and this one takes that session on, as `ensureCollabSession` does. */
+export async function takeOnSessionIn(id: string): Promise<void> {
+  const jwtExpiresAt = hourFromNow() * 1000;
+  const { name: workspaceName } = relay.workspaces[id]!;
+  await saveConnection('http://relay.test', token(id), { cloudBaseUrl: 'http://web.test', jwtExpiresAt, workspaceName, workspaceSlug: id });
+  useConnectionStore.getState().setToken(token(id), jwtExpiresAt);
+}
 
 /** The answers on their way have come and been dealt with. */
 export const settled = async () => {

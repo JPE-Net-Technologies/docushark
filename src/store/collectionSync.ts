@@ -77,13 +77,11 @@ function show(mine: KnownCollections): void {
   }
 }
 
-/** Serialize relay-definition read-modify-writes so concurrent mutations can't
- *  interleave their GET/PUT and clobber each other. */
-let chain: Promise<unknown> = Promise.resolve();
-function serialize<T>(fn: () => Promise<T>): Promise<T> {
-  const run = chain.then(fn, fn);
-  chain = run.catch(() => undefined);
-  return run;
+/** Do something with a workspace's collections once what came before it is done (`KnownCollections.turns`). */
+function inTurn(mine: KnownCollections, run: () => Promise<void>): Promise<void> {
+  const done = mine.turns.then(run);
+  mine.turns = done.catch(() => undefined);
+  return done;
 }
 
 /**
@@ -134,7 +132,7 @@ function changeCollections(change: CollectionChange, what: string): void {
   const mine = knownHere();
   mine.changes.push(change);
   show(mine);
-  void serialize(async () => {
+  void inTurn(mine, async () => {
     if (!mine.changes.includes(change)) return; // it was about one that couldn't be created
     try {
       await sendTwice(async () => {
@@ -177,7 +175,7 @@ async function sendMove(mine: KnownCollections, id: string, move: Move, before: 
   if (!isLast()) return null;
   try {
     const isThere = () => move.to === null || mine.defs.some((def) => def.id === move.to);
-    if (!isThere()) await chain; // it's still being created
+    if (!isThere()) await mine.turns; // it's still being created
     if (!isThere()) throw NEVER_CREATED;
     await sendTwice(async () => {
       const provider = wayTo(mine);
@@ -441,14 +439,14 @@ function takeMembers(mine: KnownCollections, relayDocs: DocumentMetadata[], aske
  * from `fetchDocumentList`, with the documents it listed. A failure here must
  * not fail the doc-list fetch.
  *
- * Runs through the `serialize()` chain (JP-424): an in-flight definition push
- * occupies the chain ahead of us, so by the time our GET runs that push has
- * landed and its ids are in the fetched set.
+ * Waits its turn (JP-424): a change to the collections that was on its way
+ * before this has landed by the time our GET runs, and is in what it fetches.
  */
 export async function reconcileFromRelay(relayDocs: DocumentMetadata[], read: CollectionsRead): Promise<void> {
-  return serialize(async () => {
-    const mine = knownHere();
-    if (mine.workspaceId !== read.workspaceId) return; // another workspace's list, by now
+  const mine = knownHere();
+  if (mine.workspaceId !== read.workspaceId) return; // another workspace's list, by now
+  return inTurn(mine, async () => {
+    if (mine !== knownHere()) return; // left while it waited
     takeMembers(mine, relayDocs, read.asked);
     try {
       const provider = getDocProvider();

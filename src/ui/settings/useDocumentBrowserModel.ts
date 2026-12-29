@@ -409,8 +409,23 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   const setGroupBy = useUIPreferencesStore((s) => s.setDocumentBrowserGroupBy);
   const toggleCollapsed = useUIPreferencesStore((s) => s.toggleDocumentBrowserGroupCollapsed);
 
+  // What's listed and counted is this workspace's. Switching to one without
+  // documents changes no entry, so it's watched too (DSK-320).
+  const workspaceId = useConnectionStore(activeWorkspaceId);
+
   // Collection store
-  const collectionsMap = useCollectionStore((s) => s.collections);
+  const storedCollections = useCollectionStore((s) => s.collections);
+  const storedOf = useCollectionStore((s) => s.workspaceId);
+  // Another tab's sign-in can take this one to another workspace while the last
+  // one's collections are still here (`ensureCollabSession`). They're none of this one's.
+  const isAnothers = storedOf !== null && storedOf !== workspaceId;
+  const collectionsMap = useMemo(
+    () =>
+      isAnothers
+        ? Object.fromEntries(Object.entries(storedCollections).filter(([, c]) => !isWorkspaceCollection(c)))
+        : storedCollections,
+    [storedCollections, isAnothers],
+  );
   const assignments = useCollectionStore((s) => s.assignments);
   // Mutations route through `syncedActions` (collectionSync) so each change
   // writes through to the relay for relay-hosted docs (JP-159). The store stays
@@ -450,10 +465,6 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   // Offline-cache surfacing (JP-281): passive per-doc status + in-flight prefetch progress.
   const [offlineStatuses, setOfflineStatuses] = useState<Map<string, OfflineStatus>>(new Map());
   const [offlineProgress, setOfflineProgress] = useState<Map<string, OfflineProgress>>(new Map());
-
-  // What's listed and counted is this workspace's. Switching to one without
-  // documents changes no entry, so it's watched too (DSK-320).
-  const workspaceId = useConnectionStore(activeWorkspaceId);
 
   // The workspace's views (Cloud, Shared with me, Offline) and sharing follow a
   // usable session, not the live socket. The socket is connected only while a

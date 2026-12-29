@@ -102,6 +102,15 @@ describe('switching from workspace A to B', () => {
     ]);
   });
 
+  it('has B’s while A still doesn’t answer', async () => {
+    const held = holdBack(collectionsOfA);
+    syncedActions.renameCollection('ca', 'Not answered yet');
+    await held.asked();
+    await switchWorkspace('ws-b');
+    await vi.waitFor(() => expect(names()).toEqual(['B collection']));
+    held.release();
+  });
+
   it('shows none of A’s once signed out, whatever still comes in', async () => {
     const held = holdBack(collectionsOfA);
     syncedActions.recolorCollection('ca', '#ef4444');

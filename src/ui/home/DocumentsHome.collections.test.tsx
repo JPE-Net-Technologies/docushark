@@ -19,7 +19,7 @@ import { useNotificationStore } from '../../store/notificationStore';
 import { useRelayDocumentStore } from '../../store/relayDocumentStore';
 import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
 import { collectionsHere } from '../../store/workspaceCollections';
-import { closeWorkspaces, holdBack, openWorkspaces, relay, settled, signInTo } from '../../test/twoWorkspaces';
+import { closeWorkspaces, holdBack, openWorkspaces, relay, settled, signInTo, takeOnSessionIn } from '../../test/twoWorkspaces';
 import { useCloudSignInStore } from '../cloud/cloudSignInStore';
 import { ConfirmDialogHost } from '../confirm/ConfirmDialog';
 import { useConfirmStore } from '../confirm/confirmStore';
@@ -255,6 +255,16 @@ describe('after a switch', () => {
     await screen.findByRole('group', { name: 'North Pier' });
     watch.disconnect();
     expect([...seen].filter((name) => name !== 'North Pier' && name !== 'Cloud workspace')).toEqual([]);
+  });
+
+  it('has none of A’s chosen either, when another tab made the switch', async () => {
+    await signIn();
+    open();
+    choose('A collection', await screen.findByRole('group', { name: 'Harbour Survey' }));
+    expect([title(), where()]).toEqual(['A collection', 'in Harbour Survey']);
+    await act(() => takeOnSessionIn('ws-b'));
+    await screen.findByRole('group', { name: 'North Pier' });
+    expect([title(), where()]).toEqual(['All documents', undefined]);
   });
 
   it('says they couldn’t be loaded, and has them after Try again', async () => {

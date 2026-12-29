@@ -51,6 +51,11 @@ export interface KnownCollections {
   moves: Map<string, Move>;
   /** documentId -> when its last move arrived. A list asked for before that doesn't know. */
   movedAt: Map<string, number>;
+  /**
+   * The last of the reads and changes. They take turns, so that none puts back
+   * what another took away. A workspace that doesn't answer holds up only its own.
+   */
+  turns: Promise<unknown>;
 }
 
 /** Counts up, so of two moments the later one is always more. */
@@ -86,6 +91,7 @@ export function knownHere(): KnownCollections {
     members: new Map(Object.entries(shown.assignments).filter(([, collectionId]) => ids.has(collectionId))),
     moves: new Map(),
     movedAt: new Map(),
+    turns: Promise.resolve(),
   };
   return known;
 }
