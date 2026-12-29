@@ -203,7 +203,7 @@ const DEFAULT_PROFILES: StyleProfile[] = [
 ];
 
 /** Whether an id refers to a built-in default profile. */
-function isDefaultProfileId(id: string): boolean {
+export function isDefaultProfileId(id: string): boolean {
   return id.startsWith('default-');
 }
 

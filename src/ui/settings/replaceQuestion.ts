@@ -11,7 +11,7 @@ export const listOf = (names: string[]) =>
   names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 
 /** The question before a backup takes the place of what's on this device: what goes to Trash, and what doesn't come back. */
-export function replaceQuestion({ documents, manifest }: BackupValidationResult): ConfirmOptions {
+export function replaceQuestion({ documents, manifest, own }: BackupValidationResult): ConfirmOptions {
   const { changed, missing, overflow } = planReplace(documents);
   const message: string[] = [];
   if (missing > 0) {
@@ -34,7 +34,7 @@ export function replaceQuestion({ documents, manifest }: BackupValidationResult)
   const replaced = [
     ...(contents?.hasSettings ? ['settings'] : []),
     ...(contents?.hasColorPalette ? ['recent colors'] : []),
-    ...(contents && contents.styleProfileCount > 0 ? ['style profiles'] : []),
+    ...(own.styleProfiles > 0 ? ['style profiles'] : []),
     ...(contents && contents.shapeLibraryCount > 0 ? ['shape libraries'] : []),
   ];
   return {

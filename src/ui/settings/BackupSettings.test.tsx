@@ -33,9 +33,9 @@ const NOTHING = {
   documentIds: [], blobCount: 0, blobTotalSize: 0, shapeLibraryCount: 0, shapeLibraryItemCount: 0, styleProfileCount: 0,
   hasSettings: false, hasColorPalette: false, hasIconLibrary: false, hasUiPreferences: false, hasIconPresets: false,
 };
-function holding(documents: DiagramDocument[], contents: object = {}): BackupValidationResult {
+function holding(documents: DiagramDocument[], contents: object = {}, own = { styleProfiles: 0, icons: 0 }): BackupValidationResult {
   return {
-    valid: true, errors: [], warnings: [], conflicts: [], documents,
+    valid: true, errors: [], warnings: [], conflicts: [], documents, own,
     manifest: {
       version: 1, type: 'docushark-backup', createdAt: new Date(2026, 11, 14, 9).getTime(), appVersion: '1.0.0', checksums: {},
       contents: { ...NOTHING, documentCount: documents.length, ...contents },
@@ -82,7 +82,7 @@ afterEach(() => {
 describe('Replace', () => {
   it('asks first, and does nothing when the answer is no', async () => {
     put(doc('d1', 'Survey, second season'), doc('d2', 'Made since'), doc('d3', 'Made since too'));
-    await choose(holding([doc('d1', 'Survey')], { hasSettings: true, hasColorPalette: true, styleProfileCount: 2, shapeLibraryCount: 1 }));
+    await choose(holding([doc('d1', 'Survey')], { hasSettings: true, hasColorPalette: true, styleProfileCount: 7, shapeLibraryCount: 1 }, { styleProfiles: 2, icons: 0 }));
     const dialog = await askedToReplace();
     expect(within(dialog).getByRole('heading').textContent).toBe('Replace what’s on this device?');
     expect(dialog.textContent).toContain('2 documents here aren’t in the backup and move to Trash.');
@@ -103,7 +103,9 @@ describe('Replace', () => {
     const dialog = await askedToReplace();
     expect(dialog.textContent).not.toContain('for good');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Replace' }));
-    expect((await screen.findByRole('status')).textContent).toBe('Restored 1 document, 2 files and your settings. 1 document moved to Trash.');
+    const said = await screen.findByRole('status');
+    expect(said.textContent).toBe('Restored 1 document, 2 files and your settings. 1 document moved to Trash.');
+    expect(document.activeElement).toBe(said); // the button is gone
     expect(vi.mocked(restoreBackup).mock.calls[0]!.slice(0, 2)).toEqual([file, { mode: 'replace', conflictResolutions: {} }]);
     // The backup is done with: pressing again would restore it again.
     expect(screen.queryByRole('button', { name: 'Replace…' })).toBeNull();
@@ -146,6 +148,17 @@ it('says how its workspace documents fare, also after signing in to the workspac
     expect(screen.getByText(/^1 document in it is in your workspace already, and stays as it is\.$/)).toBeTruthy();
   });
   expect(screen.getByText(/^1 document in it came from a workspace that isn’t open here, and comes back as a personal copy\./)).toBeTruthy();
+});
+
+it('lists what the backup holds of yours, and nothing it holds none of', async () => {
+  const rows = () => [...document.querySelectorAll('.backup-validation-item')].map((el) => el.textContent).slice(0, -1);
+  // The manifest counts the five built-in style profiles, and says that icons were included, not that there are any.
+  await choose(holding([doc('d1', 'Survey')], { styleProfileCount: 5, hasIconLibrary: true }));
+  expect(rows()).toEqual(['1 document']);
+  expect((await askedToReplace()).textContent).not.toContain('style profiles');
+  press('Cancel');
+  await choose(holding([], { blobCount: 2, blobTotalSize: 2048, shapeLibraryCount: 1, shapeLibraryItemCount: 3, hasSettings: true }, { styleProfiles: 1, icons: 4 }));
+  expect(rows()).toEqual(['0 documents', '2 files (2.0 KB)', '1 style profile', '1 shape library, 3 shapes', 'Settings', '4 icons']);
 });
 
 it('a failure says so, and the backup stays chosen', async () => {

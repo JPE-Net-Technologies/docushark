@@ -771,7 +771,7 @@ describe('BackupImportService', () => {
       };
       const ids = (list: { id: string }[]) => list.map(({ id }) => id);
       const here = () => ({
-        profiles: ids(useStyleProfileStore.getState().profiles),
+        profiles: ids(useStyleProfileStore.getState().profiles).filter((id) => !id.startsWith('default-')),
         libraries: ids(useCustomShapeLibraryStore.getState().libraries),
         shapes: [...mockShapeItems.keys()],
         shown: Object.keys(useCustomShapeLibraryStore.getState().itemsCache),
@@ -794,9 +794,15 @@ describe('BackupImportService', () => {
         profiles: ['old'], libraries: ['old'], shapes: ['shape-old'], shown: ['shape-old'],
         icons: ['new', 'old'], presets: ['new', 'old'],
       });
+      // The built-in ones are there, once each, and don't count as anybody's.
+      const all = ids(useStyleProfileStore.getState().profiles);
+      expect(all.length).toBeGreaterThan(1);
+      expect(new Set(all).size).toBe(all.length);
+      expect((await validateBackup(await backup())).own).toEqual({ styleProfiles: 1, icons: 2 });
 
       // A backup that holds none of something says nothing about yours.
       put();
+      useStyleProfileStore.getState().clearProfiles(); // the built-in ones, as on every device
       const without = await backup();
       put('new');
       useColorPaletteStore.setState({ recentColors: ['#123456'] });
@@ -869,7 +875,7 @@ describe('BackupImportService', () => {
 
       expect(useSettingsStore.getState().animationDuration).toBe(999);
 
-      const profiles = useStyleProfileStore.getState().profiles;
+      const profiles = useStyleProfileStore.getState().profiles.filter(({ id }) => !id.startsWith('default-'));
       expect(profiles).toHaveLength(1);
       expect(profiles[0]!.name).toBe('Round Trip Profile');
       expect(profiles[0]!.favorite).toBe(true);

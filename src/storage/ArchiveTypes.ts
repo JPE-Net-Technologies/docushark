@@ -193,6 +193,8 @@ export interface ArchiveValidationResult {
 export interface BackupValidationResult extends ArchiveValidationResult {
   /** The documents in it. */
   documents: DiagramDocument[];
+  /** How many style profiles and icons in it are somebody's own. The manifest counts the built-in profiles too. */
+  own: { styleProfiles: number; icons: number };
 }
 
 // ---------------------------------------------------------------------------

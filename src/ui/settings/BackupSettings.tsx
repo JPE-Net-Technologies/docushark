@@ -167,6 +167,7 @@ export function BackupSettings() {
         warnings: [],
         conflicts: [],
         documents: [],
+        own: { styleProfiles: 0, icons: 0 },
       });
     } finally {
       setIsValidating(false);
@@ -247,7 +248,7 @@ export function BackupSettings() {
 
   // ── Render ──────────────────────────────────────────────────────────
   const optionItems: Array<{ key: keyof BackupOptions; label: string; detail?: string }> = [
-    { key: 'includeDocuments', label: 'Documents', detail: 'All local diagrams' },
+    { key: 'includeDocuments', label: 'Documents', detail: 'Yours on this device, and workspace documents you opened here' },
     { key: 'includeBlobs', label: 'Images & Files', detail: 'Embedded images, icons, attachments' },
     { key: 'includeSettings', label: 'Settings', detail: 'App preferences' },
     { key: 'includeStyleProfiles', label: 'Style Profiles' },
@@ -382,24 +383,30 @@ export function BackupSettings() {
                 <div className="backup-validation-item">
                   <Icon icon={FileText} size={14} />{countOf(validation.manifest.contents.documentCount, 'document')}
                 </div>
-                <div className="backup-validation-item">
-                  <Icon icon={ImageIcon} size={14} />{countOf(validation.manifest.contents.blobCount, 'file')} ({formatBytes(validation.manifest.contents.blobTotalSize)})
-                </div>
-                <div className="backup-validation-item">
-                  <Icon icon={Paintbrush} size={14} />{countOf(validation.manifest.contents.styleProfileCount, 'style profile')}
-                </div>
-                <div className="backup-validation-item">
-                  <Icon icon={Library} size={14} />{countOf(validation.manifest.contents.shapeLibraryCount, 'shape library', 'shape libraries')},{' '}
-                  {countOf(validation.manifest.contents.shapeLibraryItemCount, 'shape')}
-                </div>
+                {validation.manifest.contents.blobCount > 0 && (
+                  <div className="backup-validation-item">
+                    <Icon icon={ImageIcon} size={14} />{countOf(validation.manifest.contents.blobCount, 'file')} ({formatBytes(validation.manifest.contents.blobTotalSize)})
+                  </div>
+                )}
+                {validation.own.styleProfiles > 0 && (
+                  <div className="backup-validation-item">
+                    <Icon icon={Paintbrush} size={14} />{countOf(validation.own.styleProfiles, 'style profile')}
+                  </div>
+                )}
+                {validation.manifest.contents.shapeLibraryCount > 0 && (
+                  <div className="backup-validation-item">
+                    <Icon icon={Library} size={14} />{countOf(validation.manifest.contents.shapeLibraryCount, 'shape library', 'shape libraries')},{' '}
+                    {countOf(validation.manifest.contents.shapeLibraryItemCount, 'shape')}
+                  </div>
+                )}
                 {validation.manifest.contents.hasSettings && (
                   <div className="backup-validation-item"><Icon icon={Settings} size={14} />Settings</div>
                 )}
                 {validation.manifest.contents.hasColorPalette && (
                   <div className="backup-validation-item"><Icon icon={Palette} size={14} />Recent colors</div>
                 )}
-                {validation.manifest.contents.hasIconLibrary && (
-                  <div className="backup-validation-item"><Icon icon={Package} size={14} />Your own icons</div>
+                {validation.own.icons > 0 && (
+                  <div className="backup-validation-item"><Icon icon={Package} size={14} />{countOf(validation.own.icons, 'icon')}</div>
                 )}
                 <div className="backup-validation-item" style={{ marginTop: 4, fontSize: 11, opacity: 0.7 }}>
                   Made {formatTimestamp(validation.manifest.createdAt)} with DocuShark {validation.manifest.appVersion}
@@ -523,8 +530,16 @@ function RestoreOutcome({ result: { success, restored, trashed, warnings } }: { 
     ...(restored.shapeLibraries > 0 ? [countOf(restored.shapeLibraries, 'shape library', 'shape libraries')] : []),
     ...(restored.settings ? ['your settings'] : []),
   ];
+  // The button is gone and the page got shorter: the keyboard, and the view, go to what happened.
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => box.current?.focus(), []);
   return (
-    <div className={`backup-result ${success ? 'backup-result-success' : 'backup-result-error'}`} role={success ? 'status' : 'alert'}>
+    <div
+      ref={box}
+      tabIndex={-1}
+      className={`backup-result ${success ? 'backup-result-success' : 'backup-result-error'}`}
+      role={success ? 'status' : 'alert'}
+    >
       {!success ? 'Nothing was restored.' : brought.length > 0 ? `Restored ${listOf(brought)}.` : 'Everything in this backup was here already.'}
       {trashed > 0 && ` ${countOf(trashed, 'document')} moved to Trash.`}
       {warnings.length > 0 && (

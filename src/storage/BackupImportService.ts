@@ -34,7 +34,7 @@ import type {
 import type { DiagramDocument } from '../types/Document';
 import { usePersistenceStore } from '../store/persistenceStore';
 import { useSettingsStore } from '../store/settingsStore';
-import { useStyleProfileStore } from '../store/styleProfileStore';
+import { isDefaultProfileId, useStyleProfileStore } from '../store/styleProfileStore';
 import { useColorPaletteStore } from '../store/colorPaletteStore';
 import { useIconLibraryStore } from '../store/iconLibraryStore';
 import type { IconMetadata } from './IconTypes';
@@ -55,6 +55,9 @@ function documentsIn(entries: ArchiveEntry[]): DiagramDocument[] {
       return doc;
     });
 }
+
+/** Somebody's own style profiles: a backup lists the built-in ones too, which every device has. */
+const ownProfiles = ({ data }: ArchiveEntry) => decodeJSON<StyleProfile[]>(data).filter(({ id }) => !isDefaultProfileId(id));
 
 const same = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -92,6 +95,7 @@ export async function validateBackup(file: File): Promise<BackupValidationResult
       warnings: [],
       conflicts: [],
       documents: [],
+      own: { styleProfiles: 0, icons: 0 },
     };
   }
 
@@ -105,6 +109,7 @@ export async function validateBackup(file: File): Promise<BackupValidationResult
       warnings: [],
       conflicts: [],
       documents: [],
+      own: { styleProfiles: 0, icons: 0 },
     };
   }
 
@@ -119,6 +124,7 @@ export async function validateBackup(file: File): Promise<BackupValidationResult
       warnings: [],
       conflicts: [],
       documents: [],
+      own: { styleProfiles: 0, icons: 0 },
     };
   }
 
@@ -154,11 +160,16 @@ export async function validateBackup(file: File): Promise<BackupValidationResult
     });
   }
 
+  const own = { styleProfiles: 0, icons: 0 };
+  const iconsEntry = entries.find((e) => e.path === 'icon-library.json');
+  if (iconsEntry) own.icons = decodeJSON<IconMetadata[]>(iconsEntry.data).length;
+
   // Detect style profile conflicts
   const profilesEntry = entries.find((e) => e.path === 'style-profiles.json');
   if (profilesEntry) {
     try {
-      const incomingProfiles = decodeJSON<StyleProfile[]>(profilesEntry.data);
+      const incomingProfiles = ownProfiles(profilesEntry);
+      own.styleProfiles = incomingProfiles.length;
       const existingProfiles = useStyleProfileStore.getState().profiles;
       const existingById = new Map(existingProfiles.map((p) => [p.id, p]));
 
@@ -213,6 +224,7 @@ export async function validateBackup(file: File): Promise<BackupValidationResult
     warnings,
     conflicts,
     documents,
+    own,
   };
 }
 
@@ -381,12 +393,12 @@ export async function restoreBackup(
     const profilesEntry = entryMap.get('style-profiles.json');
     if (profilesEntry) {
       try {
-        const incomingProfiles = decodeJSON<StyleProfile[]>(profilesEntry.data);
+        const incomingProfiles = ownProfiles(profilesEntry);
 
         if (options.mode === 'replace') {
           if (incomingProfiles.length > 0) {
             useStyleProfileStore.getState().clearProfiles();
-            useStyleProfileStore.setState({ profiles: incomingProfiles });
+            useStyleProfileStore.setState((state) => ({ profiles: [...state.profiles, ...incomingProfiles] }));
             restored.styleProfiles = incomingProfiles.length;
           }
         } else {

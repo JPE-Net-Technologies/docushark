@@ -296,7 +296,7 @@
 
 .backup-mode-option.active {
   border-color: var(--color-primary);
-  background: var(--accent-bg, #eff6ff);
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--bg-secondary));
   color: var(--color-primary);
   font-weight: 600;
 }
@@ -363,21 +363,24 @@
   margin-bottom: 12px;
 }
 
+.backup-result:focus {
+  outline: none;
+}
+
 .backup-result-warnings {
   margin: 8px 0 0;
   padding-left: 18px;
-  color: var(--text-primary);
   line-height: 1.5;
 }
 
 .backup-result-success {
-  background: var(--success-bg, #f0fdf4);
-  color: var(--success-color, #16a34a);
-  border: 1px solid var(--success-border, #bbf7d0);
+  background: var(--success-bg);
+  color: var(--text-primary);
+  border: 1px solid var(--success);
 }
 
 .backup-result-error {
-  background: var(--error-bg, #fef2f2);
-  color: var(--danger);
-  border: 1px solid var(--error-border, #fecaca);
+  background: var(--danger-bg);
+  color: var(--text-primary);
+  border: 1px solid var(--danger);
 }
