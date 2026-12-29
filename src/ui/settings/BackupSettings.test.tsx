@@ -72,7 +72,12 @@ beforeEach(() => {
   vi.mocked(restoreBackup).mockReset().mockResolvedValue(DONE);
   render(<><BackupSettings /><ConfirmDialogHost /></>);
 });
-afterEach(cleanup);
+afterEach(() => {
+  // An open question waits for its answer, also in the next test.
+  const cancel = screen.queryByRole('button', { name: 'Cancel' });
+  if (cancel) fireEvent.click(cancel);
+  cleanup();
+});
 
 describe('Replace', () => {
   it('asks first, and does nothing when the answer is no', async () => {
@@ -152,8 +157,11 @@ it('a failure says so, and the backup stays chosen', async () => {
 });
 
 it('the same file can be chosen again, and by keyboard', async () => {
+  // A browser reports a choice only when it changes the field.
+  const emptied = vi.spyOn(HTMLInputElement.prototype, 'value', 'set');
   await choose(holding([doc('d1', 'Survey')]));
-  expect(input().value).toBe('');
+  expect(emptied).toHaveBeenCalledWith('');
+  emptied.mockRestore();
   const zone = screen.getByRole('button', { name: /mine\.docushark-backup/ });
   const opened = vi.spyOn(input(), 'click').mockImplementation(() => {});
   fireEvent.click(zone);
