@@ -344,17 +344,20 @@ describe('after a switch', () => {
     relay.instead = ({ path }) => (path === '/api/docs' ? 503 : undefined);
     await switchTo('ws-b');
     await screen.findByText('These couldn’t be loaded.');
-    relay.instead = () => undefined;
-    const { release } = holdBack(({ path }) => path === '/api/docs');
-    start();
-    name('Tenders');
-    await create();
-    await waitFor(() => expect(relay.workspaces['ws-b']!.collections).toHaveLength(2));
-    await act(settled);
-    // Which documents are in them isn't known yet, so none is passed off as empty.
+    const add = async (called: string) => {
+      start();
+      name(called);
+      await create();
+      await waitFor(() => expect(relay.workspaces['ws-b']!.collections.map((c) => c.name)).toContain(called));
+      await act(settled);
+    };
+    await add('Tenders');
+    // The documents still can't be read, so which are in it isn't known, and none is passed off as empty.
     expect(listed()).toEqual([]);
-    release();
-    await waitFor(() => expect(listed(place('North Pier'))).toEqual(['B collection 1', 'Tenders 0']));
+    expect(screen.getByText('These couldn’t be loaded.')).toBeTruthy();
+    relay.instead = () => undefined;
+    await add('Drawings');
+    await waitFor(() => expect(listed(place('North Pier'))).toEqual(['B collection 1', 'Tenders 0', 'Drawings 0']));
   });
 
   it('asks for them itself when nothing has, as while there’s no connection at the start', async () => {

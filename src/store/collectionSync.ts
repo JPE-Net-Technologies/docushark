@@ -149,8 +149,10 @@ function changeCollections(change: CollectionChange): void {
         mine.defs = next;
       });
       mine.changes = mine.changes.filter((other) => other !== change);
-      // It answers again.
-      if (mine === knownHere() && collectionsHere() === 'failed') void useRelayDocumentStore.getState().fetchDocumentList();
+      // It answers again, so what couldn't be read may be read now. If not, that's said where they'd be.
+      if (mine === knownHere() && collectionsHere() === 'failed') {
+        void useRelayDocumentStore.getState().fetchDocumentList().catch(() => undefined);
+      }
     } catch (error) {
       // What else was to be done to a collection that isn't there can't be done either.
       const isThere = mine.defs.some((def) => def.id === change.id);
