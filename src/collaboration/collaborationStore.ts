@@ -56,7 +56,7 @@ import { useNotificationStore } from '../store/notificationStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { clearNotLive, setNotLive } from '../store/notLive';
 import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
-import { useCollectionStore } from '../store/collectionStore';
+import { leaveWorkspaceCollections } from '../store/workspaceCollections';
 import { useStyleProfileStore } from '../store/styleProfileStore';
 import { isForeignRelayDoc } from '../types/DocumentRegistry';
 import { mutateDocument } from '../store/writeProvenance';
@@ -517,12 +517,10 @@ function dropRelayIdentity(): void {
 
 /** Signed out: the workspace's collections and style profiles go with it. */
 function dropWorkspaceLibraries(): void {
-  // Leaving the workspace: drop its collections + forget its synced id set so
+  // Leaving the workspace: its collections go, with what's known of them, so
   // they don't bleed into the next session or local-only use (JP-366). Local
-  // (personal) collections are kept. Dynamic import for collectionSync avoids
-  // a module cycle (it pulls in SyncStateManager).
-  useCollectionStore.getState().dropWorkspaceCollections();
-  void import('../store/collectionSync').then((m) => m.resetWorkspaceSync());
+  // (personal) collections are kept.
+  leaveWorkspaceCollections();
   // JP-301: same for style profiles — drop the workspace's synced set and
   // forget the hydration flag so the next workspace pulls its own. Local
   // (personal) profiles and the built-ins are kept.

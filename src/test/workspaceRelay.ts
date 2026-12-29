@@ -48,6 +48,8 @@ interface KeptDocument {
   /** Raised by each save over REST. */
   version: number;
   modifiedAt: number;
+  /** The collection it's in, as the body last saved says. Kept when the content is lost. */
+  collectionId?: string | undefined;
 }
 
 /** The workspace: its documents, what it answers, and what it was sent. */
@@ -70,8 +72,9 @@ export const relay = {
 
 /** Every place in its list. */
 function list(): DocumentMetadata[] {
-  return [...relay.docs].map(([id, { permission, version, modifiedAt }]) => ({
+  return [...relay.docs].map(([id, { permission, version, modifiedAt, collectionId }]) => ({
     id, name: 'Plan', pageCount: 1, createdAt: 1, modifiedAt, serverVersion: version, isRelayDocument: true,
+    ...(collectionId ? { collectionId } : {}),
     ...(permission === 'owner' ? { ownerId: 'me' } : { ownerId: 'you', sharedWith: [{ userId: 'me', userName: 'Me', permission, sharedAt: 1 }] }),
   }));
 }
@@ -80,7 +83,7 @@ function list(): DocumentMetadata[] {
 function store(id: string, body: DiagramDocument, by: string): number {
   const kept = relay.docs.get(id) ?? { permission: 'owner', version: 0 };
   const version = kept.version + 1;
-  relay.docs.set(id, { ...kept, version, live: null, body, modifiedAt: body.modifiedAt });
+  relay.docs.set(id, { ...kept, version, live: null, body, modifiedAt: body.modifiedAt, collectionId: body.collectionId });
   const event = { eventType: 'updated', docId: id, userId: by, metadata: list().find((listed) => listed.id === id) };
   if (relay.tells) RelaySocket.open.forEach((socket) => socket.tell(event));
   return version;
@@ -330,7 +333,7 @@ export function savedDocument(shapes: string[] = ['theirs'], text: string[] = []
 
 /** Open a document somebody saved to the workspace, and nobody has had open: this device gets its body alone. */
 export async function openSaved({ body = savedDocument(), permission = 'owner' as KeptDocument['permission'] } = {}): Promise<string> {
-  relay.docs.set(body.id, { live: null, body, permission, version: 1, modifiedAt: body.modifiedAt });
+  relay.docs.set(body.id, { live: null, body, permission, version: 1, modifiedAt: body.modifiedAt, collectionId: body.collectionId });
   await act(async () => {
     await useRelayDocumentStore.getState().fetchDocumentList();
     usePersistenceStore.getState().loadRemoteDocument(await useRelayDocumentStore.getState().loadRelayDocument(body.id));

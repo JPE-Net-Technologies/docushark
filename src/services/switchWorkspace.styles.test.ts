@@ -96,6 +96,6 @@ describe('switching from workspace A to B', () => {
     syncedActions.createCollection('New in B');
     await vi.waitFor(() => expect(names('ws-b', 'collections')).toEqual(['B collection', 'New in B']));
     expect(names('ws-a', 'collections')).toEqual(['A collection']);
-    await vi.waitFor(() => expect(collectionsHere()).toEqual(['New in B', 'B collection']));
+    await vi.waitFor(() => expect(collectionsHere()).toEqual(['B collection', 'New in B']));
   });
 });
