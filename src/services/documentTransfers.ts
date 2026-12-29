@@ -5,7 +5,6 @@
  */
 import { RelayError } from '../api/relayClient';
 import { useDocumentRegistry } from '../store/documentRegistry';
-import { movedDocuments, rememberMovedDocument } from '../store/movedDocuments';
 import { useNotificationStore } from '../store/notificationStore';
 import { ensureDocBlobsLocal } from '../store/offlineAvailability';
 import {
@@ -21,37 +20,12 @@ import { initTransferService } from './DocumentTransferService';
 import { maybeInWorkspaceText } from './transferErrors';
 import { openToMove, takeWhole } from './wholeDocument';
 
-/** List the documents that moves made here, where another tab wrote the list without them (`movedDocuments.ts`). */
-function listMovedDocuments(): void {
-  for (const id of movedDocuments()) {
-    if (id in usePersistenceStore.getState().documents) continue;
-    const stored = loadDocumentFromStorage(id);
-    // Moved to a workspace since: that one lists it.
-    if (stored?.isRelayDocument !== false) continue;
-    const metadata = getDocumentMetadata(stored);
-    const lists = [
-      () => usePersistenceStore.setState((state) => ({ documents: { ...state.documents, [id]: metadata } })),
-      () => useDocumentRegistry.getState().registerLocal(metadata),
-    ];
-    for (const addTo of lists) {
-      try {
-        addTo();
-      } catch (error) {
-        // No room to write it down. It's listed until DocuShark closes, and again at the next start.
-        console.error('[transfers] could not store a list of documents:', error);
-      }
-    }
-  }
-}
-
 /** Set the service up, and deal with a transfer that a crash or a reload interrupted. */
 export function startDocumentTransfers(): void {
-  listMovedDocuments();
   const service = initTransferService({
     loadDocument: (id) => loadDocumentFromStorage(id),
     saveDocument: (doc) => {
       saveDocumentToStorage(doc);
-      if (doc.isRelayDocument === false) rememberMovedDocument(doc.id);
       const metadata = getDocumentMetadata(doc);
       usePersistenceStore.setState((state) => ({
         documents: { ...state.documents, [doc.id]: metadata },

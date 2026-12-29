@@ -18,6 +18,8 @@ import type {
 import { isValidShapeLibraryExport } from '../storage/ShapeLibraryTypes';
 import { blobStorage } from '../storage/BlobStorage';
 import { serializeShapes, generateReadyThumbnail, getSerializedShapeType } from '../utils/shapeSerializer';
+import { mergeChanges } from './mergeChanges';
+import { sharedBetweenTabs } from './sharedBetweenTabs';
 import type { Shape } from '../shapes/Shape';
 
 /**
@@ -105,6 +107,22 @@ const initialState: CustomShapeLibraryState = {
   error: null,
 };
 
+/** The libraries. Which one is selected is each tab's own, and their shapes are in the browser's database, which has them for all tabs. */
+const sharedLibraries = sharedBetweenTabs<Pick<CustomShapeLibraryState, 'libraries' | 'selectedLibraryId'>>(
+  'docushark-custom-shape-library',
+  {
+    merge: (base, theirs, ours) => ({
+      libraries: mergeChanges(base.libraries, theirs.libraries, ours.libraries),
+      selectedLibraryId: ours.selectedLibraryId,
+    }),
+  },
+);
+
+async function storedItems(): Promise<Record<string, CustomShapeItem>> {
+  const items = await blobStorage.listAllShapeItems();
+  return Object.fromEntries(items.map((item) => [item.id, item]));
+}
+
 /**
  * Custom shape library store.
  */
@@ -123,12 +141,8 @@ export const useCustomShapeLibraryStore = create<CustomShapeLibraryState & Custo
 
         try {
           // Load all shape items from IndexedDB
-          const items = await blobStorage.listAllShapeItems();
-          const itemsCache: Record<string, CustomShapeItem> = {};
-
-          for (const item of items) {
-            itemsCache[item.id] = item;
-          }
+          const itemsCache = await storedItems();
+          const items = Object.values(itemsCache);
 
           // Update library item counts
           const { libraries } = get();
@@ -466,12 +480,28 @@ export const useCustomShapeLibraryStore = create<CustomShapeLibraryState & Custo
     }),
     {
       name: 'docushark-custom-shape-library',
+      storage: sharedLibraries.storage,
       partialize: (state) => ({
         libraries: state.libraries,
         selectedLibraryId: state.selectedLibraryId,
       }),
     }
   )
+);
+
+sharedLibraries.follow(
+  useCustomShapeLibraryStore,
+  ({ libraries }, { selectedLibraryId: selected }) => ({
+    libraries,
+    selectedLibraryId: libraries.some(({ id }) => id === selected) ? selected : null,
+  }),
+  () => {
+    // Not read yet: that's still to come.
+    if (!useCustomShapeLibraryStore.getState().isInitialized) return;
+    storedItems()
+      .then((itemsCache) => useCustomShapeLibraryStore.setState({ itemsCache }))
+      .catch((error) => console.warn('[shapeLibraries] could not read what another tab saved:', error));
+  },
 );
 
 /**

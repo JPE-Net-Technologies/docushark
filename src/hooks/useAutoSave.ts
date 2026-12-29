@@ -10,7 +10,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useDocumentStore } from '../store/documentStore';
 import { usePageStore } from '../store/pageStore';
-import { usePersistenceStore, AUTO_SAVE_DEBOUNCE } from '../store/persistenceStore';
+import { usePersistenceStore, AUTO_SAVE_DEBOUNCE, isRelayDocId } from '../store/persistenceStore';
 import { useRichTextStore } from '../store/richTextStore';
 import { useRichTextPagesStore, type RichTextPage } from '../store/richTextPagesStore';
 import { prosePageMetaChanged } from '../collaboration/proseInvariant';
@@ -227,6 +227,13 @@ function install(debounceMs: number): void {
     if (document.visibilityState === 'hidden') flushOnHide();
   });
   window.addEventListener('pagehide', flushOnHide);
+
+  // Another window can have this document open too, and shows what's stored of
+  // it. So it's stored before anyone gets to work there. A workspace's document
+  // reaches the other window by itself.
+  window.addEventListener('blur', () => {
+    if (pendingSave && !isRelayDocId(usePersistenceStore.getState().currentDocumentId)) flushOnHide();
+  });
 }
 
 /**
