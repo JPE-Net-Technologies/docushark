@@ -52,18 +52,25 @@ Headings, lists, tables, images and attachments come across; anything the import
 
 Your library answers two questions:
 
-- **Where does this document live?** Its **collection**, like a folder. A document sits in one collection at most; the rest show as **Unassigned**.
+- **Where does this document live?** Its **collection**, like a folder. A document sits in one collection at most, and it needn't be in any.
 - **What is it about?** Its **tags**. A document can carry up to 20, and each tag keeps the same colour everywhere.
 
-**Collections** are listed on the left of **Documents**. Click one to see only its documents, or use the **+** beside the heading to make one. Each has a name and, if you like, a colour, and you choose their order. To see the whole library grouped by collection, choose **View → Group by → Collection**. Deleting a collection never deletes its documents; they return to Unassigned.
+**Collections** are listed on the left of **Documents**. Click one to see only its documents; the top of the page says where it lives. While you're signed in, they're listed in two groups:
 
-To put a document in a collection, open the **⋯** menu on its card and choose **Move to collection**. With several documents selected, the selection bar's **Add to collection** moves them all.
+- **Under your workspace's name** are the workspace's own collections, the same for everyone in it. Each workspace has its own, so the group changes when you switch workspace.
+- **Under This device** are yours alone. They're there whichever workspace you're in, and when you're signed out.
+
+To make a collection, use the **+** beside the heading. When you can add to a workspace, **Save in** asks which of the two groups it's for. Its **⋯** menu renames it, gives it a colour or deletes it. Deleting a collection never deletes its documents: they stay in your library, in no collection. A workspace's collection goes for everyone in that workspace.
+
+To put a document in a collection, open the **⋯** menu on its card and choose **Move to collection**. With several documents selected, the selection bar's **Add to collection** moves them all. In a workspace you can move the documents you can edit, and if you can only view the workspace, its collections are there to look through, not to change.
+
+To see the whole library grouped by collection, choose **View → Group by → Collection**. The documents in no collection come last, under **Unassigned**.
 
 **Tags** are added from a card's **⋯ → Edit tags…** (type a tag and press `Enter`, or pick one you've used before), or with **Add tags** for a whole selection.
 
 **Search** matches names and tags. Start with `#` to search tags only, such as `#research`; clicking a tag on a card does that for you. Press `/` anywhere in the library to jump to the search box.
 
-A collection belongs to a place: this device, or a workspace. So a local document can only join a local collection, a workspace document only a workspace collection, and a document that moves between them, or comes back from the Trash, arrives Unassigned. Tags describe the document itself and always go with it.
+A collection takes only documents from where it lives: a workspace's collection takes that workspace's documents, and a collection on this device takes the documents on this device. So a document that moves between the two, or comes back from the Trash, arrives in no collection. Tags describe the document itself and always go with it.
 
 ## Undo, version history and the Trash {#history-and-trash}
 
