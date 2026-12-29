@@ -95,7 +95,7 @@ export const reachesWorkspace = (): boolean => getDocProvider() !== null;
 const signedOut = () => new RelayError(401, '', 'signed out');
 const notTheirs = () => new RelayError(403, '', 'view only');
 
-/** The way to the workspace a change is for. Never to another: a change can wait its turn through a switch. */
+/** The way to the workspace this is of. Never to another: what waits its turn can do so through a switch. */
 function wayTo(mine: KnownCollections) {
   if (mine !== knownHere()) throw left();
   const provider = getDocProvider();
@@ -446,14 +446,11 @@ export async function reconcileFromRelay(relayDocs: DocumentMetadata[], read: Co
   const mine = knownHere();
   if (mine.workspaceId !== read.workspaceId) return; // another workspace's list, by now
   return inTurn(mine, async () => {
-    if (mine !== knownHere()) return; // left while it waited
     takeMembers(mine, relayDocs, read.asked);
     try {
-      const provider = getDocProvider();
-      if (!provider?.getCollections) throw new Error('This relay has no collections');
-      const { collections } = await provider.getCollections();
-      if (mine !== knownHere()) return;
-      mine.defs = collections;
+      const provider = wayTo(mine);
+      if (!provider.getCollections) throw new Error('This relay has no collections');
+      mine.defs = (await provider.getCollections()).collections;
       mine.read = true;
     } catch (e) {
       console.warn('[collectionSync] reconcile getCollections failed:', e);

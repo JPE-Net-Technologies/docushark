@@ -116,6 +116,17 @@ describe('collectionStore scope (JP-366)', () => {
     expect(useCollectionStore.getState().workspaceId).toBe('ws');
   });
 
+  it('knows whose they are the next time the app runs', async () => {
+    const definitions = [{ id: 'A', name: 'Alpha', order: 0 }];
+    useCollectionStore.getState().hydrateFromRelay({ workspaceId: 'ws', definitions, memberships: {} });
+    const stored = localStorage.getItem('docushark-collections')!;
+    reset();
+    localStorage.setItem('docushark-collections', stored);
+    await useCollectionStore.persist.rehydrate();
+    expect(useCollectionStore.getState().workspaceId).toBe('ws');
+    expect(Object.keys(useCollectionStore.getState().collections)).toEqual(['A']);
+  });
+
   it('orders each kind by itself', () => {
     const { createCollection } = useCollectionStore.getState();
     const ids = [

@@ -17,6 +17,7 @@ import { useDocumentRegistry } from './documentRegistry';
 import {
   createDocumentFromPageStore,
   loadDocumentFromStorage,
+  putBackOnHost,
   saveDocumentToStorage,
   syncCurrentDocToRelayOnConnect,
   usePersistenceStore,
@@ -104,4 +105,10 @@ it('so does changing its tags', async () => {
   open(stored());
   expect(await usePersistenceStore.getState().setDocumentTags('doc', ['plan'])).toEqual({ ok: true });
   expect(saveToHost.mock.lastCall?.[0]).toMatchObject({ collectionId: 'c1', tags: ['plan'] });
+});
+
+it('so does putting this device’s copy back', async () => {
+  await workspaceSays('c1');
+  await putBackOnHost(stored(), 3, new Set());
+  expect(saveToHost.mock.lastCall?.[0].collectionId).toBe('c1');
 });

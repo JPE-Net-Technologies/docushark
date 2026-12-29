@@ -102,6 +102,18 @@ describe('switching from workspace A to B', () => {
     ]);
   });
 
+  it('sends B nothing about a document of A’s that waited, and says it wasn’t moved', async () => {
+    const held = holdBack(({ path }) => path === '/api/docs/doc-a/collection');
+    syncedActions.assignDocuments(['doc-a'], null);
+    await held.asked();
+    syncedActions.assignDocuments(['doc-a'], 'ca'); // it waits for the one before
+    await switchWorkspace('ws-b');
+    held.release();
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()).toEqual(['“doc-a” wasn’t moved. You left its workspace before it was saved.']);
+    expect(relay.workspaces['ws-b']!.docs).toEqual({ 'doc-b': 'cb' });
+  });
+
   it('has B’s while A still doesn’t answer', async () => {
     const held = holdBack(collectionsOfA);
     syncedActions.renameCollection('ca', 'Not answered yet');
@@ -109,6 +121,12 @@ describe('switching from workspace A to B', () => {
     await switchWorkspace('ws-b');
     await vi.waitFor(() => expect(names()).toEqual(['B collection']));
     held.release();
+  });
+
+  it('says so when there’s no way to the workspace to ask', async () => {
+    useCollaborationStore.getState().stopSession();
+    await useRelayDocumentStore.getState().fetchDocumentList();
+    expect(collectionsHere()).toBe('failed');
   });
 
   it('shows none of A’s once signed out, whatever still comes in', async () => {

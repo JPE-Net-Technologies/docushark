@@ -20,7 +20,13 @@ import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { useDocumentRegistry } from './documentRegistry';
 import { useNotificationStore } from './notificationStore';
 import { useConnectionStore } from './connectionStore';
-import { collectionOfDocument, collectionsAsked, collectionsHere, leaveWorkspaceCollections } from './workspaceCollections';
+import {
+  collectionOfDocument,
+  collectionsAsked,
+  collectionsHere,
+  collectionsNotRead,
+  leaveWorkspaceCollections,
+} from './workspaceCollections';
 import type { DocumentMetadata } from '../types/Document';
 import type { DocumentRecord } from '../types/DocumentRegistry';
 import { RelayError, VersionConflictError, type RelayCollectionDef } from '../api/relayClient';
@@ -262,6 +268,35 @@ describe('collectionSync reconcileFromRelay (JP-159)', () => {
     expect(collectionsHere()).toBe('failed');
     await read();
     expect([collectionsHere(), names()]).toEqual(['known', ['Beta']]);
+  });
+});
+
+describe('reading a workspace’s collections', () => {
+  it('leaves out a list of another workspace’s documents', async () => {
+    makeProvider([A]);
+    await read([meta('d1', 'A')]);
+    await reconcileFromRelay([meta('theirs', 'A')], { workspaceId: 'another', asked: Number.MAX_SAFE_INTEGER });
+    expect([placeOf('d1'), placeOf('theirs')]).toEqual(['A', undefined]);
+  });
+
+  it('has failed only when the last one did, and only in the workspace it was of', () => {
+    const older = collectionsAsked(activeWorkspaceId());
+    const newer = collectionsAsked(activeWorkspaceId());
+    collectionsNotRead(older);
+    expect(collectionsHere()).toBe('loading');
+    collectionsNotRead(newer);
+    expect(collectionsHere()).toBe('failed');
+    collectionsNotRead(collectionsAsked('another'));
+    expect(collectionsHere()).toBe('loading');
+  });
+
+  it('holds up nothing when it breaks', async () => {
+    const provider = makeProvider([A]);
+    await read();
+    syncMgrMock.mockImplementationOnce(() => { throw new Error('broken'); });
+    await expect(read([meta('d1')])).rejects.toThrow('broken');
+    syncedActions.renameCollection('A', 'New');
+    await vi.waitFor(() => expect(provider.kept.defs[0]?.name).toBe('New'));
   });
 });
 
@@ -529,6 +564,25 @@ describe('a change that isn’t saved is undone, and said', () => {
     expect(provider.setCollections).not.toHaveBeenCalled();
   });
 
+  it('that one was deleted already is what was asked for', async () => {
+    const provider = await workspace();
+    provider.kept.defs = [B];
+    syncedActions.deleteCollection('A');
+    await flush();
+    expect(names()).toEqual(['Beta']);
+    expect(said()).toEqual([]);
+    expect(provider.setCollections).not.toHaveBeenCalled();
+  });
+
+  it('isn’t sent again once the answer has been waited for in vain', async () => {
+    const provider = await workspace();
+    provider.setCollections.mockRejectedValue(new RelayError(504, '', 'timed out'));
+    syncedActions.renameCollection('A', 'New');
+    await flush();
+    expect(provider.setCollections).toHaveBeenCalledTimes(1);
+    expect([names(), said().length]).toEqual([['Alpha', 'Beta'], 1]);
+  });
+
   it('says when the workspace is full, and not that trying again helps', async () => {
     const provider = makeProvider(Array.from({ length: 200 }, (_, i) => ({ id: `c${i}`, name: `C${i}`, order: i })));
     provider.setCollections.mockRejectedValue(new RelayError(400, '', 'workspace exceeds 200 collections'));
@@ -601,6 +655,19 @@ describe('a document on its way', () => {
     expect(provider.setDocumentCollection.mock.calls).toEqual([['d1', 'A'], ['d1', 'B']]);
   });
 
+  it('ends there too when the move before fails, which nobody needs to know', async () => {
+    const provider = makeProvider([A, B]);
+    await read([meta('d1')]);
+    const first = deferred();
+    provider.setDocumentCollection.mockImplementationOnce(() => first.promise);
+    syncedActions.assignDocuments(['d1'], 'A');
+    await flush();
+    syncedActions.assignDocuments(['d1'], 'B');
+    first.reject(new RelayError(403, '', 'no'));
+    await vi.waitFor(() => expect(provider.kept.members).toEqual({ d1: 'B' }));
+    expect([placeOf('d1'), said()]).toEqual(['B', []]);
+  });
+
   it('goes back to where the move before took it, when that one was saved', async () => {
     const provider = makeProvider([A, B]);
     await read([meta('d1')]);
@@ -648,11 +715,12 @@ describe('a document on its way', () => {
     await vi.waitFor(() => expect(provider.setDocumentCollection).toHaveBeenCalledWith('d1', 'B'));
   });
 
-  it('is undone all the same when moving it isn’t theirs to do, or the collection never came', async () => {
+  // 410: the document has been deleted.
+  it.each([403, 410])('is undone all the same when the workspace refuses it (%i), or the collection never came', async (status) => {
     const provider = makeProvider([A, B]);
     await read([meta('d1', 'A'), meta('d2', 'A')]);
     syncMgrMock.mockReturnValue({ hasPendingChanges: () => true });
-    provider.setDocumentCollection.mockRejectedValue(new RelayError(403, '', 'no'));
+    provider.setDocumentCollection.mockRejectedValue(new RelayError(status, '', 'no'));
     provider.setCollections.mockRejectedValue(new RelayError(403, '', 'no'));
     syncedActions.assignDocuments(['d1'], 'B');
     syncedActions.assignDocuments(['d2'], syncedActions.createCollection('New'));
