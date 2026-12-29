@@ -84,8 +84,8 @@ To restore, import the backup, see what it holds, and choose:
 
 What happens to your documents:
 
-- **What you have now isn't lost.** A document that goes back to an older version, or isn't in the backup when you choose **Replace**, moves to the [Trash](./organize#history-and-trash) as it is now.
-- **Workspace documents stay as they are**, in your workspace and on this device. One from a workspace that isn't open here comes back as a personal copy. On a new computer, sign in to your workspace before you restore.
+- **What you have now moves to the [Trash](./organize#history-and-trash).** That goes for a document that goes back to an older version, and for one that isn't in the backup when you choose **Replace**. The Trash keeps 50 documents, for 7 days. When there are more, **Replace** says how many are deleted for good: first those already in the Trash, then those you edited longest ago.
+- **Workspace documents stay as they are**, in your workspace and on this device, and so do a workspace's style profiles. One from a workspace that isn't open here comes back as a personal copy. On a new computer, sign in to your workspace before you restore.
 - **A backup changes only what it holds.** One with just your settings leaves your documents alone.
 
 ::: warning

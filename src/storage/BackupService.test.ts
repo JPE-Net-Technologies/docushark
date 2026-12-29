@@ -1042,7 +1042,10 @@ describe('BackupImportService', () => {
         expect(shapes()).toHaveLength(2);
         expect(stored()).toEqual(before);
         expect(result.restored).toMatchObject({ styleProfiles: 0, shapeLibraries: 0, shapeLibraryItems: 0 });
-        expect(result.warnings).toHaveLength(2);
+        expect(result.warnings).toEqual([
+          'The backup’s style profiles couldn’t be restored. This device’s storage is full.',
+          'The backup’s shape libraries couldn’t be restored. This device’s storage is full.',
+        ]);
       });
 
       it('merge does with a library’s shapes what’s chosen for the library', async () => {
@@ -1083,9 +1086,9 @@ describe('BackupImportService', () => {
         putLibraries({ valves: ['gate'] });
         const file = await backup();
         putLibraries({ mine: ['pump'] });
-        vi.mocked(blobStorage.saveShapeItem).mockRejectedValueOnce(new Error('no room'));
+        vi.mocked(blobStorage.saveShapeItem).mockRejectedValueOnce(new DOMException('no room', 'QuotaExceededError'));
         const { warnings } = await replace(file);
-        expect(warnings).toEqual(['Failed to restore shape libraries: no room']);
+        expect(warnings).toEqual(['The backup’s shape libraries couldn’t be restored. This device’s storage is full.']);
         expect(libraries()).toEqual({ mine: ['pump'] });
         await replace(file);
         expect(libraries()).toEqual({ valves: ['gate'] });

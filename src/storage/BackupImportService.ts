@@ -35,6 +35,7 @@ import type {
 } from './ArchiveTypes';
 import type { DiagramDocument } from '../types/Document';
 import { usePersistenceStore } from '../store/persistenceStore';
+import { isStorageFull } from '../store/storageFull';
 import { useSettingsStore } from '../store/settingsStore';
 import { isDefaultProfileId, seedProfiles, useStyleProfileStore } from '../store/styleProfileStore';
 import { useColorPaletteStore } from '../store/colorPaletteStore';
@@ -79,6 +80,12 @@ function profilesIn({ data }: ArchiveEntry): { profiles: StyleProfile[]; favorit
 const workspaceProfiles = () => useStyleProfileStore.getState().profiles.filter(({ scope }) => scope === 'workspace');
 
 const same = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
+
+/** That a part of a backup stayed out, and why, as somebody can use it. */
+function notRestored(what: string, error: unknown): string {
+  console.error(`[backup] ${what} not restored:`, error);
+  return `${what} couldn’t be restored. ${isStorageFull(error) ? 'This device’s storage is full.' : 'They can’t be read.'}`;
+}
 
 /** Those that aren't here yet. */
 function missingFrom<T extends { id: string }>(here: T[], incoming: T[]): T[] {
@@ -421,7 +428,7 @@ export async function restoreBackup(
         change(useSettingsStore, settings);
         restored.settings = true;
       } catch (err) {
-        warnings.push(`Failed to restore settings: ${err instanceof Error ? err.message : String(err)}`);
+        warnings.push(notRestored('The backup’s settings', err));
       }
     }
   }
@@ -474,7 +481,7 @@ export async function restoreBackup(
           restored.styleProfiles = count;
         }
       } catch (err) {
-        warnings.push(`Failed to restore style profiles: ${err instanceof Error ? err.message : String(err)}`);
+        warnings.push(notRestored('The backup’s style profiles', err));
       }
     }
   }
@@ -488,7 +495,7 @@ export async function restoreBackup(
         change(useColorPaletteStore, palette);
         restored.colorPalette = true;
       } catch (err) {
-        warnings.push(`Failed to restore color palette: ${err instanceof Error ? err.message : String(err)}`);
+        warnings.push(notRestored('The backup’s recent colors', err));
       }
     }
   }
@@ -504,7 +511,7 @@ export async function restoreBackup(
         if (added.length > 0) change(useIconLibraryStore, { customIcons: [...customIcons, ...added] });
         restored.iconLibrary = added.length > 0;
       } catch (err) {
-        warnings.push(`Failed to restore icon library: ${err instanceof Error ? err.message : String(err)}`);
+        warnings.push(notRestored('The backup’s icons', err));
       }
     }
   }
@@ -525,7 +532,7 @@ export async function restoreBackup(
         useCustomShapeLibraryStore.setState({ isInitialized: false });
         await useCustomShapeLibraryStore.getState().initialize();
       } catch (err) {
-        warnings.push(`Failed to restore shape libraries: ${err instanceof Error ? err.message : String(err)}`);
+        warnings.push(notRestored('The backup’s shape libraries', err));
       }
     }
   }
@@ -539,7 +546,7 @@ export async function restoreBackup(
         change(useUIPreferencesStore, prefs);
         restored.uiPreferences = true;
       } catch (err) {
-        warnings.push(`Failed to restore UI preferences: ${err instanceof Error ? err.message : String(err)}`);
+        warnings.push(notRestored('The backup’s panel layout', err));
       }
     }
   }
@@ -554,7 +561,7 @@ export async function restoreBackup(
         if (added.length > 0) change(useIconPresetStore, { customPresets: [...customPresets, ...added] });
         restored.iconPresets = added.length > 0;
       } catch (err) {
-        warnings.push(`Failed to restore icon presets: ${err instanceof Error ? err.message : String(err)}`);
+        warnings.push(notRestored('The backup’s icon presets', err));
       }
     }
   }
