@@ -28,6 +28,7 @@ import {
 import { getProseSchema } from '../collaboration/proseSchema';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import type { YjsDocument } from '../collaboration/YjsDocument';
+import { workspaceFullLately } from '../store/connectionStore';
 import { activeDocReadOnlyReason, readOnlyNotice } from '../store/documentRegistry';
 import { usePersistenceStore } from '../store/persistenceStore';
 import { useRichTextPagesStore } from '../store/richTextPagesStore';
@@ -264,6 +265,12 @@ export async function importAsNewDocument(
 ): Promise<MirrorPageResult> {
   if (!mayAddToWorkspace()) {
     throw new MirrorPageError('views_only', 'You can only view this workspace, so nothing can be imported into it.');
+  }
+  if (workspaceFullLately()) {
+    throw new MirrorPageError(
+      'no_live_doc',
+      "Your workspace is full right now, so the page was not imported. Try again when there's room.",
+    );
   }
   opts.onStage?.('fetching');
   const fetched = await (deps.fetchResource ?? defaultFetch)(provider, externalId);

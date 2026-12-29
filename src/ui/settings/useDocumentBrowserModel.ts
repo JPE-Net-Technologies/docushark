@@ -25,6 +25,8 @@ import {
   useIsRelayAuthenticated,
   useRelaySessionUsable,
   relaySessionUsable,
+  useWorkspaceFullLately,
+  workspaceFullLately,
 } from '../../store/connectionStore';
 import {
   useRelayDocumentStore,
@@ -275,6 +277,8 @@ export interface DocumentBrowserModel {
   canCreateInWorkspace: boolean;
   /** Their role lets them only view the workspace: nothing is made in it. */
   viewsOnly: boolean;
+  /** The workspace had no room for one more connection a moment ago, so nothing is made in it now. */
+  workspaceFull: boolean;
   handleNewDocument: () => void;
   /** The New menu's explicit workspace choice; a no-op when unavailable. */
   handleNewWorkspaceDocument: () => void;
@@ -556,8 +560,11 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   // New creates where you are working (DSK-195): a workspace document when
   // signed in with a usable relay session, unless the Local filter is on, and a
   // local document otherwise. "New local document" stays an explicit choice.
+  // A full workspace has no live connection to give, and a new document has no
+  // copy here to work on without one.
   const viewsOnly = !mayAddToWorkspace(currentUser?.role);
-  const canCreateInWorkspace = signedIn && relaySessionUsable && !viewsOnly;
+  const workspaceFull = useWorkspaceFullLately();
+  const canCreateInWorkspace = signedIn && relaySessionUsable && !viewsOnly && !workspaceFull;
   const newDocumentTarget: 'workspace' | 'local' =
     canCreateInWorkspace && filterMode !== 'local' ? 'workspace' : 'local';
 
@@ -586,14 +593,16 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
             .info(
               viewsOnly
                 ? 'You can only view this workspace, so this is a local document.'
-                : "You're offline, so this is a local document. Move it to your workspace when you're back online.",
+                : workspaceFull
+                  ? "Your workspace is full right now, so this is a local document. Move it to your workspace when there's room."
+                  : "You're offline, so this is a local document. Move it to your workspace when you're back online.",
             );
         });
       }
       return;
     }
     createInWorkspace();
-  }, [newDocumentTarget, newDocument, createInWorkspace, signedIn, filterMode, viewsOnly]);
+  }, [newDocumentTarget, newDocument, createInWorkspace, signedIn, filterMode, viewsOnly, workspaceFull]);
 
   /** The New menu's explicit choices: workspace (when available) and local. */
   const handleNewWorkspaceDocument = useCallback(() => {
@@ -857,6 +866,12 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
   const handlePublishToRelay = useCallback(
     async (docId: string) => {
       if (!currentUser?.id) return;
+      // Moved now, it couldn't be edited until there's room: there it needs a live connection first.
+      if (workspaceFullLately()) {
+        const { useNotificationStore } = await import('../../store/notificationStore');
+        useNotificationStore.getState().warning("Your workspace is full right now. Move the document when there's room.");
+        return;
+      }
       if (isTransferRunning(useTransferStore.getState().phase)) {
         const { useNotificationStore } = await import('../../store/notificationStore');
         useNotificationStore.getState().warning('A document transfer is already in progress.');
@@ -1431,6 +1446,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     newDocumentTarget,
     canCreateInWorkspace,
     viewsOnly,
+    workspaceFull,
     handleNewDocument,
     handleNewWorkspaceDocument,
     handleNewLocalDocument,

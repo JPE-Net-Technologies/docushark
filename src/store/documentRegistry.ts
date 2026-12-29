@@ -952,8 +952,9 @@ export function isNotLive(reason: ReadOnlyReason | null): reason is NotLiveReaso
 /** When a document that can't go live can be edited: what a person can do about it. */
 function editableOnce(reason: NotLiveReason): string {
   if (reason === 'content-lost') return 'You can edit it once a copy has been put back.';
-  const isSignedIn = useConnectionStore.getState().token !== null;
-  return `You can edit it once ${isSignedIn ? 'your workspace can be reached' : 'you’re signed in'}.`;
+  const { token, workspaceFull } = useConnectionStore.getState();
+  if (workspaceFull) return 'You can edit it once your workspace has room.';
+  return `You can edit it once ${token !== null ? 'your workspace can be reached' : 'you’re signed in'}.`;
 }
 
 /** Why the document can't be edited, for a surface that says that and no more. */
