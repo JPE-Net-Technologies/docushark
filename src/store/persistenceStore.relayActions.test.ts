@@ -108,6 +108,18 @@ describe('createRelayDocumentAs (JP-13)', () => {
     expect(useDocumentRegistry.getState().activeDocumentId).toBe(openId);
   });
 
+  it('an open document that the workspace no longer lists is the active one again as a local document', async () => {
+    installProvider();
+    const result = await usePersistenceStore.getState().createRelayDocumentAs('Kept');
+    const { docId } = result as { docId: string };
+    useDocumentRegistry.getState().removeDocument(docId);
+    expect(useDocumentRegistry.getState().activeDocumentId).toBeNull();
+
+    usePersistenceStore.getState().demoteCurrentDocumentToLocal();
+    expect(useDocumentRegistry.getState().activeDocumentId).toBe(docId);
+    expect(useDocumentRegistry.getState().getRecord(docId)?.type).toBe('local');
+  });
+
   it('returns ok:false without pushing when not authenticated', async () => {
     // No provider, no auth — local-only mode.
     const provider: ProviderRecorder = {
