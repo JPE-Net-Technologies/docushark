@@ -103,6 +103,18 @@ describe('ConnectionStatusBanner', () => {
     closeDocument();
   });
 
+  it('tells a viewer nothing about changes: they have none', () => {
+    openReadOnlyDocument('viewer');
+    useConnectionStore.getState().setReconnectPhase('offline');
+    const { unmount } = render(<ConnectionStatusBanner />);
+    expect(screen.getByText('Workspace connection lost.')).toBeTruthy();
+    unmount();
+    useConnectionStore.getState().setStatus('error', 'Full', 'connections');
+    render(<ConnectionStatusBanner />);
+    expect(screen.getByText(/^This workspace is full right now: .*\. DocuShark keeps trying\.$/).textContent).not.toMatch(/changes|saved/);
+    closeDocument();
+  });
+
   it('Reconnect retries and opens the relay quick-connect menu', () => {
     useConnectionStore.getState().setReconnectPhase('offline');
     const onEvent = vi.fn();

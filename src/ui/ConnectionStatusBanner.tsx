@@ -53,7 +53,9 @@ export function ConnectionStatusBanner() {
       </span>
       <span className="connection-banner__message">
         {fullMessage ??
-          `Workspace connection lost. ${isNotLive(readOnlyReason) ? readOnlyExplanation(readOnlyReason) : 'Your changes are saved locally.'}`}
+          (readOnlyReason === null
+            ? 'Workspace connection lost. Your changes are saved locally.'
+            : `Workspace connection lost.${isNotLive(readOnlyReason) ? ` ${readOnlyExplanation(readOnlyReason)}` : ''}`)}
       </span>
       <div className="connection-banner__actions">
         {!workspaceFull && (
