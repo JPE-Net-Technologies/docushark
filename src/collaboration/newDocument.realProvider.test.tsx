@@ -5,11 +5,12 @@
  * the live one.
  */
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startDocumentTransfers } from '../services/documentTransfers';
 import { importAsNewDocument } from '../services/mirrorPageService';
 import { openDocumentById } from '../services/openDocument';
 import { keepQueuedWorkApart } from '../services/queuedSaves';
+import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
@@ -237,11 +238,14 @@ describe('a new document that was written in before the workspace refused it', (
     ['refused it', false],
     ['took it, and the answer got lost', true],
   ])('keeps all that’s written in it when the workspace %s', async (_, isTaken) => {
+    // Its copy for offline use. Left there, it would be put in Trash as one the workspace has deleted.
+    const forgets = vi.spyOn(RelayDocumentCache, 'remove');
     const other = shared();
     const { newId, refuse } = await makeAndDraw({ isTaken });
     await autosave();
     expect(await refuse()).toMatchObject({ ok: false });
     expect(getSyncStateManager().hasPendingChanges(newId)).toBe(false);
+    expect(forgets.mock.calls.map(([, docId]) => docId)).toEqual([newId]);
     const id = keptAs();
     expect(store().currentDocumentId).toBe(id);
     expect(useDocumentRegistry.getState().activeDocumentId).toBe(id);
