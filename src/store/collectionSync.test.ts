@@ -473,14 +473,11 @@ describe('a change that isn’t saved is undone, and said', () => {
     provider.setCollections.mockRejectedValue(unreachable);
     for (const colour of ['#111111', '#222222', '#333333']) syncedActions.recolorCollection('A', colour);
     for (const name of ['One', 'Two']) syncedActions.renameCollection('A', name);
-    // Two of one name are two all the same.
-    for (let n = 0; n < 2; n++) syncedActions.createCollection('New', undefined, 'workspace');
-    await vi.waitFor(() => expect(said()).toHaveLength(4));
     await vi.waitFor(() => expect(shown()).toEqual(before));
-    expect(said().sort()).toEqual([
-      `The colour of “Alpha” wasn’t changed. ${OFFLINE}`, `“Alpha” wasn’t renamed. ${OFFLINE}`,
-      `“New” wasn’t created. ${OFFLINE}`, `“New” wasn’t created. ${OFFLINE}`,
-    ].sort());
+    // Whether they fail together, or one after the other.
+    syncedActions.recolorCollection('A', '#444444');
+    await vi.waitFor(() => expect(shown()).toEqual(before));
+    expect(said()).toEqual([`“Alpha” wasn’t renamed. ${OFFLINE}`, `The colour of “Alpha” wasn’t changed. ${OFFLINE}`]);
   });
 
   it.each<[string, unknown, string]>([

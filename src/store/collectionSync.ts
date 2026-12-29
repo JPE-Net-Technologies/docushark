@@ -157,13 +157,15 @@ function changeCollections(change: CollectionChange): void {
       // What else was to be done to a collection that isn't there can't be done either.
       const isThere = mine.defs.some((def) => def.id === change.id);
       mine.changes = mine.changes.filter((other) => other !== change && (isThere || other.id !== change.id));
-      // A later one to the same thing, such as the next colour tried, takes its place and says how it goes.
-      if (mine.changes.some(({ id, failed }) => id === change.id && failed === change.failed)) return;
       const isFull = error instanceof RelayError && error.status === 400 && mine.defs.length >= MAX_COLLECTIONS;
       const reason = isFull
         ? 'This workspace has as many collections as it can hold.'
         : why(error, 'You can’t change this workspace’s collections.');
-      useNotificationStore.getState().error(`${change.failed} ${reason}`);
+      const message = `${change.failed} ${reason}`;
+      // In place of the same one, as when one colour after the other is tried.
+      const { notifications, dismiss, error: say } = useNotificationStore.getState();
+      for (const { id, message: before } of notifications) if (before === message) dismiss(id);
+      say(message);
     }
     show(mine);
   });

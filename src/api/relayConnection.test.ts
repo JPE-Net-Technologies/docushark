@@ -101,13 +101,13 @@ describe('relayConnection', () => {
     await saveConnection(url, tokenOf('a'));
     expect(await named()).toEqual([null, null, 'a']);
 
-    // Saved by a version that didn't say whose name it is, without a token: then it's this one's, as far as anyone knows.
-    await secureKvStore.setItem(LEGACY_KEY, JSON.stringify({ relayUrl: url, jwt: null, workspaceName: 'North Pier' }));
+    // This tab has been in it before, whatever another one did since.
     await saveConnection(url, tokenOf('b'));
-    expect(await named()).toEqual(['North Pier', null, 'b']);
-    // With one, its token says.
-    await secureKvStore.setItem(LEGACY_KEY, JSON.stringify({ relayUrl: url, jwt: tokenOf('b'), workspaceName: 'North Pier' }));
-    expect(await named()).toEqual(['North Pier', null, 'b']);
+    expect(await named()).toEqual(['North Pier', 'pier', 'b']);
+
+    // Saved by a version that didn't say whose name it is: its token does.
+    await secureKvStore.setItem(LEGACY_KEY, JSON.stringify({ relayUrl: url, jwt: tokenOf('c'), workspaceName: 'Tidewater' }));
+    expect(await named()).toEqual(['Tidewater', null, 'c']);
     await saveConnection(url, tokenOf('a'));
     expect(await named()).toEqual([null, null, 'a']);
   });

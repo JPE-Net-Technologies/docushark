@@ -21,12 +21,12 @@ it('is never what the other one is called, and stays what it was', async () => {
   const theirs = token();
   await signInTo('ws-a');
   const mine = token();
+  await saveConnection(RELAY, theirs, { workspaceName: 'North Pier', workspaceSlug: 'ws-b' }); // the other tab switches
+  // Nothing has shown the name in this tab until now.
   const { result } = renderHook(() => [useActiveWorkspaceName(), useSavedWorkspace().name]);
   await waitFor(() => expect(result.current).toEqual(['Harbour Survey', 'Harbour Survey']));
-
-  await saveConnection(RELAY, theirs, { workspaceName: 'North Pier', workspaceSlug: 'ws-b' }); // the other tab switches
   await saveConnection(RELAY, mine); // this one opens a document
-  expect(await saved()).toBeNull();
+  expect(await saved()).toBe('Harbour Survey');
   // Everything that shows a name reads it again with a new token.
   useConnectionStore.getState().setToken(`${mine}2`, Date.now() + 60_000);
   await settled();

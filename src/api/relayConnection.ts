@@ -62,6 +62,24 @@ export interface RelayConnection {
   workspaceId: string | null;
 }
 
+/** What a workspace is called, and its address, as far as they're known. */
+export interface WorkspaceName {
+  name: string | null;
+  slug: string | null;
+}
+
+/**
+ * What the workspaces are called that this tab has been in. The record says it
+ * only of the last one signed in to, which can be another tab's.
+ */
+const names = new Map<string | null, WorkspaceName>();
+
+export const workspaceNamed = (workspaceId: string | null): WorkspaceName | undefined => names.get(workspaceId);
+
+function learnName({ workspaceId, workspaceName: name, workspaceSlug: slug }: RelayConnection): void {
+  if (name !== null || slug !== null) names.set(workspaceId, { name, slug });
+}
+
 /** Extra fields that may be merged on save without being clobbered. */
 export interface RelayConnectionExtra {
   cloudBaseUrl?: string | null;
@@ -124,15 +142,17 @@ async function migrateLegacyRecord(): Promise<void> {
 /** Read the persisted connection, or null if none / malformed. */
 export async function loadConnection(): Promise<RelayConnection | null> {
   await migrateLegacyRecord();
-  return parseRecord(await secureStore.getItem(STORAGE_KEY));
+  const connection = parseRecord(await secureStore.getItem(STORAGE_KEY));
+  if (connection) learnName(connection);
+  return connection;
 }
 
 /**
  * Persist URL + JWT. Pass `jwt: null` to record a logged-out URL. Fields
  * in `extra` (cloudBaseUrl, jwtExpiresAt) override the persisted values
  * when provided, and are otherwise preserved from the existing record —
- * so frequent token-only saves don't wipe the Cloud URL. A name isn't, when
- * another tab has signed in to another workspace since: it's that one's.
+ * so frequent token-only saves don't wipe the Cloud URL. The name goes with
+ * the workspace: another tab may have signed in to another one since.
  */
 export async function saveConnection(
   relayUrl: string,
@@ -142,8 +162,7 @@ export async function saveConnection(
   try {
     const existing = await loadConnection();
     const workspaceId = jwt ? workspaceIdFromRelayToken(jwt) : (existing?.workspaceId ?? null);
-    const isSameWorkspace = !existing?.workspaceId || existing.workspaceId === workspaceId;
-    const named = isSameWorkspace ? existing : null;
+    const named = existing?.workspaceId === workspaceId ? { name: existing.workspaceName, slug: existing.workspaceSlug } : workspaceNamed(workspaceId);
     const payload: RelayConnection = {
       relayUrl,
       jwt,
@@ -156,11 +175,12 @@ export async function saveConnection(
             ? null
             : existing?.jwtExpiresAt ?? null,
       workspaceName:
-        extra.workspaceName !== undefined ? extra.workspaceName : named?.workspaceName ?? null,
+        extra.workspaceName !== undefined ? extra.workspaceName : named?.name ?? null,
       workspaceSlug:
-        extra.workspaceSlug !== undefined ? extra.workspaceSlug : named?.workspaceSlug ?? null,
+        extra.workspaceSlug !== undefined ? extra.workspaceSlug : named?.slug ?? null,
       workspaceId,
     };
+    learnName(payload);
     await secureStore.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch (err) {
     console.warn('[relayConnection] Failed to persist:', err);
