@@ -371,9 +371,10 @@ export function DocumentsHome({
       cancelled = true;
     };
   }, []);
-  const openWebAccount = () => {
-    void opener.openExternalUrl(`${cloudBaseUrl.replace(/\/+$/, '')}/account`);
+  const openWebsite = (path: string) => {
+    void opener.openExternalUrl(`${cloudBaseUrl.replace(/\/+$/, '')}${path}`);
   };
+  const openWebAccount = () => openWebsite('/account');
 
   // Keep the Trash nav count accurate on open (other surfaces mutate the bin).
   useEffect(() => {
@@ -595,6 +596,7 @@ export function DocumentsHome({
             signedIn={signedIn}
             isConnectedToHost={isConnectedToHost}
             onOpenWebAccount={openWebAccount}
+            onCreateWorkspace={() => openWebsite('/onboard')}
           />
           <button
             className="dh-manage"

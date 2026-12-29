@@ -11,6 +11,7 @@ import { useDocumentRegistry } from '../../store/documentRegistry';
 import { useRelayDocumentStore } from '../../store/relayDocumentStore';
 import { saveConnection } from '../../api/relayConnection';
 import { webClient } from '../../api/webClient';
+import { opener } from '../../platform/opener';
 
 const signInTo = (id: string) =>
   useConnectionStore.getState().setToken(`x.${btoa(JSON.stringify({ wsp: [{ id, role: 'member' }] }))}.x`, null);
@@ -100,6 +101,22 @@ describe("the sidebar's workspace entries (DSK-94)", () => {
     act(() => useConnectionStore.getState().reset());
     expect(entry('Cloud')).toBeUndefined();
     expect(entry('Offline')).toBeDefined();
+  });
+});
+
+describe("the workspace menu's way to one of their own", () => {
+  it('opens the page that sets one up, on the site this device signed in to', async () => {
+    await saveConnection('https://relay.example', 'token', { cloudBaseUrl: 'https://site.example/' });
+    vi.spyOn(webClient, 'listWorkspaces').mockResolvedValue([
+      { id: 'ws-a', name: 'Harbour Survey', slug: null, region: 'yyz', role: 'member' },
+    ]);
+    const open = vi.spyOn(opener, 'openExternalUrl').mockResolvedValue(true);
+    signInTo('ws-a');
+    render(<DocumentsHome onLeaveToEditor={() => {}} />);
+    await act(async () => {});
+    await act(async () => fireEvent.click(document.querySelector('.dh-switch')!));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Create your own workspace' }));
+    expect(open.mock.calls).toEqual([['https://site.example/onboard']]);
   });
 });
 

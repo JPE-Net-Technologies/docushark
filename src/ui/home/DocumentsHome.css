@@ -197,6 +197,23 @@
   font-size: 10px;
   font-weight: var(--font-weight-bold);
 }
+/* The role badges take the theme's colours, which are made for paper; this menu
+   is navy in both themes. */
+.dh-swmenu .role-badge {
+  background: none;
+  color: var(--rail-text-bright);
+  box-shadow: inset 0 0 0 1px var(--rail-edge-strong);
+}
+.dh-swmenu .role-badge--owner {
+  color: var(--brand-gold-soft);
+  box-shadow: inset 0 0 0 1px var(--rail-gold-edge);
+}
+/* The place of a workspace they don't have yet. */
+.dh-swmenu-ws-avatar--new {
+  border: 1px dashed var(--rail-edge-strong);
+  background: none;
+  color: var(--brand-gold-soft);
+}
 .dh-swmenu-ws-info {
   flex: 1 1 auto;
   display: flex;
