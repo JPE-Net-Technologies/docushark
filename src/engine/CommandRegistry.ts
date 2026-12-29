@@ -80,9 +80,10 @@ import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { isGroup, type RectangleShape } from '../shapes/Shape';
 import { orderForNewFrame, titledIfFrame } from '../shapes/frames';
 import { useWhiteboardStore } from '../store/whiteboardStore';
-import { activeDocReadOnlyReason, isActiveDocReadOnly, getActiveDocumentRecord, readOnlyNotice } from '../store/documentRegistry';
+import { activeDocReadOnlyReason, isActiveDocReadOnly, isNotLive, getActiveDocumentRecord, readOnlyNotice } from '../store/documentRegistry';
 import { useNotificationStore } from '../store/notificationStore';
-import { requestSaveNow } from '../store/autoSaveGuard';
+import { usePersistenceStore } from '../store/persistenceStore';
+import { flushAutoSaveNow, requestSaveNow } from '../store/autoSaveGuard';
 import { relaySessionUsable } from '../store/connectionStore';
 import { opener } from '../platform/opener';
 import { Vec2 } from '../math/Vec2';
@@ -168,14 +169,18 @@ function contributedCommands(): Command[] {
 /**
  * Version history needs a relay-backed document, a usable REST session, and
  * edit access: an older version can hold text removed before a viewer was
- * given access, so the relay refuses viewers (DSK-268). Defined once here and
- * consumed by the command below, so the toolbar no longer carries its own copy
- * of the rule.
+ * given access, so the relay refuses viewers (DSK-268). A document that can't
+ * go live has its versions in the workspace all the same.
+ * Defined once here and consumed by the command below, so the toolbar no longer
+ * carries its own copy of the rule.
  */
 function versionHistoryAvailable(): boolean {
   const record = getActiveDocumentRecord();
+  const readOnly = activeDocReadOnlyReason();
   return (
-    (record?.type === 'remote' || record?.type === 'cached') && relaySessionUsable() && !isActiveDocReadOnly()
+    (record?.type === 'remote' || record?.type === 'cached') &&
+    relaySessionUsable() &&
+    (readOnly === null || isNotLive(readOnly))
   );
 }
 
@@ -421,11 +426,16 @@ function buildCommands(): Command[] {
       // false, and Mod+S would then open "Save page as" over the document.
       execute: () => {
         const readOnly = activeDocReadOnlyReason();
-        if (readOnly !== null) {
-          useNotificationStore.getState().info(`${readOnlyNotice(readOnly)}, so there is nothing to save.`);
+        if (readOnly === null) {
+          requestSaveNow();
           return;
         }
-        requestSaveNow();
+        // What was drawn while it opened may still be waiting for the autosave.
+        if (isNotLive(readOnly)) flushAutoSaveNow();
+        const hasCopy = readOnly === 'content-lost' && !usePersistenceStore.getState().relayDocContentPending;
+        useNotificationStore
+          .getState()
+          .info(`${readOnlyNotice(readOnly)}${hasCopy ? '. The copy on this device is saved.' : ', so there is nothing to save.'}`);
       },
     },
 

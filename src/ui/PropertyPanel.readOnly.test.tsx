@@ -14,7 +14,7 @@ import { usePageStore } from '../store/pageStore';
 import { useSessionStore } from '../store/sessionStore';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 import { dispatchKey } from '../engine/CommandRegistry';
-import { closeDocument, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
+import { closeDocument, openEditableDocument, openReadOnlyDocument, READ_ONLY_REASONS } from '../test/openDocument';
 import type { Shape } from '../shapes/Shape';
 
 const rect = (): Shape =>
@@ -60,7 +60,7 @@ function selectAll() {
   expect(useSessionStore.getState().getSelectedIds()).toEqual(['a']);
 }
 
-describe.each(['view-only', 'moving-to-trash'] as const)('a read-only document (%s), with a selection', (why) => {
+describe.each(READ_ONLY_REASONS)('a read-only document (%s), with a selection', (why) => {
   beforeEach(() => {
     openReadOnlyDocument(why);
     selectAll();

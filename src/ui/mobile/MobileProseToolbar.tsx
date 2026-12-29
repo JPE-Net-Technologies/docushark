@@ -60,7 +60,7 @@ import { addToDictionary, misspellingAtSelection, replaceMisspelling, type Missp
 import { replaceSelectedImageWithFile, selectedImage, type SelectedImage } from '../proseImageActions';
 import { IMAGE_FILE_ACCEPT } from '../proseImageUpload';
 import { SpellcheckService } from '../../services/SpellcheckService';
-import { readOnlyLabel, useActiveDocReadOnlyReason } from '../../store/documentRegistry';
+import { isNotLive, readOnlyExplanation, readOnlyLabel, useActiveDocReadOnlyReason } from '../../store/documentRegistry';
 import { useActivePageMirror, useRichTextPagesStore } from '../../store/richTextPagesStore';
 import { useKeyboardInset } from './useKeyboardInset';
 import { PHONE_SECTIONS, labelOn, phoneEntries, type FormatUi, type PhoneSection } from '../formatCatalogue';
@@ -256,14 +256,16 @@ export function MobileProseToolbar() {
   // JP-462: same rule as the desktop ribbon — a viewer gets a statement, not a
   // set of controls that do nothing. Kept as a strip rather than removed
   // entirely so the answer to "why can't I type?" is on screen; screen space is
-  // tighter here, so it is one line. A document on its way to Trash or Personal is
-  // read-only until the move ends, which is no question of access.
+  // tighter here, so it is one line. A document on its way to Trash or Personal
+  // is read-only until the move ends, which is no question of access. Nor is one
+  // that can't go live: it says when that ends, and says it where the text
+  // shows without an editor, as it mostly does then.
   if (readOnlyReason !== null) {
-    if (!editor) return null;
+    if (!editor && !isNotLive(readOnlyReason)) return null;
     return (
       <div className="mobile-prose-toolbar mobile-prose-toolbar--readonly" role="status">
-        {readOnlyLabel(readOnlyReason)}
-        {readOnlyReason !== 'view-only' && '…'}
+        {isNotLive(readOnlyReason) ? readOnlyExplanation(readOnlyReason) : readOnlyLabel(readOnlyReason)}
+        {readOnlyReason.startsWith('moving-') && '…'}
       </div>
     );
   }

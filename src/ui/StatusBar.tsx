@@ -30,6 +30,7 @@ import { WifiOff, RefreshCw } from 'lucide-react';
 import { useSessionStore } from '../store/sessionStore';
 import { useDocumentStore } from '../store/documentStore';
 import { useConnectionStore } from '../store/connectionStore';
+import { isNotLive, readOnlyExplanation, useActiveDocReadOnlyReason } from '../store/documentRegistry';
 import { useSharedDocOffline } from '../collaboration/sharedDocOffline';
 import { useBreakpoint } from './layout/useBreakpoint';
 import { useActiveSurface } from './layout/useActiveSurface';
@@ -76,6 +77,8 @@ export function StatusBar() {
   // it stays visible the whole time you're offline — including a doc opened
   // offline-from-start where no provider ever attaches and no toast can fire.
   const sharedOffline = useSharedDocOffline();
+  // One that can't go live takes no changes, so none are kept or sent.
+  const readOnlyReason = useActiveDocReadOnlyReason();
   const connStatus = useConnectionStore((s) => s.status);
   const reconnectPhase = useConnectionStore((s) => s.reconnectPhase);
   const reconnecting =
@@ -122,7 +125,7 @@ export function StatusBar() {
               title={
                 reconnecting
                   ? 'Reconnecting to the workspace…'
-                  : "You're offline. Changes are saved on this device and will sync when you reconnect."
+                  : `You're offline. ${isNotLive(readOnlyReason) ? readOnlyExplanation(readOnlyReason) : 'Changes are saved on this device and will sync when you reconnect.'}`
               }
             >
               <Icon icon={reconnecting ? RefreshCw : WifiOff} size={13} />

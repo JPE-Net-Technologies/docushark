@@ -58,6 +58,7 @@ import { BlobSyncToastBridge } from './BlobSyncToastBridge';
 import { ErrorBoundary } from './ErrorBoundary';
 import { DocumentEditorLoading } from './DocumentEditorLoading';
 import { ConnectionStatusBanner } from './ConnectionStatusBanner';
+import { LostContentBanner } from './LostContentBanner';
 import { registerNetworkStatusWatcher } from '../services/networkStatusWatcher';
 import { registerConnectionWakeWatcher } from '../services/connectionWakeWatcher';
 import { CommandPalette } from './CommandPalette';
@@ -599,6 +600,7 @@ function App({ authCallbackConsumed = false }: { authCallbackConsumed?: boolean 
     >
       <MobilePreviewGate />
       <ConnectionStatusBanner />
+      <LostContentBanner />
         {/* Custom-chrome title bar stays in the document browser — it carries the
             desktop window controls. The editor app bar (document title, layouts,
             export…) is editor-only, so it's hidden while the browser is open

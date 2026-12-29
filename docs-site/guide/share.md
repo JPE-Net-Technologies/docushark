@@ -36,7 +36,7 @@ Open a workspace document and you join everyone else who has it open:
 
 Edits merge on their own, even when two people change the same thing at once, so there's never a "their version or yours" choice to make. **Undo** takes back only your own changes.
 
-**When the connection drops,** keep working. Your changes wait on this device, even if you close DocuShark, and sync when you're connected and signed in with the document open. DocuShark reopens the document you had open; open any other you changed, so that its changes go too. While the connection is down, the status bar shows **Offline**, or **Reconnecting…** while it tries again; for documents you need on a trip, see [Offline](./organize#offline).
+**When the connection drops,** keep working. Your changes wait on this device, even if you close DocuShark, and sync when you're connected and signed in with the document open. DocuShark reopens the document you had open; open any other you changed, so that its changes go too. A document that was still opening for the first time can't be edited until it has opened, and says so. While the connection is down, the status bar shows **Offline**, or **Reconnecting…** while it tries again; for documents you need on a trip, see [Offline](./organize#offline).
 
 If changes aren't syncing, check the status bar, make sure the document is in your workspace (local documents don't sync), and if all else fails, sign out and back in. A large document takes a moment to arrive the first time you open it; after that, changes are quick.
 
@@ -60,7 +60,7 @@ The panel starts with **this document** (its owner, and anyone it's shared with)
 
 - **Shared with me**, on the left of Documents while you're signed in, lists other people's documents you can open.
 - **Make owner** hands a document to a Member who can already edit it. DocuShark asks first, and says what the owner until then loses. If that's you, you can still edit the document, but no longer share, publish or delete it (unless you own the workspace). If you own the workspace and hand over somebody else's document, they can't open it any more, unless it's shared with them.
-- A document shared with you to **view** opens read-only, marked **View only**: you can move around it, select and copy, search and export, and its pages, title and Whiteboard stay as they are. A document on its way to the Trash is read-only in the same way until the move ends.
+- A document shared with you to **view** opens read-only, marked **View only**: you can move around it, select and copy, search and export, and its pages, title and Whiteboard stay as they are. A document on its way to the Trash is read-only in the same way until the move ends, and so is one that [isn't fully on your device yet](./organize#offline).
 
 ## Publish a link {#publish}
 

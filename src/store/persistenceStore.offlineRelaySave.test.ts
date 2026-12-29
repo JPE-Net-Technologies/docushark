@@ -447,6 +447,27 @@ describe('reattachAwaitingRelayDocument — no clobber of unsynced edits (JP-106
     useCollaborationStore.setState(session);
   });
 
+  it('leaves the copy alone that is to be kept apart first, of a document the workspace had lost', async () => {
+    const loadRelayDocument = vi.fn(async () => makeRelayDoc('doc-X'));
+    useRelayDocumentStore.setState({ loadRelayDocument } as never);
+    const session = useCollaborationStore.getState();
+    for (const [documentId, joinRefusal, relayDocContentPending, fetches] of [
+      ['doc-X', 'content-lost', false, 0],
+      ['doc-X', 'unlisted', false, 0],
+      ['doc-X', 'back', false, 0],
+      ['doc-X', 'content-lost', true, 1], // there is none here to keep
+      ['doc-X', 'refused', false, 1],
+      ['another', 'content-lost', false, 1],
+    ] as const) {
+      loadRelayDocument.mockClear();
+      usePersistenceStore.setState({ currentDocumentId: 'doc-X', isAwaitingRelayLoad: true, relayDocContentPending });
+      useCollaborationStore.setState({ isAdopted: false, joinRefusal, config: { documentId } as never });
+      await reattachAwaitingRelayDocument();
+      expect([documentId, joinRefusal, loadRelayDocument.mock.calls.length]).toEqual([documentId, joinRefusal, fetches]);
+    }
+    useCollaborationStore.setState(session);
+  });
+
   it('does fetch when there are no pending edits (normal reattach)', async () => {
     const loadRelayDocument = vi.fn(async () => makeRelayDoc('doc-Y'));
     useRelayDocumentStore.setState({ loadRelayDocument } as never);
@@ -459,7 +480,13 @@ describe('reattachAwaitingRelayDocument — no clobber of unsynced edits (JP-106
 
     await reattachAwaitingRelayDocument();
 
-    expect(loadRelayDocument).toHaveBeenCalledWith('doc-Y');
+    // The document as it's stored here shows already: only the workspace's own copy is any news.
+    expect(loadRelayDocument).toHaveBeenCalledWith('doc-Y', { orCopyHere: false });
+
+    // Nothing of it does, as when its stored copy had gone at the start.
+    usePersistenceStore.setState({ currentDocumentId: 'doc-Y', isAwaitingRelayLoad: true, relayDocContentPending: true });
+    await reattachAwaitingRelayDocument();
+    expect(loadRelayDocument).toHaveBeenLastCalledWith('doc-Y', { orCopyHere: true });
   });
 
   it('keeps a NEWER local copy and queues a replay instead of clobbering (JP-127)', async () => {
@@ -492,7 +519,7 @@ describe('reattachAwaitingRelayDocument — no clobber of unsynced edits (JP-106
 
     await reattachAwaitingRelayDocument();
 
-    expect(loadRelayDocument).toHaveBeenCalledWith('doc-newer');
+    expect(loadRelayDocument).toHaveBeenCalledWith('doc-newer', { orCopyHere: false });
     // Kept local + queued for replay (not clobbered).
     expect(syncManagerMock.queueSave).toHaveBeenCalledTimes(1);
     const queued = syncManagerMock.queueSave.mock.calls as unknown as Array<[DiagramDocument, string]>;
@@ -521,7 +548,7 @@ describe('reattachAwaitingRelayDocument — no clobber of unsynced edits (JP-106
 
     await reattachAwaitingRelayDocument();
 
-    expect(loadRelayDocument).toHaveBeenCalledWith('doc-older');
+    expect(loadRelayDocument).toHaveBeenCalledWith('doc-older', { orCopyHere: false });
     // Relay copy wins → loaded into the editor, nothing queued.
     expect(syncManagerMock.queueSave).not.toHaveBeenCalled();
     expect(usePersistenceStore.getState().currentDocumentName).toBe('doc-older');

@@ -32,6 +32,7 @@ import { useDocumentNamingStore } from '../services/documentNaming';
 import { useRelaySessionUsable } from '../store/connectionStore';
 import {
   activeDocReadOnlyReason,
+  readOnlyExplanation,
   readOnlyNotice,
   useActiveDocReadOnly,
   useActiveDocReadOnlyReason,
@@ -140,7 +141,7 @@ export function DocumentInfo() {
           onKeyDown={handleKeyDown}
         />
       ) : readOnlyReason !== null ? (
-        <span className="document-name-button is-readonly" title={readOnlyNotice(readOnlyReason)}>
+        <span className="document-name-button is-readonly" title={readOnlyExplanation(readOnlyReason)}>
           {currentDocumentName}
         </span>
       ) : (
@@ -166,6 +167,8 @@ export function DocumentInfo() {
  */
 function SaveStatusButton() {
   const { isDirty, status, saveNow } = useAutoSave();
+  // "All changes saved" contradicts that the workspace has lost the content.
+  if (useActiveDocReadOnlyReason() === 'content-lost') return null;
   const saveKeys = commandShortcut('file.save') ?? '';
   const saveStatusLabel =
     status === 'saving'

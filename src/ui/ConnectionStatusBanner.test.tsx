@@ -13,6 +13,7 @@ vi.mock('../collaboration/collaborationStore', () => ({
 
 import { ConnectionStatusBanner } from './ConnectionStatusBanner';
 import { useConnectionStore } from '../store/connectionStore';
+import { closeDocument, openEditableDocument, openReadOnlyDocument } from '../test/openDocument';
 
 describe('ConnectionStatusBanner', () => {
   beforeEach(() => {
@@ -38,6 +39,24 @@ describe('ConnectionStatusBanner', () => {
     render(<ConnectionStatusBanner />);
     expect(screen.getByText(/connection lost/i)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Reconnect' })).toBeTruthy();
+  });
+
+  it('promises that changes are kept only where the document takes some', () => {
+    useConnectionStore.getState().setReconnectPhase('offline');
+    openEditableDocument();
+    const { unmount } = render(<ConnectionStatusBanner />);
+    expect(screen.getByText('Workspace connection lost. Your changes are saved locally.')).toBeTruthy();
+    unmount();
+    for (const [reason, says] of [
+      ['not-here-yet', 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.'],
+      ['content-lost', 'The workspace has lost this document’s content. You can edit it once a copy has been put back.'],
+    ] as const) {
+      openReadOnlyDocument(reason);
+      const banner = render(<ConnectionStatusBanner />);
+      expect(screen.getByText(`Workspace connection lost. ${says}`)).toBeTruthy();
+      banner.unmount();
+    }
+    closeDocument();
   });
 
   it('Reconnect retries and opens the relay quick-connect menu', () => {

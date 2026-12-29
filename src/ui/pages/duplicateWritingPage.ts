@@ -170,7 +170,9 @@ function proseSource(): ProseSource {
   const collab = useCollaborationStore.getState();
   const docId = usePersistenceStore.getState().currentDocumentId;
   if (collab.isActive && docId && collab.config?.documentId === docId) {
-    const doc = collab.isIdbSynced ? collab.getYjsDocument() : null;
+    // A copy made before the views follow the shared document isn't one of its
+    // pages, and goes when they do.
+    const doc = collab.isAdopted ? collab.getYjsDocument() : null;
     return doc ? { kind: 'shared', doc } : { kind: 'loading' };
   }
   // A shared document whose session isn't up: its text isn't here to copy.

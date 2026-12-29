@@ -147,6 +147,19 @@ export interface DiagramDocument {
   // Version tracking fields (Phase 14.9.2)
   /** Server-confirmed version for conflict detection */
   serverVersion?: number;
+  /**
+   * When this device's copy of a workspace document last had everything the
+   * workspace did. Read it with {@link copyIsFrom}. This and the next are a
+   * device's own notes: no body sent to the relay has them
+   * (`serializeDocForRest`).
+   */
+  upToDateAt?: CopyTime;
+  /**
+   * That the document's sync data on this device has everything in this copy:
+   * it was saved from views that followed that. A copy without this can have
+   * more, as one that came whole from the workspace (`refusedDocument.ts`).
+   */
+  isInSyncData?: true;
 
   // Whiteboard fields (Phase 18.3)
   /** Whiteboard state for sticky notes */
@@ -217,6 +230,9 @@ export interface DocumentMetadata {
   ownerName?: string;
   /** Users with shared access */
   sharedWith?: DocumentShare[];
+  /** The version the relay has stored: raised by each save over REST, and by no
+   *  live edit. Absent on local documents. */
+  serverVersion?: number;
   /** User ID who last modified */
   lastModifiedBy?: string;
   /** Display name of who last modified */
@@ -304,6 +320,18 @@ export function createDocument(name: string, docId: string, pageId: string): Dia
     modifiedAt: now,
     version: DOCUMENT_VERSION,
   };
+}
+
+/** When a device's copy of a workspace document last had everything the workspace did (ms). */
+export type CopyTime = number | 'unknown';
+
+/**
+ * When a copy is from. `modifiedAt` alone says when it was last saved here, with
+ * or without what the workspace had by then: a copy that an earlier version
+ * saved says no more than that.
+ */
+export function copyIsFrom(copy: DiagramDocument): CopyTime {
+  return copy.upToDateAt ?? 'unknown';
 }
 
 /**

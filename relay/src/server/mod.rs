@@ -6146,8 +6146,8 @@ async fn handle_join_doc(client_id: u64, data: &[u8], state: &Arc<ServerState>) 
     // JP-397: `ensure_doc_local` above also restored the workspace's index, so
     // this isn't emitted for a doc that's merely not loaded yet. It is for a
     // listed doc whose body is nowhere (DSK-314), lost with a volume before it
-    // was uploaded: the client then saves its copy over REST, which brings the
-    // doc back.
+    // was uploaded: the client then offers to put its copy back (over REST),
+    // which brings the doc back.
     if !here || state.doc_store().get_metadata(&workspace_id, &request.doc_id).is_none() {
         log::warn!(
             "rejecting JOIN_DOC for unknown doc client_id={} workspace_id={} doc_id={}",

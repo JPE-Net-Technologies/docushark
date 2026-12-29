@@ -13,7 +13,7 @@
 
 import { useState, useCallback, useMemo, useEffect } from 'react';
 import { maybeInWorkspaceText, notMovedText, transferErrorText, type TransferErrorCode } from '../../services/transferErrors';
-import { activeDocReadOnlyReason, useDocumentRegistry, type ReadOnlyReason } from '../../store/documentRegistry';
+import { activeDocReadOnlyReason, readOnlyNotice, useDocumentRegistry, type ReadOnlyReason } from '../../store/documentRegistry';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
 import {
   usePersistenceStore,
@@ -697,13 +697,9 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
           actionLabel: 'Undo',
           onAction: () => {
             void (async () => {
-              const { useTrashStore } = await import('../../store/trashStore');
+              const { useTrashStore, notRestored } = await import('../../store/trashStore');
               const restored = await useTrashStore.getState().restore(docId);
-              if (!restored) {
-                useNotificationStore
-                  .getState()
-                  .error('Couldn’t restore — the document is no longer in the Trash.');
-              }
+              if (!restored) useNotificationStore.getState().error(notRestored(docId, record.name));
             })();
           },
           duration: 8000,
@@ -1614,6 +1610,7 @@ function stayingMessage(count: number, blocked: DeleteRefusal): string {
 /** Why a document's name or tags can't change now, for a toast; null for any other refusal. */
 function cantChangeNote(reason: string): string | null {
   if (reason === 'moving-to-trash' || reason === 'moving-to-personal') return readOnlyNote(reason);
+  if (reason === 'not-here-yet' || reason === 'content-lost') return readOnlyNote(reason);
   if (reason === 'read-only') return readOnlyNote('view-only');
   return null;
 }
@@ -1632,8 +1629,7 @@ function whoLosesIt(record: DocumentRecord, userId: string | undefined): string 
 
 /** Why the read-only gate holds a document, as these toasts put it. */
 function readOnlyNote(reason: ReadOnlyReason): string {
-  if (reason === 'moving-to-personal') return 'the document is moving to Personal';
-  return reason === 'moving-to-trash' ? 'the document is moving to Trash' : 'the document is view only';
+  return readOnlyNotice(reason).replace(/^(This|The)\b/, 'the');
 }
 
 /** Check if user can delete a document */

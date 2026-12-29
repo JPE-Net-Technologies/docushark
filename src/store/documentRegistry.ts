@@ -8,7 +8,7 @@
  */
 
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
 import type { DiagramDocument, DocumentMetadata } from '../types/Document';
 import { tagsEqual } from '../types/DocumentTags';
 import {
@@ -31,7 +31,10 @@ import {
 } from '../types/DocumentRegistry';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { activeWorkspaceId } from './activeWorkspace';
+import { useConnectionStore } from './connectionStore';
 import { isMovingToTrash, useMovingToTrash } from './movingToTrash';
+import { useWhyNotLive, whyNotLive, type NotLiveReason } from './notLive';
+import { storageThatCanBeFull } from './storageFull';
 import { isMovingToPersonal, useMovingToPersonal } from './transferStore';
 
 /**
@@ -736,6 +739,8 @@ export const useDocumentRegistry = create<DocumentRegistryState & DocumentRegist
     }),
     {
       name: 'docushark-document-registry',
+      // An index of what is stored and listed elsewhere.
+      storage: createJSONStorage(() => storageThatCanBeFull),
       // v2 (JP-370): relay records gained `workspaceId`. Pre-v2 remote/cached
       // entries have none, so they'd be filtered out of the (now
       // workspace-scoped) browser anyway; drop them on merge so the registry
@@ -847,23 +852,40 @@ function recordIsReadOnly(rec: DocumentRecord | undefined): boolean {
  * - `'view-only'`: this person holds less than edit rights on it (a viewer,
  *   no grant, a guest reading a published link), or nothing established them;
  * - `'moving-to-trash'`: it is on its way to Trash (`movingToTrash.ts`);
- * - `'moving-to-personal'`: it is on its way to Personal (`transferStore.ts`).
+ * - `'moving-to-personal'`: it is on its way to Personal (`transferStore.ts`);
+ * - `'not-here-yet'`: a workspace document this device doesn't have enough of,
+ *   while the workspace can't give it the rest. It becomes editable by itself
+ *   when it goes live;
+ * - `'content-lost'`: the workspace lists it, but has lost its content. It
+ *   becomes editable once somebody has put a copy back (both: `notLive.ts`).
  *
  * A writing page that mirrors an outside page is read-only as well, page by
  * page; the prose editors add that to this.
  */
-export type ReadOnlyReason = 'view-only' | 'moving-to-trash' | 'moving-to-personal';
+export type ReadOnlyReason = 'view-only' | 'moving-to-trash' | 'moving-to-personal' | NotLiveReason;
 
 /**
  * The gate's one rule, shared by its imperative and reactive forms. A new
- * cause of read-only joins here, and every edit path follows. Moving to Trash
- * or Personal comes first: it is the reason that ends.
+ * cause of read-only joins here, and every edit path follows. Moving to
+ * Personal comes first, whatever else is true, then moving to Trash: a move is
+ * over soon. A document that can't go live comes last: a viewer's stays view
+ * only when it has.
  */
-function readOnlyReason(movingToTrash: boolean, movingToPersonal: boolean, viewOnly: boolean): ReadOnlyReason | null {
-  if (movingToTrash) return 'moving-to-trash';
+function readOnlyReason(
+  movingToPersonal: boolean,
+  movingToTrash: boolean,
+  viewOnly: boolean,
+  notLive: NotLiveReason | null,
+): ReadOnlyReason | null {
   if (movingToPersonal) return 'moving-to-personal';
+  if (movingToTrash) return 'moving-to-trash';
   if (viewOnly) return 'view-only';
-  return null;
+  return notLive;
+}
+
+/** Whether a document's content comes from a workspace. A personal one is all here, whatever a mark on its id says. */
+function comesFromWorkspace(rec: DocumentRecord | undefined): boolean {
+  return rec !== undefined && isSyncedDocument(rec);
 }
 
 /**
@@ -889,7 +911,13 @@ export function activeDocReadOnlyReason(): ReadOnlyReason | null {
   const state = useDocumentRegistry.getState();
   const id = state.activeDocumentId;
   if (id === null) return null;
-  return readOnlyReason(isMovingToTrash(id), isMovingToPersonal(id), recordIsReadOnly(state.entries[id]?.record));
+  const record = state.entries[id]?.record;
+  return readOnlyReason(
+    isMovingToPersonal(id),
+    isMovingToTrash(id),
+    recordIsReadOnly(record),
+    comesFromWorkspace(record) ? whyNotLive(id) : null,
+  );
 }
 
 /** Whether the open document can't be edited here: the gate gives a reason. */
@@ -901,6 +929,9 @@ const READ_ONLY_WORDS: Readonly<Record<ReadOnlyReason, { label: string; notice: 
   'view-only': { label: 'View only', notice: 'This document is view only' },
   'moving-to-trash': { label: 'Moving to Trash', notice: 'This document is moving to Trash' },
   'moving-to-personal': { label: 'Moving to Personal', notice: 'This document is moving to Personal' },
+  // "Fully", since a saved copy of it is on screen as a rule.
+  'not-here-yet': { label: 'Can’t be edited yet', notice: 'This document isn’t fully on this device yet' },
+  'content-lost': { label: 'Content lost', notice: 'The workspace has lost this document’s content' },
 };
 
 /** A reason in a few words, for a marker beside a title or in place of the tools. */
@@ -913,9 +944,28 @@ export function readOnlyNotice(reason: ReadOnlyReason): string {
   return READ_ONLY_WORDS[reason].notice;
 }
 
+/** Whether the reason is that the document can't go live, which is no question of permission, and ends. */
+export function isNotLive(reason: ReadOnlyReason | null): reason is NotLiveReason {
+  return reason === 'not-here-yet' || reason === 'content-lost';
+}
+
+/** When a document that can't go live can be edited: what a person can do about it. */
+function editableOnce(reason: NotLiveReason): string {
+  if (reason === 'content-lost') return 'You can edit it once a copy has been put back.';
+  const isSignedIn = useConnectionStore.getState().token !== null;
+  return `You can edit it once ${isSignedIn ? 'your workspace can be reached' : 'you’re signed in'}.`;
+}
+
+/** Why the document can't be edited, for a surface that says that and no more. */
+export function readOnlyExplanation(reason: ReadOnlyReason): string {
+  const notice = readOnlyNotice(reason);
+  return isNotLive(reason) ? `${notice}. ${editableOnce(reason)}` : notice;
+}
+
 /** What every surface that adds to the document says when it can't. */
 export function cannotAddNotice(reason: ReadOnlyReason): string {
-  return `${readOnlyNotice(reason)}, so nothing can be added to it.`;
+  const notice = `${readOnlyNotice(reason)}, so nothing can be added to it.`;
+  return isNotLive(reason) ? `${notice} ${editableOnce(reason)}` : notice;
 }
 
 /**
@@ -942,7 +992,12 @@ export function useActiveDocReadOnlyReason(): ReadOnlyReason | null {
       ? false
       : recordIsReadOnly(state.entries[state.activeDocumentId]?.record),
   );
-  return readOnlyReason(movingToTrash, movingToPersonal, viewOnly);
+  const notLive = useWhyNotLive(
+    useDocumentRegistry(({ activeDocumentId: id, entries }) =>
+      id !== null && comesFromWorkspace(entries[id]?.record) ? id : null,
+    ),
+  );
+  return readOnlyReason(movingToPersonal, movingToTrash, viewOnly, notLive);
 }
 
 /** Reactive form of {@link isActiveDocReadOnly}, for React components. */

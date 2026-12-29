@@ -9,14 +9,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
 
-const h = vi.hoisted(() => ({ readOnly: false, moving: false }));
+const h = vi.hoisted(() => ({ reason: null as string | null, hasEditor: true }));
 
 vi.mock('../../store/documentRegistry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../store/documentRegistry')>()),
-  useActiveDocReadOnlyReason: () => (h.moving ? 'moving-to-trash' : h.readOnly ? 'view-only' : null),
+  useActiveDocReadOnlyReason: () => h.reason,
 }));
 vi.mock('../TiptapEditorContext', () => ({
-  useTiptapEditor: () => ({
+  useTiptapEditor: () => h.hasEditor && ({
     isActive: () => false,
     can: () => ({ undo: () => false, redo: () => false, sinkListItem: () => false, liftListItem: () => false }),
     on: vi.fn(),
@@ -29,6 +29,7 @@ vi.mock('../TiptapEditorContext', () => ({
 }));
 
 import { MobileProseToolbar } from './MobileProseToolbar';
+import { useConnectionStore } from '../../store/connectionStore';
 import { useRichTextPagesStore } from '../../store/richTextPagesStore';
 import type { PageMirrorMeta } from '../../types/PageMirror';
 
@@ -46,8 +47,8 @@ function openPage(mirror?: PageMirrorMeta) {
 }
 
 beforeEach(() => {
-  h.readOnly = false;
-  h.moving = false;
+  h.reason = null;
+  h.hasEditor = true;
   useRichTextPagesStore.setState({ pages: {}, pageOrder: [], activePageId: null });
 });
 afterEach(cleanup);
@@ -81,7 +82,7 @@ describe('MobileProseToolbar on a mirror page (DSK-197)', () => {
   });
 
   it('says View only, not mirror, when the whole document is read-only', () => {
-    h.readOnly = true;
+    h.reason = 'view-only';
     openPage(MIRROR);
     render(<MobileProseToolbar />);
 
@@ -90,12 +91,27 @@ describe('MobileProseToolbar on a mirror page (DSK-197)', () => {
   });
 
   it('says Moving to Trash…, not View only, while the document moves to Trash', () => {
-    h.readOnly = true;
-    h.moving = true;
+    h.reason = 'moving-to-trash';
     openPage();
     render(<MobileProseToolbar />);
 
     expect(screen.queryByRole('button', { name: 'Bold' })).toBeNull();
     expect(screen.getByRole('status').textContent).toBe('Moving to Trash…');
+  });
+
+  it.each([
+    ['not-here-yet', true, 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.'],
+    ['not-here-yet', false, 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.'],
+    ['content-lost', true, 'The workspace has lost this document’s content. You can edit it once a copy has been put back.'],
+    ['content-lost', false, 'The workspace has lost this document’s content. You can edit it once a copy has been put back.'],
+  ])('says why a document can’t go live (%s), and until when (an editor: %s)', (reason, hasEditor, says) => {
+    useConnectionStore.setState({ token: 'signed in' });
+    // Its text shows without an editor as a rule, and a phone has no tooltips.
+    Object.assign(h, { reason, hasEditor });
+    openPage();
+    render(<MobileProseToolbar />);
+
+    expect(screen.queryByRole('button', { name: 'Bold' })).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe(says);
   });
 });

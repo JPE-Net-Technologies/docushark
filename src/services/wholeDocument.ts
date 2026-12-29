@@ -13,8 +13,9 @@ import { yXmlFragmentToProseMirrorRootNode } from 'y-prosemirror';
 import { applyUpdate, Doc as YDoc, encodeStateAsUpdate } from 'yjs';
 import { RelayError } from '../api/relayClient';
 import { collabIdbRoom } from '../collaboration/collabRoom';
-import { isCollabContentDoc, useCollaborationStore } from '../collaboration/collaborationStore';
+import { isCollabContentDoc, isInStep, useCollaborationStore } from '../collaboration/collaborationStore';
 import { ensureProseSchema } from '../collaboration/proseSchema';
+import { askWorkspaceFor } from '../collaboration/refusedDocument';
 import { clearRoomIf } from '../collaboration/syncRoom';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { DocumentVersionError } from '../migrations/documentMigrations';
@@ -22,12 +23,13 @@ import { resolveDrawOrder } from '../shapes/GroupHierarchy';
 import { deriveBlobReferences } from '../storage/AssetBundler';
 import { runBeforeDocumentSwitch } from '../store/autoSaveGuard';
 import { relaySessionUsable } from '../store/connectionStore';
+import { whyNotLive } from '../store/notLive';
 import { pendingPagesForDoc } from '../store/pendingSyncPages';
 import { NoRoomToOpenError, usePersistenceStore, withNotesFromHere } from '../store/persistenceStore';
 import { holdsRefusedSave } from '../store/refusedSaves';
 import { RelayDocumentUnavailableOfflineError, editorCopy, useRelayDocumentStore } from '../store/relayDocumentStore';
 import type { DiagramDocument } from '../types/Document';
-import { MoveStoppedError } from './transferErrors';
+import { MoveStoppedError, type MoveStop } from './transferErrors';
 
 /** How long the open document gets to be in step: longer than an unreachable relay is waited for (`useRelayOutOfReach`). */
 const IN_STEP_WITHIN_MS = 20_000;
@@ -35,23 +37,29 @@ const IN_STEP_WITHIN_MS = 20_000;
 const isOpen = (docId: string) => usePersistenceStore.getState().currentDocumentId === docId;
 
 /** Whether the open document has all the workspace does, now, with this device's sync data and the pages made offline. */
-function isInStep(docId: string): boolean {
-  const { isAdopted, getSyncProvider } = useCollaborationStore.getState();
-  return (
-    isOpen(docId) &&
-    isCollabContentDoc(docId) &&
-    isAdopted &&
-    getSyncProvider()?.isSynced() === true &&
-    pendingPagesForDoc(docId).length === 0
-  );
+function isWhole(docId: string): boolean {
+  return isOpen(docId) && isInStep(docId) && pendingPagesForDoc(docId).length === 0;
 }
 
-async function becomesInStep(docId: string): Promise<boolean> {
-  for (let waited = 0; !isInStep(docId); waited += 100) {
-    if (!isOpen(docId) || waited >= IN_STEP_WITHIN_MS) return false;
+/**
+ * Why there's no point in waiting for the rest of the open document, if that's
+ * known. Its own marks say so, not the read-only gate: that says that it's
+ * moving.
+ */
+function whyItWontCome(docId: string): MoveStop | null {
+  if (!isOpen(docId)) return 'closed';
+  const reason = whyNotLive(docId);
+  if (reason === 'content-lost') return 'content_lost';
+  if (reason === 'not-here-yet') return 'not_in_step';
+  return isCollabContentDoc(docId) && useCollaborationStore.getState().joinRefusal === 'unlisted' ? 'not_there' : null;
+}
+
+async function becomesWhole(docId: string): Promise<void> {
+  for (let waited = 0; !isWhole(docId); waited += 100) {
+    const why = whyItWontCome(docId) ?? (waited >= IN_STEP_WITHIN_MS ? 'not_in_step' : null);
+    if (why) throw new MoveStoppedError(why);
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  return true;
 }
 
 /**
@@ -86,9 +94,17 @@ export async function openToMove(docId: string): Promise<void> {
     if (error instanceof NoRoomToOpenError) throw new MoveStoppedError('no_room');
     if (error instanceof DocumentVersionError) throw new MoveStoppedError('unreadable');
     if (error instanceof RelayDocumentUnavailableOfflineError) throw new MoveStoppedError('not_in_step');
-    if (error instanceof RelayError && [404, 410].includes(error.status)) throw new MoveStoppedError('not_there');
+    if (error instanceof RelayError && error.status === 404) throw new MoveStoppedError(await whyNoContent(docId));
+    if (error instanceof RelayError && error.status === 410) throw new MoveStoppedError('not_there');
     throw error;
   }
+}
+
+/** Why the workspace didn't have the content of a document. This device's list of what's there can be old. */
+async function whyNoContent(docId: string): Promise<MoveStop> {
+  const { listed, hasContent } = await askWorkspaceFor(docId);
+  if (hasContent) return 'not_in_step';
+  return listed ? 'content_lost' : 'not_there';
 }
 
 /** The text of these writing pages, as they're stored. A page without any shared text isn't in it. */
@@ -121,8 +137,9 @@ function readText(shared: YDoc, pageIds: string[], schema: Schema): Record<strin
  */
 export async function takeWhole(docId: string): Promise<DiagramDocument> {
   const schema = await ensureProseSchema();
-  if (await becomesInStep(docId)) await bringInOtherTabs(docId);
-  if (!isInStep(docId)) throw new MoveStoppedError(isOpen(docId) ? 'not_in_step' : 'closed');
+  await becomesWhole(docId);
+  await bringInOtherTabs(docId);
+  if (!isWhole(docId)) throw new MoveStoppedError(whyItWontCome(docId) ?? 'not_in_step');
   // As before any switch, for a page deletion waiting out its Undo. Nothing
   // waits on a save: this reads the open document itself.
   runBeforeDocumentSwitch();

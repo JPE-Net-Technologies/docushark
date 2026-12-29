@@ -23,14 +23,18 @@
  *
  * Current steps: blank pending-sync pages' prose so a replay can never make
  * the relay's JSON-hydration seeder mint a competing prose lineage (JP-335,
- * the JP-282 double). Future sanitization steps compose here; they must
- * copy-and-override rather than rebuild objects from known fields, so new
- * page/meta fields survive by default.
+ * the JP-282 double), and that of the pages in `textFollows`, for the same
+ * reason; drop this device's own notes on its copy. Future
+ * sanitization steps compose here; they must copy-and-override rather than
+ * rebuild objects from known fields, so new page/meta fields survive by default.
  */
 
 import type { DiagramDocument } from '../types/Document';
 import { withholdPendingProseFromBody } from './pendingSyncPages';
 
-export function serializeDocForRest(doc: DiagramDocument): DiagramDocument {
-  return withholdPendingProseFromBody(doc);
+export function serializeDocForRest(doc: DiagramDocument, textFollows?: ReadonlySet<string>): DiagramDocument {
+  const body = withholdPendingProseFromBody(doc, textFollows);
+  if (body.upToDateAt === undefined && body.isInSyncData === undefined) return body;
+  const { upToDateAt: _from, isInSyncData: _here, ...sent } = body;
+  return sent;
 }

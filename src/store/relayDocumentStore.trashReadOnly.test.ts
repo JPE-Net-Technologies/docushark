@@ -256,9 +256,11 @@ describe('Move to Trash of the open workspace document', () => {
     });
     // A list refresh registers one more document, and its write is refused: the
     // stored registry is now behind the one in memory, so every registry write
-    // grows it and is refused too.
+    // grows it and is refused too. None of that is thrown.
     const other = { id: 'other', name: 'Other document', pageCount: 1, createdAt: 1, modifiedAt: 1 };
-    expect(() => useDocumentRegistry.getState().registerRemote(other as never, 'relay-1', 'owner' as never)).toThrow();
+    useDocumentRegistry.getState().registerRemote(other as never, 'relay-1', 'owner' as never);
+    expect(useDocumentRegistry.getState().getRecord('other')).toBeDefined();
+    expect(localStorage.getItem(REGISTRY_KEY)).not.toContain('Other document');
 
     let move: Promise<void> | undefined;
     expect(() => {

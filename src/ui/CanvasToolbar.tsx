@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { useSessionStore, type ToolType } from '../store/sessionStore';
 import { useHistoryStore } from '../store/historyStore';
-import { readOnlyLabel, readOnlyNotice, useActiveDocReadOnlyReason } from '../store/documentRegistry';
+import { isNotLive, readOnlyExplanation, readOnlyLabel, readOnlyNotice, useActiveDocReadOnlyReason } from '../store/documentRegistry';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { createIconShapeAtCenter } from '../engine/CommandRegistry';
 import { ShapePicker } from './ShapePicker';
@@ -111,7 +111,8 @@ export function CanvasToolbar({ onRebuildConnectors, getImportContext }: CanvasT
   const setActiveTool = useSessionStore((state) => state.setActiveTool);
   // JP-370: on a view-only doc the canvas is pan-only — hide the editing tools
   // (drawing, shapes, insert, history) entirely and show a "View only" marker.
-  // The relay drops a viewer's writes regardless; this removes the dead UI.
+  // The relay drops a viewer's writes regardless; this removes the dead UI. The
+  // same for any other reason the document can't be edited, in its own words.
   const readOnlyReason = useActiveDocReadOnlyReason();
 
   // Subscribe to history state for undo/redo button updates
@@ -146,12 +147,17 @@ export function CanvasToolbar({ onRebuildConnectors, getImportContext }: CanvasT
 
   if (readOnlyReason !== null) {
     const label = readOnlyLabel(readOnlyReason);
-    const why = readOnlyReason === 'view-only' ? 'You have view-only access to this document.' : `${readOnlyNotice(readOnlyReason)}.`;
+    const why = isNotLive(readOnlyReason)
+      ? readOnlyExplanation(readOnlyReason)
+      : readOnlyReason === 'view-only'
+        ? 'You have view-only access to this document.'
+        : `${readOnlyNotice(readOnlyReason)}.`;
     return (
       <div className="canvas-toolbar" onClick={returnFocusToCanvas}>
         <ToolbarGroup label="Access">
           <span className="canvas-toolbar-viewonly" {...tip(label, undefined, why)}>
-            {readOnlyReason === 'view-only' ? label : `${label}…`}
+            {label}
+            {readOnlyReason.startsWith('moving-') && '…'}
           </span>
         </ToolbarGroup>
       </div>

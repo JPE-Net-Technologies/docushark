@@ -131,6 +131,8 @@ function plainWrite(key: string, value: string): boolean {
 export interface RecoveryResult {
   success: boolean;
   document?: DiagramDocument;
+  /** Its place in the list, for {@link returnToTrash}. */
+  item?: TrashItem;
   error?: string;
 }
 
@@ -272,16 +274,29 @@ export function recoverFromTrash(id: string): RecoveryResult {
     }
 
     const doc = JSON.parse(json) as DiagramDocument;
+    const item = getRawTrashItems().find((listed) => listed.id === id);
 
     // Remove from trash
     removeFromTrashList(id);
     localStorage.removeItem(trashKey);
 
-    return { success: true, document: doc };
+    return { success: true, document: doc, ...(item && { item }) };
   } catch (error) {
     console.error('[Trash] Failed to recover document:', error);
     return { success: false, error: 'Failed to recover document' };
   }
+}
+
+/**
+ * Put back what {@link recoverFromTrash} took out and found no room outside, in
+ * its old place in the list. The room it had here is free again.
+ */
+export function returnToTrash(item: TrashItem, document: DiagramDocument): void {
+  localStorage.setItem(`${TRASH_PREFIX}${item.id}`, JSON.stringify(document));
+  const items = getRawTrashItems().filter((other) => other.id !== item.id);
+  const older = items.findIndex((other) => other.deletedAt <= item.deletedAt);
+  items.splice(older === -1 ? items.length : older, 0, item);
+  saveTrashItems(items);
 }
 
 /** Whether a pending move's copy still waits for the workspace's answer. */

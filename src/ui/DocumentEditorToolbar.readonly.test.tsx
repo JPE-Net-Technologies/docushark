@@ -14,7 +14,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { act, render, screen, cleanup } from '@testing-library/react';
 
 const h = vi.hoisted(() => ({ reason: null as string | null }));
 
@@ -37,6 +37,7 @@ vi.mock('./TiptapEditorContext', () => ({
 }));
 
 import { DocumentEditorToolbar } from './DocumentEditorToolbar';
+import { useConnectionStore } from '../store/connectionStore';
 import { useUIPreferencesStore } from '../store/uiPreferencesStore';
 
 beforeEach(() => {
@@ -94,5 +95,24 @@ describe('DocumentEditorToolbar', () => {
     h.reason = 'moving-to-trash';
     render(<DocumentEditorToolbar />);
     expect(screen.getByRole('status').textContent).toBe('Moving to Trash…');
+  });
+
+  it.each([
+    ['not-here-yet', 'This document isn’t fully on this device yet. You can edit it once your workspace can be reached.'],
+    ['content-lost', 'The workspace has lost this document’s content. You can edit it once a copy has been put back.'],
+  ])('on a document that can’t go live (%s), says why and until when, for as long as that lasts', (reason, says) => {
+    useConnectionStore.setState({ token: 'signed in' });
+    vi.useFakeTimers();
+    // Neither of the view-only notice's ways to go applies: this one is news.
+    useUIPreferencesStore.setState({ viewOnlyNoticeDismissed: true });
+    h.reason = reason;
+    render(<DocumentEditorToolbar />);
+    act(() => void vi.advanceTimersByTime(60_000));
+    vi.useRealTimers();
+
+    expect(screen.queryByRole('button', { name: 'Bold' })).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe(says);
+    expect(screen.queryByText(/permission|View only/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Dismiss view-only notice' })).toBeNull();
   });
 });

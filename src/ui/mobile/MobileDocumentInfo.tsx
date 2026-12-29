@@ -16,7 +16,7 @@ import { Icon } from '../icons';
 import { usePersistenceStore, UNTITLED_DOCUMENT_NAME } from '../../store/persistenceStore';
 import { useDocumentNamingStore } from '../../services/documentNaming';
 import { useAutoSave } from '../../hooks/useAutoSave';
-import { readOnlyNotice, useActiveDocReadOnlyReason } from '../../store/documentRegistry';
+import { readOnlyExplanation, readOnlyLabel, useActiveDocReadOnlyReason } from '../../store/documentRegistry';
 import './MobileDocumentInfo.css';
 
 export function MobileDocumentInfo() {
@@ -102,6 +102,8 @@ export function MobileDocumentInfo() {
     };
   }, [open, commit, currentDocumentName]);
 
+  // "Saved" contradicts that the workspace has lost the content.
+  const isLost = readOnlyReason === 'content-lost';
   const statusLabel = status === 'saving' ? 'Saving…' : isDirty ? 'Unsaved changes' : 'Saved';
   const statusState = status === 'saving' ? 'saving' : isDirty ? 'dirty' : 'saved';
 
@@ -112,10 +114,10 @@ export function MobileDocumentInfo() {
           all. Tapping it opens the same rename and status popover. */}
       <button
         type="button"
-        className={`mobile-doc-info-btn${isDirty ? ' is-dirty' : ''}${untitled ? ' is-untitled' : ''}`}
+        className={`mobile-doc-info-btn${isDirty && !isLost ? ' is-dirty' : ''}${untitled ? ' is-untitled' : ''}`}
         onClick={() => (open ? setOpen(false) : openWithPrefill())}
         title={untitled && readOnlyReason === null ? 'Name this document' : currentDocumentName}
-        aria-label={`Document: ${currentDocumentName}. ${statusLabel}.`}
+        aria-label={`Document: ${currentDocumentName}. ${isLost ? readOnlyLabel(readOnlyReason) : statusLabel}.`}
         aria-haspopup="dialog"
         aria-expanded={open}
       >
@@ -133,7 +135,7 @@ export function MobileDocumentInfo() {
             <div className="mobile-doc-info-field">
               <span className="mobile-doc-info-label">Name</span>
               <span className="mobile-doc-info-readonly-name">{currentDocumentName}</span>
-              <span className="mobile-doc-info-label">{readOnlyNotice(readOnlyReason)}</span>
+              <span className="mobile-doc-info-label">{readOnlyExplanation(readOnlyReason)}</span>
             </div>
           ) : (
             <form
@@ -167,22 +169,24 @@ export function MobileDocumentInfo() {
               </button>
             </form>
           )}
-          <div className="mobile-doc-info-status">
-            <span className={`mobile-doc-info-dot ${statusState}`} aria-hidden="true" />
-            <span>{statusLabel}</span>
-            {isDirty && status !== 'saving' && (
-              <button
-                type="button"
-                className="mobile-doc-info-save"
-                onClick={() => {
-                  commit();
-                  saveNow();
-                }}
-              >
-                Save now
-              </button>
-            )}
-          </div>
+          {!isLost && (
+            <div className="mobile-doc-info-status">
+              <span className={`mobile-doc-info-dot ${statusState}`} aria-hidden="true" />
+              <span>{statusLabel}</span>
+              {isDirty && status !== 'saving' && (
+                <button
+                  type="button"
+                  className="mobile-doc-info-save"
+                  onClick={() => {
+                    commit();
+                    saveNow();
+                  }}
+                >
+                  Save now
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
