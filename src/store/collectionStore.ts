@@ -81,15 +81,16 @@ export interface CollectionActions {
   listCollections: () => Collection[];
   /**
    * Show these as the workspace's collections, and these of its documents in
-   * them (JP-159), in place of whatever was here of a workspace. Personal
-   * collections, and what's in them, stay as they are. `workspaceId` is null
-   * for as long as the workspace's own haven't been read. The single atomic
-   * entry point the sync layer uses; this store stays network-free.
+   * them (JP-159), or in none (null), in place of whatever was here of a
+   * workspace. Personal collections stay as they are, with what's in them that
+   * isn't the workspace's. `workspaceId` is null for as long as the workspace's
+   * own haven't been read. The single atomic entry point the sync layer uses;
+   * this store stays network-free.
    */
   hydrateFromRelay: (input: {
     workspaceId: string | null;
     definitions: readonly RelayCollectionDef[];
-    memberships: Readonly<Record<string, string>>;
+    memberships: Readonly<Record<string, string | null>>;
   }) => void;
   /**
    * Drop every `workspace`-scoped collection and prune assignments that point at
@@ -268,7 +269,8 @@ export const useCollectionStore = create<CollectionState & CollectionActions>()(
         }
         for (const [documentId, collectionId] of Object.entries(memberships)) {
           // One that has been deleted holds nothing.
-          if (nextCollections[collectionId]) nextAssignments[documentId] = collectionId;
+          if (collectionId !== null && nextCollections[collectionId]) nextAssignments[documentId] = collectionId;
+          else delete nextAssignments[documentId];
         }
         set({ collections: nextCollections, assignments: nextAssignments, workspaceId });
       },

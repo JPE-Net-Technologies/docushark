@@ -48,6 +48,7 @@ const CONN = {
   jwtExpiresAt: Date.now() + 60 * 60_000,
   workspaceName: null,
   workspaceSlug: null,
+  workspaceId: 'ws-1',
 };
 
 beforeEach(() => {

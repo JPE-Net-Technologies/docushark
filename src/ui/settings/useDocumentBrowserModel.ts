@@ -62,7 +62,7 @@ import {
   reachesWorkspace,
   syncedActions,
 } from '../../store/collectionSync';
-import { useCollectionsHere, type CollectionsStatus } from '../../store/workspaceCollections';
+import { areCollectionsAsked, useCollectionsHere, type CollectionsStatus } from '../../store/workspaceCollections';
 import { exportAndDownloadDocumentArchive, importDocumentArchive } from '../../storage/DocumentArchiveService';
 import { flushPendingPageDeletes } from '../../store/pendingPageDeleteStore';
 import { getTransferService, type TransferState } from '../../services/DocumentTransferService';
@@ -344,7 +344,8 @@ export interface DocumentBrowserModel {
   /** Ask for a new collection and make it. Answers its id, or null for none. */
   handleCreateCollection: () => Promise<string | null>;
   handleRenameCollection: (collection: Collection) => void;
-  handleDeleteCollection: (collection: Collection) => void;
+  /** Whether it was deleted: it asks first. */
+  handleDeleteCollection: (collection: Collection) => Promise<boolean>;
   handleRecolor: (collection: Collection, color: string | undefined) => void;
   handleAssignToCollection: (docId: string, collectionId: string | null) => void;
   handleAssignNewCollectionFor: (docId: string) => void;
@@ -713,6 +714,9 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     () => void fetchDocumentList().catch(() => undefined),
     [fetchDocumentList],
   );
+  useEffect(() => {
+    if (collectionsStatus === 'loading' && canReachWorkspace && !areCollectionsAsked()) handleRetryCollections();
+  }, [collectionsStatus, canReachWorkspace, handleRetryCollections]);
 
   // Delegates: the palette's quick-open needs the same behaviour and cannot
   // call a hook, so the implementation moved to services/openDocument and this
@@ -1413,6 +1417,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         danger: true,
       });
       if (ok) syncedActions.deleteCollection(collection.id);
+      return ok;
     },
     [workspaceName]
   );

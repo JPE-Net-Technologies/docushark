@@ -27,6 +27,8 @@ export interface CollectionChange {
    * and null if the collection it's about isn't there.
    */
   make: (defs: RelayCollectionDef[]) => RelayCollectionDef[] | null;
+  /** What to say if it isn't saved (“Specs” wasn’t renamed.), before why. */
+  failed: string;
 }
 
 /** A document on its way to a collection, or out of its own (`null`). */
@@ -153,6 +155,9 @@ function statusOf(workspaceId: string, shown: string | null, { last, failed }: {
   if (shown === workspaceId) return 'known';
   return failed && last?.workspaceId === workspaceId ? 'failed' : 'loading';
 }
+
+/** Whether the workspace's collections have been asked for in this run of the app. Nothing asks for them while the socket is down. */
+export const areCollectionsAsked = (): boolean => useLastRead.getState().last?.workspaceId === activeWorkspaceId();
 
 export function collectionsHere(): CollectionsStatus {
   return statusOf(activeWorkspaceId(), useCollectionStore.getState().workspaceId, useLastRead.getState());

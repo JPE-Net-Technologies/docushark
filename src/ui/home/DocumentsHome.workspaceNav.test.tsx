@@ -13,8 +13,8 @@ import { saveConnection } from '../../api/relayConnection';
 import { webClient } from '../../api/webClient';
 import { opener } from '../../platform/opener';
 
-const signInTo = (id: string) =>
-  useConnectionStore.getState().setToken(`x.${btoa(JSON.stringify({ wsp: [{ id, role: 'member' }] }))}.x`, null);
+const tokenOf = (id: string) => `x.${btoa(JSON.stringify({ wsp: [{ id, role: 'member' }] }))}.x`;
+const signInTo = (id: string) => useConnectionStore.getState().setToken(tokenOf(id), null);
 const meta = (id: string) => ({ id, name: id, pageCount: 1, createdAt: 0, modifiedAt: 0 });
 
 /** The sidebar entry with this label, if shown. */
@@ -127,7 +127,7 @@ describe('after switching to another workspace', () => {
     // As a switch does it: the name is saved first, then the token changes, and the session stays signed in.
     const switchTo = async (id: string, workspaceName: string) => {
       await act(async () => {
-        await saveConnection('https://relay.test', id, { workspaceName });
+        await saveConnection('https://relay.test', tokenOf(id), { workspaceName });
         signInTo(id);
         useRelayDocumentStore.getState().setProvider({ getUsage } as never);
       });

@@ -19,7 +19,7 @@ import { useDocumentRegistry } from '../../store/documentRegistry';
 import { useNotificationStore } from '../../store/notificationStore';
 import { useRelayDocumentStore } from '../../store/relayDocumentStore';
 import { useUIPreferencesStore } from '../../store/uiPreferencesStore';
-import { collectionsHere } from '../../store/workspaceCollections';
+import { collectionsAsked, collectionsHere } from '../../store/workspaceCollections';
 import { closeWorkspaces, holdBack, openWorkspaces, relay, settled, signInTo, takeOnSessionIn } from '../../test/twoWorkspaces';
 import { useCloudSignInStore } from '../cloud/cloudSignInStore';
 import { ConfirmDialogHost } from '../confirm/ConfirmDialog';
@@ -338,6 +338,38 @@ describe('after a switch', () => {
     expect(screen.queryByText('These couldn’t be loaded.')).toBeNull();
   });
 
+  it('has them all once the workspace answers a change, when its documents couldn’t be read', async () => {
+    await signIn();
+    open();
+    relay.instead = ({ path }) => (path === '/api/docs' ? 503 : undefined);
+    await switchTo('ws-b');
+    await screen.findByText('These couldn’t be loaded.');
+    relay.instead = () => undefined;
+    const { release } = holdBack(({ path }) => path === '/api/docs');
+    start();
+    name('Tenders');
+    await create();
+    await waitFor(() => expect(relay.workspaces['ws-b']!.collections).toHaveLength(2));
+    await act(settled);
+    // Which documents are in them isn't known yet, so none is passed off as empty.
+    expect(listed()).toEqual([]);
+    release();
+    await waitFor(() => expect(listed(place('North Pier'))).toEqual(['B collection 1', 'Tenders 0']));
+  });
+
+  it('asks for them itself when nothing has, as while there’s no connection at the start', async () => {
+    await signIn();
+    // Stored by a version that didn't say whose they are, and not read since.
+    act(() => useCollectionStore.setState({ workspaceId: null }));
+    collectionsAsked('another');
+    relay.instead = () => 'unreachable';
+    open();
+    await screen.findByText('These couldn’t be loaded.');
+    relay.instead = () => undefined;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(listed(place('Harbour Survey'))).toEqual(['A collection 1']));
+  });
+
   it('asks for a new sign-in when the workspace refuses this one', async () => {
     await signIn();
     open();
@@ -367,6 +399,38 @@ describe('after a switch', () => {
     await switchTo('ws-b');
     await waitFor(() => expect(collectionsHere()).toBe('known'));
     expect(within(place('North Pier')).getByText('No collections yet')).toBeTruthy();
+  });
+});
+
+describe('a document that has become the workspace’s, or is no longer', () => {
+  it('is in none of this device’s collections, however it got there', async () => {
+    await signIn();
+    open();
+    localDocument('packing');
+    const id = mine('Reading list');
+    act(() => useCollectionStore.getState().assignDocument('packing', id));
+    expect(listed(place('This device'))).toEqual(['Reading list 1']);
+    relay.workspaces['ws-a']!.docs['packing'] = null; // another tab moved it, or the answer to this one's move was lost
+    await readAgain();
+    expect(listed(place('This device'))).toEqual(['Reading list 0']);
+  });
+
+  it('keeps its place on this device once it’s personal, whatever the workspace’s last list said', async () => {
+    await signIn();
+    open();
+    await act(settled); // the page reads the list once more
+    act(() => {
+      useDocumentRegistry.getState().removeDocument('loose');
+      useRelayDocumentStore.setState(({ relayDocuments: { loose: _moved, ...relayDocuments } }) => ({ relayDocuments }));
+    });
+    localDocument('loose');
+    const id = mine('Reading list');
+    act(() => useCollectionStore.getState().assignDocument('loose', id));
+    expect(listed(place('This device'))).toEqual(['Reading list 1']);
+    fireEvent.click(actionsOf('A collection')!);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Pink' }));
+    await waitFor(() => expect(relay.workspaces['ws-a']!.collections[0]!.color).toBe('#ec4899'));
+    expect(listed(place('This device'))).toEqual(['Reading list 1']);
   });
 });
 
@@ -532,5 +596,16 @@ describe('what somebody may do with a collection', () => {
     expect(await question('A collection')).toBe('It goes for everyone in Harbour Survey. The documents in it stay.');
     expect(await question('Ideas')).toBe('The documents in it stay.');
     expect([has('ca'), listed().length]).toEqual([true, 2]);
+  });
+
+  it('and the keyboard stays with the collections when one is deleted', async () => {
+    mine('Ideas');
+    open();
+    fireEvent.click(actionsOf('Ideas')!);
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Delete collection/ }));
+    await screen.findByRole('alertdialog');
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Delete collection' })));
+    expect(listed()).toEqual([]);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'New collection' }));
   });
 });

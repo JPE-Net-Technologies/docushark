@@ -30,6 +30,7 @@ describe('relayConnection', () => {
       jwtExpiresAt: null,
       workspaceName: null,
       workspaceSlug: null,
+      workspaceId: null,
     });
   });
 
@@ -42,6 +43,7 @@ describe('relayConnection', () => {
       jwtExpiresAt: null,
       workspaceName: null,
       workspaceSlug: null,
+      workspaceId: null,
     });
   });
 
@@ -57,6 +59,7 @@ describe('relayConnection', () => {
       jwtExpiresAt: 1234,
       workspaceName: null,
       workspaceSlug: null,
+      workspaceId: null,
     });
 
     // A later token-only save keeps the previously persisted cloud URL.
@@ -82,6 +85,29 @@ describe('relayConnection', () => {
     expect(after?.workspaceSlug).toBe('jp-net-research');
   });
 
+  it('never pairs a workspace’s token with what another is called', async () => {
+    const url = 'http://relay.example:9876';
+    const tokenOf = (id: string) => `x.${btoa(JSON.stringify({ wsp: [{ id }] }))}.x`;
+    const named = async () => {
+      const { workspaceName, workspaceSlug, workspaceId } = (await loadConnection())!;
+      return [workspaceName, workspaceSlug, workspaceId];
+    };
+    await saveConnection(url, tokenOf('b'), { workspaceName: 'North Pier', workspaceSlug: 'pier' });
+    await saveConnection(url, null); // between two sessions it's still known whose name it is
+    expect(await named()).toEqual(['North Pier', 'pier', 'b']);
+    await saveConnection(url, tokenOf('b'));
+    expect(await named()).toEqual(['North Pier', 'pier', 'b']);
+    await saveConnection(url, null);
+    await saveConnection(url, tokenOf('a'));
+    expect(await named()).toEqual([null, null, 'a']);
+
+    // Saved by a version that didn't say whose name it is: its token does.
+    await secureKvStore.setItem(LEGACY_KEY, JSON.stringify({ relayUrl: url, jwt: tokenOf('b'), workspaceName: 'North Pier' }));
+    expect(await named()).toEqual(['North Pier', null, 'b']);
+    await saveConnection(url, tokenOf('a'));
+    expect(await named()).toEqual([null, null, 'a']);
+  });
+
   it('clearJwt keeps the URLs but drops the token + expiry + workspace identity', async () => {
     await saveConnection('http://relay.example:9876', 'JWT-1', {
       cloudBaseUrl: 'http://web.example:3000',
@@ -97,6 +123,7 @@ describe('relayConnection', () => {
       jwtExpiresAt: null,
       workspaceName: null,
       workspaceSlug: null,
+      workspaceId: null,
     });
   });
 
@@ -128,7 +155,7 @@ describe('relayConnection', () => {
 
       // First read migrates: returns the record (workspace fields default to null
       // — a pre-JP-343 record simply lacks them) and clears the legacy key.
-      const migrated = { ...record, workspaceName: null, workspaceSlug: null };
+      const migrated = { ...record, workspaceName: null, workspaceSlug: null, workspaceId: null };
       expect(await loadConnection()).toEqual(migrated);
       expect(localStorage.getItem(LEGACY_KEY)).toBeNull();
 

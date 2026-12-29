@@ -290,6 +290,14 @@ describe('reading a workspace’s collections', () => {
     expect(collectionsHere()).toBe('loading');
   });
 
+  it('still says where the documents are when the collections didn’t come with them', async () => {
+    const provider = makeProvider([A, B]);
+    await read([meta('d1', 'A')]);
+    provider.getCollections.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await read([meta('d1', 'B')]);
+    expect(placeOf('d1')).toBe('B');
+  });
+
   it('holds up nothing when it breaks', async () => {
     const provider = makeProvider([A]);
     await read();
@@ -457,6 +465,17 @@ describe('a change that isn’t saved is undone, and said', () => {
     expect(shown()).not.toEqual(before); // shown at once
     await vi.waitFor(() => expect(said()).toEqual([message]));
     expect(shown()).toEqual(before);
+  });
+
+  it('is said once for several alike, by the name the workspace has', async () => {
+    const provider = await workspace();
+    const before = shown();
+    provider.setCollections.mockRejectedValue(unreachable);
+    for (const colour of ['#111111', '#222222', '#333333']) syncedActions.recolorCollection('A', colour);
+    for (const name of ['One', 'Two']) syncedActions.renameCollection('A', name);
+    await vi.waitFor(() => expect(said()).toHaveLength(2));
+    await vi.waitFor(() => expect(shown()).toEqual(before));
+    expect(said()).toEqual([`The colour of “Alpha” wasn’t changed. ${OFFLINE}`, `“Alpha” wasn’t renamed. ${OFFLINE}`]);
   });
 
   it.each<[string, unknown, string]>([

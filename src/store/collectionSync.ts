@@ -36,6 +36,7 @@ import { useNotificationStore } from './notificationStore';
 import { getDocProvider, useRelayDocumentStore } from './relayDocumentStore';
 import { useDocumentRegistry } from './documentRegistry';
 import {
+  collectionsHere,
   collectionsNotRead,
   knownHere,
   tick,
@@ -59,12 +60,10 @@ const MAX_COLLECTIONS = 200;
 /** Put on the screen what the workspace has, with the changes on their way made to it. */
 function show(mine: KnownCollections): void {
   if (mine !== knownHere()) return; // the screen is another workspace's by now
-  const memberships: Record<string, string> = {};
-  for (const [id, collectionId] of mine.members) if (collectionId !== null) memberships[id] = collectionId;
-  for (const [id, { to }] of mine.moves) {
-    if (to === null) delete memberships[id];
-    else memberships[id] = to;
-  }
+  const memberships: Record<string, string | null> = Object.fromEntries(mine.members);
+  for (const [id, { to }] of mine.moves) memberships[id] = to;
+  // One made personal since the workspace was last read has a place of its own here.
+  for (const id of Object.keys(memberships)) if (docScopeOf(id) === 'local') delete memberships[id];
   try {
     useCollectionStore.getState().hydrateFromRelay({
       workspaceId: mine.read ? mine.workspaceId : null,
@@ -126,9 +125,9 @@ function why(error: unknown, refused: string): string {
 
 /**
  * Make a change to the workspace's collections: on the screen now, and there in
- * its turn. If it isn't saved, `what` says so (“Specs” wasn’t renamed.).
+ * its turn. If it isn't saved, that's said.
  */
-function changeCollections(change: CollectionChange, what: string): void {
+function changeCollections(change: CollectionChange): void {
   const mine = knownHere();
   mine.changes.push(change);
   show(mine);
@@ -140,8 +139,8 @@ function changeCollections(change: CollectionChange, what: string): void {
         if (!provider.getCollections || !provider.setCollections) throw new Error('This relay has no collections');
         const { collections, version } = await provider.getCollections();
         if (mine !== knownHere()) throw left();
+        // Which documents are in them isn't known by this: they've been read only with the list of those.
         mine.defs = collections;
-        mine.read = true;
         const next = change.make(collections);
         if (next === null) throw new NotSaved('It’s no longer in this workspace.');
         if (next === collections) return;
@@ -150,15 +149,19 @@ function changeCollections(change: CollectionChange, what: string): void {
         mine.defs = next;
       });
       mine.changes = mine.changes.filter((other) => other !== change);
+      // It answers again.
+      if (mine === knownHere() && collectionsHere() === 'failed') void useRelayDocumentStore.getState().fetchDocumentList();
     } catch (error) {
       // What else was to be done to a collection that isn't there can't be done either.
       const isThere = mine.defs.some((def) => def.id === change.id);
       mine.changes = mine.changes.filter((other) => other !== change && (isThere || other.id !== change.id));
+      // One of several alike, such as colours tried one after the other: the last of them says it.
+      if (mine.changes.some(({ failed }) => failed === change.failed)) return show(mine);
       const isFull = error instanceof RelayError && error.status === 400 && mine.defs.length >= MAX_COLLECTIONS;
       const reason = isFull
         ? 'This workspace has as many collections as it can hold.'
         : why(error, 'You can’t change this workspace’s collections.');
-      useNotificationStore.getState().error(`${what} ${reason}`);
+      useNotificationStore.getState().error(`${change.failed} ${reason}`);
     }
     show(mine);
   });
@@ -275,6 +278,9 @@ function toChange(id: string): Collection | undefined {
   return collection && isWorkspaceCollection(collection) && !mayChangeCollections() ? undefined : collection;
 }
 
+/** A collection by the name the workspace has for it. On the screen it can have one that isn't saved yet. */
+const called = ({ id, name }: Collection): string => `“${knownHere().defs.find((def) => def.id === id)?.name ?? name}”`;
+
 /** A change to one collection's definition. */
 const edit =
   (id: string, change: (def: RelayCollectionDef) => RelayCollectionDef): CollectionChange['make'] =>
@@ -299,17 +305,15 @@ export const syncedActions = {
     const trimmed = name.trim();
     if (!trimmed || !mayChangeCollections()) return '';
     const id = nanoid();
-    changeCollections(
-      {
-        id,
-        make: (defs) => {
-          if (defs.some((def) => def.id === id)) return defs;
-          const order = Math.max(-1, ...defs.map((def) => def.order)) + 1;
-          return [...defs, { id, name: trimmed, order, ...(color !== undefined ? { color } : {}) }];
-        },
+    changeCollections({
+      id,
+      make: (defs) => {
+        if (defs.some((def) => def.id === id)) return defs;
+        const order = Math.max(-1, ...defs.map((def) => def.order)) + 1;
+        return [...defs, { id, name: trimmed, order, ...(color !== undefined ? { color } : {}) }];
       },
-      `“${trimmed}” wasn’t created.`,
-    );
+      failed: `“${trimmed}” wasn’t created.`,
+    });
     return id;
   },
 
@@ -318,7 +322,7 @@ export const syncedActions = {
     const trimmed = name.trim();
     if (!collection || !trimmed) return;
     if (!isWorkspaceCollection(collection)) useCollectionStore.getState().renameCollection(id, trimmed);
-    else changeCollections({ id, make: edit(id, (def) => ({ ...def, name: trimmed })) }, `“${collection.name}” wasn’t renamed.`);
+    else changeCollections({ id, make: edit(id, (def) => ({ ...def, name: trimmed })), failed: `${called(collection)} wasn’t renamed.` });
   },
 
   recolorCollection(id: string, color: string | undefined): void {
@@ -329,7 +333,7 @@ export const syncedActions = {
       return;
     }
     const recolored = ({ color: _before, ...def }: RelayCollectionDef) => (color === undefined ? def : { ...def, color });
-    changeCollections({ id, make: edit(id, recolored) }, `The colour of “${collection.name}” wasn’t changed.`);
+    changeCollections({ id, make: edit(id, recolored), failed: `The colour of ${called(collection)} wasn’t changed.` });
   },
 
   reorderCollections(orderedIds: string[]): void {
@@ -339,7 +343,7 @@ export const syncedActions = {
     if (theirs.length === 0 || !mayAddToWorkspace()) return;
     // Those this client doesn't know (another client's) keep the order they have.
     const reordered = (def: RelayCollectionDef) => (theirs.includes(def.id) ? { ...def, order: theirs.indexOf(def.id) } : def);
-    changeCollections({ id: null, make: (defs) => defs.map(reordered) }, 'The order of the collections wasn’t saved.');
+    changeCollections({ id: null, make: (defs) => defs.map(reordered), failed: 'The order of the collections wasn’t saved.' });
   },
 
   deleteCollection(id: string): void {
@@ -348,7 +352,7 @@ export const syncedActions = {
     if (!isWorkspaceCollection(collection)) useCollectionStore.getState().deleteCollection(id);
     else {
       const without = (defs: RelayCollectionDef[]) => (defs.some((def) => def.id === id) ? defs.filter((def) => def.id !== id) : defs);
-      changeCollections({ id, make: without }, `“${collection.name}” wasn’t deleted.`);
+      changeCollections({ id, make: without, failed: `${called(collection)} wasn’t deleted.` });
     }
   },
 

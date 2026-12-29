@@ -21,6 +21,7 @@
  */
 
 import { secureStore } from '../platform/secureStore';
+import { workspaceIdFromRelayToken } from './relayTokenUser';
 
 const STORAGE_KEY = 'docushark-relay-connection';
 
@@ -57,6 +58,8 @@ export interface RelayConnection {
   workspaceName: string | null;
   /** Cloud workspace slug (space.docushark.app/<slug>), from the sign-in response. null if unknown. */
   workspaceSlug: string | null;
+  /** The workspace that `jwt` is for, or the last one was, which the name and slug are of. null if unknown. */
+  workspaceId: string | null;
 }
 
 /** Extra fields that may be merged on save without being clobbered. */
@@ -72,13 +75,16 @@ function parseRecord(raw: string | null): RelayConnection | null {
   try {
     const parsed = JSON.parse(raw) as Partial<RelayConnection>;
     if (typeof parsed.relayUrl !== 'string') return null;
+    const jwt = typeof parsed.jwt === 'string' ? parsed.jwt : null;
     return {
       relayUrl: parsed.relayUrl,
       cloudBaseUrl: typeof parsed.cloudBaseUrl === 'string' ? parsed.cloudBaseUrl : null,
-      jwt: typeof parsed.jwt === 'string' ? parsed.jwt : null,
+      jwt,
       jwtExpiresAt: typeof parsed.jwtExpiresAt === 'number' ? parsed.jwtExpiresAt : null,
       workspaceName: typeof parsed.workspaceName === 'string' ? parsed.workspaceName : null,
       workspaceSlug: typeof parsed.workspaceSlug === 'string' ? parsed.workspaceSlug : null,
+      // It came later: an earlier version's record goes by its token.
+      workspaceId: typeof parsed.workspaceId === 'string' ? parsed.workspaceId : workspaceIdFromRelayToken(jwt),
     };
   } catch {
     return null;
@@ -125,7 +131,8 @@ export async function loadConnection(): Promise<RelayConnection | null> {
  * Persist URL + JWT. Pass `jwt: null` to record a logged-out URL. Fields
  * in `extra` (cloudBaseUrl, jwtExpiresAt) override the persisted values
  * when provided, and are otherwise preserved from the existing record —
- * so frequent token-only saves don't wipe the Cloud URL.
+ * so frequent token-only saves don't wipe the Cloud URL. A name isn't, when
+ * another tab has signed in to another workspace since: it's that one's.
  */
 export async function saveConnection(
   relayUrl: string,
@@ -134,6 +141,9 @@ export async function saveConnection(
 ): Promise<void> {
   try {
     const existing = await loadConnection();
+    const workspaceId = jwt ? workspaceIdFromRelayToken(jwt) : (existing?.workspaceId ?? null);
+    const isSameWorkspace = !existing?.workspaceId || existing.workspaceId === workspaceId;
+    const named = isSameWorkspace ? existing : null;
     const payload: RelayConnection = {
       relayUrl,
       jwt,
@@ -146,9 +156,10 @@ export async function saveConnection(
             ? null
             : existing?.jwtExpiresAt ?? null,
       workspaceName:
-        extra.workspaceName !== undefined ? extra.workspaceName : existing?.workspaceName ?? null,
+        extra.workspaceName !== undefined ? extra.workspaceName : named?.workspaceName ?? null,
       workspaceSlug:
-        extra.workspaceSlug !== undefined ? extra.workspaceSlug : existing?.workspaceSlug ?? null,
+        extra.workspaceSlug !== undefined ? extra.workspaceSlug : named?.workspaceSlug ?? null,
+      workspaceId,
     };
     await secureStore.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch (err) {

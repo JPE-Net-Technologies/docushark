@@ -5,7 +5,7 @@
  * plain list.
  */
 
-import { useId, type ReactNode } from 'react';
+import { useId, useRef, type ReactNode } from 'react';
 import { Cloud, FolderPlus, HardDrive } from 'lucide-react';
 import { isWorkspaceCollection, type Collection } from '../../store/collectionStore';
 import { openCloudSignIn } from '../cloud/cloudSignInStore';
@@ -23,6 +23,12 @@ interface RailCollectionsProps {
 export function RailCollections({ model, signedIn, shownId, onSelect }: RailCollectionsProps) {
   const theirs = model.collections.filter(isWorkspaceCollection);
   const mine = model.collections.filter((c) => !isWorkspaceCollection(c));
+
+  const add = useRef<HTMLButtonElement>(null);
+  const remove = async (collection: Collection) => {
+    // Its row goes, and the keyboard's place with it.
+    if (await model.handleDeleteCollection(collection)) add.current?.focus();
+  };
 
   const create = async () => {
     const id = await model.handleCreateCollection();
@@ -47,7 +53,7 @@ export function RailCollections({ model, signedIn, shownId, onSelect }: RailColl
         <CollectionActionsMenu
           collection={collection}
           onRename={model.handleRenameCollection}
-          onDelete={model.handleDeleteCollection}
+          onDelete={(deleted) => void remove(deleted)}
           onRecolor={model.handleRecolor}
         />
       )}
@@ -58,7 +64,7 @@ export function RailCollections({ model, signedIn, shownId, onSelect }: RailColl
     <>
       <div className="dh-nav-section dh-nav-section--with-action">
         <span>Collections</span>
-        <button className="dh-nav-add" onClick={() => void create()} title="New collection" aria-label="New collection">
+        <button ref={add} className="dh-nav-add" onClick={() => void create()} title="New collection" aria-label="New collection">
           <FolderPlus size={14} aria-hidden="true" />
         </button>
       </div>

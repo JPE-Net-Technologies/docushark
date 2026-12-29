@@ -282,7 +282,7 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
                   <CollectionActionsMenu
                     collection={collection}
                     onRename={handleRenameCollection}
-                    onDelete={handleDeleteCollection}
+                    onDelete={(deleted) => void handleDeleteCollection(deleted)}
                     onRecolor={handleRecolor}
                   />
                 ) : null
