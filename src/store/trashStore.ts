@@ -43,6 +43,7 @@ import {
   permanentlyDeleteFromTrash,
   emptyTrash,
   cleanupExpiredTrash,
+  type MoveToTrashOptions,
   type TrashItem,
   type TrashOrigin,
 } from '../storage/TrashStorage';
@@ -113,7 +114,7 @@ interface TrashActions {
 
   /** Soft-delete a personal document into the trash (category 2). */
   /** False when the Trash had no room to keep it. */
-  trashLocal: (doc: DiagramDocument) => boolean;
+  trashLocal: (doc: DiagramDocument, options?: Pick<MoveToTrashOptions, 'behind' | 'pending'>) => boolean;
 
   /**
    * Strand a relay document into the trash (category 3): it was hard-deleted on
@@ -171,8 +172,9 @@ export const useTrashStore = create<TrashState & TrashActions>((set, get) => ({
 
   refresh: () => set({ items: getTrashItems() }),
 
-  trashLocal: (doc) => {
+  trashLocal: (doc, options) => {
     const kept = moveToTrash(doc, getDocumentMetadata(doc), undefined, {
+      ...options,
       kind: 'local',
       blobReferences: collectBlobReferences(doc),
     });

@@ -28,6 +28,7 @@ import {
 import { validateBackup, restoreBackup } from '../../storage/BackupImportService';
 import { workspaceDocumentsIn } from '../../storage/restoreDocuments';
 import { useDocumentRegistry } from '../../store/documentRegistry';
+import { useNotificationStore } from '../../store/notificationStore';
 import { confirmDialog } from '../confirm/confirmStore';
 import { countOf, listOf, replaceQuestion } from './replaceQuestion';
 import './BackupSettings.css';
@@ -79,6 +80,15 @@ export function BackupSettings() {
   const [isDragActive, setIsDragActive] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  /** The file chosen last: an earlier one, still being read, has nothing more to say. */
+  const chosen = useRef<File | null>(null);
+  const isGone = useRef(false);
+  useEffect(() => {
+    isGone.current = false;
+    return () => {
+      isGone.current = true;
+    };
+  }, []);
 
   // ── Estimate size on option change ──────────────────────────────────
   useEffect(() => {
@@ -142,6 +152,7 @@ export function BackupSettings() {
 
   // ── File selection ──────────────────────────────────────────────────
   const handleFileSelect = useCallback(async (file: File) => {
+    chosen.current = file;
     setSelectedFile(file);
     setValidation(null);
     setRestoreResult(null);
@@ -151,6 +162,7 @@ export function BackupSettings() {
 
     try {
       const result = await validateBackup(file);
+      if (chosen.current !== file) return;
       setValidation(result);
 
       // Set default conflict resolutions
@@ -160,6 +172,7 @@ export function BackupSettings() {
       }
       setConflictResolutions(defaults);
     } catch (err) {
+      if (chosen.current !== file) return;
       setValidation({
         valid: false,
         manifest: null,
@@ -170,7 +183,7 @@ export function BackupSettings() {
         own: { styleProfiles: 0, icons: 0 },
       });
     } finally {
-      setIsValidating(false);
+      if (chosen.current === file) setIsValidating(false);
     }
   }, []);
 
@@ -226,13 +239,16 @@ export function BackupSettings() {
         }
       );
       setRestoreResult(result);
+      if (isGone.current) sayElsewhere(result);
       if (result.success) {
         // Restored again, it would add the same copies once more.
         setSelectedFile(null);
         setValidation(null);
       }
     } catch (err) {
-      setRestoreError(err instanceof Error ? err.message : 'Restore failed');
+      const message = err instanceof Error ? err.message : 'Restore failed';
+      setRestoreError(message);
+      if (isGone.current) useNotificationStore.getState().error(message, { title: 'Backup not restored' });
     } finally {
       setIsRestoring(false);
     }
@@ -521,15 +537,37 @@ export function BackupSettings() {
   );
 }
 
-/** What a restore did, and everything it couldn't. */
-function RestoreOutcome({ result: { success, restored, trashed, warnings } }: { result: RestoreResult }) {
+/** What a restore did, in a sentence or two. What it couldn't do is in its `warnings`. */
+function whatItDid({ success, restored, trashed, warnings }: RestoreResult): string {
   const brought = [
     ...(restored.documents > 0 ? [countOf(restored.documents, 'document')] : []),
     ...(restored.blobs > 0 ? [countOf(restored.blobs, 'file')] : []),
     ...(restored.styleProfiles > 0 ? [countOf(restored.styleProfiles, 'style profile')] : []),
     ...(restored.shapeLibraries > 0 ? [countOf(restored.shapeLibraries, 'shape library', 'shape libraries')] : []),
+    ...(restored.iconLibrary ? ['your icons'] : []),
+    ...(restored.iconPresets ? ['your icon presets'] : []),
     ...(restored.settings ? ['your settings'] : []),
+    ...(restored.colorPalette ? ['your recent colors'] : []),
+    ...(restored.uiPreferences ? ['your panel layout'] : []),
   ];
+  const said =
+    brought.length > 0
+      ? `Restored ${listOf(brought)}.`
+      : success && warnings.length === 0
+        ? 'Everything in this backup was here already.'
+        : 'Nothing was restored.';
+  return trashed > 0 ? `${said} ${countOf(trashed, 'document')} moved to Trash.` : said;
+}
+
+/** Settings was closed while it ran, so the page can't say how it went. */
+function sayElsewhere(result: RestoreResult): void {
+  const { success, warning } = useNotificationStore.getState();
+  if (result.success && result.warnings.length === 0) success(whatItDid(result), { title: 'Backup restored' });
+  else warning([whatItDid(result), ...result.warnings].join(' '), { title: 'Not everything was restored', duration: 0 });
+}
+
+function RestoreOutcome({ result }: { result: RestoreResult }) {
+  const { success, warnings } = result;
   // The button is gone and the page got shorter: the keyboard, and the view, go to what happened.
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => box.current?.focus(), []);
@@ -540,8 +578,7 @@ function RestoreOutcome({ result: { success, restored, trashed, warnings } }: { 
       className={`backup-result ${success ? 'backup-result-success' : 'backup-result-error'}`}
       role={success ? 'status' : 'alert'}
     >
-      {!success ? 'Nothing was restored.' : brought.length > 0 ? `Restored ${listOf(brought)}.` : 'Everything in this backup was here already.'}
-      {trashed > 0 && ` ${countOf(trashed, 'document')} moved to Trash.`}
+      {whatItDid(result)}
       {warnings.length > 0 && (
         <ul className="backup-result-warnings">
           {warnings.map((warning, i) => <li key={i}>{warning}</li>)}

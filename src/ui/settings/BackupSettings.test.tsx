@@ -3,7 +3,7 @@
  * it does to the documents here, and the page says what happened.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 vi.mock('../../storage/BackupImportService', () => ({ validateBackup: vi.fn(), restoreBackup: vi.fn() }));
 vi.mock('../../storage/BackupExportService', () => ({
@@ -15,7 +15,9 @@ vi.mock('../../storage/BackupExportService', () => ({
 import type { BackupValidationResult, RestoreResult } from '../../storage/ArchiveTypes';
 import { restoreBackup, validateBackup } from '../../storage/BackupImportService';
 import { useDocumentRegistry } from '../../store/documentRegistry';
+import { useNotificationStore } from '../../store/notificationStore';
 import { saveDocumentToStorage, usePersistenceStore } from '../../store/persistenceStore';
+import { useTrashStore } from '../../store/trashStore';
 import { getDocumentMetadata, type DiagramDocument } from '../../types/Document';
 import { ConfirmDialogHost } from '../confirm/ConfirmDialog';
 import { BackupSettings } from './BackupSettings';
@@ -69,6 +71,7 @@ beforeEach(() => {
   localStorage.clear();
   put();
   useDocumentRegistry.setState({ entries: {} });
+  useNotificationStore.getState().dismissAll();
   vi.mocked(restoreBackup).mockReset().mockResolvedValue(DONE);
   render(<><BackupSettings /><ConfirmDialogHost /></>);
 });
@@ -121,11 +124,73 @@ describe('Replace', () => {
     expect((await screen.findByRole('alertdialog')).textContent).toContain('The documents you have here stay as they are.');
   });
 
-  it('says what Trash has no room for', async () => {
-    put(...Array.from({ length: 52 }, (_, n) => doc(`n${n}`, `Note ${n}`)));
+  it.each([
+    [0, 52, 'so 2 of these, edited longest ago, are deleted for good.'],
+    [0, 51, 'so 1 of these, edited longest ago, is deleted for good.'],
+    [2, 49, 'so the one there longest is deleted for good.'],
+    [4, 50, 'so the 4 there longest are deleted for good.'],
+    [1, 53, 'so the one there longest and 3 of these, edited longest ago, are deleted for good.'],
+  ])('says what Trash has no room for: %i in it, %i to go there', async (there, missing, said) => {
+    for (let n = 0; n < there; n++) expect(useTrashStore.getState().trashLocal(doc(`t${n}`, `Old ${n}`))).toBe(true);
+    put(...Array.from({ length: missing }, (_, n) => doc(`n${n}`, `Note ${n}`)));
     await choose(holding([doc('d1', 'Survey')]));
-    expect((await askedToReplace()).textContent).toContain('Trash holds 50 documents, so the 2 oldest in it are deleted for good.');
+    expect((await askedToReplace()).textContent).toContain(`Trash holds 50 documents, ${said}`);
   });
+
+  it('can’t be pressed again while it runs', async () => {
+    await choose(holding([doc('d1', 'Survey')]));
+    let finish = (_: RestoreResult) => {};
+    vi.mocked(restoreBackup).mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+    press('Merge');
+    const running = await screen.findByRole<HTMLButtonElement>('button', { name: 'Restoring…' });
+    expect(running.disabled).toBe(true);
+    finish(DONE);
+    await screen.findByRole('status');
+    expect(restoreBackup).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('of two files chosen one after the other, only the last says what’s in it', async () => {
+  const answers: ((backup: BackupValidationResult) => void)[] = [];
+  vi.mocked(validateBackup).mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+  const pick = (name: string) => fireEvent.change(input(), { target: { files: [new File(['x'], name)] } });
+  pick('large.docushark-backup');
+  pick('small.docushark-backup');
+  await act(async () => answers[1]!(holding([doc('d1', 'Survey')])));
+  expect(screen.getByText('This backup can be restored')).toBeTruthy();
+  await act(async () => answers[0]!({ ...holding([]), valid: false, errors: ['Damaged'] }));
+  expect(screen.getByText('This backup can be restored')).toBeTruthy();
+  expect(screen.getByText('small.docushark-backup')).toBeTruthy();
+});
+
+it.each([
+  [{ ...DONE, restored: { ...DONE.restored, colorPalette: true, iconLibrary: true } }, 'Restored your icons and your recent colors.'],
+  [{ ...DONE, warnings: ['“Survey” couldn’t be restored.'] }, 'Nothing was restored.'],
+  [{ ...DONE, success: false, warnings: ['Damaged'] }, 'Nothing was restored.'],
+  [DONE, 'Everything in this backup was here already.'],
+])('says what a restore did, whatever it was: %#', async (result, said) => {
+  await choose(holding([doc('d1', 'Survey')]));
+  vi.mocked(restoreBackup).mockResolvedValue(result);
+  press('Merge');
+  expect((await screen.findByText(new RegExp(`^${said}`))).textContent).toContain(said);
+  if (result !== DONE) expect(document.body.textContent).not.toContain('was here already');
+});
+
+it.each([
+  [{ ...DONE, restored: { ...DONE.restored, documents: 2 } }, 'success', 'Restored 2 documents.'],
+  [{ ...DONE, trashed: 1, warnings: ['“Survey” couldn’t be restored.'] }, 'warning', 'Nothing was restored. 1 document moved to Trash. “Survey” couldn’t be restored.'],
+  [new Error('This device ran out of memory'), 'error', 'This device ran out of memory'],
+])('says how it went when Settings was closed meanwhile: %#', async (outcome, severity, message) => {
+  await choose(holding([doc('d1', 'Survey')]));
+  let finish = () => {};
+  vi.mocked(restoreBackup).mockImplementation(
+    () => new Promise((resolve, reject) => (finish = () => (outcome instanceof Error ? reject(outcome) : resolve(outcome)))),
+  );
+  press('Merge');
+  await screen.findByRole('button', { name: 'Restoring…' });
+  cleanup();
+  await act(async () => finish());
+  expect(useNotificationStore.getState().notifications.map((n) => [n.severity, n.message])).toEqual([[severity, message]]);
 });
 
 it('Merge adds without asking, and lists everything that didn’t work', async () => {

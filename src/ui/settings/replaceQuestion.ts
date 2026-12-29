@@ -12,7 +12,7 @@ export const listOf = (names: string[]) =>
 
 /** The question before a backup takes the place of what's on this device: what goes to Trash, and what doesn't come back. */
 export function replaceQuestion({ documents, manifest, own }: BackupValidationResult): ConfirmOptions {
-  const { changed, missing, overflow } = planReplace(documents);
+  const { changed, missing, dropped, droppedToo } = planReplace(documents);
   const message: string[] = [];
   if (missing > 0) {
     message.push(`${countOf(missing, 'document')} here ${missing === 1 ? 'isn’t in the backup and moves' : 'aren’t in the backup and move'} to Trash.`);
@@ -23,8 +23,14 @@ export function replaceQuestion({ documents, manifest, own }: BackupValidationRe
       `${countOf(changed, 'document')} ${changed === 1 ? 'goes back to how it was' : 'go back to how they were'}${then}, and what you have now moves to Trash.`,
     );
   }
-  if (overflow > 0) {
-    message.push(`Trash holds ${MAX_TRASH_ITEMS} documents, so the ${overflow === 1 ? 'oldest' : `${overflow} oldest`} in it ${overflow === 1 ? 'is' : 'are'} deleted for good.`);
+  if (dropped > 0) {
+    const them = [
+      dropped === 1 ? 'the one there longest' : `the ${dropped} there longest`,
+      ...(droppedToo > 0 ? [`${droppedToo} of these, edited longest ago,`] : []),
+    ];
+    message.push(`Trash holds ${MAX_TRASH_ITEMS} documents, so ${listOf(them)} ${dropped + droppedToo === 1 ? 'is' : 'are'} deleted for good.`);
+  } else if (droppedToo > 0) {
+    message.push(`Trash holds ${MAX_TRASH_ITEMS} documents, so ${droppedToo} of these, edited longest ago, ${droppedToo === 1 ? 'is' : 'are'} deleted for good.`);
   }
   if (message.length === 0) {
     message.push(documents.length === 0 ? 'The backup holds no documents, so yours stay.' : 'The documents you have here stay as they are.');

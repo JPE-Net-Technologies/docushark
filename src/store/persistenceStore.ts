@@ -56,6 +56,7 @@ import { isMovingToPersonal } from './transferStore';
 import { forgetMovedDocument } from './movedDocuments';
 import { belongsToAnotherWorkspace, documentWorkspaceId } from './documentWorkspace';
 import { useTrashStore } from './trashStore';
+import type { MoveToTrashOptions } from '../storage/TrashStorage';
 import { isRemoteDocument, isCachedDocument, isSyncedDocument } from '../types/DocumentRegistry';
 import { isCollabContentDoc, isInStep, waitsToBeJoined, ensureCollabSessionForDoc, useCollaborationStore } from '../collaboration';
 import { registerOpenDocumentIdSource } from '../collaboration/openDocumentSource';
@@ -393,7 +394,7 @@ export interface PersistenceActions {
   loadDocument: (id: string) => boolean;
   /** Delete a document by ID (soft delete → moves it to the Trash). */
   /** Move a document to the Trash. False when the Trash had no room to keep it: nothing was deleted. */
-  deleteDocument: (id: string) => boolean;
+  deleteDocument: (id: string, options?: Pick<MoveToTrashOptions, 'behind'>) => boolean;
   /** Permanently delete a document, bypassing the Trash and releasing blobs. */
   permanentlyDeleteDocument: (id: string) => void;
   /**
@@ -1347,7 +1348,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       // recoverable (JP-292). Blobs are NOT released here; they stay referenced
       // via the trash mark-set until the entry is purged/emptied/expired
       // (JP-291). Hard removal is `permanentlyDeleteDocument`.
-      deleteDocument: (id: string) => {
+      deleteDocument: (id, options) => {
         const state = get();
         const deletingOpen = state.currentDocumentId === id;
 
@@ -1364,7 +1365,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // decrement — the trashed copy still references them.) If the Trash
         // can't keep it (storage full), nothing is deleted: dropping the
         // active copy then lost the document outright.
-        if (doc && !useTrashStore.getState().trashLocal(doc)) {
+        if (doc && !useTrashStore.getState().trashLocal(doc, options)) {
           return false;
         }
 
@@ -1433,20 +1434,13 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // copy is local-only (a stranded relay doc can't go back to a relay
         // that deleted it — see JP-175). Blob bytes stay in IndexedDB and are
         // already kept alive via the trash mark-set, so refcounts are untouched.
-        const {
-          isRelayDocument: _isRelay,
-          serverVersion: _sv,
-          lockedBy: _lb,
-          lockedByName: _lbn,
-          lockedAt: _la,
-          ...rest
-        } = doc;
-        const localDoc: DiagramDocument = { ...rest, isRelayDocument: false };
+        const localDoc = asLocalDocument(doc);
 
         const key = STORAGE_KEYS.DOCUMENT_PREFIX + localDoc.id;
         const before = localStorage.getItem(key);
-        saveDocumentToStorage(localDoc);
+        // Before anything is stored: it throws for one that can't be read.
         const metadata = getDocumentMetadata(localDoc);
+        saveDocumentToStorage(localDoc);
 
         const { documents } = get();
         try {
@@ -2258,6 +2252,19 @@ function refusedByGate(): Extract<DetailsResult, { ok: false }> | null {
   const reason = activeDocReadOnlyReason();
   if (reason === null) return null;
   return { ok: false, reason: isNotLive(reason) ? reason : 'read-only' };
+}
+
+/** A document as this device keeps its own: without what only a relay sets. */
+export function asLocalDocument(doc: DiagramDocument): DiagramDocument {
+  const {
+    isRelayDocument: _isRelay,
+    serverVersion: _sv,
+    lockedBy: _lb,
+    lockedByName: _lbn,
+    lockedAt: _la,
+    ...rest
+  } = doc;
+  return { ...rest, isRelayDocument: false };
 }
 
 /** Whether a workspace has it, as far as this device knows. */

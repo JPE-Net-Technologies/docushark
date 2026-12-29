@@ -10,6 +10,8 @@
  * Uses ArchiveUtils for ZIP extraction and integrity validation.
  */
 
+import { nanoid } from 'nanoid';
+import type { StoreApi } from 'zustand';
 import { blobStorage } from './BlobStorage';
 import {
   fileIdOf,
@@ -34,7 +36,7 @@ import type {
 import type { DiagramDocument } from '../types/Document';
 import { usePersistenceStore } from '../store/persistenceStore';
 import { useSettingsStore } from '../store/settingsStore';
-import { isDefaultProfileId, useStyleProfileStore } from '../store/styleProfileStore';
+import { isDefaultProfileId, seedProfiles, useStyleProfileStore } from '../store/styleProfileStore';
 import { useColorPaletteStore } from '../store/colorPaletteStore';
 import { useIconLibraryStore } from '../store/iconLibraryStore';
 import type { IconMetadata } from './IconTypes';
@@ -51,20 +53,56 @@ function documentsIn(entries: ArchiveEntry[]): DiagramDocument[] {
     .filter(({ path }) => path.startsWith('documents/') && path.endsWith('.json'))
     .map(({ path, data }) => {
       const doc = decodeJSON<DiagramDocument | null>(data);
-      if (typeof doc?.id !== 'string') throw new Error(`${path} is not a document`);
+      if (typeof doc?.id !== 'string' || !Array.isArray(doc.pageOrder)) throw new Error(`${path} is not a document`);
       return doc;
     });
 }
 
-/** Somebody's own style profiles: a backup lists the built-in ones too, which every device has. */
-const ownProfiles = ({ data }: ArchiveEntry) => decodeJSON<StyleProfile[]>(data).filter(({ id }) => !isDefaultProfileId(id));
+/**
+ * The style profiles a backup brings. It lists the built-in ones too, which
+ * every device has. As with documents, a workspace's stay as they are where the
+ * workspace is, and elsewhere they come back as somebody's own.
+ */
+function profilesIn({ data }: ArchiveEntry): { profiles: StyleProfile[]; favorites: string[] } {
+  const all = decodeJSON<StyleProfile[]>(data);
+  const inWorkspace = new Set(workspaceProfiles().map(({ id }) => id));
+  const profiles = all
+    .filter(({ id }) => !isDefaultProfileId(id) && !inWorkspace.has(id))
+    .map((profile): StyleProfile => {
+      if (profile.scope !== 'workspace') return profile;
+      const { collectionIds: _theirs, ...rest } = profile;
+      return { ...rest, id: nanoid(), scope: 'local' };
+    });
+  return { profiles, favorites: all.filter(({ id, favorite }) => favorite && isDefaultProfileId(id)).map(({ id }) => id) };
+}
+
+const workspaceProfiles = () => useStyleProfileStore.getState().profiles.filter(({ scope }) => scope === 'workspace');
 
 const same = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
 
-/** Those here, with the ones they don't have yet. */
-function withMissing<T extends { id: string }>(here: T[], incoming: T[]): T[] {
+/** Those that aren't here yet. */
+function missingFrom<T extends { id: string }>(here: T[], incoming: T[]): T[] {
   const ids = new Set(here.map(({ id }) => id));
-  return [...here, ...incoming.filter(({ id }) => !ids.has(id))];
+  return incoming.filter(({ id }) => !ids.has(id));
+}
+
+/**
+ * Change a stored store at once, or not at all. zustand writes it after the
+ * change, and throws when there's no room: what's stored is still what was
+ * here, so the store goes back to that.
+ */
+function change<S extends object>(store: Pick<StoreApi<S>, 'getState' | 'setState'>, to: Partial<S>): void {
+  const before = store.getState();
+  try {
+    store.setState(to);
+  } catch (error) {
+    try {
+      store.setState(before);
+    } catch {
+      // Not written, and it doesn't need to be.
+    }
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -168,7 +206,7 @@ export async function validateBackup(file: File): Promise<BackupValidationResult
   const profilesEntry = entries.find((e) => e.path === 'style-profiles.json');
   if (profilesEntry) {
     try {
-      const incomingProfiles = ownProfiles(profilesEntry);
+      const incomingProfiles = profilesIn(profilesEntry).profiles;
       own.styleProfiles = incomingProfiles.length;
       const existingProfiles = useStyleProfileStore.getState().profiles;
       const existingById = new Map(existingProfiles.map((p) => [p.id, p]));
@@ -380,7 +418,7 @@ export async function restoreBackup(
     if (settingsEntry) {
       try {
         const settings = decodeJSON<Record<string, unknown>>(settingsEntry.data);
-        useSettingsStore.setState(settings);
+        change(useSettingsStore, settings);
         restored.settings = true;
       } catch (err) {
         warnings.push(`Failed to restore settings: ${err instanceof Error ? err.message : String(err)}`);
@@ -393,12 +431,15 @@ export async function restoreBackup(
     const profilesEntry = entryMap.get('style-profiles.json');
     if (profilesEntry) {
       try {
-        const incomingProfiles = ownProfiles(profilesEntry);
+        const { profiles: incomingProfiles, favorites } = profilesIn(profilesEntry);
 
         if (options.mode === 'replace') {
           if (incomingProfiles.length > 0) {
-            useStyleProfileStore.getState().clearProfiles();
-            useStyleProfileStore.setState((state) => ({ profiles: [...state.profiles, ...incomingProfiles] }));
+            change(useStyleProfileStore, {
+              profiles: seedProfiles([...workspaceProfiles(), ...incomingProfiles], favorites),
+              favoriteDefaultIds: favorites,
+              recentProfileIds: [],
+            });
             restored.styleProfiles = incomingProfiles.length;
           }
         } else {
@@ -406,6 +447,7 @@ export async function restoreBackup(
           const existingProfiles = useStyleProfileStore.getState().profiles;
           const existingById = new Map(existingProfiles.map((p) => [p.id, p]));
           const merged = [...existingProfiles];
+          let count = 0;
 
           for (const incoming of incomingProfiles) {
             const conflictId = `profile:${incoming.id}`;
@@ -414,22 +456,22 @@ export async function restoreBackup(
 
             if (!existing) {
               merged.push(incoming);
-              restored.styleProfiles++;
+              count++;
             } else if (resolution === 'replace') {
               const idx = merged.findIndex((p) => p.id === incoming.id);
               if (idx >= 0) {
                 merged[idx] = incoming;
               }
-              restored.styleProfiles++;
+              count++;
             } else if (resolution === 'keep-both') {
-              const copy = { ...incoming, id: `${incoming.id}-restored`, name: `${incoming.name} (restored)` };
-              merged.push(copy);
-              restored.styleProfiles++;
+              merged.push({ ...incoming, id: nanoid(), name: `${incoming.name} (restored)` });
+              count++;
             }
             // 'keep-existing' or default: skip
           }
 
-          useStyleProfileStore.setState({ profiles: merged });
+          if (count > 0) change(useStyleProfileStore, { profiles: merged });
+          restored.styleProfiles = count;
         }
       } catch (err) {
         warnings.push(`Failed to restore style profiles: ${err instanceof Error ? err.message : String(err)}`);
@@ -443,7 +485,7 @@ export async function restoreBackup(
     if (paletteEntry) {
       try {
         const palette = decodeJSON<{ recentColors: string[]; customColor: string }>(paletteEntry.data);
-        useColorPaletteStore.setState(palette);
+        change(useColorPaletteStore, palette);
         restored.colorPalette = true;
       } catch (err) {
         warnings.push(`Failed to restore color palette: ${err instanceof Error ? err.message : String(err)}`);
@@ -457,9 +499,10 @@ export async function restoreBackup(
     if (iconEntry) {
       try {
         // Icons are files, which a restore never removes: they're only added.
-        const customIcons = decodeJSON<IconMetadata[]>(iconEntry.data);
-        useIconLibraryStore.setState((state) => ({ customIcons: withMissing(state.customIcons, customIcons) }));
-        restored.iconLibrary = true;
+        const { customIcons } = useIconLibraryStore.getState();
+        const added = missingFrom(customIcons, decodeJSON<IconMetadata[]>(iconEntry.data));
+        if (added.length > 0) change(useIconLibraryStore, { customIcons: [...customIcons, ...added] });
+        restored.iconLibrary = added.length > 0;
       } catch (err) {
         warnings.push(`Failed to restore icon library: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -471,49 +514,13 @@ export async function restoreBackup(
     const librariesEntry = entryMap.get('custom-shape-libraries.json');
     if (librariesEntry) {
       try {
-        const incomingLibs = decodeJSON<CustomShapeLibrary[]>(librariesEntry.data);
-
-        const items = await restoreShapeItems(entries, warnings);
-        restored.shapeLibraryItems = items.ids.size;
-
-        if (options.mode === 'replace') {
-          // Only once everything in the backup is stored.
-          if (incomingLibs.length > 0 && items.failed === 0) {
-            for (const { id } of await blobStorage.listAllShapeItems()) {
-              if (!items.ids.has(id)) await blobStorage.deleteShapeItem(id);
-            }
-            useCustomShapeLibraryStore.setState({ libraries: incomingLibs, selectedLibraryId: null });
-            restored.shapeLibraries = incomingLibs.length;
-          }
-        } else {
-          // Merge
-          const existingLibs = useCustomShapeLibraryStore.getState().libraries;
-          const existingById = new Map(existingLibs.map((l) => [l.id, l]));
-          const merged = [...existingLibs];
-
-          for (const incoming of incomingLibs) {
-            const conflictId = `library:${incoming.id}`;
-            const resolution = options.conflictResolutions[conflictId];
-            const existing = existingById.get(incoming.id);
-
-            if (!existing) {
-              merged.push(incoming);
-              restored.shapeLibraries++;
-            } else if (resolution === 'replace') {
-              const idx = merged.findIndex((l) => l.id === incoming.id);
-              if (idx >= 0) {
-                merged[idx] = incoming;
-              }
-              restored.shapeLibraries++;
-            } else if (resolution === 'keep-both') {
-              const copy = { ...incoming, id: `${incoming.id}-restored`, name: `${incoming.name} (restored)` };
-              merged.push(copy);
-              restored.shapeLibraries++;
-            }
-          }
-
-          useCustomShapeLibraryStore.setState({ libraries: merged });
-        }
+        const outcome = await restoreShapeLibraries(
+          decodeJSON<CustomShapeLibrary[]>(librariesEntry.data),
+          entries.filter(({ path }) => path.startsWith('shape-library-items/')).map(({ data }) => decodeJSON<CustomShapeItem>(data)),
+          options,
+        );
+        restored.shapeLibraries = outcome.libraries;
+        restored.shapeLibraryItems = outcome.items;
         // Read the shapes again, for those that came and went.
         useCustomShapeLibraryStore.setState({ isInitialized: false });
         await useCustomShapeLibraryStore.getState().initialize();
@@ -529,7 +536,7 @@ export async function restoreBackup(
     if (prefsEntry) {
       try {
         const prefs = decodeJSON<Record<string, unknown>>(prefsEntry.data);
-        useUIPreferencesStore.setState(prefs);
+        change(useUIPreferencesStore, prefs);
         restored.uiPreferences = true;
       } catch (err) {
         warnings.push(`Failed to restore UI preferences: ${err instanceof Error ? err.message : String(err)}`);
@@ -542,9 +549,10 @@ export async function restoreBackup(
     const presetsEntry = entryMap.get('icon-presets.json');
     if (presetsEntry) {
       try {
-        const presets = decodeJSON<IconPreset[]>(presetsEntry.data);
-        useIconPresetStore.setState((state) => ({ customPresets: withMissing(state.customPresets, presets) }));
-        restored.iconPresets = true;
+        const { customPresets } = useIconPresetStore.getState();
+        const added = missingFrom(customPresets, decodeJSON<IconPreset[]>(presetsEntry.data));
+        if (added.length > 0) change(useIconPresetStore, { customPresets: [...customPresets, ...added] });
+        restored.iconPresets = added.length > 0;
       } catch (err) {
         warnings.push(`Failed to restore icon presets: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -571,20 +579,59 @@ function fileDetails(entries: ArchiveEntry[]): ArchiveFileDetails {
   return { ...Object.fromEntries(fromIcons), ...readFileDetails(entries) };
 }
 
-/** Store the shapes in the backup's libraries. */
-async function restoreShapeItems(entries: ArchiveEntry[], warnings: string[]): Promise<{ ids: Set<string>; failed: number }> {
-  const ids = new Set<string>();
-  let failed = 0;
-  for (const { path, data } of entries) {
-    if (!path.startsWith('shape-library-items/')) continue;
-    try {
-      const item = decodeJSON<CustomShapeItem>(data);
-      await blobStorage.saveShapeItem(item);
-      ids.add(item.id);
-    } catch (err) {
-      failed += 1;
-      warnings.push(`A library shape couldn’t be restored: ${err instanceof Error ? err.message : String(err)}`);
+/**
+ * The backup's shape libraries, with their shapes: in the place of those here
+ * (Replace), or beside them (Merge, unless somebody chose otherwise for one).
+ * Nothing goes before what replaces it is stored, and if that doesn't fit,
+ * everything stays as it was.
+ */
+async function restoreShapeLibraries(
+  incoming: CustomShapeLibrary[],
+  shapes: CustomShapeItem[],
+  { mode, conflictResolutions }: RestoreOptions,
+): Promise<{ libraries: number; items: number }> {
+  if (incoming.length === 0) return { libraries: 0, items: 0 };
+  const { libraries: here, selectedLibraryId } = useCustomShapeLibraryStore.getState();
+  const stored = new Map((await blobStorage.listAllShapeItems()).map((item) => [item.id, item]));
+
+  const libraries = mode === 'replace' ? [] : [...here];
+  const put: CustomShapeItem[] = [];
+  let restored = 0;
+  for (const library of incoming) {
+    const at = libraries.findIndex(({ id }) => id === library.id);
+    const choice = at === -1 ? 'add' : (conflictResolutions[`library:${library.id}`] ?? 'keep-existing');
+    if (choice === 'keep-existing') continue;
+    const id = choice === 'keep-both' ? nanoid() : library.id;
+    if (choice === 'replace') libraries[at] = library;
+    else libraries.push(choice === 'keep-both' ? { ...library, id, name: `${library.name} (restored)` } : library);
+    for (const shape of shapes.filter(({ libraryId }) => libraryId === library.id)) {
+      // A shape that another library here has stays there, and this one is its copy.
+      const takesItsPlace = mode === 'replace' || (stored.get(shape.id)?.libraryId ?? id) === id;
+      put.push({ ...shape, libraryId: id, id: takesItsPlace ? shape.id : nanoid() });
     }
+    restored += 1;
   }
-  return { ids, failed };
+
+  const written: CustomShapeItem[] = [];
+  try {
+    for (const item of put) {
+      await blobStorage.saveShapeItem(item);
+      written.push(item);
+    }
+    const stays = libraries.some(({ id }) => id === selectedLibraryId);
+    if (restored > 0) change(useCustomShapeLibraryStore, { libraries, selectedLibraryId: stays ? selectedLibraryId : null });
+  } catch (error) {
+    for (const { id } of written) {
+      const before = stored.get(id);
+      await (before ? blobStorage.saveShapeItem(before) : blobStorage.deleteShapeItem(id));
+    }
+    throw error;
+  }
+
+  const kept = new Set(put.map(({ id }) => id));
+  const replaced = new Set(mode === 'replace' ? here.map(({ id }) => id) : incoming.filter(({ id }) => conflictResolutions[`library:${id}`] === 'replace').map(({ id }) => id));
+  for (const { id, libraryId } of stored.values()) {
+    if (!kept.has(id) && replaced.has(libraryId)) await blobStorage.deleteShapeItem(id);
+  }
+  return { libraries: restored, items: put.length };
 }

@@ -418,6 +418,25 @@ describe('DocumentArchiveService', () => {
       expect(mockBlobStore.has('blob-restore')).toBe(true);
     });
 
+    it('brings files back with their names and types, and one without them by what its bytes say', async () => {
+      const { blobStorage } = await import('./BlobStorage');
+      const saved = () => vi.mocked(blobStorage.saveBlob).mock.calls.map(([blob, name]) => [name, (blob as Blob).type]);
+      const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]);
+      seedBlob('tides', new Uint8Array([1, 2]));
+      seedBlob('chart', pdf);
+      seedTestDocument('doc-files', 'Files', ['tides', 'chart']);
+      const known: Record<string, object> = { tides: { name: 'tides.csv', type: 'text/csv' } };
+      const metadata = vi.mocked(blobStorage.getBlobMetadata).getMockImplementation()!;
+      vi.mocked(blobStorage.getBlobMetadata).mockImplementation(async (id) => (known[id] as never) ?? null);
+      const { blob } = await exportDocumentArchive('doc-files');
+      vi.mocked(blobStorage.getBlobMetadata).mockImplementation(metadata);
+      vi.mocked(blobStorage.saveBlob).mockClear();
+      mockBlobStore.clear();
+
+      expect((await importDocumentArchive(new File([blob], 'files.docushark'))).success).toBe(true);
+      expect(saved().sort()).toEqual([['chart', 'application/pdf'], ['tides.csv', 'text/csv']]);
+    });
+
     it('deduplicates blobs that already exist locally', async () => {
       const blobData = new Uint8Array([42, 43, 44]);
       seedBlob('blob-dedup', blobData);
