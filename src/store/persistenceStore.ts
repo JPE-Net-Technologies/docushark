@@ -410,8 +410,13 @@ export interface PersistenceActions {
    * open doc or it isn't a relay document.
    */
   demoteCurrentDocumentToLocal: () => void;
-  /** The same for any document that says it's the workspace's and isn't, or no longer. */
-  demoteDocumentToLocal: (docId: string) => void;
+  /**
+   * Keep the copy here of a document that the workspace didn't take as a personal
+   * one, under an id of its own. The workspace may have the document all the same:
+   * its answer can get lost, and a later save can still be on its way. Under one
+   * id, opening that one would put it in this one's place.
+   */
+  keepAsPersonal: (docId: string) => void;
   /** Rename the current document */
   renameDocument: (name: string) => void;
   /** Export current document as JSON string */
@@ -694,6 +699,44 @@ export function deleteDocumentFromStorage(id: string): void {
   } catch (error) {
     console.error('Failed to delete document from localStorage:', error);
   }
+}
+
+/** What's stored here of a workspace document, made a personal one. Null when there's nothing. */
+function personalCopyOf(docId: string | null): DiagramDocument | null {
+  const doc = docId === null ? null : loadDocumentFromStorage(docId);
+  if (!doc?.isRelayDocument) return null;
+  doc.isRelayDocument = false;
+  delete doc.ownerId;
+  delete doc.ownerName;
+  delete doc.lockedBy;
+  delete doc.lockedByName;
+  delete doc.lockedAt;
+  delete doc.sharedWith;
+  delete doc.lastModifiedBy;
+  delete doc.lastModifiedByName;
+  delete doc.serverVersion;
+  // A workspace collection can't hold a local doc (JP-366) — the demoted
+  // copy must not carry the workspace's membership stamp. (Tags stay:
+  // they're document content, not scope-bound membership.)
+  delete doc.collectionId;
+  doc.modifiedAt = Date.now();
+  return doc;
+}
+
+/** List a personal document, stored already, in the place of the one with this id, and open if that was. */
+function listInPlaceOf(docId: string, doc: DiagramDocument): void {
+  const metadata = getDocumentMetadata(doc);
+  const isOpen = usePersistenceStore.getState().currentDocumentId === docId;
+  usePersistenceStore.setState(({ documents: { [docId]: _gone, ...documents } }) => ({
+    documents: { ...documents, [doc.id]: metadata },
+    ...(isOpen && { currentDocumentId: doc.id }),
+  }));
+  const registry = useDocumentRegistry.getState();
+  if (doc.id !== docId) registry.removeDocument(docId);
+  registry.registerLocal(metadata);
+  if (!isOpen) return;
+  registry.setActiveDocument(doc.id);
+  localStorage.setItem(STORAGE_KEYS.CURRENT_DOCUMENT, doc.id);
 }
 
 /**
@@ -1466,40 +1509,27 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       },
 
       demoteCurrentDocumentToLocal: () => {
-        const docId = get().currentDocumentId;
-        if (docId) get().demoteDocumentToLocal(docId);
-      },
-
-      demoteDocumentToLocal: (docId) => {
         // The open relay doc is mirrored to localStorage by loadRemoteDocument,
         // so it's loadable here. Flip it local in place (mirrors transferToPersonal's
         // field clear, minus the network delete — the relay already removed it).
-        const doc = loadDocumentFromStorage(docId);
-        if (!doc || !doc.isRelayDocument) return;
-
-        doc.isRelayDocument = false;
-        delete doc.ownerId;
-        delete doc.ownerName;
-        delete doc.lockedBy;
-        delete doc.lockedByName;
-        delete doc.lockedAt;
-        delete doc.sharedWith;
-        delete doc.lastModifiedBy;
-        delete doc.lastModifiedByName;
-        delete doc.serverVersion;
-        // A workspace collection can't hold a local doc (JP-366) — the demoted
-        // copy must not carry the workspace's membership stamp. (Tags stay:
-        // they're document content, not scope-bound membership.)
-        delete doc.collectionId;
-        doc.modifiedAt = Date.now();
-
+        const doc = personalCopyOf(get().currentDocumentId);
+        if (!doc) return;
         saveDocumentToStorage(doc);
-        const metadata = getDocumentMetadata(doc);
-        set((state) => ({ documents: { ...state.documents, [docId]: metadata } }));
-
-        const registry = useDocumentRegistry.getState();
-        registry.registerLocal(metadata);
-        if (get().currentDocumentId === docId) registry.setActiveDocument(docId);
+        listInPlaceOf(doc.id, doc);
+      },
+      keepAsPersonal: (docId) => {
+        const doc = personalCopyOf(docId);
+        if (!doc) return;
+        let own: DiagramDocument = { ...doc, id: nanoid() };
+        try {
+          saveDocumentToStorage(own);
+          deleteDocumentFromStorage(docId);
+        } catch {
+          // No room for both. Under its old id it's kept as well.
+          own = doc;
+          saveDocumentToStorage(own);
+        }
+        listInPlaceOf(docId, own);
       },
 
       // Rename the current document
@@ -1855,13 +1885,11 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           // What was written in it meanwhile may have got there since, from the
           // save queue: then it's the workspace's after all.
           if (!useRelayDocumentStore.getState().isRelayDocument(newId)) {
-            // The relay never got it. Keep the copy, honestly, as a local
-            // document rather than one that claims a relay record it doesn't
-            // have (DSK-195). This one, whatever is open by now.
-            get().demoteDocumentToLocal(newId);
-            // It holds what its queued saves carry. Sent later, they'd put this
-            // older text in the workspace under the same id, and the list would
-            // open that instead of what has been written here since.
+            // Keep the copy, honestly, as a local document rather than one that
+            // claims a relay record it doesn't have (DSK-195). This one, whatever
+            // is open by now.
+            get().keepAsPersonal(newId);
+            // It holds what its queued saves carry.
             getSyncStateManager().discardPending(newId);
             await RelayDocumentCache.remove(activeWorkspaceId(), newId).catch(() => undefined);
             const message = err instanceof Error ? err.message : 'Unknown relay error';
@@ -1880,7 +1908,11 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           // `saveDocumentAs` — re-register it as remote via the list, then switch,
           // mirroring DocumentBrowser's proven promote path. [JP-174]
           useDocumentRegistry.getState().removeDocument(newId);
-          await relayDocStore.fetchDocumentList();
+          await relayDocStore.fetchDocumentList().catch(() => {
+            // It's there all the same.
+            const { host } = useConnectionStore.getState();
+            useDocumentRegistry.getState().registerRemote(metadata, host?.address ?? 'unknown', 'owner');
+          });
           // Dropping the local entry cleared the active document, and the list
           // doesn't set it, so nothing could tell this one was open: Share
           // said "Open a document to share it." and Version history left
