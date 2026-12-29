@@ -1852,12 +1852,21 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         try {
           await relayDocStore.saveToHost(doc);
         } catch (err) {
-          // The relay never got it. Keep the copy, honestly, as a local
-          // document rather than one that claims a relay record it doesn't
-          // have (DSK-195). This one, whatever is open by now.
-          get().demoteDocumentToLocal(newId);
-          const message = err instanceof Error ? err.message : 'Unknown relay error';
-          return { ok: false, error: message };
+          // What was written in it meanwhile may have got there since, from the
+          // save queue: then it's the workspace's after all.
+          if (!useRelayDocumentStore.getState().isRelayDocument(newId)) {
+            // The relay never got it. Keep the copy, honestly, as a local
+            // document rather than one that claims a relay record it doesn't
+            // have (DSK-195). This one, whatever is open by now.
+            get().demoteDocumentToLocal(newId);
+            // It holds what its queued saves carry. Sent later, they'd put this
+            // older text in the workspace under the same id, and the list would
+            // open that instead of what has been written here since.
+            getSyncStateManager().discardPending(newId);
+            await RelayDocumentCache.remove(activeWorkspaceId(), newId).catch(() => undefined);
+            const message = err instanceof Error ? err.message : 'Unknown relay error';
+            return { ok: false, error: message };
+          }
         }
 
         try {

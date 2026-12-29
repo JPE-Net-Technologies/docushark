@@ -80,22 +80,38 @@ describe('signing in with a workspace document open (DSK-320)', () => {
     expect(h.ensureCollabSessionForDoc).not.toHaveBeenCalled();
   });
 
-  it('joins the document that’s open by the time it’s done', async () => {
-    registerOpenDocumentIdSource(() => h.open);
-    h.getRecord.mockReturnValue({ type: 'cached', workspaceId: 'ws-b' });
-    h.open = 'notes';
-    await completeCloudSignIn({ ...base, token, documentId: 'plan' });
-    h.open = 'plan';
-    registerOpenDocumentIdSource(null);
-    expect(h.ensureCollabSessionForDoc.mock.calls).toEqual([['notes']]);
-  });
+  describe('with another document opened while it was under way', () => {
+    beforeEach(() => {
+      h.open = 'notes';
+      registerOpenDocumentIdSource(() => h.open);
+      return () => {
+        h.open = 'plan';
+        registerOpenDocumentIdSource(null);
+      };
+    });
 
-  it('joins nothing when it began with none, whatever is open', async () => {
-    registerOpenDocumentIdSource(() => 'notes');
-    h.getRecord.mockReturnValue({ type: 'cached', workspaceId: 'ws-b' });
-    await completeCloudSignIn({ ...base, token });
-    registerOpenDocumentIdSource(null);
-    expect(h.ensureCollabSessionForDoc).not.toHaveBeenCalled();
+    it.each([['one', 'plan'], ['none', null]])('joins that one, when it began with %s open', async (_, documentId) => {
+      h.getRecord.mockReturnValue({ type: 'cached', workspaceId: 'ws-b' });
+      await completeCloudSignIn({ ...base, token, documentId });
+      expect(h.ensureCollabSessionForDoc.mock.calls).toEqual([['notes']]);
+      expect(h.newDocument).not.toHaveBeenCalled();
+    });
+
+    it('closes that one when it’s of another workspace', async () => {
+      h.getRecord.mockReturnValue({ type: 'cached', workspaceId: 'ws-a' });
+      await completeCloudSignIn({ ...base, token, documentId: null });
+      expect(h.newDocument).toHaveBeenCalledTimes(1);
+      expect(h.ensureCollabSessionForDoc).not.toHaveBeenCalled();
+    });
+
+    it('joins and closes nothing when it isn’t told of an open one', async () => {
+      for (const workspaceId of ['ws-a', 'ws-b']) {
+        h.getRecord.mockReturnValue({ type: 'cached', workspaceId });
+        await completeCloudSignIn({ ...base, token });
+      }
+      expect(h.newDocument).not.toHaveBeenCalled();
+      expect(h.ensureCollabSessionForDoc).not.toHaveBeenCalled();
+    });
   });
 
   it('goes on with one of the same workspace', async () => {
