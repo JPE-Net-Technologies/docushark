@@ -326,7 +326,7 @@ describe('collectionSync scope (JP-366)', () => {
     registryOf({ localDoc: 'local' });
     assignDocumentsScoped(['localDoc'], 'A');
     expect(placeOf('localDoc')).toBeUndefined();
-    expect(said()).toEqual(["Local documents can't be added to a workspace collection."]);
+    expect(said()).toEqual(['Documents on this device can’t go in a workspace’s collection.']);
   });
 
   it('blocks a workspace doc from a local collection, with a warning', () => {
@@ -334,7 +334,7 @@ describe('collectionSync scope (JP-366)', () => {
     registryOf({ wsDoc: 'cached' }); // cached relay doc = workspace scope
     assignDocumentsScoped(['wsDoc'], local);
     expect(placeOf('wsDoc')).toBeUndefined();
-    expect(said()).toEqual(["Workspace documents can't be added to a local collection."]);
+    expect(said()).toEqual(['A workspace’s documents can’t go in a collection on this device.']);
   });
 
   it('partitions a mixed selection: assigns matches, skips + warns on the rest', async () => {

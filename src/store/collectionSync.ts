@@ -409,8 +409,8 @@ export function assignDocumentsScoped(documentIds: string[], collectionId: strin
       .getState()
       .warning(
         target === 'workspace'
-          ? "Local documents can't be added to a workspace collection."
-          : "Workspace documents can't be added to a local collection.",
+          ? 'Documents on this device can’t go in a workspace’s collection.'
+          : 'A workspace’s documents can’t go in a collection on this device.',
       );
   }
 }
