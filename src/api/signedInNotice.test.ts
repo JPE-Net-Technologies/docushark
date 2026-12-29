@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useNotificationStore } from '../store/notificationStore';
-import { noticeNotSignedIn, noticeSignedIn } from './signedInNotice';
+import { confirmDialog, useConfirmStore } from '../ui/confirm/confirmStore';
+import { noticeNotSignedIn, noticeSignedIn, noticeStillSignedIn } from './signedInNotice';
 
 const shown = () => useNotificationStore.getState().notifications.map(({ severity, message }) => `${severity}: ${message}`);
 
@@ -32,23 +33,55 @@ describe('noticeSignedIn', () => {
     expect(opened).toHaveBeenCalledOnce();
   });
 
-  it('waits until the page is in view again, and shows once', () => {
-    setHidden(true);
-    noticeSignedIn('Harbour Survey');
-    expect(shown()).toEqual([]);
-    setHidden(false);
-    setHidden(true);
-    setHidden(false);
-    expect(shown()).toEqual(['success: You’re signed in to Harbour Survey.']);
-  });
 });
 
 it('coming from the website without being signed in says so, and offers to sign in here', () => {
   noticeNotSignedIn();
   const [notice] = useNotificationStore.getState().notifications;
   expect(notice).toMatchObject({ severity: 'error', message: 'Signing in from the website didn’t work. Sign in here to go on.', actionLabel: 'Sign in' });
+  expect(notice?.duration).toBeGreaterThanOrEqual(10_000);
   const opened = vi.fn();
   window.addEventListener('docushark:open-cloud-connect', opened, { once: true });
   notice?.onAction?.();
   expect(opened).toHaveBeenCalledOnce();
+});
+
+it('and where the editor was signed in already, says to which workspace', () => {
+  noticeStillSignedIn('Harbour Survey');
+  noticeStillSignedIn(null);
+  expect(shown()).toEqual([
+    'warning: Signing in from the website didn’t work. You’re still signed in to Harbour Survey.',
+    'warning: Signing in from the website didn’t work. You’re still signed in.',
+  ]);
+  expect(useNotificationStore.getState().notifications[0]?.actionLabel).toBeUndefined();
+});
+
+describe.each([
+  ['signed in', () => noticeSignedIn('Harbour Survey', { toDocuments: true }), 'Open Documents'],
+  ['not signed in', noticeNotSignedIn, 'Sign in'],
+  ['still signed in', () => noticeStillSignedIn('Harbour Survey'), undefined],
+])('%s: the notice waits until it can be seen, whole, and shows once', (_, notice, button) => {
+  const buttons = () => useNotificationStore.getState().notifications.map(({ actionLabel }) => actionLabel);
+
+  it('when the page is out of view', () => {
+    setHidden(true);
+    notice();
+    expect(shown()).toEqual([]);
+    setHidden(false);
+    setHidden(true);
+    setHidden(false);
+    expect(buttons()).toEqual([button]);
+  });
+
+  it('when a question covers it, as on a phone’s first visit', () => {
+    void confirmDialog({ title: 'Mobile preview' });
+    void confirmDialog({ title: 'Another' });
+    notice();
+    setHidden(true);
+    useConfirmStore.getState()._resolve(false);
+    setHidden(false);
+    expect(shown()).toEqual([]);
+    useConfirmStore.getState()._resolve(false);
+    expect(buttons()).toEqual([button]);
+  });
 });

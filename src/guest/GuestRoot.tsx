@@ -62,7 +62,7 @@ export function GuestRoot() {
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
       <GuestBar />
       <div style={{ flex: 1, minHeight: 0 }}>
-        <App authCallbackConsumed={false} />
+        <App />
       </div>
     </div>
   );

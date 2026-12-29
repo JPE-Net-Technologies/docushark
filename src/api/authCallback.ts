@@ -19,7 +19,6 @@
 
 import { completeCloudSignIn } from './completeCloudSignIn';
 import { loadConnection, DEFAULT_CLOUD_BASE_URL } from './relayConnection';
-import { noticeNotSignedIn, noticeSignedIn } from './signedInNotice';
 
 /**
  * The web one-click handoff is live (docushark-web bridge deployed). The
@@ -105,8 +104,7 @@ interface ConsumeResponse {
 
 /**
  * Swap the single-use handoff code for a relay app token + the relay URL to
- * connect it to. Throws on a non-200 or malformed payload — the caller logs +
- * bails (today's "Session expired" UX, since the user can retry sign-in).
+ * connect it to. Throws on a non-200 or malformed payload.
  */
 async function consumeHandoff(
   cloudBaseUrl: string,
@@ -144,18 +142,23 @@ async function consumeHandoff(
   };
 }
 
+/** Somebody came from the website: signed in to a workspace, or without it having worked. */
+export type Arrival =
+  | { signedIn: true; workspaceName: string | null; importIntent: ImportIntent | null }
+  | { signedIn: false };
+
 /**
  * If we're on the auth-callback route and the feature is enabled, complete the
- * web OAuth handoff and sign-in. Returns `true` if it consumed the route (so
- * the caller can decide how to proceed). Always cleans the URL via
+ * web OAuth handoff and sign-in, and return how that went (`startSession` goes
+ * on from there); `null` on any other route. Always cleans the URL via
  * `history.replaceState` so the handoff code doesn't linger in history.
  *
- * Returns `false` immediately while `AUTH_CALLBACK_ENABLED` is off.
+ * Returns `null` immediately while `AUTH_CALLBACK_ENABLED` is off.
  */
-export async function handleAuthCallbackIfPresent(): Promise<boolean> {
-  if (!AUTH_CALLBACK_ENABLED) return false;
+export async function handleAuthCallbackIfPresent(): Promise<Arrival | null> {
+  if (!AUTH_CALLBACK_ENABLED) return null;
   if (typeof window === 'undefined' || !isAuthCallbackRoute(window.location.pathname)) {
-    return false;
+    return null;
   }
 
   const { handoffCode, error, importIntent } = parseAuthCallback(window.location.href);
@@ -166,8 +169,7 @@ export async function handleAuthCallbackIfPresent(): Promise<boolean> {
       '[authCallback] web OAuth returned no handoff code:',
       error ?? 'missing handoff_code',
     );
-    noticeNotSignedIn();
-    return true;
+    return { signedIn: false };
   }
 
   try {
@@ -187,18 +189,15 @@ export async function handleAuthCallbackIfPresent(): Promise<boolean> {
       ...(workspaceName !== undefined ? { workspaceName } : {}),
       ...(workspaceSlug !== undefined ? { workspaceSlug } : {}),
     });
-    // An import opens its document itself.
-    noticeSignedIn(workspaceName, { toDocuments: !importIntent });
-    if (importIntent) void runImportIntent(importIntent);
+    return { signedIn: true, workspaceName: workspaceName ?? null, importIntent };
   } catch (err) {
     console.warn('[authCallback] handoff consume failed:', err);
-    noticeNotSignedIn();
+    return { signedIn: false };
   }
-  return true;
 }
 
-/** How long a fresh sign-in gets to reach the workspace before an import gives up. */
-const RELAY_READY_TIMEOUT_MS = 20_000;
+/** How long the last workspace document gets to open before an import makes a new one. */
+const OPENING_TIMEOUT_MS = 20_000;
 
 /**
  * Run the account site's "Import a page" here (DSK-194): the page becomes a new
@@ -207,21 +206,22 @@ const RELAY_READY_TIMEOUT_MS = 20_000;
  * code is single-use and minted for the signed-in user, so a crafted link
  * cannot start an import on its own.
  */
-async function runImportIntent(intent: ImportIntent): Promise<void> {
-  const [{ useNotificationStore }, { isRelayAuthenticated }, { importAsNewDocument }, { activeWorkspaceId }] =
+export async function importFromWebsite(intent: ImportIntent): Promise<void> {
+  const [{ useNotificationStore }, { usePersistenceStore }, { importAsNewDocument }, { activeWorkspaceId }] =
     await Promise.all([
       import('../store/notificationStore'),
-      import('../store/connectionStore'),
+      import('../store/persistenceStore'),
       import('../services/mirrorPageService'),
       import('../store/activeWorkspace'),
     ]);
   const notifications = useNotificationStore.getState();
   try {
+    // The document that was open last may still be opening, and coming in late
+    // it would take the new one's place. Nothing else is worth waiting for: the
+    // sign-in is all that making a document needs, and no socket opens for it
+    // while a document of one's own is open.
     const started = Date.now();
-    while (!isRelayAuthenticated()) {
-      if (Date.now() - started > RELAY_READY_TIMEOUT_MS) {
-        throw new Error("Signed in, but your workspace didn't answer in time, so the page was not imported.");
-      }
+    while (usePersistenceStore.getState().isAwaitingRelayLoad && Date.now() - started < OPENING_TIMEOUT_MS) {
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     if (intent.workspaceId && intent.workspaceId !== activeWorkspaceId()) {
