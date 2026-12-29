@@ -410,6 +410,8 @@ export interface PersistenceActions {
    * open doc or it isn't a relay document.
    */
   demoteCurrentDocumentToLocal: () => void;
+  /** The same for any document that says it's the workspace's and isn't, or no longer. */
+  demoteDocumentToLocal: (docId: string) => void;
   /** Rename the current document */
   renameDocument: (name: string) => void;
   /** Export current document as JSON string */
@@ -1465,8 +1467,10 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
       demoteCurrentDocumentToLocal: () => {
         const docId = get().currentDocumentId;
-        if (!docId) return;
+        if (docId) get().demoteDocumentToLocal(docId);
+      },
 
+      demoteDocumentToLocal: (docId) => {
         // The open relay doc is mirrored to localStorage by loadRemoteDocument,
         // so it's loadable here. Flip it local in place (mirrors transferToPersonal's
         // field clear, minus the network delete — the relay already removed it).
@@ -1495,7 +1499,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
         const registry = useDocumentRegistry.getState();
         registry.registerLocal(metadata);
-        registry.setActiveDocument(docId);
+        if (get().currentDocumentId === docId) registry.setActiveDocument(docId);
       },
 
       // Rename the current document
@@ -1850,8 +1854,8 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         } catch (err) {
           // The relay never got it. Keep the copy, honestly, as a local
           // document rather than one that claims a relay record it doesn't
-          // have (DSK-195).
-          get().demoteCurrentDocumentToLocal();
+          // have (DSK-195). This one, whatever is open by now.
+          get().demoteDocumentToLocal(newId);
           const message = err instanceof Error ? err.message : 'Unknown relay error';
           return { ok: false, error: message };
         }

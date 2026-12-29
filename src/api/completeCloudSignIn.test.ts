@@ -37,6 +37,7 @@ vi.mock('../store/persistenceStore', () => ({
 }));
 vi.mock('../store/notificationStore', () => ({ useNotificationStore: { getState: () => ({ info: h.info }) } }));
 
+import { registerOpenDocumentIdSource } from '../collaboration/openDocumentSource';
 import { useStyleProfileStore } from '../store/styleProfileStore';
 import { completeCloudSignIn } from './completeCloudSignIn';
 import { attemptTokenRefreshOutcome, registerTokenRefresher, sessionEpochNow, __resetForTests } from './tokenRefresh';
@@ -77,6 +78,16 @@ describe('signing in with a workspace document open (DSK-320)', () => {
     expect(h.newDocument).not.toHaveBeenCalled();
     expect(h.info).not.toHaveBeenCalled();
     expect(h.ensureCollabSessionForDoc).not.toHaveBeenCalled();
+  });
+
+  it('joins the document that’s open by the time it’s done', async () => {
+    registerOpenDocumentIdSource(() => h.open);
+    h.getRecord.mockReturnValue({ type: 'cached', workspaceId: 'ws-b' });
+    h.open = 'notes';
+    await completeCloudSignIn({ ...base, token, documentId: 'plan' });
+    h.open = 'plan';
+    registerOpenDocumentIdSource(null);
+    expect(h.ensureCollabSessionForDoc.mock.calls).toEqual([['notes']]);
   });
 
   it('goes on with one of the same workspace', async () => {

@@ -16,6 +16,7 @@
  * (mirrors `restoreCloudSession`'s REST-only boot sign-in).
  */
 
+import { readOpenDocumentId } from '../collaboration/openDocumentSource';
 import { activeWorkspaceId, DEFAULT_WORKSPACE_ID } from '../store/activeWorkspace';
 import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
@@ -112,6 +113,8 @@ export async function completeCloudSignIn(args: CompleteCloudSignInArgs): Promis
   // the only path that opens a WS session at sign-in, and only for a real relay
   // doc. Lazy import avoids a module cycle (ensureCollabSession imports
   // `restUrlToWsUrl` from here).
+  // Signing in can take minutes. What's open by now is joined, not what was open when it began.
+  if (documentId) documentId = readOpenDocumentId() ?? documentId;
   if (documentId) {
     const record = useDocumentRegistry.getState().getRecord(documentId);
     // A live collab engine for this exact doc also makes it a confirmed relay doc:

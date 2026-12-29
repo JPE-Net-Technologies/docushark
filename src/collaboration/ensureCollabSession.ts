@@ -19,6 +19,7 @@
 
 import { useCollaborationStore } from './collaborationStore';
 import { isOfflineFirstEngineEnabled } from './offlineFirstEngine';
+import { isOpenDocument } from './openDocumentSource';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { clearNotLive } from '../store/notLive';
 import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
@@ -60,6 +61,10 @@ const PLACEHOLDER_USER = { id: 'pending', name: 'You', color: '#4a90d9' };
  *
  * Callers must only pass relay-backed doc ids; local-only docs are
  * renderer-owned and never get an engine (guarded here as a safety net).
+ *
+ * - No-op for a document that isn't open. Making one in the workspace, moving
+ *   one there and signing in all wait for the network before they come here, and
+ *   somebody can have opened another document by then.
  */
 /**
  * Purge a document's local prose CRDT room (the `host:docId` y-indexeddb DB) so a
@@ -98,7 +103,7 @@ export async function purgeLocalDocRoom(docId: string): Promise<void> {
 }
 
 export async function ensureCollabSessionForDoc(docId: string): Promise<void> {
-  if (!docId) return;
+  if (!docId || !isOpenDocument(docId)) return;
 
   const collab = useCollaborationStore.getState();
 
@@ -168,6 +173,7 @@ export async function ensureCollabSessionForDoc(docId: string): Promise<void> {
 
   const conn = await loadConnection();
   if (!conn?.relayUrl) return; // No relay configured — leave the doc on the local path.
+  if (!isOpenDocument(docId)) return;
 
   // Another path may have started a session while we awaited `loadConnection`.
   const latest = useCollaborationStore.getState();
