@@ -286,6 +286,9 @@ it('a failure says so, and the backup stays chosen', async () => {
   press('Merge');
   expect((await screen.findByRole('alert')).textContent).toBe('Nothing was restored.Checksum verification failed for: documents/d1.json');
   expect(screen.getByRole('button', { name: 'Merge' })).toBeTruthy();
+  // Another one is another matter.
+  await choose(holding([]));
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('the same file can be chosen again, and by keyboard', async () => {
