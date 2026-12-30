@@ -210,24 +210,9 @@ export function StorageSettings({ workspace = null, onOpenDocument }: StorageSet
     setGcResult(null);
 
     try {
-      let bytesFreed = 0;
-      let blobsDeleted = 0;
-
-      for (const blob of toDelete) {
-        try {
-          await blobStorage.deleteBlob(blob.id);
-          bytesFreed += blob.size;
-          blobsDeleted++;
-        } catch (error) {
-          console.error('Failed to delete blob:', blob.id, error);
-        }
-      }
-
-      setGcResult({
-        blobsDeleted,
-        bytesFreed,
-        durationMs: 0,
-      });
+      // Looked for again: some may have come into use since they were counted.
+      const only = new Set(toDelete.map(({ id }) => id));
+      setGcResult(await new BlobGarbageCollector(blobStorage).collectGarbageIncremental({ only }));
 
       await loadBlobData();
       remeasureLater();

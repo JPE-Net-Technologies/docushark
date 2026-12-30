@@ -1,27 +1,21 @@
 import type { DiagramDocument } from '../types/Document';
 
 /**
- * Reconcile a relay-save body's `collectionId` to the canonical client store
- * assignment, so a content-save can't erase the relay's membership (the relay
- * derives metadata wholesale from the body) (JP-159). Pure + import-free so it's
- * trivially unit-testable and carries no module-cycle risk.
+ * Give a document that's about to be saved whole the collection it's in, so a
+ * content-save can't erase the relay's membership (the relay derives metadata
+ * wholesale from the body) (JP-159). Pure + import-free so it's trivially
+ * unit-testable and carries no module-cycle risk.
  *
- * - assigned → stamp `collectionId` onto the body.
- * - unassigned → strip a stale `collectionId` **only when `isListed`** (the doc
- *   has appeared in a relay list, i.e. reconcile has run), so a save right after
- *   connect can't drop membership the store hasn't hydrated yet.
+ * `collectionId` is null for none. Undefined means this device can't tell
+ * (`collectionOfDocument`), and then the document keeps the one it was stored
+ * with: right after connecting, or once its workspace has been left.
  */
 export function stampCollectionMembership(
   doc: DiagramDocument,
-  assignment: string | undefined,
-  isListed: boolean,
+  collectionId: string | null | undefined,
 ): DiagramDocument {
-  if (assignment) {
-    return doc.collectionId === assignment ? doc : { ...doc, collectionId: assignment };
-  }
-  if (doc.collectionId !== undefined && isListed) {
-    const { collectionId: _unassigned, ...rest } = doc;
-    return rest;
-  }
-  return doc;
+  if (collectionId === undefined || collectionId === (doc.collectionId ?? null)) return doc;
+  if (collectionId !== null) return { ...doc, collectionId };
+  const { collectionId: _none, ...rest } = doc;
+  return rest;
 }

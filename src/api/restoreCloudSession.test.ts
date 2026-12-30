@@ -16,6 +16,7 @@ const {
   info,
   attemptTokenRefreshOutcome,
   relayClientOpts,
+  session,
   connState,
   startTokenExpirationMonitor,
   stopTokenExpirationMonitor,
@@ -30,7 +31,8 @@ const {
   info: vi.fn(),
   attemptTokenRefreshOutcome: vi.fn(),
   /** Options of every RelayClient constructed, so tests can fire onUnauthorized. */
-  relayClientOpts: [] as Array<{ onUnauthorized?: () => void }>,
+  relayClientOpts: [] as Array<{ token: () => string | undefined; onUnauthorized?: () => void }>,
+  session: { epoch: 0 },
   /** Mutable connection-store state (token readable by the 401 refresh path). */
   connState: { user: null as unknown, token: null as string | null, status: 'disconnected' },
   startTokenExpirationMonitor: vi.fn(),
@@ -40,13 +42,15 @@ const {
 }));
 
 vi.mock('./relayConnection', () => ({ loadConnection }));
-vi.mock('./tokenRefresh', () => ({ attemptTokenRefreshOutcome }));
+vi.mock('./tokenRefresh', () => ({ attemptTokenRefreshOutcome, sessionEpochNow: () => session.epoch }));
 vi.mock('./relayClient', () => ({
   RelayClient: class {
-    constructor(opts: { onUnauthorized?: () => void }) {
+    constructor(private opts: { token: () => string | undefined; onUnauthorized?: () => void }) {
       relayClientOpts.push(opts);
     }
-    setToken() {}
+    getToken() {
+      return this.opts.token();
+    }
   },
 }));
 vi.mock('../store/connectionStore', () => ({
@@ -220,12 +224,35 @@ describe('restoreCloudSession', () => {
       expect(info).not.toHaveBeenCalled();
     });
 
+    it('goes by the newest token of its own session, and after a switch by its last', async () => {
+      loadConnection.mockResolvedValue(future);
+      await restoreCloudSession({ proactiveList: false, now: () => NOW });
+      const { token } = relayClientOpts[0]!;
+      const used = ['tok', 'fresh-tok', null].map((now) => {
+        connState.token = now;
+        return token();
+      });
+      session.epoch += 1; // a sign-in or a switch
+      connState.token = 'another-workspace';
+      expect([...used, token()]).toEqual(['tok', 'fresh-tok', 'fresh-tok', 'fresh-tok']);
+    });
+
+    it('leaves the next session alone when the one before is refused late', async () => {
+      loadConnection.mockResolvedValue(future);
+      await restoreCloudSession({ proactiveList: false, now: () => NOW });
+      session.epoch += 1;
+      attemptTokenRefreshOutcome.mockClear();
+      relayClientOpts[0]!.onUnauthorized!();
+      expect(attemptTokenRefreshOutcome).not.toHaveBeenCalled();
+    });
+
     it('drops the provider and prompts re-sign-in when refresh fails', async () => {
       loadConnection.mockResolvedValue(future);
       await restoreCloudSession({ proactiveList: false, now: () => NOW });
       attemptTokenRefreshOutcome.mockResolvedValue('failed');
       setProvider.mockClear();
       setAuthenticated.mockClear();
+      connState.token = future.jwt;
 
       relayClientOpts[0]!.onUnauthorized!();
 

@@ -27,7 +27,6 @@ import {
   ExternalLink,
   FilePlus2,
   FolderOpen,
-  FolderPlus,
   HardDrive,
   LayoutGrid,
   List,
@@ -51,7 +50,6 @@ import {
 import { useDocumentBrowserModel } from '../settings/useDocumentBrowserModel';
 import { BrowserViewMenu } from './BrowserViewMenu';
 import { DocumentList, SelectionBar } from '../settings/DocumentList';
-import { CollectionActionsMenu } from '../settings/CollectionActionsMenu';
 import { isWorkspaceCollection } from '../../store/collectionStore';
 import { StorageSettings } from '../settings/StorageSettings';
 import { TrashView } from './TrashView';
@@ -64,6 +62,7 @@ import { pickContinueWorking } from './continueWorking';
 import { getDocProvider } from '../../store/relayDocumentStore';
 import type { RelayUsage } from '../../api/relayClient';
 import { loadConnection, DEFAULT_CLOUD_BASE_URL } from '../../api/relayConnection';
+import { RailCollections } from './RailCollections';
 import { RailWorkspaceSwitcher } from './RailWorkspaceSwitcher';
 import { useIntegrationHubStore, workspaceIntegrationState } from '../../store/integrationHubStore';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
@@ -127,10 +126,10 @@ export function DocumentsHome({
   const {
     documentList,
     documentCounts,
-    collections,
-    assignments,
     collectionFilter,
     setCollectionFilter,
+    chosenCollection,
+    workspaceName,
     setFilterMode,
     searchQuery,
     setSearchQuery,
@@ -140,12 +139,6 @@ export function DocumentsHome({
     setSort,
     groupBy,
     setGroupBy,
-    handleCreateCollection,
-    handleRenameCollection,
-    handleDeleteCollection,
-    handleRecolor,
-    activeCollectionMenu,
-    setActiveCollectionMenu,
     isInRelayMode,
     isConnectedToHost,
     relaySessionUsable,
@@ -217,11 +210,13 @@ export function DocumentsHome({
   // content rather than squeezing it). Open state only matters at <=640px — the
   // toggle + backdrop are display:none above that, where the rail is docked.
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  // Close the drawer on Escape while it's open.
+  // Close the drawer on Escape while it's open, unless that was for a dialog
+  // over it, or for the sheet of a collection's actions.
   useEffect(() => {
     if (!sidebarOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSidebarOpen(false);
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[aria-modal="true"]')) return;
+      setSidebarOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -268,6 +263,8 @@ export function DocumentsHome({
   };
 
   const selectCollection = (id: string) => {
+    // What the list goes back to when the collection goes away.
+    setNav('all');
     setMainView('documents');
     setFilterMode('all');
     setCollectionFilter(id);
@@ -279,15 +276,6 @@ export function DocumentsHome({
     setMainView(v);
     setSidebarOpen(false);
   };
-
-  // Per-collection counts (network-free, from the local assignment map).
-  const collectionCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const cid of Object.values(assignments)) {
-      if (cid) counts[cid] = (counts[cid] ?? 0) + 1;
-    }
-    return counts;
-  }, [assignments]);
 
   const signedIn = isConnectedToHost || relaySessionUsable;
 
@@ -404,9 +392,11 @@ export function DocumentsHome({
     !searchQuery &&
     documentList.length > 4;
 
-  const activeLabel = collectionFilter
-    ? (collections.find((c) => c.id === collectionFilter)?.name ?? 'Collection')
-    : NAV_LABELS[nav];
+  const activeLabel = chosenCollection?.name ?? NAV_LABELS[nav];
+  /** Whose the chosen collection is, after its name. */
+  const activePlace =
+    chosenCollection &&
+    (isWorkspaceCollection(chosenCollection) ? `in ${workspaceName ?? 'the workspace'}` : 'on this device');
 
   // A view whose sidebar entry has gone, when the session ends (Cloud, Shared
   // with me) or the last offline document is back in sync, returns to All
@@ -467,8 +457,13 @@ export function DocumentsHome({
   // Title carries the count, so the list below doesn't repeat it in a heading
   // of its own.
   const crumb = (
-    <div className="dh-crumb">
-      <strong>{activeLabel}</strong>
+    <div className={`dh-crumb${activePlace ? ' dh-crumb--placed' : ''}`}>
+      <strong title={chosenCollection?.name}>{activeLabel}</strong>
+      {activePlace && (
+        <span className="dh-crumb-place" title={activePlace}>
+          {activePlace}
+        </span>
+      )}
       <span className="dh-crumb-count">
         {documentList.length}
         <span className="dh-crumb-unit"> {documentList.length === 1 ? 'item' : 'items'}</span>
@@ -484,7 +479,7 @@ export function DocumentsHome({
         type="text"
         value={searchQuery}
         onChange={(e) => setSearchQuery(e.target.value)}
-        placeholder={`Search ${activeLabel.toLowerCase()}…`}
+        placeholder={`Search ${chosenCollection?.name ?? activeLabel.toLowerCase()}…`}
         title={`Search by name or tag — #tag matches tags only. Press / or ${formatCombo('Mod+K')} to focus.`}
       />
       <kbd className="dh-search-kbd" aria-hidden="true">/</kbd>
@@ -626,59 +621,12 @@ export function DocumentsHome({
             );
           })}
 
-          <div className="dh-nav-section dh-nav-section--with-action">
-            <span>Collections</span>
-            <button
-              className="dh-nav-add"
-              onClick={() => void handleCreateCollection()}
-              title="New collection"
-              aria-label="New collection"
-            >
-              <FolderPlus size={14} aria-hidden="true" />
-            </button>
-          </div>
-          {collections.length === 0 ? (
-            <div className="dh-nav-empty">No collections yet</div>
-          ) : (
-            collections.map((c) => {
-              // Namespace the rail's menu key so it never collides with the
-              // group-by-collection section menu (which keys off the bare
-              // collection id) — otherwise both would open at once and their
-              // outside-click handlers cancel each other (JP-380).
-              const menuKey = `coll-rail:${c.id}`;
-              const isWorkspace = isWorkspaceCollection(c);
-              const ScopeIcon = isWorkspace ? Cloud : HardDrive;
-              return (
-                <div
-                  key={c.id}
-                  className={`dh-collection-row${activeCollectionMenu === menuKey ? ' dh-collection-row--menu-open' : ''}`}
-                >
-                  <button
-                    className={`dh-nav-item dh-collection${collectionFilter === c.id ? ' dh-nav-item--on' : ''}`}
-                    onClick={() => selectCollection(c.id)}
-                  >
-                    <span className="dh-collection-dot" style={c.color ? { background: c.color } : undefined} />
-                    <ScopeIcon
-                      size={13}
-                      className="dh-collection-scope"
-                      aria-label={isWorkspace ? 'Workspace collection' : 'Local collection'}
-                    />
-                    <span className="dh-nav-label">{c.name}</span>
-                    <span className="dh-nav-count">{collectionCounts[c.id] ?? 0}</span>
-                  </button>
-                  <CollectionActionsMenu
-                    collection={c}
-                    isOpen={activeCollectionMenu === menuKey}
-                    onOpen={() => setActiveCollectionMenu(activeCollectionMenu === menuKey ? null : menuKey)}
-                    onClose={() => setActiveCollectionMenu(null)}
-                    onRename={handleRenameCollection}
-                    onDelete={handleDeleteCollection}
-                    onRecolor={handleRecolor}
-                  />
-                </div>
-              );
-            })
-          )}
+          <RailCollections
+            model={model}
+            signedIn={signedIn}
+            shownId={mainView === 'documents' ? collectionFilter : null}
+            onSelect={selectCollection}
+          />
 
           <button
             className={`dh-nav-item${mainView === 'shapes' ? ' dh-nav-item--on' : ''}`}

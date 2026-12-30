@@ -28,6 +28,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { nanoid } from 'nanoid';
+import type { RelayCollectionDef } from '../api/relayClient';
 
 /**
  * Where a collection lives:
@@ -58,6 +59,13 @@ export interface CollectionState {
   collections: Record<string, Collection>;
   /** documentId -> collectionId. Absence means "Unassigned". */
   assignments: Record<string, string>;
+  /**
+   * The workspace whose collections the `workspace` ones here are, once they've
+   * been read from it. Null until then, and in what an earlier version stored.
+   * The screen compares it with the workspace signed in to, so that one's are
+   * never shown under another's name.
+   */
+  workspaceId: string | null;
 }
 
 export interface CollectionActions {
@@ -72,29 +80,24 @@ export interface CollectionActions {
   /** Returns collections sorted by order asc. */
   listCollections: () => Collection[];
   /**
-   * Reconcile relay-sourced collections into this store (JP-159). Upserts the
-   * given definitions (preserving local-only ones and any existing `createdAt`)
-   * and applies memberships keyed by RELAY document id only — a `string` sets,
-   * `null` clears. Local-doc assignments are never touched (the caller only
-   * includes relay doc ids it intends to apply). The single atomic entry point
-   * the sync layer uses; this store stays network-free.
-   *
-   * `pruneWorkspaceDefs` (JP-424): when present, workspace-scoped definitions
-   * absent from `definitions` are deleted (the relay no longer has them —
-   * deleted by another client) along with their assignments — except ids in
-   * `keepIds`, the caller's in-flight/unconfirmed creates. Local-scoped
-   * definitions are never pruned.
+   * Show these as the workspace's collections, and these of its documents in
+   * them (JP-159), or in none (null), in place of whatever was here of a
+   * workspace. Personal collections stay as they are, with what's in them that
+   * isn't the workspace's. `workspaceId` is null for as long as the workspace's
+   * own haven't been read. The single atomic entry point the sync layer uses;
+   * this store stays network-free.
    */
   hydrateFromRelay: (input: {
-    definitions: Collection[];
-    memberships: Record<string, string | null>;
-    pruneWorkspaceDefs?: { keepIds: string[] };
+    workspaceId: string | null;
+    definitions: readonly RelayCollectionDef[];
+    memberships: Readonly<Record<string, string | null>>;
   }) => void;
   /**
    * Drop every `workspace`-scoped collection and prune assignments that point at
    * a removed one. Local (personal) collections + their memberships are kept.
-   * Called when leaving a workspace (full sign-out / Remove Workspace) so a
-   * workspace's collections don't bleed into the next session or local-only use.
+   * Called when leaving a workspace (a switch, a full sign-out, Remove
+   * Workspace) so a workspace's collections don't bleed into the next session or
+   * local-only use.
    */
   dropWorkspaceCollections: () => void;
   reset: () => void;
@@ -119,14 +122,19 @@ export function migrateCollections(persisted: unknown, version: number): Collect
     for (const [id, col] of Object.entries(state.collections)) {
       collections[id] = col.scope ? col : { ...col, scope: 'local' };
     }
-    return { collections, assignments: state.assignments ?? {} };
+    return { collections, assignments: state.assignments ?? {}, workspaceId: null };
   }
-  return { collections: state.collections, assignments: state.assignments ?? {} };
+  return {
+    collections: state.collections,
+    assignments: state.assignments ?? {},
+    workspaceId: state.workspaceId ?? null,
+  };
 }
 
 const initialState: CollectionState = {
   collections: {},
   assignments: {},
+  workspaceId: null,
 };
 
 export const useCollectionStore = create<CollectionState & CollectionActions>()(
@@ -139,7 +147,10 @@ export const useCollectionStore = create<CollectionState & CollectionActions>()(
         if (!trimmed) return '';
         const id = nanoid();
         const { collections } = get();
-        const maxOrder = Object.values(collections).reduce((m, c) => Math.max(m, c.order), -1);
+        // Personal ones and the workspace's are two lists, each in its own order.
+        const maxOrder = Object.values(collections)
+          .filter((c) => isWorkspaceCollection(c) === (scope === 'workspace'))
+          .reduce((m, c) => Math.max(m, c.order), -1);
         const collection: Collection = {
           id,
           name: trimmed,
@@ -239,58 +250,35 @@ export const useCollectionStore = create<CollectionState & CollectionActions>()(
         return Object.values(collections).sort((a, b) => a.order - b.order);
       },
 
-      hydrateFromRelay: ({ definitions, memberships, pruneWorkspaceDefs }) => {
+      hydrateFromRelay: ({ workspaceId, definitions, memberships }) => {
         const { collections, assignments } = get();
-        const nextCollections = { ...collections };
+        const personal = Object.values(collections).filter((c) => !isWorkspaceCollection(c));
+        const nextCollections = Object.fromEntries(personal.map((c) => [c.id, c]));
         for (const def of definitions) {
-          // Relay-sourced defs are always workspace-scoped — stamp it so a leave
-          // can drop them and the scope guard treats them correctly.
-          nextCollections[def.id] = { ...def, scope: 'workspace' };
-        }
-
-        // Prune workspace defs the relay no longer has (deleted elsewhere),
-        // keeping unconfirmed in-flight creates. Same assignment-cleanup shape
-        // as deleteCollection/dropWorkspaceCollections.
-        const pruned = new Set<string>();
-        if (pruneWorkspaceDefs) {
-          const present = new Set(definitions.map((d) => d.id));
-          const keep = new Set(pruneWorkspaceDefs.keepIds);
-          for (const [id, col] of Object.entries(nextCollections)) {
-            if (isWorkspaceCollection(col) && !present.has(id) && !keep.has(id)) {
-              pruned.add(id);
-              delete nextCollections[id];
-            }
-          }
+          nextCollections[def.id] = {
+            ...def,
+            createdAt: collections[def.id]?.createdAt ?? Date.now(),
+            scope: 'workspace',
+          };
         }
 
         const nextAssignments: Record<string, string> = {};
-        for (const [docId, cid] of Object.entries(assignments)) {
-          if (!pruned.has(cid)) nextAssignments[docId] = cid;
+        for (const [documentId, collectionId] of Object.entries(assignments)) {
+          const collection = collections[collectionId];
+          if (collection && !isWorkspaceCollection(collection)) nextAssignments[documentId] = collectionId;
         }
         for (const [documentId, collectionId] of Object.entries(memberships)) {
-          if (collectionId === null) {
-            delete nextAssignments[documentId];
-          } else {
-            nextAssignments[documentId] = collectionId;
-          }
+          // One that has been deleted holds nothing.
+          if (collectionId !== null && nextCollections[collectionId]) nextAssignments[documentId] = collectionId;
+          else delete nextAssignments[documentId];
         }
-        set({ collections: nextCollections, assignments: nextAssignments });
+        set({ collections: nextCollections, assignments: nextAssignments, workspaceId });
       },
 
       dropWorkspaceCollections: () => {
-        const { collections, assignments } = get();
-        const removed = new Set<string>();
-        const nextCollections: Record<string, Collection> = {};
-        for (const [id, col] of Object.entries(collections)) {
-          if (isWorkspaceCollection(col)) removed.add(id);
-          else nextCollections[id] = col;
-        }
-        if (removed.size === 0) return;
-        const nextAssignments: Record<string, string> = {};
-        for (const [docId, cid] of Object.entries(assignments)) {
-          if (!removed.has(cid)) nextAssignments[docId] = cid;
-        }
-        set({ collections: nextCollections, assignments: nextAssignments });
+        const { collections, workspaceId, hydrateFromRelay } = get();
+        if (workspaceId === null && !Object.values(collections).some(isWorkspaceCollection)) return;
+        hydrateFromRelay({ workspaceId: null, definitions: [], memberships: {} });
       },
 
       reset: () => set(initialState),
@@ -299,13 +287,19 @@ export const useCollectionStore = create<CollectionState & CollectionActions>()(
       name: 'docushark-collections',
       version: 2,
       migrate: (persisted, version) => migrateCollections(persisted, version),
+      // `workspaceId` came later, without a new version: a build that doesn't
+      // know it leaves it out, and then the workspace's are read again.
       partialize: (state) => ({
         collections: state.collections,
         assignments: state.assignments,
+        workspaceId: state.workspaceId,
       }),
     }
   )
 );
+
+/** The longest name a workspace takes for a collection, in characters. */
+export const MAX_COLLECTION_NAME_LENGTH = 120;
 
 /** Preset swatches for the collection recolor picker. */
 export const COLLECTION_SWATCHES: readonly string[] = [

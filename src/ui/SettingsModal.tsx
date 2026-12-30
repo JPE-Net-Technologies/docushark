@@ -55,19 +55,17 @@ export interface SettingsModalProps {
 }
 
 export function SettingsModal({ isOpen, onClose, initialTab = 'general' }: SettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+  // Mounted anew each time it opens, so that it opens on its first tab. Switched to
+  // that afterwards, it showed the tab from last time for an instant, and what a
+  // backup's restore had to say went with the Backup page as that one closed.
+  return isOpen ? <OpenSettings key={initialTab} onClose={onClose} initialTab={initialTab} /> : null;
+}
 
-  // Reset to initial tab when modal opens
-  useEffect(() => {
-    if (isOpen) {
-      setActiveTab(initialTab);
-    }
-  }, [isOpen, initialTab]);
+function OpenSettings({ onClose, initialTab }: { onClose: () => void; initialTab: SettingsTab }) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
 
   // Handle escape key
   useEffect(() => {
-    if (!isOpen) return;
-
     const handleKeyDown = (e: KeyboardEvent) => {
       // An open select's list takes its own Escape (DSK-93).
       if (e.key === 'Escape' && !isEscapeForMenuAbove(e, null)) {
@@ -77,12 +75,10 @@ export function SettingsModal({ isOpen, onClose, initialTab = 'general' }: Setti
 
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [onClose]);
 
   // A press that only dismisses an open list leaves the modal open (DSK-93).
   const backdrop = useBackdropDismiss(onClose);
-
-  if (!isOpen) return null;
 
   return (
     <div className="settings-modal-overlay" {...backdrop}>

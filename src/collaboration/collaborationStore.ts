@@ -44,7 +44,7 @@ import {
   clearReconnectTerminal,
 } from '../store/connectionStore';
 import { attemptTokenRefresh } from '../api/tokenRefresh';
-import { standUpRestProvider } from '../api/restoreCloudSession';
+import { renewRestSession, standUpRestProvider } from '../api/restoreCloudSession';
 import { userFromRelayToken } from '../api/relayTokenUser';
 import { localPresence } from './localPresence';
 import { useWorkspaceDirectory } from '../store/workspaceDirectoryStore';
@@ -56,7 +56,7 @@ import { useNotificationStore } from '../store/notificationStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { clearNotLive, setNotLive } from '../store/notLive';
 import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
-import { useCollectionStore } from '../store/collectionStore';
+import { leaveWorkspaceCollections } from '../store/workspaceCollections';
 import { useStyleProfileStore } from '../store/styleProfileStore';
 import { isForeignRelayDoc } from '../types/DocumentRegistry';
 import { mutateDocument } from '../store/writeProvenance';
@@ -517,12 +517,10 @@ function dropRelayIdentity(): void {
 
 /** Signed out: the workspace's collections and style profiles go with it. */
 function dropWorkspaceLibraries(): void {
-  // Leaving the workspace: drop its collections + forget its synced id set so
+  // Leaving the workspace: its collections go, with what's known of them, so
   // they don't bleed into the next session or local-only use (JP-366). Local
-  // (personal) collections are kept. Dynamic import for collectionSync avoids
-  // a module cycle (it pulls in SyncStateManager).
-  useCollectionStore.getState().dropWorkspaceCollections();
-  void import('../store/collectionSync').then((m) => m.resetWorkspaceSync());
+  // (personal) collections are kept.
+  leaveWorkspaceCollections();
   // JP-301: same for style profiles — drop the workspace's synced set and
   // forget the hydration flag so the next workspace pulls its own. Local
   // (personal) profiles and the built-ins are kept.
@@ -1005,12 +1003,9 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
       // covers the REST-only state — the expiry monitor only checks while a
       // WS session is 'authenticated'.
       const remaining = getTokenTimeRemaining();
-      if (
-        useConnectionStore.getState().token &&
-        remaining !== null &&
-        remaining <= TOKEN_WAKE_REFRESH_WINDOW_MS
-      ) {
-        void attemptTokenRefresh();
+      const { token, host } = useConnectionStore.getState();
+      if (token && remaining !== null && remaining <= TOKEN_WAKE_REFRESH_WINDOW_MS) {
+        void (syncProvider || !host ? attemptTokenRefresh() : renewRestSession(wsUrlToHttpOrigin(host.url)));
       }
 
       if (!syncProvider) return;

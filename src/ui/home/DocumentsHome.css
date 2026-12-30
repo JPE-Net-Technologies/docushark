@@ -45,6 +45,8 @@
   --rail-danger: #e89b9b;
 
   flex: 0 0 272px;
+  /* Or a long name without a space, a workspace's or a collection's, widens it. */
+  min-width: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -384,8 +386,47 @@
 .dh-nav-empty {
   padding: 2px 12px 6px;
   font-size: var(--font-size-xs);
-  color: var(--rail-text-faint);
+  color: var(--rail-text-dim);
   font-style: italic;
+}
+/* What can be done about it, after it. */
+.dh-nav-empty-action {
+  margin-left: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--brand-gold-soft);
+  font-size: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.dh-nav-empty-action:hover {
+  color: var(--rail-paper);
+}
+/* The collections of one place, the workspace's or this device's, under its name. */
+.dh-place {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.dh-place + * {
+  margin-top: 8px;
+}
+.dh-place-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 10px 4px;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  color: var(--rail-text-dim);
+}
+.dh-place-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .dh-collection-dot {
   flex: 0 0 auto;
@@ -394,13 +435,13 @@
   border-radius: 3px;
   background: var(--rail-text-faint);
 }
-/* Local (HardDrive) vs workspace (Cloud) scope marker on a collection entry. */
-.dh-collection-scope {
+/* The icon of a collection's place. */
+.dh-collection-place {
+  display: inline-flex;
   flex: 0 0 auto;
-  color: var(--rail-text-faint);
 }
-/* The collection actions trigger (shared DropdownMenu markup) sits IN the navy
-   rail — retint the trigger; the popup itself stays a themed floating panel. */
+/* The collection actions trigger sits IN the navy rail — retint the trigger; the
+   popup itself stays a themed floating panel. */
 .dh-side .document-browser__section-menu-btn {
   color: var(--rail-text-dim);
 }
@@ -423,15 +464,18 @@
   flex: 1 1 auto;
   min-width: 0;
 }
-.dh-collection-row .document-browser__section-menu-wrap {
-  flex: 0 0 auto;
+/* One without a menu keeps its place, so that the counts line up. */
+.dh-collection-row .dh-nav-item:last-child {
+  margin-right: 24px;
+}
+.dh-collection-row .document-browser__section-menu-btn {
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.1s ease;
 }
-.dh-collection-row:hover .document-browser__section-menu-wrap,
-.dh-collection-row:focus-within .document-browser__section-menu-wrap,
-.dh-collection-row--menu-open .document-browser__section-menu-wrap {
+.dh-collection-row:hover .document-browser__section-menu-btn,
+.dh-collection-row:focus-within .document-browser__section-menu-btn,
+.dh-collection-row .document-browser__section-menu-btn[aria-expanded='true'] {
   opacity: 1;
   pointer-events: auto;
 }
@@ -789,6 +833,28 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A collection says whose it is on a line of its own, so that neither its name
+   nor the place's has to make room for the other. */
+.dh-crumb--placed {
+  /* Like the search field: a floor to break lines by, then what room there is,
+     up to the text's own width. A long name mustn't push the rest of the header
+     onto a second row. */
+  flex: 1 1 140px;
+  max-width: max-content;
+  display: grid;
+  grid-template-columns: minmax(0, max-content) 1fr;
+  gap: 0 9px;
+  line-height: 1.2;
+}
+.dh-crumb-place {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+}
 /* The count lives with the title, not in a second heading over the list. */
 .dh-crumb-count {
   flex: 0 0 auto;
@@ -887,6 +953,7 @@
 }
 .dh-top--narrow .dh-crumb {
   flex: 1 1 auto;
+  max-width: none;
 }
 .dh-top--narrow .dh-search {
   flex: 1 1 auto;
@@ -1643,10 +1710,17 @@ button.dh-colhead-col:hover {
   .dh-nav-item {
     min-height: 44px;
   }
+  .dh-collection-row .dh-nav-item:last-child {
+    margin-right: 46px;
+  }
   .dh-manage,
   .dh-user-theme {
     width: 44px;
     min-height: 44px;
+  }
+  .dh-nav-empty-action {
+    min-height: 44px;
+    padding: 0 8px;
   }
   .dh-nav-add {
     width: 44px;
@@ -1670,7 +1744,7 @@ button.dh-colhead-col:hover {
 /* Touch has no hover to reveal a collection's actions with, and they were
    unreachable in the drawer: show the trigger at rest. */
 @media (hover: none) {
-  .dh-collection-row .document-browser__section-menu-wrap {
+  .dh-collection-row .document-browser__section-menu-btn {
     opacity: 1;
     pointer-events: auto;
   }

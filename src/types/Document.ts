@@ -88,10 +88,10 @@ export interface DiagramDocument {
    * The id of the collection this document belongs to ("workspace inside your
    * workspace"), or absent for unassigned. Additive/optional like `references`/
    * `fields` — no `version` bump, no migration. This is a **transport-only
-   * membership stamp**: the relay-save boundary stamps it from `collectionStore`
-   * (the canonical client model) so a content-save can't erase the relay's
-   * `collectionId`; the relay lifts it into `DocumentMetadata`. The editor's
-   * document-construction path does not author it.
+   * membership stamp**: the relay-save boundary stamps it with the collection
+   * the document is in, so a content-save can't erase the relay's
+   * `collectionId`; the relay lifts it into `DocumentMetadata`. The copy stored
+   * here keeps it, for a save made when this device can't tell which it is.
    */
   collectionId?: string;
 

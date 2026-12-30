@@ -112,6 +112,29 @@
   background: var(--text-faint);
 }
 
+/* The menu's row of colours, for a thumb: up to 44px each, and shrinking to fit
+   a 320px phone rather than wrapping "No colour" onto a line of its own. */
+.dropdown-sheet .dropdown-menu__colors {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 44px);
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 12px 12px;
+}
+
+.dropdown-sheet .dropdown-menu__color {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.dropdown-sheet .dropdown-menu__color svg {
+  width: 18px;
+  height: 18px;
+}
+
 .dropdown-sheet__separator {
   height: 1px;
   margin: 6px 12px;
@@ -127,6 +150,10 @@
   letter-spacing: 0.09em;
   text-transform: uppercase;
   color: var(--text-faint);
+  flex: 0 0 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dropdown-sheet__separator + .dropdown-sheet__heading {

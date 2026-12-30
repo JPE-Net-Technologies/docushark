@@ -13,7 +13,6 @@ import { Doc as YDoc, applyUpdate, encodeStateAsUpdate } from 'yjs';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { ensureProseSchema } from '../collaboration/proseSchema';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
-import { useCollectionStore } from '../store/collectionStore';
 import { useConnectionStore } from '../store/connectionStore';
 import { activeDocReadOnlyReason, useDocumentRegistry } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
@@ -103,9 +102,8 @@ describe('a document whose content the workspace has lost', () => {
   });
 
   it('is the document again once its copy is put back, onto the version in the list', async () => {
-    const id = await openLost();
+    const id = await openLost({ body: { ...savedDocument(), collectionId: 'c1' } });
     relay.docs.get(id)!.version = 7;
-    act(() => useCollectionStore.setState({ assignments: { [id]: 'c1' } }));
     draw('early');
     await settle();
     const reasons: unknown[] = [];

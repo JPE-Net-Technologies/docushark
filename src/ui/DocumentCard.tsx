@@ -35,6 +35,7 @@ import { useConnectionStore } from '../store/connectionStore';
 import {
   DropdownMenu,
   menuAction,
+  menuNote,
   MENU_SEPARATOR,
   type DropdownMenuEntry,
 } from './components/DropdownMenu';
@@ -82,6 +83,8 @@ interface DocumentCardProps {
   collectionAccent?: { name: string; color?: string | undefined } | undefined;
   /** All collections, for the per-card "Move to collection" menu. */
   collections?: Collection[] | undefined;
+  /** Said in that menu while the collections of the document's workspace aren't known. */
+  collectionsNote?: string | undefined;
   /** The collection this doc currently belongs to (null = unassigned). */
   currentCollectionId?: string | null | undefined;
   /** Assign this doc to a collection (or null to remove). Enables the move menu. */
@@ -337,6 +340,7 @@ function DocumentCardImpl({
   onSelectToggle,
   collectionAccent,
   collections,
+  collectionsNote,
   currentCollectionId,
   onAssignCollection,
   onCreateCollectionFor,
@@ -658,11 +662,13 @@ function DocumentCardImpl({
         menuAction({
           id: `collection-${c.id}`,
           label: c.name,
+          title: c.name,
           swatchColor: c.color ?? null,
           checked: currentCollectionId === c.id,
           onSelect: () => onAssignCollection(record.id, c.id),
         }),
       );
+    if (collectionsNote) collectionEntries.push(menuNote(collectionsNote));
     if (currentCollectionId) {
       collectionEntries.push(
         menuAction({
@@ -682,13 +688,15 @@ function DocumentCardImpl({
         }),
       );
     }
-    menuEntries.push({
-      kind: 'submenu',
-      id: 'collection',
-      label: 'Move to collection',
-      icon: <FolderInput size={16} aria-hidden="true" />,
-      entries: collectionEntries,
-    });
+    if (collectionEntries.length > 0) {
+      menuEntries.push({
+        kind: 'submenu',
+        id: 'collection',
+        label: 'Move to collection',
+        icon: <FolderInput size={16} aria-hidden="true" />,
+        entries: collectionEntries,
+      });
+    }
   }
   if (onSetTags) {
     menuEntries.push(
@@ -805,9 +813,9 @@ function DocumentCardImpl({
             <span
               className="document-card__collection-chip"
               title={`Collection: ${collectionAccent.name}`}
-              style={collectionAccent.color ? { background: collectionAccent.color } : undefined}
             >
-              {collectionAccent.name}
+              <span className="document-card__collection-dot" style={{ backgroundColor: collectionAccent.color }} />
+              <span className="document-card__collection-name">{collectionAccent.name}</span>
             </span>
           )}
         </div>

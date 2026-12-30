@@ -283,6 +283,18 @@ describe('trashRelayDocument (DSK-315)', () => {
     }
   });
 
+  it('takes only its own copy out again when an earlier version stays beside it in Trash', async () => {
+    useTrashStore.getState().trashLocal(docA({ name: 'Before it was shared', modifiedAt: 0 }) as never);
+    useRelayDocumentStore.getState().setProvider(
+      provider(async () => {
+        throw new Error('refused');
+      }),
+    );
+    useRelayDocumentStore.setState({ documentCache: { 'doc-a': docA({ name: 'Plan', modifiedAt: 1 }) as never } });
+    await expect(useRelayDocumentStore.getState().trashRelayDocument('doc-a')).rejects.toThrow('refused');
+    await vi.waitFor(() => expect(getTrashItems().map(({ name }) => name)).toEqual(['Before it was shared']));
+  });
+
   const fillTrash = (n: number) => {
     for (let i = 0; i < n; i++) {
       const old = { id: `old-${i}`, name: `Old ${i}`, pages: {}, pageOrder: [], modifiedAt: i, createdAt: 0 };

@@ -147,7 +147,7 @@ describe('New in the document browser (DSK-195)', () => {
     act(() => result.current.handleNewDocument());
 
     await waitFor(() =>
-      expect(toastMessages().some((m) => m.includes('Relay unreachable') && m.includes('open as a local document'))).toBe(
+      expect(toastMessages().some((m) => m.includes('Relay unreachable') && m.includes('a local document instead'))).toBe(
         true,
       ),
     );

@@ -78,6 +78,7 @@ vi.mock('../../api/relayConnection', () => ({
   clearJwt: vi.fn(),
   DEFAULT_CLOUD_BASE_URL: 'http://web',
   WORKSPACE_URL_BASE: 'space.docushark.app',
+  workspaceNamed: () => undefined,
 }));
 vi.mock('../../api/completeCloudSignIn', () => ({ completeCloudSignIn: h.completeCloudSignIn }));
 vi.mock('../../api/cloudAuth', async () => {

@@ -32,6 +32,13 @@
   animation: confirm-dialog-in 0.18s ease-out;
 }
 
+/* A question can hold a name of any length, without a space to break it at. */
+.confirm-dialog__title,
+.confirm-dialog__message,
+.confirm-dialog__details {
+  overflow-wrap: anywhere;
+}
+
 .confirm-dialog__title {
   margin: 0;
   font-size: 16px;
@@ -94,6 +101,10 @@
 }
 .confirm-dialog__choice-btn {
   flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 7px 10px;
   font-size: 13px;
   font-weight: 500;

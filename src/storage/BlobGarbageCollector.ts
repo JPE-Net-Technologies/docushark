@@ -52,6 +52,28 @@ const FILE_ID = /[0-9a-f]{64}/g;
  */
 const USES_FILES = /^docushark-((trash-)?doc-|pdf-export$|kept-files$)/;
 
+/** How many times files are arriving now, and have arrived. */
+const arrivals = { now: 0, done: 0 };
+/** Settled once the files being deleted right now are gone. */
+let deletion: Promise<unknown> = Promise.resolve();
+
+/**
+ * Do something that brings in files before what uses them, such as a backup's
+ * before its documents. Until it's done nothing is an orphan: those would look
+ * unused, and emptying the Trash meanwhile deleted them. A clean-up that's
+ * deleting already stops, as what it found can be among them.
+ */
+export async function whileFilesArrive<T>(work: () => Promise<T>): Promise<T> {
+  arrivals.now += 1;
+  try {
+    await deletion;
+    return await work();
+  } finally {
+    arrivals.now -= 1;
+    arrivals.done += 1;
+  }
+}
+
 /**
  * Check if a blob is an icon (SVG file).
  */
@@ -113,26 +135,10 @@ export class BlobGarbageCollector {
     const { includeIcons = false } = options;
     const startTime = Date.now();
 
-    const orphans = await this.findOrphans(await this.getAllDocumentReferences(), includeIcons);
+    const orphans = await this.findOrphans(() => this.getAllDocumentReferences(), includeIcons);
 
-    // Delete orphans
-    let bytesFreed = 0;
-    for (const orphan of orphans) {
-      try {
-        await this.storage.deleteBlob(orphan.id);
-        bytesFreed += orphan.size;
-      } catch (error) {
-        console.error('Failed to delete orphaned blob:', orphan.id, error);
-      }
-    }
-
-    const durationMs = Date.now() - startTime;
-
-    return {
-      blobsDeleted: orphans.length,
-      bytesFreed,
-      durationMs,
-    };
+    const deleted = await this.deleteFiles(orphans, 1);
+    return { ...deleted, durationMs: Date.now() - startTime };
   }
 
   /**
@@ -151,38 +157,37 @@ export class BlobGarbageCollector {
 
     // Get all document references using incremental cache
     const orphans = (
-      await this.findOrphans(await this.getAllDocumentReferencesIncremental(onProgress), includeIcons)
+      await this.findOrphans(() => this.getAllDocumentReferencesIncremental(onProgress), includeIcons)
     ).filter((blob) => !only || only.has(blob.id));
 
-    // Delete orphans in batches
-    let bytesFreed = 0;
-    for (let i = 0; i < orphans.length; i += deleteBatchSize) {
-      const batch = orphans.slice(i, i + deleteBatchSize);
-      const deletePromises = batch.map(async (orphan) => {
-        try {
-          await this.storage.deleteBlob(orphan.id);
-          return orphan.size;
-        } catch (error) {
-          console.error('Failed to delete orphaned blob:', orphan.id, error);
-          return 0;
-        }
-      });
+    const deleted = await this.deleteFiles(orphans, deleteBatchSize, onProgress);
+    return { ...deleted, durationMs: Date.now() - startTime };
+  }
 
-      const freed = await Promise.all(deletePromises);
-      bytesFreed += freed.reduce((sum, b) => sum + b, 0);
-
-      if (onProgress) {
-        onProgress('deleting', Math.min(i + deleteBatchSize, orphans.length), orphans.length);
-      }
+  /** Delete these, so many at a time, until files arrive: see {@link whileFilesArrive}. */
+  private async deleteFiles(
+    files: BlobMetadata[],
+    batchSize: number,
+    onProgress?: IncrementalGCOptions['onProgress'],
+  ): Promise<Pick<GCStats, 'blobsDeleted' | 'bytesFreed'>> {
+    const deleted = { blobsDeleted: 0, bytesFreed: 0 };
+    for (let i = 0; i < files.length && arrivals.now === 0; i += batchSize) {
+      const batch = Promise.all(
+        files.slice(i, i + batchSize).map(async (file) => {
+          try {
+            await this.storage.deleteBlob(file.id);
+            deleted.blobsDeleted += 1;
+            deleted.bytesFreed += file.size;
+          } catch (error) {
+            console.error('Failed to delete orphaned blob:', file.id, error);
+          }
+        }),
+      );
+      deletion = Promise.all([deletion, batch]).then(() => undefined);
+      await batch;
+      onProgress?.('deleting', Math.min(i + batchSize, files.length), files.length);
     }
-
-    const durationMs = Date.now() - startTime;
-
-    return {
-      blobsDeleted: orphans.length,
-      bytesFreed,
-      durationMs,
-    };
+    return deleted;
   }
 
   /**
@@ -195,13 +200,17 @@ export class BlobGarbageCollector {
    */
   async getOrphanedBlobs(options: GCOptions = {}): Promise<BlobMetadata[]> {
     const { includeIcons = false } = options;
-    return this.findOrphans(await this.getAllDocumentReferences(), includeIcons);
+    return this.findOrphans(() => this.getAllDocumentReferences(), includeIcons);
   }
 
   /** The stored files not in `referenced`, icons aside unless asked for. None when `referenced` is unknown. */
-  private async findOrphans(referenced: Set<string> | null, includeIcons: boolean): Promise<BlobMetadata[]> {
+  private async findOrphans(references: () => Promise<Set<string> | null>, includeIcons: boolean): Promise<BlobMetadata[]> {
+    const before = arrivals.done;
+    const referenced = await references();
     if (!referenced) return [];
     const allBlobs = await this.storage.listAllBlobs();
+    // Some of these may have come since the documents were read, or before their own.
+    if (arrivals.now > 0 || arrivals.done !== before) return [];
     return allBlobs.filter((blob) => !referenced.has(blob.id) && (includeIcons || !isIconBlob(blob)));
   }
 

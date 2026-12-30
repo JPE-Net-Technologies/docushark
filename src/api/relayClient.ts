@@ -257,8 +257,11 @@ export interface RelayPublishStatus {
 export interface RelayClientOptions {
   /** Origin of the relay, e.g. `http://localhost:9876`. No trailing slash. */
   baseUrl: string;
-  /** JWT token returned by `login()`. Optional — calls that need it will fail with 401 if missing. */
-  token?: string;
+  /**
+   * JWT token returned by `login()`, or how to find the one to use now. Optional
+   * — calls that need it will fail with 401 if missing.
+   */
+  token?: string | (() => string | undefined);
   /**
    * Override `fetch` for testing or for environments where the global
    * `fetch` isn't appropriate. Defaults to `globalThis.fetch`.
@@ -279,7 +282,7 @@ export interface RelayClientOptions {
 
 export class RelayClient {
   private baseUrl: string;
-  private token: string | undefined;
+  private token: string | (() => string | undefined) | undefined;
   private fetchImpl: typeof fetch;
   private onUnauthorized: (() => void) | undefined;
   private requestTimeoutMs: number;
@@ -301,7 +304,7 @@ export class RelayClient {
 
   /** Current bearer token (or undefined if unauthenticated). */
   getToken(): string | undefined {
-    return this.token;
+    return typeof this.token === 'function' ? this.token() : this.token;
   }
 
   /** Register/replace the 401 handler; pass undefined to remove. */
@@ -735,8 +738,9 @@ export class RelayClient {
     if (opts.body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
-    if (opts.auth !== false && this.token !== undefined) {
-      headers['Authorization'] = `Bearer ${this.token}`;
+    const token = opts.auth === false ? undefined : this.getToken();
+    if (token !== undefined) {
+      headers['Authorization'] = `Bearer ${token}`;
     }
 
     const url = `${this.baseUrl}${path}`;
@@ -744,7 +748,7 @@ export class RelayClient {
     if (opts.body !== undefined) {
       init.body = JSON.stringify(opts.body);
     }
-    const wasAuthed = opts.auth !== false && this.token !== undefined;
+    const wasAuthed = token !== undefined;
     const res = await this.fetchWithTimeout(url, init, opts.timeoutMs ?? this.requestTimeoutMs);
     if (!res.ok) {
       const err = await buildRelayError(res, url);
@@ -772,8 +776,9 @@ export class RelayClient {
     if (opts.contentType !== undefined) {
       headers['Content-Type'] = opts.contentType;
     }
-    if (this.token !== undefined) {
-      headers['Authorization'] = `Bearer ${this.token}`;
+    const token = this.getToken();
+    if (token !== undefined) {
+      headers['Authorization'] = `Bearer ${token}`;
     }
 
     const url = `${this.baseUrl}${path}`;
@@ -781,7 +786,7 @@ export class RelayClient {
     if (opts.body !== undefined) {
       init.body = opts.body;
     }
-    const wasAuthed = this.token !== undefined;
+    const wasAuthed = token !== undefined;
     const res = await this.fetchWithTimeout(url, init, opts.timeoutMs ?? this.requestTimeoutMs);
     if (!res.ok) {
       const err = await buildRelayError(res, url);
