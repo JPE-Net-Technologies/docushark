@@ -4,6 +4,7 @@
  * taken back without touching what the editor has open.
  */
 import { RelayError } from '../api/relayClient';
+import { activeWorkspaceId } from '../store/activeWorkspace';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { movedDocuments, rememberMovedDocument } from '../store/movedDocuments';
 import { useNotificationStore } from '../store/notificationStore';
@@ -14,7 +15,8 @@ import {
   saveDocumentToStorage,
   usePersistenceStore,
 } from '../store/persistenceStore';
-import { getDocProvider, isCloudSignedIn, useRelayDocumentStore } from '../store/relayDocumentStore';
+import { relaySessionUsable } from '../store/connectionStore';
+import { getDocProvider, hasRelayDocumentProvider, useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useUserStore } from '../store/userStore';
 import { getDocumentMetadata } from '../types/Document';
 import { initTransferService } from './DocumentTransferService';
@@ -65,6 +67,15 @@ export function startDocumentTransfers(): void {
       });
       useDocumentRegistry.getState().removeDocument(id);
     },
+    restorePersonal: (doc) => {
+      saveDocumentToStorage(doc);
+      const metadata = getDocumentMetadata(doc);
+      usePersistenceStore.setState((state) => ({ documents: { ...state.documents, [doc.id]: metadata } }));
+      useDocumentRegistry.getState().registerLocal(metadata);
+    },
+    workspace: activeWorkspaceId,
+    takeBackFromHost: async (id) => void (await getDocProvider()?.deleteDocument(id)),
+    goOnUnderAnotherId: (id) => void usePersistenceStore.getState().goOnUnderAnotherId(id),
     openDocument: openToMove,
     takeWhole,
     getCurrentUser: () => {
@@ -89,10 +100,9 @@ export function startDocumentTransfers(): void {
       }
     },
     ensureBlobsAvailableLocally: (doc) => ensureDocBlobsLocal(doc),
-    // Transfer runs over the REST `saveToHost`, so a usable cloud session
-    // (REST-only cached OR live WS) is sufficient — gating on the live WS
-    // status blocked the first transfer after a REST-only sign-in.
-    isAuthenticated: () => isCloudSignedIn(),
+    // As the button for it asks, and not whether there's a live connection: a move
+    // is made of requests, and one that can't get there has to say so.
+    isAuthenticated: () => hasRelayDocumentProvider() && relaySessionUsable(),
     updateMetadata: (docId, metadata) => {
       usePersistenceStore.setState((state) => ({
         documents: { ...state.documents, [docId]: metadata },

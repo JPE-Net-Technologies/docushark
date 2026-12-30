@@ -53,7 +53,7 @@ import { useHistoryStore } from './historyStore';
 import { activeDocReadOnlyReason, isActiveDocReadOnly, isNotLive, useDocumentRegistry } from './documentRegistry';
 import type { NotLiveReason } from './notLive';
 import { isMovingToTrash } from './movingToTrash';
-import { isMovingToPersonal } from './transferStore';
+import { whereMoving, type Moving } from './transferStore';
 import { forgetMovedDocument } from './movedDocuments';
 import { belongsToAnotherWorkspace, documentWorkspaceId } from './documentWorkspace';
 import { useTrashStore } from './trashStore';
@@ -128,6 +128,8 @@ function resolveHomeRelayId(docId: string): string | undefined {
  */
 function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
   if (!doc.isRelayDocument) return;
+  // On its way there, the move sends it. Queued as well, it would go later though it wasn't moved.
+  if (whereMoving(doc.id) === 'moving-to-workspace') return;
   // JP-127 (data safety): pin the reconciled blob reference set onto the doc up
   // front so the cached + offline-queued snapshot — and any reconnect replay of
   // it — can never persist a ref-less version. A replayed save that dropped a
@@ -429,6 +431,12 @@ export interface PersistenceActions {
    * id, opening that one would put it in this one's place.
    */
   keepAsPersonal: (docId: string) => void;
+  /**
+   * Give a personal document whose id the workspace has too one of its own, for the
+   * same reason. It stays as it is, where it is, and open if it was. False when
+   * there's no such document here.
+   */
+  goOnUnderAnotherId: (docId: string) => boolean;
   /** Rename the current document */
   renameDocument: (name: string) => void;
   /** Export current document as JSON string */
@@ -788,6 +796,27 @@ function personalCopyOf(docId: string | null): DiagramDocument | null {
   delete doc.collectionId;
   doc.modifiedAt = Date.now();
   return doc;
+}
+
+/** Store a document under an id of its own, in the place of what's stored under the one it has. Returns it as it's stored. */
+function storeUnderAnotherId(doc: DiagramDocument): DiagramDocument {
+  const own = { ...doc, id: nanoid() };
+  try {
+    saveDocumentToStorage(own);
+    deleteDocumentFromStorage(doc.id);
+    return own;
+  } catch {
+    // No room for both, so the first makes way for the second.
+    deleteDocumentFromStorage(doc.id);
+    try {
+      saveDocumentToStorage(own);
+      return own;
+    } catch {
+      // Another tab took that room. Under its old id it's kept as well.
+      saveDocumentToStorage(doc);
+      return doc;
+    }
+  }
 }
 
 /** List a personal document, stored already, in the place of the one with this id, and open if that was. */
@@ -1594,23 +1623,18 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       },
       keepAsPersonal: (docId) => {
         const doc = personalCopyOf(docId);
-        if (!doc) return;
-        let own: DiagramDocument = { ...doc, id: nanoid() };
-        try {
-          saveDocumentToStorage(own);
-          deleteDocumentFromStorage(docId);
-        } catch {
-          // No room for both, so the first makes way for the second.
-          deleteDocumentFromStorage(docId);
-          try {
-            saveDocumentToStorage(own);
-          } catch {
-            // Another tab took that room. Under its old id it's kept as well.
-            own = doc;
-            saveDocumentToStorage(own);
-          }
-        }
+        if (doc) listInPlaceOf(docId, storeUnderAnotherId(doc));
+      },
+      goOnUnderAnotherId: (docId) => {
+        const doc = loadDocumentFromStorage(docId);
+        if (!doc || doc.isRelayDocument) return false;
+        const own = storeUnderAnotherId(doc);
+        const { assignments, assignMany } = useCollectionStore.getState();
+        const { [docId]: collectionId = null } = assignments;
         listInPlaceOf(docId, own);
+        assignMany([docId], null);
+        assignMany([own.id], collectionId);
+        return true;
       },
 
       // Rename the current document
@@ -1988,8 +2012,9 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       // Rename a document by id (any document, active or not, local or relay).
       renameDocumentById: async (docId: string, newName: string) => {
         // Trash keeps the copy it took when the move began: a later name
-        // would be lost with the document. So does a move to Personal.
-        if (isMovingToPersonal(docId)) return { ok: false, reason: 'moving-to-personal' };
+        // would be lost with the document. So does a move elsewhere.
+        const moving = whereMoving(docId);
+        if (moving) return { ok: false, reason: moving };
         if (isMovingToTrash(docId)) return { ok: false, reason: 'moving-to-trash' };
         // Active doc takes the simpler path that also updates pageStore-driven
         // titles via the existing renameDocument action, which keeps to the
@@ -2033,7 +2058,8 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       setDocumentTags: async (docId: string, tags: string[]) => {
         // As for a rename: the copy in Trash would lose them, and the open
         // document keeps to the read-only gate.
-        if (isMovingToPersonal(docId)) return { ok: false, reason: 'moving-to-personal' };
+        const moving = whereMoving(docId);
+        if (moving) return { ok: false, reason: moving };
         if (isMovingToTrash(docId)) return { ok: false, reason: 'moving-to-trash' };
         const refused = docId === get().currentDocumentId ? refusedByGate() : null;
         if (refused) return refused;
@@ -2343,7 +2369,7 @@ type DetailsResult =
       ok: false;
       // `moving-to-…`: the document is on its way there; the last ones: the open
       // document can't be edited here (the read-only gate), for now or at all.
-      reason: 'not-found' | 'version-conflict' | 'network-error' | 'moving-to-trash' | 'moving-to-personal' | NotLiveReason | 'read-only';
+      reason: 'not-found' | 'version-conflict' | 'network-error' | 'moving-to-trash' | Moving | NotLiveReason | 'read-only';
       message?: string;
     };
 

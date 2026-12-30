@@ -745,9 +745,10 @@ export class RelayClient {
       init.body = JSON.stringify(opts.body);
     }
     const wasAuthed = opts.auth !== false && this.token !== undefined;
-    const res = await this.fetchWithTimeout(url, init, opts.timeoutMs ?? this.requestTimeoutMs);
+    const timeoutMs = opts.timeoutMs ?? this.requestTimeoutMs;
+    const res = await this.fetchWithTimeout(url, init, timeoutMs);
     if (!res.ok) {
-      const err = await buildRelayError(res, url);
+      const err = await inTime(buildRelayError(res, url), url, timeoutMs);
       // JP-396: only a GENUINE token rejection should drop the signed-in
       // session. A transient relay-validation 401 (a cold-pod JWKS that isn't
       // loaded yet) must not — the same token succeeds once the relay warms.
@@ -760,7 +761,9 @@ export class RelayClient {
     if (res.status === 204) {
       return {} as T;
     }
-    return (await res.json()) as T;
+    // What's asked for can be a large document on a slow line. The answer to a change is short.
+    const answer = res.json() as Promise<T>;
+    return method === 'GET' ? answer : inTime(answer, url, timeoutMs);
   }
 
   private async requestRaw(
@@ -782,9 +785,10 @@ export class RelayClient {
       init.body = opts.body;
     }
     const wasAuthed = this.token !== undefined;
-    const res = await this.fetchWithTimeout(url, init, opts.timeoutMs ?? this.requestTimeoutMs);
+    const timeoutMs = opts.timeoutMs ?? this.requestTimeoutMs;
+    const res = await this.fetchWithTimeout(url, init, timeoutMs);
     if (!res.ok) {
-      const err = await buildRelayError(res, url);
+      const err = await inTime(buildRelayError(res, url), url, timeoutMs);
       // JP-396: only a GENUINE token rejection should drop the signed-in
       // session. A transient relay-validation 401 (a cold-pod JWKS that isn't
       // loaded yet) must not — the same token succeeds once the relay warms.
@@ -825,6 +829,16 @@ export class RelayClient {
       clearTimeout(timer);
     }
   }
+}
+
+/** The rest of an answer whose headers have come, or the error that `fetchWithTimeout` ends with. */
+function inTime<T>(reading: Promise<T>, url: string, timeoutMs: number): Promise<T> {
+  if (timeoutMs <= 0) return reading;
+  let timer: ReturnType<typeof setTimeout>;
+  const tooLong = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new RelayError(504, url, `The answer wasn't complete after ${timeoutMs}ms`)), timeoutMs);
+  });
+  return Promise.race([reading, tooLong]).finally(() => clearTimeout(timer));
 }
 
 /**

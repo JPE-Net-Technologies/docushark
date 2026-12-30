@@ -13,6 +13,7 @@ import { Icon } from './icons';
 import { useTiptapEditor } from './TiptapEditorContext';
 import { uploadProseFile } from './proseFileUpload';
 import { registerSlashUiHandler } from '../tiptap/slashCommands';
+import { mustStillBeEditable } from '../store/documentRegistry';
 import { useNotificationStore } from '../store/notificationStore';
 import { tip } from './TooltipLayer';
 
@@ -33,6 +34,7 @@ export function FileUploadButton({ className, description, slashTarget = false }
     setIsUploading(true);
     try {
       const attrs = await uploadProseFile(file);
+      mustStillBeEditable();
       // Insert after the write succeeds: a chip pointing at a blob that failed
       // to store would render as permanently unavailable.
       editor?.chain().focus().insertFileRef(attrs).run();

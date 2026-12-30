@@ -55,23 +55,30 @@ export function isTransferRunning(phase: TransferState): boolean {
   return phase !== 'idle' && phase !== 'committed' && phase !== 'rolled-back' && phase !== 'failed';
 }
 
+/** Where a document is on its way to. */
+export type Moving = 'moving-to-personal' | 'moving-to-workspace';
+
 type Transfer = Pick<TransferStoreState, 'phase' | 'docId' | 'direction'>;
-const isGoingPersonal = ({ phase, docId, direction }: Transfer, id: string | null): boolean =>
-  id !== null && docId === id && direction === 'to-personal' && isTransferRunning(phase);
+function movingOf({ phase, docId, direction }: Transfer, id: string | null): Moving | null {
+  if (id === null || docId !== id) return null;
+  if (direction === 'to-personal') return isTransferRunning(phase) ? 'moving-to-personal' : null;
+  // The workspace has it by then, and it's still to be opened from there. `reset` ends it.
+  return isTransferRunning(phase) || phase === 'committed' ? 'moving-to-workspace' : null;
+}
 
 /**
- * Whether a document is on its way to Personal. It's read-only until the move
- * ends: the personal copy is taken before the workspace deletes the document,
- * and what was typed after that would be in neither.
+ * Where a document is on its way to, if it's being moved. It's read-only until
+ * the move ends. The copy that's moved is taken before that, and what was done
+ * after it would be in neither place: the workspace deletes the document once
+ * the personal copy is stored, or its own takes the place of the personal one.
  */
-export function isMovingToPersonal(id: string | null): boolean {
-  return isGoingPersonal(useTransferStore.getState(), id);
-}
+export const whereMoving = (id: string | null): Moving | null => movingOf(useTransferStore.getState(), id);
 
-/** Reactive form of {@link isMovingToPersonal}. */
-export function useMovingToPersonal(id: string | null): boolean {
-  return useTransferStore((state) => isGoingPersonal(state, id));
-}
+/** Reactive form of {@link whereMoving}. */
+export const useWhereMoving = (id: string | null): Moving | null => useTransferStore((state) => movingOf(state, id));
+
+/** Whether any document is on its way, or still to be opened where it went. The next one waits for that. */
+export const isMoveUnderWay = (): boolean => whereMoving(useTransferStore.getState().docId) !== null;
 
 /** Human-readable label for a transfer phase (for inline progress UI). */
 export function transferPhaseLabel(direction: TransferDirection | null, phase: TransferState): string {

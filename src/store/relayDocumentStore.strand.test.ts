@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   /** Trash takes the copy unless a test says it has no room. */
   trashStranded: vi.fn((..._args: unknown[]) => true),
   removeDocument: vi.fn(),
+  registerLocal: vi.fn(),
   warning: vi.fn(),
   info: vi.fn(),
   error: vi.fn(),
@@ -69,6 +70,7 @@ vi.mock('./documentRegistry', () => ({
     getState: () => ({
       getDocumentContent: () => undefined,
       removeDocument: h.removeDocument,
+      registerLocal: h.registerLocal,
       registerRemote: vi.fn(),
     }),
   },
@@ -219,6 +221,15 @@ describe('the stored copy of a stranded document (DSK-315)', () => {
     await vi.waitFor(() => expect(h.trashStranded).toHaveBeenCalledTimes(1));
     expect((h.trashStranded.mock.calls[0]![0] as DiagramDocument).name).toBe('Offline copy');
     expect(h.deleteStored).not.toHaveBeenCalled();
+  });
+
+  it('stays, open and listed, when it is a personal document that we took back from the workspace', () => {
+    h.currentDocumentId = DOC_ID;
+    h.stored = { ...makeDoc(), isRelayDocument: false, modifiedAt: 1 };
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'me');
+    expect(h.registerLocal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: DOC_ID }));
+    expect([h.removeDocument, h.newDocument, h.deleteStored, h.trashStranded].map((each) => each.mock.calls)).toEqual([[], [], [], []]);
+    h.currentDocumentId = null;
   });
 
   it('stays when it is a personal document with the same id', () => {

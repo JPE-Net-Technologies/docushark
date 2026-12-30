@@ -35,7 +35,7 @@ import { useConnectionStore } from './connectionStore';
 import { isMovingToTrash, useMovingToTrash } from './movingToTrash';
 import { useWhyNotLive, whyNotLive, type NotLiveReason } from './notLive';
 import { storageThatCanBeFull } from './storageFull';
-import { isMovingToPersonal, useMovingToPersonal } from './transferStore';
+import { useWhereMoving, whereMoving, type Moving } from './transferStore';
 
 /**
  * JP-117: resolve the relay a doc belongs to, first-set and never clobbered.
@@ -853,7 +853,8 @@ function recordIsReadOnly(rec: DocumentRecord | undefined): boolean {
  * - `'view-only'`: this person holds less than edit rights on it (a viewer,
  *   no grant, a guest reading a published link), or nothing established them;
  * - `'moving-to-trash'`: it is on its way to Trash (`movingToTrash.ts`);
- * - `'moving-to-personal'`: it is on its way to Personal (`transferStore.ts`);
+ * - `'moving-to-personal'`, `'moving-to-workspace'`: it is on its way there
+ *   (`transferStore.ts`);
  * - `'not-here-yet'`: a workspace document this device doesn't have enough of,
  *   while the workspace can't give it the rest. It becomes editable by itself
  *   when it goes live;
@@ -863,22 +864,22 @@ function recordIsReadOnly(rec: DocumentRecord | undefined): boolean {
  * A writing page that mirrors an outside page is read-only as well, page by
  * page; the prose editors add that to this.
  */
-export type ReadOnlyReason = 'view-only' | 'moving-to-trash' | 'moving-to-personal' | NotLiveReason;
+export type ReadOnlyReason = 'view-only' | 'moving-to-trash' | Moving | NotLiveReason;
 
 /**
  * The gate's one rule, shared by its imperative and reactive forms. A new
  * cause of read-only joins here, and every edit path follows. Moving to
- * Personal comes first, whatever else is true, then moving to Trash: a move is
- * over soon. A document that can't go live comes last: a viewer's stays view
- * only when it has.
+ * Personal or to the workspace comes first, whatever else is true, then moving
+ * to Trash: a move is over soon. A document that can't go live comes last: a
+ * viewer's stays view only when it has.
  */
 function readOnlyReason(
-  movingToPersonal: boolean,
+  moving: Moving | null,
   movingToTrash: boolean,
   viewOnly: boolean,
   notLive: NotLiveReason | null,
 ): ReadOnlyReason | null {
-  if (movingToPersonal) return 'moving-to-personal';
+  if (moving) return moving;
   if (movingToTrash) return 'moving-to-trash';
   if (viewOnly) return 'view-only';
   return notLive;
@@ -914,7 +915,7 @@ export function activeDocReadOnlyReason(): ReadOnlyReason | null {
   if (id === null) return null;
   const record = state.entries[id]?.record;
   return readOnlyReason(
-    isMovingToPersonal(id),
+    whereMoving(id),
     isMovingToTrash(id),
     recordIsReadOnly(record),
     comesFromWorkspace(record) ? whyNotLive(id) : null,
@@ -930,6 +931,7 @@ const READ_ONLY_WORDS: Readonly<Record<ReadOnlyReason, { label: string; notice: 
   'view-only': { label: 'View only', notice: 'This document is view only' },
   'moving-to-trash': { label: 'Moving to Trash', notice: 'This document is moving to Trash' },
   'moving-to-personal': { label: 'Moving to Personal', notice: 'This document is moving to Personal' },
+  'moving-to-workspace': { label: 'Moving to the workspace', notice: 'This document is moving to the workspace' },
   // "Fully", since a saved copy of it is on screen as a rule.
   'not-here-yet': { label: 'Can’t be edited yet', notice: 'This document isn’t fully on this device yet' },
   'content-lost': { label: 'Content lost', notice: 'The workspace has lost this document’s content' },
@@ -970,6 +972,15 @@ export function cannotAddNotice(reason: ReadOnlyReason): string {
 }
 
 /**
+ * For what waited before it adds something, for a file to be stored, say: the
+ * document can have begun to move meanwhile. Throws why nothing can be added now.
+ */
+export function mustStillBeEditable(): void {
+  const reason = activeDocReadOnlyReason();
+  if (reason !== null) throw new Error(cannotAddNotice(reason));
+}
+
+/**
  * The active document's record, imperatively. Mirrors `useActiveDocumentRecord`
  * for callers outside React (a command's `canExecute`).
  */
@@ -987,7 +998,7 @@ export function getActiveDocumentRecord() {
  */
 export function useActiveDocReadOnlyReason(): ReadOnlyReason | null {
   const movingToTrash = useActiveDocMovingToTrash();
-  const movingToPersonal = useMovingToPersonal(useDocumentRegistry((state) => state.activeDocumentId));
+  const moving = useWhereMoving(useDocumentRegistry((state) => state.activeDocumentId));
   const viewOnly = useDocumentRegistry((state) =>
     state.activeDocumentId === null
       ? false
@@ -998,7 +1009,7 @@ export function useActiveDocReadOnlyReason(): ReadOnlyReason | null {
       id !== null && comesFromWorkspace(entries[id]?.record) ? id : null,
     ),
   );
-  return readOnlyReason(movingToPersonal, movingToTrash, viewOnly, notLive);
+  return readOnlyReason(moving, movingToTrash, viewOnly, notLive);
 }
 
 /** Reactive form of {@link isActiveDocReadOnly}, for React components. */
