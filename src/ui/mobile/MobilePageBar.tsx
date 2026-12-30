@@ -92,7 +92,7 @@ export function MobilePageBar({ trailing }: MobilePageBarProps) {
         aria-label={`${parentLabel ? `${parentLabel} › ` : ''}${label}${where ? `, ${where}` : ''}. Show all pages`}
       >
         {color ? (
-          <span className="mobile-page-bar-color" style={{ background: color }} aria-hidden="true" />
+          <span className="mobile-page-bar-color" style={{ backgroundColor: color }} aria-hidden="true" />
         ) : (
           current && <PageKindIcon kind={current.kind} size={15} />
         )}

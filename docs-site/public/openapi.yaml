@@ -1449,6 +1449,9 @@ components:
         color:
           type: string
           nullable: true
+          description: |
+            `#` with 3, 4, 6 or 8 hex digits, or a CSS colour's name. Anything
+            else is left out of what is stored.
         order:
           type: integer
 

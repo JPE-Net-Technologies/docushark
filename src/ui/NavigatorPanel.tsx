@@ -495,7 +495,7 @@ export function NavigatorPanel({ variant = 'panel', onPick, docked = false }: Na
           {/* A page's color, as its tab shows it: on a phone this list and the
               page bar are the only places it shows (DSK-261). */}
           {!m && page.color && (
-            <span className="navigator-row-color" style={{ background: page.color }} aria-hidden="true" />
+            <span className="navigator-row-color" style={{ backgroundColor: page.color }} aria-hidden="true" />
           )}
           <span className="navigator-row-name">{proseLabel(pageId)}</span>
           {m && (

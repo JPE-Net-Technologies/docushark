@@ -446,7 +446,7 @@ export function SwatchTile({
     >
       <TileHead
         chip={null}
-        chipStyle={{ background: swatch }}
+        chipStyle={{ backgroundColor: swatch }}
         title={label}
         value={derived ? 'Derived' : value}
         trailing={derived ? <span className="tile__badge">Auto</span> : undefined}
@@ -500,7 +500,7 @@ export function PickerTile({
       {dots != null && dots.length > 0 && (
         <span className="tile__dots" aria-hidden="true">
           {dots.map((d, i) => (
-            <span key={i} className="tile__dot" style={{ background: d }} />
+            <span key={i} className="tile__dot" style={{ backgroundColor: d }} />
           ))}
         </span>
       )}

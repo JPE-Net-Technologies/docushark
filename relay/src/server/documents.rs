@@ -259,13 +259,15 @@ pub const MAX_COLLECTION_ID_LEN: usize = 64;
 pub const MAX_COLLECTION_COLOR_LEN: usize = 32;
 
 /// Validate + heal an incoming definition set (JP-424): duplicate ids are
-/// deduped keep-first (a heal for client bugs, not a user error); structural
+/// deduped keep-first (a heal for client bugs, not a user error), and a colour
+/// that isn't one is left out: a list is sent whole, so refusing it would keep
+/// everyone's later changes out too. Structural
 /// violations — empty/oversized fields or an oversized set — are rejected with
 /// a technical message the handler surfaces as a 400.
 pub fn sanitize_collection_defs(defs: Vec<CollectionDef>) -> Result<Vec<CollectionDef>, String> {
     let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(defs.len());
-    for def in defs {
+    for mut def in defs {
         if !seen.insert(def.id.clone()) {
             continue;
         }
@@ -287,6 +289,7 @@ pub fn sanitize_collection_defs(defs: Vec<CollectionDef>) -> Result<Vec<Collecti
                 MAX_COLLECTION_COLOR_LEN
             ));
         }
+        def.color = def.color.filter(|color| is_plain_color(color));
         out.push(def);
     }
     if out.len() > MAX_COLLECTIONS_PER_WORKSPACE {
@@ -296,6 +299,15 @@ pub fn sanitize_collection_defs(defs: Vec<CollectionDef>) -> Result<Vec<Collecti
         ));
     }
     Ok(out)
+}
+
+/// Whether `color` is a colour and can be nothing else: `#` with 3, 4, 6 or 8 hex
+/// digits, or a CSS colour's name. Clients put it into a style as it stands.
+fn is_plain_color(color: &str) -> bool {
+    match color.strip_prefix('#') {
+        Some(hex) => matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => !color.is_empty() && color.bytes().all(|b| b.is_ascii_alphabetic()),
+    }
 }
 
 /// Lightweight metadata for document listing
@@ -4845,6 +4857,18 @@ mod tests {
         let mut oversized_color = def("a", "X");
         oversized_color.color = Some("c".repeat(33));
         assert!(sanitize_collection_defs(vec![oversized_color]).is_err());
+        // What isn't a colour is left out, and the rest of the list is kept.
+        let kept = |color: &str| {
+            let mut c = def("a", "X");
+            c.color = Some(color.into());
+            sanitize_collection_defs(vec![c, def("b", "B")]).map(|out| (out.len(), out[0].color.clone())).unwrap()
+        };
+        for color in ["#3b8", "#3b8f", "#3b82f6", "#3B82F6cc", "teal"] {
+            assert_eq!(kept(color), (2, Some(color.to_string())), "{color}");
+        }
+        for not_one in ["", "#", "#12", "#12345", "#3b82fg", "two words", "rgb(1,2,3)", "var(--x)", "red;"] {
+            assert_eq!(kept(not_one), (2, None), "{not_one:?}");
+        }
         let too_many: Vec<_> =
             (0..=MAX_COLLECTIONS_PER_WORKSPACE).map(|i| def(&format!("c{}", i), "N")).collect();
         assert!(sanitize_collection_defs(too_many).is_err());

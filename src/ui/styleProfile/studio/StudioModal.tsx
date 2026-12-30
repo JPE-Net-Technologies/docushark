@@ -56,7 +56,7 @@ function ValueChip({ value }: { value: unknown }) {
   if (typeof value === 'string' && /^#[0-9a-f]{3,8}$/i.test(value)) {
     return (
       <span className="sps-value">
-        <span className="sps-swatch" style={{ background: value }} />
+        <span className="sps-swatch" style={{ backgroundColor: value }} />
         <code>{value}</code>
       </span>
     );
