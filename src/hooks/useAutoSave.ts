@@ -77,7 +77,15 @@ function performSave(): void {
       if (status === 'saved') setStatus('idle');
     }, 2000);
   } catch (err) {
-    // It stays pending: there may be room by the time the document is left.
+    // It stays pending: there may be room by the time the document is left, or
+    // with the next change. So the text counts as changed again from here on.
+    useRichTextStore.getState().clearDirty();
+    try {
+      // Taken for saved, if it was only the list of documents that didn't fit.
+      usePersistenceStore.getState().markDirty();
+    } catch {
+      // Nor does this, but it's marked.
+    }
     setStatus('error');
     const error = err instanceof Error ? err : new Error(String(err));
     onErrorListeners.forEach((fn) => fn(error));
