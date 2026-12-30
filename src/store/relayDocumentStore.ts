@@ -1720,6 +1720,8 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       const selfInitiated =
         deletedByUserId != null && userId != null && deletedByUserId === userId;
       const isOpen = persistence.currentDocumentId === docId;
+      // Reading the offline cache takes a moment, and another document can be open by then.
+      const isStillOpen = () => usePersistenceStore.getState().currentDocumentId === docId;
 
       // Clear the in-memory relay maps for this doc (the registry + offline
       // cache are handled per-branch below).
@@ -1817,7 +1819,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
           );
         // Leave the now-trashed doc — the editor resets to a blank document (the
         // copy is recoverable from Trash) — without saving it again (DSK-292).
-        if (isOpen) persistence.newDocument(undefined, { discardOpen: true });
+        if (isStillOpen()) persistence.newDocument(undefined, { discardOpen: true });
       };
 
       // Trash has no room for the copy (DSK-315). The open document becomes a
@@ -1825,7 +1827,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // screen. Any other stays listed and stored as it is, with its saves; the
       // next listing finds it gone and tries Trash again.
       const keepWithoutTrash = (doc: DiagramDocument): void => {
-        if (isOpen) {
+        if (isStillOpen()) {
           try {
             persistence.demoteCurrentDocumentToLocal();
             // It returns quietly when there's no stored copy to turn personal.
@@ -1868,7 +1870,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
           // snapshot to preserve in Trash. If it's the open doc, demote the loaded
           // copy to a local document so the user keeps their work; otherwise just
           // drop the stale bookkeeping.
-          if (isOpen) {
+          if (isStillOpen()) {
             persistence.demoteCurrentDocumentToLocal();
             // The local document holds what its queued saves carried.
             sync.discardPending(docId);

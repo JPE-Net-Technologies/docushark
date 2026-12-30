@@ -18,6 +18,7 @@ import { CITATION_STYLES, type CitationStyle } from '../types/Citation';
 import { referencePreview } from '../services/citations/preview';
 import { parseReferences, resolveDoi, type IngestResult } from '../services/citations/ingest';
 import { importReferences } from '../services/citations/referenceImport';
+import { MOVED_ON, sameDocument } from '../services/stillThere';
 import { useNotificationStore } from '../store/notificationStore';
 import { cannotAddNotice } from '../store/documentRegistry';
 import './ReferenceManagerDialog.css';
@@ -55,7 +56,7 @@ export function ReferenceManagerDialog({ onClose }: ReferenceManagerDialogProps)
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const reportIngest = useCallback((result: IngestResult) => {
+  const reportIngest = useCallback((result: IngestResult, isHere: () => boolean) => {
     const notify = useNotificationStore.getState();
     if (result.report.errors.length > 0) {
       notify.error(result.report.errors.join('; '));
@@ -63,6 +64,10 @@ export function ReferenceManagerDialog({ onClose }: ReferenceManagerDialogProps)
     }
     if (result.items.length === 0) {
       notify.info('No references found');
+      return;
+    }
+    if (!isHere()) {
+      notify.info(`The references weren’t added: ${MOVED_ON}.`);
       return;
     }
     const { added, duplicates, readOnly } = importReferences(result.items);
@@ -86,8 +91,9 @@ export function ReferenceManagerDialog({ onClose }: ReferenceManagerDialogProps)
     const value = doi.trim();
     if (!value || doiLoading) return;
     setDoiLoading(true);
+    const isHere = sameDocument();
     try {
-      reportIngest(await resolveDoi(value));
+      reportIngest(await resolveDoi(value), isHere);
       setDoi('');
     } finally {
       setDoiLoading(false);
@@ -98,8 +104,9 @@ export function ReferenceManagerDialog({ onClose }: ReferenceManagerDialogProps)
     const value = text.trim();
     if (!value || textLoading) return;
     setTextLoading(true);
+    const isHere = sameDocument();
     try {
-      reportIngest(await parseReferences(value));
+      reportIngest(await parseReferences(value), isHere);
       setText('');
     } finally {
       setTextLoading(false);

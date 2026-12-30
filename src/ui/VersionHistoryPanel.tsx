@@ -238,6 +238,13 @@ export function VersionHistoryPanel({
   const loadSeq = useRef(0);
   /** Where focus goes when a Retry button it was on goes away (DSK-273). */
   const contentRef = useRef<HTMLDivElement>(null);
+  const isClosed = useRef(false);
+  useEffect(() => {
+    isClosed.current = false;
+    return () => {
+      isClosed.current = true;
+    };
+  }, []);
 
   const load = useCallback(() => {
     const provider = getDocProvider();
@@ -344,6 +351,9 @@ export function VersionHistoryPanel({
       setBusyId(point.id);
       setRestoring(true);
       onRestoreStart?.();
+      // Somebody can close the panel meanwhile, and go on in another document:
+      // then this one doesn't open over it.
+      const isWaitedFor = () => !isClosed.current || usePersistenceStore.getState().currentDocumentId === docId;
       try {
         const ack = await provider.restoreRecoveryPoint(docId, point.id);
         const { newDocId } = ack;
@@ -356,9 +366,9 @@ export function VersionHistoryPanel({
           // loading a REST snapshot into it would fight the CRDT that owns its
           // content (isCollabContentDoc). Any other session reloads it.
           await useRelayDocumentStore.getState().fetchDocumentList().catch(() => {});
-          if (!isCollabContentDoc(docId)) await onRestored?.(docId, { inPlace: true });
+          if (!isCollabContentDoc(docId) && isWaitedFor()) await onRestored?.(docId, { inPlace: true });
           useNotificationStore.getState().success(RESTORED_IN_PLACE);
-          onClose();
+          if (!isClosed.current) onClose();
           return;
         }
         // JP-470: the relay carried the frozen publish artifact to the new id
@@ -391,9 +401,9 @@ export function VersionHistoryPanel({
         await useRelayDocumentStore.getState().fetchDocumentList().catch(() => {});
         // Open the new copy before the panel goes, so it never closes onto the
         // retired document (DSK-272).
-        await onRestored?.(newDocId, { inPlace: false });
+        if (isWaitedFor()) await onRestored?.(newDocId, { inPlace: false });
         useNotificationStore.getState().success('Document restored as a new copy.');
-        onClose();
+        if (!isClosed.current) onClose();
       } catch (e) {
         setRestoring(false);
         useNotificationStore.getState().error(describeVersionError(e, 'restore'));

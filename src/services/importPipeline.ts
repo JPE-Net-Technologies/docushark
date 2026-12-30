@@ -27,6 +27,7 @@ import { pushHistory } from '../store/historyStore';
 import { Vec2 } from '../math/Vec2';
 import { translateShape as translatedShape } from '../shapes/utils/transforms';
 import { canImportIntoDocument, importFiles, type ImportContext } from './FileImportService';
+import { MOVED_ON, samePage } from './stillThere';
 
 /**
  * File extensions that route to diagram import rather than file-embed. Only the
@@ -207,6 +208,7 @@ function placeImportedLabels(imported: Shape[]): void {
  * each synchronous step, not around the whole async loop.
  */
 async function insertShapes(shapes: Shape[]): Promise<void> {
+  const isHere = samePage('canvas');
   const held = heldByGroups(shapes);
   if (shapes.length <= IMPORT_CHUNK_SIZE) {
     mutateDocument('programmatic', () => {
@@ -234,6 +236,7 @@ async function insertShapes(shapes: Shape[]): Promise<void> {
       const done = Math.min(offset + IMPORT_CHUNK_SIZE, total);
       notifications.update(progressId, { message: `Importing ${done}/${total}…` });
       await yieldToFrame();
+      if (!isHere()) throw new Error(`only ${done} of ${total} shapes were added, as ${MOVED_ON}`);
       mustStillBeEditable();
     }
     mutateDocument('programmatic', () => {
@@ -295,11 +298,12 @@ export async function applyImportResult(
  * Returns the report, or `null` if no adapter recognizes the text (so the
  * caller can fall back to embedding the file).
  */
-export async function importDiagramText(raw: string, ctx: ImportContext): Promise<ImportReport | null> {
+export async function importDiagramText(raw: string, ctx: ImportContext, isHere = samePage('canvas')): Promise<ImportReport | null> {
   const adapter = findImportAdapter(raw);
   if (!adapter) return null;
   try {
     const result = await adapter.import(raw);
+    if (!isHere()) throw new Error(MOVED_ON);
     // `await` (not bare return) so a rejection from the async insert is caught
     // here and surfaced as an error toast, not leaked as an unhandled rejection.
     return await applyImportResult(adapter.id, result, ctx);
@@ -317,6 +321,7 @@ export async function importDiagramText(raw: string, ctx: ImportContext): Promis
  * file-embed path intact — we branch, not replace.
  */
 export async function importDiagramFiles(files: File[], ctx: ImportContext): Promise<File[]> {
+  const isHere = samePage('canvas');
   const passthrough: File[] = [];
   for (const file of files) {
     const lower = file.name.toLowerCase();
@@ -325,7 +330,7 @@ export async function importDiagramFiles(files: File[], ctx: ImportContext): Pro
       continue;
     }
     const text = await file.text();
-    const report = await importDiagramText(text, ctx);
+    const report = await importDiagramText(text, ctx, isHere);
     // Extension looked like a diagram but no adapter claimed it → embed instead.
     if (report === null) passthrough.push(file);
   }
@@ -343,6 +348,7 @@ export async function routeImportFiles(
 ): Promise<void> {
   // Asked once here, so a drop of diagrams and files says why only once.
   if (!canImportIntoDocument()) return;
+  const isHere = samePage('canvas');
   const remaining = await importDiagramFiles(files, ctx);
-  if (remaining.length > 0) await importFiles(remaining, worldPosition, ctx);
+  if (remaining.length > 0) await importFiles(remaining, worldPosition, ctx, isHere);
 }

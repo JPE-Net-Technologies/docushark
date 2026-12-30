@@ -126,6 +126,15 @@ describe('a document that turns read-only while the viewer is open', () => {
     expect(references()).toBe(0);
     expect(notices()).toContain('This document is moving to Trash, so nothing can be added to it.');
   });
+
+  it('a lookup that ends once another document is open says that nothing was added', async () => {
+    cite.impl = async () => ({ status: 'moved-on', doi: '10.1000/tides', title: 'A paper' });
+    render(<FileViewerContent descriptor={pdf} onClose={() => {}} />);
+    await act(async () => {
+      fireEvent.click(await screen.findByTitle(/Cite this PDF/));
+    });
+    expect(notices()).toEqual(['The reference wasn’t added: you had gone on to another page or document by then.']);
+  });
 });
 
 describe('an editable document (the same viewer, for contrast)', () => {

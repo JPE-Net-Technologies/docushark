@@ -21,6 +21,7 @@ import {
 import { generateThumbnail, type ThumbnailResult } from './ThumbnailGenerator';
 import { validateFileIntegrity } from './FileIntegrityValidator';
 import { canImportIntoDocument } from './FileImportService';
+import { MOVED_ON, samePage } from './stillThere';
 
 export interface ReplaceResult {
   success: boolean;
@@ -62,6 +63,8 @@ export async function replaceFileContents(
     return { success: false, error: 'Shape is not a file shape' };
   }
   const oldBlobRef = shape.blobRef;
+  // Storing the file and drawing its preview take a while.
+  const isHere = samePage('canvas');
 
   const sanitizedName = sanitizeFileName(newFile.name);
 
@@ -135,8 +138,11 @@ export async function replaceFileContents(
       };
     }
 
-    // Update the shape
+    if (!isHere()) throw new Error(MOVED_ON);
     mustStillBeEditable();
+    if (!useDocumentStore.getState().shapes[shapeId]) throw new Error('it was deleted meanwhile');
+
+    // Update the shape
     useHistoryStore.getState().push('Replace file');
     useDocumentStore.getState().updateShape(shapeId, update);
 

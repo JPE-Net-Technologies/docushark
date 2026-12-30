@@ -8,6 +8,8 @@ import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vite
 import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { sharedProseExtensions, sharedProseEditorProps } from '../../ui/TiptapEditor';
+import { useNotificationStore } from '../../store/notificationStore';
+import { useRichTextPagesStore } from '../../store/richTextPagesStore';
 import { copySelection, pasteFromClipboard } from './proseCopy';
 
 vi.mock('../../storage/BlobStorage', () => ({
@@ -144,5 +146,16 @@ describe('paste from the menu (DSK-208)', () => {
     expect(await pasteFromClipboard(editor)).toBe('pasted');
     expect(editor.getText()).toContain('Pasted');
     expect(editor.getHTML()).not.toContain('color: black');
+  });
+
+  it('pastes nothing into another page that’s shown by the time the browser has asked', async () => {
+    let allow = (_text: string) => {};
+    setClipboard({ readText: vi.fn(() => new Promise<string>((resolve) => (allow = resolve))) });
+    const pasting = pasteFromClipboard(editor, { plain: true });
+    const pages = useRichTextPagesStore.getState();
+    pages.setActivePage(pages.createPage());
+    allow('Late');
+    expect([await pasting, editor.getText().includes('Late')]).toEqual(['late', false]);
+    expect(useNotificationStore.getState().notifications.slice(-1)[0]?.message).toBe('What you pasted wasn’t added: you had gone on to another page or document by then.');
   });
 });

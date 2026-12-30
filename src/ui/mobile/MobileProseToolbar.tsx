@@ -216,10 +216,7 @@ function ImageActions({ editor, image }: ImageActionsProps) {
         onChange={(e) => {
           const file = e.target.files?.[0];
           e.target.value = '';
-          if (!file) return;
-          replaceSelectedImageWithFile(editor, file).catch((err: unknown) => {
-            console.error('Failed to replace image:', err);
-          });
+          if (file) void replaceSelectedImageWithFile(editor, file);
         }}
       />
     </span>

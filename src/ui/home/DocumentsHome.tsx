@@ -762,8 +762,7 @@ export function DocumentsHome({
               <StorageSettings
                 workspace={signedIn ? { usage: relayUsage, failed: relayUsageFailed } : null}
                 onOpenDocument={async (id) => {
-                  await model.handleOpen(id);
-                  onLeaveToEditor();
+                  if (await model.handleOpen(id)) onLeaveToEditor();
                 }}
               />
             </div>
@@ -891,8 +890,7 @@ export function DocumentsHome({
                     record={r}
                     accent={model.accentByDoc.get(r.id)}
                     onOpen={async () => {
-                      await model.handleOpen(r.id);
-                      onLeaveToEditor();
+                      if (await model.handleOpen(r.id)) onLeaveToEditor();
                     }}
                   />
                 ))}

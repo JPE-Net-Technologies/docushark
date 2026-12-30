@@ -123,8 +123,7 @@ export function DocumentList({ model, compact = false, onOpened }: DocumentListP
     : undefined;
 
   const onOpen = async (id: string) => {
-    await handleOpen(id);
-    onOpened?.(id);
+    if (await handleOpen(id)) onOpened?.(id);
   };
 
   const renderCard = (record: DocumentRecord) => {

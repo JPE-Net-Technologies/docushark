@@ -11,6 +11,7 @@ import { DOMParser as PMDOMParser, Slice } from '@tiptap/pm/model';
 import { sharedProseExtensions, sharedProseEditorProps } from '../../ui/TiptapEditor';
 import { useDocumentRegistry } from '../../store/documentRegistry';
 import { useNotificationStore } from '../../store/notificationStore';
+import { useRichTextPagesStore } from '../../store/richTextPagesStore';
 import { useTransferStore } from '../../store/transferStore';
 import { handleProseImageDrop, handleProsePaste } from './prosePaste';
 
@@ -125,6 +126,23 @@ describe('pasting into prose (DSK-208)', () => {
     await vi.waitFor(() => expect(images()).toEqual(['blob://stored-1']));
     expect(uploads[0]).toBe(file);
     expect(editor.view.dom.querySelector('.prose-paste-placeholder')).toBeNull();
+  });
+
+  it('isn’t pasted into another page that’s shown by then, and says so', async () => {
+    const file = new File([new Uint8Array([1, 2, 3])], 'shot.png', { type: 'image/png' });
+    const pasted = [
+      { clipboardData: { getData: () => '', items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }], files: [file] } },
+      { clipboardData: { getData: (type: string) => (type === 'text/html' ? `<p>Notes</p><img src="${PNG}">` : ''), items: [], files: [] } },
+    ];
+    for (const event of pasted) {
+      useNotificationStore.setState({ notifications: [] });
+      const { createPage, setActivePage } = useRichTextPagesStore.getState();
+      const slice = event === pasted[1] ? parseSlice(`<p>Notes</p><img src="${PNG}">`) : Slice.empty;
+      expect(handleProsePaste(editor.view, event as unknown as ClipboardEvent, slice)).toBe(true);
+      setActivePage(createPage());
+      await vi.waitFor(() => expect(toasts()).toEqual(['What you pasted wasn’t added: you had gone on to another page or document by then.']));
+      expect([images(), editor.getText(), editor.view.dom.querySelector('.prose-paste-placeholder')]).toEqual([[], '', null]);
+    }
   });
 
   it('uses the clipboard’s file for "Copy image", not the website’s copy', async () => {

@@ -88,6 +88,40 @@ describe('image float', () => {
     element.remove();
   });
 
+  it('replaceSelectedImage finds the image it was chosen for, whatever is selected by now', () => {
+    const { editor, element } = makeEditor('<img src="blob://a" alt="a"><p>between</p><img src="blob://b" alt="b">');
+    const sources = () => {
+      const all: string[] = [];
+      editor.state.doc.descendants((node) => void (node.type.name === 'resizableImage' || node.type.name === 'image' ? all.push(node.attrs['src'] as string) : undefined));
+      return all;
+    };
+    editor.commands.setNodeSelection(editor.state.doc.content.size - 1);
+    expect(editor.commands.replaceSelectedImage({ src: 'blob://new', of: 'blob://a' })).toBe(true);
+    expect(sources()).toEqual(['blob://new', 'blob://b']);
+    expect(editor.commands.replaceSelectedImage({ src: 'blob://newer', of: 'blob://a' })).toBe(false);
+    expect(sources()).toEqual(['blob://new', 'blob://b']);
+    editor.destroy();
+    element.remove();
+  });
+
+  it('replaceSelectedImage tells two copies of a picture apart by where the chosen one was', () => {
+    const { editor, element } = makeEditor('<img src="blob://a"><p>between</p><img src="blob://a"><p>after</p><img src="blob://a">');
+    const places: number[] = [];
+    editor.state.doc.descendants((node, pos) => void (node.type.name === 'image' && places.push(pos)));
+    const sources = () => places.map((pos) => editor.state.doc.nodeAt(pos)!.attrs['src'] as string);
+    expect(places).toHaveLength(3);
+    editor.commands.setTextSelection(3);
+    // Something was written above it meanwhile: it isn't quite where it was.
+    expect(editor.commands.replaceSelectedImage({ src: 'blob://new', of: 'blob://a', at: places[1]! - 2 })).toBe(true);
+    expect(sources()).toEqual(['blob://a', 'blob://new', 'blob://a']);
+    // With nothing said, it's the selected one.
+    editor.commands.setNodeSelection(places[2]!);
+    expect(editor.commands.replaceSelectedImage({ src: 'blob://newer' })).toBe(true);
+    expect(sources()).toEqual(['blob://a', 'blob://new', 'blob://newer']);
+    editor.destroy();
+    element.remove();
+  });
+
   it('replaceSelectedImage is a no-op when no image is selected', () => {
     const { editor, element } = makeEditor('<p>just text</p>');
     expect(editor.commands.replaceSelectedImage({ src: 'blob://new' })).toBe(false);

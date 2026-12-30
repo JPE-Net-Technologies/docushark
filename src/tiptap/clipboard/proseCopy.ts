@@ -22,7 +22,9 @@
 import type { Editor } from '@tiptap/core';
 import type { Slice } from '@tiptap/pm/model';
 import type { EditorView } from '@tiptap/pm/view';
+import { willLandIn } from '../../services/stillThere';
 import { blobStorage } from '../../storage/BlobStorage';
+import { useNotificationStore } from '../../store/notificationStore';
 import { proseToMarkdown, proseToPlainText } from './proseMarkdown';
 import { insertImageFiles } from './pasteImages';
 import { pastePlainText } from './prosePaste';
@@ -61,52 +63,55 @@ export function upgradeCopiedImages(view: EditorView): void {
   upgradeImages(dom.innerHTML, text);
 }
 
-export type PasteOutcome = 'pasted' | 'empty' | 'blocked';
+export type PasteOutcome = 'pasted' | 'empty' | 'blocked' | 'late';
+
+/** What's on the clipboard, as what puts it in. Null when that's nothing. */
+async function readClipboard(clipboard: Clipboard, view: EditorView, plain: boolean): Promise<(() => unknown) | null> {
+  if (plain || !clipboard.read) {
+    const text = await clipboard.readText();
+    return text ? () => (plain ? pastePlainText(view, text) : view.pasteText(text)) : null;
+  }
+  for (const item of await clipboard.read()) {
+    const html = item.types.includes('text/html') ? await (await item.getType('text/html')).text() : '';
+    const imageType = item.types.find((type) => type.startsWith('image/'));
+    // An image with HTML that only points at it ("Copy image"): the file is the image.
+    if (imageType && !htmlHasText(html)) {
+      const blob = await item.getType(imageType);
+      return () => insertImageFiles(view, [new File([blob], `pasted-image.${imageType.split('/')[1] ?? 'png'}`, { type: imageType })]);
+    }
+    if (html) return () => view.pasteHTML(html);
+    if (item.types.includes('text/plain')) {
+      const text = await (await item.getType('text/plain')).text();
+      return () => view.pasteText(text);
+    }
+  }
+  return null;
+}
 
 /**
  * Paste from the clipboard at the selection: with formatting (HTML, or an
  * image) or as plain text. `blocked` when the browser won't let a menu read
- * the clipboard.
+ * the clipboard. `late` when it can't go in any more, which this says: the
+ * browser can ask first, and wait for the answer.
  */
 export async function pasteFromClipboard(editor: Editor, { plain = false } = {}): Promise<PasteOutcome> {
-  const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+  const mustStillFit = willLandIn('prose');
+  let paste: (() => unknown) | null;
   try {
-    if (plain || !clipboard?.read) {
-      if (!clipboard?.readText) return 'blocked';
-      const text = await clipboard.readText();
-      if (!text) return 'empty';
-      editor.commands.focus();
-      if (plain) pastePlainText(editor.view, text);
-      else editor.view.pasteText(text);
-      return 'pasted';
-    }
-
-    for (const item of await clipboard.read()) {
-      const html = item.types.includes('text/html') ? await (await item.getType('text/html')).text() : '';
-      const imageType = item.types.find((type) => type.startsWith('image/'));
-      // An image with HTML that only points at it ("Copy image"): the file is the image.
-      if (imageType && !htmlHasText(html)) {
-        const blob = await item.getType(imageType);
-        editor.commands.focus();
-        await insertImageFiles(editor.view, [new File([blob], `pasted-image.${imageType.split('/')[1] ?? 'png'}`, { type: imageType })]);
-        return 'pasted';
-      }
-      if (html) {
-        editor.commands.focus();
-        editor.view.pasteHTML(html);
-        return 'pasted';
-      }
-      if (item.types.includes('text/plain')) {
-        const text = await (await item.getType('text/plain')).text();
-        editor.commands.focus();
-        editor.view.pasteText(text);
-        return 'pasted';
-      }
-    }
-    return 'empty';
+    paste = await readClipboard(navigator.clipboard, editor.view, plain);
   } catch {
     return 'blocked';
   }
+  if (!paste) return 'empty';
+  try {
+    mustStillFit('What you pasted', editor);
+  } catch (error) {
+    useNotificationStore.getState().warning((error as Error).message);
+    return 'late';
+  }
+  editor.commands.focus();
+  await paste();
+  return 'pasted';
 }
 
 // --- Writing -----------------------------------------------------------------

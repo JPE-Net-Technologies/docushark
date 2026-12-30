@@ -13,6 +13,7 @@ import { resolveDoi } from './ingest';
 import { importReferences } from './referenceImport';
 import { extractLikelyDoi } from './pdfDoiExtract';
 import type { CSLItem } from '../../types/Citation';
+import { sameDocument } from '../stillThere';
 
 export interface PdfCitationHints {
   doi: string | null;
@@ -20,7 +21,7 @@ export interface PdfCitationHints {
 }
 
 /** `read-only`: the open document is read-only, so nothing was added. */
-export type CitePdfStatus = 'added' | 'duplicate' | 'no-doi' | 'resolve-failed' | 'read-only';
+export type CitePdfStatus = 'added' | 'duplicate' | 'no-doi' | 'resolve-failed' | 'read-only' | 'moved-on';
 
 export interface CitePdfResult {
   status: CitePdfStatus;
@@ -88,9 +89,10 @@ export async function extractPdfCitationHints(data: ArrayBuffer): Promise<PdfCit
 }
 
 /** Resolve a DOI and import the result into the reference library. */
-export async function citeDoi(doi: string): Promise<CitePdfStatus> {
+export async function citeDoi(doi: string, isHere = sameDocument()): Promise<CitePdfStatus> {
   const result = await resolveDoi(doi);
   if (result.items.length === 0) return 'resolve-failed';
+  if (!isHere()) return 'moved-on';
   const { added, readOnly } = importReferences(result.items);
   if (readOnly) return 'read-only';
   return added > 0 ? 'added' : 'duplicate';
@@ -98,9 +100,10 @@ export async function citeDoi(doi: string): Promise<CitePdfStatus> {
 
 /** Full flow: extract hints from the PDF, then resolve + import its DOI. */
 export async function citePdf(blob: Blob): Promise<CitePdfResult> {
+  const isHere = sameDocument();
   const hints = await extractPdfCitationHints(await blob.arrayBuffer());
   if (!hints.doi) return { status: 'no-doi', ...hints };
-  const status = await citeDoi(hints.doi);
+  const status = await citeDoi(hints.doi, isHere);
   return { status, ...hints };
 }
 

@@ -165,6 +165,9 @@ export async function removeOfflineCopy(
     return 'gone';
   }
 
+  // Another workspace may be signed in to by now, and the last of its files may have gone there.
+  if (activeWorkspaceId() !== workspaceId) return 'unreachable';
+
   // Asked again here: it may have been opened, or edited, while the workspace
   // was answering.
   const emptied = await clearRoomIf(

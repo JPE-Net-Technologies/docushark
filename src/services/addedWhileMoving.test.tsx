@@ -47,9 +47,9 @@ const context: ImportContext = {
   },
 };
 /** Whatever the editor of the text is asked to do, it's asked in a chain that ends in `run`. */
-const run = vi.fn();
+const run = vi.fn(() => true);
 const chain: Record<string, unknown> = new Proxy({}, { get: (_, key) => (key === 'run' ? run : () => chain) });
-const editor = { chain: () => chain, isDestroyed: false } as unknown as Editor;
+const editor = { chain: () => chain, isDestroyed: false, state: {} } as unknown as Editor;
 const press = (Button: typeof ImageUploadButton | typeof FileUploadButton | typeof GalleryUploadButton) => (): void => {
   const { container } = render(<TiptapEditorProvider value={editor}><Button /></TiptapEditorProvider>);
   fireEvent.change(container.querySelector('input')!, { target: { files: [image()] } });
