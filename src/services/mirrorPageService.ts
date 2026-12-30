@@ -15,9 +15,6 @@
  * the editor when adding a page).
  */
 
-import { DOMParser as PMDOMParser } from '@tiptap/pm/model';
-import type { JSONContent } from '@tiptap/core';
-
 import {
   webClient,
   type ExternalResource,
@@ -25,7 +22,7 @@ import {
   type ImportWarningInfo,
   type MirrorSourceRef,
 } from '../api/webClient';
-import { getProseSchema } from '../collaboration/proseSchema';
+import { proseJsonFromHtml } from '../collaboration/proseSchema';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import type { YjsDocument } from '../collaboration/YjsDocument';
 import { activeDocReadOnlyReason, readOnlyNotice } from '../store/documentRegistry';
@@ -131,14 +128,6 @@ function assertStillBound(expected: YjsDocument, deps: MirrorPageDeps): void {
 
 function defaultFetch(provider: string, externalId: string): Promise<FetchedMirrorContent> {
   return webClient.fetchIntegrationResource(provider, externalId);
-}
-
-/** Parse control-plane prose HTML with the registered editor schema (lenient —
- *  fits-to-schema, never throws on content; throws only if no editor loaded). */
-function proseJsonFromHtml(html: string): JSONContent {
-  const schema = getProseSchema();
-  const dom = new window.DOMParser().parseFromString(html, 'text/html');
-  return PMDOMParser.fromSchema(schema).parse(dom.body).toJSON() as JSONContent;
 }
 
 function mirrorMetaFrom(

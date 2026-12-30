@@ -31,6 +31,7 @@ import { useDocumentRegistry } from '../store/documentRegistry';
 import { pendingPagesForDoc, usePendingSyncPages } from '../store/pendingSyncPages';
 import { deleteDocumentFromStorage, loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { forgetKeptFiles, keptFilesOf } from '../store/storageRoom';
+import { isBeingMade } from '../store/beingMade';
 import { holdsRefusedSave } from '../store/refusedSaves';
 import { getDocProvider, useRelayDocumentStore } from '../store/relayDocumentStore';
 import { reclaimOrphanedBlobs } from '../store/trashStore';
@@ -120,8 +121,9 @@ export async function removeOfflineCopy(
     return getSyncStateManager().hasPendingChanges(docId) || pendingPagesForDoc(docId).length > 0 || Object.values(pending).includes(docId);
   };
   if (isOpen()) return 'open';
-  // A save the workspace refused for good is in the stored copy alone (DSK-315).
-  if (isQueued() || holdsRefusedSave(docId)) return 'unsynced';
+  // A save the workspace refused for good is in the stored copy alone (DSK-315),
+  // and so can a new document be.
+  if (isQueued() || holdsRefusedSave(docId) || isBeingMade(docId)) return 'unsynced';
   const workspaceId = activeWorkspaceId();
   // What's judged below must still be what's stored when it goes: sending a
   // file can take minutes, and a note written meanwhile is nowhere else.

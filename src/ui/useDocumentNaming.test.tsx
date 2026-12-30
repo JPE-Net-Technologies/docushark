@@ -96,6 +96,26 @@ describe('naming a document from a leading heading (DSK-209)', () => {
     expect(rename).not.toHaveBeenCalled();
   });
 
+  it('starts over with each document: what was written in the last one doesn’t count', () => {
+    open();
+    editor.commands.insertContent('Some words');
+    usePersistenceStore.setState({ currentDocumentId: 'doc-2' });
+    editor.commands.setContent('<h1>Old heading</h1><p>Old body</p>');
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    expect(name()).toBe(UNTITLED_DOCUMENT_NAME);
+  });
+
+  it('and with each page of a workspace document, which has an editor of its own', () => {
+    usePersistenceStore.setState({ currentDocumentName: UNTITLED_DOCUMENT_NAME, currentDocumentId: 'doc-1', renameDocument: rename });
+    const { rerender } = renderHook((shown: Editor) => useDocumentNaming(shown), { initialProps: editor });
+    editor.commands.insertContent('Some words');
+    const next = new Editor({ element: document.createElement('div'), extensions: [StarterKit], content: '<h1>Old heading</h1><p>Old body</p>' });
+    rerender(next);
+    next.commands.setTextSelection(next.state.doc.content.size - 1);
+    expect(name()).toBe(UNTITLED_DOCUMENT_NAME);
+    next.destroy();
+  });
+
   it("doesn't act on a collaborator's heading", () => {
     open();
     const { schema } = editor.state;

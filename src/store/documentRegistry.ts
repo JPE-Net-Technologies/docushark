@@ -108,12 +108,13 @@ interface DocumentRegistryActions {
    */
   reconcileLocalDocuments: (localMetas: DocumentMetadata[]) => void;
 
-  /** Register a remote document */
+  /** Register a remote document, of the workspace that's signed in to unless `workspaceId` says which. */
   registerRemote: (
     metadata: DocumentMetadata,
     relayId: string,
     permission: Permission,
-    syncState?: SyncState
+    syncState?: SyncState,
+    workspaceId?: string
   ) => void;
 
   /** Register multiple remote documents (batch) */
@@ -310,7 +311,7 @@ export const useDocumentRegistry = create<DocumentRegistryState & DocumentRegist
         });
       },
 
-      registerRemote: (metadata, relayId, permission, syncState = 'synced') => {
+      registerRemote: (metadata, relayId, permission, syncState = 'synced', workspaceId = activeWorkspaceId()) => {
         // JP-459: a document the caller holds no grant on must not enter the
         // registry at all. It would render as an offline/idle row that can never
         // load, and its title alone is exposure.
@@ -329,7 +330,7 @@ export const useDocumentRegistry = create<DocumentRegistryState & DocumentRegist
           const record: RemoteDocument = toRemoteDocument(
             metadata,
             originRelayId,
-            activeWorkspaceId(),
+            workspaceId,
             permission,
             syncState,
           );

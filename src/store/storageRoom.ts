@@ -18,6 +18,7 @@
  * - not with a save queued in this tab, or a page made offline that is still
  *   to be sent from any tab. Another tab's queued save is in its queue and the
  *   offline cache, so its copy isn't all there is;
+ * - not a new document that the workspace doesn't have everything of yet;
  * - not with whiteboard notes, a list of deleted ones, or PDF settings, which
  *   don't sync.
  *
@@ -34,6 +35,7 @@
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { STORAGE_KEYS, type DiagramDocument } from '../types/Document';
 import { notesByKey } from '../types/Whiteboard';
+import { isBeingMade } from './beingMade';
 import { pendingPagesForDoc, usePendingSyncPages } from './pendingSyncPages';
 import { useRelayDocumentStore } from './relayDocumentStore';
 import { forgetKeptFiles, readKeptFiles, writeKeptFiles } from './keptFiles';
@@ -97,7 +99,7 @@ export function copiesThatMayGo(keep: ReadonlySet<string>): Copy[] {
     const key = localStorage.key(i);
     if (!key?.startsWith(STORAGE_KEYS.DOCUMENT_PREFIX)) continue;
     const id = key.slice(STORAGE_KEYS.DOCUMENT_PREFIX.length);
-    if (keep.has(id) || refused[id] !== undefined) continue;
+    if (keep.has(id) || refused[id] !== undefined || isBeingMade(id)) continue;
     const text = localStorage.getItem(key);
     // Written by JSON.stringify, so a workspace document's copy says exactly
     // this: a personal one needn't be parsed to be passed over.

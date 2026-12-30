@@ -91,14 +91,14 @@ describe('createRelayDocumentAs (JP-13)', () => {
 
   it('returns ok:false with the relay error when saveToHost rejects', async () => {
     installProvider(async () => {
-      throw new Error('Relay unreachable');
+      throw new RelayError(503, '/api/docs/x', 'Relay unavailable');
     });
 
     const result = await usePersistenceStore.getState().createRelayDocumentAs('JP-13 sad');
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.error).toContain('Relay unreachable');
+    expect(result.error).toContain('Relay unavailable');
 
     // DSK-195: the copy stays, honestly, as a LOCAL document. It used to keep
     // a relay flag for a record the relay never received.
