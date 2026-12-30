@@ -22,6 +22,8 @@ interface TransferStoreState {
   direction: TransferDirection | null;
   /** Error from the last failed transfer (cleared on the next `begin`). */
   error: string | null;
+  /** The transfer of another tab, or one that a closed app left behind, until that's through. */
+  elsewhere: { docId: string; direction: TransferDirection } | null;
 }
 
 interface TransferStoreActions {
@@ -35,7 +37,7 @@ interface TransferStoreActions {
   reset: () => void;
 }
 
-const initialState: TransferStoreState = {
+const initialState: Omit<TransferStoreState, 'elsewhere'> = {
   phase: 'idle',
   docId: null,
   direction: null,
@@ -44,6 +46,7 @@ const initialState: TransferStoreState = {
 
 export const useTransferStore = create<TransferStoreState & TransferStoreActions>()((set) => ({
   ...initialState,
+  elsewhere: null,
   begin: (docId, direction) => set({ phase: 'preparing', docId, direction, error: null }),
   setPhase: (phase) => set({ phase }),
   fail: (error) => set({ phase: 'failed', error }),
@@ -58,9 +61,11 @@ export function isTransferRunning(phase: TransferState): boolean {
 /** Where a document is on its way to. */
 export type Moving = 'moving-to-personal' | 'moving-to-workspace';
 
-type Transfer = Pick<TransferStoreState, 'phase' | 'docId' | 'direction'>;
-function movingOf({ phase, docId, direction }: Transfer, id: string | null): Moving | null {
-  if (id === null || docId !== id) return null;
+type Transfer = Omit<TransferStoreState, 'error'>;
+function movingOf({ phase, docId, direction, elsewhere }: Transfer, id: string | null): Moving | null {
+  if (id === null) return null;
+  if (elsewhere?.docId === id) return elsewhere.direction === 'to-personal' ? 'moving-to-personal' : 'moving-to-workspace';
+  if (docId !== id) return null;
   if (direction === 'to-personal') return isTransferRunning(phase) ? 'moving-to-personal' : null;
   // The workspace has it by then, and it's still to be opened from there. `reset` ends it.
   return isTransferRunning(phase) || phase === 'committed' ? 'moving-to-workspace' : null;
@@ -78,7 +83,10 @@ export const whereMoving = (id: string | null): Moving | null => movingOf(useTra
 export const useWhereMoving = (id: string | null): Moving | null => useTransferStore((state) => movingOf(state, id));
 
 /** Whether any document is on its way, or still to be opened where it went. The next one waits for that. */
-export const isMoveUnderWay = (): boolean => whereMoving(useTransferStore.getState().docId) !== null;
+export function isMoveUnderWay(): boolean {
+  const { docId, elsewhere } = useTransferStore.getState();
+  return elsewhere !== null || whereMoving(docId) !== null;
+}
 
 /** Human-readable label for a transfer phase (for inline progress UI). */
 export function transferPhaseLabel(direction: TransferDirection | null, phase: TransferState): string {

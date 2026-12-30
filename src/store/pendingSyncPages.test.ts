@@ -15,6 +15,8 @@ import {
   withholdPendingProseFromBody,
 } from './pendingSyncPages';
 import type { DiagramDocument } from '../types/Document';
+import { usePageStore } from './pageStore';
+import { useRichTextPagesStore } from './richTextPagesStore';
 
 function docWithProse(pages: Record<string, string>): DiagramDocument {
   return {
@@ -55,6 +57,23 @@ describe('pendingSyncPages store', () => {
     usePendingSyncPages.getState().clearPending('p1');
     expect(isPagePendingSync('p1')).toBe(false);
     expect(pendingPagesForDoc('doc-1')).toEqual([]);
+  });
+
+  it('goes with its page when that’s deleted', () => {
+    const pages = usePageStore.getState();
+    const writing = useRichTextPagesStore.getState();
+    const all = [pages.createPage('One'), pages.createPage('Two'), writing.createPage('First'), writing.createPage('Second')] as const;
+    const [one, two, first, second] = all;
+    all.forEach((id) => usePendingSyncPages.getState().markPending(id, 'doc-1'));
+    pages.deletePage(two);
+    writing.deletePage(second);
+    expect(pendingPagesForDoc('doc-1')).toEqual([one, first]);
+    // The last page stays, and so does its mark.
+    usePageStore.getState().pageOrder.filter((id) => id !== one).forEach((id) => pages.deletePage(id));
+    useRichTextPagesStore.getState().pageOrder.filter((id) => id !== first).forEach((id) => writing.deletePage(id));
+    pages.deletePage(one);
+    writing.deletePage(first);
+    expect(pendingPagesForDoc('doc-1')).toEqual([one, first]);
   });
 
   it('clearDoc drops only that doc’s markers', () => {

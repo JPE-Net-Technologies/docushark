@@ -61,6 +61,8 @@ export interface TransferRecord {
    * taken it. Null before, and once it has said that it didn't.
    */
   sentTo?: string | null;
+  /** The tab that runs it holds the lock for as long as it does. The DocuShark of before takes none. */
+  isLocked?: boolean;
   /** The personal copy a move to Personal makes. */
   personalId?: string;
   /** Timestamp when transfer started */
@@ -158,7 +160,11 @@ export interface TransferServiceDeps {
 
 // ============ Constants ============
 
-const TRANSFER_STORAGE_KEY = 'docushark-pending-transfer';
+export const TRANSFER_STORAGE_KEY = 'docushark-pending-transfer';
+/** Held by the tab that runs a transfer. One that's closed lets go of it. */
+const TRANSFER_LOCK = 'docushark-transfer';
+/** Not every webview has them. */
+const locks = (): LockManager | undefined => (typeof navigator === 'undefined' ? undefined : navigator.locks);
 const DEFAULT_TIMEOUT = 30000;
 /** How long after a delete that may have worked the relay is asked again. */
 const DELETE_AGAIN_AFTER = 3000;
@@ -250,11 +256,22 @@ export class DocumentTransferService {
     return this.executeTransfer(docId, 'to-personal', options);
   }
 
+  /** The transfer that's noted as running. It's this tab's own, another one's, or one that was interrupted. */
+  noted(): Pick<TransferRecord, 'documentId' | 'direction' | 'sentTo' | 'isLocked'> | null {
+    return this.loadPendingTransfer();
+  }
+
   /**
    * Check for and recover any interrupted transfers.
-   * Call this on application startup.
+   * Call this on application startup. One that another tab runs isn't interrupted:
+   * this waits for it to end there, and it is if that tab is closed first.
    */
   async recoverPendingTransfer(): Promise<TransferResult | null> {
+    if (!this.loadPendingTransfer()) return null;
+    return locks() ? locks()!.request(TRANSFER_LOCK, () => this.recover()) : this.recover();
+  }
+
+  private async recover(): Promise<TransferResult | null> {
     const record = this.loadPendingTransfer();
     if (!record) {
       return null;
@@ -321,9 +338,24 @@ export class DocumentTransferService {
   // ============ Internal Methods ============
 
   /**
-   * Execute a transfer with two-phase commit.
+   * One transfer at a time, in all tabs together: there's one record of what to
+   * do should the app close meanwhile.
    */
   private async executeTransfer(
+    docId: string,
+    direction: TransferDirection,
+    options: TransferOptions
+  ): Promise<TransferResult> {
+    const another: TransferResult = { success: false, error: 'Another transfer is in progress' };
+    if (this.isTransferInProgress()) return another;
+    const run = () => this.runTransfer(docId, direction, options);
+    return locks() ? locks()!.request(TRANSFER_LOCK, { ifAvailable: true }, (lock) => (lock ? run() : another)) : run();
+  }
+
+  /**
+   * Execute a transfer with two-phase commit.
+   */
+  private async runTransfer(
     docId: string,
     direction: TransferDirection,
     options: TransferOptions
@@ -333,11 +365,6 @@ export class DocumentTransferService {
       timeout = DEFAULT_TIMEOUT,
       overrideTombstone = false,
     } = options;
-
-    // Prevent concurrent transfers
-    if (this.isTransferInProgress()) {
-      return { success: false, error: 'Another transfer is in progress' };
-    }
 
     // PHASE 1: PREPARE
     onProgress?.('preparing');
@@ -425,6 +452,7 @@ export class DocumentTransferService {
       direction,
       state: 'preparing',
       ...(doc ? { originalDocument: JSON.parse(JSON.stringify(doc)) as DiagramDocument, sentTo: null } : {}),
+      isLocked: locks() !== undefined,
       startedAt: Date.now(),
     };
 

@@ -9,7 +9,7 @@ import { immer } from 'zustand/middleware/immer';
 import { nanoid } from 'nanoid';
 import { Page, createPage } from '../types/Document';
 import { CANVAS_PAGE_BASE, nextDefaultPageName } from './pageNaming';
-import { isPagePendingSync } from './pendingSyncPages';
+import { isPagePendingSync, usePendingSyncPages } from './pendingSyncPages';
 import type { CanvasPageList } from '../collaboration/YjsDocument';
 import { useDocumentStore } from './documentStore';
 import { useSessionStore } from './sessionStore';
@@ -177,6 +177,7 @@ export const usePageStore = create<PageState & PageActions>()(
           draft.activePageId = draft.pageOrder[newIndex] ?? draft.pageOrder[0] ?? null;
         }
       });
+      usePendingSyncPages.getState().clearPending(id);
 
       // If we switched pages, load the new active page content
       if (wasActive) {

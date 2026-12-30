@@ -87,6 +87,12 @@ Open it from **Tools → Version history**, or from **Version history** on the d
 
 The **Trash**, on the left of Documents, restores a document (as a local document, outside any collection) or deletes it for good. It belongs to this device, so a document you delete here isn't in the Trash on another one, and it keeps up to 50 documents, for 7 days each.
 
+## Several tabs or windows {#several-tabs}
+
+DocuShark can be open in more than one tab or window. What you do in one shows in the others: documents and collections, style profiles, shape libraries and icons, and what you write in a document that's open in both.
+
+If you change the same document on this device in two of them before either has saved, both versions stay. One keeps its name, and the other becomes a document of its own, such as "Field notes (other version)". A workspace's documents don't need this: changes made at the same time are merged.
+
 ## Offline {#offline}
 
 DocuShark works offline, but what's available depends on where a document lives:

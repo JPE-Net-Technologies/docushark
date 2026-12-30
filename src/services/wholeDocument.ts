@@ -24,10 +24,12 @@ import { deriveBlobReferences } from '../storage/AssetBundler';
 import { runBeforeDocumentSwitch } from '../store/autoSaveGuard';
 import { relaySessionUsable } from '../store/connectionStore';
 import { whyNotLive } from '../store/notLive';
+import { usePageStore } from '../store/pageStore';
 import { pendingPagesForDoc } from '../store/pendingSyncPages';
 import { NoRoomToOpenError, usePersistenceStore, withNotesFromHere } from '../store/persistenceStore';
 import { holdsRefusedSave } from '../store/refusedSaves';
 import { RelayDocumentUnavailableOfflineError, editorCopy, useRelayDocumentStore } from '../store/relayDocumentStore';
+import { useRichTextPagesStore } from '../store/richTextPagesStore';
 import { wantNone } from '../store/wantedDocument';
 import type { DiagramDocument } from '../types/Document';
 import { MoveStoppedError, type MoveStop } from './transferErrors';
@@ -39,7 +41,9 @@ const isOpen = (docId: string) => usePersistenceStore.getState().currentDocument
 
 /** Whether the open document has all the workspace does, now, with this device's sync data and the pages made offline. */
 function isWhole(docId: string): boolean {
-  return isOpen(docId) && isInStep(docId) && pendingPagesForDoc(docId).length === 0;
+  // One that another tab made isn't here. That tab hands it over.
+  const isHere = (id: string) => id in usePageStore.getState().pages || id in useRichTextPagesStore.getState().pages;
+  return isOpen(docId) && isInStep(docId) && !pendingPagesForDoc(docId).some(isHere);
 }
 
 /**

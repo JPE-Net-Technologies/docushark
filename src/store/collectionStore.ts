@@ -29,6 +29,8 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { nanoid } from 'nanoid';
 import type { RelayCollectionDef } from '../api/relayClient';
+import { mergeChanges } from './mergeChanges';
+import { sharedBetweenTabs } from './sharedBetweenTabs';
 
 /**
  * Where a collection lives:
@@ -136,6 +138,33 @@ const initialState: CollectionState = {
   assignments: {},
   workspaceId: null,
 };
+
+/** The collections `belongs` picks, with what's in them. */
+function only(belongs: (c: Collection) => boolean, { collections = {}, assignments = {} }: Partial<CollectionState>) {
+  const picked = Object.fromEntries(Object.entries(collections).filter(([, c]) => belongs(c)));
+  return {
+    collections: picked,
+    assignments: Object.fromEntries(Object.entries(assignments).filter(([, id]) => id in picked)),
+  };
+}
+
+const personalOf = (state: Partial<CollectionState>) => only((c) => !isWorkspaceCollection(c), state);
+
+/** These personal collections beside our workspace's, which are each tab's own: another can be in another workspace. */
+function withOurWorkspace(personal: Pick<CollectionState, 'collections' | 'assignments'>, ours: CollectionState): CollectionState {
+  const workspace = only(isWorkspaceCollection, ours);
+  return {
+    collections: { ...personal.collections, ...workspace.collections },
+    assignments: { ...personal.assignments, ...workspace.assignments },
+    workspaceId: ours.workspaceId,
+  };
+}
+
+const sharedCollections = sharedBetweenTabs<CollectionState>('docushark-collections', {
+  // Once more, since one tab can have put a document into a collection that the other deleted.
+  merge: (base, theirs, ours) =>
+    withOurWorkspace(personalOf(mergeChanges<Partial<CollectionState>>(personalOf(base), personalOf(theirs), personalOf(ours))), ours),
+});
 
 export const useCollectionStore = create<CollectionState & CollectionActions>()(
   persist(
@@ -286,6 +315,7 @@ export const useCollectionStore = create<CollectionState & CollectionActions>()(
     {
       name: 'docushark-collections',
       version: 2,
+      storage: sharedCollections.storage,
       migrate: (persisted, version) => migrateCollections(persisted, version),
       // `workspaceId` came later, without a new version: a build that doesn't
       // know it leaves it out, and then the workspace's are read again.
@@ -297,6 +327,8 @@ export const useCollectionStore = create<CollectionState & CollectionActions>()(
     }
   )
 );
+
+sharedCollections.follow(useCollectionStore, (stored, state) => withOurWorkspace(personalOf(stored), state));
 
 /** The longest name a workspace takes for a collection, in characters. */
 export const MAX_COLLECTION_NAME_LENGTH = 120;

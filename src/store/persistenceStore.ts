@@ -56,7 +56,6 @@ import type { NotLiveReason } from './notLive';
 import { isMovingToTrash } from './movingToTrash';
 import { wantNone } from './wantedDocument';
 import { whereMoving, type Moving } from './transferStore';
-import { forgetMovedDocument } from './movedDocuments';
 import { belongsToAnotherWorkspace, documentWorkspaceId } from './documentWorkspace';
 import { useTrashStore } from './trashStore';
 import type { MoveToTrashOptions } from '../storage/TrashStorage';
@@ -68,6 +67,8 @@ import { registerOpenDocumentIdSource } from '../collaboration/openDocumentSourc
 import { useWhiteboardStore } from './whiteboardStore';
 import { mayBeElsewhere, sawCopy } from './notesElsewhere';
 import { deletionsToStore, mergeNotes, type WhiteboardState } from '../types/Whiteboard';
+import { sharedBetweenTabs } from './sharedBetweenTabs';
+import { hasSameContent, isShownNowhereElse, LOOKED_FIRST, noteChangedFrom, noteStored, showsStored, versionBefore } from './shownVersion';
 import { blobStorage } from '../storage/BlobStorage';
 import { collectBlobReferences, deriveBlobReferences } from '../storage/AssetBundler';
 import {
@@ -407,8 +408,8 @@ export interface PersistenceActions {
   saveDocument: () => void;
   /** Save the current document with a new name */
   saveDocumentAs: (name: string) => void;
-  /** Load a document by ID */
-  loadDocument: (id: string) => boolean;
+  /** Load a document by ID. `stay`: at the pages that are open now, for another version of the same document. */
+  loadDocument: (id: string, options?: { stay?: boolean }) => boolean;
   /** Delete a document by ID (soft delete → moves it to the Trash). */
   /** Move a document to the Trash. False when the Trash had no room to keep it: nothing was deleted. */
   deleteDocument: (id: string, options?: Pick<MoveToTrashOptions, 'behind'>) => boolean;
@@ -535,7 +536,7 @@ export class NoRoomToOpenError extends Error {
 export function saveDocumentToStorage(doc: DiagramDocument): void {
   let made: MadeRoom;
   try {
-    made = setItemMakingRoom(`${STORAGE_KEYS.DOCUMENT_PREFIX}${doc.id}`, JSON.stringify(doc), keptWhileWriting([doc.id]), {
+    made = setItemMakingRoom(`${STORAGE_KEYS.DOCUMENT_PREFIX}${doc.id}`, LOOKED_FIRST + JSON.stringify(doc), keptWhileWriting([doc.id]), {
       headroom: true,
     });
   } catch (error) {
@@ -549,6 +550,7 @@ export function saveDocumentToStorage(doc: DiagramDocument): void {
   }
   // Its copy counts its files as in use again.
   forgetKeptFiles([doc.id]);
+  noteStored(doc);
 }
 
 /**
@@ -594,6 +596,7 @@ export function loadDocumentPdfSettings(id: string): import('../types/PDFExport'
  * `before`, the copy there was, had everything.
  */
 function stampChange(doc: DiagramDocument, before: DiagramDocument = doc): void {
+  noteChangedFrom(doc, before.modifiedAt);
   doc.modifiedAt = Date.now();
   if (!doc.isRelayDocument) return;
   if (isInStep(doc.id)) {
@@ -719,7 +722,6 @@ export function deleteDocumentFromStorage(id: string): void {
   try {
     const key = `${STORAGE_KEYS.DOCUMENT_PREFIX}${id}`;
     localStorage.removeItem(key);
-    forgetMovedDocument(id);
   } catch (error) {
     console.error('Failed to delete document from localStorage:', error);
   }
@@ -836,6 +838,7 @@ function listInPlaceOf(docId: string, doc: DiagramDocument): void {
   if (doc.id !== docId) registry.removeDocument(docId);
   registry.registerLocal(metadata);
   if (!isOpen) return;
+  showsStored(doc);
   registry.setActiveDocument(doc.id);
   localStorage.setItem(STORAGE_KEYS.CURRENT_DOCUMENT, doc.id);
 }
@@ -901,7 +904,7 @@ export function isProseHtmlEmpty(html: string): boolean {
  * extra pages? Biased toward returning `false` (treat as having content) so the
  * JP-384 skip-persist guard can never drop a document that holds anything.
  */
-function isDocumentContentEmpty(doc: DiagramDocument): boolean {
+export function isDocumentContentEmpty(doc: DiagramDocument): boolean {
   // More than one canvas/prose page is itself a deliberate edit.
   if (doc.pageOrder.length > 1) return false;
   if ((doc.richTextPages?.pageOrder.length ?? 0) > 1) return false;
@@ -945,6 +948,30 @@ function isPristineUntitled(currentDocumentId: string | null, doc: DiagramDocume
     doc.name === UNTITLED_DOCUMENT_NAME &&
     isDocumentContentEmpty(doc)
   );
+}
+
+/** Whether another tab has deleted the open personal document. It's stored again only for a change made here. */
+export function wasDeletedElsewhere(): boolean {
+  const { currentDocumentId: id, documents } = usePersistenceStore.getState();
+  if (!id || !documents[id] || isRelayDocId(id)) return false;
+  return localStorage.getItem(`${STORAGE_KEYS.DOCUMENT_PREFIX}${id}`) === null;
+}
+
+/** What a copy of a document keeps of it besides its content: its dates, tags and settings, not its workspace. */
+function personalSettingsOf({ createdAt, tags, settings, pdfSettings }: DiagramDocument): DiagramDocument {
+  return { createdAt, tags, settings, pdfSettings } as DiagramDocument;
+}
+
+/** The document with the pages open that are open here, where it still has them. */
+function withOpenPages(doc: DiagramDocument): DiagramDocument {
+  const canvas = usePageStore.getState().activePageId;
+  const writing = useRichTextPagesStore.getState().activePageId;
+  const { pages, richTextPages } = doc;
+  return {
+    ...doc,
+    ...(canvas && pages[canvas] ? { activePageId: canvas } : {}),
+    ...(writing && richTextPages?.pages[writing] ? { richTextPages: { ...richTextPages, activePageId: writing } } : {}),
+  };
 }
 
 /**
@@ -1186,6 +1213,9 @@ function leaveCollabSessionForLocalDocument(): void {
   if (collab.isActive) collab.leaveDocument();
 }
 
+/** The document index, which every tab writes whole (`sharedBetweenTabs.ts`). */
+const sharedIndex = sharedBetweenTabs<Pick<PersistenceState, 'documents'>>(STORAGE_KEYS.DOCUMENT_INDEX);
+
 export const usePersistenceStore = create<PersistenceState & PersistenceActions>()(
   persist(
     (set, get) => ({
@@ -1291,8 +1321,15 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         }
 
         // Get existing document for createdAt timestamp and old blob references
-        const existingDoc = docId ? loadDocumentFromStorage(docId) : undefined;
-        const oldBlobRefs = new Set(existingDoc?.blobReferences ?? []);
+        let existingDoc = loadDocumentFromStorage(docId);
+        let name = state.currentDocumentName;
+
+        // It's open in another tab too, and was saved there since it was shown
+        // here. Saved over it, this version would take that one's changes away,
+        // so it becomes a document of its own, if it has any changes itself.
+        const shownBefore = existingDoc && versionBefore(existingDoc);
+        const other = shownBefore ? existingDoc : null;
+        const oldBlobRefs = new Set(other ? [] : (existingDoc?.blobReferences ?? []));
 
         // Create document from current state. Throws DocumentIntegrityError if
         // any page is internally inconsistent — refuse the save in that case
@@ -1302,11 +1339,22 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           if (isBeingMade(docId) && isCollabContentDoc(docId)) takeText(useCollaborationStore.getState().getYjsDocument()!);
           doc = createDocumentFromPageStore(
             docId,
-            state.currentDocumentName,
+            name,
             // Without a stored copy (another tab removed it, DSK-310), who it's
             // shared with, its tags and its dates come from the index.
-            existingDoc ?? (state.documents[docId] as DiagramDocument | undefined)
+            shownBefore ?? existingDoc ?? (state.documents[docId] as DiagramDocument | undefined)
           );
+          if (shownBefore && other) {
+            const isNew = !hasSameContent(doc, shownBefore) || isShownNowhereElse();
+            if (!isNew || hasSameContent(doc, other)) {
+              set({ isDirty: false });
+              return;
+            }
+            docId = nanoid();
+            name = `${name} (other version)`;
+            existingDoc = null;
+            doc = createDocumentFromPageStore(docId, name, personalSettingsOf(shownBefore));
+          }
         } catch (err) {
           if (err instanceof DocumentIntegrityError) {
             useNotificationStore.getState().error(
@@ -1322,6 +1370,11 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // (DSK-310): a workspace document stays one.
         if (!existingDoc && (isRelayDocId(docId) || isCollabContentDoc(docId))) doc.isRelayDocument = true;
         if (existingDoc) stampChange(doc, existingDoc);
+        // Stored again with nothing changed, as after opening another page: a new
+        // date would look like a change to a tab that has it open too.
+        if (existingDoc && !doc.isRelayDocument && hasSameContent(doc, existingDoc)) {
+          doc.modifiedAt = existingDoc.modifiedAt;
+        }
 
         // JP-384: never persist a pristine, never-saved "Untitled Document"
         // (default name + no content). The unload / boot-flush save would
@@ -1351,12 +1404,14 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
         // Save to localStorage
         saveDocumentToStorage(doc);
+        showsStored(doc);
 
         // Update metadata index
         const metadata = getDocumentMetadata(doc);
 
         set((state) => ({
           currentDocumentId: docId,
+          currentDocumentName: name,
           documents: {
             ...state.documents,
             [docId!]: metadata,
@@ -1377,6 +1432,17 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // If relay document, push to the relay via REST — or cache + queue
         // for replay when offline so the edit isn't lost (JP-106).
         pushRelaySaveOrQueue(doc, 'saveDocument');
+
+        if (other) {
+          useNotificationStore.getState().notify({
+            message: `“${other.name}” was changed in another tab. This tab’s version is now a document of its own, “${name}”.`,
+            severity: 'warning',
+            category: 'permanent',
+            duration: 0,
+            actionLabel: 'Open the other version',
+            onAction: () => get().loadDocument(other.id),
+          });
+        }
       },
 
       // Save with a new name
@@ -1404,6 +1470,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
         // Save to localStorage
         saveDocumentToStorage(doc);
+        showsStored(doc);
 
         // The copy is a LOCAL document. If the original is a relay document,
         // leave its session before the copy becomes the open document, or the
@@ -1433,7 +1500,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       },
 
       // Load a document by ID
-      loadDocument: (id: string): boolean => {
+      loadDocument: (id: string, { stay = false }: { stay?: boolean } = {}): boolean => {
         // Commit any pending autosave under the *current* docId before we
         // flip currentDocumentId. Otherwise the debounced save would fire
         // later and write the new doc's content under the old doc's id —
@@ -1450,7 +1517,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
         // Load into page store (migration-gated)
         try {
-          loadDocumentToPageStore(doc);
+          loadDocumentToPageStore(stay ? withOpenPages(doc) : doc);
         } catch (e) {
           if (e instanceof DocumentVersionError) {
             useNotificationStore.getState().error(e.message);
@@ -1467,6 +1534,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           isAwaitingRelayLoad: false,
           relayDocContentPending: false,
         });
+        showsStored(doc);
 
         // Register in document registry and set as active
         const metadata = getDocumentMetadata(doc);
@@ -1765,6 +1833,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
           // Load into page store
           loadDocumentToPageStore(doc);
+          showsStored(doc);
 
           // Update metadata index
           const metadata = getDocumentMetadata(doc);
@@ -2254,6 +2323,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
       // a browser that stored "off" recovers on its next load and older code
       // still reads what this writes.
       version: 1,
+      storage: sharedIndex.storage,
       partialize: (state) => ({
         // Only the document index, never current-document state or the
         // autosave switch.
@@ -2269,6 +2339,12 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
     }
   )
 );
+
+sharedIndex.follow(usePersistenceStore, ({ documents }, { currentDocumentId: open, documents: here }) => {
+  // The open document stays listed though another tab deleted it: its next save stores it again.
+  const openHere = open ? here[open] : undefined;
+  return { documents: open && openHere ? { [open]: openHere, ...documents } : documents };
+});
 
 /**
  * True when `docId` is a relay/cloud document. Classified by the durable

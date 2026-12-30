@@ -4,9 +4,9 @@
  * taken back without touching what the editor has open.
  */
 import { RelayError } from '../api/relayClient';
+import { ensureCollabSessionForDoc } from '../collaboration/ensureCollabSession';
 import { activeWorkspaceId } from '../store/activeWorkspace';
 import { useDocumentRegistry } from '../store/documentRegistry';
-import { movedDocuments, rememberMovedDocument } from '../store/movedDocuments';
 import { useNotificationStore } from '../store/notificationStore';
 import { ensureDocBlobsLocal } from '../store/offlineAvailability';
 import {
@@ -15,45 +15,22 @@ import {
   saveDocumentToStorage,
   usePersistenceStore,
 } from '../store/persistenceStore';
-import { relaySessionUsable } from '../store/connectionStore';
+import { relaySessionUsable, useConnectionStore } from '../store/connectionStore';
 import { getDocProvider, hasRelayDocumentProvider, useRelayDocumentStore } from '../store/relayDocumentStore';
+import { onOtherTabWrote } from '../store/sharedBetweenTabs';
+import { useTransferStore } from '../store/transferStore';
 import { useUserStore } from '../store/userStore';
 import { getDocumentMetadata } from '../types/Document';
-import { initTransferService } from './DocumentTransferService';
+import { initTransferService, TRANSFER_STORAGE_KEY, type DocumentTransferService } from './DocumentTransferService';
 import { maybeInWorkspaceText } from './transferErrors';
 import { openToMove, takeWhole } from './wholeDocument';
 
-/** List the documents that moves made here, where another tab wrote the list without them (`movedDocuments.ts`). */
-function listMovedDocuments(): void {
-  for (const id of movedDocuments()) {
-    if (id in usePersistenceStore.getState().documents) continue;
-    const stored = loadDocumentFromStorage(id);
-    // Moved to a workspace since: that one lists it.
-    if (stored?.isRelayDocument !== false) continue;
-    const metadata = getDocumentMetadata(stored);
-    const lists = [
-      () => usePersistenceStore.setState((state) => ({ documents: { ...state.documents, [id]: metadata } })),
-      () => useDocumentRegistry.getState().registerLocal(metadata),
-    ];
-    for (const addTo of lists) {
-      try {
-        addTo();
-      } catch (error) {
-        // No room to write it down. It's listed until DocuShark closes, and again at the next start.
-        console.error('[transfers] could not store a list of documents:', error);
-      }
-    }
-  }
-}
-
 /** Set the service up, and deal with a transfer that a crash or a reload interrupted. */
 export function startDocumentTransfers(): void {
-  listMovedDocuments();
   const service = initTransferService({
     loadDocument: (id) => loadDocumentFromStorage(id),
     saveDocument: (doc) => {
       saveDocumentToStorage(doc);
-      if (doc.isRelayDocument === false) rememberMovedDocument(doc.id);
       const metadata = getDocumentMetadata(doc);
       usePersistenceStore.setState((state) => ({
         documents: { ...state.documents, [doc.id]: metadata },
@@ -109,12 +86,40 @@ export function startDocumentTransfers(): void {
       }));
     },
   });
-  service
-    .recoverPendingTransfer()
-    .then((result) => {
-      if (!result?.unsettled || !result.document) return;
+  const seeThrough = (): void => void seeTransferThrough(service).catch((error) => console.error('[transfers] recovery failed:', error));
+  seeThrough();
+  // Without a lock nothing here says whether the other tab still runs it.
+  onOtherTabWrote((key) => key === TRANSFER_STORAGE_KEY && service.noted()?.isLocked && seeThrough());
+}
+
+/**
+ * Deal with a transfer that this tab doesn't run. A crash or a reload has
+ * interrupted it, which is put right here, or another tab runs it: then the
+ * document can't be changed here either until it's through, and goes on from the
+ * workspace if it has moved there.
+ */
+async function seeTransferThrough(service: DocumentTransferService): Promise<void> {
+  const noted = service.noted();
+  if (!noted || useTransferStore.getState().elsewhere) return;
+  const { documentId: id, direction } = noted;
+  useTransferStore.setState({ elsewhere: { docId: id, direction } });
+  // Where it's sent is noted when it is.
+  let workspace = noted.sentTo;
+  const stop = onOtherTabWrote((key) => key === TRANSFER_STORAGE_KEY && (workspace = service.noted()?.sentTo ?? workspace));
+  try {
+    const result = await service.recoverPendingTransfer();
+    if (result?.unsettled && result.document) {
       useDocumentRegistry.getState().registerLocal(getDocumentMetadata(result.document));
       useNotificationStore.getState().warning(maybeInWorkspaceText(result.document.name), { category: 'permanent' });
-    })
-    .catch((error) => console.error('[transfers] recovery failed:', error));
+    }
+    const stored = direction === 'to-relay' ? loadDocumentFromStorage(id) : null;
+    if (stored?.isRelayDocument) {
+      const { host } = useConnectionStore.getState();
+      useDocumentRegistry.getState().registerRemote(getDocumentMetadata(stored), host?.address ?? 'unknown', 'owner', 'synced', workspace ?? undefined);
+      await ensureCollabSessionForDoc(id);
+    }
+  } finally {
+    stop();
+    useTransferStore.setState({ elsewhere: null });
+  }
 }
