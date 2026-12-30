@@ -1153,6 +1153,10 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
             currentDocumentName: docName,
             isDirty: false,
             lastSavedAt: null,
+            // The one before may have been waiting for its content, and nothing
+            // was saved meanwhile. This one has all of its own.
+            isAwaitingRelayLoad: false,
+            relayDocContentPending: false,
           });
         });
       },
