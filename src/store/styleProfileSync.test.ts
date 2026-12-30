@@ -23,7 +23,6 @@ import {
   removeStyleProfile,
   pullStyleProfiles,
   ensureStyleProfilesHydrated,
-  resetStyleProfileSync,
   toRelayDef,
   fromRelayDef,
 } from './styleProfileSync';
@@ -32,6 +31,7 @@ import { useStyleProfileStore, seedProfiles, type StyleProfile } from './stylePr
 import { getDocProvider, isCloudSignedIn } from './relayDocumentStore';
 import { useNotificationStore } from './notificationStore';
 import { RelayError, VersionConflictError, type RelayStyleProfileDef } from '../api/relayClient';
+import { leaveWorkspaceProfiles } from './workspaceStyleProfiles';
 
 const getDocProviderMock = getDocProvider as unknown as Mock;
 const authedMock = isCloudSignedIn as unknown as Mock;
@@ -74,7 +74,7 @@ function userProfiles(): StyleProfile[] {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  resetStyleProfileSync();
+  leaveWorkspaceProfiles();
   authedMock.mockReturnValue(true);
   notifyGetState.mockReturnValue({ error: errorSpy, warning: vi.fn(), success: vi.fn() });
   setProfiles([]);
@@ -279,7 +279,7 @@ describe('hydration', () => {
     getDocProviderMock.mockReturnValue(provider);
 
     await ensureStyleProfilesHydrated();
-    resetStyleProfileSync();
+    leaveWorkspaceProfiles();
     await ensureStyleProfilesHydrated();
 
     expect(provider.getStyleProfiles).toHaveBeenCalledTimes(2);
