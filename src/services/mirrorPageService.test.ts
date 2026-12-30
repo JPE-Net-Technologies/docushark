@@ -367,6 +367,31 @@ describe('mirror writes follow the open document (DSK-192)', () => {
       expect(stages).toEqual(['fetching', 'adding']);
     });
 
+    it.each([
+      ['before the workspace has it', undefined],
+      ['before it’s live', 10_000],
+    ])('adds nothing to another document that’s opened %s', async (_, bindAfterMs) => {
+      const { create, rename } = newDocumentOpens('doc-new', bindAfterMs);
+      const openAnother = () => {
+        usePersistenceStore.setState({ currentDocumentId: 'doc-A' });
+        useCollaborationStore.setState({ config: boundTo('doc-A'), isAdopted: true });
+      };
+      if (bindAfterMs === undefined) {
+        usePersistenceStore.setState({
+          newWorkspaceDocument: async () => {
+            const made = await create();
+            openAnother();
+            return made;
+          },
+        });
+      } else setTimeout(openAnother, 150);
+      await expect(importAsNewDocument('notion', 'p-1', {}, { fetchResource: async () => fetched() })).rejects.toMatchObject({
+        code: 'doc_changed',
+      });
+      expect(useRichTextPagesStore.getState().pageOrder).toEqual([]);
+      expect(rename).not.toHaveBeenCalled();
+    });
+
     it('drops the empty page a new document starts with, so the import is its only tab (DSK-206)', async () => {
       const starter = useRichTextPagesStore.getState().createPage('Prose');
       newDocumentOpens('doc-new');

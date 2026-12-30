@@ -218,12 +218,19 @@ const BIND_POLL_MS = 100;
  * replaced by the relay's page list a moment later, and the rename by its name
  * (both seen on the local stack).
  */
-function untilMirrorTarget(timeoutMs: number): Promise<void> {
-  if (canAddMirrorPage()) return Promise.resolve();
+function untilMirrorTarget(docId: string, timeoutMs: number): Promise<void> {
   return new Promise((resolve, reject) => {
     const started = Date.now();
-    const timer = setInterval(() => {
-      if (canAddMirrorPage()) {
+    const look = (): void => {
+      if (usePersistenceStore.getState().currentDocumentId !== docId) {
+        clearInterval(timer);
+        reject(
+          new MirrorPageError(
+            'doc_changed',
+            'Another document was opened before the page was in its new one, so the page was not imported. Import it again.',
+          ),
+        );
+      } else if (canAddMirrorPage()) {
         clearInterval(timer);
         resolve();
       } else if (Date.now() - started >= timeoutMs) {
@@ -235,7 +242,9 @@ function untilMirrorTarget(timeoutMs: number): Promise<void> {
           ),
         );
       }
-    }, BIND_POLL_MS);
+    };
+    const timer = setInterval(look, BIND_POLL_MS);
+    look();
   });
 }
 
@@ -275,7 +284,7 @@ export async function importAsNewDocument(
       `Couldn't create a document in your workspace (${created.error}), so the page was not imported.`,
     );
   }
-  await untilMirrorTarget(deps.bindTimeoutMs ?? BIND_TIMEOUT_MS);
+  await untilMirrorTarget(created.docId, deps.bindTimeoutMs ?? BIND_TIMEOUT_MS);
   // The page(s) a new document starts with, read once its session has adopted.
   const starterIds = [...useRichTextPagesStore.getState().pageOrder];
   const result = await addMirrorPage(provider, externalId, { fetchResource: async () => fetched }, { index: 0 });

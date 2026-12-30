@@ -568,7 +568,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         useNotificationStore
           .getState()
           .warning(
-            `Couldn't create the document in your workspace (${result.error}). It's open as a local document; you can move it to your workspace later.`,
+            `Couldn't create the document in your workspace (${result.error}). It's a local document instead; you can move it to your workspace later.`,
           );
       });
     });
@@ -968,8 +968,8 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       // authenticated relay session, join it on the relay so edits sync
       // immediately (convert-in-place keeps the same id). This is what turns
       // the post-sign-in "JOIN_DOC for unknown doc" rejection into a real
-      // synced session.
-      if (docId === currentDocumentId && signedIn) {
+      // synced session. Another one opened meanwhile keeps its own.
+      if (signedIn) {
         // Open the just-promoted (now relay) doc live. `ensureCollabSessionForDoc`
         // handles both a REST-only sign-in (cold start → `startSession`) and an
         // already-active session (→ `switchDocument`); calling `switchDocument`
