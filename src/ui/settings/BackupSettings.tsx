@@ -7,13 +7,13 @@
  * - Conflict resolution for merge-mode imports
  */
 
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import { FileText, Image as ImageIcon, Palette, Paintbrush, Library, Settings, Package } from 'lucide-react';
 import { Icon } from '../icons';
 import type {
   BackupOptions,
   ArchiveProgress,
-  ArchiveValidationResult,
+  BackupValidationResult,
   RestoreConflict,
   ConflictResolution,
   RestoreMode,
@@ -25,7 +25,13 @@ import {
   createAndDownloadBackup,
   getLastBackupTimestamp,
 } from '../../storage/BackupExportService';
-import { validateBackup, restoreBackup } from '../../storage/BackupImportService';
+import { validateBackup } from '../../storage/BackupImportService';
+import { workspaceDocumentsIn } from '../../storage/restoreDocuments';
+import { forgetRestoreRun, isRestoreRunShown, runRestore, showRestoreRun, useRestoreRun } from '../../storage/restoreRun';
+import { useDocumentRegistry } from '../../store/documentRegistry';
+import { useNotificationStore } from '../../store/notificationStore';
+import { confirmDialog } from '../confirm/confirmStore';
+import { countOf, listOf, replaceQuestion } from './replaceQuestion';
 import './BackupSettings.css';
 import { RichSelect, type RichSelectItem } from '../components/RichSelect';
 
@@ -64,17 +70,17 @@ export function BackupSettings() {
 
   // ── Import state ────────────────────────────────────────────────────
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [validation, setValidation] = useState<ArchiveValidationResult | null>(null);
+  const [validation, setValidation] = useState<BackupValidationResult | null>(null);
   const [isValidating, setIsValidating] = useState(false);
   const [restoreMode, setRestoreMode] = useState<RestoreMode>('merge');
   const [conflictResolutions, setConflictResolutions] = useState<Record<string, ConflictResolution>>({});
-  const [isRestoring, setIsRestoring] = useState(false);
-  const [restoreProgress, setRestoreProgress] = useState<ArchiveProgress | null>(null);
-  const [restoreResult, setRestoreResult] = useState<RestoreResult | null>(null);
-  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const { isRunning: isRestoring, progress: restoreProgress, result: restoreResult, error: restoreError } = useRestoreRun();
   const [isDragActive, setIsDragActive] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  /** The file chosen last: an earlier one, still being read, has nothing more to say. */
+  const chosen = useRef<File | null>(null);
+  useEffect(showRestoreRun, []);
 
   // ── Estimate size on option change ──────────────────────────────────
   useEffect(() => {
@@ -138,15 +144,16 @@ export function BackupSettings() {
 
   // ── File selection ──────────────────────────────────────────────────
   const handleFileSelect = useCallback(async (file: File) => {
+    chosen.current = file;
     setSelectedFile(file);
     setValidation(null);
-    setRestoreResult(null);
-    setRestoreError(null);
+    forgetRestoreRun();
     setConflictResolutions({});
     setIsValidating(true);
 
     try {
       const result = await validateBackup(file);
+      if (chosen.current !== file) return;
       setValidation(result);
 
       // Set default conflict resolutions
@@ -156,20 +163,25 @@ export function BackupSettings() {
       }
       setConflictResolutions(defaults);
     } catch (err) {
+      if (chosen.current !== file) return;
       setValidation({
         valid: false,
         manifest: null,
         errors: [err instanceof Error ? err.message : 'Validation failed'],
         warnings: [],
         conflicts: [],
+        documents: [],
+        own: { styleProfiles: 0, icons: 0 },
       });
     } finally {
-      setIsValidating(false);
+      if (chosen.current === file) setIsValidating(false);
     }
   }, []);
 
   const handleFileInput = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Or choosing the same file again would change nothing, and say nothing.
+    e.target.value = '';
     if (file) {
       handleFileSelect(file);
     }
@@ -202,31 +214,28 @@ export function BackupSettings() {
   // ── Restore handler ─────────────────────────────────────────────────
   const handleRestore = useCallback(async () => {
     if (!selectedFile || !validation?.valid) return;
+    if (restoreMode === 'replace' && !(await confirmDialog(replaceQuestion(validation)))) return;
 
-    setIsRestoring(true);
-    setRestoreError(null);
-    setRestoreResult(null);
-    setRestoreProgress(null);
-
-    try {
-      const result = await restoreBackup(
-        selectedFile,
-        { mode: restoreMode, conflictResolutions },
-        (progress) => {
-          setRestoreProgress(progress);
-        }
-      );
-      setRestoreResult(result);
-    } catch (err) {
-      setRestoreError(err instanceof Error ? err.message : 'Restore failed');
-    } finally {
-      setIsRestoring(false);
+    const { result, error } = await runRestore(selectedFile, { mode: restoreMode, conflictResolutions });
+    if (!isRestoreRunShown()) sayElsewhere(result, error);
+    if (result?.success && chosen.current === selectedFile) {
+      // Restored again, it would add the same copies once more.
+      setSelectedFile(null);
+      setValidation(null);
     }
   }, [selectedFile, validation, restoreMode, conflictResolutions]);
 
+  // Signing in, or opening another workspace, changes which documents one has.
+  const registryEntries = useDocumentRegistry((s) => s.entries);
+  const inWorkspace = useMemo(
+    () => workspaceDocumentsIn(validation?.documents ?? []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- registryEntries is what it reads
+    [validation, registryEntries],
+  );
+
   // ── Render ──────────────────────────────────────────────────────────
   const optionItems: Array<{ key: keyof BackupOptions; label: string; detail?: string }> = [
-    { key: 'includeDocuments', label: 'Documents', detail: 'All local diagrams' },
+    { key: 'includeDocuments', label: 'Documents', detail: 'Yours on this device, and workspace documents you opened here' },
     { key: 'includeBlobs', label: 'Images & Files', detail: 'Embedded images, icons, attachments' },
     { key: 'includeSettings', label: 'Settings', detail: 'App preferences' },
     { key: 'includeStyleProfiles', label: 'Style Profiles' },
@@ -319,21 +328,22 @@ export function BackupSettings() {
         </p>
 
         {/* File drop zone */}
-        <div
+        <button
+          type="button"
           className={`backup-dropzone ${isDragActive ? 'drag-active' : ''}`}
           onClick={() => fileInputRef.current?.click()}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
         >
-          <p className="backup-dropzone-label">
+          <span className="backup-dropzone-label">
             {selectedFile
               ? <>Selected: <strong>{selectedFile.name}</strong> ({formatBytes(selectedFile.size)})</>
               : <>Drop a <strong>.docushark-backup</strong> file here, or click to browse</>
             }
-          </p>
-          <p className="backup-dropzone-hint">.docushark-backup files only</p>
-        </div>
+          </span>
+          <span className="backup-dropzone-hint">.docushark-backup files only</span>
+        </button>
         <input
           ref={fileInputRef}
           type="file"
@@ -345,7 +355,7 @@ export function BackupSettings() {
         {/* Validation loading */}
         {isValidating && (
           <div className="backup-validation">
-            <p className="backup-validation-title">Validating archive...</p>
+            <p className="backup-validation-title">Reading the backup…</p>
           </div>
         )}
 
@@ -353,42 +363,61 @@ export function BackupSettings() {
         {validation && !isValidating && (
           <div className="backup-validation">
             <p className="backup-validation-title">
-              {validation.valid ? '✅ Archive is valid' : '❌ Archive is invalid'}
+              {validation.valid ? 'This backup can be restored' : 'This file can’t be restored'}
             </p>
             {validation.manifest && (
               <>
                 <div className="backup-validation-item">
-                  <Icon icon={FileText} size={14} />{validation.manifest.contents.documentCount} document(s)
+                  <Icon icon={FileText} size={14} />{countOf(validation.manifest.contents.documentCount, 'document')}
                 </div>
-                <div className="backup-validation-item">
-                  <Icon icon={ImageIcon} size={14} />{validation.manifest.contents.blobCount} blob(s) ({formatBytes(validation.manifest.contents.blobTotalSize)})
-                </div>
-                <div className="backup-validation-item">
-                  <Icon icon={Paintbrush} size={14} />{validation.manifest.contents.styleProfileCount} style profile(s)
-                </div>
-                <div className="backup-validation-item">
-                  <Icon icon={Library} size={14} />{validation.manifest.contents.shapeLibraryCount} shape library(ies),{' '}
-                  {validation.manifest.contents.shapeLibraryItemCount} item(s)
-                </div>
+                {validation.manifest.contents.blobCount > 0 && (
+                  <div className="backup-validation-item">
+                    <Icon icon={ImageIcon} size={14} />{countOf(validation.manifest.contents.blobCount, 'file')} ({formatBytes(validation.manifest.contents.blobTotalSize)})
+                  </div>
+                )}
+                {validation.own.styleProfiles > 0 && (
+                  <div className="backup-validation-item">
+                    <Icon icon={Paintbrush} size={14} />{countOf(validation.own.styleProfiles, 'style profile')}
+                  </div>
+                )}
+                {validation.manifest.contents.shapeLibraryCount > 0 && (
+                  <div className="backup-validation-item">
+                    <Icon icon={Library} size={14} />{countOf(validation.manifest.contents.shapeLibraryCount, 'shape library', 'shape libraries')},{' '}
+                    {countOf(validation.manifest.contents.shapeLibraryItemCount, 'shape')}
+                  </div>
+                )}
                 {validation.manifest.contents.hasSettings && (
-                  <div className="backup-validation-item"><Icon icon={Settings} size={14} />Settings included</div>
+                  <div className="backup-validation-item"><Icon icon={Settings} size={14} />Settings</div>
                 )}
                 {validation.manifest.contents.hasColorPalette && (
-                  <div className="backup-validation-item"><Icon icon={Palette} size={14} />Color palette included</div>
+                  <div className="backup-validation-item"><Icon icon={Palette} size={14} />Recent colors</div>
                 )}
-                {validation.manifest.contents.hasIconLibrary && (
-                  <div className="backup-validation-item"><Icon icon={Package} size={14} />Icon library included</div>
+                {validation.own.icons > 0 && (
+                  <div className="backup-validation-item"><Icon icon={Package} size={14} />{countOf(validation.own.icons, 'icon')}</div>
                 )}
                 <div className="backup-validation-item" style={{ marginTop: 4, fontSize: 11, opacity: 0.7 }}>
-                  Created: {formatTimestamp(validation.manifest.createdAt)} · App v{validation.manifest.appVersion}
+                  Made {formatTimestamp(validation.manifest.createdAt)} with DocuShark {validation.manifest.appVersion}
                 </div>
               </>
             )}
+            {inWorkspace.here > 0 && (
+              <p className="backup-validation-note">
+                {countOf(inWorkspace.here, 'document')} in it {inWorkspace.here === 1 ? 'is' : 'are'} in your workspace already, and{' '}
+                {inWorkspace.here === 1 ? 'stays as it is' : 'stay as they are'}.
+              </p>
+            )}
+            {inWorkspace.copies > 0 && (
+              <p className="backup-validation-note">
+                {countOf(inWorkspace.copies, 'document')} in it came from a workspace that isn’t open here, and{' '}
+                {inWorkspace.copies === 1 ? 'comes back as a personal copy' : 'come back as personal copies'}. If you can still open
+                that workspace, open it before you restore.
+              </p>
+            )}
             {validation.errors.map((err, i) => (
-              <p key={i} className="backup-validation-error">⚠ {err}</p>
+              <p key={i} className="backup-validation-error">{err}</p>
             ))}
             {validation.warnings.map((warn, i) => (
-              <p key={i} className="backup-validation-warning">⚠ {warn}</p>
+              <p key={i} className="backup-validation-warning">{warn}</p>
             ))}
           </div>
         )}
@@ -398,18 +427,22 @@ export function BackupSettings() {
           <>
             <div className="backup-mode-toggle">
               <button
+                type="button"
                 className={`backup-mode-option ${restoreMode === 'merge' ? 'active' : ''}`}
+                aria-pressed={restoreMode === 'merge'}
                 onClick={() => setRestoreMode('merge')}
               >
                 Merge
-                <div className="backup-mode-description">Add to existing data</div>
+                <div className="backup-mode-description">Adds what’s in the backup to what’s here</div>
               </button>
               <button
+                type="button"
                 className={`backup-mode-option ${restoreMode === 'replace' ? 'active' : ''}`}
+                aria-pressed={restoreMode === 'replace'}
                 onClick={() => setRestoreMode('replace')}
               >
                 Replace
-                <div className="backup-mode-description">Wipe &amp; restore</div>
+                <div className="backup-mode-description">Puts the backup in place of what’s here</div>
               </button>
             </div>
 
@@ -417,7 +450,8 @@ export function BackupSettings() {
             {restoreMode === 'merge' && validation.conflicts.length > 0 && (
               <div className="backup-conflicts">
                 <p className="backup-conflicts-title">
-                  ⚠️ {validation.conflicts.length} conflict(s) detected
+                  {countOf(validation.conflicts.length, 'item')} {validation.conflicts.length === 1 ? 'is' : 'are'} here already, and
+                  different. Choose for each:
                 </p>
                 {validation.conflicts.map((conflict) => (
                   <ConflictRow
@@ -438,56 +472,106 @@ export function BackupSettings() {
                 disabled={isRestoring}
               >
                 {isRestoring
-                  ? 'Restoring...'
+                  ? 'Restoring…'
                   : restoreMode === 'replace'
-                    ? 'Replace All & Restore'
-                    : 'Merge & Restore'
+                    ? 'Replace…'
+                    : 'Merge'
                 }
               </button>
             </div>
-
-            {/* Restore progress */}
-            {isRestoring && restoreProgress && (
-              <div className="backup-progress-container">
-                <div className="backup-progress-bar-track">
-                  <div
-                    className="backup-progress-bar-fill"
-                    style={{ width: `${restoreProgress.total > 0 ? (restoreProgress.current / restoreProgress.total) * 100 : 0}%` }}
-                  />
-                </div>
-                <div className="backup-progress-detail">
-                  {restoreProgress.detail ?? restoreProgress.phase}
-                </div>
-              </div>
-            )}
           </>
         )}
 
-        {/* Restore result */}
-        {restoreResult && (
-          <div className={`backup-result ${restoreResult.success ? 'backup-result-success' : 'backup-result-error'}`}>
-            {restoreResult.success ? (
-              <>
-                ✅ Restore completed in {(restoreResult.durationMs / 1000).toFixed(1)}s —{' '}
-                {restoreResult.restored.documents} document(s),{' '}
-                {restoreResult.restored.blobs} blob(s),{' '}
-                {restoreResult.restored.styleProfiles} profile(s)
-                {restoreResult.warnings.length > 0 && (
-                  <div style={{ marginTop: 4, fontSize: 12 }}>
-                    ⚠ {restoreResult.warnings.length} warning(s)
-                  </div>
-                )}
-              </>
-            ) : (
-              <>❌ Restore failed</>
-            )}
+        {/* Restore progress, also after Settings was closed and opened again */}
+        {isRestoring && restoreProgress && (
+          <div className="backup-progress-container">
+            <div className="backup-progress-bar-track">
+              <div
+                className="backup-progress-bar-fill"
+                style={{ width: `${restoreProgress.total > 0 ? (restoreProgress.current / restoreProgress.total) * 100 : 0}%` }}
+              />
+            </div>
+            <div className="backup-progress-detail">
+              {restoreProgress.detail ?? restoreProgress.phase}
+            </div>
           </div>
         )}
 
+        {/* Restore result */}
+        {restoreResult && <RestoreOutcome result={restoreResult} />}
+
         {restoreError && (
-          <div className="backup-result backup-result-error">{restoreError}</div>
+          <div className="backup-result backup-result-error" role="alert">{restoreError}</div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** What a restore brought, for a list. */
+function broughtBy({ restored }: RestoreResult): string[] {
+  return [
+    ...(restored.documents > 0 ? [countOf(restored.documents, 'document')] : []),
+    ...(restored.blobs > 0 ? [countOf(restored.blobs, 'file')] : []),
+    ...(restored.styleProfiles > 0 ? [countOf(restored.styleProfiles, 'style profile')] : []),
+    ...(restored.shapeLibraries > 0 ? [countOf(restored.shapeLibraries, 'shape library', 'shape libraries')] : []),
+    ...(restored.iconLibrary ? ['your icons'] : []),
+    ...(restored.iconPresets ? ['your icon presets'] : []),
+    ...(restored.settings ? ['your settings'] : []),
+    ...(restored.colorPalette ? ['your recent colors'] : []),
+    ...(restored.uiPreferences ? ['your panel layout'] : []),
+  ];
+}
+
+/** Whether it brought nothing though there was something to bring. */
+const hasFailed = (result: RestoreResult) =>
+  !result.success || (result.warnings.length > 0 && broughtBy(result).length === 0);
+
+/** What a restore did, in a sentence or two. What it couldn't do is in its `warnings`. */
+function whatItDid(result: RestoreResult): string {
+  const brought = broughtBy(result);
+  const said =
+    brought.length > 0
+      ? `Restored ${listOf(brought)}.`
+      : hasFailed(result)
+        ? 'Nothing was restored.'
+        : 'Everything in this backup was here already.';
+  return result.trashed > 0 ? `${said} ${countOf(result.trashed, 'document')} moved to Trash.` : said;
+}
+
+/** Settings was closed while it ran, so the page can't say how it went. It still has the list when it's opened again. */
+function sayElsewhere(result: RestoreResult | null, failure: string | null): void {
+  const { success, warning, error } = useNotificationStore.getState();
+  if (!result) {
+    error(failure ?? 'Restore failed', { title: 'Backup not restored' });
+  } else if (result.success && result.warnings.length === 0) {
+    success(whatItDid(result), { title: 'Backup restored' });
+  } else {
+    const warnings = result.warnings.join(' ');
+    const why = warnings.length <= 200 ? warnings : 'Settings → Backup & Restore lists what wasn’t, and why.';
+    warning(`${whatItDid(result)} ${why}`, { title: hasFailed(result) ? 'Backup not restored' : 'Not everything was restored', duration: 0 });
+  }
+}
+
+function RestoreOutcome({ result }: { result: RestoreResult }) {
+  const { warnings } = result;
+  const failed = hasFailed(result);
+  // The button is gone and the page got shorter: the keyboard, and the view, go to what happened.
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => box.current?.focus(), []);
+  return (
+    <div
+      ref={box}
+      tabIndex={-1}
+      className={`backup-result ${failed ? 'backup-result-error' : 'backup-result-success'}`}
+      role={failed ? 'alert' : 'status'}
+    >
+      {whatItDid(result)}
+      {warnings.length > 0 && (
+        <ul className="backup-result-warnings">
+          {warnings.map((warning, i) => <li key={i}>{warning}</li>)}
+        </ul>
+      )}
     </div>
   );
 }

@@ -6,6 +6,7 @@
  * deleted documents with metadata.
  */
 
+import { nanoid } from 'nanoid';
 import type { DiagramDocument, DocumentMetadata } from '../types/Document';
 
 // ============ Storage Keys ============
@@ -22,7 +23,7 @@ const TRASH_PREFIX = 'docushark-trash-doc-';
 const DEFAULT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Maximum number of items in trash */
-const MAX_TRASH_ITEMS = 50;
+export const MAX_TRASH_ITEMS = 50;
 
 /**
  * How long a Move to Trash waits for the workspace's answer before its copy
@@ -118,6 +119,11 @@ export interface MoveToTrashOptions {
    * `settleTrashMove` or a purge ends it.
    */
   pending?: boolean;
+  /**
+   * Items this one goes behind, by id. A full Trash drops the last in its
+   * list, so of several documents moved at once the last edited stay in front.
+   */
+  behind?: ReadonlySet<string>;
 }
 
 function plainWrite(key: string, value: string): boolean {
@@ -202,12 +208,27 @@ export function moveToTrash(
   // goes back if this move doesn't finish.
   let previous: string | null = null;
   let written = false;
+  let apartKey: string | null = null;
   try {
     const now = Date.now();
     previous = localStorage.getItem(trashKey);
+    const body = JSON.stringify(doc);
+    const listed = getRawTrashItems();
+
+    // Deleted, brought back from a backup and deleted again, a document comes
+    // here twice, and each version can hold work the other doesn't: the earlier
+    // one gets an id of its own. Stranded again (DSK-282), it's the same
+    // document further on, and takes the place of the one before.
+    const earlier = listed.find((item) => item.id === doc.id);
+    const isFurtherOn = options.kind === 'stranded' && earlier?.kind === 'stranded';
+    const apart = earlier && previous !== null && previous !== body && !isFurtherOn ? underOwnId(earlier, previous) : null;
+    if (apart) {
+      apartKey = `${TRASH_PREFIX}${apart.item.id}`;
+      if (!write(apartKey, apart.body)) return false;
+    }
 
     // Save document to trash storage
-    if (!write(trashKey, JSON.stringify(doc))) return false;
+    if (!write(trashKey, body)) throw new Error('No room for the document in Trash');
     written = true;
 
     // Create trash item metadata
@@ -228,8 +249,8 @@ export function moveToTrash(
     // twice: its body was just overwritten under the same key, and a document
     // can be stranded twice (deleted elsewhere, then its left-behind saves kept,
     // DSK-282).
-    const items = getRawTrashItems().filter((item) => item.id !== doc.id);
-    items.unshift(trashItem);
+    const items = listed.flatMap((item) => (item.id !== doc.id ? [item] : apart ? [apart.item] : []));
+    items.splice(items.reduce((at, { id }, i) => (options.behind?.has(id) ? i + 1 : at), 0), 0, trashItem);
 
     const { kept, dropped } = trimmed(items);
 
@@ -244,6 +265,7 @@ export function moveToTrash(
     return true;
   } catch (error) {
     console.error('[Trash] Failed to move document to trash:', error);
+    if (apartKey) localStorage.removeItem(apartKey);
     if (written) {
       try {
         if (previous === null) localStorage.removeItem(trashKey);
@@ -254,6 +276,17 @@ export function moveToTrash(
       }
     }
     return false;
+  }
+}
+
+/** An item and its stored document under a new id. Null when what's stored can't be read: nobody could restore it. */
+function underOwnId(item: TrashItem, stored: string): { item: TrashItem; body: string } | null {
+  try {
+    const id = nanoid();
+    const body = JSON.stringify({ ...(JSON.parse(stored) as DiagramDocument), id });
+    return { item: { ...item, id, originalMetadata: { ...item.originalMetadata, id } }, body };
+  } catch {
+    return null;
   }
 }
 

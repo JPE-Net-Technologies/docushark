@@ -70,17 +70,18 @@ function performSave(): void {
       usePersistenceStore.getState().saveDocument();
       useRichTextStore.getState().clearDirty();
     });
+    pendingSave = false;
     setStatus('saved');
     onSaveListeners.forEach((fn) => fn());
     setTimeout(() => {
       if (status === 'saved') setStatus('idle');
     }, 2000);
   } catch (err) {
+    // It stays pending: there may be room by the time the document is left.
     setStatus('error');
     const error = err instanceof Error ? err : new Error(String(err));
     onErrorListeners.forEach((fn) => fn(error));
   }
-  pendingSave = false;
 }
 
 function scheduleDebouncedSave(): void {
@@ -99,6 +100,12 @@ function writingPagesChanged(prev: Record<string, RichTextPage>, next: Record<st
   }
   return Object.keys(prev).some((id) => !(id in next));
 }
+
+/**
+ * Whether the open document has any. `pendingSave` doesn't say: a save that failed
+ * stays pending, and its document can be closed by now.
+ */
+const hasUnsavedChanges = (): boolean => usePersistenceStore.getState().isDirty;
 
 function flushNow(): void {
   if (timeoutId) {
@@ -120,7 +127,7 @@ function install(debounceMs: number): void {
   installedDebounceMs = debounceMs;
 
   registerAutoSaveFlush(() => {
-    if (!pendingSave && !timeoutId) return;
+    if (!timeoutId && !(pendingSave && hasUnsavedChanges())) return;
     flushNow();
   });
   registerAutoSaveCancel(() => {
@@ -192,7 +199,7 @@ function install(debounceMs: number): void {
   });
 
   window.addEventListener('beforeunload', (e: BeforeUnloadEvent) => {
-    if (pendingSave || usePersistenceStore.getState().isDirty) {
+    if (hasUnsavedChanges()) {
       if (timeoutId) {
         clearTimeout(timeoutId);
         timeoutId = null;
@@ -216,7 +223,7 @@ function install(debounceMs: number): void {
   // *do* fire there — `visibilitychange` → hidden and `pagehide` — so a
   // pending debounced edit isn't lost when a PWA goes to the background.
   const flushOnHide = (): void => {
-    if (!pendingSave && !usePersistenceStore.getState().isDirty) return;
+    if (!hasUnsavedChanges()) return;
     try {
       flushNow();
     } catch (err) {

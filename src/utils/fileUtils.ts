@@ -235,3 +235,32 @@ export function truncateFileNameForDisplay(name: string, maxLength = 28): string
   const keep = maxLength - ext.length - 1; // -1 for the ellipsis
   return `${stem.slice(0, keep)}…${ext}`;
 }
+
+/**
+ * Best-effort MIME sniff from leading magic bytes for the asset types the
+ * editor handles. Returns `undefined` when unknown (the blob is then stored
+ * untyped; `<img>` object URLs still decode by content). Kept tiny on
+ * purpose — full content-type round-tripping is out of scope for JP-118.
+ */
+export function sniffMimeType(data: Uint8Array): string | undefined {
+  if (data.length >= 8 &&
+      data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47) {
+    return 'image/png';
+  }
+  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (data.length >= 6 && data[0] === 0x47 && data[1] === 0x49 && data[2] === 0x46) {
+    return 'image/gif';
+  }
+  if (data.length >= 12 &&
+      data[0] === 0x52 && data[1] === 0x49 && data[2] === 0x46 && data[3] === 0x46 &&
+      data[8] === 0x57 && data[9] === 0x45 && data[10] === 0x42 && data[11] === 0x50) {
+    return 'image/webp';
+  }
+  if (data.length >= 5 &&
+      data[0] === 0x25 && data[1] === 0x50 && data[2] === 0x44 && data[3] === 0x46) {
+    return 'application/pdf';
+  }
+  return undefined;
+}

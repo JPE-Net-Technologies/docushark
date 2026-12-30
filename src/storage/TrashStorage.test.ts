@@ -8,6 +8,7 @@ import {
   cleanupExpiredTrash,
   getTrashItem,
   isInTrash,
+  MAX_TRASH_ITEMS,
   getTrashCount,
   getTrashedBlobReferences,
   getStoredTrashDocument,
@@ -120,12 +121,73 @@ describe('TrashStorage', () => {
     it('replaces the entry of a document already in Trash instead of listing it twice (DSK-282)', () => {
       // A document can be stranded twice: once when it was deleted elsewhere,
       // and again when its left-behind saves are kept.
-      moveToTrash(createTestDocument('doc-1', 'Old copy'), createTestMetadata('doc-1', 'Old copy'));
-      moveToTrash(createTestDocument('doc-1', 'New copy'), createTestMetadata('doc-1', 'New copy'));
+      const strand = (name: string) =>
+        moveToTrash(createTestDocument('doc-1', name), createTestMetadata('doc-1', name), undefined, { kind: 'stranded' });
+      strand('Old copy');
+      strand('New copy');
 
-      expect(getTrashItems().filter((item) => item.id === 'doc-1')).toHaveLength(1);
+      expect(getTrashItems()).toHaveLength(1);
       expect(getTrashItem('doc-1')?.name).toBe('New copy');
       expect(getStoredTrashDocument('doc-1')?.name).toBe('New copy');
+    });
+
+    describe('deleted again after a backup brought it back', () => {
+      const put = (name: string, options = {}) =>
+        moveToTrash(createTestDocument('doc-1', name), createTestMetadata('doc-1', name), undefined, options);
+      const versions = () => getTrashItems().map(({ id, name }) => [name, getStoredTrashDocument(id)?.name]);
+
+      it.each([
+        ['another version', {}, {}],
+        ['one from a workspace it was moved to meanwhile', {}, { kind: 'stranded' }],
+        ['one of its own after a workspace’s', { kind: 'stranded' }, {}],
+      ])('keeps %s beside the one there, and restores either', (_what, first, then) => {
+        expect(put('With today’s work', first)).toBe(true);
+        expect(put('As in the backup', then)).toBe(true);
+        expect(versions()).toEqual([['As in the backup', 'As in the backup'], ['With today’s work', 'With today’s work']]);
+        const [later, earlier] = getTrashItems();
+        expect(later!.id).toBe('doc-1');
+        expect(earlier!.originalMetadata.id).toBe(earlier!.id);
+        expect(recoverFromTrash(earlier!.id).document).toMatchObject({ id: earlier!.id, name: 'With today’s work' });
+        expect(recoverFromTrash('doc-1').document).toMatchObject({ id: 'doc-1', name: 'As in the backup' });
+        expect(Object.keys(localStorage).filter((key) => key.startsWith('docushark-trash-doc-'))).toEqual([]);
+      });
+
+      it('holds one that is the same only once', () => {
+        const same = createTestDocument('doc-1', 'Survey');
+        for (let n = 0; n < 2; n++) moveToTrash(same, createTestMetadata('doc-1', 'Survey'));
+        expect(getTrashItems()).toHaveLength(1);
+      });
+
+      it.each([1, 2, 3])('without room for write %i, both the document and Trash stay as they were', (full) => {
+        put('With today’s work');
+        const before = JSON.stringify(localStorage);
+        let writes = 0;
+        const write = (key: string, value: string) => {
+          writes += 1;
+          if (writes === full) return false;
+          localStorage.setItem(key, value);
+          return true;
+        };
+        expect(put('As in the backup', { write })).toBe(false);
+        expect(writes).toBe(full);
+        expect(JSON.stringify(localStorage)).toBe(before);
+      });
+    });
+
+    it('puts one behind those it’s told to, so a full Trash drops it before them', () => {
+      const put = (id: string, options = {}) => moveToTrash(createTestDocument(id, id), createTestMetadata(id, id), undefined, options);
+      const ids = () => getTrashItems().map(({ id }) => id);
+      put('from before');
+      put('today');
+      put('yesterday', { behind: new Set(['today']) });
+      put('last year', { behind: new Set(['today', 'yesterday']) });
+      put('this morning', { behind: new Set(['today', 'no longer there']) });
+      expect(ids()).toEqual(['today', 'this morning', 'yesterday', 'last year', 'from before']);
+      for (let n = 0; n < MAX_TRASH_ITEMS - 3; n++) put(`n${n}`, { behind: new Set(['today', 'this morning', 'yesterday']) });
+      expect(ids()).toHaveLength(MAX_TRASH_ITEMS);
+      expect(ids().slice(0, 3)).toEqual(['today', 'this morning', 'yesterday']);
+      expect(ids()).not.toContain('last year');
+      expect(getStoredTrashDocument('last year')).toBeNull();
     });
 
     describe('when storage has no room (DSK-315)', () => {
@@ -453,11 +515,11 @@ describe('pending moves and the limit (DSK-315)', () => {
 
   it('a plain write over a pending move ends it: the item counts again', () => {
     for (let i = 0; i < 50; i++) expect(trash(`old-${i}`)).toBe(true);
-    expect(trash('doc', { pending: true })).toBe(true);
+    expect(trash('doc', { pending: true, kind: 'stranded' })).toBe(true);
     expect(getTrashItems()).toHaveLength(51);
     // A strand replaces it, as when the document is deleted elsewhere
     // meanwhile: it counts at once, and for every later write.
-    expect(trash('doc')).toBe(true);
+    expect(trash('doc', { kind: 'stranded' })).toBe(true);
     expect(getTrashItems()).toHaveLength(50);
     expect(getTrashItem('old-0')).toBeUndefined();
     expect(trash('newest')).toBe(true);

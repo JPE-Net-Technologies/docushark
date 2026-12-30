@@ -183,6 +183,9 @@
 
 /* File drop zone */
 .backup-dropzone {
+  display: block;
+  width: 100%;
+  font: inherit;
   border: 2px dashed var(--border-color);
   border-radius: 8px;
   padding: 24px;
@@ -200,6 +203,8 @@
 }
 
 .backup-dropzone-label {
+  display: block;
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: var(--text-secondary);
   margin: 0;
@@ -210,6 +215,7 @@
 }
 
 .backup-dropzone-hint {
+  display: block;
   font-size: 11px;
   color: var(--text-muted);
   margin: 4px 0 0;
@@ -243,6 +249,13 @@
 .backup-validation-item svg {
   vertical-align: -2px;
   margin-right: 6px;
+}
+
+.backup-validation-note {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 8px 0 0;
 }
 
 .backup-validation-error {
@@ -283,7 +296,7 @@
 
 .backup-mode-option.active {
   border-color: var(--color-primary);
-  background: var(--accent-bg, #eff6ff);
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--bg-secondary));
   color: var(--color-primary);
   font-weight: 600;
 }
@@ -350,14 +363,24 @@
   margin-bottom: 12px;
 }
 
+.backup-result:focus {
+  outline: none;
+}
+
+.backup-result-warnings {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  line-height: 1.5;
+}
+
 .backup-result-success {
-  background: var(--success-bg, #f0fdf4);
-  color: var(--success-color, #16a34a);
-  border: 1px solid var(--success-border, #bbf7d0);
+  background: var(--success-bg);
+  color: var(--text-primary);
+  border: 1px solid var(--success);
 }
 
 .backup-result-error {
-  background: var(--error-bg, #fef2f2);
-  color: var(--danger);
-  border: 1px solid var(--error-border, #fecaca);
+  background: var(--danger-bg);
+  color: var(--text-primary);
+  border: 1px solid var(--danger);
 }
