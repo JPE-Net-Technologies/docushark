@@ -16,6 +16,7 @@
  * (mirrors `restoreCloudSession`'s REST-only boot sign-in).
  */
 
+import { readOpenDocumentId } from '../collaboration/openDocumentSource';
 import { activeWorkspaceId, DEFAULT_WORKSPACE_ID } from '../store/activeWorkspace';
 import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
@@ -45,9 +46,10 @@ export interface CompleteCloudSignInArgs {
   /** Absolute token expiry (Unix ms), or null if unknown. */
   expiresAt: number | null;
   /**
-   * The doc the user is currently viewing, if any. Its live session is opened
-   * ONLY when it's a known relay doc (`remote`/`cached`); a local/scratch/unknown
-   * id stays REST-only (no WS JOIN). Omit for a plain sign-in.
+   * The doc the user is currently viewing, or null for none. The one that's open
+   * by the time this is called takes its place. Its live session is opened ONLY
+   * when it's a known relay doc (`remote`/`cached`); a local/scratch/unknown id
+   * stays REST-only (no WS JOIN). Omit for a plain sign-in, which opens none.
    */
   documentId?: string | null;
   /**
@@ -61,7 +63,9 @@ export interface CompleteCloudSignInArgs {
 
 export async function completeCloudSignIn(args: CompleteCloudSignInArgs): Promise<void> {
   const { relayUrl, cloudBaseUrl, token, expiresAt, workspaceName, workspaceSlug } = args;
-  let { documentId } = args;
+  // Signing in can take minutes. This is about what's open by now, not what was when it began.
+  const openByNow = args.documentId === undefined ? undefined : readOpenDocumentId();
+  let documentId = openByNow === undefined ? args.documentId : openByNow;
 
   // Signing in to another workspace closes a document of the last one, as
   // switching does (DSK-320). First, so its last edits are saved as its own.
@@ -69,7 +73,6 @@ export async function completeCloudSignIn(args: CompleteCloudSignInArgs): Promis
     const { usePersistenceStore } = await import('../store/persistenceStore');
     const { useNotificationStore } = await import('../store/notificationStore');
     const { currentDocumentId, currentDocumentName, newDocument } = usePersistenceStore.getState();
-    // A sign-in can take minutes, and another document may be open by now.
     if (currentDocumentId === documentId) {
       newDocument();
       useNotificationStore

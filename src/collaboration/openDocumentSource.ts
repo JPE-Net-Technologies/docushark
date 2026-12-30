@@ -26,6 +26,16 @@ export function hasOpenDocumentIdSource(): boolean {
   return source !== null;
 }
 
+/**
+ * Whether the editor shows this document. A session follows its document into
+ * the editor's stores, so one for any other document would put that document's
+ * content in the open one's place, and the next save would send it to the
+ * workspace. True without a reader: then nothing here knows better.
+ */
+export function isOpenDocument(docId: string): boolean {
+  return !source || source() === docId;
+}
+
 /** The open document's id: `null` for an unsaved document, `undefined` with no reader. */
 export function readOpenDocumentId(): string | null | undefined {
   return source?.();
