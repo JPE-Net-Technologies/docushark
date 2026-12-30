@@ -145,6 +145,17 @@ describe('a stranded document when Trash has no room (DSK-315)', () => {
     expect(h.error).not.toHaveBeenCalled();
   });
 
+  it('leaves another document alone that’s open by the time the offline cache has been read', async () => {
+    h.currentDocumentId = DOC_ID;
+    useRelayDocumentStore.setState({ documentCache: {} });
+    h.cacheGet.mockResolvedValue(makeDoc());
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+    h.currentDocumentId = 'another';
+    await new Promise((r) => setTimeout(r, 0));
+    expect([h.trashStranded.mock.calls.length, h.demote.mock.calls.length, h.removeDocument.mock.calls.length]).toEqual([1, 0, 0]);
+    expect(h.error).toHaveBeenCalledWith(expect.stringContaining('no room'), expect.anything());
+  });
+
   it('claims no personal copy when the open document couldn’t be made one', () => {
     h.currentDocumentId = DOC_ID;
     useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
@@ -321,6 +332,20 @@ describe('strandOrDemoteDeletedDoc (JP-175)', () => {
     expect(h.demote).toHaveBeenCalledTimes(1);
     expect(h.warning).toHaveBeenCalledTimes(1); // "now a local document"
     expect(h.newDocument).not.toHaveBeenCalled(); // keep the user on their work
+  });
+
+  it.each([
+    ['there’s a copy in the offline cache', { id: DOC_ID, name: 'Doc', modifiedAt: 1 }, 1],
+    ['there’s none', null, 0],
+  ])('leaves another document alone that’s open by the time the cache has been read: %s', async (_, cached, trashed) => {
+    h.currentDocumentId = DOC_ID;
+    useRelayDocumentStore.setState({ documentCache: {} });
+    h.cacheGet.mockResolvedValue(cached);
+    useRelayDocumentStore.getState().strandOrDemoteDeletedDoc(DOC_ID, 'someone-else');
+    h.currentDocumentId = 'another';
+    await new Promise((r) => setTimeout(r, 0));
+    expect([h.trashStranded.mock.calls.length, h.demote.mock.calls.length, h.newDocument.mock.calls.length]).toEqual([trashed, 0, 0]);
+    expect(h.removeDocument).toHaveBeenCalledWith(DOC_ID);
   });
 
   describe('files a stored copy left behind when it went to make room (DSK-315)', () => {

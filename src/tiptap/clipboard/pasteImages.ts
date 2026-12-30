@@ -21,8 +21,8 @@
 import { Fragment, Slice, type Node as PMNode } from '@tiptap/pm/model';
 import type { Transaction } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
+import { willLandIn } from '../../services/stillThere';
 import { uploadProseImage, type UploadedProseImage } from '../../ui/proseImageUpload';
-import { mustStillBeEditable } from '../../store/documentRegistry';
 import { useNotificationStore } from '../../store/notificationStore';
 import {
   addPastePlaceholder,
@@ -110,9 +110,10 @@ export async function insertStoringImages(
   { at, droppedImages = 0 }: { at?: number; droppedImages?: number } = {},
 ): Promise<void> {
   const sources = imageSourcesIn(slice);
+  const mustStillFit = willLandIn('prose');
   const hold = holdPlace(view, at);
   const results = await mapLimit(sources, CONCURRENCY, storeImageSource);
-  if (!canStillTake(view, hold)) return;
+  if (!canStillTake(view, hold, mustStillFit)) return;
 
   const stored = new Map<string, string>();
   let linked = 0;
@@ -139,6 +140,7 @@ export async function insertStoringImages(
  * once they're stored.
  */
 export async function insertImageFiles(view: EditorView, files: readonly File[]): Promise<void> {
+  const mustStillFit = willLandIn('prose');
   const hold = holdPlace(view);
   const results = await mapLimit(files, CONCURRENCY, async (file) => {
     try {
@@ -147,7 +149,7 @@ export async function insertImageFiles(view: EditorView, files: readonly File[])
       return null;
     }
   });
-  if (!canStillTake(view, hold)) return;
+  if (!canStillTake(view, hold, mustStillFit)) return;
 
   const stored = results.filter((r): r is UploadedProseImage => r !== null);
   const tr = view.state.tr;
@@ -161,16 +163,17 @@ export async function insertImageFiles(view: EditorView, files: readonly File[])
   reportPaste({ dropped: 0, linked: 0, failed: results.length - stored.length });
 }
 
-/** Whether what was pasted can still go in. The document can have begun to move meanwhile: that's said, and its place is let go. */
-function canStillTake(view: EditorView, hold: Hold): boolean {
-  if (view.isDestroyed) return false;
+/** Whether what was pasted can still go in. If not, that's said, and its place is let go. */
+function canStillTake(view: EditorView, hold: Hold, mustStillFit: ReturnType<typeof willLandIn>): boolean {
   try {
-    mustStillBeEditable();
+    mustStillFit('What you pasted', view);
     return true;
   } catch (error) {
-    const tr = view.state.tr;
-    releasePlace(view, tr, hold);
-    view.dispatch(tr);
+    if (!view.isDestroyed) {
+      const tr = view.state.tr;
+      releasePlace(view, tr, hold);
+      view.dispatch(tr);
+    }
     useNotificationStore.getState().warning((error as Error).message);
     return false;
   }

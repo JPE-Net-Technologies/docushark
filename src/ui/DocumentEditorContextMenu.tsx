@@ -275,17 +275,8 @@ export function DocumentEditorContextMenu({
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       e.target.value = '';
-      if (!file || !editor) {
-        onClose();
-        return;
-      }
-      try {
-        await replaceSelectedImageWithFile(editor, file);
-      } catch (err) {
-        console.error('Failed to replace image:', err);
-      } finally {
-        onClose();
-      }
+      if (file && editor) await replaceSelectedImageWithFile(editor, file);
+      onClose();
     },
     [editor, onClose]
   );

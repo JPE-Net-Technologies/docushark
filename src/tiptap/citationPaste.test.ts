@@ -33,6 +33,7 @@ vi.mock('../services/citations/ingest', async (orig) => {
 import { handleCitationDoiPaste, isBareDoi } from './citationPaste';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { useNotificationStore } from '../store/notificationStore';
+import { usePersistenceStore } from '../store/persistenceStore';
 import { useReferenceStore } from '../store/referenceStore';
 import { useTransferStore } from '../store/transferStore';
 
@@ -98,6 +99,31 @@ describe('handleCitationDoiPaste', () => {
     expect(useReferenceStore.getState().listReferences().some((r) => r.DOI === '10.1000/xyz123')).toBe(true);
 
     editor.destroy();
+    element.remove();
+  });
+
+  it('adds nothing to another document that’s open by the time the source is found', async () => {
+    const { editor, element } = makeEditor();
+    useNotificationStore.setState({ notifications: [] });
+    usePersistenceStore.getState().newDocument('Plan');
+    handleCitationDoiPaste(editor.view, pasteEvent('10.1000/xyz123'));
+    usePersistenceStore.getState().newDocument('Another');
+    const said = () => useNotificationStore.getState().notifications.map((notice) => notice.message);
+    await tick(() => said().some((message) => message.startsWith('The source')));
+    expect(said()[said().length - 1]).toBe('The source for 10.1000/xyz123 wasn’t added: you had gone on to another page or document by then.');
+    expect([editor.getText(), useReferenceStore.getState().listReferences()]).toEqual(['10.1000/xyz123', []]);
+    editor.destroy();
+    element.remove();
+  });
+
+  it('says that a source was added, not cited, when its text has another editor by then', async () => {
+    const { editor, element } = makeEditor();
+    useNotificationStore.setState({ notifications: [] });
+    handleCitationDoiPaste(editor.view, pasteEvent('10.1000/xyz123'));
+    editor.destroy();
+    const said = () => useNotificationStore.getState().notifications.map((notice) => notice.message);
+    await tick(() => said().length === 2);
+    expect(said()[1]).toMatch(/^Added .* to your references$/);
     element.remove();
   });
 

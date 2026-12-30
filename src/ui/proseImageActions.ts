@@ -9,7 +9,7 @@
 
 import type { Editor } from '@tiptap/core';
 import { NodeSelection, type EditorState } from '@tiptap/pm/state';
-import { mustStillBeEditable } from '../store/documentRegistry';
+import { willLandIn } from '../services/stillThere';
 import { useNotificationStore } from '../store/notificationStore';
 import { uploadProseImage } from './proseImageUpload';
 
@@ -34,16 +34,21 @@ export function selectedImage(state: EditorState): SelectedImage | null {
 }
 
 /**
- * Swap the selected image for an uploaded file. The image's NodeSelection
- * survives the file picker, so the swap lands on the image that was selected.
+ * Swap the selected image for an uploaded file, or say why not. The image's
+ * NodeSelection survives the file picker, so the swap lands on the image that
+ * was selected.
  */
 export async function replaceSelectedImageWithFile(editor: Editor, file: File): Promise<void> {
-  const { src, alt } = await uploadProseImage(file);
+  const mustStillFit = willLandIn('prose');
+  const { selection } = editor.state;
+  const chosen = selection instanceof NodeSelection ? { of: selection.node.attrs['src'] as string, at: selection.from } : {};
   try {
-    mustStillBeEditable();
+    const { src, alt } = await uploadProseImage(file);
+    mustStillFit(`“${file.name}”`, editor);
+    const isReplaced = editor.chain().focus().replaceSelectedImage({ src, alt, ...chosen }).run();
+    if (!isReplaced) throw new Error(`“${file.name}” wasn’t added: the image that it was for is gone.`);
   } catch (error) {
-    useNotificationStore.getState().warning((error as Error).message);
-    return;
+    console.error('Failed to replace image:', error);
+    useNotificationStore.getState().error(error instanceof Error ? error.message : 'Couldn’t replace the image.');
   }
-  editor.chain().focus().replaceSelectedImage({ src, alt }).run();
 }

@@ -28,6 +28,7 @@ import {
 import { usePendingSyncPages } from '../store/pendingSyncPages';
 import { forgetKeptFiles } from '../store/storageRoom';
 import { forgetRefusedSaves } from '../store/refusedSaves';
+import { wantNone } from '../store/wantedDocument';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { purgeLocalDocRoom } from '../collaboration/ensureCollabSession';
 import { clearConnection } from '../api/relayConnection';
@@ -47,7 +48,9 @@ export async function removeCurrentWorkspace(): Promise<void> {
   beingMadeFor(workspaceId).forEach((id) => docIds.add(id));
 
   // 1. Close its open document, without saving it: a save would put an offline
-  //    copy back (DSK-320). Another workspace's is saved, and closed too.
+  //    copy back (DSK-320). Another workspace's is saved, and closed too. And one
+  //    that was clicked, and is still being fetched, isn't opened any more.
+  wantNone();
   const openDocId = openWorkspaceDocumentId();
   if (openDocId) {
     const isIts = docIds.has(openDocId) || documentWorkspaceId(openDocId) === undefined;

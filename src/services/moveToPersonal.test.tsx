@@ -57,6 +57,7 @@ import { useHistoryStore } from '../store/historyStore';
 import { usePageStore } from '../store/pageStore';
 import { requestPageDelete } from '../store/pendingPageDeleteStore';
 import { usePendingSyncPages } from '../store/pendingSyncPages';
+import { isWanted, want } from '../store/wantedDocument';
 import { initializePersistence, loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { useReferenceStore } from '../store/referenceStore';
 import { REFUSED_SAVES_KEY } from '../store/refusedSaves';
@@ -487,12 +488,24 @@ describe('nothing is deleted until the personal copy is stored', () => {
   });
 });
 
+it.each(['open', 'closed'])('a document that was clicked before, and is still being fetched, doesn’t open over the one that moves: %s', async (how) => {
+  const id = await openSaved();
+  await settle();
+  if (how === 'closed') act(() => usePersistenceStore.getState().newDocument());
+  const clicked = want('another');
+  await move(id);
+  expect([isWanted(clicked), isInWorkspace(id), personal().length]).toEqual([false, false, 1]);
+});
+
 describe('a step before that fails', () => {
   it('nobody is signed in any more', async () => {
     const id = await openSaved();
     await settle();
     act(() => useConnectionStore.getState().setToken(null));
+    const clicked = want('another');
     await move(id);
+    // Nothing was opened, so what was clicked before still can.
+    expect(isWanted(clicked)).toBe(true);
     expect(isInWorkspace(id)).toBe(true);
     expect(personal()).toEqual([]);
     expect(notices().join()).toContain('“Plan” is still in your workspace, as it was. You’re signed out');

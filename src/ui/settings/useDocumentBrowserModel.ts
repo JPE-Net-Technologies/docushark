@@ -328,7 +328,7 @@ export interface DocumentBrowserModel {
   handleRefresh: () => void;
   handleImport: () => void;
   handleExport: () => void;
-  handleOpen: (docId: string) => Promise<void>;
+  handleOpen: (docId: string) => Promise<boolean>;
   handleDelete: (docId: string) => Promise<void>;
   handlePermanentDelete: (docId: string) => Promise<void>;
   handleRename: (docId: string, newName: string) => void;

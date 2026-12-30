@@ -54,6 +54,7 @@ import { useHistoryStore } from './historyStore';
 import { activeDocReadOnlyReason, isActiveDocReadOnly, isNotLive, useDocumentRegistry } from './documentRegistry';
 import type { NotLiveReason } from './notLive';
 import { isMovingToTrash } from './movingToTrash';
+import { wantNone } from './wantedDocument';
 import { whereMoving, type Moving } from './transferStore';
 import { forgetMovedDocument } from './movedDocuments';
 import { belongsToAnotherWorkspace, documentWorkspaceId } from './documentWorkspace';
@@ -1202,6 +1203,8 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           withAutoSaveSuppressed(runBeforeDocumentSwitch);
           cancelPendingAutoSave();
         } else {
+          // Chosen, unlike the empty one that takes the place of a deleted one.
+          wantNone();
           // Finish what belongs to the open document first (a page deletion
           // waiting out its Undo, DSK-260), and save it under its own id, as
           // loadDocument does.
@@ -1739,6 +1742,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           // Generate new ID to avoid conflicts
           const newId = nanoid();
           doc.id = newId;
+          wantNone();
           doc.modifiedAt = Date.now();
 
           // JP-347: a `collectionId` in an imported/hand-edited file is a stale
@@ -2540,6 +2544,8 @@ export async function reattachAwaitingRelayDocument(): Promise<void> {
   try {
     // Without any content yet, this device's copy beats none, however old.
     const doc = await useRelayDocumentStore.getState().loadRelayDocument(docId, { orCopyHere: !hydrated });
+    // Whatever was opened meanwhile, or made with New, stays.
+    if (usePersistenceStore.getState().currentDocumentId !== docId) return;
 
     // JP-127: a save can fail or be interrupted (a stalled upload, a dropped
     // non-"Not connected" error) without ever reaching the durable sync queue,

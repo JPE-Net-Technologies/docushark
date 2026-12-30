@@ -225,6 +225,34 @@ describe('Restore in place (DSK-43)', () => {
     expect(messages()).toContain(RESTORED_IN_PLACE);
   });
 
+  describe('the panel was closed while it restored', () => {
+    const ACKS = { 'in place': { newDocId: 'doc-1', serverVersion: 9 }, 'as a new copy': { newDocId: 'doc-2', serverVersion: 1 } };
+    /** Restore, close the panel, and be in this document when the workspace answers. */
+    async function closeAndBeIn(currentDocumentId: string, ack: object) {
+      asRemote('owner', 'member');
+      let answer: (ack: object) => void = () => {};
+      provider.restoreRecoveryPoint.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      const onRestored = vi.fn();
+      const { onClose } = await restore({ onRestored });
+      cleanup();
+      usePersistenceStore.setState({ currentDocumentId });
+      await act(async () => answer(ack));
+      expect(messages()).toHaveLength(1);
+      // It may be open again by now, for another document.
+      expect(onClose).not.toHaveBeenCalled();
+      return onRestored.mock.calls;
+    }
+    afterEach(() => usePersistenceStore.setState({ currentDocumentId: null }));
+
+    it.each(Object.entries(ACKS))('%s: it isn’t opened over a document that somebody went on to', async (_, ack) => {
+      expect(await closeAndBeIn('another', ack)).toEqual([]);
+    });
+
+    it.each(Object.entries(ACKS))('%s: what’s still open is replaced by it', async (how, ack) => {
+      expect(await closeAndBeIn('doc-1', ack)).toEqual([[ack.newDocId, { inPlace: how === 'in place' }]]);
+    });
+  });
+
   it('follows the ack, not the list: a new id is still opened as a new copy', async () => {
     asRemote('owner', 'member');
     provider.listRecovery.mockResolvedValue({ points: [POINT], restoreInPlace: true });

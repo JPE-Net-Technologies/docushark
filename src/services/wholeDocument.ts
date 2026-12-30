@@ -28,6 +28,7 @@ import { pendingPagesForDoc } from '../store/pendingSyncPages';
 import { NoRoomToOpenError, usePersistenceStore, withNotesFromHere } from '../store/persistenceStore';
 import { holdsRefusedSave } from '../store/refusedSaves';
 import { RelayDocumentUnavailableOfflineError, editorCopy, useRelayDocumentStore } from '../store/relayDocumentStore';
+import { wantNone } from '../store/wantedDocument';
 import type { DiagramDocument } from '../types/Document';
 import { MoveStoppedError, type MoveStop } from './transferErrors';
 
@@ -84,6 +85,8 @@ async function bringInOtherTabs(docId: string): Promise<void> {
 /** Open a workspace document, if it isn't open. Its session brings in what this device hasn't sent. */
 export async function openToMove(docId: string): Promise<void> {
   if (!relaySessionUsable()) throw new MoveStoppedError('signed_out');
+  // One that was clicked before, and is still being fetched, would open over it.
+  wantNone();
   if (isOpen(docId)) return;
   // Opening it replaces the copy stored here, which alone has these.
   if (getSyncStateManager().hasPendingChanges(docId) || holdsRefusedSave(docId)) throw new MoveStoppedError('unsent');
