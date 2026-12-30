@@ -21,7 +21,7 @@
  */
 
 import { loadConnection } from './relayConnection';
-import { attemptTokenRefreshOutcome } from './tokenRefresh';
+import { attemptTokenRefreshOutcome, sessionEpochNow } from './tokenRefresh';
 import { RelayClient } from './relayClient';
 import { RestDocumentProvider } from './restDocumentProvider';
 import { workspaceIdFromRelayToken } from './relayTokenUser';
@@ -137,21 +137,30 @@ export function standUpRestProvider(
   if (changed === 'person') relayStore.clearRelayDocuments();
   // With another role, the list says again what may be done with each document.
   const fetchList = (opts.fetchList ?? true) || changed !== null;
+  const session = sessionEpochNow();
+  const isOver = () => sessionEpochNow() !== session;
+  let latest = token;
   const client = new RelayClient({
     baseUrl: relayUrl,
-    // The one this tab has by the time of a request, and none once it's signed
-    // out. What the editor shows and saves goes by that one's workspace, so a
-    // request must too: a renewed token can be for another, once somebody isn't
-    // in the first of theirs any more.
-    token: () => useConnectionStore.getState().token ?? undefined,
+    // The one this tab has by the time of a request. What the editor shows and
+    // saves goes by that one's workspace, so a request must too: a renewed token
+    // can be for another, once somebody isn't in the first of theirs any more.
+    // Not after a sign-in or a switch, though. What's under way then, such as
+    // files on their way, ends where it began.
+    token: () => {
+      if (!isOver()) latest = useConnectionStore.getState().token ?? latest;
+      return latest;
+    },
     fetchImpl: relayFetch,
     onUnauthorized: () => {
+      // It says nothing of the session there is by now.
+      if (isOver()) return;
       // JP-420: try a silent token refresh before giving up (no-op until a
       // refresher is registered). On success the provider is rebuilt with the
       // fresh token; only on failure is it dropped, with a prompt to sign in.
       void renewRestSession(relayUrl).then((renewed) => {
         if (renewed) return;
-        refusedToken = client.getToken() ?? null;
+        refusedToken = latest;
         endRestSession();
       });
     },
