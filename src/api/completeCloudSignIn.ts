@@ -21,8 +21,8 @@ import { activeWorkspaceId, DEFAULT_WORKSPACE_ID } from '../store/activeWorkspac
 import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
-import { useStyleProfileStore } from '../store/styleProfileStore';
 import { leaveWorkspaceCollections } from '../store/workspaceCollections';
+import { leaveWorkspaceProfiles } from '../store/workspaceStyleProfiles';
 import { saveConnection } from './relayConnection';
 import { workspaceIdFromRelayToken } from './relayTokenUser';
 import { standUpRestProvider } from './restoreCloudSession';
@@ -101,7 +101,7 @@ export async function completeCloudSignIn(args: CompleteCloudSignInArgs): Promis
     // The last workspace's collections and style profiles go, as on a sign-out. This one's come with its document list.
     if ((workspaceIdFromRelayToken(token) ?? DEFAULT_WORKSPACE_ID) !== activeWorkspaceId()) {
       leaveWorkspaceCollections();
-      useStyleProfileStore.getState().dropWorkspaceProfiles();
+      leaveWorkspaceProfiles();
     }
     useConnectionStore.getState().setToken(token, expiresAt);
   } finally {

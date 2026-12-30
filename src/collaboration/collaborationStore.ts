@@ -57,7 +57,7 @@ import { useDocumentRegistry } from '../store/documentRegistry';
 import { clearNotLive, setNotLive } from '../store/notLive';
 import { belongsToAnotherWorkspace } from '../store/documentWorkspace';
 import { leaveWorkspaceCollections } from '../store/workspaceCollections';
-import { useStyleProfileStore } from '../store/styleProfileStore';
+import { leaveWorkspaceProfiles } from '../store/workspaceStyleProfiles';
 import { isForeignRelayDoc } from '../types/DocumentRegistry';
 import { mutateDocument } from '../store/writeProvenance';
 import type { JSONContent } from '@tiptap/core';
@@ -521,11 +521,8 @@ function dropWorkspaceLibraries(): void {
   // they don't bleed into the next session or local-only use (JP-366). Local
   // (personal) collections are kept.
   leaveWorkspaceCollections();
-  // JP-301: same for style profiles — drop the workspace's synced set and
-  // forget the hydration flag so the next workspace pulls its own. Local
-  // (personal) profiles and the built-ins are kept.
-  useStyleProfileStore.getState().dropWorkspaceProfiles();
-  void import('../store/styleProfileSync').then((m) => m.resetStyleProfileSync());
+  // JP-301: same for style profiles, so the next workspace pulls its own.
+  leaveWorkspaceProfiles();
 }
 
 /**

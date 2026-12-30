@@ -12,9 +12,11 @@ vi.mock('../api/webClient', async (importOriginal) => {
 });
 
 import { completeCloudSignIn } from '../api/completeCloudSignIn';
+import { standUpRestProvider } from '../api/restoreCloudSession';
 import { activeWorkspaceId } from '../store/activeWorkspace';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { useCollectionStore } from '../store/collectionStore';
+import { useConnectionStore } from '../store/connectionStore';
 import { syncedActions } from '../store/collectionSync';
 import { useStyleProfileStore } from '../store/styleProfileStore';
 import * as sync from '../store/styleProfileSync';
@@ -33,6 +35,7 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
   const path = new URL(String(input)).pathname;
   const claims = new Headers(init?.headers).get('authorization')!.split('.')[1]!;
   const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+  if (!relay[JSON.parse(atob(claims)).wsp[0].id]) throw new TypeError('Failed to fetch');
   const which = path.endsWith('/style-profiles') ? 'style-profiles' : path.endsWith('/collections') ? 'collections' : null;
   if (!which) return json({ documents: [] });
   const field = which === 'collections' ? 'collections' : 'profiles';
@@ -81,6 +84,17 @@ describe('switching from workspace A to B', () => {
     await vi.waitFor(() => expect(stylesHere()).toEqual(['My own', 'B style', 'B second']));
   });
 
+  it('and back to A shows A’s again, though B’s never came', async () => {
+    relay['ws-b'] = undefined!; // so it answers nothing
+    await switchWorkspace('ws-b');
+    expect(stylesHere()).toEqual([]);
+    h.getWorkspaceToken.mockResolvedValue({
+      token: token('ws-a'), expiresAt: hourFromNow(), relayUrl: 'http://relay.test', workspaceName: 'A', workspaceSlug: 'a',
+    });
+    await switchWorkspace('ws-a');
+    await vi.waitFor(() => expect(stylesHere()).toEqual(['A style']));
+  });
+
   it('a style changed in B changes that one, in B', async () => {
     await switchWorkspace('ws-b');
     await vi.waitFor(() => expect(stylesHere()).toContain('B style'));
@@ -97,5 +111,16 @@ describe('switching from workspace A to B', () => {
     await vi.waitFor(() => expect(names('ws-b', 'collections')).toEqual(['B collection', 'New in B']));
     expect(names('ws-a', 'collections')).toEqual(['A collection']);
     await vi.waitFor(() => expect(collectionsHere()).toEqual(['B collection', 'New in B']));
+  });
+});
+
+describe('signing out of workspace A', () => {
+  it('takes A’s styles away, and signing in to A again brings them back, however soon', async () => {
+    useCollaborationStore.getState().stopSession();
+    expect(stylesHere()).toEqual([]);
+    useConnectionStore.getState().setToken(token('ws-a'), hourFromNow() * 1000);
+    standUpRestProvider('http://relay.test', token('ws-a'), { fetchList: false });
+    await sync.ensureStyleProfilesHydrated();
+    expect(stylesHere()).toEqual(['A style']);
   });
 });

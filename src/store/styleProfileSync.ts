@@ -24,7 +24,6 @@
  */
 
 import { RelayError, VersionConflictError, type RelayStyleProfileDef } from '../api/relayClient';
-import { activeWorkspaceId } from './activeWorkspace';
 import {
   useStyleProfileStore,
   type StyleProfile,
@@ -32,54 +31,13 @@ import {
 import { useNotificationStore } from './notificationStore';
 import { getDocProvider, isCloudSignedIn } from './relayDocumentStore';
 import { mayAddToWorkspace } from './workspaceRole';
-
-/** What was done here to one of the workspace's profiles. */
-interface Change {
-  /** The profile to save, or `null` for one to take out. */
-  def: RelayStyleProfileDef | null;
-  /** It had its turn and didn't arrive. */
-  late: boolean;
-}
-
-/** What this device knows of one workspace's registry. */
-interface Known {
-  workspaceId: string | null;
-  /** Whether this session has already pulled the workspace's registry. Profiles
-   *  hydrate **once** per workspace connection, not on every document-list
-   *  refresh: the registry is the user's own working set, and re-pulling it
-   *  underneath them mid-session is how a local edit gets silently reverted.
-   *  Everything after the first pull is an explicit Refresh. */
-  hydrated: boolean;
-  /** Changes the registry doesn't have yet, by profile id. One that didn't
-   *  arrive goes with the next. */
-  unsent: Map<string, Change>;
-}
-
-const nothingOf = (workspaceId: string | null): Known => ({ workspaceId, hydrated: false, unsent: new Map() });
-let known = nothingOf(null);
-
-/** What's known of the workspace this device is in now. After a switch, or a
- *  sign-in by another tab, that's nothing, and the last one's profiles go. */
-function here(): Known {
-  const workspaceId = activeWorkspaceId();
-  if (known.workspaceId !== workspaceId) {
-    if (known.workspaceId !== null) useStyleProfileStore.getState().dropWorkspaceProfiles();
-    known = nothingOf(workspaceId);
-  }
-  return known;
-}
-
-/** Forget the connected workspace's sync state. Called when leaving a workspace
- *  so the next sign-in hydrates fresh, to the same one too. */
-export function resetStyleProfileSync(): void {
-  known = nothingOf(null);
-}
+import { knownProfilesHere, type KnownProfiles, type ProfileChange } from './workspaceStyleProfiles';
 
 /** Pull the registry once per workspace connection. Safe to call on every
  *  document-list fetch — it no-ops after the first success. */
 export async function ensureStyleProfilesHydrated(): Promise<void> {
   if (!isCloudSignedIn()) return;
-  const mine = here();
+  const mine = knownProfilesHere();
   if (mine.hydrated) return;
   mine.hydrated = true;
   try {
@@ -134,7 +92,7 @@ export function fromRelayDef(def: RelayStyleProfileDef): StyleProfile {
  *  read the registry. */
 function withChanges(
   defs: RelayStyleProfileDef[],
-  changes: ReadonlyMap<string, Change>,
+  changes: ReadonlyMap<string, ProfileChange>,
 ): RelayStyleProfileDef[] {
   const next: RelayStyleProfileDef[] = [];
   for (const def of defs) {
@@ -152,11 +110,11 @@ function withChanges(
 async function pushOnce(
   getStyleProfiles: () => Promise<{ profiles: RelayStyleProfileDef[]; version?: number }>,
   setStyleProfiles: (defs: RelayStyleProfileDef[], expectedVersion?: number) => Promise<void>,
-  mine: Known,
+  mine: KnownProfiles,
 ): Promise<void> {
   const { profiles: current, version } = await getStyleProfiles();
   // In another workspace by now: what's made for one is never written to the other.
-  if (mine !== here()) return;
+  if (mine !== knownProfilesHere()) return;
   const sent = new Map(mine.unsent);
   await setStyleProfiles(withChanges(current, sent), version);
   for (const [id, change] of sent) if (mine.unsent.get(id) === change) mine.unsent.delete(id);
@@ -171,10 +129,10 @@ async function pushOnce(
  * A quota refusal is re-raised to the caller rather than swallowed — see the
  * module note.
  */
-function mutateRegistry(mine: Known, id: string, def: RelayStyleProfileDef | null): Promise<void> {
+function mutateRegistry(mine: KnownProfiles, id: string, def: RelayStyleProfileDef | null): Promise<void> {
   // Before it's kept as unsent: one that isn't theirs to make never goes along with a later one.
   if (!mayAddToWorkspace()) return Promise.resolve();
-  const change: Change = { def, late: false };
+  const change: ProfileChange = { def, late: false };
   mine.unsent.set(id, change);
   return serialize(async () => {
     change.late = true;
@@ -226,7 +184,7 @@ function reportPushFailure(error: unknown): void {
  */
 export function pushStyleProfile(id: string): Promise<void> {
   // First, since a profile of another workspace goes instead of being sent.
-  const mine = here();
+  const mine = knownProfilesHere();
   const profile = useStyleProfileStore.getState().getProfile(id);
   if (profile?.scope !== 'workspace') return Promise.resolve();
   return mutateRegistry(mine, id, toRelayDef(profile));
@@ -238,7 +196,7 @@ export function pushStyleProfile(id: string): Promise<void> {
  * this device.
  */
 export function removeStyleProfile(id: string): Promise<void> {
-  return mutateRegistry(here(), id, null);
+  return mutateRegistry(knownProfilesHere(), id, null);
 }
 
 /**
@@ -258,7 +216,7 @@ export function pullStyleProfiles(): Promise<number> {
     if (!getStyleProfiles) return 0;
     if (!isCloudSignedIn()) return 0;
 
-    const mine = here();
+    const mine = knownProfilesHere();
     let remote: RelayStyleProfileDef[];
     try {
       ({ profiles: remote } = await getStyleProfiles());
@@ -266,7 +224,7 @@ export function pullStyleProfiles(): Promise<number> {
       console.warn('[styleProfileSync] pull failed (best-effort):', e);
       return 0;
     }
-    if (mine !== here()) return 0; // the registry of a workspace that was left
+    if (mine !== knownProfilesHere()) return 0; // the registry of a workspace that was left
 
     const remoteIds = new Set(remote.map((d) => d.id));
     for (const [id, { def, late }] of mine.unsent) {
