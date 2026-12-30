@@ -62,6 +62,15 @@ function setStatus(next: AutoSaveStatus): void {
   statusListeners.forEach((fn) => fn());
 }
 
+/** The document has unsaved changes. It's marked also when there's no room to write the mark down. */
+function markUnsaved(): void {
+  try {
+    usePersistenceStore.getState().markDirty();
+  } catch (err) {
+    console.warn('No room to note that the document has unsaved changes:', err);
+  }
+}
+
 function performSave(): void {
   if (!usePersistenceStore.getState().autoSaveEnabled) return;
   try {
@@ -77,7 +86,11 @@ function performSave(): void {
       if (status === 'saved') setStatus('idle');
     }, 2000);
   } catch (err) {
-    // It stays pending: there may be room by the time the document is left.
+    // It stays pending: there may be room by the time the document is left, or
+    // with the next change. So the text counts as changed again from here on.
+    useRichTextStore.getState().clearDirty();
+    // Taken for saved, if it was only the list of documents that didn't fit.
+    markUnsaved();
     setStatus('error');
     const error = err instanceof Error ? err : new Error(String(err));
     onErrorListeners.forEach((fn) => fn(error));
@@ -140,7 +153,7 @@ function install(debounceMs: number): void {
 
   const documentChanged = (): void => {
     if (isAutoSaveSuppressed()) return;
-    usePersistenceStore.getState().markDirty();
+    markUnsaved();
     scheduleDebouncedSave();
   };
 
@@ -208,6 +221,7 @@ function install(debounceMs: number): void {
         usePersistenceStore.getState().saveDocument();
       } catch (err) {
         console.error('Failed to save on unload:', err);
+        markUnsaved(); // as above, or it would close without a word
       }
     }
     if (usePersistenceStore.getState().isDirty) {
