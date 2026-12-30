@@ -525,6 +525,9 @@ export class NoRoomToOpenError extends Error {
   }
 }
 
+/** The version that was kept while this tab was out of view (`otherTabs.ts`), until it's saved in view. */
+let keptOutOfView: string | null = null;
+
 /**
  * Save a document to localStorage.
  *
@@ -1428,7 +1431,9 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
 
         // Save current document ID. Not for a version that's kept out of view: a
         // tab that's reloaded opens the last one, and the other tab shows its own.
-        if (!other || document.visibilityState !== 'hidden') localStorage.setItem(STORAGE_KEYS.CURRENT_DOCUMENT, docId);
+        if (document.visibilityState !== 'hidden') keptOutOfView = null;
+        else if (other) keptOutOfView = docId;
+        if (docId !== keptOutOfView) localStorage.setItem(STORAGE_KEYS.CURRENT_DOCUMENT, docId);
 
         // If relay document, push to the relay via REST — or cache + queue
         // for replay when offline so the edit isn't lost (JP-106).

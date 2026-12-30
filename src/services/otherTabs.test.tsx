@@ -545,11 +545,15 @@ describe('a tab of an earlier DocuShark, which stores what it has without lookin
     // At once: this tab can be closed before anyone looks at it again.
     expect(listed()).toHaveLength(2);
     // That one shows its own version, also once it's reloaded: it's what the next start opens.
+    vi.advanceTimersByTime(60_000);
     expect(localStorage.getItem(STORAGE_KEYS.CURRENT_DOCUMENT)).toBe(id);
     otherTabSaves('Evening', {}, id);
     setVisible(true);
     expect([shownTitles(), titlesIn(stored()), titlesIn(stored(id))]).toEqual([['A whole afternoon', 'Tides'], ['A whole afternoon', 'Tides'], ['Evening', 'Tides']]);
     expect([open() === id, notices().length]).toEqual([false, 1]);
+    write('And on in this one');
+    vi.advanceTimersByTime(60_000);
+    expect(localStorage.getItem(STORAGE_KEYS.CURRENT_DOCUMENT)).toBe(open());
   });
 
   it('what’s shown here is kept too when this tab hears of both only later', () => {
