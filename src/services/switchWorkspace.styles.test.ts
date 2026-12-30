@@ -12,9 +12,11 @@ vi.mock('../api/webClient', async (importOriginal) => {
 });
 
 import { completeCloudSignIn } from '../api/completeCloudSignIn';
+import { standUpRestProvider } from '../api/restoreCloudSession';
 import { activeWorkspaceId } from '../store/activeWorkspace';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { useCollectionStore } from '../store/collectionStore';
+import { useConnectionStore } from '../store/connectionStore';
 import { syncedActions } from '../store/collectionSync';
 import { useStyleProfileStore } from '../store/styleProfileStore';
 import * as sync from '../store/styleProfileSync';
@@ -97,5 +99,16 @@ describe('switching from workspace A to B', () => {
     await vi.waitFor(() => expect(names('ws-b', 'collections')).toEqual(['B collection', 'New in B']));
     expect(names('ws-a', 'collections')).toEqual(['A collection']);
     await vi.waitFor(() => expect(collectionsHere()).toEqual(['B collection', 'New in B']));
+  });
+});
+
+describe('signing out of workspace A', () => {
+  it('takes A’s styles away, and signing in to A again brings them back, however soon', async () => {
+    useCollaborationStore.getState().stopSession();
+    expect(stylesHere()).toEqual([]);
+    useConnectionStore.getState().setToken(token('ws-a'), hourFromNow() * 1000);
+    standUpRestProvider('http://relay.test', token('ws-a'), { fetchList: false });
+    await sync.ensureStyleProfilesHydrated();
+    expect(stylesHere()).toEqual(['A style']);
   });
 });
