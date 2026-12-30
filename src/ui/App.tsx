@@ -88,6 +88,7 @@ import { keepQueuedWorkApart } from '../services/queuedSaves';
 import { useConnectionStore } from '../store/connectionStore';
 import { windowControls } from '../platform/window';
 import { startDocumentTransfers } from '../services/documentTransfers';
+import { followOpenDocument, listStoredDocuments } from '../services/otherTabs';
 import { useAutoSaveInstall } from '../hooks/useAutoSave';
 import { useCollaborationSync } from '../collaboration';
 import { isCollabContentDoc } from '../collaboration/collaborationStore';
@@ -469,6 +470,9 @@ function App({ arrival = null }: { /** How somebody came from the website, if th
   // service; no-ops when signed out.
   useEffect(() => registerRelayListAutoRefresh(), []);
 
+  // The open document can be open in another tab as well.
+  useEffect(() => followOpenDocument(), []);
+
   // Initialize persistence on mount
   useEffect(() => {
     if (persistenceInitializedRef.current) return;
@@ -524,6 +528,7 @@ function App({ arrival = null }: { /** How somebody came from the website, if th
     });
     syncManager.initialize().catch(console.error);
 
+    listStoredDocuments();
     startDocumentTransfers();
 
     // Rescue any pre-v2 team documents into the local document store

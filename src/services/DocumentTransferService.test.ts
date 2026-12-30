@@ -12,6 +12,7 @@ import {
   TransferState,
   TransferServiceDeps,
   resetTransferService,
+  TRANSFER_STORAGE_KEY,
 } from './DocumentTransferService';
 import type { DiagramDocument } from '../types/Document';
 import { getDocumentMetadata } from '../types/Document';
@@ -484,6 +485,75 @@ describe('DocumentTransferService', () => {
       resolveFirst!();
       const firstResult = await firstPromise;
       expect(firstResult.success).toBe(true);
+    });
+  });
+
+  describe('with another tab', () => {
+    /** What browsers have for that, and jsdom doesn't: who asks waits for the one before, or hears that it's taken. */
+    function giveLocks(): void {
+      let isHeld = false;
+      const waiting: (() => void)[] = [];
+      const request = async (_name: string, options: unknown, run = options as (lock: object | null) => unknown) => {
+        const isAsking = (options as { ifAvailable?: boolean }).ifAvailable;
+        if (isHeld && isAsking) return run(null);
+        if (isHeld) await new Promise<void>((resolve) => waiting.push(resolve));
+        isHeld = true;
+        try {
+          return await run({});
+        } finally {
+          isHeld = false;
+          waiting.shift()?.();
+        }
+      };
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } });
+    }
+    /** A move that lasts until it's told to end. */
+    async function moveHere() {
+      let end = () => {};
+      const saveToHost = vi.fn(() => new Promise<void>((resolve) => (end = resolve)));
+      const moving = new DocumentTransferService({ ...deps, saveToHost }).transferToRelay('one');
+      await vi.waitFor(() => expect(saveToHost).toHaveBeenCalled());
+      return { moving, end: () => end() };
+    }
+    beforeEach(() => {
+      giveLocks();
+      deps = createMockDeps();
+      for (const id of ['one', 'two']) deps.saveDocument(createTestDocument({ id }));
+    });
+    afterEach(() => void Reflect.deleteProperty(navigator, 'locks'));
+
+    it('says that it holds the lock, for the tabs that are open already', async () => {
+      const isLocked = () => (JSON.parse(localStorage.getItem(TRANSFER_STORAGE_KEY)!) as { isLocked: boolean }).isLocked;
+      let { moving, end } = await moveHere();
+      const withLocks = isLocked();
+      end();
+      await moving;
+      Reflect.deleteProperty(navigator, 'locks');
+      deps.saveDocument(createTestDocument({ id: 'one' }));
+      ({ moving, end } = await moveHere());
+      expect([withLocks, isLocked()]).toEqual([true, false]);
+      end();
+      await moving;
+    });
+
+    it('leaves a move alone that runs there, when the app is started here', async () => {
+      const { moving, end } = await moveHere();
+      const other = { ...deps, saveDocument: vi.fn(), takeBackFromHost: vi.fn(async () => {}), restorePersonal: vi.fn() };
+      const recovery = new DocumentTransferService(other).recoverPendingTransfer();
+      await new Promise((resolve) => setTimeout(resolve));
+      end();
+      expect([(await moving).success, await recovery]).toEqual([true, null]);
+      expect([other.saveDocument, other.takeBackFromHost, other.restorePersonal].flatMap((each) => each.mock.calls)).toEqual([]);
+    });
+
+    it('moves one document at a time: there’s one note of what to do after a crash', async () => {
+      const { moving, end } = await moveHere();
+      const noted = localStorage.getItem('docushark-pending-transfer');
+      expect(await new DocumentTransferService(deps).transferToRelay('two')).toEqual({ success: false, error: 'Another transfer is in progress' });
+      expect([noted, localStorage.getItem('docushark-pending-transfer')]).toEqual([expect.stringContaining('"documentId":"one"'), noted]);
+      end();
+      await moving;
+      expect((await new DocumentTransferService(deps).transferToRelay('two')).success).toBe(true);
     });
   });
 

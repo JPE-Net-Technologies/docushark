@@ -15,7 +15,7 @@
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import { PROSE_PAGE_BASE, nextDefaultPageName } from './pageNaming';
-import { isPagePendingSync } from './pendingSyncPages';
+import { isPagePendingSync, usePendingSyncPages } from './pendingSyncPages';
 import type { ProsePageList } from '../collaboration/YjsDocument';
 import type { PageMirrorMeta } from '../types/PageMirror';
 
@@ -273,6 +273,7 @@ export const useRichTextPagesStore = create<RichTextPagesState & RichTextPagesAc
           }
         });
       });
+      usePendingSyncPages.getState().clearPending(id);
     },
 
     renamePage: (id: string, name: string) => {

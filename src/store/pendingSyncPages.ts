@@ -28,8 +28,9 @@
  */
 
 import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
+import { persist } from 'zustand/middleware';
 import type { DiagramDocument } from '../types/Document';
+import { sharedBetweenTabs } from './sharedBetweenTabs';
 
 export interface PendingSyncPagesState {
   /** pageId → docId it was created in. */
@@ -41,6 +42,8 @@ export interface PendingSyncPagesState {
   /** Clear every marker for a doc (doc deleted / transferred). */
   clearDoc: (docId: string) => void;
 }
+
+const sharedPages = sharedBetweenTabs<Pick<PendingSyncPagesState, 'pending'>>('docushark-pending-sync-pages');
 
 export const usePendingSyncPages = create<PendingSyncPagesState>()(
   persist(
@@ -64,11 +67,13 @@ export const usePendingSyncPages = create<PendingSyncPagesState>()(
     }),
     {
       name: 'docushark-pending-sync-pages',
-      storage: createJSONStorage(() => localStorage),
+      storage: sharedPages.storage,
       partialize: (state) => ({ pending: state.pending }),
     },
   ),
 );
+
+sharedPages.follow(usePendingSyncPages);
 
 /** Non-reactive: is this page awaiting relay handoff? */
 export function isPagePendingSync(pageId: string): boolean {

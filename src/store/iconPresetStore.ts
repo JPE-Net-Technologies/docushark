@@ -6,9 +6,10 @@
  */
 
 import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
+import { persist } from 'zustand/middleware';
 import type { IconDisplayMode, IconBadgeConfig, IconPosition } from '../shapes/Shape';
 import { DEFAULT_BADGE_CONFIG } from '../shapes/Shape';
+import { sharedBetweenTabs } from './sharedBetweenTabs';
 
 /**
  * Icon preset configuration.
@@ -146,6 +147,8 @@ function generatePresetId(): string {
   return `custom-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+const sharedPresets = sharedBetweenTabs<Pick<IconPresetState, 'customPresets'>>('icon-presets');
+
 /**
  * Icon preset store.
  */
@@ -213,11 +216,13 @@ export const useIconPresetStore = create<IconPresetState>()(
     }),
     {
       name: 'icon-presets',
-      storage: createJSONStorage(() => localStorage),
+      storage: sharedPresets.storage,
       partialize: (state) => ({ customPresets: state.customPresets }),
     }
   )
 );
+
+sharedPresets.follow(useIconPresetStore);
 
 /**
  * Apply a preset to an icon configuration.

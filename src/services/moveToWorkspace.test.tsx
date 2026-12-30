@@ -396,6 +396,122 @@ it.each(noList)('a second copy goes in its place, and the new list %s: it’s li
   expect([listedAs(next), inWorkspace(next)]).toEqual(['remote', ['mine']]);
 });
 
+describe('while another tab moves it', () => {
+  const NOTE = 'docushark-pending-transfer';
+  const tell = (key: string) => act(() => void window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage })));
+  /** The other tab is through, or was closed. */
+  let letGo: () => void;
+
+  /** The document is open here, and another tab has begun to move it: its copy is stored as it goes there. */
+  async function openWhileMoved(workspace = 'ws1'): Promise<string> {
+    const over = new Promise<void>((resolve) => (letGo = resolve));
+    const request = async (_name: string, options: object, run = options as (lock: object | null) => unknown) =>
+      'ifAvailable' in options ? run(null) : (await over, run({}));
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } });
+    resetTransferService();
+    startDocumentTransfers();
+    const id = await openPersonal();
+    const { isRelayDocument: _, ...originalDocument } = loadDocumentFromStorage(id)!;
+    const note = { id: 't', documentId: id, direction: 'to-relay', state: 'executing', originalDocument, sentTo: null, isLocked: true, startedAt: 1 };
+    localStorage.setItem(NOTE, JSON.stringify(note));
+    tell(NOTE);
+    localStorage.setItem(NOTE, JSON.stringify({ ...note, sentTo: workspace }));
+    tell(NOTE);
+    localStorage.setItem(`docushark-doc-${id}`, JSON.stringify({ ...originalDocument, isRelayDocument: true }));
+    await settle(5000);
+    expect([activeDocReadOnlyReason(), listedAs(id), deletes]).toEqual(['moving-to-workspace', 'local', []]);
+    return id;
+  }
+  afterEach(async () => {
+    letGo();
+    await settle();
+    Reflect.deleteProperty(navigator, 'locks');
+  });
+
+  it.each([['has heard of it', true], ['hasn’t heard of it', false]])('it can’t be changed here either, and then it’s live here too (this tab %s from the workspace)', async (_, hears) => {
+    const id = await openWhileMoved();
+    const body = loadDocumentFromStorage(id)!;
+    if (hears) someoneSaves(body);
+    else relay.docs.set(id, { live: null, body, permission: 'owner', version: 1, modifiedAt: body.modifiedAt });
+    localStorage.removeItem(NOTE);
+    letGo();
+    await settle(1000);
+    draw('after');
+    await autosave();
+    expect([activeDocReadOnlyReason(), listedAs(id), inWorkspace(id), notices()]).toEqual([null, 'remote', ['after', 'mine'], []]);
+  });
+
+  it('it’s listed as of the workspace that it went to, though another one is open here, and another document', async () => {
+    const id = await openWhileMoved('ws0');
+    const other = await openPersonal();
+    localStorage.removeItem(NOTE);
+    letGo();
+    await settle(1000);
+    const { type, workspaceId } = useDocumentRegistry.getState().getRecord(id) as { type: string; workspaceId?: string };
+    expect([type, workspaceId, store().currentDocumentId, useCollaborationStore.getState().isActive]).toEqual(['remote', 'ws0', other, false]);
+  });
+
+  it('it stays as it was when that tab is closed in the middle of it', async () => {
+    const id = await openWhileMoved();
+    letGo();
+    await settle(1000);
+    relay.docs.delete(id);
+    await expectNotMoved(store().currentDocumentId!);
+  });
+
+  it('it stays as it was when that tab couldn’t move it', async () => {
+    const id = await openWhileMoved();
+    localStorage.setItem(`docushark-doc-${id}`, JSON.stringify(JSON.parse(localStorage.getItem(NOTE)!).originalDocument));
+    localStorage.removeItem(NOTE);
+    letGo();
+    await settle(1000);
+    expect(deletes).toEqual([]);
+    await expectNotMoved(id);
+  });
+
+  it('no other one can be moved here', async () => {
+    await openWhileMoved();
+    const next = await openPersonal();
+    await move(next);
+    expect([notices(), listedAs(next)]).toEqual([['A document transfer is already in progress.'], 'local']);
+  });
+});
+
+it.each([
+  ['there are no locks here', undefined],
+  ['a tab of an earlier DocuShark, which takes none, moves it', { request: async (_: string, options: object, run = options as (lock: object) => unknown) => run({}) }],
+])('where nothing says whether another tab still moves it, this one leaves that alone: %s', async (_, locks) => {
+  if (locks) Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+  try {
+    const id = await openPersonal();
+    const { isRelayDocument: _relay, ...originalDocument } = loadDocumentFromStorage(id)!;
+    localStorage.setItem('docushark-pending-transfer', JSON.stringify({ id: 't', documentId: id, direction: 'to-relay', state: 'executing', originalDocument, sentTo: 'ws1', startedAt: 1 }));
+    act(() => void window.dispatchEvent(new StorageEvent('storage', { key: 'docushark-pending-transfer', storageArea: localStorage })));
+    await settle(1000);
+    expect([deletes, localStorage.getItem('docushark-pending-transfer') === null]).toEqual([[], false]);
+  } finally {
+    Reflect.deleteProperty(navigator, 'locks');
+  }
+});
+
+it.each([
+  ['after the workspace refused it', async (id: string) => {
+    answers.PUT = () => 403;
+    await move(id);
+  }],
+  ['after it had to take an id of its own', async (id: string) => void act(() => void store().goOnUnderAnotherId(id))],
+])('what another tab saves of a personal document is followed here %s', async (_, happens) => {
+  await happens(await openPersonal());
+  const id = store().currentDocumentId!;
+  const doc = loadDocumentFromStorage(id)!;
+  const [page] = Object.keys(doc.pages) as [string];
+  const theirs = { ...doc.pages[page]!, shapes: { ...doc.pages[page]!.shapes, theirs: { ...doc.pages[page]!.shapes['mine']!, id: 'theirs' } }, shapeOrder: ['mine', 'theirs'] };
+  localStorage.setItem(`docushark-doc-${id}`, ` ${JSON.stringify({ ...doc, pages: { ...doc.pages, [page]: theirs }, modifiedAt: doc.modifiedAt + 5000 })}`);
+  draw('after');
+  await autosave();
+  expect([shapesOf(id), shapesOf(store().currentDocumentId!), store().currentDocumentName]).toEqual([['mine', 'theirs'], ['after', 'mine'], 'Harbour (other version)']);
+});
+
 it('moved in another tab, it’s listed as the workspace’s here too, once it’s heard of', async () => {
   const id = await openPersonal();
   await openSaved({ body: savedDocument(['theirs']) });

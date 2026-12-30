@@ -24,10 +24,12 @@ import { deriveBlobReferences } from '../storage/AssetBundler';
 import { runBeforeDocumentSwitch } from '../store/autoSaveGuard';
 import { relaySessionUsable } from '../store/connectionStore';
 import { whyNotLive } from '../store/notLive';
+import { usePageStore } from '../store/pageStore';
 import { pendingPagesForDoc } from '../store/pendingSyncPages';
 import { NoRoomToOpenError, usePersistenceStore, withNotesFromHere } from '../store/persistenceStore';
 import { holdsRefusedSave } from '../store/refusedSaves';
 import { RelayDocumentUnavailableOfflineError, editorCopy, useRelayDocumentStore } from '../store/relayDocumentStore';
+import { useRichTextPagesStore } from '../store/richTextPagesStore';
 import { wantNone } from '../store/wantedDocument';
 import type { DiagramDocument } from '../types/Document';
 import { MoveStoppedError, type MoveStop } from './transferErrors';
@@ -37,9 +39,13 @@ const IN_STEP_WITHIN_MS = 20_000;
 
 const isOpen = (docId: string) => usePersistenceStore.getState().currentDocumentId === docId;
 
-/** Whether the open document has all the workspace does, now, with this device's sync data and the pages made offline. */
-function isWhole(docId: string): boolean {
-  return isOpen(docId) && isInStep(docId) && pendingPagesForDoc(docId).length === 0;
+/**
+ * Whether the open document has all the workspace does, now, with this device's
+ * sync data and the pages made offline: here, or in another tab too (`anywhere`).
+ */
+function isWhole(docId: string, anywhere = false): boolean {
+  const isHere = (id: string) => id in usePageStore.getState().pages || id in useRichTextPagesStore.getState().pages;
+  return isOpen(docId) && isInStep(docId) && !pendingPagesForDoc(docId).some((id) => anywhere || isHere(id));
 }
 
 /**
@@ -56,8 +62,11 @@ function whyItWontCome(docId: string): MoveStop | null {
 }
 
 async function becomesWhole(docId: string): Promise<void> {
-  for (let waited = 0; !isWhole(docId); waited += 100) {
-    const why = whyItWontCome(docId) ?? (waited >= IN_STEP_WITHIN_MS ? 'not_in_step' : null);
+  for (let waited = 0; ; waited += 100) {
+    // Another tab hands over the pages it made. After this long there's no such tab any more.
+    const isLate = waited >= IN_STEP_WITHIN_MS;
+    if (isWhole(docId, !isLate)) return;
+    const why = whyItWontCome(docId) ?? (isLate ? 'not_in_step' : null);
     if (why) throw new MoveStoppedError(why);
     await new Promise((resolve) => setTimeout(resolve, 100));
   }

@@ -8,7 +8,7 @@
  */
 
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
+import { persist } from 'zustand/middleware';
 import type { DiagramDocument, DocumentMetadata } from '../types/Document';
 import { tagsEqual } from '../types/DocumentTags';
 import {
@@ -34,7 +34,8 @@ import { activeWorkspaceId } from './activeWorkspace';
 import { useConnectionStore } from './connectionStore';
 import { isMovingToTrash, useMovingToTrash } from './movingToTrash';
 import { useWhyNotLive, whyNotLive, type NotLiveReason } from './notLive';
-import { storageThatCanBeFull } from './storageFull';
+import { isSameValue, mergeChanges } from './mergeChanges';
+import { sharedBetweenTabs } from './sharedBetweenTabs';
 import { useWhereMoving, whereMoving, type Moving } from './transferStore';
 
 /**
@@ -247,6 +248,26 @@ const initialState: DocumentRegistryState = {
 };
 
 // ============ Store ============
+
+type Entries = DocumentRegistryState['entries'];
+
+const entriesWhere = (entries: Entries | undefined, isLocal: boolean): Entries =>
+  Object.fromEntries(Object.entries(entries ?? {}).filter(([, { record }]) => (record.type === 'local') === isLocal));
+
+/**
+ * The stored list. The tabs share the documents on this device. A workspace's
+ * are each tab's own: it lists them itself, and can be in another workspace.
+ * An index of what is stored and listed elsewhere, so it may find no room.
+ */
+const sharedList = sharedBetweenTabs<Pick<DocumentRegistryState, 'entries'>>('docushark-document-registry', {
+  canBeFull: true,
+  merge: (base, theirs, ours) => ({
+    entries: {
+      ...mergeChanges(entriesWhere(base.entries, true), entriesWhere(theirs.entries, true), entriesWhere(ours.entries, true)),
+      ...entriesWhere(ours.entries, false),
+    },
+  }),
+});
 
 /**
  * Document registry store for unified document management.
@@ -740,8 +761,7 @@ export const useDocumentRegistry = create<DocumentRegistryState & DocumentRegist
     }),
     {
       name: 'docushark-document-registry',
-      // An index of what is stored and listed elsewhere.
-      storage: createJSONStorage(() => storageThatCanBeFull),
+      storage: sharedList.storage,
       // v2 (JP-370): relay records gained `workspaceId`. Pre-v2 remote/cached
       // entries have none, so they'd be filtered out of the (now
       // workspace-scoped) browser anyway; drop them on merge so the registry
@@ -806,6 +826,19 @@ export const useDocumentRegistry = create<DocumentRegistryState & DocumentRegist
     }
   )
 );
+
+sharedList.follow(useDocumentRegistry, ({ entries }, { entries: here, activeDocumentId: open }) => {
+  const next = entriesWhere(here, false);
+  // As in the document index: the open one stays, whatever another tab did.
+  const openHere = open ? here[open] : undefined;
+  if (open && openHere) next[open] = openHere;
+  for (const [id, { record }] of Object.entries(entriesWhere(entries, true))) {
+    const mine = here[id];
+    if (mine && mine.record.type !== 'local') continue;
+    next[id] = mine && isSameValue(mine.record, record) ? mine : { record, isLoading: false };
+  }
+  return { entries: next };
+});
 
 // ============ Selectors ============
 

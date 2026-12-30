@@ -889,6 +889,8 @@ export function useCollaborationSync(): void {
     const pageState = usePageStore.getState();
     for (const pageId of pendingIds) {
       const prose = proseState.pages[pageId];
+      // Another tab made it, and hands it over itself: until then it's waiting.
+      if (!prose && !pageState.pages[pageId]) continue;
       if (prose) {
         syncProsePage(synthesizeProsePageMeta(prose, proseState.pageOrder.indexOf(pageId)));
       }
