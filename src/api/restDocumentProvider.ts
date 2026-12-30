@@ -10,7 +10,6 @@
  */
 
 import type { DiagramDocument, DocumentMetadata } from '../types/Document';
-import { workspaceIdFromRelayToken } from './relayTokenUser';
 import type {
   RelayClient,
   RelayCollectionDef,
@@ -47,11 +46,6 @@ export class RestDocumentProvider {
 
   constructor(private readonly client: RelayClient) {
     this.blobSync = new BlobSyncService({ transport: client });
-  }
-
-  /** The workspace that it asks for now, if its token says. */
-  workspaceId(): string | null {
-    return workspaceIdFromRelayToken(this.client.getToken());
   }
 
   async listDocuments(): Promise<DocumentMetadata[]> {

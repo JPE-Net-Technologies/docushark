@@ -27,13 +27,13 @@ import { RestDocumentProvider } from './restDocumentProvider';
 import { workspaceIdFromRelayToken } from './relayTokenUser';
 import { takeOnUserOf } from './sessionUser';
 import { relayFetch } from '../platform/relayFetch';
-import { rememberWorkspaceId } from '../store/activeWorkspace';
+import { activeWorkspaceId, rememberWorkspaceId } from '../store/activeWorkspace';
 import {
   startTokenExpirationMonitor,
   stopTokenExpirationMonitor,
   useConnectionStore,
 } from '../store/connectionStore';
-import { asksFor, getDocProvider, useRelayDocumentStore } from '../store/relayDocumentStore';
+import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useNotificationStore } from '../store/notificationStore';
 
 export type RestoreCloudSessionStatus = 'none' | 'expired' | 'restored';
@@ -136,11 +136,13 @@ export function standUpRestProvider(
   // What another person could do with these documents doesn't hold for this one.
   if (changed === 'person') relayStore.clearRelayDocuments();
   // With another role, the list says again what may be done with each document.
-  // Another workspace has a list of its own.
-  const fetchList = (opts.fetchList ?? true) || changed !== null || !asksFor(getDocProvider(), workspaceIdFromRelayToken(token));
+  const fetchList = (opts.fetchList ?? true) || changed !== null;
   const client = new RelayClient({
     baseUrl: relayUrl,
-    token,
+    // The one this tab has by the time of a request. What the editor shows and
+    // saves goes by that one's workspace, so a request must too: a renewed token
+    // can be for another, once somebody isn't in the first of theirs any more.
+    token: () => useConnectionStore.getState().token ?? token,
     fetchImpl: relayFetch,
     onUnauthorized: () => {
       // JP-420: try a silent token refresh before giving up (no-op until a
@@ -148,7 +150,7 @@ export function standUpRestProvider(
       // fresh token; only on failure is it dropped, with a prompt to sign in.
       void renewRestSession(relayUrl).then((renewed) => {
         if (renewed) return;
-        refusedToken = token;
+        refusedToken = client.getToken() ?? token;
         endRestSession();
       });
     },
@@ -199,8 +201,13 @@ function startRestSessionTokenMonitor(relayUrl: string): void {
   });
 }
 
-/** Renew the relay token and move the REST provider onto it. */
-async function renewRestSession(relayUrl: string): Promise<boolean> {
+/**
+ * Renew the relay token of a session without a socket. For somebody who isn't in
+ * the first of their workspaces any more, it's the next one's: that has a list of
+ * its own.
+ */
+export async function renewRestSession(relayUrl: string): Promise<boolean> {
+  const workspaceId = activeWorkspaceId();
   const outcome = await attemptTokenRefreshOutcome();
   if (outcome === 'failed') return false;
   // Signed out, in again or over to another workspace while it ran: that dealt
@@ -209,7 +216,7 @@ async function renewRestSession(relayUrl: string): Promise<boolean> {
   if (outcome === 'superseded') return true;
   const fresh = useConnectionStore.getState().token;
   if (!fresh) return false;
-  standUpRestProvider(relayUrl, fresh, { fetchList: false });
+  standUpRestProvider(relayUrl, fresh, { fetchList: activeWorkspaceId() !== workspaceId });
   return true;
 }
 

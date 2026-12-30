@@ -667,8 +667,6 @@ export async function strandDocumentsDeletedElsewhere(
 }
 
 export interface DocumentProvider {
-  /** The workspace that it asks for, if it can tell. */
-  workspaceId?(): string | null;
   listDocuments(): Promise<DocumentMetadata[]>;
   getDocument(docId: string): Promise<DiagramDocument | { document: DiagramDocument; serverVersion?: number }>;
   saveDocument(
@@ -945,9 +943,6 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // The provider this listing started with: a sign-out can swap it mid-way.
       const provider = docProvider;
       const workspaceId = activeWorkspaceId();
-      // A renewed token can be another workspace's, for somebody who isn't in the
-      // first any more. Until the provider has it as well, its list is of that one.
-      if (!asksFor(provider, workspaceId)) return false;
       // Its collections are read with its documents.
       const read = collectionsAsked(workspaceId);
       if (!provider) {
@@ -1374,6 +1369,8 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       if (!docProvider) {
         throw new Error('Not connected to host');
       }
+      // The workspace that's signed in to doesn't have it, which isn't to say it's gone.
+      if (belongsToAnotherWorkspace(docId)) throw new Error('This document belongs to another workspace');
 
       // JP-470: darken the public link with the document. Row first (mirrors
       // unpublish — the URL must die even if the rest fails), swallowed on
@@ -2091,12 +2088,6 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
 /** Get the current document provider */
 export function getDocProvider(): DocumentProvider | null {
   return docProvider;
-}
-
-/** Whether what a provider answers is of this workspace. Not everything says which one it is. */
-export function asksFor(provider: DocumentProvider | null, workspaceId: string | null): boolean {
-  const own = provider?.workspaceId?.() ?? null;
-  return own === null || workspaceId === null || own === workspaceId;
 }
 
 /**

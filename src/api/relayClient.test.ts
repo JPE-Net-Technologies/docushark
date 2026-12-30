@@ -143,6 +143,22 @@ describe('RelayClient', () => {
       await client.listDocuments();
       expect(script.calls[0]?.headers['authorization']).toBeUndefined();
     });
+
+    it('asks which one to use at each request, where it was given a function', async () => {
+      let token: string | undefined = 'FIRST';
+      const client = new RelayClient({ baseUrl: 'http://r', token: () => token, fetchImpl: script.fetch });
+      for (const next of ['FIRST', 'RENEWED', undefined]) {
+        token = next;
+        expect(client.getToken()).toBe(next);
+        script.pushJson({ documents: [] });
+        script.pushJson({});
+        await client.listDocuments();
+        await client.getYdoc('d').catch(() => undefined);
+      }
+      expect(script.calls.map(({ headers }) => headers['authorization'])).toEqual([
+        'Bearer FIRST', 'Bearer FIRST', 'Bearer RENEWED', 'Bearer RENEWED', undefined, undefined,
+      ]);
+    });
   });
 
   describe('recovery listing (DSK-43)', () => {

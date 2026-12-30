@@ -30,7 +30,7 @@ const {
   info: vi.fn(),
   attemptTokenRefreshOutcome: vi.fn(),
   /** Options of every RelayClient constructed, so tests can fire onUnauthorized. */
-  relayClientOpts: [] as Array<{ onUnauthorized?: () => void }>,
+  relayClientOpts: [] as Array<{ token: () => string; onUnauthorized?: () => void }>,
   /** Mutable connection-store state (token readable by the 401 refresh path). */
   connState: { user: null as unknown, token: null as string | null, status: 'disconnected' },
   startTokenExpirationMonitor: vi.fn(),
@@ -43,10 +43,12 @@ vi.mock('./relayConnection', () => ({ loadConnection }));
 vi.mock('./tokenRefresh', () => ({ attemptTokenRefreshOutcome }));
 vi.mock('./relayClient', () => ({
   RelayClient: class {
-    constructor(opts: { onUnauthorized?: () => void }) {
+    constructor(private opts: { token: () => string; onUnauthorized?: () => void }) {
       relayClientOpts.push(opts);
     }
-    setToken() {}
+    getToken() {
+      return this.opts.token();
+    }
   },
 }));
 vi.mock('../store/connectionStore', () => ({
@@ -56,8 +58,6 @@ vi.mock('../store/connectionStore', () => ({
 }));
 vi.mock('../store/relayDocumentStore', () => ({
   useRelayDocumentStore: { getState: () => ({ ...relayState, setProvider, setAuthenticated }) },
-  getDocProvider: () => null,
-  asksFor: () => true, // a renewal in another workspace: `restoreCloudSession.elsewhere.test.tsx`
 }));
 vi.mock('../store/notificationStore', () => ({
   useNotificationStore: { getState: () => ({ info }) },

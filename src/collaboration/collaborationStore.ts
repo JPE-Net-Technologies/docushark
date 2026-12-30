@@ -44,7 +44,7 @@ import {
   clearReconnectTerminal,
 } from '../store/connectionStore';
 import { attemptTokenRefresh } from '../api/tokenRefresh';
-import { standUpRestProvider } from '../api/restoreCloudSession';
+import { renewRestSession, standUpRestProvider } from '../api/restoreCloudSession';
 import { userFromRelayToken } from '../api/relayTokenUser';
 import { localPresence } from './localPresence';
 import { useWorkspaceDirectory } from '../store/workspaceDirectoryStore';
@@ -1003,12 +1003,9 @@ export const useCollaborationStore = create<CollaborationState & CollaborationAc
       // covers the REST-only state — the expiry monitor only checks while a
       // WS session is 'authenticated'.
       const remaining = getTokenTimeRemaining();
-      if (
-        useConnectionStore.getState().token &&
-        remaining !== null &&
-        remaining <= TOKEN_WAKE_REFRESH_WINDOW_MS
-      ) {
-        void attemptTokenRefresh();
+      const { token, host } = useConnectionStore.getState();
+      if (token && remaining !== null && remaining <= TOKEN_WAKE_REFRESH_WINDOW_MS) {
+        void (syncProvider || !host ? attemptTokenRefresh() : renewRestSession(wsUrlToHttpOrigin(host.url)));
       }
 
       if (!syncProvider) return;
