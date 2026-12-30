@@ -91,6 +91,7 @@ const connHoisted = vi.hoisted(() => ({
     token: null as string | null,
     tokenExpiresAt: null as number | null,
     status: 'disconnected' as string,
+    host: null as { address: string; url: string } | null,
   },
 }));
 
@@ -101,7 +102,7 @@ vi.mock('../store/connectionStore', () => ({
       reset: vi.fn(),
       setToken: vi.fn(),
       token: connHoisted.state.token,
-      host: { address: 'localhost:9876', url: 'ws://localhost:9876/ws' },
+      host: connHoisted.state.host,
       tokenExpiresAt: connHoisted.state.tokenExpiresAt,
       status: connHoisted.state.status,
     })),
@@ -908,7 +909,12 @@ describe('isCollabContentDoc (JP-108 relay-sole-writer predicate)', () => {
 describe('handleAppWake (JP-420)', () => {
   const wake = () => useCollaborationStore.getState().handleAppWake();
 
+  afterEach(() => {
+    connHoisted.state.host = null;
+  });
+
   beforeEach(async () => {
+    connHoisted.state.host = { address: 'localhost:9876', url: 'ws://localhost:9876/ws' };
     connHoisted.state.token = null;
     connHoisted.state.tokenExpiresAt = null;
     connHoisted.state.status = 'disconnected';
