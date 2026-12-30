@@ -226,9 +226,8 @@ export class RelaySocket {
     const frame = new Uint8Array(data);
     if (frame[0] === MESSAGE_AUTH) {
       this.letIn = relay.letsIn;
-      this.answer(encodeMessage(MESSAGE_AUTH_RESPONSE, relay.letsIn
-        ? { success: true, userId: 'me', username: 'Me' }
-        : { success: false, error: 'ERR_WORKSPACE_CONNECTION_LIMIT' }));
+      if (!this.letIn) return void setTimeout(() => this.drop()); // this release knows no word for a full workspace
+      this.answer(encodeMessage(MESSAGE_AUTH_RESPONSE, { success: true, userId: 'me', username: 'Me' }));
     } else if (this.letIn && frame[0] === MESSAGE_JOIN_DOC) {
       const { docId } = JSON.parse(new TextDecoder().decode(frame.subarray(1))) as { docId: string };
       relay.joins += 1;
