@@ -101,6 +101,7 @@ vi.mock('../store/connectionStore', () => ({
       reset: vi.fn(),
       setToken: vi.fn(),
       token: connHoisted.state.token,
+      host: { address: 'localhost:9876', url: 'ws://localhost:9876/ws' },
       tokenExpiresAt: connHoisted.state.tokenExpiresAt,
       status: connHoisted.state.status,
     })),

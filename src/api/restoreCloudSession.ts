@@ -139,10 +139,11 @@ export function standUpRestProvider(
   const fetchList = (opts.fetchList ?? true) || changed !== null;
   const client = new RelayClient({
     baseUrl: relayUrl,
-    // The one this tab has by the time of a request. What the editor shows and
-    // saves goes by that one's workspace, so a request must too: a renewed token
-    // can be for another, once somebody isn't in the first of theirs any more.
-    token: () => useConnectionStore.getState().token ?? token,
+    // The one this tab has by the time of a request, and none once it's signed
+    // out. What the editor shows and saves goes by that one's workspace, so a
+    // request must too: a renewed token can be for another, once somebody isn't
+    // in the first of theirs any more.
+    token: () => useConnectionStore.getState().token ?? undefined,
     fetchImpl: relayFetch,
     onUnauthorized: () => {
       // JP-420: try a silent token refresh before giving up (no-op until a
@@ -150,7 +151,7 @@ export function standUpRestProvider(
       // fresh token; only on failure is it dropped, with a prompt to sign in.
       void renewRestSession(relayUrl).then((renewed) => {
         if (renewed) return;
-        refusedToken = client.getToken() ?? token;
+        refusedToken = client.getToken() ?? null;
         endRestSession();
       });
     },
