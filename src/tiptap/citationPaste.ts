@@ -20,6 +20,7 @@ import type { EditorView } from '@tiptap/pm/view';
 import { normalizeDoi, resolveDoi } from '../services/citations/ingest';
 import { importReferences } from '../services/citations/referenceImport';
 import { referencePreview } from '../services/citations/preview';
+import { mustStillBeEditable } from '../store/documentRegistry';
 import { useReferenceStore } from '../store/referenceStore';
 import { useNotificationStore } from '../store/notificationStore';
 
@@ -45,6 +46,13 @@ async function resolveAndCite(view: EditorView, bareDoi: string, from: number, t
   if (result.report.errors.length > 0 || result.items.length === 0) {
     notify.error(result.report.errors[0] ?? `Couldn't resolve DOI ${bareDoi}`);
     return; // leave the pasted DOI text untouched
+  }
+
+  try {
+    mustStillBeEditable();
+  } catch (error) {
+    notify.warning((error as Error).message); // the DOI stays, as the text that it is
+    return;
   }
 
   const resolved = result.items[0]!;

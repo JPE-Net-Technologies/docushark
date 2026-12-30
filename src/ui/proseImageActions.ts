@@ -9,6 +9,8 @@
 
 import type { Editor } from '@tiptap/core';
 import { NodeSelection, type EditorState } from '@tiptap/pm/state';
+import { mustStillBeEditable } from '../store/documentRegistry';
+import { useNotificationStore } from '../store/notificationStore';
 import { uploadProseImage } from './proseImageUpload';
 
 /** What can be done with the selected image. */
@@ -37,5 +39,11 @@ export function selectedImage(state: EditorState): SelectedImage | null {
  */
 export async function replaceSelectedImageWithFile(editor: Editor, file: File): Promise<void> {
   const { src, alt } = await uploadProseImage(file);
+  try {
+    mustStillBeEditable();
+  } catch (error) {
+    useNotificationStore.getState().warning((error as Error).message);
+    return;
+  }
   editor.chain().focus().replaceSelectedImage({ src, alt }).run();
 }

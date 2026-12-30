@@ -118,6 +118,7 @@ export function transferErrorCode(error: unknown): TransferErrorCode {
     if (status === 404) return 'not_found';
     if (status === 410) return 'deleted';
     if (status === 507) return 'storage_full';
+    if (status === 504) return 'timeout'; // a request's own time limit answers with this, too
     if (status >= 500) return 'server';
     return 'unknown';
   }

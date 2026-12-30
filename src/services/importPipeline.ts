@@ -17,6 +17,7 @@ import { measureFontText } from '../shapes/label/fontMeasure';
 import { canvasFont } from '../fonts/canvasFont';
 import { shapeRegistry } from '../shapes/ShapeRegistry';
 import { findImportAdapter, type ImportResult, type ImportWarning } from '../shapes/import/ImportAdapter';
+import { mustStillBeEditable } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
 import { mutateDocument } from '../store/writeProvenance';
 import { useSessionStore } from '../store/sessionStore';
@@ -233,6 +234,7 @@ async function insertShapes(shapes: Shape[]): Promise<void> {
       const done = Math.min(offset + IMPORT_CHUNK_SIZE, total);
       notifications.update(progressId, { message: `Importing ${done}/${total}…` });
       await yieldToFrame();
+      mustStillBeEditable();
     }
     mutateDocument('programmatic', () => {
       useDocumentStore.getState().rebuildAllConnectorRoutes();

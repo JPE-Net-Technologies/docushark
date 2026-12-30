@@ -253,6 +253,37 @@ describe('BlobSyncService', () => {
       expect(result.uploaded).toBe(0);
       expect(transport.mintBlobPutUrl).not.toHaveBeenCalled();
     });
+
+    describe('all of them or none', () => {
+      const three = { a: new Blob(['a']), b: new Blob(['b']), c: new Blob(['c']) };
+      /** How often each step was asked for, and what came of it. */
+      async function upload(transport: Partial<BlobTransport>, allOrNone?: true) {
+        const all = makeTransport({ blobExists: vi.fn(async () => false), ...transport });
+        const svc = new BlobSyncService({ transport: all, blobStorage: makeBlobStorage(three).mock, ...fast });
+        const { failed, uploaded, errors } = await svc.ensureBlobsUploaded(Object.keys(three), undefined, allOrNone && { allOrNone });
+        return { asked: new Set(vi.mocked(all.blobExists).mock.calls.flat()).size, sent: vi.mocked(all.finalizeBlob).mock.calls.map(([hash]) => hash), failed, uploaded, errors: [...errors] };
+      }
+
+      it.each([
+        ['the connection is gone', () => new TypeError('Failed to fetch')],
+        ['nothing answers in time', () => httpError(504, 'timed out')],
+      ])('ends with the first that can’t be asked for: %s', async (_, error) => {
+        const blobExists = vi.fn(async () => { throw error(); });
+        expect(await upload({ blobExists }, true)).toEqual({ asked: 1, sent: [], failed: 1, uploaded: 0, errors: [['a', error().message]] });
+        expect(await upload({ blobExists })).toMatchObject({ asked: 3, sent: ['a', 'b', 'c'], failed: 0 });
+      });
+
+      it('goes on when it’s refused an answer about one: that can still be sent', async () => {
+        const blobExists = vi.fn(async () => { throw httpError(405); });
+        expect(await upload({ blobExists }, true)).toMatchObject({ asked: 3, sent: ['a', 'b', 'c'], failed: 0, uploaded: 3 });
+      });
+
+      it('ends with the first that isn’t taken', async () => {
+        const mintBlobPutUrl = vi.fn(async (hash: string) => { throw httpError(413, `${hash} is too large`); });
+        expect(await upload({ mintBlobPutUrl }, true)).toMatchObject({ failed: 1, errors: [['a', 'a is too large']] });
+        expect(await upload({ mintBlobPutUrl })).toMatchObject({ failed: 3 });
+      });
+    });
   });
 
   describe('downloadMissingBlobs', () => {

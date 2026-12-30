@@ -50,6 +50,7 @@ describe.each(READ_ONLY_REASONS)('a read-only Whiteboard (%s)', (why) => {
       'view-only': 'View only',
       'moving-to-trash': 'Moving to Trash',
       'moving-to-personal': 'Moving to Personal',
+      'moving-to-workspace': 'Moving to the workspace',
       'not-here-yet': 'Can’t be edited yet',
       'content-lost': 'Content lost',
     }[why];
