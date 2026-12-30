@@ -35,6 +35,7 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
   const path = new URL(String(input)).pathname;
   const claims = new Headers(init?.headers).get('authorization')!.split('.')[1]!;
   const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+  if (!relay[JSON.parse(atob(claims)).wsp[0].id]) throw new TypeError('Failed to fetch');
   const which = path.endsWith('/style-profiles') ? 'style-profiles' : path.endsWith('/collections') ? 'collections' : null;
   if (!which) return json({ documents: [] });
   const field = which === 'collections' ? 'collections' : 'profiles';
@@ -81,6 +82,17 @@ describe('switching from workspace A to B', () => {
     expect(activeWorkspaceId()).toBe('ws-b');
     expect(stylesHere()).toEqual(['My own']);
     await vi.waitFor(() => expect(stylesHere()).toEqual(['My own', 'B style', 'B second']));
+  });
+
+  it('and back to A shows A’s again, though B’s never came', async () => {
+    relay['ws-b'] = undefined!; // so it answers nothing
+    await switchWorkspace('ws-b');
+    expect(stylesHere()).toEqual([]);
+    h.getWorkspaceToken.mockResolvedValue({
+      token: token('ws-a'), expiresAt: hourFromNow(), relayUrl: 'http://relay.test', workspaceName: 'A', workspaceSlug: 'a',
+    });
+    await switchWorkspace('ws-a');
+    await vi.waitFor(() => expect(stylesHere()).toEqual(['A style']));
   });
 
   it('a style changed in B changes that one, in B', async () => {
