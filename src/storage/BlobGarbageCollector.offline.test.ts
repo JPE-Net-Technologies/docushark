@@ -145,6 +145,23 @@ describe('clean-up and offline copies (DSK-310)', () => {
     expect(deleted).toHaveLength(atOnce);
   });
 
+  it('lists no files as unused while some arrive, and those wait for every clean-up that’s deleting', async () => {
+    const slow = collector(['unused-1']);
+    const quick = collector(['unused-2']);
+    let go = () => {};
+    const held = new Promise<void>((resolve) => (go = resolve));
+    const remove = slow.storage.deleteBlob;
+    slow.storage.deleteBlob = (id) => held.then(() => remove(id));
+    const sweeping = [slow.gc.collectGarbage(), quick.gc.collectGarbage()];
+    await vi.waitFor(() => expect(quick.deleted).toEqual(['unused-2']));
+    const { gc } = collector(['arriving']);
+    const arriving = whileFilesArrive(async () => [slow.deleted.length, (await gc.getOrphanedBlobs()).length]);
+    go();
+    expect(await arriving).toEqual([1, 0]);
+    expect(await gc.getOrphanedBlobs()).toHaveLength(1);
+    await Promise.all(sweeping);
+  });
+
   it('counts what it deleted, not what it couldn’t', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const { gc, storage } = collector(['unused-1', 'unused-2']);

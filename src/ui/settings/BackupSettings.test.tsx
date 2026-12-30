@@ -170,6 +170,7 @@ it.each([
   [{ ...DONE, restored: { ...DONE.restored, documents: 1 }, warnings: ['“Tides” couldn’t be restored.'] }, 'status', 'Restored 1 document.'],
   [{ ...DONE, warnings: ['“Survey” couldn’t be restored.'] }, 'alert', 'Nothing was restored.'],
   [{ ...DONE, success: false, warnings: ['Damaged'] }, 'alert', 'Nothing was restored.'],
+  [{ ...DONE, success: false }, 'alert', 'Nothing was restored.'],
   [DONE, 'status', 'Everything in this backup was here already.'],
 ])('says what a restore did, whatever it was: %#', async (result, role, said) => {
   await choose(holding([doc('d1', 'Survey')]));

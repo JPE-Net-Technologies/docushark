@@ -8,7 +8,7 @@
 import { it, expect, vi, afterEach } from 'vitest';
 import { render, cleanup } from '@testing-library/react';
 import { useAutoSave } from './useAutoSave';
-import { flushAutoSaveNow, requestSaveNow } from '../store/autoSaveGuard';
+import { cancelPendingAutoSave, flushAutoSaveNow, requestSaveNow } from '../store/autoSaveGuard';
 import { usePageStore } from '../store/pageStore';
 import { loadDocumentFromStorage, saveDocumentToStorage, usePersistenceStore } from '../store/persistenceStore';
 
@@ -31,10 +31,22 @@ it('has nothing more to store after a save: putting the app away stores nothing'
   render(<Harness />);
   usePageStore.setState((s) => ({ pageOrder: [...s.pageOrder] })); // a change
   requestSaveNow();
+  flushAutoSaveNow();
   expect(saveDocument).toHaveBeenCalledTimes(1);
   usePersistenceStore.setState({ isDirty: false });
   window.dispatchEvent(new Event('pagehide'));
   expect(saveDocument).toHaveBeenCalledTimes(1);
+});
+
+it('doesn’t save a document whose save was called off, as when it’s deleted', () => {
+  const saveDocument = vi.fn();
+  usePersistenceStore.setState({ saveDocument, autoSaveEnabled: true });
+  render(<Harness />);
+  usePageStore.setState((s) => ({ pageOrder: [...s.pageOrder] })); // a change
+  cancelPendingAutoSave();
+  expect(usePersistenceStore.getState().isDirty).toBe(true);
+  flushAutoSaveNow();
+  expect(saveDocument).not.toHaveBeenCalled();
 });
 
 it('saves the open document when Save now is requested', () => {
