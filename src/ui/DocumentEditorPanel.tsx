@@ -12,7 +12,7 @@
 import { useEffect, useRef, useCallback, useMemo, useState, type CSSProperties } from 'react';
 import { Maximize2, Minimize2, PanelLeftClose, PanelRightClose } from 'lucide-react';
 import { Icon } from './icons';
-import type { Editor } from '@tiptap/core';
+import type { Editor, JSONContent } from '@tiptap/core';
 import { resetEditorHistory } from '../tiptap/resetEditorHistory';
 import { useDocumentNaming } from './useDocumentNaming';
 import { useProseStats } from './useProseStats';
@@ -31,6 +31,7 @@ import { resolveBlobImagesIn } from './proseBlobImages';
 import { TiptapEditorProvider } from './TiptapEditorContext';
 import { setActiveProseEditor } from './activeProseEditor';
 import { useRichTextPagesStore, initializeRichTextPages } from '../store/richTextPagesStore';
+import { onGoingOnAs, useBeingMade } from '../store/beingMade';
 import { usePendingSyncPages } from '../store/pendingSyncPages';
 import { useRichTextStore } from '../store/richTextStore';
 import { useSessionStore } from '../store/sessionStore';
@@ -110,6 +111,18 @@ export interface DocumentEditorPanelProps {
   presentation?: 'reading' | 'docked';
 }
 
+/** Where the writing was in an editor that another one takes over from. */
+interface LeftOff {
+  editor: Editor;
+  pageId: string;
+  /** Which load of the pages it was of ({@link useRichTextPagesStore}). */
+  loads: number;
+  content: JSONContent;
+  from: number;
+  to: number;
+  hadFocus: boolean;
+}
+
 export function DocumentEditorPanel({
   onCollapse,
   isFullscreen,
@@ -185,6 +198,10 @@ export function DocumentEditorPanel({
   const activePagePending = usePendingSyncPages((s) =>
     activePageId ? activePageId in s.pending : false,
   );
+  // The same for every page of a new document that the workspace is only now making,
+  // once what's here of it is in the fragment.
+  const isAdopted = useCollaborationStore((s) => s.isAdopted);
+  const beingMade = useBeingMade(currentDocId) && isAdopted;
   // Editable when the engine is live AND the fragment is established. NOT gated on
   // the live connection — prose stays editable offline (offline-first). The relay
   // is the sole seeder (JP-284), so `collabSynced` adds the first-online-open case
@@ -192,7 +209,7 @@ export function DocumentEditorPanel({
   // empty fragment stays read-only (ProsePreview) — there's nothing to adopt yet —
   // UNLESS it's a pending-sync page created offline (JP-335, above).
   const proseEditable =
-    engineReady && (fragHasContent || collabSynced || activePagePending);
+    engineReady && (fragHasContent || collabSynced || activePagePending || beingMade);
   // Mount the live collab editor whenever the engine + fragment are ready. We do
   // NOT pre-screen the fragment's schema validity: y-prosemirror builds the doc
   // the same way the editor does, so any "fits-to-schema" build a screen could do
@@ -228,6 +245,25 @@ export function DocumentEditorPanel({
   const restoreInProgressRef = useRef(false);
   const pendingLoadRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
+
+  // A new document that the workspace didn't take goes on as a personal one, with
+  // the local editor. That starts with the same text, down to a space at its end,
+  // which the page's HTML would lose, and the caret where it was.
+  const leftOffRef = useRef<LeftOff | null>(null);
+  useEffect(
+    () =>
+      onGoingOnAs((docId) => {
+        // It can have been left by now. What the editor shows is another document's then.
+        if (docId !== usePersistenceStore.getState().currentDocumentId) return;
+        const shared = mountedEditorRef.current;
+        const pageId = editorPageIdRef.current;
+        if (!shared || shared.isDestroyed || !pageId) return;
+        const { from, to } = shared.state.selection;
+        const { loads } = useRichTextPagesStore.getState();
+        leftOffRef.current = { editor: shared, pageId, loads, content: shared.getJSON(), from, to, hadFocus: shared.view.hasFocus() };
+      }),
+    [],
+  );
 
   // What acts on the writing from outside it (the palette's format commands,
   // DSK-255; a diagram from the canvas) loses this editor as it closes. The
@@ -292,6 +328,55 @@ export function DocumentEditorPanel({
   // undo stack, so undo can neither revert the load (blanking the page) nor
   // walk back into a previous page's content (DSK-201, resetEditorHistory).
 
+  /** Put a page into the local editor: as it's stored, or as another editor left off. */
+  const loadPage = useCallback(
+    (ed: Editor, pageId: string, leftOff?: LeftOff) => {
+      // Read the freshest page content from the store, not from a stale closure
+      const freshPage = useRichTextPagesStore.getState().pages[pageId];
+      ed.commands.setContent(leftOff?.content ?? freshPage?.content ?? '<p></p>');
+      // Wipe Tiptap's undo stack so the page-load transaction we just
+      // dispatched can never be undone — and so undo/redo on this page
+      // cannot walk back into transactions from previously-loaded pages.
+      // This is the actual fix for the "undo on page 3 starts applying
+      // page 1's content" bug.
+      resetEditorHistory(ed);
+      if (leftOff) {
+        ed.commands.setTextSelection(leftOff);
+        if (leftOff.hadFocus) ed.view.focus();
+      }
+      // Keep richTextStore in sync so TiptapEditor's content-watcher
+      // never sees a mismatch and overwrites the freshly-loaded page.
+      useRichTextStore.getState().loadContent({
+        content: ed.getJSON(),
+        version: RICH_TEXT_VERSION,
+      });
+      // Resolve blob:// images NOW: `commands.setContent` emits NO `update`
+      // event (Tiptap's emitUpdate defaults to false), so the on-update
+      // resolver in useResolveBlobImages never fires for panel-driven loads —
+      // without this, images in a freshly-loaded page render as raw blob://
+      // srcs the browser refuses ("Not allowed to load local resource",
+      // JP-428). Immediate pass + next-frame pass, mirroring the hook (the
+      // second pass covers node views that re-render after the first).
+      const editorDom = ed.view.dom;
+      void resolveBlobImagesIn(editorDom);
+      requestAnimationFrame(() => void resolveBlobImagesIn(editorDom));
+      // Restore scroll position after layout settles (retries + aborts on
+      // user scroll — see restoreScrollTop).
+      const savedScroll = useSessionStore.getState().getEditorScroll(pageId) ?? 0;
+      const restoreEl = getScrollEl(ed);
+      const finishRestore = () => {
+        restoreInProgressRef.current = false;
+      };
+      if (!restoreEl) {
+        finishRestore();
+      } else {
+        restoreInProgressRef.current = true;
+        restoreScrollTop(restoreEl, savedScroll, finishRestore);
+      }
+    },
+    [getScrollEl],
+  );
+
   // Handle editor ready callback from TiptapEditor
   const handleEditorReady = useCallback((ed: Editor | null, pageId: string | null) => {
     setEditor(ed);
@@ -299,13 +384,30 @@ export function DocumentEditorPanel({
     // incoming editor with the (read-only) page being left (JP-334).
     editorPageIdRef.current = ed ? pageId : null;
     mountedEditorRef.current = ed;
+    // Before the next key press, which would find no editor to go to: the
+    // page-switch effect below comes a moment later, and finds the page loaded.
+    const leftOff = leftOffRef.current;
+    if (ed && leftOff && leftOff.editor !== ed) {
+      leftOffRef.current = null;
+      queueMicrotask(() => {
+        if (ed.isDestroyed || leftOff.loads !== useRichTextPagesStore.getState().loads) return;
+        if (pendingLoadRef.current !== null) clearTimeout(pendingLoadRef.current);
+        pendingLoadRef.current = null;
+        isLoadingRef.current = false;
+        loadPage(ed, leftOff.pageId, leftOff);
+        shownLoadRef.current = leftOff.loads;
+        loadedEditorRef.current = ed;
+        lastActivePageRef.current = leftOff.pageId;
+        setActiveProseEditor(ed);
+      });
+    }
     // Also keep window global for PDFExportDialog (non-component context)
     if (ed) {
       (window as unknown as { __tiptapEditor?: Editor }).__tiptapEditor = ed;
     } else {
       delete (window as unknown as { __tiptapEditor?: Editor }).__tiptapEditor;
     }
-  }, []);
+  }, [loadPage]);
 
   // Handle page switching - save current content and load new page content
   useEffect(() => {
@@ -384,51 +486,13 @@ export function DocumentEditorPanel({
     pendingLoadRef.current = setTimeout(() => {
       pendingLoadRef.current = null;
 
-      // Read the freshest page content from the store, not from a stale closure
-      const freshPage = useRichTextPagesStore.getState().pages[targetPageId];
-      if (editorRef.current) {
-        editorRef.current.commands.setContent(freshPage?.content ?? '<p></p>');
-        // Wipe Tiptap's undo stack so the page-load transaction we just
-        // dispatched can never be undone — and so undo/redo on this page
-        // cannot walk back into transactions from previously-loaded pages.
-        // This is the actual fix for the "undo on page 3 starts applying
-        // page 1's content" bug.
-        resetEditorHistory(editorRef.current);
-        // Keep richTextStore in sync so TiptapEditor's content-watcher
-        // never sees a mismatch and overwrites the freshly-loaded page.
-        useRichTextStore.getState().loadContent({
-          content: editorRef.current.getJSON(),
-          version: RICH_TEXT_VERSION,
-        });
-        // Resolve blob:// images NOW: `commands.setContent` emits NO `update`
-        // event (Tiptap's emitUpdate defaults to false), so the on-update
-        // resolver in useResolveBlobImages never fires for panel-driven loads —
-        // without this, images in a freshly-loaded page render as raw blob://
-        // srcs the browser refuses ("Not allowed to load local resource",
-        // JP-428). Immediate pass + next-frame pass, mirroring the hook (the
-        // second pass covers node views that re-render after the first).
-        const editorDom = editorRef.current.view.dom;
-        void resolveBlobImagesIn(editorDom);
-        requestAnimationFrame(() => void resolveBlobImagesIn(editorDom));
-        // Restore scroll position after layout settles (retries + aborts on
-        // user scroll — see restoreScrollTop).
-        const savedScroll = useSessionStore.getState().getEditorScroll(targetPageId) ?? 0;
-        const restoreEl = getScrollEl(editorRef.current);
-        const finishRestore = () => {
-          restoreInProgressRef.current = false;
-        };
-        if (!restoreEl) {
-          finishRestore();
-        } else {
-          restoreScrollTop(restoreEl, savedScroll, finishRestore);
-        }
-      }
+      if (editorRef.current) loadPage(editorRef.current, targetPageId);
       isLoadingRef.current = false;
       markLoaded();
     }, 0);
     // `pages` is intentionally excluded from deps — it is read imperatively
     // inside the timeout to avoid stale closures and spurious re-runs.
-  }, [activePageId, updatePageContent, editor, isRelayDoc, proseLoads]);
+  }, [activePageId, updatePageContent, editor, isRelayDoc, proseLoads, loadPage]);
 
   // Relay docs: the collab editor is keyed per page (`docId:pageId:sessionEpoch`)
   // so a page-switch remounts it and scroll resets to 0. The page-switch effect

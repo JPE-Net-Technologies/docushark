@@ -51,7 +51,7 @@ export function synthesizeProsePageMeta(page: RichTextPage, order: number): Pros
 }
 
 /** Whether a page's synced metadata changed (content syncs on its own). */
-export function prosePageMetaChanged(prev: RichTextPage | undefined, cur: RichTextPage): boolean {
+export function prosePageMetaChanged(prev: RichTextPage | ProsePageMeta | undefined, cur: RichTextPage | ProsePageMeta): boolean {
   return (
     !prev ||
     prev.name !== cur.name ||

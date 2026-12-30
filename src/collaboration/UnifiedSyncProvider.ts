@@ -112,6 +112,8 @@ export interface UnifiedSyncProviderOptions {
    * to always-join.
    */
   shouldJoinDocument?: ((docId: string) => boolean) | undefined;
+  /** It syncs a document that isn't the open one, so the app doesn't show this connection as its own. */
+  isInBackground?: boolean | undefined;
 }
 
 /** Resolved options with defaults applied (no undefined values) */
@@ -129,6 +131,7 @@ interface ResolvedSyncProviderOptions {
   onDocumentEvent: (event: DocEvent) => void;
   onError: (error: string, docId: string | null) => void;
   shouldJoinDocument: (docId: string) => boolean;
+  isInBackground: boolean;
 }
 
 // ============ UnifiedSyncProvider ============
@@ -211,6 +214,7 @@ export class UnifiedSyncProvider {
       onDocumentEvent: options.onDocumentEvent ?? (() => {}),
       onError: options.onError ?? (() => {}),
       shouldJoinDocument: options.shouldJoinDocument ?? (() => true),
+      isInBackground: options.isInBackground ?? false,
     };
 
     // Create awareness instance
@@ -324,7 +328,7 @@ export class UnifiedSyncProvider {
   retryNow(): void {
     this.clearReconnectTimeout();
     this.reconnectAttempts = 0;
-    useConnectionStore.getState().resetReconnectAttempts();
+    this.show((connection) => connection.resetReconnectAttempts());
     this.connect();
   }
 
@@ -434,10 +438,13 @@ export class UnifiedSyncProvider {
     return false;
   }
 
-  /** Request initial sync after joining a document */
+  /**
+   * Sync again, after sending what's waiting. When `onSynced` says that it has,
+   * the relay has read everything that was sent before.
+   */
   requestSync(): void {
     this.synced = false;
-    this.sendSyncStep1();
+    this.resync();
   }
 
   /** Leave current document */
@@ -448,11 +455,16 @@ export class UnifiedSyncProvider {
 
   // ============ Private: Connection Handlers ============
 
+  /** Tell the app how its connection is, if this is the one that it shows. */
+  private show(tell: (connection: ReturnType<typeof useConnectionStore.getState>) => void): void {
+    if (!this.options.isInBackground) tell(useConnectionStore.getState());
+  }
+
   private setStatus(status: ConnectionStatus, error?: string, workspaceFull?: WorkspaceFull): void {
     this.status = status;
 
     // Update connection store
-    useConnectionStore.getState().setStatus(status, error, workspaceFull);
+    this.show((connection) => connection.setStatus(status, error, workspaceFull));
 
     this.options.onStatusChange?.(status, error);
   }
@@ -460,15 +472,15 @@ export class UnifiedSyncProvider {
   private handleOpen = (): void => {
     this.setStatus('connected');
     this.reconnectAttempts = 0;
-    useConnectionStore.getState().resetReconnectAttempts();
+    this.show((connection) => connection.resetReconnectAttempts());
 
     // Authenticate in-band if we have a relay app token.
     if (this.options.token) {
       this.setStatus('authenticating');
-      useConnectionStore.getState().setAuthMethod('token');
+      this.show((connection) => connection.setAuthMethod('token'));
       this.sendAuth(this.options.token);
     } else {
-      useConnectionStore.getState().setAuthMethod('none');
+      this.show((connection) => connection.setAuthMethod('none'));
     }
 
     // Join document FIRST - this sets current_doc_id on server for routing
@@ -720,7 +732,7 @@ export class UnifiedSyncProvider {
           ? { id: response.userId, username: response.username ?? '', role: response.role ?? undefined }
           : undefined;
 
-        useConnectionStore.getState().setUser(user ?? null);
+        this.show((connection) => connection.setUser(user ?? null));
 
         // JP-123: notify the auth listener BEFORE flipping connectionStore.status
         // to 'authenticated'. "Ready to operate" is a two-flag composite —
@@ -990,7 +1002,7 @@ export class UnifiedSyncProvider {
 
     if (!unhurried) {
       this.reconnectAttempts++;
-      useConnectionStore.getState().incrementReconnectAttempts();
+      this.show((connection) => connection.incrementReconnectAttempts());
     }
 
     console.log(`[UnifiedSyncProvider] Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts})`);

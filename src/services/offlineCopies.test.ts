@@ -63,6 +63,7 @@ vi.mock('../collaboration/syncRoom', async (original) => ({
 import { removeOfflineCopy, type CopyStays } from './offlineCopies';
 import { RelayError } from '../api/relayClient';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
+import { doneMaking, startMaking } from '../store/beingMade';
 import { usePendingSyncPages } from '../store/pendingSyncPages';
 import { loadDocumentFromStorage, saveDocumentToStorage, usePersistenceStore } from '../store/persistenceStore';
 import { createBoard, createNote, withBoards, type WhiteboardState } from '../types/Whiteboard';
@@ -137,6 +138,7 @@ const STAYS: [string, CopyStays, () => void][] = [
   ['it is open here', 'open', () => void usePersistenceStore.setState({ currentDocumentId: 'plan' })],
   ['a save is queued for it', 'unsynced', () => void (mocks.pending = true)],
   ['a page made offline is still to be sent', 'unsynced', () => usePendingSyncPages.getState().markPending('p9', 'plan')],
+  ['it’s a new one, and the workspace doesn’t have all of it yet', 'unsynced', () => startMaking(plan(), 'ws1', () => true)],
   [
     'a save of it was refused for good (DSK-315)',
     'unsynced',
@@ -166,6 +168,7 @@ const STAYS: [string, CopyStays, () => void][] = [
 describe('removing an offline copy (DSK-310)', () => {
   beforeEach(() => {
     localStorage.clear();
+    doneMaking('plan');
     Object.assign(mocks, { pending: false, roomCleared: false, whileReading: () => {}, whileRemoving: () => {} });
     usePendingSyncPages.setState({ pending: {} });
     mocks.reclaim.mockClear();

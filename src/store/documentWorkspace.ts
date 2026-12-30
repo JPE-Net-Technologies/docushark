@@ -10,11 +10,14 @@ import { workspaceIdFromRelayToken } from '../api/relayTokenUser';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { isSyncedDocument } from '../types/DocumentRegistry';
 import { DEFAULT_WORKSPACE_ID } from './activeWorkspace';
+import { beingMade } from './beingMade';
 import { useConnectionStore } from './connectionStore';
 import { useDocumentRegistry } from './documentRegistry';
 
 /** The workspace a document belongs to. Undefined for a personal one, and when this device can't tell. */
 export function documentWorkspaceId(docId: string): string | undefined {
+  const asked = beingMade(docId)?.workspaceId;
+  if (asked !== undefined) return asked === DEFAULT_WORKSPACE_ID ? undefined : asked;
   const record = useDocumentRegistry.getState().getRecord(docId);
   let known: string[];
   if (record) known = isSyncedDocument(record) ? [record.workspaceId] : [];

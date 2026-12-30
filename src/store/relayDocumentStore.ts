@@ -31,10 +31,12 @@ import {
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { AssetUploadError } from '../services/transferErrors';
 import { activeWorkspaceId } from './activeWorkspace';
+import { isBeingMade } from './beingMade';
 import { belongsToAnotherWorkspace, tokenWorkspaceId } from './documentWorkspace';
 import { registerBlobDownloader } from '../storage/blobResolver';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { isCollabContentDoc, useCollaborationStore } from '../collaboration/collaborationStore';
+import { finishMakingAll } from '../collaboration/finishMaking';
 import { flushAutoSaveNow } from './autoSaveGuard';
 import {
   createDocumentFromPageStore,
@@ -618,6 +620,17 @@ async function forgetDeniedDocument(docId: string): Promise<void> {
 const MAX_DELETION_PROBES = 10;
 
 /**
+ * What the workspace says of the open document, or of a new one, can have its name
+ * from before the latest one got there: a new document is listed before it has any.
+ */
+function asNamedHere(listed: DocumentMetadata): DocumentMetadata {
+  const { currentDocumentId, currentDocumentName, documents } = usePersistenceStore.getState();
+  const isFollowed = listed.id === currentDocumentId && isCollabContentDoc(listed.id) && useCollaborationStore.getState().isAdopted;
+  const name = isFollowed ? currentDocumentName : isBeingMade(listed.id) ? documents[listed.id]?.name : undefined;
+  return name === undefined ? listed : { ...listed, name };
+}
+
+/**
  * Documents deleted while this window wasn't listening (DSK-269). A listing
  * adds and updates library entries, and only a Deleted event removes one, so a
  * document deleted while this window was away stayed listed. This asks the
@@ -954,7 +967,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       set({ isLoadingList: true, error: null });
 
       try {
-        const documents = await provider.listDocuments();
+        const documents = (await provider.listDocuments()).map(asNamedHere);
         // Signed out, or switched, meanwhile: these would be registered as the
         // new workspace's (DSK-320), which has a listing of its own.
         if (!docProvider || activeWorkspaceId() !== workspaceId) return false;
@@ -994,6 +1007,8 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
           relayId,
         ).catch((err) => console.warn('[relayDocumentStore] deleted-document check failed:', err));
 
+        void finishMakingAll();
+
         // JP-459: the rows we just registered carry account ids where a person's
         // name belongs, so warm the workspace directory that resolves them.
         // Lazy + fire-and-forget: names are decoration, and a listing must never
@@ -1031,6 +1046,9 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
     },
 
     loadRelayDocument: async (docId, opts) => {
+      // The workspace doesn't have everything yet that this device's copy of a new one has.
+      const ours = isBeingMade(docId) ? loadDocumentFromStorage(docId) : null;
+      if (ours) return ours;
       const registry = useDocumentRegistry.getState();
       const workspaceId = activeWorkspaceId();
 
@@ -1644,11 +1662,12 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
           case 'created':
           case 'updated':
             if (event.metadata) {
-              relayDocuments[event.docId] = event.metadata;
+              const metadata = asNamedHere(event.metadata);
+              relayDocuments[event.docId] = metadata;
               // Calculate proper permission for this user
-              const permission = getEffectivePermission(event.metadata, userId, userRole);
+              const permission = getEffectivePermission(metadata, userId, userRole);
               // Update registry
-              registry.registerRemote(event.metadata, relayId, permission, 'synced');
+              registry.registerRemote(metadata, relayId, permission, 'synced');
             }
             // Invalidate cache on update (will be refetched when needed)
             if (event.eventType === 'updated') {
@@ -1949,6 +1968,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
       // Get document list to check versions
       const relayDocs = get().relayDocuments;
       let refreshed = 0;
+      let asked = 0;
       let stranded = 0;
 
       // A copy's sync data is refreshed with it: opened offline, the document
@@ -1990,6 +2010,15 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
             );
             continue;
           }
+          // The list can be from just before it was made or shared, and a relay
+          // that has only started lists nothing at first (JP-395). So only what
+          // the workspace says of the document itself counts.
+          if (++asked > MAX_DELETION_PROBES) continue;
+          const isGone = await docProvider.getDocument(docId).then(
+            () => false,
+            (e: unknown) => e instanceof RelayError && [403, 404, 410].includes(e.status),
+          );
+          if (!isGone || isCollabContentDoc(docId) || activeWorkspaceId() !== workspaceId) continue;
           // The relay lists it no longer, but we hold a cached copy — it was
           // deleted (or access revoked) while we were away. Don't silently drop
           // it: route through the same reaction as a live Deleted event (JP-175)
