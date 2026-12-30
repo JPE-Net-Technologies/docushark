@@ -69,7 +69,10 @@ vi.mock('../../api/webClient', () => ({
   },
   WebClientError: class extends Error {},
 }));
-vi.mock('../confirm/confirmStore', () => ({ confirmDialog: vi.fn() }));
+vi.mock('../confirm/confirmStore', () => ({
+  confirmDialog: vi.fn(),
+  useConfirmStore: { getState: () => ({ current: null }), subscribe: () => () => {} },
+}));
 vi.mock('../../api/relayConnection', () => ({
   loadConnection: h.loadConnection,
   clearJwt: vi.fn(),
