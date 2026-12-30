@@ -46,6 +46,7 @@ import { stampCollectionMembership } from './collectionMembership';
 import { collectionOfDocument } from './workspaceCollections';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { activeWorkspaceId } from './activeWorkspace';
+import { doneMaking, goOnAs, isBeingMade } from './beingMade';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
 import { useSessionStore } from './sessionStore';
 import { useHistoryStore } from './historyStore';
@@ -58,7 +59,9 @@ import { belongsToAnotherWorkspace, documentWorkspaceId } from './documentWorksp
 import { useTrashStore } from './trashStore';
 import type { MoveToTrashOptions } from '../storage/TrashStorage';
 import { isRemoteDocument, isCachedDocument, isSyncedDocument } from '../types/DocumentRegistry';
-import { isCollabContentDoc, isInStep, waitsToBeJoined, ensureCollabSessionForDoc, useCollaborationStore } from '../collaboration';
+import { isCollabContentDoc, isInStep, waitsToBeJoined, ensureCollabSessionForDoc, purgeLocalDocRoom, startSessionOfNew, useCollaborationStore } from '../collaboration';
+import { finishMaking } from '../collaboration/finishMaking';
+import { isBlank, takeText } from '../collaboration/handOver';
 import { registerOpenDocumentIdSource } from '../collaboration/openDocumentSource';
 import { useWhiteboardStore } from './whiteboardStore';
 import { mayBeElsewhere, sawCopy } from './notesElsewhere';
@@ -172,9 +175,14 @@ function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
   // (→ prose + CRDT identity lost on the next hydrate). Keep only the local
   // cache so the doc still opens offline.
   if (isCollabContentDoc(doc.id)) {
-    void RelayDocumentCache.put(doc, homeRelayId, workspaceId).catch((e) =>
-      console.error('[persistenceStore] Failed to cache collab edit:', e),
-    );
+    // Not of a new document that the workspace is still being asked to make. If
+    // that comes to nothing, its offline copy would look like one of a document
+    // that has been deleted there.
+    if (!isBeingMade(doc.id)) {
+      void RelayDocumentCache.put(doc, homeRelayId, workspaceId).catch((e) =>
+        console.error('[persistenceStore] Failed to cache collab edit:', e),
+      );
+    }
     // JP-234: the REST `saveToHost` is suppressed above for collab docs (the
     // relay is the sole writer), but that path is also the only blob byte
     // uploader (JP-118) — so a file added mid-collab would sync its FileShape
@@ -222,6 +230,10 @@ function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
       });
     return;
   }
+
+  // What's done in a new document gets there as sync data (`beingMade.ts`). Sent
+  // whole as well, everything would be in it twice.
+  if (isBeingMade(doc.id)) return;
 
   // JP-335: pages created offline in a shared doc (pending-sync) must reach the
   // relay over CRDT only — their HTML is blanked in any REST-bound body by
@@ -703,6 +715,61 @@ export function deleteDocumentFromStorage(id: string): void {
   }
 }
 
+/** The new documents that a workspace is being asked to make at this moment. */
+const asked = new Set<string>();
+export const isAskedFor = (docId: string): boolean => asked.has(docId);
+
+/** How long to wait before a request without an answer is made once more. */
+const ASK_AGAIN_MS = 1000;
+
+/**
+ * Ask a workspace to make a document that's only on this device. One that it has
+ * already stays as it is there. Throws when it doesn't take it.
+ */
+export async function askWorkspaceFor(doc: DiagramDocument, workspaceId: string): Promise<void> {
+  const relayDocs = useRelayDocumentStore.getState;
+  const relayId = useConnectionStore.getState().host?.address ?? 'unknown';
+  asked.add(doc.id);
+  try {
+    await relayDocs().saveToHost(doc, 0).catch(async (error: unknown) => {
+      if (error instanceof RelayError) throw error;
+      // That's no answer. The connection broke, perhaps for a moment, or the page
+      // is closing: then it gets no further than this, and the next start asks.
+      await new Promise((resolve) => setTimeout(resolve, ASK_AGAIN_MS));
+      if (activeWorkspaceId() !== workspaceId) throw error; // it would be made in the one signed in to since
+      return relayDocs().saveToHost(doc, 0);
+    });
+  } catch (error) {
+    // It says that it has it, or only its answer got lost: the document is in its list.
+    if (!(error instanceof VersionConflictError) && !relayDocs().isRelayDocument(doc.id)) throw error;
+  } finally {
+    asked.delete(doc.id);
+  }
+  const metadata = usePersistenceStore.getState().documents[doc.id] ?? getDocumentMetadata(doc);
+  // Another workspace may be signed in to by now. This one has it.
+  useDocumentRegistry.getState().registerRemote(metadata, relayId, 'owner', 'synced', workspaceId);
+  if (activeWorkspaceId() === workspaceId) void relayDocs().fetchDocumentList().catch(() => undefined);
+}
+
+/**
+ * The workspace didn't take a new document. Keep the copy, honestly, as a local
+ * document rather than one that claims a relay record it doesn't have (DSK-195).
+ * This one, whatever is open by now.
+ */
+export async function goOnAsPersonal(docId: string, workspaceId: string): Promise<void> {
+  if (isCollabContentDoc(docId)) {
+    const { getYjsDocument, leaveDocument } = useCollaborationStore.getState();
+    takeText(getYjsDocument()!);
+    leaveDocument();
+  }
+  doneMaking(docId);
+  usePendingSyncPages.getState().clearDoc(docId);
+  usePersistenceStore.getState().keepAsPersonal(docId);
+  // It holds what its queued saves carry, and its sync data.
+  getSyncStateManager().discardPending(docId);
+  await Promise.all([RelayDocumentCache.remove(workspaceId, docId).catch(() => undefined), purgeLocalDocRoom(docId)]);
+}
+
 /** What's stored here of a workspace document, made a personal one. Null when there's nothing. */
 function personalCopyOf(docId: string | null): DiagramDocument | null {
   const doc = docId === null ? null : loadDocumentFromStorage(docId);
@@ -727,6 +794,7 @@ function personalCopyOf(docId: string | null): DiagramDocument | null {
 
 /** List a personal document, stored already, in the place of the one with this id, and open if that was. */
 function listInPlaceOf(docId: string, doc: DiagramDocument): void {
+  if (doc.id !== docId) goOnAs(docId, doc.id); // first: who has it open looks at it as it is
   const metadata = getDocumentMetadata(doc);
   const isOpen = usePersistenceStore.getState().currentDocumentId === docId;
   usePersistenceStore.setState(({ documents: { [docId]: _gone, ...documents } }) => ({
@@ -1198,6 +1266,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         // so we don't overwrite a good on-disk document with corrupted state.
         let doc: DiagramDocument;
         try {
+          if (isBeingMade(docId) && isCollabContentDoc(docId)) takeText(useCollaborationStore.getState().getYjsDocument()!);
           doc = createDocumentFromPageStore(
             docId,
             state.currentDocumentName,
@@ -1508,6 +1577,8 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         }
 
         useDocumentRegistry.getState().registerLocal(metadata);
+        // Back from Trash, it has the id that the workspace was asked to make it with.
+        doneMaking(localDoc.id);
       },
 
       demoteCurrentDocumentToLocal: () => {
@@ -1527,9 +1598,15 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           saveDocumentToStorage(own);
           deleteDocumentFromStorage(docId);
         } catch {
-          // No room for both. Under its old id it's kept as well.
-          own = doc;
-          saveDocumentToStorage(own);
+          // No room for both, so the first makes way for the second.
+          deleteDocumentFromStorage(docId);
+          try {
+            saveDocumentToStorage(own);
+          } catch {
+            // Another tab took that room. Under its old id it's kept as well.
+            own = doc;
+            saveDocumentToStorage(own);
+          }
         }
         listInPlaceOf(docId, own);
       },
@@ -1880,55 +1957,23 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           documents: { ...state.documents, [newId]: metadata },
         }));
 
-        const relayDocStore = useRelayDocumentStore.getState();
+        const workspaceId = activeWorkspaceId();
+        const answer = askWorkspaceFor(doc, workspaceId);
+        // Asked, over the connection there was. The session brings its own, and
+        // whatever is done in the document from here on goes into its Y.Doc. That
+        // starts empty: what the document is sent with, the workspace puts into
+        // its own, and the two together would have it twice.
+        if (isBlank(doc)) startSessionOfNew(doc, (key, value) => writeMakingRoom(key, value, [newId]));
         try {
-          await relayDocStore.saveToHost(doc);
+          await answer;
         } catch (err) {
-          // What was written in it meanwhile may have got there since, from the
-          // save queue: then it's the workspace's after all.
-          if (!useRelayDocumentStore.getState().isRelayDocument(newId)) {
-            // Keep the copy, honestly, as a local document rather than one that
-            // claims a relay record it doesn't have (DSK-195). This one, whatever
-            // is open by now.
-            get().keepAsPersonal(newId);
-            // It holds what its queued saves carry.
-            getSyncStateManager().discardPending(newId);
-            await RelayDocumentCache.remove(activeWorkspaceId(), newId).catch(() => undefined);
-            const message = err instanceof Error ? err.message : 'Unknown relay error';
-            return { ok: false, error: message };
-          }
+          await goOnAsPersonal(newId, workspaceId);
+          return { ok: false, error: err instanceof Error ? err.message : 'Unknown relay error' };
         }
-
-        try {
-
-          // Make the just-created relay doc the live collab target. Without this
-          // the session stays pinned to the previously open doc: `collabDocId`
-          // diverges from `currentDocumentId`, `collabMode` goes false, and prose
-          // silently falls back to the non-collab editor (canvas masks it because
-          // its sync ignores the id match). `saveToHost` doesn't change the
-          // registry record type, so the doc is still registered `local` from
-          // `saveDocumentAs` — re-register it as remote via the list, then switch,
-          // mirroring DocumentBrowser's proven promote path. [JP-174]
-          useDocumentRegistry.getState().removeDocument(newId);
-          await relayDocStore.fetchDocumentList().catch(() => {
-            // It's there all the same.
-            const { host } = useConnectionStore.getState();
-            useDocumentRegistry.getState().registerRemote(metadata, host?.address ?? 'unknown', 'owner');
-          });
-          // Dropping the local entry cleared the active document, and the list
-          // doesn't set it, so nothing could tell this one was open: Share
-          // said "Open a document to share it." and Version history left
-          // Tools (DSK-308). Name it again while it's still the one open.
-          if (get().currentDocumentId === newId) {
-            useDocumentRegistry.getState().setActiveDocument(newId);
-          }
-          await ensureCollabSessionForDoc(newId);
-
-          return { ok: true, docId: newId };
-        } catch (err) {
-          const message = err instanceof Error ? err.message : 'Unknown relay error';
-          return { ok: false, error: message };
-        }
+        // Its session joins it now (`useCollaborationSync`), if that has begun and it's still open.
+        if (isBeingMade(newId)) void finishMaking(newId);
+        else await ensureCollabSessionForDoc(newId);
+        return { ok: true, docId: newId };
       },
 
       newWorkspaceDocument: async () => {
@@ -1954,7 +1999,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           return { ok: true };
         }
 
-        if (isWorkspaceDocument(docId)) {
+        if (isCalledByWorkspace(docId)) {
           return changeWorkspaceDetails(docId, { name: newName });
         }
 
@@ -1991,7 +2036,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
         const refused = docId === get().currentDocumentId ? refusedByGate() : null;
         if (refused) return refused;
         const normalized = normalizeTags(tags);
-        if (docId !== get().currentDocumentId && isWorkspaceDocument(docId)) {
+        if (docId !== get().currentDocumentId && isCalledByWorkspace(docId)) {
           const shown = useDocumentRegistry.getState().getRecord(docId)?.tags;
           return tagsEqual(shown, normalized) ? { ok: true } : changeWorkspaceDetails(docId, { tags: normalized });
         }
@@ -2022,7 +2067,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           return { ok: true };
         }
 
-        if (doc.isRelayDocument && isRelayAuthenticated()) {
+        if (doc.isRelayDocument && !isBeingMade(docId) && isRelayAuthenticated()) {
           const relayDocStore = useRelayDocumentStore.getState();
           if (relayDocStore.authenticated) {
             try {
@@ -2326,6 +2371,14 @@ export function isWorkspaceDocument(docId: string): boolean {
   return (record && isSyncedDocument(record)) || loadDocumentFromStorage(docId)?.isRelayDocument === true;
 }
 
+/**
+ * Whether the workspace has its name and tags. Not of one that it's only being
+ * asked to make: those go there with everything else (`beingMade.ts`).
+ */
+function isCalledByWorkspace(docId: string): boolean {
+  return isWorkspaceDocument(docId) && !(isBeingMade(docId) && useDocumentRegistry.getState().getRecord(docId)?.type === 'local');
+}
+
 /** The open document's id, if it's a workspace document. */
 export function openWorkspaceDocumentId(): string | null {
   const docId = usePersistenceStore.getState().currentDocumentId;
@@ -2435,9 +2488,10 @@ export async function reattachAwaitingRelayDocument(): Promise<void> {
 
   // The views already follow the document's Y.Doc, since the relay was out of
   // reach at first (DSK-318). The sync brings the rest. The relay's copy would
-  // replace the canvas, and what was drawn meanwhile isn't in it.
+  // replace the canvas, and what was drawn meanwhile isn't in it. Of a new
+  // document (`beingMade.ts`) it has the blank one at most.
   const session = useCollaborationStore.getState();
-  if (hydrated && session.isAdopted && session.config?.documentId === docId) {
+  if (hydrated && (isBeingMade(docId) || (session.isAdopted && session.config?.documentId === docId))) {
     usePersistenceStore.setState({ isAwaitingRelayLoad: false });
     return;
   }

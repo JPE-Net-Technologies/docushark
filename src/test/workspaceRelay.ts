@@ -10,7 +10,9 @@ import * as encoding from 'lib0/encoding';
 import { vi } from 'vitest';
 import * as syncProtocol from 'y-protocols/sync';
 import { Doc as YDoc, XmlElement, XmlText, applyUpdate, encodeStateAsUpdate } from 'yjs';
-import { standUpRestProvider } from '../api/restoreCloudSession';
+import { completeCloudSignIn } from '../api/completeCloudSignIn';
+import { clearJwt } from '../api/relayConnection';
+import { restoreCloudSession, standUpRestProvider } from '../api/restoreCloudSession';
 import { resetSyncStateManager } from '../collaboration/SyncStateManager';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { ensureCollabSessionForDoc } from '../collaboration/ensureCollabSession';
@@ -29,7 +31,7 @@ import { useDocumentRegistry } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { usePendingSyncPages } from '../store/pendingSyncPages';
-import { AUTO_SAVE_DEBOUNCE, usePersistenceStore } from '../store/persistenceStore';
+import { AUTO_SAVE_DEBOUNCE, getLastOpenedDocId, initializePersistence, isRelayDocId, usePersistenceStore } from '../store/persistenceStore';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useUserStore } from '../store/userStore';
 import type { DiagramDocument, DocumentMetadata } from '../types/Document';
@@ -37,7 +39,8 @@ import type { DiagramDocument, DocumentMetadata } from '../types/Document';
 const RELAY_URL = 'https://relay.example';
 const HOUR = 60 * 60 * 1000;
 const b64 = (value: unknown) => btoa(JSON.stringify(value)).replace(/=+$/, '');
-const TOKEN = `${b64({ alg: 'none' })}.${b64({ sub: 'me', wsp: [{ id: 'ws1', role: 'member' }] })}.x`;
+const tokenOf = (ws: string) => `${b64({ alg: 'none' })}.${b64({ sub: 'me', wsp: [{ id: ws, role: 'member' }] })}.x`;
+const TOKEN = tokenOf('ws1');
 
 interface KeptDocument {
   /** As saved. Null when the workspace has lost it: only its place in the list is left. */
@@ -65,15 +68,25 @@ export const relay = {
   tells: true,
   /** How long it takes to answer a save. Who hears of it has by then. */
   savingTakes: 0,
+  /**
+   * Its number in a Y.Doc, against everybody else's. Between two who never heard
+   * of each other the highest wins what both have set, and the lowest comes first
+   * in a list that both have added to. The real one's is random.
+   */
+  number: 'highest' as 'highest' | 'lowest',
+  /** What it lists, if that's from a moment ago. */
+  listed: null as DocumentMetadata[] | null,
+  /** How long this device takes to find the connection it had last. */
+  findingTakes: 0,
   joins: 0,
   /** The whole documents it was sent, each with the version it was to replace. */
   saves: [] as Array<{ id: string; onto: number | null; body: DiagramDocument }>,
 };
 
 /** Every place in its list. */
-function list(): DocumentMetadata[] {
-  return [...relay.docs].map(([id, { permission, version, modifiedAt, collectionId }]) => ({
-    id, name: 'Plan', pageCount: 1, createdAt: 1, modifiedAt, serverVersion: version, isRelayDocument: true,
+export function list(): DocumentMetadata[] {
+  return [...relay.docs].map(([id, { permission, version, modifiedAt, collectionId, body, live }]) => ({
+    id, name: String(live?.getMap('metadata').get('title') ?? body?.name ?? 'Plan'), pageCount: 1, createdAt: 1, modifiedAt, serverVersion: version, isRelayDocument: true,
     ...(collectionId ? { collectionId } : {}),
     ...(permission === 'owner' ? { ownerId: 'me' } : { ownerId: 'you', sharedWith: [{ userId: 'me', userName: 'Me', permission, sharedAt: 1 }] }),
   }));
@@ -88,8 +101,13 @@ function store(id: string, body: DiagramDocument, by: string): number {
   if (relay.tells) RelaySocket.open.forEach((socket) => socket.tell(event));
   return version;
 }
+/** Everybody hears that something happened to a document. */
+export const tellEverybody = (event: object) => act(() => RelaySocket.open.forEach((socket) => socket.tell(event)));
 /** Somebody else's device puts its copy of a document in the workspace. */
 export const someoneSaves = (body: DiagramDocument) => act(() => void store(body.id, body, 'you'));
+
+/** "DSKY", the format's number, and the document's version (`relay/src/sync/binary.rs`). */
+const SIDECAR_HEADER = [0x44, 0x53, 0x4b, 0x59, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 async function fetchFromWorkspace(input: string | URL, init?: { method?: string; body?: string }): Promise<Response> {
   const answer = (value: unknown, status = 200) =>
@@ -97,7 +115,13 @@ async function fetchFromWorkspace(input: string | URL, init?: { method?: string;
   const { pathname, searchParams } = new URL(String(input));
   const instead = await relay.rest?.(pathname, init?.method ?? 'GET');
   if (instead) return answer({ error: 'not now' }, instead);
-  if (pathname === '/api/docs') return answer({ documents: list() });
+  if (pathname === '/api/docs') return answer({ documents: relay.listed ?? list() });
+  const called = /^\/api\/docs\/([^/]+)\/details$/.exec(pathname)?.[1];
+  if (called && relay.docs.has(called)) {
+    const { name: title, tags } = JSON.parse(init!.body!) as { name?: string; tags?: string[] };
+    Object.entries({ title, tags }).forEach(([key, value]) => value && ydocOf(called).getMap('metadata').set(key, value));
+    return answer({ success: true });
+  }
   const id = /^\/api\/docs\/([^/]+)$/.exec(pathname)?.[1];
   const kept = id ? relay.docs.get(id) : undefined;
   if (id && init?.method === 'PUT') {
@@ -111,16 +135,24 @@ async function fetchFromWorkspace(input: string | URL, init?: { method?: string;
     if (relay.savingTakes > 0) await new Promise((done) => setTimeout(done, relay.savingTakes));
     return response;
   }
-  // Nobody has had these open, so there's no sync data to download (`/ydoc`).
+  // There's sync data to download once somebody has had it open.
+  const live = relay.docs.get(/^\/api\/docs\/([^/]+)\/ydoc$/.exec(pathname)?.[1] ?? '')?.live;
+  if (live) return new Response(new Uint8Array([...SIDECAR_HEADER, ...encodeStateAsUpdate(live)]));
   return kept?.body ? answer({ ...kept.body, serverVersion: kept.version }) : answer({ error: 'not found' }, 404);
 }
 
+/** Never the same number twice: what comes under one that's known already is taken for known, too. */
+let numbered = 0;
 /** The relay's Y.Doc of a document. */
 export function ydocOf(id: string): YDoc {
   const kept = relay.docs.get(id)!;
   if (kept.live) return kept.live;
   const doc = new YDoc();
-  const { pages, pageOrder, richTextPages } = kept.body!;
+  numbered += 1;
+  doc.clientID = relay.number === 'lowest' ? numbered : 2 ** 32 - 100_000 + numbered;
+  const { name: title, references, pages, pageOrder, richTextPages } = kept.body!;
+  doc.getMap('metadata').set('title', title);
+  if (references) doc.getMap('metadata').set('citationStyle', references.style);
   for (const pageId of pageOrder) {
     const { name, shapes, shapeOrder } = pages[pageId]!;
     doc.getMap('canvasPages').set(pageId, { id: pageId, name, createdAt: 1, modifiedAt: 1 });
@@ -133,6 +165,8 @@ export function ydocOf(id: string): YDoc {
     doc.getMap('prosePages').set(pageId, { id: pageId, name, createdAt: 1, modifiedAt: 1 });
     doc.getArray('prosePageOrder').push([pageId]);
     const { body } = new DOMParser().parseFromString(content, 'text/html');
+    // An empty page is left as it is, by the real one too.
+    if (!body.textContent) continue;
     doc.getXmlFragment(`prose:${pageId}`).push([...body.children].map((paragraph) => {
       const element = new XmlElement('paragraph');
       element.insert(0, [new XmlText(paragraph.textContent ?? '')]);
@@ -148,6 +182,18 @@ export const inWorkspace = (id: string) =>
 /** The paragraphs it has of a writing page. */
 export const writtenInWorkspace = (id: string, pageId: string) =>
   ydocOf(id).getXmlFragment(`prose:${pageId}`).toArray().map((paragraph) => (paragraph as XmlElement).get(0).toString());
+
+/** All its writing pages there, in order: the name of each, and its text. */
+export function writingInWorkspace(id: string): string[][] {
+  const doc = ydocOf(id);
+  const pages = doc.getMap('prosePages');
+  const order = [...new Set(doc.getArray<string>('prosePageOrder').toArray())].filter((page) => pages.has(page));
+  return order.map((page) => [(pages.get(page) as { name: string }).name, plain(doc.getXmlFragment(`prose:${page}`).toString())]);
+}
+/** The text of all of them. */
+export const textInWorkspace = (id: string) => writingInWorkspace(id).map(([, text]) => text).join('|');
+/** The text of a page's HTML. */
+export const plain = (html: string) => html.replace(/<[^>]+>/g, '');
 
 /** The relay's end of a socket. */
 export class RelaySocket {
@@ -190,20 +236,19 @@ export class RelaySocket {
       const { docId } = JSON.parse(new TextDecoder().decode(frame.subarray(1))) as { docId: string };
       relay.joins += 1;
       this.joined = relay.knows && relay.docs.get(docId)?.body ? docId : null;
-      if (!this.joined) this.answer(encodeMessage(MESSAGE_ERROR, { error: 'ERR_UNKNOWN_DOC' }));
+      if (!this.joined) return this.answer(encodeMessage(MESSAGE_ERROR, { error: 'ERR_UNKNOWN_DOC' }));
+      const ask = encoding.createEncoder(); // before it answers anything
+      encoding.writeVarUint(ask, MESSAGE_SYNC);
+      syncProtocol.writeSyncStep1(ask, ydocOf(this.joined));
+      this.answer(encoding.toUint8Array(ask));
     } else if (this.joined && frame[0] === MESSAGE_SYNC) {
       const doc = ydocOf(this.joined);
       const decoder = decoding.createDecoder(frame);
       decoding.readVarUint(decoder);
       const reply = encoding.createEncoder();
       encoding.writeVarUint(reply, MESSAGE_SYNC);
-      const kind = syncProtocol.readSyncMessage(decoder, reply, doc, this);
+      syncProtocol.readSyncMessage(decoder, reply, doc, this);
       if (encoding.length(reply) > 1) this.answer(encoding.toUint8Array(reply));
-      if (kind !== syncProtocol.messageYjsSyncStep1) return;
-      const ask = encoding.createEncoder();
-      encoding.writeVarUint(ask, MESSAGE_SYNC);
-      syncProtocol.writeSyncStep1(ask, doc);
-      this.answer(encoding.toUint8Array(ask));
     }
   }
   close(): void {
@@ -217,24 +262,55 @@ export class RelaySocket {
   }
 }
 
-/** Start the app, signed in, with nothing open. On fake timers: {@link settle} lets things happen. */
-export async function startApp(): Promise<void> {
+/** What goes to the workspace over its live connections is on its way, until this is called. */
+export function holdFrames(): () => void {
+  const { send } = RelaySocket.prototype;
+  const held: Array<() => void> = [];
+  const holding = vi.spyOn(RelaySocket.prototype, 'send').mockImplementation(function (this: RelaySocket, data) {
+    held.push(() => send.call(this, data));
+  });
+  return () => {
+    holding.mockRestore();
+    held.forEach((arrives) => arrives());
+  };
+}
+
+/**
+ * Start the app, signed in, with nothing open. On fake timers: {@link settle} lets
+ * things happen. Or start it again, on this device and with these documents in the
+ * workspace, as App does: what was open is opened. The workspace can refuse to make
+ * another one, with this status.
+ */
+export async function startApp(docsBefore?: Map<string, KeptDocument>, isSignedIn = true, refuses = 0): Promise<void> {
   for (const method of ['error', 'log', 'warn'] as const) vi.spyOn(console, method).mockImplementation(() => undefined);
   vi.stubGlobal('WebSocket', RelaySocket);
   vi.stubGlobal('fetch', fetchFromWorkspace);
   // The connection it had last. There's no IndexedDB here to keep it in.
-  vi.spyOn(secureStore, 'getItem').mockResolvedValue(JSON.stringify({ relayUrl: RELAY_URL, jwt: TOKEN }));
-  vi.spyOn(secureStore, 'setItem').mockResolvedValue();
-  localStorage.clear();
+  let connection: string | null = JSON.stringify({ relayUrl: RELAY_URL, jwt: isSignedIn ? TOKEN : '' });
+  vi.spyOn(secureStore, 'getItem').mockImplementation(async () => {
+    if (relay.findingTakes > 0) await new Promise((done) => setTimeout(done, relay.findingTakes));
+    return connection;
+  });
+  vi.spyOn(secureStore, 'setItem').mockImplementation(async (_, saved) => void (connection = saved));
+  if (!docsBefore) localStorage.clear();
   relay.docs.clear();
-  Object.assign(relay, { letsIn: true, knows: true, rest: null, tells: true, savingTakes: 0, joins: 0, saves: [] });
+  docsBefore?.forEach((kept, id) => relay.docs.set(id, kept));
+  Object.assign(relay, { letsIn: true, knows: true, rest: null, tells: true, savingTakes: 0, number: 'highest', listed: null, findingTakes: 0, joins: 0, saves: [] });
+  if (refuses) relay.rest = (_, method) => (method === 'PUT' ? refuses : undefined);
   await relayFetch(RELAY_URL); // it's loaded with the first request
   vi.useFakeTimers();
   useUserStore.setState({ currentUser: { id: 'me', username: 'Me', displayName: 'Me', role: 'member' } as never });
-  act(() => usePersistenceStore.getState().newDocument());
-  await signIn();
+  if (!docsBefore) {
+    act(() => usePersistenceStore.getState().newDocument());
+    await signIn();
+  }
   renderHook(() => useCollaborationSync());
   renderHook(() => useAutoSaveInstall());
+  if (!docsBefore) return;
+  await act(async () => {
+    await restoreCloudSession({ proactiveList: !isRelayDocId(getLastOpenedDocId()) });
+    initializePersistence();
+  });
 }
 /** Sign in as `completeCloudSignIn` does, with this workspace document open. */
 export async function signIn(openDocId?: string): Promise<void> {
@@ -272,6 +348,23 @@ export async function settle(ms = 250): Promise<void> {
     });
   }
 }
+/** Sign out as `CloudConnectPanel` does. */
+export async function signOut(): Promise<void> {
+  await act(async () => {
+    useCollaborationStore.getState().signOut();
+    await clearJwt();
+  });
+}
+/** Sign in again, perhaps to another workspace, with the open document as the one to go on with. */
+export async function signInAgain(ws = 'ws1'): Promise<void> {
+  const documentId = usePersistenceStore.getState().currentDocumentId;
+  await act(() =>
+    completeCloudSignIn({
+      relayUrl: RELAY_URL, cloudBaseUrl: 'https://web.example', token: tokenOf(ws), expiresAt: Date.now() + 3_600_000,
+      ...(documentId && { documentId }),
+    }),
+  );
+}
 /** Until what has changed is saved by itself. */
 export const autosave = () => settle(AUTO_SAVE_DEBOUNCE + 250);
 /** The connection goes, and comes back. */
@@ -283,11 +376,15 @@ export async function reconnect(): Promise<void> {
 
 /** Makes room again, if it was filled. */
 let makeRoom = () => {};
-/** This browser has no room left for anything that grows, or for `only` that. Returns what makes room again. */
-export function fillStorage(only?: string): () => void {
+/** This browser has no room left for more than there is (and `spare` characters), or for `only` those to grow. Returns what makes room again. */
+export function fillStorage(only?: (key: string) => boolean, spare = 0): () => void {
   const store = Storage.prototype.setItem;
+  const used = () => Object.entries({ ...localStorage }).reduce((sum, [key, value]) => sum + key.length + value.length, 0);
+  const room = used() + spare;
   const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
-    if ((only === undefined || key === only) && value.length > (this.getItem(key)?.length ?? 0)) throw new DOMException('full', 'QuotaExceededError');
+    const before = this.getItem(key);
+    const grows = value.length - (before === null ? -key.length : before.length);
+    if (only === undefined ? grows > 0 && used() + grows > room : only(key) && grows > 0) throw new DOMException('full', 'QuotaExceededError');
     store.call(this, key, value);
   });
   return (makeRoom = () => full.mockRestore());

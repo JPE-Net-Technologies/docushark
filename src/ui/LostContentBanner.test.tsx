@@ -807,7 +807,7 @@ describe('a document whose content the workspace has lost, and whose saved copy 
     const id = 'noted';
     const synced = await openedForAMoment(savedDocument(['theirs', 'colleague'], ['First'], id));
     await openFromList(id);
-    const makeRoom = fillStorage(`${STORAGE_KEYS.DOCUMENT_PREFIX}${id}`);
+    const makeRoom = fillStorage((key) => key === `${STORAGE_KEYS.DOCUMENT_PREFIX}${id}`);
     loadSyncData(id, synced);
     await settle();
     expect(activeDocReadOnlyReason()).toBe('not-here-yet');
@@ -823,7 +823,7 @@ describe('a document whose content the workspace has lost, and whose saved copy 
     const id = 'listed';
     const synced = await openedForAMoment(savedDocument(['theirs', 'colleague'], ['First'], id));
     await openFromList(id);
-    const makeRoom = fillStorage(STORAGE_KEYS.DOCUMENT_INDEX);
+    const makeRoom = fillStorage((key) => key === STORAGE_KEYS.DOCUMENT_INDEX);
     loadSyncData(id, synced);
     await settle();
     expect(drawn()).toEqual(['colleague', 'theirs']);

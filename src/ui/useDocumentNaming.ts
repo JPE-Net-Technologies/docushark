@@ -15,10 +15,11 @@
  * act on the default name; an Undo is remembered so the heading rule doesn't
  * apply again.
  */
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { Editor } from '@tiptap/core';
 import type { Transaction } from '@tiptap/pm/state';
 import { ySyncPluginKey } from 'y-prosemirror';
+import { currentIdOf } from '../store/beingMade';
 import { usePersistenceStore, UNTITLED_DOCUMENT_NAME } from '../store/persistenceStore';
 import { useNotificationStore } from '../store/notificationStore';
 import {
@@ -39,12 +40,15 @@ const isUntitled = () => usePersistenceStore.getState().currentDocumentName === 
 const currentDocId = () => usePersistenceStore.getState().currentDocumentId;
 
 export function useDocumentNaming(editor: Editor | null): void {
+  // Whether the writer has edited this document here, and touched its first block.
+  // Kept over a change of editor when the document only goes on as a personal one,
+  // which the workspace didn't take.
+  const writer = useRef({ typed: false, touchedLeading: false, goesOn: false }).current;
   useEffect(() => {
     if (!editor) return;
     let pause: ReturnType<typeof setTimeout> | null = null;
-    // Whether the writer has edited this document here, and touched its first block.
-    let typed = false;
-    let touchedLeading = false;
+    if (!writer.goesOn) writer.typed = writer.touchedLeading = false;
+    writer.goesOn = false;
 
     const clearPause = () => {
       if (pause) clearTimeout(pause);
@@ -53,11 +57,12 @@ export function useDocumentNaming(editor: Editor | null): void {
 
     // A different document: start over. (A new document gaining its first id is the same one.)
     const unsubscribe = usePersistenceStore.subscribe((state, previous) => {
-      if (state.currentDocumentId !== previous.currentDocumentId && previous.currentDocumentId !== null) {
-        typed = false;
-        touchedLeading = false;
-        clearPause();
-      }
+      const last = previous.currentDocumentId;
+      if (state.currentDocumentId === last || last === null) return;
+      writer.goesOn = currentIdOf(last) === state.currentDocumentId;
+      if (writer.goesOn) return;
+      writer.typed = writer.touchedLeading = false;
+      clearPause();
     });
 
     const onTransaction = ({ transaction }: { transaction: Transaction }) => {
@@ -70,10 +75,10 @@ export function useDocumentNaming(editor: Editor | null): void {
 
       const own = isOwnEdit(transaction);
       if (own && transaction.docChanged) {
-        typed = true;
+        writer.typed = true;
         const before = transaction.before.firstChild;
         const after = transaction.doc.firstChild;
-        if (!before || !after || !before.eq(after)) touchedLeading = true;
+        if (!before || !after || !before.eq(after)) writer.touchedLeading = true;
       }
 
       const docId = currentDocId();
@@ -84,13 +89,13 @@ export function useDocumentNaming(editor: Editor | null): void {
         clearPause();
         const pasted = transaction.getMeta('uiEvent') === 'paste';
         const movedPast = editor.state.selection.from > (editor.state.doc.firstChild?.nodeSize ?? 0);
-        if (own && (pasted || (touchedLeading && movedPast))) nameFromHeading(heading);
+        if (own && (pasted || (writer.touchedLeading && movedPast))) nameFromHeading(heading);
         return;
       }
 
       if (!own || !transaction.docChanged) return;
       clearPause();
-      if (!typed || wordCount(editor.state.doc) < PROMPT_MIN_WORDS || (docId && namingMemory.wasPrompted(docId))) return;
+      if (!writer.typed || wordCount(editor.state.doc) < PROMPT_MIN_WORDS || (docId && namingMemory.wasPrompted(docId))) return;
       pause = setTimeout(() => {
         pause = null;
         promptForName(editor);
@@ -104,7 +109,7 @@ export function useDocumentNaming(editor: Editor | null): void {
       clearPause();
       useDocumentNamingStore.getState().setSuggestion(null);
     };
-  }, [editor]);
+  }, [editor, writer]);
 }
 
 /**
@@ -126,11 +131,12 @@ function nameFromHeading(name: string): void {
     duration: 10000,
     actionLabel: 'Undo',
     onAction: () => {
-      if (docId) namingMemory.markDeclined(docId);
+      const id = docId && currentIdOf(docId);
+      if (id) namingMemory.markDeclined(id);
       // Only that document, and only the name it was given: another document
       // opened since, or a name typed since, is left alone.
       const now = usePersistenceStore.getState();
-      if (now.currentDocumentId === docId && now.currentDocumentName === name) now.renameDocument(UNTITLED_DOCUMENT_NAME);
+      if (now.currentDocumentId === id && now.currentDocumentName === name) now.renameDocument(UNTITLED_DOCUMENT_NAME);
     },
   });
 }
@@ -144,7 +150,7 @@ function promptForName(editor: Editor): void {
     actionLabel: 'Rename',
     // The title of this document, not one opened since.
     onAction: () => {
-      if (currentDocId() === docId) useDocumentNamingStore.getState().requestTitleEdit();
+      if (currentDocId() === currentIdOf(docId)) useDocumentNamingStore.getState().requestTitleEdit();
     },
     duration: 10000,
   });

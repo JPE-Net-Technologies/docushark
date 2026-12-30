@@ -14,6 +14,7 @@
  */
 import { useConnectionStore } from '../store/connectionStore';
 import { useCollaborationStore } from '../collaboration/collaborationStore';
+import { beingMadeFor, doneMaking } from '../store/beingMade';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { documentWorkspaceId } from '../store/documentWorkspace';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
@@ -43,6 +44,7 @@ export async function removeCurrentWorkspace(): Promise<void> {
   for (const { record } of Object.values(useDocumentRegistry.getState().entries)) {
     if (isSyncedDocument(record) && record.workspaceId === workspaceId) docIds.add(record.id);
   }
+  beingMadeFor(workspaceId).forEach((id) => docIds.add(id));
 
   // 1. Close its open document, without saving it: a save would put an offline
   //    copy back (DSK-320). Another workspace's is saved, and closed too.
@@ -78,6 +80,7 @@ export async function removeCurrentWorkspace(): Promise<void> {
     documents: Object.fromEntries(Object.entries(documents).filter(([id]) => !stored.includes(id))),
   }));
   docIds.forEach((id) => usePendingSyncPages.getState().clearDoc(id));
+  docIds.forEach(doneMaking);
 
   // 7. Purge the local CRDT rooms (y-indexeddb `host:docId`) for those docs.
   //    Done before step 8 — `purgeLocalDocRoom` derives the room host from the

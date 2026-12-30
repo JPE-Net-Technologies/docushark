@@ -41,6 +41,7 @@ vi.mock('../collaboration/prefetchYdoc', () => ({ prefetchYdoc }));
 
 import { useRelayDocumentStore } from './relayDocumentStore';
 import { useConnectionStore } from './connectionStore';
+import { RelayError } from '../api/relayClient';
 import type { DocumentProvider } from './relayDocumentStore';
 import type { DocumentMetadata } from '../types/Document';
 
@@ -60,7 +61,7 @@ function makeMeta(id: string, modifiedAt = 100): DocumentMetadata {
 const noopProvider: DocumentProvider = {
   listDocuments: async () => [],
   getDocument: async () => {
-    throw new Error('not used');
+    throw new RelayError(404, '', 'not found');
   },
   saveDocument: async () => ({ newVersion: 1 }),
   deleteDocument: async () => {},
@@ -160,6 +161,29 @@ describe('refreshStaleCachedDocuments — workspace-scoped eviction', () => {
       await refresh();
       expect(loadRelayDocument).toHaveBeenCalledExactlyOnceWith('changed');
     });
+  });
+
+  // The list can be from just before it was made, or from a relay that has only started.
+  it.each([
+    ['has it all the same', async () => ({ id: 'made-since' }) as never],
+    ['can’t say', async () => { throw new RelayError(503, '', 'busy'); }],
+    ['can’t be reached', async () => { throw new TypeError('Failed to fetch'); }],
+  ])('keeps one that’s missing from the list when the workspace %s', async (_, getDocument) => {
+    cacheMock.getCachedIds.mockReturnValue(['made-since']);
+    useRelayDocumentStore.getState().setProvider({ ...noopProvider, getDocument });
+    await useRelayDocumentStore.getState().refreshStaleCachedDocuments();
+    await new Promise((done) => setTimeout(done, 20));
+    expect(cacheMock.remove).not.toHaveBeenCalled();
+  });
+
+  it('asks about ten that are missing from the list at a time, and leaves the rest for the next one', async () => {
+    const missing = Array.from({ length: 12 }, (_, i) => `missing-${i}`);
+    cacheMock.getCachedIds.mockReturnValue(missing);
+    const getDocument = vi.fn(noopProvider.getDocument);
+    useRelayDocumentStore.getState().setProvider({ ...noopProvider, getDocument });
+    await useRelayDocumentStore.getState().refreshStaleCachedDocuments();
+    await vi.waitFor(() => expect(cacheMock.remove).toHaveBeenCalledTimes(10));
+    expect(getDocument.mock.calls.map(([id]) => id)).toEqual(missing.slice(0, 10));
   });
 
   it('leaves docs the server still has alone', async () => {

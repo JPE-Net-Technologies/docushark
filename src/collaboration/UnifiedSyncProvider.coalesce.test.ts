@@ -65,6 +65,15 @@ function replica(): Y.Doc {
 }
 
 describe('UnifiedSyncProvider merges outbound updates (DSK-35)', () => {
+  it('sends what’s waiting before it syncs again, which tells whether the relay has it all', () => {
+    doc.getMap('shapes').set('a', 1);
+    const before = socket.sent.length;
+    provider.requestSync();
+    const kinds = socket.sent.slice(before).map((m) => (m[0] === MESSAGE_SYNC ? m[1] : 'join'));
+    expect(kinds).toEqual([syncProtocol.messageYjsUpdate, 'join', syncProtocol.messageYjsSyncStep1]);
+    expect(provider.isSynced()).toBe(false);
+  });
+
   let doc: Y.Doc;
   let provider: UnifiedSyncProvider;
 

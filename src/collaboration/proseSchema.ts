@@ -19,7 +19,8 @@
  * editor-adjacent; a future pre-editor injector must ensure the chunk is
  * imported first.
  */
-import type { Schema } from '@tiptap/pm/model';
+import type { JSONContent } from '@tiptap/core';
+import { DOMParser as PMDOMParser, type Schema } from '@tiptap/pm/model';
 
 let proseSchema: Schema | null = null;
 
@@ -67,4 +68,10 @@ export async function ensureProseSchema(): Promise<Schema> {
 /** Test-only: clear the registered schema between cases. */
 export function __resetProseSchemaForTests(): void {
   proseSchema = null;
+}
+
+/** Parse prose HTML with the registered editor schema (lenient: it's fitted to the schema, and throws only if no editor has loaded). */
+export function proseJsonFromHtml(html: string): JSONContent {
+  const dom = new window.DOMParser().parseFromString(html, 'text/html');
+  return PMDOMParser.fromSchema(getProseSchema()).parse(dom.body).toJSON() as JSONContent;
 }

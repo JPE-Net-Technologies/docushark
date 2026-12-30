@@ -45,6 +45,11 @@ export class EarlyEdits {
     this.docId = docId;
   }
 
+  /** The Y.Doc has them already: it was filled from the canvas. */
+  forget(): void {
+    this.pages.clear();
+  }
+
   /** Note what one change of the canvas, showing `pageId`, did to its shapes. */
   note(pageId: string, now: Shapes, before: Shapes): void {
     const page = this.pages.get(pageId) ?? new Map<string, Touched>();

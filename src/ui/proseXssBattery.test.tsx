@@ -437,8 +437,8 @@ describe('every place that writes HTML', () => {
     // another reader. One that's new here: make sure that it does no more.
     const parsing = files.filter(({ source }) => /\bDOMParser\b/.test(code(source))).map(({ file }) => file);
     expect(parsing.sort()).toEqual([
+      'collaboration/proseSchema.ts',
       'migrations/documentMigrations.ts',
-      'services/mirrorPageService.ts',
       'services/queuedSaves.ts',
       'shapes/import/adapters/drawioAdapter.ts',
       'tiptap/clipboard/normalizePastedHtml.ts',

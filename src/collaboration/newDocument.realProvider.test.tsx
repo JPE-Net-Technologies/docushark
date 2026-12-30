@@ -13,13 +13,12 @@ import { keepQueuedWorkApart } from '../services/queuedSaves';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
-import { useDocumentStore } from '../store/documentStore';
 import { getLastOpenedDocId, loadDocumentFromStorage, usePersistenceStore } from '../store/persistenceStore';
 import { handleReplayFailure, saveStamp, useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useTransferStore } from '../store/transferStore';
 import {
-  autosave, closeApp, draw, drawn, fillStorage, inWorkspace, openFromList, reconnect, relay, savedDocument, settle, startApp,
-  writtenInWorkspace,
+  autosave, closeApp, draw, drawn, fillStorage, inWorkspace, openFromList, reconnect, relay, savedDocument, settle,
+  startApp, writtenInWorkspace, ydocOf,
 } from '../test/workspaceRelay';
 import { useDocumentBrowserModel } from '../ui/settings/useDocumentBrowserModel';
 import { getSyncStateManager } from './SyncStateManager';
@@ -160,10 +159,6 @@ it('a new document is live in the workspace that took it, also when its list can
   expect(inWorkspace(id)).toEqual(['mine']);
 });
 
-/**
- * New closes the connection, so what's written in the document before the workspace
- * has answered goes to the save queue, and out with the next connection.
- */
 describe('a new document that was written in before the workspace refused it', () => {
   beforeEach(() => {
     // As App wires it.
@@ -188,11 +183,12 @@ describe('a new document that was written in before the workspace refused it', (
    * New, and a shape drawn while the workspace holds its answer, a refusal. Or it
    * takes the document, and the answer is what gets lost. Later saves get `others`.
    */
-  const makeAndDraw = async ({ isTaken = false, others = () => undefined as Promise<number | undefined> | number | undefined } = {}) => {
+  const makeAndDraw = async ({ isTaken = false, isListed = true, others = () => undefined as Promise<number | undefined> | number | undefined } = {}) => {
     let refuse: () => void = () => {};
     const first = new Promise<number>((resolve) => (refuse = () => resolve(503)));
     let saves = 0;
     relay.rest = (path, method) => {
+      if (path === '/api/docs' && !isListed) return 503;
       if (method !== 'PUT') return undefined;
       saves += 1;
       if (saves > 1) return others();
@@ -236,14 +232,15 @@ describe('a new document that was written in before the workspace refused it', (
 
   it.each([
     ['refused it', false],
-    ['took it, and the answer got lost', true],
+    ['took it, the answer got lost, and nothing else tells', true],
   ])('keeps all that’s written in it when the workspace %s', async (_, isTaken) => {
     // Its copy for offline use. Left there, it would be put in Trash as one the workspace has deleted.
     const forgets = vi.spyOn(RelayDocumentCache, 'remove');
     const other = shared();
-    const { newId, refuse } = await makeAndDraw({ isTaken });
+    const { newId, refuse } = await makeAndDraw({ isTaken, isListed: !isTaken });
     await autosave();
     expect(await refuse()).toMatchObject({ ok: false });
+    relay.rest = null;
     expect(getSyncStateManager().hasPendingChanges(newId)).toBe(false);
     expect(forgets.mock.calls.map(([, docId]) => docId)).toEqual([newId]);
     const id = keptAs();
@@ -269,51 +266,33 @@ describe('a new document that was written in before the workspace refused it', (
     expect([relay.docs.has(newId), relay.docs.has(id)]).toEqual([false, false]);
   });
 
-  it('is kept under its first id when there’s no room for two copies', async () => {
+  it('is the workspace’s after all when it took it, and only the answer got lost', async () => {
+    const other = shared();
+    const { newId, refuse } = await makeAndDraw({ isTaken: true });
+    await autosave();
+    expect(await refuse()).toEqual({ ok: true, docId: newId });
+    await expectAllOfIt(newId, other);
+    expect([listedAs(newId), inWorkspace(newId)]).toEqual(['remote', ['after', 'first']]);
+  });
+
+  it.each([
+    ['its first copy makes way when there’s no room for two', false],
+    ['it’s kept under its first id when another tab takes that room', true],
+  ])('with the storage full, %s', async (_, isTaken) => {
     const { newId, refuse } = await makeAndDraw();
     await autosave();
-    const makeRoom = fillStorage();
+    const makeRoom = isTaken
+      ? fillStorage((key) => key.startsWith('docushark-doc-') && !key.endsWith(newId))
+      : fillStorage(undefined, 1000);
     await refuse();
     makeRoom();
-    expect(store().currentDocumentId).toBe(newId);
-    expect(listedAs(newId)).toBe('local');
+    const id = keptAs();
+    expect([store().currentDocumentId, listedAs(id), id === newId]).toEqual([id, 'local', isTaken]);
     draw('after');
     await autosave();
-    expect(loadDocumentFromStorage(newId)?.isRelayDocument).toBe(false);
-    expect(shapesOf(newId)).toEqual(['first', 'after']);
-  });
-
-  it('is the workspace’s after all when a later save of it got there', async () => {
-    const other = shared();
-    const { newId, refuse } = await makeAndDraw();
-    await openFromList(other);
-    await settle(1000);
-    expect(relay.docs.has(newId)).toBe(true);
-    expect(await refuse()).toEqual({ ok: true, docId: newId });
-    expect(listedAs(newId)).toBe('remote');
-    expect(store().currentDocumentId).toBe(other);
-    await expectAllOfIt(newId, other);
-    expect(inWorkspace(newId)).toEqual(['after', 'first']);
-  });
-
-  it('keeps what’s written in it after that when a later save is only taken then', async () => {
-    const other = shared();
-    let take: () => void = () => {};
-    const { newId, refuse } = await makeAndDraw({ others: () => new Promise((resolve) => (take = () => resolve(undefined))) });
-    await openFromList(other);
-    await settle(1000);
-    expect(await refuse()).toMatchObject({ ok: false });
-    const id = keptAs();
-    await act(() => openDocumentById(id));
-    draw('later');
-    await autosave();
-    take();
-    relay.rest = null;
-    await settle(1000);
-    expect(relay.docs.has(newId)).toBe(true);
-    expect(drawn()).toEqual(['first', 'later']);
-    act(() => useDocumentStore.getState().deleteShape('later'));
-    await expectAllOfIt(id, other);
+    expect(loadDocumentFromStorage(id)?.isRelayDocument).toBe(false);
+    expect(shapesOf(id)).toEqual(['first', 'after']);
+    expect(Object.keys(localStorage).filter((key) => key.startsWith('docushark-doc-'))).toEqual([`docushark-doc-${id}`]);
   });
 });
 
@@ -383,17 +362,21 @@ describe('a document opened while a page is imported into a new one', () => {
     await expectUntouched(id);
   });
 
-  it('gets neither the page nor its name while the new one connects', async () => {
+  it('gets neither the page nor its name while the new one connects, and that has both', async () => {
     const id = shared();
     relay.letsIn = false;
-    const imported = expect(importPage()).rejects.toMatchObject({ code: 'doc_changed' });
+    const imported = importPage();
     await settle();
+    await imported;
+    const madeId = store().currentDocumentId!;
     await openFromList(id);
     await settle();
     relay.letsIn = true;
     await reconnect();
     await settle(3000);
-    await imported;
     await expectUntouched(id);
+    const pages = Object.values(ydocOf(madeId).getMap('prosePages').toJSON()) as { id: string; name: string }[];
+    expect(pages.map((made) => [made.name, writtenInWorkspace(madeId, made.id)])).toEqual([['Imported', ['From outside']]]);
+    expect(ydocOf(madeId).getMap('metadata').get('title') ?? relay.docs.get(madeId)!.body!.name).toBe('Imported');
   });
 });
