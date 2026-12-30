@@ -68,14 +68,17 @@ function documentsIn(entries: ArchiveEntry[]): DiagramDocument[] {
 function profilesIn({ data }: ArchiveEntry): { profiles: StyleProfile[]; favorites: string[] } {
   const all = decodeJSON<StyleProfile[]>(data);
   const inWorkspace = new Set(workspaceProfiles().map(({ id }) => id));
+  const isHere = ({ id }: StyleProfile) => isDefaultProfileId(id) || inWorkspace.has(id);
   const profiles = all
-    .filter(({ id }) => !isDefaultProfileId(id) && !inWorkspace.has(id))
+    .filter((profile) => !isHere(profile))
     .map((profile): StyleProfile => {
       if (profile.scope !== 'workspace') return profile;
       const { collectionIds: _theirs, ...rest } = profile;
       // The same id each time, so that merging the backup again doesn't add it again.
       return { ...rest, id: `copy-of-${profile.id}`, scope: 'local' };
-    });
+    })
+    // Such a copy may have been shared with this workspace since.
+    .filter((profile) => !isHere(profile));
   return { profiles, favorites: all.filter(({ id, favorite }) => favorite && isDefaultProfileId(id)).map(({ id }) => id) };
 }
 

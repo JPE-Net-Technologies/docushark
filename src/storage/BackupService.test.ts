@@ -1142,6 +1142,12 @@ describe('BackupImportService', () => {
         const own = useStyleProfileStore.getState().profiles.find(({ name }) => name === 'Harbour blue, as it was')!;
         expect(own.id).not.toBe('w1');
         expect(own.collectionIds).toBeUndefined();
+        // Shared with this workspace since, it's there already.
+        putProfiles({ ...own, scope: 'workspace' }, profile('p1', 'Mine'));
+        for (const restore of [replace, merge]) {
+          await restore(file);
+          expect(profiles()).toEqual([['Harbour blue, as it was', 'workspace'], ['Mine', 'local']]);
+        }
       });
 
       it('replace brings back which built-in styles were marked, and keeping both twice makes two', async () => {

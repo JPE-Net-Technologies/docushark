@@ -8,9 +8,9 @@
 import { it, expect, vi, afterEach } from 'vitest';
 import { render, cleanup } from '@testing-library/react';
 import { useAutoSave } from './useAutoSave';
-import { requestSaveNow } from '../store/autoSaveGuard';
+import { flushAutoSaveNow, requestSaveNow } from '../store/autoSaveGuard';
 import { usePageStore } from '../store/pageStore';
-import { usePersistenceStore } from '../store/persistenceStore';
+import { loadDocumentFromStorage, saveDocumentToStorage, usePersistenceStore } from '../store/persistenceStore';
 
 function Harness() {
   useAutoSave();
@@ -46,4 +46,40 @@ it('saves the open document when Save now is requested', () => {
   requestSaveNow();
 
   expect(saveDocument).toHaveBeenCalledTimes(1);
+});
+
+it('tries a save that failed again while its document is open, and never saves the next one for it', () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const store = usePersistenceStore.getState;
+  usePersistenceStore.setState({ autoSaveEnabled: true });
+  render(<Harness />);
+  const make = (name: string) => {
+    store().newDocument(name);
+    store().saveDocument();
+    return store().currentDocumentId!;
+  };
+  const kept = make('Kept');
+  const mine = make('Mine');
+  saveDocumentToStorage({ ...loadDocumentFromStorage(kept)!, modifiedAt: 1 });
+  const write = Storage.prototype.setItem;
+  let tries = 0;
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+    if (key.endsWith(mine)) {
+      tries += 1;
+      throw new DOMException('full', 'QuotaExceededError');
+    }
+    write.call(this, key, value);
+  });
+  usePageStore.getState().createPage(); // a change
+  requestSaveNow();
+  const triedOnce = tries;
+  expect(triedOnce).toBeGreaterThan(0);
+
+  store().loadDocument(kept);
+  expect(tries).toBeGreaterThan(triedOnce);
+  expect(store().currentDocumentId).toBe(kept);
+  flushAutoSaveNow();
+  window.dispatchEvent(new Event('pagehide'));
+  window.dispatchEvent(new Event('beforeunload'));
+  expect(loadDocumentFromStorage(kept)!.modifiedAt).toBe(1);
 });

@@ -508,9 +508,9 @@ export function BackupSettings() {
   );
 }
 
-/** What a restore did, in a sentence or two. What it couldn't do is in its `warnings`. */
-function whatItDid({ success, restored, trashed, warnings }: RestoreResult): string {
-  const brought = [
+/** What a restore brought, for a list. */
+function broughtBy({ restored }: RestoreResult): string[] {
+  return [
     ...(restored.documents > 0 ? [countOf(restored.documents, 'document')] : []),
     ...(restored.blobs > 0 ? [countOf(restored.blobs, 'file')] : []),
     ...(restored.styleProfiles > 0 ? [countOf(restored.styleProfiles, 'style profile')] : []),
@@ -521,13 +521,22 @@ function whatItDid({ success, restored, trashed, warnings }: RestoreResult): str
     ...(restored.colorPalette ? ['your recent colors'] : []),
     ...(restored.uiPreferences ? ['your panel layout'] : []),
   ];
+}
+
+/** Whether it brought nothing though there was something to bring. */
+const hasFailed = (result: RestoreResult) =>
+  !result.success || (result.warnings.length > 0 && broughtBy(result).length === 0);
+
+/** What a restore did, in a sentence or two. What it couldn't do is in its `warnings`. */
+function whatItDid(result: RestoreResult): string {
+  const brought = broughtBy(result);
   const said =
     brought.length > 0
       ? `Restored ${listOf(brought)}.`
-      : success && warnings.length === 0
-        ? 'Everything in this backup was here already.'
-        : 'Nothing was restored.';
-  return trashed > 0 ? `${said} ${countOf(trashed, 'document')} moved to Trash.` : said;
+      : hasFailed(result)
+        ? 'Nothing was restored.'
+        : 'Everything in this backup was here already.';
+  return result.trashed > 0 ? `${said} ${countOf(result.trashed, 'document')} moved to Trash.` : said;
 }
 
 /** Settings was closed while it ran, so the page can't say how it went. It still has the list when it's opened again. */
@@ -540,12 +549,13 @@ function sayElsewhere(result: RestoreResult | null, failure: string | null): voi
   } else {
     const warnings = result.warnings.join(' ');
     const why = warnings.length <= 200 ? warnings : 'Settings → Backup & Restore lists what wasn’t, and why.';
-    warning(`${whatItDid(result)} ${why}`, { title: 'Not everything was restored', duration: 0 });
+    warning(`${whatItDid(result)} ${why}`, { title: hasFailed(result) ? 'Backup not restored' : 'Not everything was restored', duration: 0 });
   }
 }
 
 function RestoreOutcome({ result }: { result: RestoreResult }) {
-  const { success, warnings } = result;
+  const { warnings } = result;
+  const failed = hasFailed(result);
   // The button is gone and the page got shorter: the keyboard, and the view, go to what happened.
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => box.current?.focus(), []);
@@ -553,8 +563,8 @@ function RestoreOutcome({ result }: { result: RestoreResult }) {
     <div
       ref={box}
       tabIndex={-1}
-      className={`backup-result ${success ? 'backup-result-success' : 'backup-result-error'}`}
-      role={success ? 'status' : 'alert'}
+      className={`backup-result ${failed ? 'backup-result-error' : 'backup-result-success'}`}
+      role={failed ? 'alert' : 'status'}
     >
       {whatItDid(result)}
       {warnings.length > 0 && (

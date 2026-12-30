@@ -21,6 +21,7 @@ import { saveDocumentToStorage, usePersistenceStore } from '../../store/persiste
 import { useTrashStore } from '../../store/trashStore';
 import { getDocumentMetadata, type DiagramDocument } from '../../types/Document';
 import { ConfirmDialogHost } from '../confirm/ConfirmDialog';
+import { SettingsModal } from '../SettingsModal';
 import { BackupSettings } from './BackupSettings';
 import { listOf } from './replaceQuestion';
 
@@ -165,23 +166,27 @@ it('of two files chosen one after the other, only the last says what’s in it',
 });
 
 it.each([
-  [{ ...DONE, restored: { ...DONE.restored, colorPalette: true, iconLibrary: true } }, 'Restored your icons and your recent colors.'],
-  [{ ...DONE, warnings: ['“Survey” couldn’t be restored.'] }, 'Nothing was restored.'],
-  [{ ...DONE, success: false, warnings: ['Damaged'] }, 'Nothing was restored.'],
-  [DONE, 'Everything in this backup was here already.'],
-])('says what a restore did, whatever it was: %#', async (result, said) => {
+  [{ ...DONE, restored: { ...DONE.restored, colorPalette: true, iconLibrary: true } }, 'status', 'Restored your icons and your recent colors.'],
+  [{ ...DONE, restored: { ...DONE.restored, documents: 1 }, warnings: ['“Tides” couldn’t be restored.'] }, 'status', 'Restored 1 document.'],
+  [{ ...DONE, warnings: ['“Survey” couldn’t be restored.'] }, 'alert', 'Nothing was restored.'],
+  [{ ...DONE, success: false, warnings: ['Damaged'] }, 'alert', 'Nothing was restored.'],
+  [DONE, 'status', 'Everything in this backup was here already.'],
+])('says what a restore did, whatever it was: %#', async (result, role, said) => {
   await choose(holding([doc('d1', 'Survey')]));
   vi.mocked(restoreBackup).mockResolvedValue(result);
   press('Merge');
-  expect((await screen.findByText(new RegExp(`^${said}`))).textContent).toContain(said);
+  const box = await screen.findByRole(role);
+  expect(box.textContent).toContain(said);
+  expect(box.className).toBe(`backup-result backup-result-${role === 'alert' ? 'error' : 'success'}`);
   if (result !== DONE) expect(document.body.textContent).not.toContain('was here already');
 });
 
 it.each([
-  [{ ...DONE, restored: { ...DONE.restored, documents: 2 } }, 'success', 'Restored 2 documents.'],
-  [{ ...DONE, trashed: 1, warnings: ['“Survey” couldn’t be restored.'] }, 'warning', 'Nothing was restored. 1 document moved to Trash. “Survey” couldn’t be restored.'],
-  [new Error('This device ran out of memory'), 'error', 'This device ran out of memory'],
-])('says how it went when Settings was closed meanwhile: %#', async (outcome, severity, message) => {
+  [{ ...DONE, restored: { ...DONE.restored, documents: 2 } }, 'success', 'Backup restored', 'Restored 2 documents.'],
+  [{ ...DONE, restored: { ...DONE.restored, documents: 1 }, warnings: ['“Tides” couldn’t be restored.'] }, 'warning', 'Not everything was restored', 'Restored 1 document. “Tides” couldn’t be restored.'],
+  [{ ...DONE, trashed: 1, warnings: ['“Survey” couldn’t be restored.'] }, 'warning', 'Backup not restored', 'Nothing was restored. 1 document moved to Trash. “Survey” couldn’t be restored.'],
+  [new Error('This device ran out of memory'), 'error', 'Backup not restored', 'This device ran out of memory'],
+])('says how it went when Settings was closed meanwhile: %#', async (outcome, severity, title, message) => {
   await choose(holding([doc('d1', 'Survey')]));
   let finish = () => {};
   vi.mocked(restoreBackup).mockImplementation(
@@ -191,7 +196,7 @@ it.each([
   await screen.findByRole('button', { name: 'Restoring…' });
   cleanup();
   await act(async () => finish());
-  expect(useNotificationStore.getState().notifications.map((n) => [n.severity, n.message])).toEqual([[severity, message]]);
+  expect(useNotificationStore.getState().notifications.map((n) => [n.severity, n.title, n.message])).toEqual([[severity, title, message]]);
 });
 
 describe('Settings opened again', () => {
@@ -237,6 +242,21 @@ describe('Settings opened again', () => {
     expect(screen.getAllByRole('listitem')).toHaveLength(60);
   });
 
+  it('on its first tab, still has that list on this one', async () => {
+    cleanup();
+    const settings = (isOpen: boolean) => <SettingsModal isOpen={isOpen} onClose={() => {}} />;
+    const { rerender } = render(settings(true));
+    press('Backup & Restore');
+    const finish = await running();
+    rerender(settings(false));
+    await finish({ ...DONE, warnings: ['“Survey” couldn’t be restored.'] });
+    rerender(settings(true));
+    await settle();
+    expect(screen.queryByText('“Survey” couldn’t be restored.')).toBeNull();
+    press('Backup & Restore');
+    expect(screen.getByText('“Survey” couldn’t be restored.')).toBeTruthy();
+  });
+
   it('or left open: another file chosen while it runs stays chosen', async () => {
     const finish = await running();
     fireEvent.change(input(), { target: { files: [new File(['x'], 'next.docushark-backup')] } });
@@ -251,7 +271,7 @@ it('Merge adds without asking, and lists everything that didn’t work', async (
   await choose(holding([doc('d1', 'Survey')]));
   vi.mocked(restoreBackup).mockResolvedValue({ ...DONE, warnings: ['“Survey” couldn’t be restored.', 'A file couldn’t be restored.'] });
   press('Merge');
-  const said = await screen.findByRole('status');
+  const said = await screen.findByRole('alert');
   expect(within(said).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['“Survey” couldn’t be restored.', 'A file couldn’t be restored.']);
   expect(screen.queryByRole('alertdialog')).toBeNull();
   expect(vi.mocked(restoreBackup).mock.calls[0]![1].mode).toBe('merge');

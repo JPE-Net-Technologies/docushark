@@ -54,15 +54,19 @@ const USES_FILES = /^docushark-((trash-)?doc-|pdf-export$|kept-files$)/;
 
 /** How many times files are arriving now, and have arrived. */
 const arrivals = { now: 0, done: 0 };
+/** Settled once the files being deleted right now are gone. */
+let deletion: Promise<unknown> = Promise.resolve();
 
 /**
  * Do something that brings in files before what uses them, such as a backup's
  * before its documents. Until it's done nothing is an orphan: those would look
- * unused, and emptying the Trash meanwhile deleted them.
+ * unused, and emptying the Trash meanwhile deleted them. A clean-up that's
+ * deleting already stops, as what it found can be among them.
  */
 export async function whileFilesArrive<T>(work: () => Promise<T>): Promise<T> {
   arrivals.now += 1;
   try {
+    await deletion;
     return await work();
   } finally {
     arrivals.now -= 1;
@@ -133,24 +137,8 @@ export class BlobGarbageCollector {
 
     const orphans = await this.findOrphans(() => this.getAllDocumentReferences(), includeIcons);
 
-    // Delete orphans
-    let bytesFreed = 0;
-    for (const orphan of orphans) {
-      try {
-        await this.storage.deleteBlob(orphan.id);
-        bytesFreed += orphan.size;
-      } catch (error) {
-        console.error('Failed to delete orphaned blob:', orphan.id, error);
-      }
-    }
-
-    const durationMs = Date.now() - startTime;
-
-    return {
-      blobsDeleted: orphans.length,
-      bytesFreed,
-      durationMs,
-    };
+    const deleted = await this.deleteFiles(orphans, 1);
+    return { ...deleted, durationMs: Date.now() - startTime };
   }
 
   /**
@@ -172,35 +160,34 @@ export class BlobGarbageCollector {
       await this.findOrphans(() => this.getAllDocumentReferencesIncremental(onProgress), includeIcons)
     ).filter((blob) => !only || only.has(blob.id));
 
-    // Delete orphans in batches
-    let bytesFreed = 0;
-    for (let i = 0; i < orphans.length; i += deleteBatchSize) {
-      const batch = orphans.slice(i, i + deleteBatchSize);
-      const deletePromises = batch.map(async (orphan) => {
-        try {
-          await this.storage.deleteBlob(orphan.id);
-          return orphan.size;
-        } catch (error) {
-          console.error('Failed to delete orphaned blob:', orphan.id, error);
-          return 0;
-        }
-      });
+    const deleted = await this.deleteFiles(orphans, deleteBatchSize, onProgress);
+    return { ...deleted, durationMs: Date.now() - startTime };
+  }
 
-      const freed = await Promise.all(deletePromises);
-      bytesFreed += freed.reduce((sum, b) => sum + b, 0);
-
-      if (onProgress) {
-        onProgress('deleting', Math.min(i + deleteBatchSize, orphans.length), orphans.length);
-      }
+  /** Delete these, so many at a time, until files arrive: see {@link whileFilesArrive}. */
+  private async deleteFiles(
+    files: BlobMetadata[],
+    batchSize: number,
+    onProgress?: IncrementalGCOptions['onProgress'],
+  ): Promise<Pick<GCStats, 'blobsDeleted' | 'bytesFreed'>> {
+    const deleted = { blobsDeleted: 0, bytesFreed: 0 };
+    for (let i = 0; i < files.length && arrivals.now === 0; i += batchSize) {
+      const batch = Promise.all(
+        files.slice(i, i + batchSize).map(async (file) => {
+          try {
+            await this.storage.deleteBlob(file.id);
+            deleted.blobsDeleted += 1;
+            deleted.bytesFreed += file.size;
+          } catch (error) {
+            console.error('Failed to delete orphaned blob:', file.id, error);
+          }
+        }),
+      );
+      deletion = Promise.all([deletion, batch]).then(() => undefined);
+      await batch;
+      onProgress?.('deleting', Math.min(i + batchSize, files.length), files.length);
     }
-
-    const durationMs = Date.now() - startTime;
-
-    return {
-      blobsDeleted: orphans.length,
-      bytesFreed,
-      durationMs,
-    };
+    return deleted;
   }
 
   /**

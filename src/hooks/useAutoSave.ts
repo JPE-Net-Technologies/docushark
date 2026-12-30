@@ -101,6 +101,12 @@ function writingPagesChanged(prev: Record<string, RichTextPage>, next: Record<st
   return Object.keys(prev).some((id) => !(id in next));
 }
 
+/**
+ * Whether the open document has any. `pendingSave` doesn't say: a save that failed
+ * stays pending, and its document can be closed by now.
+ */
+const hasUnsavedChanges = (): boolean => usePersistenceStore.getState().isDirty;
+
 function flushNow(): void {
   if (timeoutId) {
     clearTimeout(timeoutId);
@@ -121,7 +127,7 @@ function install(debounceMs: number): void {
   installedDebounceMs = debounceMs;
 
   registerAutoSaveFlush(() => {
-    if (!pendingSave && !timeoutId) return;
+    if (!timeoutId && !(pendingSave && hasUnsavedChanges())) return;
     flushNow();
   });
   registerAutoSaveCancel(() => {
@@ -193,7 +199,7 @@ function install(debounceMs: number): void {
   });
 
   window.addEventListener('beforeunload', (e: BeforeUnloadEvent) => {
-    if (pendingSave || usePersistenceStore.getState().isDirty) {
+    if (hasUnsavedChanges()) {
       if (timeoutId) {
         clearTimeout(timeoutId);
         timeoutId = null;
@@ -217,7 +223,7 @@ function install(debounceMs: number): void {
   // *do* fire there — `visibilitychange` → hidden and `pagehide` — so a
   // pending debounced edit isn't lost when a PWA goes to the background.
   const flushOnHide = (): void => {
-    if (!pendingSave && !usePersistenceStore.getState().isDirty) return;
+    if (!hasUnsavedChanges()) return;
     try {
       flushNow();
     } catch (err) {
