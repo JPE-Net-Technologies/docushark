@@ -109,6 +109,7 @@ describe('relayConnection', () => {
     // Saved by a version that didn't say whose name it is: its token does.
     await secureKvStore.setItem(LEGACY_KEY, JSON.stringify({ relayUrl: url, jwt: tokenOf('c'), workspaceName: 'Tidewater' }));
     expect(await named()).toEqual(['Tidewater', null, 'c']);
+    expect(workspaceNamed('c')).toEqual({ name: 'Tidewater', slug: null });
     await saveConnection(url, tokenOf('a'));
     expect(await named()).toEqual([null, null, 'a']);
   });
@@ -130,6 +131,10 @@ describe('relayConnection', () => {
     // A record without a name doesn't say it has none.
     await loadConnection();
     expect(workspaceNamed('shore')).toEqual({ name: 'Foreshore', slug: 'shore' });
+    // One that's called something else by now.
+    await anotherTabSaves('shore', 'Foreshore East');
+    await loadConnection();
+    expect(workspaceNamed('shore')).toEqual({ name: 'Foreshore East', slug: null });
   });
 
   it('goes by what it knows when a version that didn’t say whose name it is leaves another one', async () => {
