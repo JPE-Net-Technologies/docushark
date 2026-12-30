@@ -255,6 +255,8 @@ export function DocumentEditorPanel({
       onGoingOnAs((docId) => {
         // It can have been left by now. What the editor shows is another document's then.
         if (docId !== usePersistenceStore.getState().currentDocumentId) return;
+        // One that was personal before keeps its editor, and what's written in it next would be older here.
+        if (!isRelayDocRef.current) return;
         const shared = mountedEditorRef.current;
         const pageId = editorPageIdRef.current;
         if (!shared || shared.isDestroyed || !pageId) return;

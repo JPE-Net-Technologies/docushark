@@ -7,7 +7,8 @@
  * in the document until it's open from there, and one that isn't moved after all
  * stays as it was: a personal one, open if it was.
  */
-import { act, renderHook } from '@testing-library/react';
+import { act, render, renderHook } from '@testing-library/react';
+import type { Editor } from '@tiptap/core';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Doc } from 'yjs';
 
@@ -19,6 +20,9 @@ vi.mock('y-indexeddb', () => ({
     async destroy() {}
   },
 }));
+vi.mock('../ui/DocumentEditorToolbar', () => ({ DocumentEditorToolbar: () => null }));
+vi.mock('../ui/mobile/MobileProseToolbar', () => ({ MobileProseToolbar: () => null }));
+vi.mock('../ui/ProseSelectionBubble', () => ({ ProseSelectionBubble: () => null }));
 
 import { useCollaborationStore } from '../collaboration/collaborationStore';
 import { ensureProseSchema } from '../collaboration/proseSchema';
@@ -32,13 +36,16 @@ import { usePageStore } from '../store/pageStore';
 import { requestPageDelete } from '../store/pendingPageDeleteStore';
 import { isRelayDocId, loadDocumentFromStorage, openWorkspaceDocumentId, usePersistenceStore } from '../store/persistenceStore';
 import { useRelayDocumentStore } from '../store/relayDocumentStore';
+import { useRichTextPagesStore } from '../store/richTextPagesStore';
 import { useTransferStore } from '../store/transferStore';
 import {
   RelaySocket, autosave, closeApp, draw, drawn, fillStorage, inWorkspace, list, notices, openFromList, openSaved, relay, savedDocument, settle, signInAgain, someoneSaves,
-  startApp, ydocOf,
+  startApp, writingInWorkspace, ydocOf,
 } from '../test/workspaceRelay';
 import { getDocumentMetadata } from '../types/Document';
 import { useConfirmStore } from '../ui/confirm/confirmStore';
+import { DocumentEditorPanel } from '../ui/DocumentEditorPanel';
+import { addPage } from '../ui/pages/addPage';
 import { useDocumentBrowserModel } from '../ui/settings/useDocumentBrowserModel';
 import { getTransferService, resetTransferService } from './DocumentTransferService';
 import { startDocumentTransfers } from './documentTransfers';
@@ -188,10 +195,16 @@ it('takes the time it takes: its files go first', async () => {
   expect([listedAs(id), keptAs(id), inWorkspace(id), deletes, notices()]).toEqual(['remote', 'the workspace’s', ['mine'], [], []]);
 });
 
-it('is live there, though no new list comes', async () => {
-  const id = await openPersonal();
+/** Asked for its list, the workspace answers with an error, or not at all. */
+const noList: [string, () => Answer][] = [['fails', () => 500], ['never comes', () => new Promise(() => undefined)]];
+function listWith(answer: () => Answer): void {
   const others = relay.rest!;
-  relay.rest = (path, method) => (path === '/api/docs' && relay.docs.has(id) ? 500 : others(path, method));
+  relay.rest = (path, method) => (path === '/api/docs' ? answer() : others(path, method));
+}
+
+it.each(noList)('is live there, though the new list %s', async (_, answer) => {
+  const id = await openPersonal();
+  listWith(answer);
   await move(id);
   draw('after');
   await autosave();
@@ -334,11 +347,14 @@ describe('without a live connection', () => {
     await expectNotMoved(id);
   });
 
-  it('it’s moved all the same when the workspace answers', async () => {
+  it('it’s moved all the same when the workspace answers, and it’s live there', async () => {
     const id = await openPersonal();
     lose();
     await move(id);
     expect([inWorkspace(id), listedAs(id), notices()]).toEqual([['mine'], 'remote', []]);
+    draw('after');
+    await autosave();
+    expect([activeDocReadOnlyReason(), inWorkspace(id)]).toEqual([null, ['after', 'mine']]);
   });
 });
 
@@ -368,6 +384,18 @@ it('the next one waits until this one is open from there', async () => {
   act(() => useTransferStore.getState().reset());
 });
 
+it.each(noList)('a second copy goes in its place, and the new list %s: it’s listed all the same, and the next one can go', async (_, answer) => {
+  const next = await openPersonal();
+  const id = await openPersonal();
+  listWith(answer);
+  answers.PUT = () => (answers = {}, 410);
+  await (await startMove(id, () => true))();
+  const copy = [...relay.docs.keys()][0]!;
+  expect([notices(), listedAs(copy), listedAs(id), keptAs(id)]).toEqual([['Uploaded as a new document on the relay.'], 'remote', 'local', 'personal']);
+  await move(next);
+  expect([listedAs(next), inWorkspace(next)]).toEqual(['remote', ['mine']]);
+});
+
 it('moved in another tab, it’s listed as the workspace’s here too, once it’s heard of', async () => {
   const id = await openPersonal();
   await openSaved({ body: savedDocument(['theirs']) });
@@ -377,6 +405,40 @@ it('moved in another tab, it’s listed as the workspace’s here too, once it�
   someoneSaves(body);
   await settle();
   expect([listedAs(id), notices()]).toEqual(['remote', []]);
+});
+
+describe('moved again after it had to take an id of its own', () => {
+  const writing = () => useRichTextPagesStore.getState();
+  const editor = () => (window as unknown as { __tiptapEditor?: Editor }).__tiptapEditor!;
+  const type = (text: string) => act(() => void editor().view.dispatch(editor().state.tr.insertText(text, editor().state.doc.content.size - 1)));
+  async function show(page: string): Promise<void> {
+    act(() => writing().setActivePage(page));
+    await settle();
+  }
+
+  it.each<[string, () => Promise<void> | void, string, string[]]>([
+    ['more has been written in it', () => type(' page, and more'), 'First page, and more', ['First page, and more', 'Second page']],
+    ['its other page is open', () => show(writing().pageOrder[1]!), 'Second page', ['First', 'Second page']],
+  ])('%s: it’s all there', async (_, goOn, shown, pages) => {
+    render(<DocumentEditorPanel />);
+    const id = await openPersonal();
+    const first = writing().activePageId!;
+    type('First');
+    await show(addPage('prose'));
+    type('Second page');
+    await show(first);
+    await autosave();
+    answers.PUT = () => takeAndSayNothing(id);
+    await move(id);
+    answers = {};
+    const own = store().currentDocumentId!;
+    await goOn();
+    await autosave();
+    await move(own);
+    await autosave();
+    expect(own).not.toBe(id);
+    expect([editor().getText(), writingInWorkspace(own).map(([, text]) => text)]).toEqual([shown, pages]);
+  });
 });
 
 describe('an id of its own', () => {

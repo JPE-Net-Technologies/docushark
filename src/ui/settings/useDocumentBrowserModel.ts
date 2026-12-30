@@ -890,6 +890,8 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       }
 
       useTransferStore.getState().begin(docId, 'to-relay');
+      // What was moved is listed by then. A new list can take long, or never come, so nothing waits for it.
+      const listAgain = () => void fetchDocumentList().catch((error) => console.warn('[documents] no new list after a move:', error));
       try {
         const to = { relay: useConnectionStore.getState().host?.address ?? 'unknown', workspace: activeWorkspaceId() };
         const onProgress = (phase: TransferState) =>
@@ -937,10 +939,9 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
                 .error(`Move to Relay failed: ${friendlyTransferError(copyResult.error, copyResult.code)}`);
               return;
             }
-            useDocumentRegistry.getState().removeDocument(copy.id);
-            useTransferStore.getState().reset();
-            await fetchDocumentList();
+            useDocumentRegistry.getState().registerRemote(getDocumentMetadata(copyResult.document ?? copy), to.relay, 'owner', 'synced', to.workspace);
             useNotificationStore.getState().success('Uploaded as a new document on the relay.');
+            listAgain();
             return;
           }
           // 'restore-original' — deliberate, Owner/admin-gated resurrection of the
@@ -978,22 +979,18 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         // is the source of truth, so the client adopts the relay copy cleanly.
         await purgeLocalDocRoom(docId);
 
-        // Without a new list it's joined all the same: what's done next goes there.
-        await fetchDocumentList().catch((error) => console.warn('[documents] no new list after a move:', error));
+        listAgain();
 
-        // If the promoted doc is the one open in the editor and we have an
-        // authenticated relay session, join it on the relay so edits sync
-        // immediately (convert-in-place keeps the same id). This is what turns
-        // the post-sign-in "JOIN_DOC for unknown doc" rejection into a real
-        // synced session. Another one opened meanwhile keeps its own.
-        if (signedIn) {
-          // Open the just-promoted (now relay) doc live. `ensureCollabSessionForDoc`
-          // handles both a REST-only sign-in (cold start → `startSession`) and an
-          // already-active session (→ `switchDocument`); calling `switchDocument`
-          // directly assumes an active session config, which a REST-only sign-in
-          // doesn't have.
-          await ensureCollabSessionForDoc(docId);
-        }
+        // If the promoted doc is the one open in the editor, join it on the relay so
+        // edits sync immediately (convert-in-place keeps the same id). This is what
+        // turns the post-sign-in "JOIN_DOC for unknown doc" rejection into a real
+        // synced session. Another one opened meanwhile keeps its own. Without a live
+        // connection, too: what's done next has to go there once there is one.
+        // `ensureCollabSessionForDoc` handles both a REST-only sign-in (cold start →
+        // `startSession`) and an already-active session (→ `switchDocument`); calling
+        // `switchDocument` directly assumes an active session config, which a
+        // REST-only sign-in doesn't have.
+        await ensureCollabSessionForDoc(docId);
       } catch (error) {
         console.error('[documents] a move to the workspace ended in an error:', error);
         const { useNotificationStore } = await import('../../store/notificationStore');
@@ -1004,7 +1001,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         if (isMoveUnderWay()) useTransferStore.getState().reset();
       }
     },
-    [currentDocumentId, saveDocument, fetchDocumentList, currentUser, signedIn]
+    [currentDocumentId, saveDocument, fetchDocumentList, currentUser]
   );
 
   const handleMoveToPersonal = useCallback(
