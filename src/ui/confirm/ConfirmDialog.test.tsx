@@ -29,6 +29,12 @@ describe('ConfirmDialogHost', () => {
     expect(await screen.findByText('Delete 3 documents?')).toBeTruthy();
     expect(screen.getByText('They’ll be moved to Trash.')).toBeTruthy();
     expect(screen.getByText('Cloud documents are removed from the workspace.')).toBeTruthy();
+    // A screen reader reads all of it.
+    const describedBy = screen.getByRole('alertdialog').getAttribute('aria-describedby')!.split(' ');
+    expect(describedBy.map((id) => document.getElementById(id)?.textContent)).toEqual([
+      'They’ll be moved to Trash.',
+      'Cloud documents are removed from the workspace.',
+    ]);
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     await expect(p).resolves.toBe(true);

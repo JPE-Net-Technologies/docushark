@@ -48,7 +48,7 @@ import { usePendingSyncPages } from './pendingSyncPages';
 import { serializeDocForRest } from './serializeDocForRest';
 import { useNotificationStore } from './notificationStore';
 import { useTrashStore } from './trashStore';
-import { getTrashItem, type TrashOrigin } from '../storage/TrashStorage';
+import { getTrashItem, getTrashItems, type TrashOrigin } from '../storage/TrashStorage';
 import type { BlobSyncProgress, BlobSyncResult } from '../collaboration/BlobSyncService';
 import { RelayError } from '../api/relayClient';
 import type {
@@ -1491,10 +1491,12 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
         // caller says so. Deleting first lost the only copy when Trash then
         // refused it (DSK-315). The move stays pending until the delete: no older
         // item leaves Trash to make room, and the document keeps its collection.
-        const hadTrashEntry = getTrashItem(docId) !== undefined;
+        const inTrash = getTrashItems().length;
         if (copy && !strandCopy(copy, origin, { pending: true })) {
           throw new NoRoomInTrashError(copy.name);
         }
+        // An older copy of it there stays beside this one, or this one replaces it.
+        const replacedOlder = getTrashItems().length === inTrash;
         // Which entry is this move's: a strand meanwhile replaces it.
         const ours = copy ? getTrashItem(docId)?.deletedAt : undefined;
 
@@ -1514,7 +1516,7 @@ export const useRelayDocumentStore = create<RelayDocumentState & RelayDocumentAc
               // Deleted elsewhere meanwhile: gone either way, so the copy stays
               // in Trash, as a strand would keep it.
               void useTrashStore.getState().settle(docId);
-            } else if (ownEntry && !hadTrashEntry) {
+            } else if (ownEntry && !replacedOlder) {
               // Not deleted: the document stays, so its copy leaves Trash again.
               void useTrashStore.getState().purge(docId);
             } else if (ownEntry) {
