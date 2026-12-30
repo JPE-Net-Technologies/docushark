@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 
-vi.mock('../../api/relayConnection', () => ({ loadConnection: async () => null }));
+vi.mock('../../api/relayConnection', () => ({ loadConnection: async () => null, workspaceNamed: () => undefined }));
 
 import { TitleBar } from './TitleBar';
 import { useConnectionStore } from '../../store/connectionStore';

@@ -16,6 +16,7 @@ vi.mock('../store/connectionStore', async (importOriginal) => {
 import { useConnectionStore } from '../store/connectionStore';
 import { useDocumentRegistry } from '../store/documentRegistry';
 import { useNotificationStore } from '../store/notificationStore';
+import { useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useStyleProfileStore, type StyleProfile } from '../store/styleProfileStore';
 import { useCollectionStore } from '../store/collectionStore';
 import { useConfirmStore } from './confirm/confirmStore';
@@ -41,9 +42,13 @@ describe.each([
       addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false, onchange: null,
     }));
     signInAs(role);
+    // A way to the workspace, which nothing here waits for an answer from.
+    const unanswered = () => new Promise(() => {});
+    useRelayDocumentStore.getState().setProvider({ getCollections: unanswered, setCollections: unanswered } as never);
   });
   afterEach(() => {
     cleanup();
+    useRelayDocumentStore.getState().setProvider(null);
     vi.unstubAllGlobals();
     useConnectionStore.setState({ user: null });
   });
@@ -84,7 +89,7 @@ describe.each([
 
   it(`can ${adds ? '' : 'not '}make a collection for several of the workspace’s documents`, async () => {
     const meta = (id: string) => ({ id, name: id, pageCount: 1, createdAt: 1, modifiedAt: 1, isRelayDocument: true });
-    act(() => ['a', 'b'].forEach((id) => useDocumentRegistry.getState().registerRemote(meta(id), 'relay', 'viewer')));
+    act(() => ['a', 'b'].forEach((id) => useDocumentRegistry.getState().registerRemote(meta(id), 'relay', adds ? 'editor' : 'viewer')));
     useCollectionStore.getState().reset();
     useNotificationStore.getState().dismissAll();
     const { result } = renderHook(() => useDocumentBrowserModel());

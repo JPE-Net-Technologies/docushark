@@ -42,8 +42,8 @@ import {
   deletionSettledAfter,
   saveStamp,
 } from './relayDocumentStore';
-import { useCollectionStore } from './collectionStore';
 import { stampCollectionMembership } from './collectionMembership';
+import { collectionOfDocument } from './workspaceCollections';
 import { RelayDocumentCache } from '../storage/RelayDocumentCache';
 import { activeWorkspaceId } from './activeWorkspace';
 import { getSyncStateManager } from '../collaboration/SyncStateManager';
@@ -100,6 +100,16 @@ function resolveHomeRelayId(docId: string): string | undefined {
 }
 
 /**
+ * A workspace's document with the collection it's in (JP-159), for a save of the
+ * whole of it: the relay goes by what the document says, and takes one that
+ * names no collection out of the one it's in.
+ */
+function withItsCollection(doc: DiagramDocument): DiagramDocument {
+  const listed = useRelayDocumentStore.getState().relayDocuments[doc.id];
+  return stampCollectionMembership(doc, collectionOfDocument(doc.id, listed));
+}
+
+/**
  * Push a relay document to *its own* relay, or — when that relay isn't the
  * one we're connected to, or we can't reach it — durably cache it and queue
  * the save under the document's home relay for replay when we next connect
@@ -133,18 +143,9 @@ function pushRelaySaveOrQueue(doc: DiagramDocument, context: string): void {
   // saveToHost recomputes the same set; this guarantees the *queued* copy matches.
   doc = { ...doc, blobReferences: collectBlobReferences(doc) };
 
-  // JP-159: stamp collection membership from the canonical client store so a
-  // content-save can't erase the relay's `collectionId` (the relay derives
-  // metadata wholesale from the body). Stamp the queued + offline-replay copies
-  // too (this runs before every branch below). Strip a stale body membership
-  // only for docs we've already listed (reconcile has run), so a save right
-  // after connect can't drop membership the store hasn't hydrated yet.
+  // Before every branch below, so that the queued + offline-replay copies have it too.
+  doc = withItsCollection(doc);
   const relayStore = useRelayDocumentStore.getState();
-  doc = stampCollectionMembership(
-    doc,
-    useCollectionStore.getState().assignments[doc.id],
-    relayStore.relayDocuments[doc.id] !== undefined,
-  );
 
   // JP-234 diagnostics (temporary): trace the blob-upload trigger on the relay
   // save path. If you don't see this line on a collab edit, the autosave isn't
@@ -949,9 +950,12 @@ export function createDocumentFromPageStore(
     if (existingDoc.lastModifiedByName !== undefined) {
       doc.lastModifiedByName = existingDoc.lastModifiedByName;
     }
+    if (existingDoc.isRelayDocument && existingDoc.collectionId !== undefined) {
+      doc.collectionId = existingDoc.collectionId;
+    }
   }
 
-  return doc;
+  return doc.isRelayDocument ? withItsCollection(doc) : doc;
 }
 
 /**
@@ -2018,7 +2022,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           const relayDocStore = useRelayDocumentStore.getState();
           if (relayDocStore.authenticated) {
             try {
-              await relayDocStore.saveToHost(doc, doc.serverVersion);
+              await relayDocStore.saveToHost(withItsCollection(doc), doc.serverVersion);
             } catch (err) {
               if (err instanceof VersionConflictError) {
                 return { ok: false, reason: 'version-conflict' };
@@ -2633,13 +2637,9 @@ export async function putBackOnHost(
   version: number,
   textFollows: ReadonlySet<string>,
 ): Promise<boolean> {
-  const { relayDocuments, saveToHost } = useRelayDocumentStore.getState();
+  const { saveToHost } = useRelayDocumentStore.getState();
   // As every whole save: `pushRelaySaveOrQueue` says why.
-  const doc = stampCollectionMembership(
-    { ...copy, blobReferences: collectBlobReferences(copy) },
-    useCollectionStore.getState().assignments[copy.id],
-    relayDocuments[copy.id] !== undefined,
-  );
+  const doc = withItsCollection({ ...copy, blobReferences: collectBlobReferences(copy) });
   try {
     await saveToHost(doc, version, { textFollows });
   } catch (error) {

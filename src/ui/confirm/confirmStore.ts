@@ -34,7 +34,7 @@ export interface PromptChoiceOption {
 }
 
 /** An optional segmented single-select rendered under a prompt's text input
- *  (e.g. "save this collection in: Workspace | This device"). */
+ *  (e.g. "save this collection in: Harbour Survey | This device"). */
 export interface PromptChoice {
   /** Accessible label / small heading for the control. */
   label?: string;
@@ -60,6 +60,8 @@ export interface PromptOptions {
   placeholder?: string;
   /** Pre-filled value (e.g. the current name when renaming). */
   initialValue?: string;
+  /** The most characters the field takes. */
+  maxLength?: number;
   /** Confirm button label (default "OK"). */
   confirmLabel?: string;
   /** Cancel button label (default "Cancel"). */
