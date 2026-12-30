@@ -218,6 +218,17 @@ describe('authCallback', () => {
       await done;
     });
 
+    it('says how it went once that can be seen', async () => {
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+      await importFromWebsite(page);
+      importAsNewDocument.mockRejectedValueOnce(new Error('That page is gone.'));
+      await importFromWebsite(page);
+      expect(said()).toEqual([]);
+      hidden.mockRestore();
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(said()).toEqual(['success: Imported "the page" as a new document', 'error: That page is gone.']);
+    });
+
     it('says why it couldn’t, and never brings a page into another workspace', async () => {
       await importFromWebsite({ ...page, workspaceId: `not-${activeWorkspaceId()}` });
       expect(importAsNewDocument).not.toHaveBeenCalled();

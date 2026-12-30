@@ -207,12 +207,13 @@ const OPENING_TIMEOUT_MS = 20_000;
  * cannot start an import on its own.
  */
 export async function importFromWebsite(intent: ImportIntent): Promise<void> {
-  const [{ useNotificationStore }, { usePersistenceStore }, { importAsNewDocument }, { activeWorkspaceId }] =
+  const [{ useNotificationStore }, { usePersistenceStore }, { importAsNewDocument }, { activeWorkspaceId }, { whenSeen }] =
     await Promise.all([
       import('../store/notificationStore'),
       import('../store/persistenceStore'),
       import('../services/mirrorPageService'),
       import('../store/activeWorkspace'),
+      import('./signedInNotice'),
     ]);
   const notifications = useNotificationStore.getState();
   try {
@@ -233,12 +234,14 @@ export async function importFromWebsite(intent: ImportIntent): Promise<void> {
     const { useRichTextPagesStore } = await import('../store/richTextPagesStore');
     const name = useRichTextPagesStore.getState().pages[pageId]?.name ?? 'the page';
     const dropped = warnings.reduce((n, w) => n + (w.count ?? 1), 0);
-    notifications.success(
-      dropped > 0
-        ? `Imported "${name}" as a new document — ${dropped} element(s) could not be mirrored`
-        : `Imported "${name}" as a new document`,
+    whenSeen(() =>
+      notifications.success(
+        dropped > 0
+          ? `Imported "${name}" as a new document — ${dropped} element(s) could not be mirrored`
+          : `Imported "${name}" as a new document`,
+      ),
     );
   } catch (err) {
-    notifications.error(err instanceof Error ? err.message : 'Could not import the page.');
+    whenSeen(() => notifications.error(err instanceof Error ? err.message : 'Could not import the page.'));
   }
 }

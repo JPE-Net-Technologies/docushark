@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useConnectionStore } from '../store/connectionStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { confirmDialog, useConfirmStore } from '../ui/confirm/confirmStore';
 import { noticeNotSignedIn, noticeSignedIn, noticeStillSignedIn } from './signedInNotice';
@@ -11,8 +12,17 @@ function setHidden(hidden: boolean): void {
   document.dispatchEvent(new Event('visibilitychange'));
 }
 
+/** Signed in to this workspace, or to none. */
+function setWorkspace(id: string | null): void {
+  const token = id && `x.${btoa(JSON.stringify({ sub: 'me', wsp: [{ id, role: 'member' }] }))}.x`;
+  useConnectionStore.getState().setToken(token, token ? Date.now() + 3_600_000 : null);
+}
+
 beforeEach(() => useNotificationStore.getState().dismissAll());
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  setWorkspace(null);
+});
 
 describe('noticeSignedIn', () => {
   it('names the workspace, if it has a name', () => {
@@ -83,5 +93,18 @@ describe.each([
     expect(shown()).toEqual([]);
     useConfirmStore.getState()._resolve(false);
     expect(buttons()).toEqual([button]);
+  });
+
+  it.each([
+    ['signed in', null, 'ws1'],
+    ['signed out', 'ws1', null],
+    ['switched workspace', 'ws1', 'ws2'],
+  ])('and isn’t shown if somebody has %s by then', (__, before, after) => {
+    setWorkspace(before);
+    setHidden(true);
+    notice();
+    setWorkspace(after);
+    setHidden(false);
+    expect(shown()).toEqual([]);
   });
 });

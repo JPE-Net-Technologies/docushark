@@ -5,6 +5,7 @@
  * Somebody who came from the website, maybe through an invite, lands in an empty
  * document, with nothing to say that the workspace has any (`toDocuments`).
  */
+import { tokenWorkspaceId } from '../store/documentWorkspace';
 import { useNotificationStore } from '../store/notificationStore';
 import { useConfirmStore } from '../ui/confirm/confirmStore';
 
@@ -13,7 +14,7 @@ const WITH_A_WAY_ON = 10_000;
 
 export function noticeSignedIn(workspaceName?: string | null, { toDocuments = false } = {}): void {
   const message = workspaceName ? `You’re signed in to ${workspaceName}.` : 'You’re signed in.';
-  whenSeen(() => {
+  whenSeenInThisSession(() => {
     const { success } = useNotificationStore.getState();
     if (!toDocuments) return void success(message);
     success(message, {
@@ -26,7 +27,7 @@ export function noticeSignedIn(workspaceName?: string | null, { toDocuments = fa
 
 /** Say that coming from the website didn't sign this editor in: otherwise it's an empty document, and nothing to say why. */
 export function noticeNotSignedIn(): void {
-  whenSeen(() =>
+  whenSeenInThisSession(() =>
     useNotificationStore.getState().error('Signing in from the website didn’t work. Sign in here to go on.', {
       actionLabel: 'Sign in',
       onAction: () => window.dispatchEvent(new CustomEvent('docushark:open-cloud-connect')),
@@ -36,11 +37,19 @@ export function noticeNotSignedIn(): void {
 
 /** The same, where the editor was signed in already, maybe to another workspace than the one chosen there. */
 export function noticeStillSignedIn(workspaceName?: string | null): void {
-  whenSeen(() =>
+  whenSeenInThisSession(() =>
     useNotificationStore
       .getState()
       .warning(`Signing in from the website didn’t work. You’re still signed in${workspaceName ? ` to ${workspaceName}` : ''}.`),
   );
+}
+
+/** {@link whenSeen}, unless somebody has signed in, out or to another workspace by then. Whatever did that has said so. */
+function whenSeenInThisSession(show: () => void): void {
+  const workspaceId = tokenWorkspaceId();
+  whenSeen(() => {
+    if (tokenWorkspaceId() === workspaceId) show();
+  });
 }
 
 /**
@@ -49,7 +58,7 @@ export function noticeStillSignedIn(workspaceName?: string | null): void {
  * view, and a question covers the notices, as the one on a phone's first visit
  * does.
  */
-function whenSeen(show: () => void): void {
+export function whenSeen(show: () => void): void {
   const isCovered = () => document.hidden || useConfirmStore.getState().current !== null;
   if (!isCovered()) return show();
   const check = () => {
