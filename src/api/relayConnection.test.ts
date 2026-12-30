@@ -132,6 +132,19 @@ describe('relayConnection', () => {
     expect(workspaceNamed('shore')).toEqual({ name: 'Foreshore', slug: 'shore' });
   });
 
+  it('goes by what it knows when a version that didn’t say whose name it is leaves another one', async () => {
+    const url = 'http://relay.example:9876';
+    const token = `x.${btoa(JSON.stringify({ wsp: [{ id: 'quay' }] }))}.x`;
+    await saveConnection(url, token, { workspaceName: 'Old Quay', workspaceSlug: 'quay' });
+    // It kept the name it found there with the token it had.
+    await secureKvStore.setItem(LEGACY_KEY, JSON.stringify({ relayUrl: url, jwt: token, workspaceName: 'North Pier', workspaceSlug: 'pier' }));
+    await loadConnection();
+    expect(workspaceNamed('quay')).toEqual({ name: 'Old Quay', slug: 'quay' });
+    await saveConnection(url, token);
+    expect(await loadConnection()).toMatchObject({ workspaceId: 'quay', workspaceName: 'Old Quay', workspaceSlug: 'quay' });
+    expect(workspaceNamed('quay')).toEqual({ name: 'Old Quay', slug: 'quay' });
+  });
+
   it('clearJwt keeps the URLs but drops the token + expiry + workspace identity', async () => {
     await saveConnection('http://relay.example:9876', 'JWT-1', {
       cloudBaseUrl: 'http://web.example:3000',

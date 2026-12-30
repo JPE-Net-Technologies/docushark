@@ -56,6 +56,8 @@ vi.mock('../store/connectionStore', () => ({
 }));
 vi.mock('../store/relayDocumentStore', () => ({
   useRelayDocumentStore: { getState: () => ({ ...relayState, setProvider, setAuthenticated }) },
+  getDocProvider: () => null,
+  asksFor: () => true, // a renewal in another workspace: `restoreCloudSession.elsewhere.test.tsx`
 }));
 vi.mock('../store/notificationStore', () => ({
   useNotificationStore: { getState: () => ({ info }) },

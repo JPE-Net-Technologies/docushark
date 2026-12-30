@@ -80,6 +80,12 @@ function learnName({ workspaceId, workspaceName: name, workspaceSlug: slug }: Re
   if (name !== null || slug !== null) names.set(workspaceId, { name, slug });
 }
 
+/**
+ * Whether a record says itself which workspace its name is of. One that an
+ * earlier version wrote doesn't: it can have the name of the workspace before.
+ */
+const saysWhose = (raw: string | null): boolean => typeof (JSON.parse(raw ?? '{}') as Partial<RelayConnection>).workspaceId === 'string';
+
 /** Extra fields that may be merged on save without being clobbered. */
 export interface RelayConnectionExtra {
   cloudBaseUrl?: string | null;
@@ -142,8 +148,9 @@ async function migrateLegacyRecord(): Promise<void> {
 /** Read the persisted connection, or null if none / malformed. */
 export async function loadConnection(): Promise<RelayConnection | null> {
   await migrateLegacyRecord();
-  const connection = parseRecord(await secureStore.getItem(STORAGE_KEY));
-  if (connection) learnName(connection);
+  const raw = await secureStore.getItem(STORAGE_KEY);
+  const connection = parseRecord(raw);
+  if (connection && (saysWhose(raw) || !names.has(connection.workspaceId))) learnName(connection);
   return connection;
 }
 
@@ -162,7 +169,8 @@ export async function saveConnection(
   try {
     const existing = await loadConnection();
     const workspaceId = jwt ? workspaceIdFromRelayToken(jwt) : (existing?.workspaceId ?? null);
-    const named = existing?.workspaceId === workspaceId ? { name: existing.workspaceName, slug: existing.workspaceSlug } : workspaceNamed(workspaceId);
+    // What it says has been learned with it.
+    const named = workspaceNamed(workspaceId);
     const payload: RelayConnection = {
       relayUrl,
       jwt,

@@ -26,8 +26,8 @@ export function RailCollections({ model, signedIn, shownId, onSelect }: RailColl
 
   const add = useRef<HTMLButtonElement>(null);
   const remove = async (collection: Collection) => {
-    // Its row goes, and the keyboard's place with it.
-    if (await model.handleDeleteCollection(collection)) add.current?.focus();
+    // Its row goes, and the keyboard's place with it. The list stays where it's scrolled to.
+    if (await model.handleDeleteCollection(collection)) add.current?.focus({ preventScroll: true });
   };
 
   const create = async () => {

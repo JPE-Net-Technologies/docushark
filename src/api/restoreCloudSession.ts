@@ -33,7 +33,7 @@ import {
   stopTokenExpirationMonitor,
   useConnectionStore,
 } from '../store/connectionStore';
-import { useRelayDocumentStore } from '../store/relayDocumentStore';
+import { asksFor, getDocProvider, useRelayDocumentStore } from '../store/relayDocumentStore';
 import { useNotificationStore } from '../store/notificationStore';
 
 export type RestoreCloudSessionStatus = 'none' | 'expired' | 'restored';
@@ -136,7 +136,8 @@ export function standUpRestProvider(
   // What another person could do with these documents doesn't hold for this one.
   if (changed === 'person') relayStore.clearRelayDocuments();
   // With another role, the list says again what may be done with each document.
-  const fetchList = (opts.fetchList ?? true) || changed !== null;
+  // Another workspace has a list of its own.
+  const fetchList = (opts.fetchList ?? true) || changed !== null || !asksFor(getDocProvider(), workspaceIdFromRelayToken(token));
   const client = new RelayClient({
     baseUrl: relayUrl,
     token,

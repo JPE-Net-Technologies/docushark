@@ -618,8 +618,12 @@ describe('what somebody may do with a collection', () => {
     fireEvent.click(actionsOf('Ideas')!);
     fireEvent.click(screen.getByRole('menuitem', { name: /^Delete collection/ }));
     await screen.findByRole('alertdialog');
+    const add = screen.getByRole('button', { name: 'New collection' });
+    const focus = vi.spyOn(add, 'focus');
     await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Delete collection' })));
     expect(listed()).toEqual([]);
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'New collection' }));
+    expect(document.activeElement).toBe(add);
+    // The sidebar can be scrolled to its end, and stays there.
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
   });
 });
