@@ -179,7 +179,7 @@ export function AllPagesList({ items, lit, onPick, onCancel }: AllPagesListProps
                 onClick={() => onPick(row.item.id)}
               >
                 {row.item.color ? (
-                  <span className="all-pages-dot" style={{ background: row.item.color }} aria-hidden="true" />
+                  <span className="all-pages-dot" style={{ backgroundColor: row.item.color }} aria-hidden="true" />
                 ) : (
                   <span className="all-pages-icon" aria-hidden="true">
                     {row.item.icon ?? <PageKindIcon kind={kind} />}

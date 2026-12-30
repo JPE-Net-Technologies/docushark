@@ -66,7 +66,7 @@ export function ColorField({ label, hint, value, defaultSwatch, onChange, warnin
         <button
           type="button"
           className="color-field__swatch"
-          style={{ background: swatch }}
+          style={{ backgroundColor: swatch }}
           aria-label={`${label}: ${isDefault ? 'Default' : swatch}. Click to change.`}
           aria-haspopup="dialog"
           aria-expanded={open}
