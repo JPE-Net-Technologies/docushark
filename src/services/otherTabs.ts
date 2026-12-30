@@ -25,7 +25,8 @@ export function followOpenDocument(): () => void {
   /** What another tab stored can lack some of what's shown here, which is then kept too. False when there's no room for both. */
   const keepsBoth = (): boolean => {
     try {
-      if (isShownNowhereElse()) usePersistenceStore.getState().saveDocument();
+      const { currentDocumentId, saveDocument } = usePersistenceStore.getState();
+      if (isShownNowhereElse(currentDocumentId)) saveDocument();
       return true;
     } catch (error) {
       console.error('[documents] no room to keep both versions of the open document:', error);
@@ -57,7 +58,7 @@ export function followOpenDocument(): () => void {
   const lookAgain = () => look(localStorage.getItem(keyOfOpen()));
   const onVisibilityChange = (): void => {
     // There may be room by now.
-    isBehind ||= isShownNowhereElse();
+    isBehind ||= isShownNowhereElse(usePersistenceStore.getState().currentDocumentId);
     catchUp();
   };
 

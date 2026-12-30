@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from 'vitest';
 import type { DiagramDocument } from '../types/Document';
-import { hasSameContent, isShownNowhereElse, LOOKED_FIRST, noteChangedFrom, noteStored, noteStoredElsewhere, showsStored, versionBefore } from './shownVersion';
+import { hasSameContent, isShownNowhereElse as isOnlyHere, LOOKED_FIRST, noteChangedFrom, noteStored, noteStoredElsewhere, showsStored, versionBefore } from './shownVersion';
 
 const version = (modifiedAt: number, more: Partial<DiagramDocument> = {}): DiagramDocument => ({
   id: 'notes',
@@ -22,6 +22,8 @@ const writing = (texts: Record<string, string>): NonNullable<DiagramDocument['ri
 
 /** The open page's text, as the document has it once more. */
 const mirror = (text: string) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
+
+const isShownNowhereElse = (id = 'notes') => isOnlyHere(id);
 
 const wasSavedElsewhere = (stored: DiagramDocument) => versionBefore(stored) !== null;
 
@@ -73,6 +75,13 @@ it('knows when an earlier DocuShark has stored over something that’s only here
   noteStored(version(4, { name: 'Ours' }));
   stores({ name: 'Theirs' });
   expect(isShownNowhereElse()).toBe(true);
+
+  expect(isShownNowhereElse('another')).toBe(false);
+
+  // Another one that's open by now, though this one was shown last.
+  showsStored(version(5, { name: 'Ours' }));
+  stores({ id: 'another', name: 'Theirs' });
+  expect(isShownNowhereElse()).toBe(false);
 
   // A workspace's document is kept by the workspace.
   showsStored(version(1, { isRelayDocument: true }));

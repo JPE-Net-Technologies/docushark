@@ -39,11 +39,13 @@ const IN_STEP_WITHIN_MS = 20_000;
 
 const isOpen = (docId: string) => usePersistenceStore.getState().currentDocumentId === docId;
 
-/** Whether the open document has all the workspace does, now, with this device's sync data and the pages made offline. */
-function isWhole(docId: string): boolean {
-  // One that another tab made isn't here. That tab hands it over.
+/**
+ * Whether the open document has all the workspace does, now, with this device's
+ * sync data and the pages made offline: here, or in another tab too (`anywhere`).
+ */
+function isWhole(docId: string, anywhere = false): boolean {
   const isHere = (id: string) => id in usePageStore.getState().pages || id in useRichTextPagesStore.getState().pages;
-  return isOpen(docId) && isInStep(docId) && !pendingPagesForDoc(docId).some(isHere);
+  return isOpen(docId) && isInStep(docId) && !pendingPagesForDoc(docId).some((id) => anywhere || isHere(id));
 }
 
 /**
@@ -60,8 +62,11 @@ function whyItWontCome(docId: string): MoveStop | null {
 }
 
 async function becomesWhole(docId: string): Promise<void> {
-  for (let waited = 0; !isWhole(docId); waited += 100) {
-    const why = whyItWontCome(docId) ?? (waited >= IN_STEP_WITHIN_MS ? 'not_in_step' : null);
+  for (let waited = 0; ; waited += 100) {
+    // Another tab hands over the pages it made. After this long there's no such tab any more.
+    const isLate = waited >= IN_STEP_WITHIN_MS;
+    if (isWhole(docId, !isLate)) return;
+    const why = whyItWontCome(docId) ?? (isLate ? 'not_in_step' : null);
     if (why) throw new MoveStoppedError(why);
     await new Promise((resolve) => setTimeout(resolve, 100));
   }

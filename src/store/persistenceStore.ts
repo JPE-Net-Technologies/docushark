@@ -1345,7 +1345,7 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
             shownBefore ?? existingDoc ?? (state.documents[docId] as DiagramDocument | undefined)
           );
           if (shownBefore && other) {
-            const isNew = !hasSameContent(doc, shownBefore) || isShownNowhereElse();
+            const isNew = !hasSameContent(doc, shownBefore) || isShownNowhereElse(docId);
             if (!isNew || hasSameContent(doc, other)) {
               set({ isDirty: false });
               return;
@@ -1426,8 +1426,9 @@ export const usePersistenceStore = create<PersistenceState & PersistenceActions>
           useDocumentRegistry.getState().setActiveDocument(docId);
         }
 
-        // Save current document ID
-        localStorage.setItem(STORAGE_KEYS.CURRENT_DOCUMENT, docId);
+        // Save current document ID. Not for a version that's kept out of view: a
+        // tab that's reloaded opens the last one, and the other tab shows its own.
+        if (!other || document.visibilityState !== 'hidden') localStorage.setItem(STORAGE_KEYS.CURRENT_DOCUMENT, docId);
 
         // If relay document, push to the relay via REST — or cache + queue
         // for replay when offline so the edit isn't lost (JP-106).

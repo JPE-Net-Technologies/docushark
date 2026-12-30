@@ -522,11 +522,19 @@ describe('a step before that fails', () => {
     expect(notices().join()).toMatch(/“Plan” is still in your workspace.*couldn’t get the latest of it/);
   });
 
-  it('it doesn’t wait for a page that isn’t here, of another tab or lost', async () => {
+  it.each(['another tab hands it over', 'no tab has it any more'])('a page made offline that isn’t here: %s', async (what) => {
     const id = await openSaved();
     await settle();
     act(() => usePendingSyncPages.getState().markPending('not-here', id));
-    await move(id);
+    const ended = await startMove(id);
+    await settle(15_000);
+    expect([isTransferRunning(useTransferStore.getState().phase), isInWorkspace(id), personal()]).toEqual([true, true, []]);
+    if (what === 'another tab hands it over') {
+      act(() => usePendingSyncPages.getState().clearPending('not-here'));
+      await settle(1_000);
+      expect(personal()).toHaveLength(1);
+    }
+    await ended();
     expect([isInWorkspace(id), personal().length]).toEqual([false, 1]);
     act(() => usePendingSyncPages.getState().clearPending('not-here'));
   });

@@ -527,6 +527,7 @@ describe('a tab of an earlier DocuShark, which stores what it has without lookin
     putsItsOwnOver();
     expect([shownTitles(), titlesIn(stored()), titlesIn(stored(id))]).toEqual([['A whole afternoon', 'Tides'], ['A whole afternoon', 'Tides'], ['Tides']]);
     expect([open() === id, documents().currentDocumentName, notices().length]).toEqual([false, 'Field notes (other version)', 1]);
+    expect(localStorage.getItem(STORAGE_KEYS.CURRENT_DOCUMENT)).toBe(open());
   });
 
   it('it’s told from this one, which begins what it stores with a space', () => {
@@ -543,6 +544,8 @@ describe('a tab of an earlier DocuShark, which stores what it has without lookin
     putsItsOwnOver();
     // At once: this tab can be closed before anyone looks at it again.
     expect(listed()).toHaveLength(2);
+    // That one shows its own version, also once it's reloaded: it's what the next start opens.
+    expect(localStorage.getItem(STORAGE_KEYS.CURRENT_DOCUMENT)).toBe(id);
     otherTabSaves('Evening', {}, id);
     setVisible(true);
     expect([shownTitles(), titlesIn(stored()), titlesIn(stored(id))]).toEqual([['A whole afternoon', 'Tides'], ['A whole afternoon', 'Tides'], ['Evening', 'Tides']]);

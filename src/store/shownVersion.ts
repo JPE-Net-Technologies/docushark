@@ -76,12 +76,14 @@ export function hasSameContent(a: DiagramDocument, b: DiagramDocument): boolean 
  */
 export function noteStoredElsewhere(text: string | null): void {
   if (!text || text.startsWith(LOOKED_FIRST) || !shown || shown.isRelayDocument || !isNewsToOthers) return;
-  if (hasSameContent(JSON.parse(text) as DiagramDocument, shown)) isNewsToOthers = false;
+  const theirs = JSON.parse(text) as DiagramDocument;
+  if (theirs.id !== shown.id) return;
+  if (hasSameContent(theirs, shown)) isNewsToOthers = false;
   else isOverwritten = true;
 }
 
-/** Whether what's shown here can be missing from what's stored, though nothing was changed here since. */
-export const isShownNowhereElse = (): boolean => isOverwritten;
+/** Whether what's shown here of this document can be missing from what's stored, though nothing was changed here since. */
+export const isShownNowhereElse = (id: string | null): boolean => isOverwritten && shown?.id === id;
 
 /** `doc` is a stored document with a change, read when it had this date. */
 export function noteChangedFrom(doc: DiagramDocument, modifiedAt: number): void {
