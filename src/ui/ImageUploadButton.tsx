@@ -14,6 +14,7 @@ import { Icon } from './icons';
 import { useTiptapEditor } from './TiptapEditorContext';
 import { formatFileSize } from '../utils/byteSize';
 import { uploadProseImage, IMAGE_FILE_ACCEPT } from './proseImageUpload';
+import { mustStillBeEditable } from '../store/documentRegistry';
 import { registerSlashUiHandler } from '../tiptap/slashCommands';
 import { tip } from './TooltipLayer';
 
@@ -37,6 +38,7 @@ export function ImageUploadButton({ className, description, slashTarget = false 
     try {
       // Process (validate, resize) + persist to blob storage.
       const { src, alt, wasResized, originalSize, processedSize } = await uploadProseImage(file);
+      mustStillBeEditable();
 
       // Insert into editor with blob:// URL
       if (editor) {

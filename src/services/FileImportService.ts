@@ -14,7 +14,7 @@ import { useDocumentStore } from '../store/documentStore';
 import { useHistoryStore } from '../store/historyStore';
 import { useNotificationStore } from '../store/notificationStore';
 import { useSessionStore } from '../store/sessionStore';
-import { activeDocReadOnlyReason, cannotAddNotice } from '../store/documentRegistry';
+import { activeDocReadOnlyReason, cannotAddNotice, mustStillBeEditable } from '../store/documentRegistry';
 import {
   detectFileCategory,
   getMimeType,
@@ -77,8 +77,6 @@ export async function importFiles(
   try {
     const fileArray = Array.from(files);
     const count = fileArray.length;
-
-    useHistoryStore.getState().push(`Import ${count} file(s)`);
 
     for (let i = 0; i < fileArray.length; i++) {
       const file = fileArray[i]!;
@@ -177,6 +175,9 @@ export async function importFiles(
           }),
         };
 
+        mustStillBeEditable();
+        // One undo step for all of them, after what was drawn while they were stored.
+        if (shapeIds.length === 0) useHistoryStore.getState().push(`Import ${count} file(s)`);
         useDocumentStore.getState().addShape(fileShape);
         context.engine.spatialIndex.insert(fileShape);
 

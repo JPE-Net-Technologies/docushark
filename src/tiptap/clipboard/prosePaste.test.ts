@@ -9,7 +9,9 @@ import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { DOMParser as PMDOMParser, Slice } from '@tiptap/pm/model';
 import { sharedProseExtensions, sharedProseEditorProps } from '../../ui/TiptapEditor';
+import { useDocumentRegistry } from '../../store/documentRegistry';
 import { useNotificationStore } from '../../store/notificationStore';
+import { useTransferStore } from '../../store/transferStore';
 import { handleProseImageDrop, handleProsePaste } from './prosePaste';
 
 const uploads: File[] = [];
@@ -165,5 +167,24 @@ describe('pasting into prose (DSK-208)', () => {
     expect(uploads).toHaveLength(0);
     expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
     expect(editor.getHTML()).toContain('<strong>words</strong>');
+  });
+
+  it('isn’t pasted into a document that has begun to move by then, where it would be lost, and says so', async () => {
+    const file = new File([new Uint8Array([1, 2, 3])], 'shot.png', { type: 'image/png' });
+    const html = `<p>Notes</p><img src="${PNG}">`;
+    const pasted: Array<[object, Slice]> = [
+      [{ getData: () => '', items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }], files: [file] }, Slice.empty],
+      [{ getData: (type: string) => (type === 'text/html' ? html : ''), items: [], files: [] }, parseSlice(html)],
+    ];
+    useDocumentRegistry.setState({ activeDocumentId: 'plan' });
+    for (const [clipboardData, slice] of pasted) {
+      useNotificationStore.setState({ notifications: [] });
+      expect(handleProsePaste(editor.view, { clipboardData } as unknown as ClipboardEvent, slice)).toBe(true);
+      useTransferStore.getState().begin('plan', 'to-relay');
+      await vi.waitFor(() => expect(toasts()).toEqual(['This document is moving to the workspace, so nothing can be added to it.']));
+      expect([images(), editor.getText(), editor.view.dom.querySelector('.prose-paste-placeholder')]).toEqual([[], '', null]);
+      useTransferStore.getState().reset();
+    }
+    useDocumentRegistry.setState({ activeDocumentId: null });
   });
 });

@@ -12,7 +12,7 @@
  */
 
 import { useState, useCallback, useMemo, useEffect } from 'react';
-import { maybeInWorkspaceText, notMovedText, transferErrorText, type TransferErrorCode } from '../../services/transferErrors';
+import { maybeInWorkspaceText, notMovedText, transferErrorCode, transferErrorText, type TransferErrorCode } from '../../services/transferErrors';
 import { activeDocReadOnlyReason, readOnlyNotice, useDocumentRegistry, type ReadOnlyReason } from '../../store/documentRegistry';
 import { activeWorkspaceId } from '../../store/activeWorkspace';
 import {
@@ -66,7 +66,7 @@ import { areCollectionsAsked, useCollectionsHere, type CollectionsStatus } from 
 import { exportAndDownloadDocumentArchive, importDocumentArchive } from '../../storage/DocumentArchiveService';
 import { flushPendingPageDeletes } from '../../store/pendingPageDeleteStore';
 import { getTransferService, type TransferState } from '../../services/DocumentTransferService';
-import { useTransferStore, isTransferRunning } from '../../store/transferStore';
+import { useTransferStore, isMoveUnderWay, whereMoving } from '../../store/transferStore';
 import { purgeLocalDocRoom } from '../../collaboration';
 import { getDocumentMetadata } from '../../types/Document';
 import { tagsMatch } from '../../types/DocumentTags';
@@ -742,6 +742,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
     async (docId: string): Promise<DeleteRefusal | null> => {
       const entry = entries[docId];
       if (!entry) return 'failed';
+      if (whereMoving(docId) !== null) return 'moving';
       const record = entry.record;
       if (isSyncedDocument(record)) {
         try {
@@ -828,6 +829,10 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       const entry = entries[docId];
       if (!entry) return;
       const record = entry.record;
+      if (whereMoving(docId) !== null) {
+        reportRefusal(record.name, 'moving');
+        return;
+      }
       if (isSyncedDocument(record)) {
         const blocked = workspaceDeleteBlocked();
         if (blocked) {
@@ -968,7 +973,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         useNotificationStore.getState().warning("Your workspace is full right now. Move the document when there's room.");
         return;
       }
-      if (isTransferRunning(useTransferStore.getState().phase)) {
+      if (isMoveUnderWay()) {
         const { useNotificationStore } = await import('../../store/notificationStore');
         useNotificationStore.getState().warning('A document transfer is already in progress.');
         return;
@@ -980,115 +985,135 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         return;
       }
 
-      // Persist any unsaved edits before snapshotting for transfer.
+      // Persist any unsaved edits before snapshotting for transfer. A page
+      // deleted moments ago waits out its Undo; delete it before the copy (DSK-260).
       if (docId === currentDocumentId) {
-        saveDocument();
+        flushPendingPageDeletes();
+        try {
+          saveDocument();
+        } catch (error) {
+          console.error('[documents] a document could not be saved before a move:', error);
+          const { useNotificationStore } = await import('../../store/notificationStore');
+          useNotificationStore.getState().error('There’s no room on this device to save this document first, so it wasn’t moved.');
+        }
+        // What's moved is the stored copy, which isn't what's on the screen now.
+        if (usePersistenceStore.getState().isDirty) return;
       }
 
       useTransferStore.getState().begin(docId, 'to-relay');
-      const onProgress = (phase: TransferState) =>
-        useTransferStore.getState().setPhase(phase);
-      let result = await service.transferToRelay(docId, { onProgress });
+      try {
+        const to = { relay: useConnectionStore.getState().host?.address ?? 'unknown', workspace: activeWorkspaceId() };
+        const onProgress = (phase: TransferState) =>
+          useTransferStore.getState().setPhase(phase);
+        let result = await service.transferToRelay(docId, { onProgress });
 
-      // JP-375: the relay tombstoned this id (deleted, or restored under a new
-      // id) and refused the blind re-create. Offer the two safe paths instead of
-      // dead-ending: upload the local copy as a NEW document (non-destructive
-      // default), or deliberately restore the original for everyone.
-      if (result.tombstoned) {
-        const choice = await promptTombstonedPublish();
-        if (choice === 'cancel') {
-          useTransferStore.getState().reset();
-          return;
-        }
-        const { useNotificationStore } = await import('../../store/notificationStore');
-        if (choice === 'new-copy') {
-          const original = loadDocumentFromStorage(docId);
-          if (!original) {
-            useTransferStore.getState().fail('Document not found locally');
-            useNotificationStore.getState().error('Move to Relay failed: document not found locally.');
+        // JP-375: the relay tombstoned this id (deleted, or restored under a new
+        // id) and refused the blind re-create. Offer the two safe paths instead of
+        // dead-ending: upload the local copy as a NEW document (non-destructive
+        // default), or deliberately restore the original for everyone.
+        if (result.tombstoned) {
+          const choice = await promptTombstonedPublish();
+          if (choice === 'cancel') return;
+          const { useNotificationStore } = await import('../../store/notificationStore');
+          if (choice === 'new-copy') {
+            const original = loadDocumentFromStorage(docId);
+            if (!original) {
+              useTransferStore.getState().fail('Document not found locally');
+              useNotificationStore.getState().error('Move to Relay failed: document not found locally.');
+              return;
+            }
+            const copy = {
+              ...original,
+              id: crypto.randomUUID(),
+              name: `${original.name} (Copy)`,
+              isRelayDocument: false,
+            };
+            delete copy.ownerId;
+            delete copy.ownerName;
+            delete copy.collectionId;
+            try {
+              saveDocumentToStorage(copy);
+            } catch (error) {
+              console.error('[documents] no room for a second copy:', error);
+              useNotificationStore.getState().error('There’s no room on this device for a second copy, so nothing was moved.');
+              return;
+            }
+            useDocumentRegistry.getState().registerLocal(getDocumentMetadata(copy));
+            useTransferStore.getState().begin(copy.id, 'to-relay');
+            const copyResult = await service.transferToRelay(copy.id, { onProgress });
+            if (!copyResult.success) {
+              useTransferStore.getState().fail(friendlyTransferError(copyResult.error, copyResult.code));
+              useNotificationStore
+                .getState()
+                .error(`Move to Relay failed: ${friendlyTransferError(copyResult.error, copyResult.code)}`);
+              return;
+            }
+            useDocumentRegistry.getState().removeDocument(copy.id);
+            useTransferStore.getState().reset();
+            await fetchDocumentList();
+            useNotificationStore.getState().success('Uploaded as a new document on the relay.');
             return;
           }
-          const copy = {
-            ...original,
-            id: crypto.randomUUID(),
-            name: `${original.name} (Copy)`,
-            isRelayDocument: false,
-          };
-          delete copy.ownerId;
-          delete copy.ownerName;
-          delete copy.collectionId;
-          saveDocumentToStorage(copy);
-          useDocumentRegistry.getState().registerLocal(getDocumentMetadata(copy));
-          useTransferStore.getState().begin(copy.id, 'to-relay');
-          const copyResult = await service.transferToRelay(copy.id, { onProgress });
-          if (!copyResult.success) {
-            useTransferStore.getState().fail(friendlyTransferError(copyResult.error, copyResult.code));
-            useNotificationStore
-              .getState()
-              .error(`Move to Relay failed: ${friendlyTransferError(copyResult.error, copyResult.code)}`);
-            return;
-          }
-          useDocumentRegistry.getState().removeDocument(copy.id);
-          await fetchDocumentList();
-          useTransferStore.getState().reset();
-          useNotificationStore.getState().success('Uploaded as a new document on the relay.');
+          // 'restore-original' — deliberate, Owner/admin-gated resurrection of the
+          // same id; falls through to the normal in-place post-promotion steps.
+          useTransferStore.getState().begin(docId, 'to-relay');
+          result = await service.transferToRelay(docId, { onProgress, overrideTombstone: true });
+        }
+
+        if (!result.success) {
+          useTransferStore.getState().fail(friendlyTransferError(result.error, result.code));
+          const { useNotificationStore } = await import('../../store/notificationStore');
+          useNotificationStore
+            .getState()
+            .error(`Move to Relay failed: ${friendlyTransferError(result.error, result.code)}`);
           return;
         }
-        // 'restore-original' — deliberate, Owner/admin-gated resurrection of the
-        // same id; falls through to the normal in-place post-promotion steps.
-        useTransferStore.getState().begin(docId, 'to-relay');
-        result = await service.transferToRelay(docId, { onProgress, overrideTombstone: true });
-      }
+        // The workspace's entry takes the place of the local one. In one step: open,
+        // it stays the active document, for whatever asks which one that is
+        // (DSK-308), and read-only until it's open from there. Another workspace can
+        // be signed in to by now.
+        const moved = result.document ?? loadDocumentFromStorage(docId);
+        if (moved) useDocumentRegistry.getState().registerRemote(getDocumentMetadata(moved), to.relay, 'owner', 'synced', to.workspace);
 
-      if (!result.success) {
-        useTransferStore.getState().fail(friendlyTransferError(result.error, result.code));
+        // The doc is now a workspace doc; drop any LOCAL collection membership so it
+        // lands Unassigned in the workspace (a local collection can't hold a
+        // workspace doc — JP-366) instead of leaving a dangling `collectionId` the
+        // workspace doesn't know. The user re-files it into a workspace collection.
+        useCollectionStore.getState().assignDocument(docId, null);
+
+        // Purge any stale local prose CRDT room BEFORE the doc re-joins as a relay
+        // doc. A doc previously moved Cloud→Personal keeps its `host:docId`
+        // y-indexeddb room on disk; without this, re-promote reloads that stale
+        // prose and merges it with the relay's fresh re-seed from richTextPages —
+        // duplicating every page (JP-282). richTextPages (just saved to the relay)
+        // is the source of truth, so the client adopts the relay copy cleanly.
+        await purgeLocalDocRoom(docId);
+
+        // Without a new list it's joined all the same: what's done next goes there.
+        await fetchDocumentList().catch((error) => console.warn('[documents] no new list after a move:', error));
+
+        // If the promoted doc is the one open in the editor and we have an
+        // authenticated relay session, join it on the relay so edits sync
+        // immediately (convert-in-place keeps the same id). This is what turns
+        // the post-sign-in "JOIN_DOC for unknown doc" rejection into a real
+        // synced session. Another one opened meanwhile keeps its own.
+        if (signedIn) {
+          // Open the just-promoted (now relay) doc live. `ensureCollabSessionForDoc`
+          // handles both a REST-only sign-in (cold start → `startSession`) and an
+          // already-active session (→ `switchDocument`); calling `switchDocument`
+          // directly assumes an active session config, which a REST-only sign-in
+          // doesn't have.
+          await ensureCollabSessionForDoc(docId);
+        }
+      } catch (error) {
+        console.error('[documents] a move to the workspace ended in an error:', error);
         const { useNotificationStore } = await import('../../store/notificationStore');
-        useNotificationStore
-          .getState()
-          .error(`Move to Relay failed: ${friendlyTransferError(result.error, result.code)}`);
-        return;
+        const why = transferErrorText(error instanceof Error ? error.message : undefined, transferErrorCode(error));
+        useNotificationStore.getState().error(`Move to Relay failed: ${why}`);
+      } finally {
+        // The end of the move, however that went: it can be edited again.
+        if (isMoveUnderWay()) useTransferStore.getState().reset();
       }
-      useDocumentRegistry.getState().removeDocument(docId);
-
-      // The doc is now a workspace doc; drop any LOCAL collection membership so it
-      // lands Unassigned in the workspace (a local collection can't hold a
-      // workspace doc — JP-366) instead of leaving a dangling `collectionId` the
-      // workspace doesn't know. The user re-files it into a workspace collection.
-      useCollectionStore.getState().assignDocument(docId, null);
-
-      // Purge any stale local prose CRDT room BEFORE the doc re-joins as a relay
-      // doc. A doc previously moved Cloud→Personal keeps its `host:docId`
-      // y-indexeddb room on disk; without this, re-promote reloads that stale
-      // prose and merges it with the relay's fresh re-seed from richTextPages —
-      // duplicating every page (JP-282). richTextPages (just saved to the relay)
-      // is the source of truth, so the client adopts the relay copy cleanly.
-      await purgeLocalDocRoom(docId);
-
-      await fetchDocumentList();
-
-      // Dropping the local entry above cleared the active document when this
-      // is the one open, and the list doesn't set it, so nothing could tell it
-      // was open: Share said "Open a document to share it." for the document
-      // just moved so it could be shared (DSK-308). Read fresh: the transfer
-      // was awaited, and another document may have been opened meanwhile.
-      if (usePersistenceStore.getState().currentDocumentId === docId) {
-        useDocumentRegistry.getState().setActiveDocument(docId);
-      }
-
-      // If the promoted doc is the one open in the editor and we have an
-      // authenticated relay session, join it on the relay so edits sync
-      // immediately (convert-in-place keeps the same id). This is what turns
-      // the post-sign-in "JOIN_DOC for unknown doc" rejection into a real
-      // synced session. Another one opened meanwhile keeps its own.
-      if (signedIn) {
-        // Open the just-promoted (now relay) doc live. `ensureCollabSessionForDoc`
-        // handles both a REST-only sign-in (cold start → `startSession`) and an
-        // already-active session (→ `switchDocument`); calling `switchDocument`
-        // directly assumes an active session config, which a REST-only sign-in
-        // doesn't have.
-        await ensureCollabSessionForDoc(docId);
-      }
-      useTransferStore.getState().reset();
     },
     [currentDocumentId, saveDocument, fetchDocumentList, currentUser, signedIn]
   );
@@ -1099,7 +1124,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
       if (!entry) return;
       const record = entry.record;
       if (record.type !== 'remote') return;
-      if (isTransferRunning(useTransferStore.getState().phase)) {
+      if (isMoveUnderWay()) {
         const { useNotificationStore } = await import('../../store/notificationStore');
         useNotificationStore.getState().warning('A document transfer is already in progress.');
         return;
@@ -1118,7 +1143,7 @@ export function useDocumentBrowserModel(): DocumentBrowserModel {
         danger: true,
       });
       // Another transfer can have started while the question was open.
-      if (!isAgreed || isTransferRunning(useTransferStore.getState().phase)) return;
+      if (!isAgreed || isMoveUnderWay()) return;
 
       useTransferStore.getState().begin(docId, 'to-personal');
       const result = await service.transferToPersonal(docId, {
@@ -1577,7 +1602,7 @@ function managesWorkspace(userRole?: string): boolean {
  * else is `failed`. Only a 410 says a document was deleted: the relay answers
  * 404 for one it can't find just now, such as a cold index after a restart
  * (`not-found`), and a client must not take that as deleted (DSK-269). A local document the Trash had no room to keep is
- * `no-room`.
+ * `no-room`, and one that's on its way to the workspace, or out of it, is `moving`.
  */
 export type DeleteRefusal =
   | 'signed-out'
@@ -1588,6 +1613,7 @@ export type DeleteRefusal =
   | 'forbidden'
   | 'session'
   | 'failed'
+  | 'moving'
   | 'no-room';
 
 /**
@@ -1638,6 +1664,8 @@ export function refusalMessage(name: string, refusal: DeleteRefusal): string {
       return `“${name}” wasn’t deleted: your session needed renewing. Try again.`;
     case 'no-room':
       return `“${name}” wasn’t deleted: there’s no room on this device to keep it in the Trash.`;
+    case 'moving':
+      return `“${name}” is moving. Delete it once it’s there.`;
     case 'failed':
       return `“${name}” wasn’t deleted. Check your connection and try again.`;
   }
@@ -1649,7 +1677,7 @@ function reportRefusal(name: string, refusal: DeleteRefusal): void {
     const notify = useNotificationStore.getState();
     const message = refusalMessage(name, refusal);
     if (refusal === 'gone') notify.info(message);
-    else if (refusal === 'signed-out' || refusal === 'offline' || refusal === 'not-connected') notify.warning(message);
+    else if (refusal === 'signed-out' || refusal === 'offline' || refusal === 'not-connected' || refusal === 'moving') notify.warning(message);
     else notify.error(message);
   });
 }
@@ -1669,6 +1697,8 @@ function selectionFailureCause(refusal: DeleteRefusal, one: boolean): string | n
       return 'your session needed renewing; try again';
     case 'no-room':
       return `there’s no room on this device to keep ${them} in the Trash`;
+    case 'moving':
+      return `${one ? 'it’s' : 'they’re'} moving; delete ${them} after that`;
     case 'not-found':
       return `${one ? 'it' : 'they'} couldn’t be found in the workspace just now; try again in a moment`;
     case 'failed':
@@ -1706,7 +1736,7 @@ function stayingMessage(count: number, blocked: DeleteRefusal): string {
 
 /** Why a document's name or tags can't change now, for a toast; null for any other refusal. */
 function cantChangeNote(reason: string): string | null {
-  if (reason === 'moving-to-trash' || reason === 'moving-to-personal') return readOnlyNote(reason);
+  if (reason === 'moving-to-trash' || reason === 'moving-to-personal' || reason === 'moving-to-workspace') return readOnlyNote(reason);
   if (reason === 'not-here-yet' || reason === 'content-lost') return readOnlyNote(reason);
   if (reason === 'read-only') return readOnlyNote('view-only');
   return null;

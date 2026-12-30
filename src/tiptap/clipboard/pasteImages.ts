@@ -22,6 +22,7 @@ import { Fragment, Slice, type Node as PMNode } from '@tiptap/pm/model';
 import type { Transaction } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { uploadProseImage, type UploadedProseImage } from '../../ui/proseImageUpload';
+import { mustStillBeEditable } from '../../store/documentRegistry';
 import { useNotificationStore } from '../../store/notificationStore';
 import {
   addPastePlaceholder,
@@ -111,7 +112,7 @@ export async function insertStoringImages(
   const sources = imageSourcesIn(slice);
   const hold = holdPlace(view, at);
   const results = await mapLimit(sources, CONCURRENCY, storeImageSource);
-  if (view.isDestroyed) return;
+  if (!canStillTake(view, hold)) return;
 
   const stored = new Map<string, string>();
   let linked = 0;
@@ -146,7 +147,7 @@ export async function insertImageFiles(view: EditorView, files: readonly File[])
       return null;
     }
   });
-  if (view.isDestroyed) return;
+  if (!canStillTake(view, hold)) return;
 
   const stored = results.filter((r): r is UploadedProseImage => r !== null);
   const tr = view.state.tr;
@@ -158,6 +159,21 @@ export async function insertImageFiles(view: EditorView, files: readonly File[])
   }
   view.dispatch(tr);
   reportPaste({ dropped: 0, linked: 0, failed: results.length - stored.length });
+}
+
+/** Whether what was pasted can still go in. The document can have begun to move meanwhile: that's said, and its place is let go. */
+function canStillTake(view: EditorView, hold: Hold): boolean {
+  if (view.isDestroyed) return false;
+  try {
+    mustStillBeEditable();
+    return true;
+  } catch (error) {
+    const tr = view.state.tr;
+    releasePlace(view, tr, hold);
+    view.dispatch(tr);
+    useNotificationStore.getState().warning((error as Error).message);
+    return false;
+  }
 }
 
 /** Say what a paste couldn't keep. */

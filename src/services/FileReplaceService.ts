@@ -8,6 +8,7 @@ import { isFile } from '../shapes/Shape';
 import { blobStorage } from '../storage/BlobStorage';
 import { evictBlob } from '../storage/blobResolver';
 import { uploadRejectionReason } from '../storage/uploadLimits';
+import { mustStillBeEditable } from '../store/documentRegistry';
 import { useDocumentStore } from '../store/documentStore';
 import { useHistoryStore } from '../store/historyStore';
 import { useNotificationStore } from '../store/notificationStore';
@@ -98,9 +99,6 @@ export async function replaceFileContents(
       };
     }
 
-    // Push history before making changes
-    useHistoryStore.getState().push('Replace file');
-
     // Store the new blob
     const newBlobRef = await blobStorage.saveBlob(
       new Blob([newFile], { type: mimeType }),
@@ -138,6 +136,8 @@ export async function replaceFileContents(
     }
 
     // Update the shape
+    mustStillBeEditable();
+    useHistoryStore.getState().push('Replace file');
     useDocumentStore.getState().updateShape(shapeId, update);
 
     // Drop the replaced content's cached object URL so nothing keeps serving

@@ -21,7 +21,7 @@
  */
 
 import type { DiagramDocument, DocumentMetadata } from '../types/Document';
-import { MoveStoppedError, TransferTimeoutError, transferErrorCode, wasAnswered, type TransferErrorCode } from './transferErrors';
+import { AssetUploadError, MoveStoppedError, TransferTimeoutError, transferErrorCode, wasAnswered, type TransferErrorCode } from './transferErrors';
 import { nanoid } from 'nanoid';
 import { collectBlobReferences } from '../storage/AssetBundler';
 import { recordableName } from '../utils/recordableName';
@@ -56,6 +56,11 @@ export interface TransferRecord {
   state: TransferState;
   /** Original document snapshot (for rollback). None for a move to Personal, which leaves it alone. */
   originalDocument?: DiagramDocument;
+  /**
+   * A move to the workspace: the one it was sent to, for as long as that can have
+   * taken it. Null before, and once it has said that it didn't.
+   */
+  sentTo?: string | null;
   /** The personal copy a move to Personal makes. */
   personalId?: string;
   /** Timestamp when transfer started */
@@ -100,10 +105,8 @@ export interface TransferResult {
 export interface TransferOptions {
   /** Callback for progress updates */
   onProgress?: (state: TransferState) => void;
-  /** Timeout for remote operations (ms, default: 30000) */
+  /** How long the relay gets to delete a document that moves to Personal (ms, default: 30000) */
   timeout?: number;
-  /** Skip server sync (for testing; moves to the relay only) */
-  skipServerSync?: boolean;
   /**
    * JP-375: deliberately resurrect a tombstoned id on the relay (the explicit
    * "restore the original" choice after a tombstone prompt). Owner/admin-gated
@@ -124,6 +127,14 @@ export interface TransferServiceDeps {
   saveToHost: (doc: DiagramDocument, opts?: { overrideTombstone?: boolean }) => Promise<void>;
   /** Remove a document from local storage, and from the store's list */
   removeDocument: (id: string) => void;
+  /** A personal document that isn't moved after all: store it, and list it, as one. If it's open, it stays that. */
+  restorePersonal: (doc: DiagramDocument) => void;
+  /** The workspace that's signed in to. */
+  workspace: () => string;
+  /** Delete from the relay host alone what a move put there. Nothing changes on this device. */
+  takeBackFromHost: (docId: string) => Promise<void>;
+  /** Have a personal document go on under another id, open if it was. */
+  goOnUnderAnotherId: (docId: string) => void;
   /** Open a relay document, if it isn't open. */
   openDocument: (docId: string) => Promise<void>;
   /** The open relay document with everything there is of it, once that's here. Whatever follows at once has the latest. */
@@ -320,7 +331,6 @@ export class DocumentTransferService {
     const {
       onProgress,
       timeout = DEFAULT_TIMEOUT,
-      skipServerSync = false,
       overrideTombstone = false,
     } = options;
 
@@ -345,7 +355,7 @@ export class DocumentTransferService {
     this.updateTransferState('executing');
 
     try {
-      const executeResult = await this.execute(record, skipServerSync, timeout, overrideTombstone);
+      const executeResult = await this.execute(record, timeout, overrideTombstone);
       if (record.direction === 'to-personal' && (executeResult.success || executeResult.unsettled)) {
         // The personal copy may be the only one now. Whatever fails from here
         // on, nothing takes it back.
@@ -414,7 +424,7 @@ export class DocumentTransferService {
       documentId: docId,
       direction,
       state: 'preparing',
-      ...(doc ? { originalDocument: JSON.parse(JSON.stringify(doc)) as DiagramDocument } : {}),
+      ...(doc ? { originalDocument: JSON.parse(JSON.stringify(doc)) as DiagramDocument, sentTo: null } : {}),
       startedAt: Date.now(),
     };
 
@@ -432,7 +442,6 @@ export class DocumentTransferService {
    */
   private async execute(
     record: TransferRecord,
-    skipServerSync: boolean,
     timeout: number,
     overrideTombstone: boolean
   ): Promise<TransferResult> {
@@ -442,18 +451,19 @@ export class DocumentTransferService {
     if (!doc) {
       return { success: false, error: 'Document disappeared during transfer' };
     }
-    return this.executeToRelay(doc, skipServerSync, timeout, overrideTombstone);
+    return this.executeToRelay(record, doc, overrideTombstone);
   }
 
   /**
-   * Execute transfer to relay.
+   * Execute transfer to relay. It sends the document's files first, for as long
+   * as that takes: each request has a time limit of its own.
    */
   private async executeToRelay(
+    record: TransferRecord,
     doc: DiagramDocument,
-    skipServerSync: boolean,
-    timeout: number,
     overrideTombstone: boolean
   ): Promise<TransferResult> {
+    if (!this.deps.isAuthenticated()) return { success: false, error: 'Not signed in', code: 'unauthorized' };
     // Get current user for ownership
     const currentUser = this.deps.getCurrentUser();
     const recordedName = recordableName(currentUser);
@@ -483,30 +493,29 @@ export class DocumentTransferService {
     // Save locally first
     this.deps.saveDocument(updatedDoc);
 
-    // Sync to server (with timeout)
-    if (!skipServerSync && this.deps.isAuthenticated()) {
-      try {
-        await Promise.race([
-          this.deps.saveToHost(updatedDoc, { overrideTombstone }),
-          this.timeoutPromise(timeout, 'Server sync timed out'),
-        ]);
-      } catch (error) {
-        // JP-375: the relay tombstoned this id (deleted, or restored under a new
-        // id) and refused the blind re-create with 410. Surface it as a distinct
-        // outcome so the caller can prompt (restore original / upload as new copy)
-        // instead of a confusing generic failure.
-        if (isTombstonedError(error)) {
-          return {
-            success: false,
-            tombstoned: true,
-            code: 'deleted',
-            error:
-              'This document was deleted on the relay. Restore the original, or upload it as a new copy.',
-          };
-        }
-        const message = error instanceof Error ? error.message : 'Server sync failed';
-        return { success: false, error: message, code: transferErrorCode(error) };
+    // Sync to server
+    record.sentTo = this.deps.workspace();
+    this.savePendingTransfer(record);
+    try {
+      await this.deps.saveToHost(updatedDoc, { overrideTombstone });
+    } catch (error) {
+      // Without an answer to the save itself, it can have taken it.
+      if (wasAnswered(error) || error instanceof AssetUploadError) record.sentTo = null;
+      // JP-375: the relay tombstoned this id (deleted, or restored under a new
+      // id) and refused the blind re-create with 410. Surface it as a distinct
+      // outcome so the caller can prompt (restore original / upload as new copy)
+      // instead of a confusing generic failure.
+      if (isTombstonedError(error)) {
+        return {
+          success: false,
+          tombstoned: true,
+          code: 'deleted',
+          error:
+            'This document was deleted on the relay. Restore the original, or upload it as a new copy.',
+        };
       }
+      const message = error instanceof Error ? error.message : 'Server sync failed';
+      return { success: false, error: message, code: transferErrorCode(error) };
     }
 
     return { success: true, document: updatedDoc };
@@ -610,14 +619,9 @@ export class DocumentTransferService {
    * Finalizes the transfer and updates metadata.
    */
   private commit(record: TransferRecord): TransferResult {
+    // The workspace has it, also if its copy here was removed meanwhile.
     const doc = this.deps.loadDocument(record.documentId);
-    if (!doc) {
-      return { success: false, error: 'Document disappeared during commit' };
-    }
-
-    // Update metadata in store
-    const metadata = getDocumentMetadata(doc);
-    this.deps.updateMetadata(record.documentId, metadata);
+    if (doc) this.deps.updateMetadata(record.documentId, getDocumentMetadata(doc));
 
     // Mark complete
     record.state = 'committed';
@@ -627,7 +631,7 @@ export class DocumentTransferService {
 
     console.log('[TransferService] Transfer committed:', record.id);
 
-    return { success: true, document: doc };
+    return { success: true, ...(doc ? { document: doc } : {}) };
   }
 
   /**
@@ -640,19 +644,15 @@ export class DocumentTransferService {
       // The document itself was left alone by a move to Personal.
       if (record.personalId !== undefined) this.deps.removeDocument(record.personalId);
 
-      if (record.originalDocument) {
-        // Restore original document
-        this.deps.saveDocument(record.originalDocument);
+      if (record.originalDocument) this.deps.restorePersonal(record.originalDocument);
 
-        // Update metadata
-        const metadata = getDocumentMetadata(record.originalDocument);
-        this.deps.updateMetadata(record.documentId, metadata);
-      }
-
-      // If we were transferring to relay and synced, try to delete from server
-      if (record.direction === 'to-relay' && this.deps.isAuthenticated()) {
+      // The workspace can have it by now. (An earlier version didn't note where it was sent.)
+      const { sentTo = this.deps.workspace() } = record;
+      if (record.direction === 'to-relay' && sentTo === this.deps.workspace() && this.deps.isAuthenticated()) {
         try {
-          await this.deps.deleteFromHost(record.documentId);
+          await this.deps.takeBackFromHost(record.documentId);
+          // The workspace takes no other document with the id of one that was deleted there.
+          this.deps.goOnUnderAnotherId(record.documentId);
         } catch {
           // Ignore - best effort cleanup
         }

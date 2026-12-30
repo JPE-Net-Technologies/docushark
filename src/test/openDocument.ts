@@ -11,7 +11,7 @@ import { useTransferStore } from '../store/transferStore';
 import type { Permission, RemoteDocument } from '../types/DocumentRegistry';
 
 /** Every reason the gate can give, for what each surface does about it. */
-export const READ_ONLY_REASONS = ['view-only', 'moving-to-trash', 'moving-to-personal', 'not-here-yet', 'content-lost'] as const satisfies readonly ReadOnlyReason[];
+export const READ_ONLY_REASONS = ['view-only', 'moving-to-trash', 'moving-to-personal', 'moving-to-workspace', 'not-here-yet', 'content-lost'] as const satisfies readonly ReadOnlyReason[];
 
 /** The id the open document has in these tests. */
 export const OPEN_DOC_ID = 'open-doc';
@@ -60,6 +60,7 @@ export function openReadOnlyDocument(why: ReadOnlyReason = 'view-only'): void {
   useConnectionStore.setState({ token: 'signed in' });
   if (why === 'moving-to-trash') setMovingToTrash(OPEN_DOC_ID, true);
   else if (why === 'moving-to-personal') useTransferStore.getState().begin(OPEN_DOC_ID, 'to-personal');
+  else if (why === 'moving-to-workspace') useTransferStore.getState().begin(OPEN_DOC_ID, 'to-relay');
   else setNotLive(OPEN_DOC_ID, why);
 }
 
