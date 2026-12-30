@@ -19,6 +19,7 @@ const stored = () => JSON.stringify(loadDocumentFromStorage(store().currentDocum
 const wait = () => act(() => vi.advanceTimersByTimeAsync(AUTO_SAVE_DEBOUNCE + 100));
 
 const isIndex = (key: string) => key === usePersistenceStore.persist.getOptions().name;
+const listed = () => JSON.parse(localStorage.getItem(usePersistenceStore.persist.getOptions().name!)!).state.documents;
 const isDocument = (key: string) => key === `docushark-doc-${store().currentDocumentId}`;
 /** There's no room for more under these keys than there is now. Returns what makes room. */
 function fill(isIt: (key: string) => boolean): () => void {
@@ -66,6 +67,15 @@ describe.each([
     expect([screen.getByRole('status').textContent, store().isDirty]).toEqual(['saved', false]);
   });
 
+  it('closing the app asks first', async () => {
+    fill(isIt);
+    type('Notes');
+    await wait();
+    const closing = new Event('beforeunload', { cancelable: true });
+    act(() => void window.dispatchEvent(closing));
+    expect([closing.defaultPrevented, store().isDirty]).toEqual([true, true]);
+  });
+
   it('putting the app away tries again', async () => {
     const makeRoom = fill(isIt);
     act(() => usePageStore.getState().renamePage(usePageStore.getState().pageOrder[0]!, 'Moorings at the north quay'));
@@ -73,6 +83,27 @@ describe.each([
     makeRoom();
     act(() => void window.dispatchEvent(new Event('pagehide')));
     expect(stored()).toContain('Moorings');
-    expect(JSON.parse(localStorage.getItem(usePersistenceStore.persist.getOptions().name!)!).state.documents).toHaveProperty(store().currentDocumentId!);
+    expect(listed()).toHaveProperty(store().currentDocumentId!);
   });
+});
+
+it('another document that’s opened while the list doesn’t fit is saved by itself once it does', async () => {
+  act(() => store().saveDocument());
+  const first = store().currentDocumentId!;
+  act(() => store().newDocument('Moorings'));
+  const makeRoom = fill(isIndex);
+  type('Notes');
+  await wait();
+  act(() => {
+    try {
+      store().loadDocument(first);
+    } catch {
+      // It's open, but there's no room to note that either.
+    }
+  });
+  expect(store().currentDocumentId).toBe(first);
+  type('High at noon');
+  makeRoom();
+  await wait();
+  expect([stored().includes('High at noon'), store().isDirty]).toEqual([true, false]);
 });
